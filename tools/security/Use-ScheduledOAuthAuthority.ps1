@@ -93,6 +93,7 @@ try {
         $null = Assert-ScheduledPrivatePath $catalogPath
     }
     [pscustomobject]@{ operation = $Operation; enrolled = $true; encrypted = 'DPAPI-CurrentUser'; scope = 'governance:scheduled'; rawTools = 4; typedProofStates = 5; scheduledToGeneral = 401; refreshValidated = $true; credentialValuesEmitted = 0; hostAcceptanceClaimed = $false } | ConvertTo-Json -Compress
+    exit 0
 } catch {
     # Do not print exception bodies/headers: OAuth responses can contain secrets.
     $code = if ($_.Exception.Message -cmatch '^[A-Z][A-Z0-9_]+$') { $_.Exception.Message } else { 'AUTHORITY_OPERATION_FAILED' }
