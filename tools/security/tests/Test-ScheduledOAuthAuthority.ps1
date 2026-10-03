@@ -33,6 +33,12 @@ try {
     $fixture.scope = 'offline_access memory:read'
     Save-ScheduledAuthority $directory $fixture
     Assert-Rejected { Read-ScheduledAuthority $directory $fixture.issuer | Out-Null } 'AUTHORITY_BINDING_REJECTED'
+    $protectedCredential = @{ version = 1; purpose = 'ScheduledDiscoveryTestAccount'; username = 'synthetic'; secret = $sentinel }
+    Save-ScheduledAuthority $directory $protectedCredential 'credential.dpapi'
+    if ((Read-ScheduledProtectedDocument $directory 'credential.dpapi').secret -cne $sentinel) { throw 'PROTECTED_DOCUMENT_ROUND_TRIP_FAILED' }
+    $credentialBytes = [IO.File]::ReadAllBytes((Join-Path $directory 'credential.dpapi'))
+    if ([Text.Encoding]::UTF8.GetString($credentialBytes).Contains($sentinel)) { throw 'PROTECTED_DOCUMENT_PLAINTEXT_FAILED' }
+    Assert-Rejected { Read-ScheduledProtectedDocument $directory '../credential.json' | Out-Null } ''
 
     $schema = @{ properties = @{
         serverInvariants = @{ additionalProperties = @{ type = @('boolean', 'null') } }

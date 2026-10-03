@@ -37,9 +37,9 @@ function Assert-ScheduledPrivatePath {
 }
 
 function Save-ScheduledAuthority {
-    param([string]$Directory, [object]$Authority)
+    param([string]$Directory, [object]$Authority, [ValidateSet('authority.dpapi', 'credential.dpapi')][string]$FileName = 'authority.dpapi')
     $directoryPath = Assert-ScheduledPrivatePath $Directory -CreateDirectory
-    $path = Join-Path $directoryPath 'authority.dpapi'
+    $path = Join-Path $directoryPath $FileName
     if (Test-Path -LiteralPath $path) { $null = Assert-ScheduledPrivatePath $path }
     $plain = $null; $encrypted = $null; $stream = $null
     $temporary = Join-Path $directoryPath ([Guid]::NewGuid().ToString('N') + '.tmp')
@@ -74,22 +74,27 @@ function Save-ScheduledAuthority {
     }
 }
 
-function Read-ScheduledAuthority {
-    param([string]$Directory, [string]$Issuer)
+function Read-ScheduledProtectedDocument {
+    param([string]$Directory, [ValidateSet('authority.dpapi', 'credential.dpapi')][string]$FileName = 'authority.dpapi')
     $null = Assert-ScheduledPrivatePath $Directory
-    $path = Assert-ScheduledPrivatePath (Join-Path $Directory 'authority.dpapi')
+    $path = Assert-ScheduledPrivatePath (Join-Path $Directory $FileName)
     $encrypted = $null; $plain = $null
     try {
         $encrypted = [IO.File]::ReadAllBytes($path)
         $plain = [Security.Cryptography.ProtectedData]::Unprotect($encrypted, [Text.Encoding]::UTF8.GetBytes('ContextHub.ScheduledOAuth.v1'), [Security.Cryptography.DataProtectionScope]::CurrentUser)
-        $value = [Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json
-        if ($value.version -ne 1 -or $value.issuer -cne $Issuer -or $value.resource -cne ($Issuer + '/mcp-automation') -or
-            $value.clientId -cne 'contexthub-chatgpt-gateway' -or -not $value.refreshToken -or -not $value.accessToken -or
-            @($value.scope.Split(' ')) -notcontains 'governance:scheduled') { throw 'AUTHORITY_BINDING_REJECTED' }
-        return $value
+        return ([Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json)
     } finally {
         foreach ($buffer in @($plain, $encrypted)) { if ($buffer) { [Array]::Clear($buffer, 0, $buffer.Length) } }
     }
+}
+
+function Read-ScheduledAuthority {
+    param([string]$Directory, [string]$Issuer)
+    $value = Read-ScheduledProtectedDocument $Directory
+    if ($value.version -ne 1 -or $value.issuer -cne $Issuer -or $value.resource -cne ($Issuer + '/mcp-automation') -or
+        $value.clientId -cne 'contexthub-chatgpt-gateway' -or -not $value.refreshToken -or -not $value.accessToken -or
+        @($value.scope.Split(' ')) -notcontains 'governance:scheduled') { throw 'AUTHORITY_BINDING_REJECTED' }
+    return $value
 }
 
 function Invoke-ScheduledHttp {

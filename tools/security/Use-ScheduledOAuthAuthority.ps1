@@ -1,9 +1,11 @@
 #Requires -Version 7.4
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingPlainTextForPassword', '', Justification = 'ProtectedCredentialDirectory is only a protected directory reference, never a credential value.')]
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$BaseUri,
-    [ValidateSet('Preflight', 'Enroll', 'Refresh', 'Discover')][string]$Operation = 'Preflight',
-    [string]$AuthorityDirectory = (Join-Path $env:LOCALAPPDATA 'ContextHub-ScheduledOAuth')
+    [ValidateSet('Preflight', 'Enroll', 'EnrollProtected', 'Refresh', 'Discover')][string]$Operation = 'Preflight',
+    [string]$AuthorityDirectory = (Join-Path $env:LOCALAPPDATA 'ContextHub-ScheduledOAuth'),
+    [string]$ProtectedCredentialDirectory = ''
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ScheduledOAuth.Authority.ps1')
@@ -29,9 +31,22 @@ try {
         [pscustomobject]@{ issuer = $issuer; resource = $resource; pkce = 'S256'; credentialsRequested = $false; authorityPresent = (Test-Path -LiteralPath (Join-Path $AuthorityDirectory 'authority.dpapi')) } | ConvertTo-Json -Compress
         exit 0
     }
-    if ($Operation -eq 'Enroll') {
-        $username = Read-Host 'Current Tenant Owner/Admin username'
-        $password = Read-Host 'Current password (masked; never paste into chat)' -AsSecureString
+    if ($Operation -in @('Enroll', 'EnrollProtected')) {
+        if ($Operation -eq 'EnrollProtected') {
+            if (-not $ProtectedCredentialDirectory) { throw 'PROTECTED_CREDENTIAL_DIRECTORY_REQUIRED' }
+            $credentialDocument = Read-ScheduledProtectedDocument $ProtectedCredentialDirectory 'credential.dpapi'
+            if ($credentialDocument.version -ne 1 -or $credentialDocument.issuer -cne $issuer -or
+                $credentialDocument.purpose -cne 'ScheduledDiscoveryTestAccount' -or
+                [DateTimeOffset]::Parse($credentialDocument.expiresAt) -le [DateTimeOffset]::UtcNow -or
+                -not $credentialDocument.username -or -not $credentialDocument.secret) { throw 'PROTECTED_CREDENTIAL_BINDING_REJECTED' }
+            $username = $credentialDocument.username
+            $password = [Security.SecureString]::new()
+            foreach ($character in $credentialDocument.secret.ToCharArray()) { $password.AppendChar($character) }
+            $credentialDocument = $null
+        } else {
+            $username = Read-Host 'Current Tenant Owner/Admin username'
+            $password = Read-Host 'Current password (masked; never paste into chat)' -AsSecureString
+        }
         $verifier = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
         $challenge = [Convert]::ToBase64String([Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes($verifier))).TrimEnd('=').Replace('+', '-').Replace('/', '_')
         $state = [Guid]::NewGuid().ToString('N')
@@ -103,5 +118,5 @@ try {
     if ($buffer -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($buffer) }
     if ($password) { $password.Dispose() }
     if ($client) { $client.Dispose() }
-    $session = $null; $tokens = $null; $login = $null; $exchange = $null; $refresh = $null; $values = $null; $verifier = $null
+    $session = $null; $tokens = $null; $login = $null; $exchange = $null; $refresh = $null; $values = $null; $verifier = $null; $credentialDocument = $null
 }
