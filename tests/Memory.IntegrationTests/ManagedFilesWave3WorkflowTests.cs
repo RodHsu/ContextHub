@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -18,6 +19,147 @@ namespace Memory.IntegrationTests;
 public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
     private static ReadOnlySpan<byte> QuarantineFixtureContent => "inert quarantine review fixture"u8;
+
+    [DockerRequiredFact]
+    public async Task Logical_delete_observes_a_hold_committed_while_waiting_for_the_asset_lock()
+    {
+        var factory = environment.GetFactory();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var now = DateTimeOffset.UtcNow;
+        var project = $"delete-hold-{Guid.NewGuid():N}";
+        Guid fileId;
+        Guid versionId;
+        Guid unheldFileId;
+        Guid unheldVersionId;
+        Guid objectId;
+        using (var setup = factory.Services.CreateScope())
+        {
+            var actor = UseBootstrapActor(setup.ServiceProvider);
+            var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var managedObject = new ManagedObject
+            {
+                TenantId = actor.TenantId,
+                OwnerUserId = actor.UserId,
+                ProjectId = project,
+                State = ManagedObjectState.Ready,
+                StorageId = Hash(project),
+                PlaintextSha256 = Hash("synthetic"),
+                PlaintextLength = 9,
+                ChunkSize = 65536,
+                ChunkCount = 1,
+                KeyId = "fixture",
+                WrappedDek = new byte[32],
+                WrapNonce = new byte[12],
+                WrapTag = new byte[16],
+                StagedUntil = now.AddMinutes(10),
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            FileAsset CreateAsset(string name) => new()
+            {
+                TenantId = actor.TenantId,
+                OwnerUserId = actor.UserId,
+                ProjectId = project,
+                LogicalFileName = name,
+                NormalizedFileName = name,
+                State = FileAssetState.Active,
+                CreatedByActorId = actor.UserId!.Value.ToString("D"),
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            var asset = CreateAsset("synthetic-held.txt");
+            var unheldAsset = CreateAsset("synthetic-unheld.txt");
+            db.ManagedObjects.Add(managedObject);
+            db.FileAssets.AddRange(asset, unheldAsset);
+            await db.SaveChangesAsync(ct);
+            FileVersion CreateVersion(FileAsset owner) => new()
+            {
+                FileAssetId = owner.Id,
+                ManagedObjectId = managedObject.Id,
+                VersionNumber = 1,
+                ContentSha256 = managedObject.PlaintextSha256!,
+                DeduplicationScopeKey = Hash($"{project}/{owner.Id:D}"),
+                ContentType = "text/plain",
+                Classification = FileClassification.Normal,
+                Lifecycle = FileVersionLifecycle.Ready,
+                SearchProjectionAllowed = true,
+                EmbeddingAllowed = true,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            var version = CreateVersion(asset);
+            var unheldVersion = CreateVersion(unheldAsset);
+            db.FileVersions.AddRange(version, unheldVersion);
+            await db.SaveChangesAsync(ct);
+            fileId = asset.Id;
+            versionId = version.Id;
+            unheldFileId = unheldAsset.Id;
+            unheldVersionId = unheldVersion.Id;
+            objectId = managedObject.Id;
+        }
+
+        using var writer = factory.Services.CreateScope();
+        UseBootstrapActor(writer.ServiceProvider);
+        var writerDb = writer.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var service = writer.ServiceProvider.GetRequiredService<IManagedFileService>();
+        using var holder = factory.Services.CreateScope();
+        var holderDb = holder.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        await writerDb.Database.OpenConnectionAsync(ct);
+        await holderDb.Database.OpenConnectionAsync(ct);
+        var stale = await writerDb.FileAssets.Include(asset => asset.Versions).Include(asset => asset.Relations)
+            .SingleAsync(asset => asset.Id == fileId, ct);
+        stale.Relations.Should().BeEmpty();
+        await using var transaction = await holderDb.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await holderDb.AcquireTransactionLockAsync($"managed-file-delete:{fileId:D}", ct);
+        await using var barrier = await PostgresAdvisoryLockBarrier.CreateAsync(transaction, holderDb.Database.GetDbConnection(),
+            writerDb.Database.GetDbConnection(), environment.PostgresConnectionString!, ct);
+        var request = new FileDeleteRequest(fileId, "synthetic deletion review", "wait-for-hold");
+        var deletion = service.RequestDeleteAsync(request, ct);
+        try
+        {
+            await barrier.WaitForWriterBlockedAsync(ct);
+            holderDb.FileRelations.Add(new FileRelation
+            {
+                FileAssetId = fileId,
+                Kind = FileRelationKind.LegalHold,
+                TargetProjectId = project,
+                TargetId = "synthetic-legal-hold",
+                Purpose = "synthetic retention",
+                CreatedAt = now
+            });
+            await holderDb.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            await barrier.ReleaseHolderAsync(ct);
+            var result = await deletion;
+            result.RequiresUserDecision.Should().BeTrue();
+            result.State.Should().Be(FileDeletionState.DeleteRequested);
+            var record = result.Records.Should().ContainSingle().Which;
+            record.LegalHold.Should().BeTrue();
+            var replay = await service.RequestDeleteAsync(request, ct);
+            replay.Records.Should().ContainSingle().Which.Id.Should().Be(record.Id);
+            (await writerDb.FileDeletionRecords.CountAsync(row => row.FileAssetId == fileId, ct)).Should().Be(1);
+            (await writerDb.FileAssets.AsNoTracking().SingleAsync(asset => asset.Id == fileId, ct)).State.Should().Be(FileAssetState.Active);
+            var persistedVersion = await writerDb.FileVersions.AsNoTracking().SingleAsync(version => version.Id == versionId, ct);
+            persistedVersion.Lifecycle.Should().Be(FileVersionLifecycle.Ready);
+            persistedVersion.SearchProjectionAllowed.Should().BeTrue();
+
+            var permitted = await service.RequestDeleteAsync(new(unheldFileId, "synthetic unheld review", "ordinary-delete"), ct);
+            permitted.RequiresUserDecision.Should().BeFalse();
+            permitted.State.Should().Be(FileDeletionState.PhysicalDeletePending);
+            permitted.Records.Should().ContainSingle().Which.ManagedObjectId.Should().Be(objectId);
+            (await writerDb.FileAssets.AsNoTracking().SingleAsync(asset => asset.Id == unheldFileId, ct)).State.Should().Be(FileAssetState.LogicalDeleted);
+            var deletedVersion = await writerDb.FileVersions.AsNoTracking().SingleAsync(version => version.Id == unheldVersionId, ct);
+            deletedVersion.Lifecycle.Should().Be(FileVersionLifecycle.LogicalDeleted);
+            deletedVersion.SearchProjectionAllowed.Should().BeFalse();
+            (await writerDb.ManagedObjects.AsNoTracking().SingleAsync(item => item.Id == objectId, ct)).State.Should().Be(ManagedObjectState.Ready);
+        }
+        finally
+        {
+            await barrier.ReleaseHolderAsync();
+            if (!deletion.IsCompleted) await deletion.WaitAsync(ct);
+        }
+    }
 
     [DockerRequiredFact]
     public async Task File_readiness_gates_content_operations_and_representations_preserving_metadata_and_audit()

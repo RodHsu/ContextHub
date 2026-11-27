@@ -544,11 +544,14 @@ public sealed class ManagedFileService(
         => dbContext.ExecuteInTransactionAsync<FileDeleteResult>(async ct =>
         {
             var actor = RequireActor(SecurityScopes.MemoryWrite);
-            var asset = await Scope(dbContext.FileAssets, actor).Include(x => x.Versions).Include(x => x.Relations).SingleOrDefaultAsync(x => x.Id == request.FileId, ct)
-                ?? throw new UnauthorizedAccessException("File is not available.");
+            var scopedAsset = Scope(dbContext.FileAssets, actor).Where(x => x.Id == request.FileId);
+            if (!await scopedAsset.AnyAsync(ct)) throw new UnauthorizedAccessException("File is not available.");
             var requestId = RequireText(request.RequestId, nameof(request.RequestId), 200);
-            await dbContext.AcquireTransactionLockAsync($"managed-file-delete:{asset.Id:D}", ct);
-            var existing = await dbContext.FileDeletionRecords.Where(x => x.FileAssetId == asset.Id).OrderBy(x => x.CreatedAt).ToArrayAsync(ct);
+            await dbContext.AcquireTransactionLockAsync($"managed-file-delete:{request.FileId:D}", ct);
+            // The scoped existence check only admits the request to the lock. Decide from persisted data after waiting.
+            var authority = await scopedAsset.AsNoTracking().Include(x => x.Versions).Include(x => x.Relations).SingleOrDefaultAsync(ct)
+                ?? throw new UnauthorizedAccessException("File is not available.");
+            var existing = await dbContext.FileDeletionRecords.AsNoTracking().Where(x => x.FileAssetId == authority.Id).OrderBy(x => x.CreatedAt).ToArrayAsync(ct);
             if (existing.Length > 0)
             {
                 if (existing.Any(x => x.RequestId != requestId)) throw new InvalidOperationException("A governed deletion lifecycle already exists for this file.");
@@ -557,18 +560,18 @@ public sealed class ManagedFileService(
                     : existing.OrderByDescending(x => x.State).First().State;
                 return new(existingState == FileDeletionState.DeleteRequested, existingState, existing);
             }
-            if (asset.Versions.Count == 0) throw new InvalidOperationException("File has no version.");
-            if (asset.Versions.Any(x => x.Classification == FileClassification.Quarantined))
+            if (authority.Versions.Count == 0) throw new InvalidOperationException("File has no version.");
+            if (authority.Versions.Any(x => x.Classification == FileClassification.Quarantined))
             {
                 ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.SecurityManage);
             }
-            var legalHold = asset.Relations.Any(x => x.Kind is FileRelationKind.LegalHold or FileRelationKind.SecurityHold);
-            var referenceBlocked = asset.Relations.Any(x => x.Kind is FileRelationKind.Discussion or FileRelationKind.WorkItem);
+            var legalHold = authority.Relations.Any(x => x.Kind is FileRelationKind.LegalHold or FileRelationKind.SecurityHold);
+            var referenceBlocked = authority.Relations.Any(x => x.Kind is FileRelationKind.Discussion or FileRelationKind.WorkItem);
             var blocked = legalHold || referenceBlocked;
             var now = clock.UtcNow;
-            var records = asset.Versions.Select(x => x.ManagedObjectId).Distinct().Select(managedObjectId => new FileDeletionRecord
+            var records = authority.Versions.Select(x => x.ManagedObjectId).Distinct().Select(managedObjectId => new FileDeletionRecord
             {
-                FileAssetId = asset.Id,
+                FileAssetId = authority.Id,
                 ManagedObjectId = managedObjectId,
                 State = FileDeletionState.DeleteRequested,
                 LegalHold = legalHold,
@@ -578,14 +581,22 @@ public sealed class ManagedFileService(
                 CreatedAt = now,
                 UpdatedAt = now
             }).ToArray();
-            await dbContext.FileDeletionRecords.AddRangeAsync(records, ct);
             if (!blocked)
             {
+                var asset = await scopedAsset.Include(x => x.Versions).SingleOrDefaultAsync(ct)
+                    ?? throw new UnauthorizedAccessException("File is not available.");
+                var expected = authority.Versions.ToDictionary(version => version.Id, version => version.ClassificationRevision);
+                var versions = asset.Versions.ToArray();
+                if (asset.Revision != authority.Revision || versions.Length != expected.Count ||
+                    versions.Any(version => !expected.TryGetValue(version.Id, out var revision) || version.ClassificationRevision != revision))
+                {
+                    throw new DbUpdateConcurrencyException("The file changed before deletion could be recorded.");
+                }
                 asset.State = FileAssetState.LogicalDeleted;
                 asset.DeletedAt = now;
                 asset.UpdatedAt = now;
                 asset.Revision++;
-                foreach (var version in asset.Versions)
+                foreach (var version in versions)
                 {
                     version.Lifecycle = FileVersionLifecycle.LogicalDeleted;
                     version.SearchProjectionAllowed = false;
@@ -595,6 +606,7 @@ public sealed class ManagedFileService(
                 }
                 foreach (var record in records) record.State = FileDeletionState.PhysicalDeletePending;
             }
+            await dbContext.FileDeletionRecords.AddRangeAsync(records, ct);
             await dbContext.SaveChangesAsync(ct);
             return new(blocked, blocked ? FileDeletionState.DeleteRequested : FileDeletionState.PhysicalDeletePending, records);
         }, cancellationToken);
