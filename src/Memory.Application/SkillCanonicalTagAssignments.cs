@@ -1,0 +1,160 @@
+using Memory.Domain;
+using Microsoft.EntityFrameworkCore;
+
+namespace Memory.Application;
+
+public sealed record SkillCanonicalTagAssignmentRequest(
+    Guid SkillId, string ProjectId, Guid DefinitionId, long ExpectedDefinitionRevision, string RequestId);
+
+public sealed record SkillCanonicalTagAssignmentReceipt(
+    Guid ReceiptId, Guid SkillId, string ProjectId, Guid DefinitionId, Guid BindingId, string RequestId,
+    long PreviousDefinitionRevision, long DefinitionRevision, DateTimeOffset AssignedAt, bool Replayed = false);
+
+public static class SkillCanonicalTagAssignmentConflicts
+{
+    public const string StaleDefinitionRevision = nameof(StaleDefinitionRevision);
+    public const string InactiveDefinition = nameof(InactiveDefinition);
+    public const string DefinitionRevisionLimit = nameof(DefinitionRevisionLimit);
+    public const string AlreadyAssigned = nameof(AlreadyAssigned);
+    public const string HistoricalBinding = nameof(HistoricalBinding);
+    public const string RequestIdentityMismatch = nameof(RequestIdentityMismatch);
+}
+
+public sealed class SkillCanonicalTagAssignmentConflictException(string code, long? definitionRevision = null) : Exception(code)
+{
+    public string Code { get; } = code;
+    public long? DefinitionRevision { get; } = definitionRevision;
+}
+
+public interface ISkillCanonicalTagAssignmentService
+{
+    Task<SkillCanonicalTagAssignmentReceipt> AssignAsync(SkillCanonicalTagAssignmentRequest request, CancellationToken cancellationToken);
+}
+
+internal static class CanonicalTagMutationAuthority
+{
+    public static Task LockAsync(IApplicationDbContext dbContext, Guid tenantId, string projectId, CancellationToken cancellationToken)
+        => dbContext.AcquireTransactionLockAsync($"canonical-tag-mutation:{tenantId:N}:{ProjectContext.IdentityKey(projectId)}", cancellationToken);
+}
+
+public sealed class SkillCanonicalTagAssignmentService(
+    IApplicationDbContext dbContext, IRequestActorAccessor actorAccessor, IClock clock) : ISkillCanonicalTagAssignmentService
+{
+    public async Task<SkillCanonicalTagAssignmentReceipt> AssignAsync(SkillCanonicalTagAssignmentRequest request, CancellationToken cancellationToken)
+    {
+        var actor = actorAccessor.Current;
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.SkillsManage);
+        var project = Validate(request);
+        ActorAuthorization.EnsureProjectAllowed(actor, project, write: true);
+        var tenantId = actor.TenantId!.Value;
+        var ownerId = actor.UserId!.Value;
+        var projectKey = ProjectContext.IdentityKey(project);
+
+        try
+        {
+            return await dbContext.ExecuteInTransactionAsync(async ct =>
+            {
+                await CanonicalTagMutationAuthority.LockAsync(dbContext, tenantId, project, ct);
+                if (!await dbContext.LockOwnedActiveSkillAsync(tenantId, ownerId, request.SkillId, ct))
+                    throw Unavailable();
+
+                var definition = await dbContext.CanonicalTagDefinitions.SingleOrDefaultAsync(row =>
+                    row.Id == request.DefinitionId && row.TenantId == tenantId && row.OwnerUserId == ownerId &&
+                    ProjectContext.Matches(row.ProjectId, project), ct) ?? throw Unavailable();
+
+                var original = await dbContext.SkillCanonicalTagAssignmentAudits.AsNoTracking().SingleOrDefaultAsync(row =>
+                    row.TenantId == tenantId && row.ActorUserId == ownerId && row.ProjectKey == projectKey &&
+                    row.RequestId == request.RequestId, ct);
+                if (original is not null)
+                {
+                    if (original.SkillId != request.SkillId || original.DefinitionId != request.DefinitionId ||
+                        original.PreviousDefinitionRevision != request.ExpectedDefinitionRevision)
+                        throw new SkillCanonicalTagAssignmentConflictException(SkillCanonicalTagAssignmentConflicts.RequestIdentityMismatch);
+
+                    return ToReceipt(original, replayed: true);
+                }
+
+                if (definition.Revision != request.ExpectedDefinitionRevision)
+                    throw new SkillCanonicalTagAssignmentConflictException(
+                        SkillCanonicalTagAssignmentConflicts.StaleDefinitionRevision, definition.Revision);
+                if (definition.Status != CanonicalTagStatus.Active)
+                    throw new SkillCanonicalTagAssignmentConflictException(SkillCanonicalTagAssignmentConflicts.InactiveDefinition);
+                if (definition.Revision == long.MaxValue)
+                    throw new SkillCanonicalTagAssignmentConflictException(SkillCanonicalTagAssignmentConflicts.DefinitionRevisionLimit);
+
+                var resourceId = request.SkillId.ToString("D");
+                var existingStatus = await dbContext.CanonicalTagBindings.AsNoTracking().Where(row =>
+                    row.TenantId == tenantId && row.OwnerUserId == ownerId && row.DefinitionId == definition.Id &&
+                    ProjectContext.Matches(row.ProjectId, project) && row.ResourceType == "Skill" && row.ResourceId == resourceId)
+                    .Select(row => row.Status).SingleOrDefaultAsync(ct);
+                if (existingStatus is not null)
+                    throw new SkillCanonicalTagAssignmentConflictException(existingStatus == "Active"
+                        ? SkillCanonicalTagAssignmentConflicts.AlreadyAssigned : SkillCanonicalTagAssignmentConflicts.HistoricalBinding);
+
+                var now = clock.UtcNow;
+                now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
+                var binding = new CanonicalTagBinding
+                {
+                    TenantId = tenantId,
+                    OwnerUserId = ownerId,
+                    DefinitionId = definition.Id,
+                    ProjectId = definition.ProjectId,
+                    ResourceType = "Skill",
+                    ResourceId = resourceId,
+                    Source = "Manual",
+                    Confidence = 1m,
+                    Status = "Active",
+                    CreatedAt = now,
+                    LastValidatedAt = now
+                };
+                var audit = new SkillCanonicalTagAssignmentAudit
+                {
+                    TenantId = tenantId,
+                    ActorUserId = ownerId,
+                    ProjectId = definition.ProjectId,
+                    ProjectKey = projectKey,
+                    SkillId = request.SkillId,
+                    DefinitionId = definition.Id,
+                    BindingId = binding.Id,
+                    RequestId = request.RequestId,
+                    PreviousDefinitionRevision = definition.Revision,
+                    DefinitionRevision = definition.Revision + 1,
+                    AssignedAt = now
+                };
+                binding.EvidenceRef = $"skill-tag-assignment:{audit.Id:D}";
+
+                // Bump the existing concurrency token so a retained writer's stale merge/lifecycle update cannot commit.
+                definition.Revision = audit.DefinitionRevision;
+                definition.UpdatedAt = now;
+                dbContext.CanonicalTagBindings.Add(binding);
+                dbContext.SkillCanonicalTagAssignmentAudits.Add(audit);
+                await dbContext.SaveChangesAsync(ct);
+                return ToReceipt(audit, replayed: false);
+            }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new SkillCanonicalTagAssignmentConflictException(SkillCanonicalTagAssignmentConflicts.StaleDefinitionRevision);
+        }
+    }
+
+    private static string Validate(SkillCanonicalTagAssignmentRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var project = request.ProjectId?.Trim();
+        if (string.IsNullOrEmpty(project) || project.Length > 200 || project.Any(char.IsControl) ||
+            project == ProjectContext.AllProjectIdsSentinel || ProjectContext.IsShared(project) || ProjectContext.IsUser(project) ||
+            ProjectContext.Matches(project, ProjectContext.DefaultProjectId) || request.SkillId == Guid.Empty || request.DefinitionId == Guid.Empty ||
+            request.ExpectedDefinitionRevision <= 0 || request.RequestId is not { Length: >= 1 and <= 128 } ||
+            request.RequestId.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '.' and not '-' and not '_'))
+            throw new ArgumentException("A valid scoped Skill canonical tag assignment is required.");
+
+        return project;
+    }
+
+    private static KeyNotFoundException Unavailable() => new("The Skill canonical tag target is not available.");
+
+    private static SkillCanonicalTagAssignmentReceipt ToReceipt(SkillCanonicalTagAssignmentAudit audit, bool replayed)
+        => new(audit.Id, audit.SkillId, audit.ProjectId, audit.DefinitionId, audit.BindingId, audit.RequestId,
+            audit.PreviousDefinitionRevision, audit.DefinitionRevision, audit.AssignedAt, replayed);
+}
