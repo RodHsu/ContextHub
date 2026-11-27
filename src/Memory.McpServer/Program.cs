@@ -513,8 +513,23 @@ projectInformation.RequireAuthIfEnabled(requireAuthentication);
 projectInformation.MapGet("/", async (bool? includeInactive, IProjectInformationService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.ListAsync(includeInactive ?? false, cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
-projectInformation.MapGet("/{projectId}", async (string projectId, IProjectInformationService service, CancellationToken cancellationToken) =>
+projectInformation.MapGet("/{projectId}", async (string projectId, bool? includeWorkItemCounts, IProjectInformationService service,
+    HttpContext context, CancellationToken cancellationToken) =>
 {
+    if (includeWorkItemCounts is true)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var summary = await service.GetWithWorkItemCountsAsync(projectId, cancellationToken);
+            return summary is null ? Results.NotFound() : Results.Ok(summary);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Results.NotFound();
+        }
+    }
+
     var result = await service.GetAsync(projectId, cancellationToken);
     return result is null ? Results.NotFound() : Results.Ok(result);
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);

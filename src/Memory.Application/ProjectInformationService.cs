@@ -22,13 +22,44 @@ public sealed class ProjectInformationService(
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
         ActorAuthorization.EnsureProjectAllowed(actor, normalizedProjectId, write: false);
 
-        var item = await dbContext.MemoryItems.AsNoTracking()
-            .Where(x => Memory.Application.ProjectContext.Matches(x.ProjectId, normalizedProjectId) && x.ExternalKey == ExternalKey)
-            .Where(x => !actor.HasUser || (x.TenantId == actor.TenantId && (actor.IsServiceActor || x.OwnerUserId == actor.UserId)))
-            .FirstOrDefaultAsync(cancellationToken);
+        var item = await ReadableInformation(normalizedProjectId, actor).FirstOrDefaultAsync(cancellationToken);
 
         return item is null ? null : Map(item);
     }
+
+    public async Task<ProjectInformationWorkItemCountsResult?> GetWithWorkItemCountsAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var actor = actorAccessor.Current;
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+        if (string.IsNullOrWhiteSpace(projectId)) return null;
+
+        var project = ProjectContext.Normalize(projectId);
+        if (project == ProjectContext.AllProjectIdsSentinel || ProjectContext.Matches(project, ProjectContext.DefaultProjectId) ||
+            ProjectContext.IsShared(project) || ProjectContext.IsUser(project)) return null;
+
+        ActorAuthorization.EnsureProjectAllowed(actor, project, write: false);
+        var eligible = ProjectWorkItemService.ApplyActorScope(dbContext.ProjectWorkItems.AsNoTracking(), actor)
+            .Where(item => ProjectContext.Matches(item.ProjectId, project) && item.ArchivedAt == null &&
+                item.Status != ProjectWorkItemStatus.Cancelled);
+        var current = await ReadableInformation(project, actor)
+            .Where(item => item.Status != MemoryStatus.Archived)
+            .Select(information => new
+            {
+                Information = information,
+                Completed = eligible.LongCount(item => item.Status == ProjectWorkItemStatus.Completed),
+                Eligible = eligible.LongCount()
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (current is null) return null;
+
+        var mapped = Map(current.Information);
+        return mapped.IsArchived ? null : new(mapped, new(current.Completed, current.Eligible));
+    }
+
+    private IQueryable<MemoryItem> ReadableInformation(string projectId, ContextHubRequestActor actor)
+        => dbContext.MemoryItems.AsNoTracking()
+            .Where(item => ProjectContext.Matches(item.ProjectId, projectId) && item.ExternalKey == ExternalKey)
+            .Where(item => !actor.HasUser || (item.TenantId == actor.TenantId && (actor.IsServiceActor || item.OwnerUserId == actor.UserId)));
 
     public Task<ProjectInformationResult> UpsertAsync(ProjectInformationUpdateRequest request, CancellationToken cancellationToken)
         => UpsertCoreAsync(request, allowInteractiveDisplayNameUpdate: true, cancellationToken);
