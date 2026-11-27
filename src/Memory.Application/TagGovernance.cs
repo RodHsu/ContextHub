@@ -184,6 +184,8 @@ public sealed class CanonicalTagGovernanceService(
         {
             var actor = RequireActor(SecurityScopes.SecurityManage);
             var normalized = ProjectContext.Normalize(projectId);
+            ActorAuthorization.EnsureProjectAllowed(actor, normalized, write: true);
+            await CanonicalTagMutationAuthority.LockAsync(dbContext, actor.TenantId!.Value, normalized, ct);
             var (source, target) = await LoadDefinitionsAsync(normalized, sourceId, targetId, actor, ct);
             if (source.Revision != expectedSourceRevision) throw new DbUpdateConcurrencyException("Canonical tag revision conflict; reload before retrying.");
             if (source.Status != CanonicalTagStatus.Active || target.Status != CanonicalTagStatus.Active) throw new InvalidOperationException("Only active canonical tags can be merged.");
@@ -283,12 +285,23 @@ public sealed class CanonicalTagGovernanceService(
         return new(sourceId, candidates, total);
     }
 
-    public async Task ApplyLifecycleAsync(string projectId, CanonicalTagLifecycleRequest request, CancellationToken cancellationToken)
+    public Task ApplyLifecycleAsync(string projectId, CanonicalTagLifecycleRequest request, CancellationToken cancellationToken)
     {
         var actor = RequireActor(SecurityScopes.SecurityManage);
         var normalized = ProjectContext.Normalize(projectId);
         ActorAuthorization.EnsureProjectAllowed(actor, normalized, write: true);
         if (request.Kind is not CanonicalTagGovernanceProposalKind.Rename and not CanonicalTagGovernanceProposalKind.Deprecate) throw new InvalidOperationException("Only rename and deprecate lifecycle changes are supported here.");
+        return dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await CanonicalTagMutationAuthority.LockAsync(dbContext, actor.TenantId!.Value, normalized, ct);
+            await ApplyLifecycleWithinTransactionAsync(normalized, request, actor, ct);
+            return true;
+        }, cancellationToken);
+    }
+
+    private async Task ApplyLifecycleWithinTransactionAsync(string normalized, CanonicalTagLifecycleRequest request,
+        ContextHubRequestActor actor, CancellationToken cancellationToken)
+    {
         var definition = await Scope(dbContext.CanonicalTagDefinitions, actor).SingleOrDefaultAsync(x => Memory.Application.ProjectContext.Matches(x.ProjectId, normalized) && x.Id == request.DefinitionId, cancellationToken)
             ?? throw new UnauthorizedAccessException("Canonical tag is not available.");
         if (definition.Revision != request.ExpectedRevision) throw new DbUpdateConcurrencyException("Canonical tag revision conflict; reload before retrying.");

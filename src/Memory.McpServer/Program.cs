@@ -1622,6 +1622,7 @@ agentExecutions.MapPost("/{executionId:guid}/cancel", async (Guid executionId, A
 
 var skills = app.MapGroup("/api/skills");
 skills.RequireAuthIfEnabled(requireAuthentication);
+skills.MapSkillCanonicalTagAssignment(requireAuthentication);
 skills.MapGet(string.Empty, async (string? projectId, bool? includeArchived, ISkillService service, CancellationToken cancellationToken)
     => Results.Ok(await service.ListAsync(projectId, includeArchived ?? false, cancellationToken)));
 skills.MapGet("/{skillId:guid}", async (Guid skillId, ISkillService service, CancellationToken cancellationToken)
