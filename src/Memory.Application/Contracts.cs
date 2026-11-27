@@ -301,6 +301,12 @@ public sealed record ProjectInformationListItem(
     ProjectInformationResult Information,
     int ItemCount);
 
+public sealed record ProjectWorkItemCounts(long Completed, long Eligible);
+
+public sealed record ProjectInformationWorkItemCountsResult(
+    ProjectInformationResult Information,
+    ProjectWorkItemCounts WorkItemCounts);
+
 public sealed record WorkingContextCitation(
     Guid MemoryId,
     Guid? ChunkId,
@@ -2385,6 +2391,7 @@ public interface ISuggestedActionReconciliationService
 public interface IProjectInformationService
 {
     Task<ProjectInformationResult?> GetAsync(string projectId, CancellationToken cancellationToken);
+    Task<ProjectInformationWorkItemCountsResult?> GetWithWorkItemCountsAsync(string projectId, CancellationToken cancellationToken);
     Task<ProjectInformationResult> UpsertAsync(ProjectInformationUpdateRequest request, CancellationToken cancellationToken);
     Task<ProjectInformationResult> UpdateFromAgentAsync(ProjectInformationAgentUpdateRequest request, CancellationToken cancellationToken);
     Task<ProjectInformationResult> UpdateLifecycleAsync(ProjectLifecycleUpdateRequest request, CancellationToken cancellationToken);

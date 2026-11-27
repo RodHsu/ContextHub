@@ -160,7 +160,7 @@ public sealed class ProjectWorkItemService(
         return receipt.Result with { EditReceipt = WorkItemEditReceiptMetadata.From(receipt) };
     }
 
-    private static IQueryable<ProjectWorkItem> ApplyActorScope(IQueryable<ProjectWorkItem> query, ContextHubRequestActor actor)
+    internal static IQueryable<ProjectWorkItem> ApplyActorScope(IQueryable<ProjectWorkItem> query, ContextHubRequestActor actor)
         => !actor.HasUser ? query : actor.IsServiceActor
             ? query.Where(x => x.TenantId == actor.TenantId)
             : query.Where(x => x.TenantId == actor.TenantId && x.OwnerUserId == actor.UserId);
