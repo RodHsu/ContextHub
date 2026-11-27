@@ -2613,6 +2613,7 @@ public static class DependencyInjection
         services.AddScoped<IPlatformFoundationStore, PlatformFoundationStore>();
         services.AddScoped<IManagedTransferService, ManagedTransferService>();
         services.AddScoped<IManagedFileDownloadService, ManagedFileDownloadService>();
+        services.AddScoped<IManagedFileUploadAdmissionService, ManagedFileUploadAdmissionService>();
         services.AddScoped<IManagedObjectReconciliationService, ManagedObjectReconciliationService>();
         services.AddScoped<IManagedFileService, ManagedFileService>();
         services.AddScoped<IManagedFileReadService, ManagedFileReadService>();

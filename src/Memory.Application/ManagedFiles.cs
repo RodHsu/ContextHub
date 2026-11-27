@@ -774,7 +774,7 @@ public sealed class ManagedFileService(
             Confidence = Math.Clamp(finding.Confidence, 0m, 1m)
         };
 
-    private static string NormalizeFileName(string value)
+    internal static string NormalizeFileName(string value)
         => value.Trim().Normalize(NormalizationForm.FormKC).ToLowerInvariant();
 
     private static string NormalizeContentType(string value)
