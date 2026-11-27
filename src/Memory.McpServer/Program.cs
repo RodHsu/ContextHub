@@ -2234,6 +2234,7 @@ transfers.MapDelete("/{sessionId:guid}", async (Guid sessionId, IManagedTransfer
 
 var files = app.MapGroup("/api/files");
 files.MapLogicalFileDownloadEndpoints(requireAuthentication);
+files.MapManagedFileUploadAdmission(requireAuthentication);
 files.RequireAuthIfEnabled(requireAuthentication);
 files.MapFileMetadataReadEndpoints(requireAuthentication);
 files.MapFileDisclosureReadEndpoints(requireAuthentication);
