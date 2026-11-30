@@ -75,6 +75,7 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
     public DbSet<CanonicalTagAlias> CanonicalTagAliases => Set<CanonicalTagAlias>();
     public DbSet<CanonicalTagRelation> CanonicalTagRelations => Set<CanonicalTagRelation>();
     public DbSet<CanonicalTagBinding> CanonicalTagBindings => Set<CanonicalTagBinding>();
+    public DbSet<SkillCanonicalTagAssignmentAudit> SkillCanonicalTagAssignmentAudits => Set<SkillCanonicalTagAssignmentAudit>();
     public DbSet<CanonicalTagSuggestion> CanonicalTagSuggestions => Set<CanonicalTagSuggestion>();
     public DbSet<ManagedObject> ManagedObjects => Set<ManagedObject>();
     public DbSet<ManagedObjectChunk> ManagedObjectChunks => Set<ManagedObjectChunk>();
@@ -344,6 +345,18 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
             FOR NO KEY UPDATE
             """).AsNoTracking().Select(insight => insight.Id).ToListAsync(cancellationToken);
         return locked.Count == 2;
+    }
+
+    public async Task<bool> LockOwnedActiveSkillAsync(Guid tenantId, Guid ownerId, Guid skillId, CancellationToken cancellationToken)
+    {
+        if (!Database.IsNpgsql() || Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Skill tag assignment requires a PostgreSQL transaction.");
+
+        return await Skills.FromSqlInterpolated($"""
+            SELECT * FROM skills
+            WHERE id = {skillId} AND tenant_id = {tenantId} AND owner_user_id = {ownerId} AND archived_at IS NULL
+            FOR NO KEY UPDATE
+            """).AsNoTracking().Select(skill => (Guid?)skill.Id).SingleOrDefaultAsync(cancellationToken) is not null;
     }
 
     public async Task<T> ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken = default)

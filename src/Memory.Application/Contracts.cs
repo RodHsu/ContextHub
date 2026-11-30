@@ -301,6 +301,12 @@ public sealed record ProjectInformationListItem(
     ProjectInformationResult Information,
     int ItemCount);
 
+public sealed record ProjectWorkItemCounts(long Completed, long Eligible);
+
+public sealed record ProjectInformationWorkItemCountsResult(
+    ProjectInformationResult Information,
+    ProjectWorkItemCounts WorkItemCounts);
+
 public sealed record WorkingContextCitation(
     Guid MemoryId,
     Guid? ChunkId,
@@ -2124,6 +2130,7 @@ public interface IApplicationDbContext
     DbSet<CanonicalTagAlias> CanonicalTagAliases => throw new NotSupportedException();
     DbSet<CanonicalTagRelation> CanonicalTagRelations => throw new NotSupportedException();
     DbSet<CanonicalTagBinding> CanonicalTagBindings => throw new NotSupportedException();
+    DbSet<SkillCanonicalTagAssignmentAudit> SkillCanonicalTagAssignmentAudits => throw new NotSupportedException();
     DbSet<CanonicalTagSuggestion> CanonicalTagSuggestions => throw new NotSupportedException();
     DbSet<ManagedObject> ManagedObjects => throw new NotSupportedException();
     DbSet<ManagedObjectChunk> ManagedObjectChunks => throw new NotSupportedException();
@@ -2194,6 +2201,8 @@ public interface IApplicationDbContext
     Task<IApplicationTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken = default);
     void ClearTrackedChanges();
     Task AcquireTransactionLockAsync(string lockKey, CancellationToken cancellationToken = default);
+    Task<bool> LockOwnedActiveSkillAsync(Guid tenantId, Guid ownerId, Guid skillId, CancellationToken cancellationToken)
+        => throw new NotSupportedException();
     Task<EffectiveRightsAuthoritySnapshot> ReadEffectiveRightsAuthorityAsync(
         string projectId, string principalId, IReadOnlyList<string> rights, Guid? tenantId, Guid? ownerUserId,
         CancellationToken cancellationToken)
@@ -2382,6 +2391,7 @@ public interface ISuggestedActionReconciliationService
 public interface IProjectInformationService
 {
     Task<ProjectInformationResult?> GetAsync(string projectId, CancellationToken cancellationToken);
+    Task<ProjectInformationWorkItemCountsResult?> GetWithWorkItemCountsAsync(string projectId, CancellationToken cancellationToken);
     Task<ProjectInformationResult> UpsertAsync(ProjectInformationUpdateRequest request, CancellationToken cancellationToken);
     Task<ProjectInformationResult> UpdateFromAgentAsync(ProjectInformationAgentUpdateRequest request, CancellationToken cancellationToken);
     Task<ProjectInformationResult> UpdateLifecycleAsync(ProjectLifecycleUpdateRequest request, CancellationToken cancellationToken);

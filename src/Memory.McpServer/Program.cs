@@ -513,8 +513,23 @@ projectInformation.RequireAuthIfEnabled(requireAuthentication);
 projectInformation.MapGet("/", async (bool? includeInactive, IProjectInformationService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.ListAsync(includeInactive ?? false, cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
-projectInformation.MapGet("/{projectId}", async (string projectId, IProjectInformationService service, CancellationToken cancellationToken) =>
+projectInformation.MapGet("/{projectId}", async (string projectId, bool? includeWorkItemCounts, IProjectInformationService service,
+    HttpContext context, CancellationToken cancellationToken) =>
 {
+    if (includeWorkItemCounts is true)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var summary = await service.GetWithWorkItemCountsAsync(projectId, cancellationToken);
+            return summary is null ? Results.NotFound() : Results.Ok(summary);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Results.NotFound();
+        }
+    }
+
     var result = await service.GetAsync(projectId, cancellationToken);
     return result is null ? Results.NotFound() : Results.Ok(result);
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
@@ -1622,6 +1637,7 @@ agentExecutions.MapPost("/{executionId:guid}/cancel", async (Guid executionId, A
 
 var skills = app.MapGroup("/api/skills");
 skills.RequireAuthIfEnabled(requireAuthentication);
+skills.MapSkillCanonicalTagAssignment(requireAuthentication);
 skills.MapGet(string.Empty, async (string? projectId, bool? includeArchived, ISkillService service, CancellationToken cancellationToken)
     => Results.Ok(await service.ListAsync(projectId, includeArchived ?? false, cancellationToken)));
 skills.MapGet("/{skillId:guid}", async (Guid skillId, ISkillService service, CancellationToken cancellationToken)
@@ -2234,6 +2250,7 @@ transfers.MapDelete("/{sessionId:guid}", async (Guid sessionId, IManagedTransfer
 
 var files = app.MapGroup("/api/files");
 files.MapLogicalFileDownloadEndpoints(requireAuthentication);
+files.MapManagedFileUploadAdmission(requireAuthentication);
 files.RequireAuthIfEnabled(requireAuthentication);
 files.MapFileMetadataReadEndpoints(requireAuthentication);
 files.MapFileDisclosureReadEndpoints(requireAuthentication);

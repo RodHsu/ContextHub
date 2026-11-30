@@ -64,14 +64,19 @@ public sealed partial class DashboardBrowserUiTests
         await scope.SelectOptionAsync("dashboard-test-transient");
         await Expect(page.Locator(".domain-list-panel tbody tr")).ToHaveCountAsync(2);
         await page.GetByRole(AriaRole.Button, new() { Name = "刷新", Exact = true }).ClickAsync();
-        await Expect(page.Locator(".dashboard-async-state-degraded")).ToBeVisibleAsync();
+        var degradedInventory = page.Locator(".dashboard-async-state-degraded")
+            .Filter(new() { Has = page.GetByText("顯示上次成功資料", new() { Exact = true }) });
+        await Expect(degradedInventory).ToBeVisibleAsync();
         await Expect(page.Locator(".domain-list-panel tbody tr")).ToHaveCountAsync(2);
         await Expect(page.Locator(".domain-detail-panel .definition-grid dd").First).ToHaveTextAsync("dashboard-test-transient");
         await Expect(page.Locator(".rights-list")).ToHaveCountAsync(0);
         await Expect(page.Locator(".dashboard-async-state-permission")).ToHaveCountAsync(0);
 
         await scope.SelectOptionAsync("dashboard-test-unavailable");
-        await Expect(page.Locator(".dashboard-async-state-error")).ToBeVisibleAsync();
+        var inventoryErrorTitle = route == "/files" ? "無法載入受管檔案" : "無法載入 Secrets";
+        var unavailableInventory = page.Locator(".dashboard-async-state-error")
+            .Filter(new() { Has = page.GetByText(inventoryErrorTitle, new() { Exact = true }) });
+        await Expect(unavailableInventory).ToBeVisibleAsync();
         await Expect(page.Locator(".domain-list-panel, .domain-detail-panel, .rights-list")).ToHaveCountAsync(0);
         await Expect(page.Locator(".dashboard-async-state-degraded, .dashboard-async-state-empty")).ToHaveCountAsync(0);
     }

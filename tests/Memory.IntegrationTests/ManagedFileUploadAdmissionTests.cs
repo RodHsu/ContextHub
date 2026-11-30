@@ -1,0 +1,256 @@
+using System.Security.Cryptography;
+using FluentAssertions;
+using Memory.Application;
+using Memory.Domain;
+using Memory.Infrastructure;
+using Memory.Tests.Shared;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+
+namespace Memory.IntegrationTests;
+
+public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
+{
+    [DockerRequiredFact]
+    public async Task Admission_discloses_only_ready_owned_matches_with_both_effective_rights_before_wrapping_or_writing()
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var accessor = services.GetRequiredService<IRequestActorAccessor>();
+        var actor = await ReadActorAsync(db);
+        var project = "admission-" + Guid.NewGuid().ToString("N");
+        var adjacent = project + "-adjacent";
+        accessor.Current = actor with { AllowedProjectIds = [project, adjacent] };
+        var (version, content) = await SeedFileAsync(db, actor, project);
+        var keys = new CountingKeys();
+        var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+        var admission = CreateAdmission(services, keys);
+        var request = Request(project, content.PlaintextSha256!);
+
+        var metadataRule = Guid.NewGuid();
+        var downloadRule = Guid.NewGuid();
+        await SetRightAsync("metadata", AuthorizationEffect.Allow, metadataRule, 0);
+        await SetRightAsync("download", AuthorizationEffect.Allow, downloadRule, 0);
+        var exact = await admission.AdmitAsync(request with { ProjectId = project.ToUpperInvariant(), FileName = "  ＦＩＸＴＵＲＥ.txt " }, default);
+        exact.Should().Be(new ManagedFileUploadAdmissionResult(ManagedFileUploadAdmissionOutcome.ExactDuplicate, version.FileAssetId, version.Id));
+        var alternate = await admission.AdmitAsync(request with { FileName = "other.txt", IdempotencyKey = NewIdentity() }, default);
+        alternate.Should().Be(new ManagedFileUploadAdmissionResult(ManagedFileUploadAdmissionOutcome.RequiresSemanticPurposeDecision));
+        (await db.ManagedTransferSessions.CountAsync(row => row.ProjectId == project)).Should().Be(0);
+        (await db.ManagedObjects.CountAsync(row => row.ProjectId == project)).Should().Be(1);
+        keys.WrapCount.Should().Be(0);
+
+        await SetRightAsync("metadata", AuthorizationEffect.Deny, metadataRule, 1);
+        await AssertUploadAsync(request);
+        await SetRightAsync("metadata", AuthorizationEffect.Allow, metadataRule, 2);
+        await SetRightAsync("download", AuthorizationEffect.Deny, downloadRule, 1);
+        await AssertUploadAsync(request);
+        await SetRightAsync("download", AuthorizationEffect.Allow, downloadRule, 2);
+
+        version.Classification = FileClassification.Quarantined;
+        version.Lifecycle = FileVersionLifecycle.Quarantined;
+        version.ClassificationRevision++;
+        await db.SaveChangesAsync();
+        await AssertUploadAsync(request);
+        version.Classification = FileClassification.Normal;
+        version.Lifecycle = FileVersionLifecycle.Ready;
+        version.NeedsRescan = true;
+        version.ClassificationRevision++;
+        await db.SaveChangesAsync();
+        await AssertUploadAsync(request);
+        version.NeedsRescan = false;
+        version.ClassificationRevision++;
+        await db.SaveChangesAsync();
+
+        await AssertUploadAsync(request with { PlaintextLength = 17 });
+        await AssertUploadAsync(request with { PlaintextSha256 = NewDigest() });
+        await AssertUploadAsync(request with { ProjectId = adjacent });
+        var foreignOwner = await AddActorAsync(db, actor, actor.TenantId!.Value);
+        accessor.Current = foreignOwner;
+        await AssertUploadAsync(request);
+        var foreignTenant = new Tenant { Slug = NewIdentity(), DisplayName = "Fixture", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
+        db.Tenants.Add(foreignTenant);
+        await db.SaveChangesAsync();
+        accessor.Current = await AddActorAsync(db, actor, foreignTenant.Id);
+        await AssertUploadAsync(request);
+        accessor.Current = actor with { Scopes = [SecurityScopes.MemoryWrite] };
+        await AssertUploadAsync(request);
+        accessor.Current = actor with { AllowedProjectIds = [adjacent] };
+        var inaccessible = () => admission.AdmitAsync(request with { IdempotencyKey = NewIdentity() }, default);
+        await inaccessible.Should().ThrowAsync<UnauthorizedAccessException>();
+        (await db.ManagedObjectChunks.CountAsync(chunk => chunk.ManagedObjectId == content.Id)).Should().Be(0);
+        (await db.FileVersions.CountAsync(row => row.FileAssetId == version.FileAssetId)).Should().Be(1);
+
+        Task<AuthorizationRule> SetRightAsync(string right, AuthorizationEffect effect, Guid id, long revision)
+            => foundation.UpsertExplicitGrantAsync(new(id, project, actor.UserId!.Value.ToString("D"), right, effect,
+                "fixture", revision, "File", version.FileAssetId.ToString("D")), default);
+
+        async Task AssertUploadAsync(AdmitManagedFileUploadRequest command)
+        {
+            var before = keys.WrapCount;
+            var output = await admission.AdmitAsync(command with { IdempotencyKey = NewIdentity() }, default);
+            output.Outcome.Should().Be(ManagedFileUploadAdmissionOutcome.UploadRequired);
+            output.FileId.Should().BeNull();
+            output.FileVersionId.Should().BeNull();
+            output.Upload.Should().NotBeNull();
+            output.Upload!.Operation.Should().Be(ManagedTransferOperation.Upload);
+            output.Upload.Object.ObjectId.Should().NotBe(content.Id);
+            output.Upload.ResourcePath.Should().StartWith("/api/transfers/");
+            keys.WrapCount.Should().Be(before + 1);
+            (await db.ManagedObjectChunks.CountAsync(chunk => chunk.ManagedObjectId == output.Upload.Object.ObjectId)).Should().Be(0);
+        }
+    }
+
+    [DockerRequiredFact]
+    public async Task Concurrent_scoped_identity_consumes_once_and_never_replays_a_transfer_bearer()
+    {
+        using var outer = environment.GetFactory().Services.CreateScope();
+        var db = outer.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var actor = await ReadActorAsync(db);
+        var project = "admission-race-" + NewIdentity();
+        var request = Request(project, NewDigest());
+        var keys = new CountingKeys();
+
+        var results = await Task.WhenAll(AdmitInScopeAsync(request), AdmitInScopeAsync(request with
+        {
+            ProjectId = project.ToUpperInvariant(),
+            FileName = "alternate.txt",
+            Purpose = "alternate purpose"
+        }));
+
+        results.OfType<ManagedFileUploadAdmissionResult>().Single().Outcome.Should().Be(ManagedFileUploadAdmissionOutcome.UploadRequired);
+        results.OfType<ManagedFileUploadAdmissionConsumedException>().Should().ContainSingle();
+        keys.WrapCount.Should().Be(1);
+        (await db.ManagedTransferSessions.CountAsync(row => ProjectContext.Matches(row.ProjectId, project))).Should().Be(1);
+
+        var adjacent = await AdmitInScopeAsync(request with { ProjectId = project + "-adjacent" });
+        adjacent.Should().BeOfType<ManagedFileUploadAdmissionResult>().Which.Outcome.Should().Be(ManagedFileUploadAdmissionOutcome.UploadRequired);
+
+        async Task<object> AdmitInScopeAsync(AdmitManagedFileUploadRequest command)
+        {
+            using var scope = environment.GetFactory().Services.CreateScope();
+            scope.ServiceProvider.GetRequiredService<IRequestActorAccessor>().Current = actor;
+            try { return await CreateAdmission(scope.ServiceProvider, keys).AdmitAsync(command, default); }
+            catch (ManagedFileUploadAdmissionConsumedException exception) { return exception; }
+        }
+    }
+
+    private static IManagedFileUploadAdmissionService CreateAdmission(IServiceProvider services, CountingKeys keys)
+    {
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var actor = services.GetRequiredService<IRequestActorAccessor>();
+        var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+        var options = Options.Create(new ManagedTransferOptions());
+        var transfers = new ManagedTransferService(db, actor, services.GetRequiredService<IClock>(), new NoBinaryAccess(), keys, foundation, options);
+        return new ManagedFileUploadAdmissionService(db, actor, foundation, transfers, options);
+    }
+
+    private static async Task<ContextHubRequestActor> ReadActorAsync(MemoryDbContext db)
+    {
+        var user = await db.TenantUsers.AsNoTracking().SingleAsync(row => row.Username == "contract-test-admin");
+        return new(user.TenantId, user.Id, user.Username, user.Role,
+            [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite, SecurityScopes.SecurityManage], [], true);
+    }
+
+    private static async Task<ContextHubRequestActor> AddActorAsync(MemoryDbContext db, ContextHubRequestActor template, Guid tenantId)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var username = NewIdentity();
+        var user = new TenantUser
+        {
+            TenantId = tenantId,
+            Username = username,
+            Email = username + "@example.test",
+            DisplayName = "Fixture",
+            Role = TenantUserRole.Admin,
+            PasswordHash = "fixture-only",
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.TenantUsers.Add(user);
+        await db.SaveChangesAsync();
+        return template with { TenantId = tenantId, UserId = user.Id, Username = username, Role = user.Role };
+    }
+
+    private static async Task<(FileVersion Version, ManagedObject Content)> SeedFileAsync(MemoryDbContext db, ContextHubRequestActor actor, string project)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var content = new ManagedObject
+        {
+            TenantId = actor.TenantId,
+            OwnerUserId = actor.UserId,
+            ProjectId = project,
+            State = ManagedObjectState.Ready,
+            StorageId = NewDigest(),
+            PlaintextSha256 = NewDigest(),
+            PlaintextLength = 16,
+            ChunkSize = 65536,
+            ChunkCount = 1,
+            KeyId = "fixture",
+            WrappedDek = new byte[32],
+            WrapNonce = new byte[12],
+            WrapTag = new byte[16],
+            StagedUntil = now.AddHours(1),
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        var file = new FileAsset
+        {
+            TenantId = actor.TenantId,
+            OwnerUserId = actor.UserId,
+            ProjectId = project,
+            State = FileAssetState.Active,
+            LogicalFileName = "fixture.txt",
+            NormalizedFileName = "fixture.txt",
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        var version = new FileVersion
+        {
+            FileAsset = file,
+            ManagedObject = content,
+            VersionNumber = 1,
+            ContentSha256 = content.PlaintextSha256,
+            DeduplicationScopeKey = NewDigest(),
+            Lifecycle = FileVersionLifecycle.Ready,
+            Classification = FileClassification.Normal,
+            LastScanAt = now,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.FileVersions.Add(version);
+        await db.SaveChangesAsync();
+        return (version, content);
+    }
+
+    private static AdmitManagedFileUploadRequest Request(string project, string digest)
+        => new(project, "fixture.txt", digest, 16, "synthetic purpose", NewIdentity());
+
+    private static string NewIdentity() => Guid.NewGuid().ToString("N");
+
+    private static string NewDigest() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+
+    private sealed class CountingKeys : IManagedFileKeyAuthority
+    {
+        private int wrapCount;
+        public int WrapCount => Volatile.Read(ref wrapCount);
+
+        public WrappedManagedKey Wrap(Guid objectId, int generation, ReadOnlySpan<byte> plaintextKey)
+        {
+            Interlocked.Increment(ref wrapCount);
+            return new("fixture", new byte[32], new byte[12], new byte[16]);
+        }
+
+        public byte[] Unwrap(Guid objectId, int generation, WrappedManagedKey wrappedKey) => throw new NotSupportedException();
+        public WrappedManagedKey Rewrap(Guid objectId, int generation, WrappedManagedKey wrappedKey) => throw new NotSupportedException();
+    }
+
+    private sealed class NoBinaryAccess : IManagedObjectStore
+    {
+        public Task PutChunkAsync(string storageId, int chunkIndex, ReadOnlyMemory<byte> ciphertext, CancellationToken ct) => throw new NotSupportedException();
+        public Task<int> ReadChunkAsync(string storageId, int chunkIndex, Memory<byte> destination, CancellationToken ct) => throw new NotSupportedException();
+        public Task<bool> ChunkExistsAsync(string storageId, int chunkIndex, CancellationToken ct) => throw new NotSupportedException();
+        public Task DeleteObjectAsync(string storageId, CancellationToken ct) => throw new NotSupportedException();
+    }
+}
