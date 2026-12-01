@@ -286,6 +286,35 @@ public sealed class FileSystemManagedObjectStore(IOptions<ManagedObjectStorageOp
     }
 }
 
+public sealed class ManagedObjectReclaimHostedService(
+    IManagedObjectReclaimReconciler reconciler,
+    IOptions<ManagedTransferOptions> options,
+    ILogger<ManagedObjectReclaimHostedService> logger) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        if (!options.Value.DurablePhysicalReclamationEnabled) return;
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(Math.Clamp(options.Value.ReconciliationIntervalMinutes, 5, 1440)));
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            try
+            {
+                var result = await reconciler.RunAsync(stoppingToken);
+                logger.LogInformation("Managed object reclaim checked {Checked}; completed {Completed}; deferred {Deferred}; failed {Failed}.",
+                    result.Checked, result.Completed, result.Deferred, result.Failed);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                logger.LogError(exception, "Managed object reclaim batch failed closed.");
+            }
+        }
+    }
+}
+
 public sealed class ManagedObjectReconciliationHostedService(
     IServiceScopeFactory scopeFactory,
     IOptions<ManagedTransferOptions> options,

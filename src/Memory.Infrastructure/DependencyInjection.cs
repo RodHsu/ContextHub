@@ -112,6 +112,11 @@ public static class DependencyInjection
         services.AddSingleton<ISshBoundSigner, RsaSshBoundSigner>();
         if (string.Equals(serviceName, "worker", StringComparison.OrdinalIgnoreCase))
         {
+            services.AddOptions<ManagedTransferOptions>()
+                .Validate(options => !options.LegacyPhysicalReclamationEnabled || !options.DurablePhysicalReclamationEnabled,
+                    "Legacy and durable managed object reclamation cannot run together.")
+                .ValidateOnStart();
+            services.AddHostedService<ManagedObjectReclaimHostedService>();
             services.AddHostedService<ManagedObjectReconciliationHostedService>();
             services.AddHostedService<ManagedFileReconciliationHostedService>();
             services.AddHostedService<SecretReconciliationHostedService>();

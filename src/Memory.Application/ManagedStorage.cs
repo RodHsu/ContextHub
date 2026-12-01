@@ -19,6 +19,7 @@ public sealed class ManagedTransferOptions
     public long MaxBytesPerSecond { get; set; } = 32L * 1024 * 1024;
     public int ReconciliationIntervalMinutes { get; set; } = 30;
     public bool LegacyPhysicalReclamationEnabled { get; set; } = true;
+    public bool DurablePhysicalReclamationEnabled { get; set; }
 
     public int NormalizedChunkBytes => Math.Clamp(ChunkBytes, 64 * 1024, 16 * 1024 * 1024);
     public long NormalizedMaxObjectBytes => Math.Clamp(MaxObjectBytes, NormalizedChunkBytes, 5L * 1024 * 1024 * 1024 * 1024);
