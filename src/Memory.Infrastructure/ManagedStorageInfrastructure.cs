@@ -165,6 +165,7 @@ public sealed class FileSystemManagedObjectStore(IOptions<ManagedObjectStorageOp
 
     public async Task<int> ReadChunkAsync(ManagedChunkAddress address, Memory<byte> destination, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var path = ResolveChunkPath(address, createDirectory: false);
         try
         {
@@ -176,14 +177,16 @@ public sealed class FileSystemManagedObjectStore(IOptions<ManagedObjectStorageOp
                 if (read == 0) break;
                 total += read;
             }
-            if (stream.ReadByte() != -1) throw new IOException("Managed object chunk exceeds its authenticated metadata boundary.");
+            if (stream.ReadByte() != -1) throw new CryptographicException("Managed object chunk exceeds its authenticated metadata boundary.");
             return total;
         }
-        catch (FileNotFoundException)
+        catch (DirectoryNotFoundException)
         {
-            throw;
+            EnsureStoreRootAvailable();
+            throw new FileNotFoundException("Managed object content is unavailable.");
         }
-        catch
+        catch (Exception exception) when (exception is not FileNotFoundException &&
+            exception is (IOException or UnauthorizedAccessException or System.Security.SecurityException))
         {
             throw new IOException("Managed object storage operation failed.");
         }

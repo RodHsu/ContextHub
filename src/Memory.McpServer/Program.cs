@@ -14,6 +14,7 @@ using Microsoft.Extensions.Options;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using static Memory.McpServer.ManagedTransferContentEndpoints;
 
 var builder = WebApplication.CreateBuilder(args);
 LocalDotEnvConfiguration.AddFallbacks(
@@ -2222,26 +2223,7 @@ transfers.MapPost("/{sessionId:guid}/complete", async (
         RequireTransferHeader(request, "X-Request-Id"),
         cancellationToken)));
 
-transfers.MapGet("/{sessionId:guid}/content", async (
-    Guid sessionId,
-    long offset,
-    int length,
-    HttpContext context,
-    IManagedTransferService service,
-    CancellationToken cancellationToken) =>
-{
-    context.Response.ContentType = "application/octet-stream";
-    context.Response.ContentLength = length;
-    context.Response.Headers.CacheControl = "no-store";
-    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-    await service.CopyRangeAsync(new ManagedRangeReadRequest(
-        sessionId,
-        RequireTransferHeader(context.Request, "X-ContextHub-Capability"),
-        RequireTransferRevision(context.Request),
-        RequireTransferHeader(context.Request, "X-Request-Id"),
-        offset,
-        length), context.Response.Body, cancellationToken);
-});
+transfers.MapManagedTransferContentEndpoint();
 
 transfers.MapDelete("/{sessionId:guid}", async (Guid sessionId, IManagedTransferService service, CancellationToken cancellationToken) =>
 {
@@ -2608,21 +2590,6 @@ static void SetDataSource(HttpContext httpContext, string source)
 static bool RequiresToken(PathString path)
     => path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase) ||
        path.StartsWithSegments("/mcp", StringComparison.OrdinalIgnoreCase);
-
-static string RequireTransferHeader(HttpRequest request, string name)
-{
-    var value = request.Headers[name].ToString().Trim();
-    if (string.IsNullOrWhiteSpace(value)) throw new BadHttpRequestException($"{name} is required.");
-    return value;
-}
-
-static long RequireTransferRevision(HttpRequest request)
-{
-    var value = RequireTransferHeader(request, "X-Transfer-Revision");
-    return long.TryParse(value, out var revision) && revision > 0
-        ? revision
-        : throw new BadHttpRequestException("X-Transfer-Revision must be a positive integer.");
-}
 
 static IResult FileClassificationConflict()
     => Results.Problem(title: "File classification revision is stale. Reload before retrying.",

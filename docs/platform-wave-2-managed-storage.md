@@ -24,6 +24,8 @@ The REST-only binary path is rooted at `/api/transfers`:
 - `GET /api/transfers/{sessionId}/content?offset=...&length=...` authenticates and streams only the requested logical plaintext range.
 - `DELETE /api/transfers/{sessionId}` revokes a session.
 
+An unavailable storage read before the response begins returns an uncacheable `503` problem with code `StorageUnavailable`. If bytes have already started, an unavailable read aborts the stream. An incomplete response is a failed range, and the failed read does not commit its download receipt or byte accounting.
+
 Capabilities are random bearer values; only SHA-256 hashes are persisted. The stored binding includes tenant, owner/actor, project, optional agent/execution, logical object, operation, purpose, expiry, revision, encryption generation, byte limit, sustained byte-rate limit, and concurrency limit. A bounded first-chunk/range burst is allowed, after which the persisted session rate is enforced. Database advisory locking serializes each session. Foreign, expired, revoked, stale-revision, over-limit, and mutated-replay requests fail closed.
 
 An exact retry of a committed upload chunk or completion uses the original request ID and expected revision. It returns the committed operation's revision and byte count with `replayed=true`, including after upload completion, while the original capability is still authorized and unexpired. A new upload operation requires an active session and the current revision. Download range request IDs remain single-use.

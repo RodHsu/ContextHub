@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
 using FluentAssertions;
@@ -7,6 +8,7 @@ using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -93,6 +95,136 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
     private sealed class ReconciliationClock(DateTimeOffset now) : IClock
     {
         public DateTimeOffset UtcNow { get; set; } = now;
+    }
+
+    [DockerRequiredFact]
+    public async Task Reconciliation_clears_the_last_committed_use_after_its_release_fails_and_the_lease_expires()
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var cancellationToken = deadline.Token;
+        var services = scope.ServiceProvider;
+        var verificationDb = services.GetRequiredService<MemoryDbContext>();
+        var accessor = services.GetRequiredService<IRequestActorAccessor>();
+        var owner = await verificationDb.TenantUsers.SingleAsync(user => user.Username == "contract-test-admin", cancellationToken);
+        accessor.Current = Actor(owner, interactive: true);
+        // Keep this job's time before other tests' fixture leases in the same database.
+        var clock = new ReconciliationClock(new DateTimeOffset(2019, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var fault = new ActiveUseReleaseFault();
+        await using var faultedDb = new MemoryDbContext(new DbContextOptionsBuilder<MemoryDbContext>(
+            services.GetRequiredService<DbContextOptions<MemoryDbContext>>()).AddInterceptors(fault).Options);
+        var secretService = CreateSecretService(faultedDb, accessor, new TestSecretKeyAuthority(), new AllowApproval(), clock);
+        var proof = Proof();
+        var secret = await secretService.CreateAsync(
+            new("ContextHub", $"release-fault-{Guid.NewGuid():N}", SecretKind.Opaque, proof), cancellationToken);
+        var syntheticBytes = RandomNumberGenerator.GetBytes(16);
+        SecretVersionResult version;
+        try
+        {
+            version = await secretService.AddVersionAsync(
+                new(secret.Id, syntheticBytes, secret.Revision, "fixture-version", proof), cancellationToken);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(syntheticBytes);
+        }
+        await SeedRulesAsync(verificationDb, owner, secret.Id, owner.Id.ToString("D"), SecretRight.Use, AuthorizationEffect.Allow);
+
+        const string purpose = "test:abandoned-use";
+        const string target = "https://example.test/reconciliation";
+        var lease = await secretService.CreateLeaseAsync(new(secret.Id, SecretLeaseKind.Use, purpose, target,
+            "fixture-lease", version.SecretRevision, 1, 1, TimeSpan.FromMinutes(5), null, proof), cancellationToken);
+        var request = new SecretUseRequest(lease.LeaseId, lease.Capability, lease.Revision, "last-use", purpose, target);
+        var consumer = new GatedConsumer();
+        var use = secretService.UseAsync(request, consumer, cancellationToken);
+        LeaseSnapshot committed;
+        try
+        {
+            await await Task.WhenAny(consumer.Entered, use).WaitAsync(cancellationToken);
+            consumer.Entered.IsCompletedSuccessfully.Should().BeTrue();
+            committed = await ReadLeaseAsync();
+            committed.Should().Be(new LeaseSnapshot(SecretLeaseState.Exhausted, 1, 1, lease.Revision + 1, clock.UtcNow));
+            fault.Arm();
+        }
+        finally
+        {
+            consumer.Finish();
+        }
+        var failedUse = () => use;
+        var failure = await failedUse.Should().ThrowAsync<IOException>();
+        failure.Which.Should().BeSameAs(fault.Failure);
+        fault.Faults.Should().Be(1);
+        (await ReadLeaseAsync()).Should().Be(committed);
+
+        var audit = await ReadUsesAsync();
+        audit.Select(row => row.ReasonCode).Should().BeEquivalentTo(["LeaseCreated", "UseStarted"]);
+        audit.Should().ContainSingle(row => row.ReasonCode == "UseStarted").Which.Should().BeEquivalentTo(new
+        {
+            SecretId = secret.Id,
+            SecretVersionId = (Guid?)version.VersionId,
+            TenantId = (Guid?)owner.TenantId,
+            OwnerUserId = (Guid?)owner.Id,
+            ActorId = owner.Id.ToString("D"),
+            RequestId = request.RequestId,
+            Allowed = true,
+            ReasonCode = "UseStarted"
+        });
+
+        var job = new SecretReconciliationService(verificationDb, clock);
+        clock.UtcNow = lease.ExpiresAt.AddMilliseconds(-1);
+        (await job.RunAsync(cancellationToken)).ExpiredLeases.Should().Be(0);
+        (await ReadLeaseAsync()).Should().Be(committed);
+        clock.UtcNow = lease.ExpiresAt;
+        (await job.RunAsync(cancellationToken)).ExpiredLeases.Should().Be(0);
+        var cleaned = committed with { ActiveUses = 0, UpdatedAt = clock.UtcNow };
+        (await ReadLeaseAsync()).Should().Be(cleaned);
+        clock.UtcNow = clock.UtcNow.AddMinutes(1);
+        (await job.RunAsync(cancellationToken)).ExpiredLeases.Should().Be(0);
+        (await ReadLeaseAsync()).Should().Be(cleaned);
+
+        var rejectedConsumer = new GatedConsumer();
+        rejectedConsumer.Finish();
+        var retry = request with { ExpectedRevision = cleaned.Revision };
+        var replay = () => secretService.UseAsync(retry, rejectedConsumer, cancellationToken);
+        var newUse = () => secretService.UseAsync(retry with { RequestId = "new-use" }, rejectedConsumer, cancellationToken);
+        await replay.Should().ThrowAsync<UnauthorizedAccessException>();
+        await newUse.Should().ThrowAsync<UnauthorizedAccessException>();
+        rejectedConsumer.Entered.IsCompleted.Should().BeFalse();
+        (await ReadUsesAsync()).Should().BeEquivalentTo(audit);
+        (await ReadLeaseAsync()).Should().Be(cleaned);
+
+        Task<LeaseSnapshot> ReadLeaseAsync() => verificationDb.SecretLeases.AsNoTracking()
+            .Where(row => row.Id == lease.LeaseId)
+            .Select(row => new LeaseSnapshot(row.State, row.ActiveUses, row.UsedCount, row.Revision, row.UpdatedAt))
+            .SingleAsync(cancellationToken);
+
+        Task<SecretAccessEvent[]> ReadUsesAsync() => verificationDb.SecretAccessEvents.AsNoTracking()
+            .Where(row => row.LeaseId == lease.LeaseId && row.Operation == SecretAccessOperation.Use)
+            .ToArrayAsync(cancellationToken);
+    }
+
+    private sealed record LeaseSnapshot(SecretLeaseState State, int ActiveUses, int UsedCount, long Revision, DateTimeOffset UpdatedAt);
+
+    private sealed class ActiveUseReleaseFault : DbCommandInterceptor
+    {
+        private int armed;
+        public int Faults { get; private set; }
+        public IOException Failure { get; } = new("Synthetic lease slot release failure.");
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.StartsWith("UPDATE secret_leases ", StringComparison.OrdinalIgnoreCase) &&
+                command.CommandText.Contains("active_uses", StringComparison.OrdinalIgnoreCase) &&
+                Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                Faults++;
+                throw Failure;
+            }
+            return ValueTask.FromResult(result);
+        }
     }
 
     [DockerRequiredFact]
@@ -517,8 +649,9 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
             (x.SshCertificateLeaseId == issued.CertificateLeaseId || x.SshCertificateLeaseId == renewed.CertificateLeaseId))).Should().Be(2);
     }
 
-    private static SecretManagementService CreateSecretService(MemoryDbContext db, IRequestActorAccessor actorAccessor, ISecretEnvelopeKeyAuthority keys, IHighAssuranceApprovalVerifier approval)
-        => new(db, actorAccessor, new SystemClock(), new AllowFoundationStore(), new AllowStepUp(), approval, keys, new RsaSshBoundSigner(),
+    private static SecretManagementService CreateSecretService(MemoryDbContext db, IRequestActorAccessor actorAccessor,
+        ISecretEnvelopeKeyAuthority keys, IHighAssuranceApprovalVerifier approval, IClock? clock = null)
+        => new(db, actorAccessor, clock ?? new SystemClock(), new AllowFoundationStore(), new AllowStepUp(), approval, keys, new RsaSshBoundSigner(),
             Options.Create(new SecretManagementOptions()));
 
     [DockerRequiredFact]

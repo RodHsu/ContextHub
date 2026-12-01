@@ -78,6 +78,45 @@ public sealed class ManagedStorageSecurityTests
     }
 
     [Fact]
+    public async Task Object_store_should_distinguish_missing_chunks_unavailable_roots_and_integrity_failures()
+    {
+        var root = Directory.CreateTempSubdirectory("contexthub-managed-store-tests-");
+        try
+        {
+            var store = new FileSystemManagedObjectStore(Options.Create(new ManagedObjectStorageOptions { Enabled = true, RootPath = root.FullName }));
+            var unavailableStore = new FileSystemManagedObjectStore(Options.Create(new ManagedObjectStorageOptions
+            {
+                Enabled = true,
+                RootPath = Path.Combine(root.FullName, "unavailable-root")
+            }));
+            var storageId = new string('b', 64);
+            var destination = new byte[1];
+
+            var missing = () => store.ReadChunkAsync(storageId, 0, destination, CancellationToken.None);
+            var missingFailure = await missing.Should().ThrowExactlyAsync<FileNotFoundException>();
+            missingFailure.Which.Message.Should().Be("Managed object content is unavailable.");
+
+            var unavailable = () => unavailableStore.ReadChunkAsync(storageId, 0, destination, CancellationToken.None);
+            var unavailableFailure = await unavailable.Should().ThrowExactlyAsync<IOException>();
+            unavailableFailure.Which.Message.Should().Be("Managed object storage is unavailable.");
+            unavailableFailure.Which.InnerException.Should().BeNull();
+
+            await store.PutChunkAsync(storageId, 0, new byte[2], CancellationToken.None);
+            var oversized = () => store.ReadChunkAsync(storageId, 0, destination, CancellationToken.None);
+            await oversized.Should().ThrowExactlyAsync<CryptographicException>();
+
+            var token = new CancellationToken(canceled: true);
+            var canceled = () => unavailableStore.ReadChunkAsync(storageId, 0, destination, token);
+            var cancellation = await canceled.Should().ThrowAsync<OperationCanceledException>();
+            cancellation.Which.CancellationToken.Should().Be(token);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void External_transfer_contracts_should_be_provider_opaque_and_agent_neutral()
     {
         var externalTypes = new[]
@@ -592,6 +631,65 @@ public sealed class ManagedStorageSecurityTests
         public WrappedManagedKey Rewrap(Guid id, int generation, WrappedManagedKey key) => throw new NotSupportedException();
     }
 
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(0, true)]
+    public async Task Provider_read_failures_are_opaque_and_never_consume_the_range(int faultIndex, bool permissionFault)
+    {
+        const string internalDetail = "synthetic-provider-location";
+        var fixture = new RangeFixture(twoChunks: true);
+        fixture.Store.FaultIndex = faultIndex;
+        fixture.Store.Fault = permissionFault
+            ? new UnauthorizedAccessException(internalDetail)
+            : new IOException(internalDetail);
+        var revision = fixture.Session.Revision;
+
+        using var output = new MemoryStream();
+        var action = () => fixture.CopyAsync(0, fixture.Content.Length, output);
+        var failure = await action.Should().ThrowExactlyAsync<ManagedObjectReadUnavailableException>();
+        failure.Which.Message.Should().Be("Managed object storage is unavailable for reading.");
+        failure.Which.InnerException.Should().BeNull();
+        output.ToArray().Should().Equal(fixture.Content.Take(faultIndex * fixture.Object.ChunkSize));
+        fixture.Session.Revision.Should().Be(revision);
+        fixture.Session.UsedBytes.Should().Be(0);
+        fixture.Operations.Should().BeEmpty();
+        fixture.Proxy.Saves.Should().Be(0);
+
+        fixture.Store.Fault = null;
+        using var retry = new MemoryStream();
+        (await fixture.CopyAsync(0, fixture.Content.Length, retry)).Should().Be(fixture.Content.Length);
+        retry.ToArray().Should().Equal(fixture.Content);
+        fixture.Operations.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Missing_integrity_and_cancellation_outcomes_keep_their_existing_semantics()
+    {
+        var fixture = new RangeFixture();
+        fixture.Store.FaultIndex = 0;
+        using var output = new MemoryStream();
+        var action = () => fixture.CopyAsync(0, fixture.Content.Length, output);
+
+        fixture.Store.Fault = new FileNotFoundException("synthetic-provider-location");
+        var missing = await action.Should().ThrowExactlyAsync<InvalidOperationException>();
+        missing.Which.Message.Should().Be("Managed object content is unavailable.");
+        missing.Which.InnerException.Should().BeNull();
+
+        fixture.Store.Fault = null;
+        fixture.Object.Chunks.Single().CiphertextSha256 = new string('0', 64);
+        await action.Should().ThrowExactlyAsync<CryptographicException>();
+
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+        fixture.Store.Fault = new OperationCanceledException(cancellation.Token);
+        var cancelled = await action.Should().ThrowAsync<OperationCanceledException>();
+        cancelled.Which.CancellationToken.Should().Be(cancellation.Token);
+        output.Length.Should().Be(0);
+        fixture.Proxy.Saves.Should().Be(0);
+        fixture.Operations.Should().BeEmpty();
+    }
+
     // Exercises the production service with a valid capability and actual AES-GCM content.
     // Only persistence/transaction boundaries are in memory; no database or host service is used.
     private sealed class RangeFixture
@@ -607,7 +705,7 @@ public sealed class ManagedStorageSecurityTests
         public RangeClock Clock { get; } = new();
         private readonly ManagedTransferService service;
 
-        public RangeFixture(ManagedTransferOperation operation = ManagedTransferOperation.Download)
+        public RangeFixture(ManagedTransferOperation operation = ManagedTransferOperation.Download, bool twoChunks = false)
         {
             var actor = new RequestActorAccessor
             {
@@ -627,8 +725,8 @@ public sealed class ManagedStorageSecurityTests
                 ProjectId = "ContextHub",
                 State = ManagedObjectState.Ready,
                 PlaintextLength = Content.Length,
-                ChunkSize = 65536,
-                ChunkCount = 1,
+                ChunkSize = twoChunks ? 50 : 65536,
+                ChunkCount = twoChunks ? 2 : 1,
                 StorageId = "synthetic-range-object"
             };
             var dek = RandomNumberGenerator.GetBytes(32);
@@ -637,29 +735,36 @@ public sealed class ManagedStorageSecurityTests
             Object.WrappedDek = wrapped.Ciphertext;
             Object.WrapNonce = wrapped.Nonce;
             Object.WrapTag = wrapped.Tag;
-            var nonce = RandomNumberGenerator.GetBytes(12);
-            var tag = new byte[16];
-            var ciphertext = new byte[Content.Length];
-            var aad = Encoding.UTF8.GetBytes(string.Join('|', "ContextHub.ManagedFile", Object.EncryptionSchemaVersion,
-                Object.TenantId, Object.ProjectId, Object.Id, Object.EncryptionGeneration, 0, Content.Length));
+            var ciphertextChunks = new List<byte[]>();
             try
             {
                 using var aes = new AesGcm(dek, 16);
-                aes.Encrypt(nonce, Content, ciphertext, tag, aad);
+                for (var index = 0; index < Object.ChunkCount; index++)
+                {
+                    var offset = index * Object.ChunkSize;
+                    var length = Math.Min(Object.ChunkSize, Content.Length - offset);
+                    var nonce = RandomNumberGenerator.GetBytes(12);
+                    var tag = new byte[16];
+                    var ciphertext = new byte[length];
+                    var aad = Encoding.UTF8.GetBytes(string.Join('|', "ContextHub.ManagedFile", Object.EncryptionSchemaVersion,
+                        Object.TenantId, Object.ProjectId, Object.Id, Object.EncryptionGeneration, index, length));
+                    aes.Encrypt(nonce, Content.AsSpan(offset, length), ciphertext, tag, aad);
+                    ciphertextChunks.Add(ciphertext);
+                    Object.Chunks.Add(new ManagedObjectChunk
+                    {
+                        ManagedObjectId = Object.Id,
+                        ChunkIndex = index,
+                        PlaintextOffset = offset,
+                        PlaintextLength = length,
+                        CiphertextLength = ciphertext.Length,
+                        Nonce = nonce,
+                        AuthenticationTag = tag,
+                        CiphertextSha256 = Convert.ToHexString(SHA256.HashData(ciphertext)).ToLowerInvariant()
+                    });
+                }
             }
             finally { CryptographicOperations.ZeroMemory(dek); }
-            Object.Chunks.Add(new ManagedObjectChunk
-            {
-                ManagedObjectId = Object.Id,
-                ChunkIndex = 0,
-                PlaintextOffset = 0,
-                PlaintextLength = Content.Length,
-                CiphertextLength = ciphertext.Length,
-                Nonce = nonce,
-                AuthenticationTag = tag,
-                CiphertextSha256 = Convert.ToHexString(SHA256.HashData(ciphertext)).ToLowerInvariant()
-            });
-            Store = new RangeStore(ciphertext);
+            Store = new RangeStore(ciphertextChunks);
             Session = new ManagedTransferSession
             {
                 ManagedObjectId = Object.Id,
@@ -753,15 +858,19 @@ public sealed class ManagedStorageSecurityTests
         public WrappedManagedKey Rewrap(Guid id, int generation, WrappedManagedKey key) => throw new NotSupportedException();
     }
 
-    private sealed class RangeStore(byte[] ciphertext) : IManagedObjectStore
+    private sealed class RangeStore(IReadOnlyList<byte[]> ciphertext) : IManagedObjectStore
     {
         public int Reads { get; private set; }
+        public int FaultIndex { get; set; } = -1;
+        public Exception? Fault { get; set; }
         public Task<int> ReadChunkAsync(string id, int index, Memory<byte> destination, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Reads++;
-            ciphertext.AsMemory().CopyTo(destination);
-            return Task.FromResult(ciphertext.Length);
+            if (index == FaultIndex && Fault is not null)
+                return Task.FromException<int>(Fault);
+            ciphertext[index].AsMemory().CopyTo(destination);
+            return Task.FromResult(ciphertext[index].Length);
         }
         public Task PutChunkAsync(string id, int index, ReadOnlyMemory<byte> value, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<bool> ChunkExistsAsync(string id, int index, CancellationToken cancellationToken) => throw new NotSupportedException();
