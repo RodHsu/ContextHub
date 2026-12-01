@@ -7,6 +7,7 @@ using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using Testcontainers.PostgreSql;
 
@@ -18,6 +19,25 @@ public sealed class ManagedObjectReclaimWorkerTests(ManagedObjectReclaimWorkerTe
     private const string Digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private static readonly Guid SeedOwner = new("73000000-0000-0000-0000-000000000001");
     private static readonly DateTimeOffset InitialTime = new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero).AddTicks(7);
+
+    [DockerRequiredFact]
+    public async Task Disabled_legacy_reconciler_leaves_the_provider_and_pending_receipt_untouched()
+    {
+        var ct = CancellationToken.None;
+        var seed = await SeedAsync(aliasCount: 1, ct);
+        var provider = new SyntheticStore((_, _) => throw new InvalidOperationException("Unexpected physical reclamation."));
+        await using var scope = fixture.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var reconciler = new ManagedFileDeletionReconciler(db, provider, new MutableClock(InitialTime),
+            Options.Create(new ManagedTransferOptions { LegacyPhysicalReclamationEnabled = false }));
+
+        (await reconciler.RunAsync(ct)).Should().Be(0);
+
+        provider.Count.Should().Be(0);
+        var receipt = await db.FileDeletionRecords.AsNoTracking().SingleAsync(x => x.ManagedObjectId == seed.ObjectId, ct);
+        receipt.State.Should().Be(FileDeletionState.PhysicalDeletePending);
+        receipt.PrimaryDeletedAt.Should().BeNull();
+    }
 
     [DockerRequiredFact]
     public async Task Primary_delete_uses_a_committed_claim_outside_the_lock_and_settles_each_exact_receipt()

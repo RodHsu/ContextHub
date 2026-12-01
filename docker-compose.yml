@@ -103,6 +103,7 @@ x-managed-storage-config: &managed-storage-config
   ManagedTransfers__MaxConcurrency: ${MANAGED_TRANSFER_MAX_CONCURRENCY:-1}
   ManagedTransfers__MaxBytesPerSecond: ${MANAGED_TRANSFER_MAX_BYTES_PER_SECOND:-33554432}
   ManagedTransfers__ReconciliationIntervalMinutes: ${MANAGED_TRANSFER_RECONCILIATION_MINUTES:-30}
+  ManagedTransfers__LegacyPhysicalReclamationEnabled: ${MANAGED_TRANSFER_LEGACY_PHYSICAL_RECLAMATION_ENABLED:-true}
 
 services:
   mcp-docker-proxy:

@@ -18,6 +18,7 @@ public sealed class ManagedTransferOptions
     public int MaxConcurrency { get; set; } = 1;
     public long MaxBytesPerSecond { get; set; } = 32L * 1024 * 1024;
     public int ReconciliationIntervalMinutes { get; set; } = 30;
+    public bool LegacyPhysicalReclamationEnabled { get; set; } = true;
 
     public int NormalizedChunkBytes => Math.Clamp(ChunkBytes, 64 * 1024, 16 * 1024 * 1024);
     public long NormalizedMaxObjectBytes => Math.Clamp(MaxObjectBytes, NormalizedChunkBytes, 5L * 1024 * 1024 * 1024 * 1024);
@@ -743,13 +744,16 @@ public sealed record ManagedObjectReconciliationResult(int Orphaned, int Missing
 public sealed class ManagedObjectReconciliationService(
     IApplicationDbContext dbContext,
     IManagedObjectStore objectStore,
-    IClock clock) : IManagedObjectReconciliationService
+    IClock clock,
+    IOptions<ManagedTransferOptions> options) : IManagedObjectReconciliationService
 {
     public async Task<ManagedObjectReconciliationResult> RunAsync(CancellationToken cancellationToken)
     {
         var now = clock.UtcNow;
+        var reclaimStagedObjects = options.Value.LegacyPhysicalReclamationEnabled;
         var candidates = await dbContext.ManagedObjects.Include(x => x.Chunks)
-            .Where(x => (x.State == ManagedObjectState.Staged && x.StagedUntil <= now) || x.State == ManagedObjectState.Ready)
+            .Where(x => x.State == ManagedObjectState.Ready ||
+                (reclaimStagedObjects && x.State == ManagedObjectState.Staged && x.StagedUntil <= now))
             .ToArrayAsync(cancellationToken);
         var orphaned = 0;
         var missing = 0;

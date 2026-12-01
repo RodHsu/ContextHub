@@ -50,6 +50,8 @@ Migration `062_managed_download_file_version_pin.sql` saves the validated FileVe
 
 `Staged`, `Ready`, `Orphaned`, `Missing`, `Corrupt`, and `Tombstoned` are explicit metadata states. The worker reconciliation hook marks expired staged objects as orphaned and detects missing ready chunks. Store outages fail the run without treating unavailable data as absent. Restore requires all three authorities: ciphertext chunks, PostgreSQL encryption metadata including the wrapped DEK, and the matching external Key Authority version.
 
+Set `MANAGED_TRANSFER_LEGACY_PHYSICAL_RECLAMATION_ENABLED=false` and recreate the workers to stop the legacy file-primary deletion and expired staged-object cleanup paths. Workers still reconcile transfer session expiry, check ready chunks, and repair file projections and tags. Confirm that every old worker has stopped before treating physical reclamation as drained. The setting defaults to `true` and is independent of the claim-based worker.
+
 Migration `046_managed_storage_encryption_gateway.sql` creates only additive Wave 2 tables. It does not rewrite artifacts or expose provider mappings. Wave 7A later replaced the legacy Artifact/ObjectRef surface with logical Managed File contracts; see [Platform Wave 7A breaking cutover](platform-wave-7a-breaking-cutover.md).
 
 ## Deployment configuration

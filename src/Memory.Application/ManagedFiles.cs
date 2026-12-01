@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Memory.Domain;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Memory.Application;
 
@@ -1010,10 +1011,16 @@ public sealed class ManagedFileProjectionReconciler(IApplicationDbContext dbCont
     }
 }
 
-public sealed class ManagedFileDeletionReconciler(IApplicationDbContext dbContext, IManagedObjectStore objectStore, IClock clock) : IManagedFileDeletionReconciler
+public sealed class ManagedFileDeletionReconciler(
+    IApplicationDbContext dbContext,
+    IManagedObjectStore objectStore,
+    IClock clock,
+    IOptions<ManagedTransferOptions> options) : IManagedFileDeletionReconciler
 {
     public async Task<int> RunAsync(CancellationToken cancellationToken)
     {
+        if (!options.Value.LegacyPhysicalReclamationEnabled) return 0;
+
         var now = clock.UtcNow;
         var pending = await dbContext.FileDeletionRecords.Where(x => x.State == FileDeletionState.PhysicalDeletePending).ToArrayAsync(cancellationToken);
         var completed = 0;

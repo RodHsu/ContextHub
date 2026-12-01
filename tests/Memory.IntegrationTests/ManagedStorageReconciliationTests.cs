@@ -55,21 +55,24 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             var delete = () => store.DeleteObjectAsync(staged.StorageId, CancellationToken.None);
             await probe.Should().ThrowAsync<IOException>().WithMessage("Managed object storage is unavailable.");
             await delete.Should().ThrowAsync<IOException>().WithMessage("Managed object storage is unavailable.");
-            await FluentActions.Awaiting(Run).Should().ThrowAsync<IOException>();
+            await FluentActions.Awaiting(() => Run(new())).Should().ThrowAsync<IOException>();
             (await ReadState(ready.Id)).Should().Be(ManagedObjectState.Ready);
             (await ReadState(staged.Id)).Should().Be(ManagedObjectState.Staged);
 
             settings.RootPath = root;
             (await store.ChunkExistsAsync(ready.StorageId, 0, CancellationToken.None)).Should().BeTrue();
             (await store.ChunkExistsAsync(staged.StorageId, 0, CancellationToken.None)).Should().BeTrue();
-            (await Run()).Should().Be(new ManagedObjectReconciliationResult(1, 0, 2));
+            (await Run(new() { LegacyPhysicalReclamationEnabled = false })).Should().Be(new ManagedObjectReconciliationResult(0, 0, 1));
+            (await ReadState(staged.Id)).Should().Be(ManagedObjectState.Staged);
+            (await store.ChunkExistsAsync(staged.StorageId, 0, CancellationToken.None)).Should().BeTrue();
+            (await Run(new())).Should().Be(new ManagedObjectReconciliationResult(1, 0, 2));
             (await ReadState(ready.Id)).Should().Be(ManagedObjectState.Ready);
             (await ReadState(staged.Id)).Should().Be(ManagedObjectState.Orphaned);
             (await store.ChunkExistsAsync(staged.StorageId, 0, CancellationToken.None)).Should().BeFalse();
             await delete();
 
             await store.DeleteObjectAsync(ready.StorageId, CancellationToken.None);
-            (await Run()).Should().Be(new ManagedObjectReconciliationResult(0, 1, 1));
+            (await Run(new() { LegacyPhysicalReclamationEnabled = false })).Should().Be(new ManagedObjectReconciliationResult(0, 1, 1));
             (await ReadState(ready.Id)).Should().Be(ManagedObjectState.Missing);
         }
         finally
@@ -96,11 +99,12 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             UpdatedAt = now.AddHours(-1)
         };
 
-        async Task<ManagedObjectReconciliationResult> Run()
+        async Task<ManagedObjectReconciliationResult> Run(ManagedTransferOptions transferOptions)
         {
             using var scope = services.CreateScope();
             var context = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
-            return await new ManagedObjectReconciliationService(context, store, clock).RunAsync(CancellationToken.None);
+            return await new ManagedObjectReconciliationService(context, store, clock, Options.Create(transferOptions))
+                .RunAsync(CancellationToken.None);
         }
 
         async Task<ManagedObjectState> ReadState(Guid id)
