@@ -105,6 +105,25 @@ script with `work_item_rollback_mode=disable`. The guard applies to Work Item
 and checklist writes, including cascades. It preserves reads and unrelated
 table writes. See the [Work Item editing rollout contract](work-item-editing-core.md#rollout-and-rollback).
 
+For a rollback from a release that can issue managed-object reclaim claims,
+call `Confirm-ManagedReclaimRollbackAdmission.ps1` from the protected rollback
+preparation script before applying retained images. First stop any stale apply
+process, prevent writer starts, and drain the candidate worker and its storage
+operations. Keep the writer-start fence held through retained Apply. The
+admission check covers a single Compose `worker` and `postgres` container.
+An extra worker, a worker that did not exit cleanly, or an enabled restart
+policy blocks admission.
+
+Beside the guard, provision a protected `managed-reclaim-rollback-preparation.json`
+with `retainedSourceSha`, `candidateSourceSha`, `targetRevision`,
+`composeProject`, `workerContainerId`, `postgresContainerId`, `database`, and
+`databaseUser`. Use full container IDs and an existing database account with
+read access to the claim table. Any durable claim blocks rollback, including a
+claim with no attempt or an expired lease. A missing table or an ambiguous
+database response also blocks rollback. This check reads database and
+container state. The controller owns the writer fence and must also preserve
+any other applicable rollback checks.
+
 The controller first builds locally tagged images and verifies the current running
 image identities and health. It saves a recovery journal before applying changes. It
 starts only the listed Compose services. If apply fails, health is missing, or the
