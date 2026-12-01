@@ -153,13 +153,12 @@ public sealed class ManagedFileService(
             var receiptReason = "Created:" + idempotencyKey;
             await dbContext.AcquireTransactionLockAsync($"managed-file-create-request:{actor.TenantId}:{actor.UserId}:{projectKey}:{Hash(idempotencyKey)}", ct);
             await dbContext.AcquireTransactionLockAsync($"managed-file:{actor.TenantId}:{actor.UserId}:{projectKey}:{normalizedFileName}", ct);
-            var managedObject = await Scope(dbContext.ManagedObjects, actor)
+            var objectScope = Scope(dbContext.ManagedObjects.AsNoTracking(), actor)
+                .Where(x => x.TenantId == actor.TenantId && x.OwnerUserId == actor.UserId &&
+                            (projectId == null || ProjectContext.Matches(x.ProjectId, projectId)));
+            var uploaded = await objectScope
                 .SingleOrDefaultAsync(x => x.Id == request.ManagedObjectId, ct)
                 ?? throw new UnauthorizedAccessException("Managed object is not available.");
-            if (managedObject.SecurityDomain != ManagedObjectSecurityDomain.ManagedFile || managedObject.State != ManagedObjectState.Ready || string.IsNullOrWhiteSpace(managedObject.PlaintextSha256))
-            {
-                throw new InvalidOperationException("Managed file content must be integrity verified and ready before logical file creation.");
-            }
 
             var replay = await dbContext.FileAccessEvents.AsNoTracking()
                 .Where(x => x.TenantId == actor.TenantId && x.OwnerUserId == actor.UserId && x.ActorId == actorId &&
@@ -183,34 +182,59 @@ public sealed class ManagedFileService(
                 return Result(ManagedFileCreateOutcome.Created, replayVersion.FileAssetId, replayVersion, [], true);
             }
 
-            var visibleAssets = await Scope(dbContext.FileAssets, actor)
+            if (uploaded.SecurityDomain != ManagedObjectSecurityDomain.ManagedFile || uploaded.State != ManagedObjectState.Ready ||
+                string.IsNullOrWhiteSpace(uploaded.PlaintextSha256))
+                throw new InvalidOperationException("Managed file content must be integrity verified and ready before logical file creation.");
+
+            if (request.Intent == ManagedFileCreateIntent.CreateNewVersion && request.ExistingFileId is Guid targetFileId)
+            {
+                var availableTarget = await dbContext.FileAssets.AsNoTracking().AnyAsync(asset =>
+                    asset.Id == targetFileId && asset.TenantId == actor.TenantId && asset.OwnerUserId == actor.UserId &&
+                    ProjectContext.Matches(asset.ProjectId, projectId) && asset.State != FileAssetState.LogicalDeleted, ct);
+                if (!availableTarget) throw new UnauthorizedAccessException("Existing file is not available.");
+                await dbContext.AcquireTransactionLockAsync($"managed-file-delete:{targetFileId:D}", ct);
+            }
+            var reusable = ReusableFileVersions(uploaded, actor, projectId);
+            var selected = await reusable
+                .OrderByDescending(version => version.FileAsset!.NormalizedFileName == normalizedFileName)
+                .ThenByDescending(version => version.VersionNumber)
+                .ThenBy(version => version.Id)
+                .Select(version => new { version.Id, version.ManagedObjectId, version.ManagedObject!.EncryptionGeneration })
+                .FirstOrDefaultAsync(ct);
+            if (selected is not null)
+                await dbContext.AcquireTransactionLockAsync($"file-security:{selected.Id}", ct);
+            await ManagedObjectLifecycle.LockForAttachmentAsync(dbContext, uploaded.Id, selected?.ManagedObjectId, ct);
+            var stillAvailable = await ManagedObjectLifecycle.Unclaimed(dbContext).AnyAsync(x =>
+                x.Id == uploaded.Id && x.TenantId == uploaded.TenantId && x.OwnerUserId == uploaded.OwnerUserId &&
+                ProjectContext.Matches(x.ProjectId, uploaded.ProjectId) && x.State == ManagedObjectState.Ready &&
+                x.SecurityDomain == ManagedObjectSecurityDomain.ManagedFile && x.EncryptionGeneration == uploaded.EncryptionGeneration &&
+                x.PlaintextSha256 == uploaded.PlaintextSha256 && x.PlaintextLength == uploaded.PlaintextLength, ct);
+            if (!stillAvailable) throw new InvalidOperationException("Managed file content must be integrity verified and ready before logical file creation.");
+
+            var reused = selected is null ? null : await reusable
+                .SingleOrDefaultAsync(version => version.Id == selected.Id && version.ManagedObjectId == selected.ManagedObjectId &&
+                    version.ManagedObject!.EncryptionGeneration == selected.EncryptionGeneration, ct);
+            if (reused is not null && reused.FileAsset!.NormalizedFileName == normalizedFileName)
+            {
+                if (uploaded.Id != reused.ManagedObjectId)
+                    await MarkRedundantUploadAsync(uploaded.Id, ct);
+                await dbContext.SaveChangesAsync(ct);
+                return Result(ManagedFileCreateOutcome.ExactDuplicate, reused.FileAssetId, reused, [], true);
+            }
+
+            var visibleAssets = await Scope(dbContext.FileAssets.AsNoTracking(), actor)
                 .Include(x => x.Versions)
                 .Where(x => x.State != FileAssetState.LogicalDeleted && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId))
                 .ToArrayAsync(ct);
             var sameName = visibleAssets.Where(x => x.NormalizedFileName == normalizedFileName).ToArray();
-            var exact = sameName.SelectMany(x => x.Versions.Select(v => (Asset: x, Version: v)))
-                .FirstOrDefault(x => x.Version.ContentSha256 == managedObject.PlaintextSha256 && x.Version.Lifecycle != FileVersionLifecycle.LogicalDeleted);
-            if (exact.Version is not null)
-            {
-                if (managedObject.Id != exact.Version.ManagedObjectId)
-                {
-                    managedObject.State = ManagedObjectState.Orphaned;
-                    managedObject.UpdatedAt = clock.UtcNow;
-                    await dbContext.SaveChangesAsync(ct);
-                }
-                return Result(ManagedFileCreateOutcome.ExactDuplicate, exact.Asset.Id, exact.Version, [], true);
-            }
-
-            var sameHash = visibleAssets.SelectMany(x => x.Versions.Select(v => (Asset: x, Version: v)))
-                .Where(x => x.Version.ContentSha256 == managedObject.PlaintextSha256 && x.Version.Lifecycle != FileVersionLifecycle.LogicalDeleted)
-                .ToArray();
             if (sameName.Length > 0 && request.Intent == ManagedFileCreateIntent.Detect)
             {
                 return new(ManagedFileCreateOutcome.PossibleExistingFile, null, null, null, null, null, sameName.Select(x => x.Id).Distinct().ToArray(), false);
             }
-            if (sameHash.Length > 0 && !request.SemanticPurposeConfirmed && request.Intent is not ManagedFileCreateIntent.CreateNewVersion)
+            if (reused is not null && !request.SemanticPurposeConfirmed && request.Intent is not ManagedFileCreateIntent.CreateNewVersion)
             {
-                return new(ManagedFileCreateOutcome.RequiresSemanticPurposeDecision, null, null, null, null, null, sameHash.Select(x => x.Asset.Id).Distinct().ToArray(), true);
+                var candidateFiles = await reusable.Select(version => version.FileAssetId).Distinct().ToArrayAsync(ct);
+                return new(ManagedFileCreateOutcome.RequiresSemanticPurposeDecision, null, null, null, null, null, candidateFiles, true);
             }
 
             FileAsset asset;
@@ -219,6 +243,8 @@ public sealed class ManagedFileService(
                 if (!request.ExistingFileId.HasValue) throw new InvalidOperationException("CreateNewVersion requires ExistingFileId.");
                 asset = visibleAssets.SingleOrDefault(x => x.Id == request.ExistingFileId.Value)
                     ?? throw new UnauthorizedAccessException("Existing file is not available.");
+                if (asset.TenantId != actor.TenantId || asset.OwnerUserId != actor.UserId)
+                    throw new UnauthorizedAccessException("Existing file is not available.");
                 if (!string.Equals(asset.NormalizedFileName, normalizedFileName, StringComparison.Ordinal)) throw new InvalidOperationException("A new version must retain the logical filename.");
             }
             else
@@ -242,13 +268,13 @@ public sealed class ManagedFileService(
             var versionNumber = asset.Versions.Count == 0
                 ? await dbContext.FileVersions.CountAsync(x => x.FileAssetId == asset.Id, ct) + 1
                 : asset.Versions.Max(x => x.VersionNumber) + 1;
-            var dedupKey = Hash(string.Join('|', actor.TenantId, actor.UserId, projectId ?? "unassigned", normalizedFileName, managedObject.PlaintextSha256));
+            var dedupKey = Hash(string.Join('|', actor.TenantId, actor.UserId, projectId ?? "unassigned", normalizedFileName, uploaded.PlaintextSha256));
             var version = new FileVersion
             {
                 FileAssetId = asset.Id,
-                ManagedObjectId = sameHash.FirstOrDefault().Version?.ManagedObjectId ?? managedObject.Id,
+                ManagedObjectId = reused?.ManagedObjectId ?? uploaded.Id,
                 VersionNumber = versionNumber,
-                ContentSha256 = managedObject.PlaintextSha256,
+                ContentSha256 = uploaded.PlaintextSha256,
                 ContentType = NormalizeContentType(request.ContentType),
                 DeduplicationScopeKey = dedupKey,
                 Lifecycle = FileVersionLifecycle.IntegrityVerified,
@@ -259,11 +285,8 @@ public sealed class ManagedFileService(
                 CreatedAt = clock.UtcNow,
                 UpdatedAt = clock.UtcNow
             };
-            if (sameHash.Length > 0 && managedObject.Id != version.ManagedObjectId)
-            {
-                managedObject.State = ManagedObjectState.Orphaned;
-                managedObject.UpdatedAt = clock.UtcNow;
-            }
+            if (uploaded.Id != version.ManagedObjectId)
+                await MarkRedundantUploadAsync(uploaded.Id, ct);
             await dbContext.FileVersions.AddAsync(version, ct);
             await dbContext.FileAccessEvents.AddAsync(new FileAccessEvent
             {
@@ -280,8 +303,30 @@ public sealed class ManagedFileService(
                 CreatedAt = clock.UtcNow
             }, ct);
             await dbContext.SaveChangesAsync(ct);
-            return Result(ManagedFileCreateOutcome.Created, asset.Id, version, [], sameHash.Length > 0);
+            return Result(ManagedFileCreateOutcome.Created, asset.Id, version, [], reused is not null);
         }, cancellationToken);
+
+    private IQueryable<FileVersion> ReusableFileVersions(ManagedObject uploaded, ContextHubRequestActor actor, string? projectId)
+    {
+        var objects = ManagedObjectLifecycle.Unclaimed(dbContext).Where(x =>
+            x.TenantId == uploaded.TenantId && x.OwnerUserId == uploaded.OwnerUserId &&
+            ProjectContext.Matches(x.ProjectId, uploaded.ProjectId) && x.State == ManagedObjectState.Ready &&
+            x.SecurityDomain == ManagedObjectSecurityDomain.ManagedFile && x.PlaintextSha256 == uploaded.PlaintextSha256 &&
+            x.PlaintextLength == uploaded.PlaintextLength);
+        return dbContext.FileVersions.AsNoTracking().Include(x => x.FileAsset)
+            .Where(version => version.FileAsset!.TenantId == actor.TenantId && version.FileAsset.OwnerUserId == actor.UserId &&
+                ProjectContext.Matches(version.FileAsset.ProjectId, projectId) && version.FileAsset.State != FileAssetState.LogicalDeleted &&
+                version.Lifecycle != FileVersionLifecycle.LogicalDeleted && version.Classification != FileClassification.Quarantined &&
+                version.ContentSha256 == uploaded.PlaintextSha256 && objects.Any(x => x.Id == version.ManagedObjectId));
+    }
+
+    private async Task MarkRedundantUploadAsync(Guid objectId, CancellationToken ct)
+    {
+        if (await ManagedObjectLifecycle.HasLiveReferenceAsync(dbContext, objectId, ct)) return;
+        var redundant = await dbContext.ManagedObjects.SingleAsync(x => x.Id == objectId, ct);
+        redundant.State = ManagedObjectState.Orphaned;
+        redundant.UpdatedAt = clock.UtcNow;
+    }
 
     public Task<FileVersion> ApplySecurityAssessmentAsync(Guid fileVersionId, FileSecurityAssessment assessment, CancellationToken cancellationToken)
         => dbContext.ExecuteInTransactionAsync(async ct =>
@@ -465,6 +510,18 @@ public sealed class ManagedFileService(
             var decision = FileSecurityPolicy.Authorize(version.Classification, operation, "controlled-service", actor.IsAdmin || actor.HasScope(SecurityScopes.SecurityManage));
             if (!decision.Allowed) throw new UnauthorizedAccessException("The current classification forbids this derived representation.");
             if (!IsContentReady(version)) throw new UnauthorizedAccessException("File content requires a completed security scan.");
+            var contentHash = NormalizeHash(request.ContentHash);
+            if (request.ManagedObjectId is Guid objectId)
+            {
+                await ManagedObjectLifecycle.LockAsync(dbContext, objectId, ct);
+                var asset = version.FileAsset!;
+                var projectId = asset.ProjectId ?? throw new UnauthorizedAccessException("Managed representation content is not available.");
+                var available = await ManagedObjectLifecycle.Unclaimed(dbContext).AnyAsync(x =>
+                    x.Id == objectId && x.TenantId == asset.TenantId && x.OwnerUserId == asset.OwnerUserId &&
+                    ProjectContext.Matches(x.ProjectId, projectId) && x.SecurityDomain == ManagedObjectSecurityDomain.ManagedFile &&
+                    x.State == ManagedObjectState.Ready && x.PlaintextSha256 == contentHash, ct);
+                if (!available) throw new UnauthorizedAccessException("Managed representation content is not available.");
+            }
             var representation = new FileRepresentation
             {
                 FileVersionId = version.Id,
@@ -472,7 +529,7 @@ public sealed class ManagedFileService(
                 Kind = request.Kind,
                 Classification = request.Classification,
                 SourceClassificationRevision = version.ClassificationRevision,
-                ContentHash = NormalizeHash(request.ContentHash),
+                ContentHash = contentHash,
                 CreatedAt = clock.UtcNow
             };
             await dbContext.FileRepresentations.AddAsync(representation, ct);

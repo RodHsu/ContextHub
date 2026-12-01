@@ -6,18 +6,30 @@ namespace Memory.Application;
 // The existing transfer download checks, shared with mutation-free disclosure reads.
 internal static class ManagedDownloadAuthorization
 {
+    internal static async Task<ManagedObject> ReadAvailableObjectAsync(IApplicationDbContext dbContext,
+        ContextHubRequestActor actor, string projectId, Guid objectId, CancellationToken cancellationToken)
+    {
+        var snapshot = await Scope(dbContext.ManagedObjects.AsNoTracking(), actor)
+            .Where(item => item.Id == objectId && ProjectContext.Matches(item.ProjectId, projectId))
+            .Select(item => new
+            {
+                Object = item,
+                Claimed = dbContext.ManagedObjectReclaimClaims.Any(claim => claim.ManagedObjectId == item.Id)
+            })
+            .SingleOrDefaultAsync(cancellationToken)
+            ?? throw new KeyNotFoundException("Managed object was not found.");
+        if (snapshot.Object.State != ManagedObjectState.Ready || snapshot.Claimed)
+        {
+            throw new InvalidOperationException("Managed object is not available for transfer.");
+        }
+        return snapshot.Object;
+    }
+
     internal static async Task<ManagedObject> AuthorizeAsync(IApplicationDbContext dbContext,
         IPlatformFoundationStore foundation, ContextHubRequestActor actor, string projectId,
         Guid objectId, Guid? fileVersionId, string purpose, CancellationToken cancellationToken)
     {
-        var managedObject = await Scope(dbContext.ManagedObjects.AsNoTracking(), actor)
-            .SingleOrDefaultAsync(x => x.Id == objectId && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId), cancellationToken)
-            ?? throw new KeyNotFoundException("Managed object was not found.");
-        if (managedObject.State != ManagedObjectState.Ready)
-        {
-            throw new InvalidOperationException("Managed object is not available for transfer.");
-        }
-
+        var managedObject = await ReadAvailableObjectAsync(dbContext, actor, projectId, objectId, cancellationToken);
         var linkedVersions = dbContext.FileVersions.AsNoTracking()
             .Where(x => x.ManagedObjectId == managedObject.Id);
         if (!fileVersionId.HasValue)

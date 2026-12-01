@@ -48,6 +48,19 @@ public sealed class ManagedFileDownloadTests
         result.ResourcePath.Should().Be($"/api/transfers/{session.Id:D}");
     }
 
+    [Fact]
+    public async Task Claimed_content_keeps_logical_download_and_metadata_unavailable()
+    {
+        var setup = new Fixture();
+        setup.Claims.Add(new ManagedObjectReclaimClaim { ManagedObjectId = setup.Object.Id });
+        (await setup.Create()).Should().BeNull();
+        (await setup.Disclosure.ReadContentMetadataAsync("ContextHub", setup.Asset.Id, setup.Version.Id, "synthetic-review", default))
+            .Should().BeNull();
+        setup.Sessions.Should().BeEmpty();
+        setup.Foundation.Requests.Should().BeEmpty();
+        setup.Proxy.Saves.Should().Be(0);
+    }
+
     [Theory]
     [InlineData("foreign-asset-tenant")]
     [InlineData("foreign-asset-owner")]
@@ -320,6 +333,7 @@ public sealed class ManagedFileDownloadTests
         public FileVersion Version { get; }
         public ManagedObject Object { get; }
         public List<FileVersion> Versions { get; } = [];
+        public List<ManagedObjectReclaimClaim> Claims { get; } = [];
         public List<ManagedTransferSession> Sessions { get; } = [];
         public Foundation Foundation { get; } = new();
         public DbProxy Proxy { get; }
@@ -373,6 +387,7 @@ public sealed class ManagedFileDownloadTests
             Proxy.Sets["get_FileAssets"] = new TestSet<FileAsset>([Asset]);
             Proxy.Sets["get_FileVersions"] = new TestSet<FileVersion>(Versions);
             Proxy.Sets["get_ManagedObjects"] = new TestSet<ManagedObject>([Object]);
+            Proxy.Sets["get_ManagedObjectReclaimClaims"] = new TestSet<ManagedObjectReclaimClaim>(Claims);
             Proxy.Sets["get_ManagedTransferSessions"] = new TestSet<ManagedTransferSession>(Sessions);
             Proxy.Sets["get_FileAccessEvents"] = new TestSet<FileAccessEvent>(Events);
             var transfers = new ManagedTransferService(db, Actor, new Clock(), new NoContentStore(), new NoKeys(), Foundation, Options.Create(new ManagedTransferOptions()));
@@ -391,6 +406,10 @@ public sealed class ManagedFileDownloadTests
         {
             if (Sets.TryGetValue(targetMethod!.Name, out var set)) { if (targetMethod.Name == "get_FileAccessEvents") AuditReads++; return set; }
             if (targetMethod.Name == "SaveChangesAsync") { ((CancellationToken)args![0]!).ThrowIfCancellationRequested(); Saves++; return Task.FromResult(1); }
+            if (targetMethod.Name == "AcquireSharedTransactionLockAsync") return Task.CompletedTask;
+            if (targetMethod.Name == "ExecuteInTransactionAsync" &&
+                args![0] is Func<CancellationToken, Task<ManagedTransferSessionResult>> mint)
+                return mint((CancellationToken)args[1]!);
             throw new NotSupportedException(targetMethod.Name);
         }
     }

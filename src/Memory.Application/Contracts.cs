@@ -2133,6 +2133,7 @@ public interface IApplicationDbContext
     DbSet<SkillCanonicalTagAssignmentAudit> SkillCanonicalTagAssignmentAudits => throw new NotSupportedException();
     DbSet<CanonicalTagSuggestion> CanonicalTagSuggestions => throw new NotSupportedException();
     DbSet<ManagedObject> ManagedObjects => throw new NotSupportedException();
+    DbSet<ManagedObjectReclaimClaim> ManagedObjectReclaimClaims => throw new NotSupportedException();
     DbSet<ManagedObjectChunk> ManagedObjectChunks => throw new NotSupportedException();
     DbSet<ManagedTransferSession> ManagedTransferSessions => throw new NotSupportedException();
     DbSet<ManagedTransferOperationRecord> ManagedTransferOperationRecords => throw new NotSupportedException();
@@ -2201,6 +2202,8 @@ public interface IApplicationDbContext
     Task<IApplicationTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken = default);
     void ClearTrackedChanges();
     Task AcquireTransactionLockAsync(string lockKey, CancellationToken cancellationToken = default);
+    Task AcquireSharedTransactionLockAsync(string lockKey, CancellationToken cancellationToken = default)
+        => AcquireTransactionLockAsync(lockKey, cancellationToken);
     Task<bool> LockOwnedActiveSkillAsync(Guid tenantId, Guid ownerId, Guid skillId, CancellationToken cancellationToken)
         => throw new NotSupportedException();
     Task<EffectiveRightsAuthoritySnapshot> ReadEffectiveRightsAuthorityAsync(

@@ -141,6 +141,7 @@ public sealed class ManagedTransferService(
     private const int NonceBytes = 12;
     private const int TagBytes = 16;
     private const int DekBytes = 32;
+    private static readonly TimeSpan DownloadAdmissionTimeout = TimeSpan.FromSeconds(15);
 
     public async Task<ManagedTransferSessionResult> CreateUploadAsync(CreateManagedUploadRequest request, CancellationToken cancellationToken)
     {
@@ -211,21 +212,35 @@ public sealed class ManagedTransferService(
         var projectId = ProjectContext.Normalize(request.ProjectId);
         var actor = RequireActor(projectId, write: false);
         ValidatePurposeAndIdempotency(request.Purpose, request.IdempotencyKey);
-        var managedObject = await ManagedDownloadAuthorization.AuthorizeAsync(dbContext, foundation, actor, projectId,
-            request.ObjectId, request.FileVersionId, request.Purpose, cancellationToken);
-
-        var now = clock.UtcNow;
-        var (session, token) = CreateSession(managedObject, actor, request.Purpose, request.AgentId, request.ExecutionId,
-            ManagedTransferOperation.Download, managedObject.PlaintextLength, now, settings, request.FileVersionId);
-        session.Operations.Add(new ManagedTransferOperationRecord
+        using var deadline = new CancellationTokenSource(DownloadAdmissionTimeout);
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        try
         {
-            RequestId = request.IdempotencyKey,
-            RequestHash = HashRequest("create-download", projectId, request.ObjectId.ToString("D"), request.Purpose),
-            CreatedAt = now
-        });
-        await dbContext.ManagedTransferSessions.AddAsync(session, cancellationToken);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Result(session, managedObject, token, managedObject.ChunkSize);
+            // Scope the object before taking a lock, then authorize the exact file and current claim state while holding it.
+            await ManagedDownloadAuthorization.ReadAvailableObjectAsync(dbContext, actor, projectId, request.ObjectId, operation.Token);
+            return await dbContext.ExecuteInTransactionAsync(async ct =>
+            {
+                await ManagedObjectLifecycle.LockSharedAsync(dbContext, request.ObjectId, ct);
+                var managedObject = await ManagedDownloadAuthorization.AuthorizeAsync(dbContext, foundation, actor, projectId,
+                    request.ObjectId, request.FileVersionId, request.Purpose, ct);
+                var now = clock.UtcNow;
+                var (session, token) = CreateSession(managedObject, actor, request.Purpose, request.AgentId, request.ExecutionId,
+                    ManagedTransferOperation.Download, managedObject.PlaintextLength, now, settings, request.FileVersionId);
+                session.Operations.Add(new ManagedTransferOperationRecord
+                {
+                    RequestId = request.IdempotencyKey,
+                    RequestHash = HashRequest("create-download", projectId, request.ObjectId.ToString("D"), request.Purpose),
+                    CreatedAt = now
+                });
+                await dbContext.ManagedTransferSessions.AddAsync(session, ct);
+                await dbContext.SaveChangesAsync(ct);
+                return Result(session, managedObject, token, managedObject.ChunkSize);
+            }, operation.Token);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new InvalidOperationException("Managed object is not available for transfer.");
+        }
     }
 
     public async Task<ManagedTransferMutationResult> UploadChunkAsync(ManagedChunkWriteRequest request, CancellationToken cancellationToken)
@@ -237,7 +252,7 @@ public sealed class ManagedTransferService(
             {
                 await dbContext.AcquireTransactionLockAsync($"managed-transfer:{request.SessionId:D}", transactionToken);
                 var session = await LoadSessionAsync(request.SessionId, request.Capability, ManagedTransferOperation.Upload, null,
-                    transactionToken, onlyChunkIndex: request.ChunkIndex);
+                    transactionToken, onlyChunkIndex: request.ChunkIndex, track: false);
                 var recorded = await FindUploadOperationAsync(session, request.RequestId, request.ExpectedRevision, transactionToken);
                 var managedObject = session.ManagedObject!;
                 if (request.ChunkIndex < 0 || request.ChunkIndex >= managedObject.ChunkCount)
@@ -258,6 +273,7 @@ public sealed class ManagedTransferService(
                 if (!FixedEquals(suppliedHash, actualHash)) throw new CryptographicException("Chunk integrity validation failed.");
                 var requestHash = HashRequest("upload", session.Id.ToString("D"), request.ExpectedRevision.ToString(), request.ChunkIndex.ToString(), actualHash);
                 if (recorded is not null) return ReplayUploadOperation(session, recorded, request.ExpectedRevision, requestHash);
+                var writable = await LoadWritableUploadAsync(session, transactionToken);
                 if (managedObject.Chunks.Any(x => x.ChunkIndex == request.ChunkIndex)) throw new InvalidOperationException("Chunk already exists; use the original request identity for an idempotent retry.");
                 EnsureRateLimit(session, request.Plaintext.Length, managedObject.ChunkSize);
 
@@ -273,7 +289,6 @@ public sealed class ManagedTransferService(
                     var chunk = new ManagedObjectChunk
                     {
                         ManagedObjectId = managedObject.Id,
-                        ManagedObject = managedObject,
                         ChunkIndex = request.ChunkIndex,
                         LocatorFormat = ManagedChunkLocatorFormat.ImmutableAttempt,
                         PlaintextOffset = (long)request.ChunkIndex * managedObject.ChunkSize,
@@ -289,9 +304,9 @@ public sealed class ManagedTransferService(
                     // chunk metadata selects an address, so an uncertain commit cannot lose bytes.
                     await objectStore.PutChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk), ciphertext, transactionToken);
                     await dbContext.ManagedObjectChunks.AddAsync(chunk, transactionToken);
-                    session.UsedBytes = checked(session.UsedBytes + request.Plaintext.Length);
-                    session.Revision++;
-                    session.UpdatedAt = clock.UtcNow;
+                    writable.UsedBytes = checked(session.UsedBytes + request.Plaintext.Length);
+                    writable.Revision++;
+                    writable.UpdatedAt = clock.UtcNow;
                     var operation = NewOperation(request.RequestId, requestHash, request.Plaintext.Length);
                     operation.SessionId = session.Id;
                     await dbContext.ManagedTransferOperationRecords.AddAsync(operation, transactionToken);
@@ -303,7 +318,7 @@ public sealed class ManagedTransferService(
                     {
                         throw new InvalidOperationException($"Managed transfer persistence conflict: {string.Join(',', exception.Entries.Select(x => $"{x.Metadata.ClrType.Name}:{x.State}"))}.", exception);
                     }
-                    return new ManagedTransferMutationResult(session.Id, session.Revision, request.Plaintext.Length, false);
+                    return new ManagedTransferMutationResult(session.Id, writable.Revision, request.Plaintext.Length, false);
                 }
                 finally
                 {
@@ -322,34 +337,67 @@ public sealed class ManagedTransferService(
         => dbContext.ExecuteInTransactionAsync(async transactionToken =>
         {
             await dbContext.AcquireTransactionLockAsync($"managed-transfer:{sessionId:D}", transactionToken);
-            var session = await LoadSessionAsync(sessionId, capability, ManagedTransferOperation.Upload, null, transactionToken);
+            var session = await LoadSessionAsync(sessionId, capability, ManagedTransferOperation.Upload, null, transactionToken, track: false);
             var managedObject = session.ManagedObject!;
             var recorded = await FindUploadOperationAsync(session, requestId, expectedRevision, transactionToken);
             var requestHash = HashRequest("complete", session.Id.ToString("D"), expectedRevision.ToString());
             if (recorded is not null) return ReplayUploadOperation(session, recorded, expectedRevision, requestHash);
+            var writable = await LoadWritableUploadAsync(session, transactionToken);
             if (managedObject.Chunks.Count != managedObject.ChunkCount || session.UsedBytes != managedObject.PlaintextLength)
             {
                 throw new InvalidOperationException("Managed upload is incomplete.");
             }
 
-            managedObject.PlaintextSha256 = await ComputePlaintextHashAsync(managedObject, transactionToken);
-            managedObject.State = ManagedObjectState.Ready;
-            managedObject.UpdatedAt = clock.UtcNow;
-            session.State = ManagedTransferSessionState.Completed;
-            session.Revision++;
-            session.UpdatedAt = clock.UtcNow;
+            writable.ManagedObject!.PlaintextSha256 = await ComputePlaintextHashAsync(managedObject, transactionToken);
+            writable.ManagedObject.State = ManagedObjectState.Ready;
+            writable.ManagedObject.UpdatedAt = clock.UtcNow;
+            writable.State = ManagedTransferSessionState.Completed;
+            writable.Revision++;
+            writable.UpdatedAt = clock.UtcNow;
             var operation = NewOperation(requestId, requestHash, 0);
             operation.SessionId = session.Id;
             await dbContext.ManagedTransferOperationRecords.AddAsync(operation, transactionToken);
             await dbContext.SaveChangesAsync(transactionToken);
-            return new ManagedTransferMutationResult(session.Id, session.Revision, 0, false);
+            return new ManagedTransferMutationResult(session.Id, writable.Revision, 0, false);
         }, cancellationToken);
+
+    private async Task<ManagedTransferSession> LoadWritableUploadAsync(ManagedTransferSession snapshot, CancellationToken ct)
+    {
+        await ManagedObjectLifecycle.LockAsync(dbContext, snapshot.ManagedObjectId, ct);
+        var writableObjects = ManagedObjectLifecycle.Unclaimed(dbContext).Where(item =>
+            item.Id == snapshot.ManagedObjectId && item.TenantId == snapshot.TenantId &&
+            item.OwnerUserId == snapshot.OwnerUserId && ProjectContext.Matches(item.ProjectId, snapshot.ProjectId) &&
+            item.SecurityDomain == ManagedObjectSecurityDomain.ManagedFile && item.State == ManagedObjectState.Staged &&
+            item.EncryptionGeneration == snapshot.EncryptionGeneration);
+        var now = clock.UtcNow;
+        var current = await dbContext.ManagedTransferSessions.AsNoTracking().AnyAsync(session =>
+            session.Id == snapshot.Id && session.Revision == snapshot.Revision &&
+            session.State == ManagedTransferSessionState.Active && session.ExpiresAt > now &&
+            writableObjects.Any(item => item.Id == session.ManagedObjectId), ct);
+        if (!current) throw new UnauthorizedAccessException("Transfer capability is not active.");
+
+        var tracked = await dbContext.ManagedTransferSessions.Include(x => x.ManagedObject)
+            .SingleAsync(session => session.Id == snapshot.Id, ct);
+        if (tracked.Revision != snapshot.Revision || tracked.State != ManagedTransferSessionState.Active ||
+            tracked.ManagedObject?.State != ManagedObjectState.Staged ||
+            tracked.ManagedObject.EncryptionGeneration != snapshot.EncryptionGeneration)
+            throw new UnauthorizedAccessException("Transfer capability is not active.");
+        return tracked;
+    }
 
     public Task<long> CopyRangeAsync(ManagedRangeReadRequest request, Stream destination, CancellationToken cancellationToken)
         => dbContext.ExecuteInTransactionAsync(async transactionToken =>
         {
             await dbContext.AcquireTransactionLockAsync($"managed-transfer:{request.SessionId:D}", transactionToken);
-            var session = await LoadSessionAsync(request.SessionId, request.Capability, ManagedTransferOperation.Download, request.ExpectedRevision, transactionToken);
+            var provisional = await LoadSessionAsync(request.SessionId, request.Capability, ManagedTransferOperation.Download,
+                request.ExpectedRevision, transactionToken, track: false, includeChunks: false);
+            await ManagedObjectLifecycle.LockSharedAsync(dbContext, provisional.ManagedObjectId, transactionToken);
+
+            var session = await LoadSessionAsync(request.SessionId, request.Capability, ManagedTransferOperation.Download,
+                request.ExpectedRevision, transactionToken, track: false);
+            if (session.ManagedObjectId != provisional.ManagedObjectId || session.FileVersionId != provisional.FileVersionId ||
+                session.EncryptionGeneration != provisional.EncryptionGeneration)
+                throw new UnauthorizedAccessException("Transfer capability revision is stale.");
             var current = await ManagedDownloadAuthorization.AuthorizeAsync(dbContext, foundation, actorAccessor.Current,
                 session.ProjectId, session.ManagedObjectId, session.FileVersionId, session.Purpose, transactionToken);
             if (current.EncryptionGeneration != session.EncryptionGeneration)
@@ -369,6 +417,17 @@ public sealed class ManagedTransferService(
                 throw new InvalidOperationException("Download request identity has already been consumed.");
             }
 
+            // Under a shared object lock only the transfer accounting row is writable.
+            var writable = await dbContext.ManagedTransferSessions.SingleOrDefaultAsync(x => x.Id == session.Id &&
+                x.State == ManagedTransferSessionState.Active && x.Revision == session.Revision, transactionToken);
+            if (writable is null || writable.State != ManagedTransferSessionState.Active || session.ExpiresAt <= clock.UtcNow)
+                throw new UnauthorizedAccessException("Transfer capability is not active.");
+            if (writable.Revision != session.Revision || writable.UsedBytes != session.UsedBytes ||
+                writable.ManagedObjectId != session.ManagedObjectId || writable.FileVersionId != session.FileVersionId ||
+                writable.EncryptionGeneration != session.EncryptionGeneration)
+                throw new UnauthorizedAccessException("Transfer capability revision is stale.");
+
+            // Existing streams continue under the request's cancellation token once admitted.
             var dek = Unwrap(managedObject);
             var buffer = ArrayPool<byte>.Shared.Rent(managedObject.ChunkSize);
             var plaintext = ArrayPool<byte>.Shared.Rent(managedObject.ChunkSize);
@@ -385,10 +444,7 @@ public sealed class ManagedTransferService(
                     var read = await objectStore.ReadChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk),
                         buffer.AsMemory(0, chunk.CiphertextLength), transactionToken);
                     if (read != chunk.CiphertextLength || !FixedEquals(chunk.CiphertextSha256, Convert.ToHexString(SHA256.HashData(buffer.AsSpan(0, read))).ToLowerInvariant()))
-                    {
-                        managedObject.State = ManagedObjectState.Corrupt;
                         throw new CryptographicException("Managed object integrity validation failed.");
-                    }
                     using var aes = new AesGcm(dek, TagBytes);
                     aes.Decrypt(chunk.Nonce, buffer.AsSpan(0, read), chunk.AuthenticationTag, plaintext.AsSpan(0, chunk.PlaintextLength), BuildAad(managedObject, index, chunk.PlaintextLength));
                     var chunkStart = chunk.PlaintextOffset;
@@ -400,9 +456,9 @@ public sealed class ManagedTransferService(
                     copied += count;
                     CryptographicOperations.ZeroMemory(plaintext.AsSpan(0, chunk.PlaintextLength));
                 }
-                session.UsedBytes = checked(session.UsedBytes + copied);
-                session.Revision++;
-                session.UpdatedAt = clock.UtcNow;
+                writable.UsedBytes = checked(session.UsedBytes + copied);
+                writable.Revision++;
+                writable.UpdatedAt = clock.UtcNow;
                 var operation = NewOperation(request.RequestId, requestHash, copied);
                 operation.SessionId = session.Id;
                 await dbContext.ManagedTransferOperationRecords.AddAsync(operation, transactionToken);
@@ -411,7 +467,6 @@ public sealed class ManagedTransferService(
             }
             catch (FileNotFoundException)
             {
-                managedObject.State = ManagedObjectState.Missing;
                 throw new InvalidOperationException("Managed object content is unavailable.");
             }
             finally
@@ -460,13 +515,16 @@ public sealed class ManagedTransferService(
     }
 
     private async Task<ManagedTransferSession> LoadSessionAsync(Guid id, string capability, ManagedTransferOperation operation,
-        long? expectedRevision, CancellationToken cancellationToken, int? onlyChunkIndex = null)
+        long? expectedRevision, CancellationToken cancellationToken, int? onlyChunkIndex = null, bool track = true, bool includeChunks = true)
     {
         var actor = actorAccessor.Current;
         ActorAuthorization.EnsureScopeAllowed(actor, operation == ManagedTransferOperation.Upload ? SecurityScopes.MemoryWrite : SecurityScopes.MemoryRead);
-        var session = await Scope(dbContext.ManagedTransferSessions, actor)
-            .Include(x => x.ManagedObject)!.ThenInclude(x =>
-                x!.Chunks.Where(chunk => onlyChunkIndex == null || chunk.ChunkIndex == onlyChunkIndex))
+        var sessions = track ? dbContext.ManagedTransferSessions : dbContext.ManagedTransferSessions.AsNoTracking();
+        var scoped = Scope(sessions, actor).Include(x => x.ManagedObject);
+        var query = includeChunks
+            ? scoped.ThenInclude(x => x!.Chunks.Where(chunk => onlyChunkIndex == null || chunk.ChunkIndex == onlyChunkIndex))
+            : (IQueryable<ManagedTransferSession>)scoped;
+        var session = await query
             .SingleOrDefaultAsync(x => x.Id == id, cancellationToken)
             ?? throw new UnauthorizedAccessException("Transfer capability is invalid.");
         ActorAuthorization.EnsureProjectAllowed(actor, session.ProjectId, operation == ManagedTransferOperation.Upload);

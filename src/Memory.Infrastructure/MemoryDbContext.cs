@@ -78,6 +78,7 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
     public DbSet<SkillCanonicalTagAssignmentAudit> SkillCanonicalTagAssignmentAudits => Set<SkillCanonicalTagAssignmentAudit>();
     public DbSet<CanonicalTagSuggestion> CanonicalTagSuggestions => Set<CanonicalTagSuggestion>();
     public DbSet<ManagedObject> ManagedObjects => Set<ManagedObject>();
+    public DbSet<ManagedObjectReclaimClaim> ManagedObjectReclaimClaims => Set<ManagedObjectReclaimClaim>();
     public DbSet<ManagedObjectChunk> ManagedObjectChunks => Set<ManagedObjectChunk>();
     public DbSet<ManagedTransferSession> ManagedTransferSessions => Set<ManagedTransferSession>();
     public DbSet<ManagedTransferOperationRecord> ManagedTransferOperationRecords => Set<ManagedTransferOperationRecord>();
@@ -323,6 +324,14 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
         {
             await Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtextextended({lockKey}, 0))", cancellationToken);
         }
+    }
+
+    public async Task AcquireSharedTransactionLockAsync(string lockKey, CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsNpgsql() || Database.CurrentTransaction?.GetDbTransaction().IsolationLevel != IsolationLevel.ReadCommitted)
+            throw new InvalidOperationException("A PostgreSQL read committed transaction is required for shared managed object admission.");
+
+        await Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock_shared(hashtextextended({lockKey}, 0))", cancellationToken);
     }
 
     public async Task<bool> LockAdjudicationInsightEvidenceAsync(Guid insightId, Guid linkedInsightId, Guid tenantId,
@@ -1746,6 +1755,23 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
             entity.HasIndex(x => x.StorageId).IsUnique();
             entity.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.ProjectId, x.State });
             entity.HasMany(x => x.Chunks).WithOne(x => x.ManagedObject).HasForeignKey(x => x.ManagedObjectId).OnDelete(DeleteBehavior.Cascade);
+        });
+        modelBuilder.Entity<ManagedObjectReclaimClaim>(entity =>
+        {
+            entity.ToTable("managed_object_reclaim_claims");
+            entity.HasKey(x => x.ManagedObjectId);
+            entity.Property(x => x.ManagedObjectId).HasColumnName("managed_object_id").ValueGeneratedNever();
+            entity.Property(x => x.ClaimId).HasColumnName("claim_id");
+            entity.Property(x => x.Kind).HasColumnName("kind").HasConversion<string>();
+            entity.Property(x => x.EncryptionGeneration).HasColumnName("encryption_generation");
+            entity.Property(x => x.AttemptId).HasColumnName("attempt_id");
+            entity.Property(x => x.LeaseExpiresAt).HasColumnName("lease_expires_at");
+            entity.Property(x => x.AttemptCount).HasColumnName("attempt_count");
+            entity.Property(x => x.CreatedAt).HasColumnName("created_at");
+            entity.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+            entity.HasOne<ManagedObject>().WithOne().HasForeignKey<ManagedObjectReclaimClaim>(x => x.ManagedObjectId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(x => x.ClaimId).IsUnique().HasDatabaseName("ux_managed_object_reclaim_claim_id");
         });
         modelBuilder.Entity<ManagedObjectChunk>(entity =>
         {
