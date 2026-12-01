@@ -2615,6 +2615,8 @@ public static class DependencyInjection
         services.AddScoped<IManagedFileDownloadService, ManagedFileDownloadService>();
         services.AddScoped<IManagedFileUploadAdmissionService, ManagedFileUploadAdmissionService>();
         services.AddScoped<IManagedObjectReconciliationService, ManagedObjectReconciliationService>();
+        services.AddSingleton<ManagedObjectReclaimWorker>();
+        services.AddSingleton<IManagedObjectReclaimReconciler, ManagedObjectReclaimReconciler>();
         services.AddScoped<IManagedFileService, ManagedFileService>();
         services.AddScoped<IManagedFileReadService, ManagedFileReadService>();
         services.AddScoped<IManagedFileDisclosureService, ManagedFileDisclosureService>();
