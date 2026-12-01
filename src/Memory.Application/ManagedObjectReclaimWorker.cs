@@ -21,23 +21,14 @@ internal sealed class ManagedObjectReclaimWorker(
 
     internal async Task<ManagedObjectReclaimOutcome> ReclaimFilePrimaryAsync(Guid objectId, CancellationToken ct)
     {
-        if (System.Transactions.Transaction.Current is not null)
-            throw new InvalidOperationException("Managed object reclamation requires an independent transaction.");
+        RequireNoAmbientTransaction();
 
         var (attempt, settled) = await ClaimPrimaryAsync(objectId, ct);
         if (settled) return ManagedObjectReclaimOutcome.Completed;
-        if (attempt is null || attempt.LeaseExpiresAt <= clock.UtcNow) return ManagedObjectReclaimOutcome.Deferred;
+        if (attempt is null || attempt.Lease.ExpiresAt <= clock.UtcNow) return ManagedObjectReclaimOutcome.Deferred;
 
-        // The claim transaction has committed and its scope is disposed before storage I/O.
-        try
-        {
-            await objectStore.DeleteObjectAsync(attempt.Content.StorageId, ct);
-        }
-        catch (IOException)
-        {
-            return await FinishAttemptAsync(attempt, deleted: false, ct);
-        }
-        return await FinishAttemptAsync(attempt, deleted: true, ct);
+        var deleted = await DeleteClaimedObjectAsync(attempt.Content.StorageId, ct);
+        return await FinishAttemptAsync(attempt, deleted, ct);
     }
 
     private async Task<(PrimaryAttempt? Attempt, bool Settled)> ClaimPrimaryAsync(Guid objectId, CancellationToken ct)
@@ -61,32 +52,11 @@ internal sealed class ManagedObjectReclaimWorker(
             return (null, true);
         }
 
-        if (claim is not null && (claim.Kind != ManagedObjectReclaimKind.FilePrimary ||
-            claim.EncryptionGeneration != authority.Content.Generation || claim.LeaseExpiresAt > now || claim.UpdatedAt > now))
-            return (null, false);
-
-        if (claim is null)
-        {
-            claim = new ManagedObjectReclaimClaim
-            {
-                ManagedObjectId = objectId,
-                ClaimId = Guid.NewGuid(),
-                Kind = ManagedObjectReclaimKind.FilePrimary,
-                EncryptionGeneration = authority.Content.Generation,
-                CreatedAt = now
-            };
-            db.ManagedObjectReclaimClaims.Add(claim);
-        }
-        var attemptId = Guid.NewGuid();
-        // Bind the exact expiry at PostgreSQL's timestamp precision.
-        var expiresAt = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond)) + AttemptLease;
-        claim.AttemptId = attemptId;
-        claim.LeaseExpiresAt = expiresAt;
-        claim.AttemptCount = checked(claim.AttemptCount + 1);
-        claim.UpdatedAt = now;
+        var lease = TakeLease(db, claim, objectId, ManagedObjectReclaimKind.FilePrimary, authority.Content.Generation, now);
+        if (lease is null) return (null, false);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        return (new PrimaryAttempt(authority.Content, claim.ClaimId, attemptId, expiresAt,
+        return (new PrimaryAttempt(authority.Content, lease,
             authority.Pending.Select(ticket => ticket.Id).ToArray()), false);
     }
 
@@ -99,9 +69,7 @@ internal sealed class ManagedObjectReclaimWorker(
         await ManagedObjectLifecycle.LockAsync(db, attempt.Content.Id, ct);
         var now = clock.UtcNow;
         var claim = await db.ManagedObjectReclaimClaims.SingleOrDefaultAsync(x => x.ManagedObjectId == attempt.Content.Id, ct);
-        if (claim is null || claim.Kind != ManagedObjectReclaimKind.FilePrimary || claim.ClaimId != attempt.ClaimId ||
-            claim.AttemptId != attempt.AttemptId || claim.LeaseExpiresAt != attempt.LeaseExpiresAt || claim.LeaseExpiresAt <= now ||
-            claim.EncryptionGeneration != attempt.Content.Generation || claim.UpdatedAt > now)
+        if (claim is null || !MatchesLease(claim, attempt.Lease, now))
             return ManagedObjectReclaimOutcome.Deferred;
 
         var authority = await ReadPrimaryAuthorityAsync(db, attempt.Content.Id, now, ct);
@@ -130,6 +98,147 @@ internal sealed class ManagedObjectReclaimWorker(
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         return deleted ? ManagedObjectReclaimOutcome.Completed : ManagedObjectReclaimOutcome.RetryableFailure;
+    }
+
+    internal async Task<ManagedObjectReclaimOutcome> ReclaimStagedExpiryAsync(Guid objectId, CancellationToken ct)
+    {
+        RequireNoAmbientTransaction();
+        var attempt = await ClaimStagedExpiryAsync(objectId, ct);
+        if (attempt is null || attempt.Lease.ExpiresAt <= clock.UtcNow) return ManagedObjectReclaimOutcome.Deferred;
+
+        var deleted = await DeleteClaimedObjectAsync(attempt.Content.StorageId, ct);
+        return await FinishStagedExpiryAsync(attempt, deleted, ct);
+    }
+
+    private async Task<StagedAttempt?> ClaimStagedExpiryAsync(Guid objectId, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<IApplicationDbContext>();
+        await using var transaction = await db.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        RequireOwnTransaction(transaction);
+        await ManagedObjectLifecycle.LockAsync(db, objectId, ct);
+        var now = clock.UtcNow;
+        var content = await ReadStagedAuthorityAsync(db, objectId, now, ct);
+        if (content is null) return null;
+
+        var claim = await db.ManagedObjectReclaimClaims.SingleOrDefaultAsync(x => x.ManagedObjectId == objectId, ct);
+        var lease = TakeLease(db, claim, objectId, ManagedObjectReclaimKind.StagedExpiry, content.Generation, now);
+        if (lease is null) return null;
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return new StagedAttempt(content, lease);
+    }
+
+    private async Task<ManagedObjectReclaimOutcome> FinishStagedExpiryAsync(StagedAttempt attempt, bool deleted, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<IApplicationDbContext>();
+        await using var transaction = await db.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        RequireOwnTransaction(transaction);
+        var objectId = attempt.Content.Id;
+        await ManagedObjectLifecycle.LockAsync(db, objectId, ct);
+        var now = clock.UtcNow;
+        var claim = await db.ManagedObjectReclaimClaims.SingleOrDefaultAsync(x => x.ManagedObjectId == objectId, ct);
+        if (claim is null || !MatchesLease(claim, attempt.Lease, now) ||
+            await ReadStagedAuthorityAsync(db, objectId, now, ct) != attempt.Content)
+            return ManagedObjectReclaimOutcome.Deferred;
+
+        if (deleted)
+        {
+            var item = await db.ManagedObjects.SingleAsync(x => x.Id == objectId, ct);
+            item.State = ManagedObjectState.Orphaned;
+            item.UpdatedAt = now;
+            db.ManagedObjectReclaimClaims.Remove(claim);
+        }
+        else
+        {
+            claim.AttemptId = null;
+            claim.LeaseExpiresAt = null;
+            claim.UpdatedAt = now;
+        }
+
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return deleted ? ManagedObjectReclaimOutcome.Completed : ManagedObjectReclaimOutcome.RetryableFailure;
+    }
+
+    private static async Task<StagedContent?> ReadStagedAuthorityAsync(
+        IApplicationDbContext db, Guid objectId, DateTimeOffset now, CancellationToken ct)
+    {
+        var content = await db.ManagedObjects.AsNoTracking()
+            .Where(x => x.Id == objectId && x.SecurityDomain == ManagedObjectSecurityDomain.ManagedFile &&
+                x.State == ManagedObjectState.Staged && x.StagedUntil <= now && x.TombstonedAt == null)
+            .Select(x => new StagedContent(x.Id, x.TenantId, x.OwnerUserId, x.ProjectId, x.StorageId,
+                x.EncryptionGeneration, x.StagedUntil))
+            .SingleOrDefaultAsync(ct);
+        if (content is null || content.Generation <= 0 || !IsDigest(content.StorageId))
+            return null;
+
+        // Writers take session then object locks. Read the session under the object lock
+        // without taking the session lock in reverse order.
+        if (await db.ManagedTransferSessions.AnyAsync(x => x.ManagedObjectId == objectId &&
+                x.State == ManagedTransferSessionState.Active && x.ExpiresAt > now, ct) ||
+            await db.FileVersions.AnyAsync(x => x.ManagedObjectId == objectId, ct) ||
+            await db.FileRepresentations.AnyAsync(x => x.ManagedObjectId == objectId, ct) ||
+            await db.FileDeletionRecords.AnyAsync(x => x.ManagedObjectId == objectId, ct))
+            return null;
+
+        return content;
+    }
+
+    private async Task<bool> DeleteClaimedObjectAsync(string storageId, CancellationToken ct)
+    {
+        // The lease has committed and its transaction is disposed before provider I/O.
+        try
+        {
+            await objectStore.DeleteObjectAsync(storageId, ct);
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    private static ClaimLease? TakeLease(IApplicationDbContext db, ManagedObjectReclaimClaim? claim, Guid objectId,
+        ManagedObjectReclaimKind kind, int generation, DateTimeOffset now)
+    {
+        if (claim is not null && (claim.Kind != kind || claim.EncryptionGeneration != generation ||
+            claim.LeaseExpiresAt > now || claim.UpdatedAt > now))
+            return null;
+
+        if (claim is null)
+        {
+            claim = new ManagedObjectReclaimClaim
+            {
+                ManagedObjectId = objectId,
+                ClaimId = Guid.NewGuid(),
+                Kind = kind,
+                EncryptionGeneration = generation,
+                CreatedAt = now
+            };
+            db.ManagedObjectReclaimClaims.Add(claim);
+        }
+
+        var attemptId = Guid.NewGuid();
+        // Bind the exact expiry at PostgreSQL's timestamp precision.
+        var expiresAt = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond)) + AttemptLease;
+        claim.AttemptId = attemptId;
+        claim.LeaseExpiresAt = expiresAt;
+        claim.AttemptCount = checked(claim.AttemptCount + 1);
+        claim.UpdatedAt = now;
+        return new ClaimLease(claim.ClaimId, kind, generation, attemptId, expiresAt);
+    }
+
+    private static bool MatchesLease(ManagedObjectReclaimClaim claim, ClaimLease lease, DateTimeOffset now)
+        => claim.ClaimId == lease.ClaimId && claim.Kind == lease.Kind && claim.EncryptionGeneration == lease.Generation &&
+            claim.AttemptId == lease.AttemptId && claim.LeaseExpiresAt == lease.ExpiresAt && lease.ExpiresAt > now &&
+            claim.UpdatedAt <= now;
+
+    private static void RequireNoAmbientTransaction()
+    {
+        if (System.Transactions.Transaction.Current is not null)
+            throw new InvalidOperationException("Managed object reclamation requires an independent transaction.");
     }
 
     private static async Task<PrimaryAuthority?> ReadPrimaryAuthorityAsync(
@@ -211,5 +320,9 @@ internal sealed class ManagedObjectReclaimWorker(
     private sealed record PrimaryContent(Guid Id, Guid? TenantId, Guid? OwnerUserId, string ProjectId, string StorageId,
         ManagedObjectState State, int Generation, long Length, string? Digest, DateTimeOffset? TombstonedAt);
     private sealed record PrimaryAuthority(PrimaryContent Content, FileDeletionRecord[] Pending);
-    private sealed record PrimaryAttempt(PrimaryContent Content, Guid ClaimId, Guid AttemptId, DateTimeOffset LeaseExpiresAt, Guid[] TicketIds);
+    private sealed record ClaimLease(Guid ClaimId, ManagedObjectReclaimKind Kind, int Generation, Guid AttemptId, DateTimeOffset ExpiresAt);
+    private sealed record PrimaryAttempt(PrimaryContent Content, ClaimLease Lease, Guid[] TicketIds);
+    private sealed record StagedContent(Guid Id, Guid? TenantId, Guid? OwnerUserId, string ProjectId, string StorageId,
+        int Generation, DateTimeOffset StagedUntil);
+    private sealed record StagedAttempt(StagedContent Content, ClaimLease Lease);
 }
