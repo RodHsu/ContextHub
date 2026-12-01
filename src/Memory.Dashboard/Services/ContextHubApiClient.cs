@@ -55,6 +55,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<ProjectSuggestionResult>> GetMemoryProjectsAsync(string? query, int limit, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(bool includeInactive, CancellationToken cancellationToken);
     Task<ProjectInformationResult?> GetProjectInformationAsync(string projectId, CancellationToken cancellationToken);
+    Task<ProjectWorkItemCounts?> GetProjectWorkItemCountsAsync(string projectId, CancellationToken cancellationToken)
+        => Task.FromResult<ProjectWorkItemCounts?>(null);
     Task<ProjectInformationResult> UpsertProjectInformationAsync(ProjectInformationUpdateRequest request, CancellationToken cancellationToken);
     Task<ProjectInformationResult> UpdateProjectLifecycleAsync(ProjectLifecycleUpdateRequest request, CancellationToken cancellationToken);
     Task<ProjectHierarchyResult> GetProjectChildrenAsync(string parentProjectId, CancellationToken cancellationToken);
@@ -572,6 +574,32 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
         return await ReadRequiredAsync<ProjectInformationResult>(response, cancellationToken);
     }
+
+    public async Task<ProjectWorkItemCounts?> GetProjectWorkItemCountsAsync(string projectId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        var path = $"/api/projects/information/{Uri.EscapeDataString(projectId)}?includeWorkItemCounts=true";
+        using var response = await httpClient.GetAsync(path, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        var projection = await ReadRequiredAsync<WorkItemCountsProjection>(response, cancellationToken);
+        if (projection.Information?.ProjectId is not { Length: > 0 } responseProjectId
+            || !ProjectContext.Matches(projectId, responseProjectId)
+            || projection.WorkItemCounts is not { Completed: long completed, Eligible: long eligible }
+            || completed < 0 || eligible < completed)
+        {
+            return null;
+        }
+
+        return new(completed, eligible);
+    }
+
+    private sealed record WorkItemCountsProjection(WorkItemCountsProject? Information, WorkItemCountValues? WorkItemCounts);
+    private sealed record WorkItemCountsProject(string? ProjectId);
+    private sealed record WorkItemCountValues(long? Completed, long? Eligible);
 
     public Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(bool includeInactive, CancellationToken cancellationToken)
         => GetRequiredAsync<IReadOnlyList<ProjectInformationListItem>>(
