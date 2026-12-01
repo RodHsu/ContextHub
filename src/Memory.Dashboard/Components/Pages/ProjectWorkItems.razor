@@ -22,6 +22,23 @@
             <aside class="project-work-items-list-panel">
                 <div class="panel-heading-row"><div><div class="panel-title">相關待辦</div><div class="panel-heading-meta">依專案、狀態或內容篩選，再選擇待辦檢視詳情。</div></div><button class="ghost-button" data-testid="work-items-refresh" @onclick="@(() => InIdentityAsync(renderedAuthGeneration, LoadAsync))" disabled="@_loading">重新整理</button></div>
                 <div class="project-work-items-filter-toolbar" aria-label="待辦篩選"><input value="@_query" @oninput="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => ChangeQueryFilter(args)))" placeholder="搜尋標題、內容或 tag" aria-label="搜尋專案待辦" /><select data-testid="work-items-project" value="@_projectId" @onchange="@((ChangeEventArgs args) => InIdentityAsync(renderedAuthGeneration, () => ChangeProjectFilterAsync(args)))" aria-label="選擇待辦專案"><option value="">所有專案</option>@foreach (var project in _projects) { <option value="@project.Information.ProjectId">@project.Information.DisplayName</option> }</select><select value="@_statusFilter" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => ChangeStatusFilter(args)))" aria-label="篩選待辦狀態"><option value="">所有狀態</option>@foreach (var status in WorkItemStatuses) { <option value="@status">@StatusLabel(status)</option> }</select><select value="@_definitionStateFilter" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => ChangeDefinitionFilter(args)))" aria-label="篩選定義成熟度"><option value="">所有成熟度</option>@foreach (var state in DefinitionStates) { <option value="@state">@DefinitionStateLabel(state)</option> }</select><label><input type="checkbox" checked="@_includeArchived" @onchange="@((ChangeEventArgs args) => InIdentityAsync(renderedAuthGeneration, () => ChangeArchivedFilterAsync(args)))" /> 顯示已封存</label></div>
+                <div class="panel-heading-meta" role="status" data-testid="work-items-project-counts">
+                    @if (!string.IsNullOrWhiteSpace(_projectId))
+                    {
+                        @if (_workItemCountsLoading)
+                        {
+                            <span>正在載入專案待辦完成數。</span>
+                        }
+                        else if (_workItemCounts is { } counts)
+                        {
+                            <span>@($"專案待辦：已完成 {counts.Completed} 項／納入統計 {counts.Eligible} 項")</span>
+                        }
+                        else
+                        {
+                            <span>暫無專案待辦完成數。</span>
+                        }
+                    }
+                </div>
                 <div class="project-work-items-list-column-labels" aria-hidden="true"><span>專案</span><span>工作內容</span><span>進度</span></div>
                 <div class="project-work-items-list-scroll">
                     @if (FilteredItems.Count == 0) { <div class="empty-inline">此專案尚未建立符合條件的待辦。</div> }
@@ -54,6 +71,9 @@
     [CascadingParameter] private Task<AuthenticationState>? AuthenticationState { get; set; }
     private IReadOnlyList<ProjectInformationListItem> _projects = [];
     private IReadOnlyList<ProjectWorkItemResult> _items = [];
+    private ProjectWorkItemCounts? _workItemCounts;
+    private bool _workItemCountsLoading;
+    private long _workItemCountsGeneration;
     private string _projectId = string.Empty, _createProjectId = string.Empty, _title = string.Empty, _description = string.Empty,
         _tags = string.Empty, _checklist = string.Empty, _query = string.Empty, _statusFilter = string.Empty,
         _definitionStateFilter = string.Empty, _subjectKey = string.Empty;
@@ -86,6 +106,8 @@
             WorkItemEditorIdentity.SubjectKey(AuthenticationState.Result.User) == _subjectKey) return;
         var generation = ++_authGeneration;
         _subjectKey = string.Empty; ++_generation; _read?.Cancel();
+        _workItemCounts = null;
+        _workItemCountsLoading = false;
         _items = []; _projects = []; SelectItem(null); _error = null; _creating = false; _loadedProjectFilter = null;
         _title = _description = _tags = _checklist = _query = _projectId = _createProjectId = string.Empty;
         _statusFilter = _definitionStateFilter = string.Empty; _createDefinitionState = ProjectWorkItemDefinitionState.Draft; _includeArchived = false;
@@ -112,15 +134,17 @@
         if (_disposed || _subjectKey.Length == 0) return;
         _read?.Cancel(); _read?.Dispose(); var request = _read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var generation = ++_generation; var subject = _subjectKey; var selected = Selected;
-        var scopeChanged = !string.Equals(_loadedProjectFilter, _projectId, StringComparison.Ordinal);
+        var filterProjectId = _projectId;
+        var scopeChanged = !string.Equals(_loadedProjectFilter, filterProjectId, StringComparison.Ordinal);
         _loading = true; _error = null;
         // Clear when changing project scope, but a same-scope refresh must not discard
         // a selected draft or substitute its original read revision from a new list.
         if (scopeChanged) { _items = []; SelectItem(null); }
-        _loadedProjectFilter = _projectId;
+        _loadedProjectFilter = filterProjectId;
+        var countsTask = LoadWorkItemCountsAsync(filterProjectId, generation, subject, request);
         try
         {
-            var projectIds = (string.IsNullOrWhiteSpace(_projectId) ? _projects.Select(project => project.Information.ProjectId) : [_projectId]).ToArray();
+            var projectIds = (string.IsNullOrWhiteSpace(filterProjectId) ? _projects.Select(project => project.Information.ProjectId) : [filterProjectId]).ToArray();
             var resultSets = await Task.WhenAll(projectIds.Select(projectId => ApiClient.GetProjectWorkItemsAsync(
                 new ProjectWorkItemListRequest(projectId, IncludeArchived: _includeArchived), request.Token)));
             if (!Current(generation, subject, request)) return;
@@ -132,20 +156,63 @@
             else SelectItem(FilteredItems.FirstOrDefault());
         }
         catch (Exception) { if (Current(generation, subject, request)) _error = "無法載入目前範圍的待辦，請重新讀取。"; }
-        finally { if (Current(generation, subject, request)) _loading = false; }
+        finally
+        {
+            if (Current(generation, subject, request))
+            {
+                _loading = false;
+                StateHasChanged();
+            }
+        }
+        await countsTask;
     }
     private bool Current(long generation, string subject, CancellationTokenSource request)
         => !_disposed && generation == _generation && subject == _subjectKey && ReferenceEquals(_read, request);
+
+    private async Task LoadWorkItemCountsAsync(string projectId, long generation, string subject, CancellationTokenSource request)
+    {
+        var countGeneration = ++_workItemCountsGeneration;
+        _workItemCounts = null;
+        _workItemCountsLoading = !string.IsNullOrWhiteSpace(projectId);
+        if (!_workItemCountsLoading)
+        {
+            return;
+        }
+
+        ProjectWorkItemCounts? counts = null;
+        try
+        {
+            counts = await ApiClient.GetProjectWorkItemCountsAsync(projectId, request.Token);
+        }
+        catch (Exception)
+        {
+            // Counts are optional. The project work item list has its own error state.
+        }
+
+        if (Current(generation, subject, request) && countGeneration == _workItemCountsGeneration)
+        {
+            _workItemCounts = counts;
+            _workItemCountsLoading = false;
+            StateHasChanged();
+        }
+    }
     private void Select(Guid id) => SelectItem(FilteredItems.FirstOrDefault(item => item.Id == id));
     private void ApplyFilters()
     {
         if (_selectedId is not Guid id || !FilteredItems.Any(item => item.Id == id)) SelectItem(FilteredItems.FirstOrDefault());
     }
-    private void OnCommitted(ProjectWorkItemResult result)
+    private async Task OnCommitted(ProjectWorkItemResult result)
     {
         if (_disposed || Selected is not { } selected || selected.Id != result.Id || !ProjectContext.Matches(selected.ProjectId, result.ProjectId)) return;
-        SelectItem(KeepNewer(selected, result));
+        var updated = KeepNewer(selected, result);
+        SelectItem(updated);
         _items = _items.Select(item => item.Id == result.Id && ProjectContext.Matches(item.ProjectId, result.ProjectId) ? KeepNewer(item, result) : item).ToArray();
+        if (_read is { } request
+            && (selected.Status != updated.Status || selected.IsArchived != updated.IsArchived)
+            && !string.IsNullOrWhiteSpace(_projectId) && ProjectContext.Matches(_projectId, updated.ProjectId))
+        {
+            await LoadWorkItemCountsAsync(_projectId, _generation, _subjectKey, request);
+        }
     }
     private static ProjectWorkItemResult KeepNewer(ProjectWorkItemResult current, ProjectWorkItemResult receipt)
         => current.Revision is > 0 && receipt.Revision is > 0 && current.Revision.Value > receipt.Revision.Value ? current : receipt;
@@ -186,6 +253,7 @@
     {
         if (_disposed) return;
         _disposed = true; ++_generation; ++_authGeneration; _read?.Cancel(); _read?.Dispose(); _lifetime.Cancel(); _lifetime.Dispose();
+        _workItemCounts = null;
         _items = []; _projects = []; SelectItem(null); _subjectKey = string.Empty; _title = _description = _tags = _checklist = string.Empty;
     }
     private static string[] Split(string value) => value.Split([',', '\n', '\r'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);

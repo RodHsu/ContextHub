@@ -12,6 +12,7 @@ using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace Memory.IntegrationTests;
@@ -163,6 +164,198 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
             CreatedAt = now,
             UpdatedAt = now
         };
+    }
+
+    [DockerRequiredFact]
+    public async Task Logical_delete_rechecks_holds_and_claims_after_waiting_for_a_representation_object()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var ct = timeout.Token;
+        var objectStore = new NoPhysicalDeleteStore();
+        await using var factory = environment.GetFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<IManagedObjectStore>();
+            services.AddSingleton<IManagedObjectStore>(objectStore);
+        }));
+        var project = $"delete-representation-{Guid.NewGuid():N}";
+        var now = DateTimeOffset.UtcNow;
+        var files = new List<FileAsset>();
+        Guid derivedObjectId;
+        ContextHubRequestActor caller;
+        ContextHubRequestActor other;
+        using (var setup = factory.Services.CreateScope())
+        {
+            var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            caller = UseBootstrapActor(setup.ServiceProvider) with { Role = TenantUserRole.Member, Scopes = [SecurityScopes.MemoryWrite] };
+            var userName = $"synthetic-delete-{Guid.NewGuid():N}";
+            var differentOwner = new TenantUser
+            {
+                TenantId = caller.TenantId!.Value,
+                Username = userName,
+                DisplayName = "Synthetic file owner",
+                Email = userName + "@example.test",
+                PasswordHash = "synthetic",
+                Role = TenantUserRole.Member,
+                Status = TenantUserStatus.Active,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.TenantUsers.Add(differentOwner);
+            await db.SaveChangesAsync(ct);
+            other = caller with { UserId = differentOwner.Id, Username = differentOwner.Username };
+
+            ManagedObject NewObject(string identity) => new()
+            {
+                TenantId = caller.TenantId,
+                OwnerUserId = caller.UserId,
+                ProjectId = project,
+                State = ManagedObjectState.Ready,
+                StorageId = Hash(project + identity),
+                PlaintextSha256 = Hash(identity),
+                PlaintextLength = identity.Length,
+                ChunkSize = 65536,
+                ChunkCount = 1,
+                KeyId = "synthetic",
+                WrappedDek = new byte[32],
+                WrapNonce = new byte[12],
+                WrapTag = new byte[16],
+                StagedUntil = now,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            var primary = NewObject("primary");
+            var derived = NewObject("representation");
+            derivedObjectId = derived.Id;
+            db.ManagedObjects.AddRange(primary, derived);
+            await db.SaveChangesAsync(ct);
+            foreach (var (name, owner) in new[] { ("held.txt", caller), ("unheld.txt", caller), ("other.txt", other) })
+            {
+                var asset = new FileAsset
+                {
+                    TenantId = owner.TenantId,
+                    OwnerUserId = owner.UserId,
+                    ProjectId = project,
+                    LogicalFileName = name,
+                    NormalizedFileName = name,
+                    State = FileAssetState.Active,
+                    CreatedByActorId = owner.UserId!.Value.ToString("D"),
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                var version = new FileVersion
+                {
+                    FileAssetId = asset.Id,
+                    ManagedObjectId = primary.Id,
+                    VersionNumber = 1,
+                    ContentSha256 = primary.PlaintextSha256!,
+                    DeduplicationScopeKey = Hash(project + name),
+                    Lifecycle = FileVersionLifecycle.Ready,
+                    Classification = FileClassification.Normal,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                db.FileAssets.Add(asset);
+                db.FileVersions.Add(version);
+                files.Add(asset);
+                if (owner.UserId == caller.UserId)
+                {
+                    db.FileRepresentations.Add(new FileRepresentation
+                    {
+                        FileVersionId = version.Id,
+                        ManagedObjectId = derivedObjectId,
+                        Kind = FileRepresentationKind.Preview,
+                        Classification = FileClassification.Normal,
+                        SourceClassificationRevision = 1,
+                        ContentHash = derived.PlaintextSha256!,
+                        CreatedAt = now
+                    });
+                }
+            }
+            await db.SaveChangesAsync(ct);
+        }
+
+        using var writer = factory.Services.CreateScope();
+        using var holder = factory.Services.CreateScope();
+        var writerDb = writer.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var holderDb = holder.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var accessor = writer.ServiceProvider.GetRequiredService<IRequestActorAccessor>();
+        var service = writer.ServiceProvider.GetRequiredService<IManagedFileService>();
+        var held = files[0];
+        var unheld = files[1];
+        var foreign = files[2];
+        var request = new FileDeleteRequest(held.Id, "synthetic retention review", "held-request");
+        accessor.Current = other;
+        var crossOwner = () => service.RequestDeleteAsync(request, ct);
+        await crossOwner.Should().ThrowAsync<UnauthorizedAccessException>().WithMessage("File is not available.");
+        accessor.Current = caller;
+        await writerDb.Database.OpenConnectionAsync(ct);
+        await holderDb.Database.OpenConnectionAsync(ct);
+        (await writerDb.FileAssets.Include(x => x.Relations).SingleAsync(x => x.Id == held.Id, ct)).Relations.Should().BeEmpty();
+        await using var lockTransaction = await holderDb.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await ManagedObjectLifecycle.LockAsync(holderDb, derivedObjectId, ct);
+        await using var barrier = await PostgresAdvisoryLockBarrier.CreateAsync(lockTransaction, holderDb.Database.GetDbConnection(),
+            writerDb.Database.GetDbConnection(), environment.PostgresConnectionString!, ct);
+        var deleting = service.RequestDeleteAsync(request, ct);
+        try
+        {
+            await barrier.WaitForWriterBlockedAsync(ct);
+            holderDb.FileRelations.Add(new FileRelation
+            {
+                FileAssetId = held.Id,
+                Kind = FileRelationKind.SecurityHold,
+                TargetProjectId = project,
+                TargetId = "synthetic-representation-retention",
+                Purpose = "synthetic retention",
+                CreatedAt = now
+            });
+            await holderDb.SaveChangesAsync(ct);
+            await lockTransaction.CommitAsync(ct);
+            await barrier.ReleaseHolderAsync(ct);
+            var result = await deleting;
+            result.RequiresUserDecision.Should().BeTrue();
+            result.Records.Should().ContainSingle().Which.LegalHold.Should().BeTrue();
+
+            await using (var claimTransaction = await holderDb.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct))
+            {
+                await ManagedObjectLifecycle.LockAsync(holderDb, derivedObjectId, ct);
+                holderDb.ManagedObjectReclaimClaims.Add(TestClaim(derivedObjectId, ManagedObjectReclaimKind.FilePrimary));
+                await holderDb.SaveChangesAsync(ct);
+                await claimTransaction.CommitAsync(ct);
+            }
+            var replay = await service.RequestDeleteAsync(request, ct);
+            replay.Records.Should().ContainSingle().Which.Id.Should().Be(result.Records.Single().Id);
+            var conflicts = () => service.RequestDeleteAsync(new(unheld.Id, "synthetic claim conflict", "unheld-request"), ct);
+            await conflicts.Should().ThrowAsync<DbUpdateConcurrencyException>().WithMessage("The file changed before deletion could be recorded.");
+            (await writerDb.FileAssets.AsNoTracking().SingleAsync(x => x.Id == unheld.Id, ct)).State.Should().Be(FileAssetState.Active);
+            (await writerDb.FileAssets.AsNoTracking().SingleAsync(x => x.Id == foreign.Id, ct)).State.Should().Be(FileAssetState.Active);
+            (await writerDb.FileDeletionRecords.CountAsync(x => x.FileAssetId == foreign.Id || x.FileAssetId == unheld.Id, ct)).Should().Be(0);
+            objectStore.DeleteCalls.Should().Be(0);
+        }
+        finally
+        {
+            await barrier.ReleaseHolderAsync(CancellationToken.None);
+            await Task.WhenAny(deleting, Task.Delay(TimeSpan.FromSeconds(10)));
+        }
+    }
+
+    private sealed class NoPhysicalDeleteStore : IManagedObjectStore
+    {
+        public int DeleteCalls { get; private set; }
+
+        public Task DeleteObjectAsync(string storageId, CancellationToken cancellationToken)
+        {
+            DeleteCalls++;
+            throw new InvalidOperationException("The synthetic logical-delete fixture cannot physically delete objects.");
+        }
+
+        public Task PutChunkAsync(string storageId, int chunkIndex, ReadOnlyMemory<byte> ciphertext, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        public Task<int> ReadChunkAsync(string storageId, int chunkIndex, Memory<byte> destination, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        public Task<bool> ChunkExistsAsync(string storageId, int chunkIndex, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
     }
 
     [DockerRequiredFact]

@@ -1,5 +1,7 @@
+using System.Net;
 using System.Reflection;
 using System.Security.Claims;
+using System.Text;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Components.Pages;
@@ -135,6 +137,153 @@ public sealed class ProjectWorkItemEditorPageTests
         api.Recoveries.Should().Be(1);
     }
 
+    [Fact]
+    public async Task Project_count_distinguishes_loading_unavailable_and_zero_without_interfering_with_the_list()
+    {
+        var pending = new TaskCompletionSource<ProjectWorkItemCounts?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new Api { ReadCounts = (_, _) => pending.Task };
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        api.CountProjects.Should().BeEmpty();
+        var selection = renderer.ChangeAsync("work-items-project", "ContextHub");
+        await renderer.FlushAsync();
+
+        var status = renderer.Find("work-items-project-counts");
+        status.Attribute("role").Should().Be("status");
+        status.Text.Should().Contain("正在載入");
+        renderer.Find($"work-item-select-{api.First.Id:N}").Text.Should().Contain(api.First.Title);
+
+        pending.SetException(new HttpRequestException("Synthetic count unavailability."));
+        await selection;
+        renderer.Find("work-items-project-counts").Text.Should().Contain("暫無").And.NotContain("0");
+        renderer.Find($"work-item-select-{api.First.Id:N}").Text.Should().Contain(api.First.Title);
+
+        api.ReadCounts = (_, _) => Task.FromResult<ProjectWorkItemCounts?>(new(0, 0));
+        await renderer.ClickAsync("work-items-refresh");
+        renderer.Find("work-items-project-counts").Text.Should().Contain("已完成 0 項／納入統計 0 項");
+        await renderer.ChangeAsync("work-items-project", string.Empty);
+        renderer.Find("work-items-project-counts").Text.Should().BeEmpty();
+        api.CountProjects.Should().Equal("ContextHub", "ContextHub");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Late_project_count_cannot_replace_a_newer_selection_or_refresh(bool switchProject)
+    {
+        var old = new TaskCompletionSource<ProjectWorkItemCounts?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken oldToken = default;
+        var api = new Api
+        {
+            ReadCounts = (_, token) =>
+            {
+                oldToken = token;
+                return old.Task;
+            }
+        };
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        var selecting = renderer.ChangeAsync("work-items-project", "ContextHub");
+        await renderer.FlushAsync();
+        api.ReadCounts = (_, _) => Task.FromResult<ProjectWorkItemCounts?>(new(2, 3));
+        if (switchProject)
+        {
+            await renderer.ChangeAsync("work-items-project", "Other");
+        }
+        else
+        {
+            await renderer.ClickAsync("work-items-refresh");
+        }
+
+        old.SetResult(new(14, 15));
+        await selecting;
+        oldToken.IsCancellationRequested.Should().BeTrue();
+        renderer.Find("work-items-project-counts").Text.Should().Contain("已完成 2 項／納入統計 3 項").And.NotContain("14");
+        api.CountProjects.Should().Equal("ContextHub", switchProject ? "Other" : "ContextHub");
+    }
+
+    [Fact]
+    public async Task Completing_a_work_item_refreshes_the_authoritative_count_instead_of_applying_a_local_delta()
+    {
+        var old = new TaskCompletionSource<ProjectWorkItemCounts?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new Api();
+        api.ReadCounts = (_, _) => api.Command?.Patch.Status == ProjectWorkItemStatus.Completed
+            ? Task.FromResult<ProjectWorkItemCounts?>(new(7, 10))
+            : old.Task;
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        var selecting = renderer.ChangeAsync("work-items-project", "ContextHub");
+        await renderer.FlushAsync();
+
+        await renderer.ClickAsync("editor-complete");
+        old.SetResult(new(2, 3));
+        await selecting;
+        api.Command!.Patch.Status.Should().Be(ProjectWorkItemStatus.Completed);
+        renderer.Find("work-items-project-counts").Text.Should().Contain("已完成 7 項／納入統計 10 項");
+        api.CountProjects.Should().Equal("ContextHub", "ContextHub");
+    }
+
+    [Fact]
+    public async Task Signing_out_discards_a_pending_project_count()
+    {
+        var pending = new TaskCompletionSource<ProjectWorkItemCounts?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new Api { ReadCounts = (_, _) => pending.Task };
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        var selecting = renderer.ChangeAsync("work-items-project", "ContextHub");
+        await renderer.FlushAsync();
+        await renderer.UpdateAsync(Parameters(Task.FromResult(new AuthenticationState(new(new ClaimsIdentity())))));
+
+        pending.SetResult(new(14, 15));
+        await selecting;
+        renderer.Find("work-items-project-counts").Text.Should().BeEmpty();
+        api.CountProjects.Should().Equal("ContextHub");
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, """{"information":{"projectId":"Team/One"},"workItemCounts":{"completed":0,"eligible":0}}""", 0L, 0L)]
+    [InlineData(HttpStatusCode.OK, """{"information":{"projectId":"Team/One"},"workItemCounts":{"completed":2,"eligible":3}}""", 2L, 3L)]
+    [InlineData(HttpStatusCode.OK, """{"projectId":"Team/One"}""", null, null)]
+    [InlineData(HttpStatusCode.OK, """{"information":{"projectId":"Team/One"},"workItemCounts":{"completed":0}}""", null, null)]
+    [InlineData(HttpStatusCode.OK, """{"information":{"projectId":"Team/Other"},"workItemCounts":{"completed":0,"eligible":0}}""", null, null)]
+    [InlineData(HttpStatusCode.OK, """{"information":{"projectId":"Team/One"},"workItemCounts":{"completed":3,"eligible":2}}""", null, null)]
+    [InlineData(HttpStatusCode.NotFound, "", null, null)]
+    public async Task Typed_client_reads_only_the_matching_opt_in_projection(HttpStatusCode status, string payload, long? completed, long? eligible)
+    {
+        using var handler = new CountsHandler(status, payload);
+        using var http = new HttpClient(handler) { BaseAddress = new("https://context-hub.example.test/") };
+        var result = await new ContextHubApiClient(http).GetProjectWorkItemCountsAsync("Team/One", CancellationToken.None);
+
+        handler.PathAndQuery.Should().Be("/api/projects/information/Team%2FOne?includeWorkItemCounts=true");
+        if (completed is long count && eligible is long total)
+        {
+            result.Should().Be(new ProjectWorkItemCounts(count, total));
+        }
+        else
+        {
+            result.Should().BeNull();
+        }
+    }
+
+    private sealed class CountsHandler(HttpStatusCode status, string payload) : HttpMessageHandler
+    {
+        public string? PathAndQuery { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            request.Method.Should().Be(HttpMethod.Get);
+            PathAndQuery = request.RequestUri?.PathAndQuery;
+            return Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
     private static ServiceProvider Services(Api api) => new ServiceCollection().AddLogging().AddSingleton(api.Client)
         .AddSingleton<NavigationManager>(new TestNavigationManager())
         .BuildServiceProvider();
@@ -173,11 +322,20 @@ public sealed class ProjectWorkItemEditorPageTests
         public WorkItemEditCommand? Command { get; private set; }
         public Exception? ApplyFailure { get; set; }
         public WorkItemEditReceipt? RecoveryReceipt { get; set; }
+        public Func<string, CancellationToken, Task<ProjectWorkItemCounts?>> ReadCounts { get; set; }
+            = (_, _) => Task.FromResult<ProjectWorkItemCounts?>(null);
+        public List<string> CountProjects { get; } = [];
         public IContextHubApiClient Client { get; }
         public Api() { Client = DispatchProxy.Create<IContextHubApiClient, Proxy>(); ((Proxy)(object)Client).InvokeCall = Invoke; }
         public WorkItemEditReceipt Receipt(WorkItemEditCommand command)
         {
-            var result = (command.WorkItemId == First.Id ? First : Second) with { Title = command.Patch.Title ?? First.Title, Revision = command.ExpectedRevision!.Value + 1 };
+            var current = command.WorkItemId == First.Id ? First : Second;
+            var result = current with
+            {
+                Title = command.Patch.Title ?? current.Title,
+                Status = command.Patch.Status ?? current.Status,
+                Revision = command.ExpectedRevision!.Value + 1
+            };
             return new(Guid.NewGuid(), Guid.NewGuid(), command.ProjectId, command.WorkItemId, command.RequestId, WorkItemEditContract.Hash(command),
                 WorkItemEditContract.IntentHashVersion, command.Operation, command.ExpectedRevision.Value, result.Revision!.Value, true, DateTimeOffset.UnixEpoch, result);
         }
@@ -186,6 +344,12 @@ public sealed class ProjectWorkItemEditorPageTests
             if (name == nameof(IContextHubApiClient.GetProjectInformationProjectsAsync))
             {
                 Reads++; return Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([new(new(Guid.NewGuid(), "ContextHub", "ContextHub", "", DateTimeOffset.UnixEpoch), 1), new(new(Guid.NewGuid(), "Other", "Other", "", DateTimeOffset.UnixEpoch), 1)]);
+            }
+            if (name == nameof(IContextHubApiClient.GetProjectWorkItemCountsAsync))
+            {
+                var projectId = (string)args[0]!;
+                CountProjects.Add(projectId);
+                return ReadCounts(projectId, (CancellationToken)args[1]!);
             }
             if (name == nameof(IContextHubApiClient.GetProjectWorkItemsAsync))
             {
