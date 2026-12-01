@@ -209,6 +209,75 @@ public sealed class SkillCanonicalTagAssignmentEndpointTests(ContainerTestEnviro
         }
     }
 
+    [DockerRequiredFact]
+    public async Task Candidate_lookup_returns_owned_active_revision_and_excludes_existing_bindings()
+    {
+        var seed = await SeedAsync();
+        using var caller = OwnerClient(seed);
+        using var first = await caller.GetAsync(CandidatePath(seed.Skill.Id, seed.Project.ToUpperInvariant(), "&limit=1"));
+        first.StatusCode.Should().Be(HttpStatusCode.OK);
+        first.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var page = (await first.Content.ReadFromJsonAsync<SkillCanonicalTagCandidatesResult>())!;
+        page.SkillId.Should().Be(seed.Skill.Id);
+        ProjectContext.Matches(page.ProjectId, seed.Project).Should().BeTrue();
+        page.Offset.Should().Be(0);
+        page.HasMore.Should().BeTrue();
+        page.Items.Should().ContainSingle().Which.Should().Be(
+            new SkillCanonicalTagCandidate(seed.Definition.Id, seed.Definition.CanonicalName, seed.Definition.Revision));
+
+        var next = (await caller.GetFromJsonAsync<SkillCanonicalTagCandidatesResult>(
+            CandidatePath(seed.Skill.Id, seed.Project, "&offset=1&limit=1")))!;
+        next.Offset.Should().Be(1);
+        next.HasMore.Should().BeFalse();
+        next.Items.Should().ContainSingle().Which.Should().Be(
+            new SkillCanonicalTagCandidate(seed.Target.Id, seed.Target.CanonicalName, seed.Target.Revision));
+        var searched = (await caller.GetFromJsonAsync<SkillCanonicalTagCandidatesResult>(
+            CandidatePath(seed.Skill.Id, seed.Project, "&search=%20TaR%20")))!;
+        searched.Items.Should().Equal(next.Items);
+
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        db.CanonicalTagBindings.AddRange(NewBinding(seed, seed.Definition.Id, "Removed"), NewBinding(seed, seed.Target.Id, "Active"));
+        await db.SaveChangesAsync();
+        var excluded = (await caller.GetFromJsonAsync<SkillCanonicalTagCandidatesResult>(
+            CandidatePath(seed.Skill.Id, seed.Project)))!;
+        excluded.Items.Should().BeEmpty();
+        (await db.SkillCanonicalTagAssignmentAudits.CountAsync(row => row.SkillId == seed.Skill.Id)).Should().Be(0);
+    }
+
+    [DockerRequiredFact]
+    public async Task Candidate_lookup_requires_skill_management_and_explicit_writable_owner_scope()
+    {
+        var seed = await SeedAsync();
+        var factory = environment.GetFactory();
+        var path = CandidatePath(seed.Skill.Id, seed.Project);
+        using var anonymous = factory.CreateClient();
+        anonymous.DefaultRequestHeaders.Authorization = null;
+        using var scope = factory.Services.CreateScope();
+        var security = scope.ServiceProvider.GetRequiredService<ITenantSecurityService>();
+        using var readOnly = await ScopedClientAsync(security, seed.Tenant, seed.Owner, seed.Project, [SecurityScopes.SkillsRead]);
+        using var wrongProject = await ScopedClientAsync(security, seed.Tenant, seed.Owner, seed.Project + "-other", [SecurityScopes.SkillsManage]);
+        using var wrongOwner = await ScopedClientAsync(security, seed.Tenant, seed.OtherOwner.Id, seed.Project, [SecurityScopes.SkillsManage]);
+        using var wrongTenant = await ScopedClientAsync(security, seed.OtherTenant.Id, seed.OtherTenantOwner.Id, seed.Project, [SecurityScopes.SkillsManage]);
+        using var owner = OwnerClient(seed);
+
+        await AssertCandidateStatusAsync(anonymous, path, HttpStatusCode.Unauthorized);
+        await AssertCandidateStatusAsync(readOnly, path, HttpStatusCode.Forbidden);
+        await AssertCandidateStatusAsync(wrongProject, path, HttpStatusCode.NotFound);
+        await AssertCandidateStatusAsync(wrongOwner, path, HttpStatusCode.NotFound);
+        await AssertCandidateStatusAsync(wrongTenant, path, HttpStatusCode.NotFound);
+        await AssertCandidateStatusAsync(owner, CandidatePath(seed.Archived.Id, seed.Project), HttpStatusCode.NotFound);
+        await AssertCandidateStatusAsync(owner, CandidatePath(seed.Skill.Id, "Default"), HttpStatusCode.BadRequest);
+        await AssertCandidateStatusAsync(owner, CandidatePath(seed.Skill.Id, seed.Project, "&limit=51"), HttpStatusCode.BadRequest);
+        await AssertCandidateStatusAsync(owner, CandidatePath(seed.Skill.Id, seed.Project, "&offset=-1"), HttpStatusCode.BadRequest);
+    }
+
+    private static async Task AssertCandidateStatusAsync(HttpClient client, string path, HttpStatusCode expected)
+    {
+        using var response = await client.GetAsync(path);
+        response.StatusCode.Should().Be(expected);
+    }
+
     private async Task<Seed> SeedAsync()
     {
         using var scope = environment.GetFactory().Services.CreateScope();
@@ -381,6 +450,9 @@ public sealed class SkillCanonicalTagAssignmentEndpointTests(ContainerTestEnviro
         new(seed.Skill.Id, seed.Project, seed.Definition.Id, seed.Definition.Revision, Guid.NewGuid().ToString("N"));
 
     private static string PathFor(Guid skillId) => $"/api/skills/{skillId:D}/canonical-tags";
+
+    private static string CandidatePath(Guid skillId, string projectId, string query = "")
+        => $"{PathFor(skillId)}/candidates?projectId={Uri.EscapeDataString(projectId)}{query}";
 
     private sealed record Seed(Guid Tenant, Guid Owner, string Project, Skill Skill, Skill Archived, CanonicalTagDefinition Definition,
         CanonicalTagDefinition Target, CanonicalTagDefinition ForeignDefinition, CanonicalTagDefinition Deprecated,

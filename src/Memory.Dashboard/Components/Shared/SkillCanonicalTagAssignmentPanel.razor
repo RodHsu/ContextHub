@@ -1,0 +1,179 @@
+@using System.Net
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+
+@if (_wasAvailable)
+{
+    <section class="subpanel" aria-label="新增標籤綁定">
+        <div class="subpanel-title">新增標籤綁定</div>
+        <div class="detail-actions">
+            <label class="dashboard-scope-field">
+                <span>篩選標籤</span>
+                <input @bind="_search" maxlength="100" disabled="@(!CanChoose)" />
+            </label>
+            <button type="button" class="ghost-button" disabled="@(!CanChoose)" @onclick="() => ReadCandidatesAsync(0)">查詢</button>
+        </div>
+        @if (_page is { } page)
+        {
+            <label class="dashboard-scope-field">
+                <span>可綁定的標籤</span>
+                <select value="@_selectedId.ToString("D")" @onchange="SelectCandidate" disabled="@(!CanChoose || page.Items.Count == 0)">
+                    <option value="@Guid.Empty.ToString("D")">選擇標籤</option>
+                    @foreach (var candidate in page.Items)
+                    {
+                        <option value="@candidate.DefinitionId.ToString("D")">@candidate.Name</option>
+                    }
+                </select>
+            </label>
+            @if (page.Offset > 0 || page.HasMore)
+            {
+                <nav class="file-pagination" aria-label="可綁定的標籤分頁">
+                    <button type="button" class="ghost-button" disabled="@(!CanChoose || page.Offset == 0)"
+                            @onclick="() => ReadCandidatesAsync(Math.Max(0, page.Offset - PageSize))">上頁</button>
+                    <button type="button" class="ghost-button" disabled="@(!CanChoose || !page.HasMore || page.Offset + PageSize > MaxOffset)"
+                            @onclick="() => ReadCandidatesAsync(page.Offset + PageSize)">下頁</button>
+                </nav>
+            }
+        }
+        @if (_pending is not null)
+        {
+            <button type="button" class="primary-button" disabled="@_saving" @onclick="AssignAsync">重試原請求</button>
+        }
+        else
+        {
+            <button type="button" class="primary-button" disabled="@(!CanChoose || _selectedId == Guid.Empty)" @onclick="AssignAsync">綁定標籤</button>
+        }
+        <p role="status">@StatusMessage</p>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired] public Guid SkillId { get; set; }
+    [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnAssigned { get; set; }
+
+    private const int PageSize = 25;
+    private const int MaxOffset = 10_000;
+    private readonly CancellationTokenSource _lifetime = new();
+    private SkillCanonicalTagCandidatesResult? _page;
+    private SkillCanonicalTagAssignmentRequest? _pending;
+    private Guid _selectedId;
+    private string _search = string.Empty;
+    private string _activeSearch = string.Empty;
+    private string _notice = string.Empty;
+    private bool _wasAvailable;
+    private bool _loading;
+    private bool _saving;
+    private bool _disposed;
+
+    private bool CanChoose => !_loading && !_saving && _pending is null;
+    private string StatusMessage => _saving ? "正在處理標籤綁定。" : _loading ? "正在讀取可綁定的標籤。" :
+        _notice.Length > 0 ? _notice : _page is { Items.Count: 0 } ? "目前沒有符合條件的標籤。" : string.Empty;
+
+    protected override Task OnInitializedAsync() => ReadCandidatesAsync(0);
+
+    private async Task ReadCandidatesAsync(int offset, bool keepNotice = false)
+    {
+        if (_disposed || !CanChoose) return;
+
+        if (!keepNotice)
+            _notice = string.Empty;
+        if (offset == 0)
+            _activeSearch = _search.Trim();
+        var token = _lifetime.Token;
+        _loading = true;
+        _selectedId = Guid.Empty;
+        try
+        {
+            var page = await ApiClient.GetSkillCanonicalTagCandidatesAsync(SkillId, ProjectId, _activeSearch, offset, PageSize, token);
+            if (_disposed) return;
+
+            _page = page is { Items: not null } && page.SkillId == SkillId && page.Offset == offset &&
+                ProjectContext.Matches(page.ProjectId, ProjectId) ? page : null;
+            _wasAvailable |= _page is not null;
+            if (_page is null && _wasAvailable && _notice.Length == 0)
+                _notice = "目前無法讀取可綁定的標籤。";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (!_disposed)
+            {
+                _page = null;
+                if (_wasAvailable && _notice.Length == 0)
+                    _notice = "目前無法讀取可綁定的標籤。";
+            }
+        }
+        finally { _loading = false; }
+    }
+
+    private void SelectCandidate(ChangeEventArgs args)
+        => _selectedId = CanChoose && Guid.TryParse(args.Value?.ToString(), out var id) ? id : Guid.Empty;
+
+    private async Task AssignAsync()
+    {
+        if (_disposed || _saving || _loading) return;
+
+        var request = _pending;
+        if (request is null)
+        {
+            var candidate = _page?.Items.FirstOrDefault(item => item.DefinitionId == _selectedId);
+            if (candidate is null || candidate.DefinitionId == Guid.Empty || candidate.DefinitionRevision is <= 0 or long.MaxValue)
+                return;
+
+            request = _pending = new(SkillId, ProjectId, candidate.DefinitionId, candidate.DefinitionRevision, Guid.NewGuid().ToString("N"));
+        }
+
+        var token = _lifetime.Token;
+        var confirmed = false;
+        var refresh = false;
+        _saving = true;
+        try
+        {
+            var receipt = await ApiClient.AssignSkillCanonicalTagAsync(request, token);
+            if (_disposed) return;
+
+            confirmed = receipt.ReceiptId != Guid.Empty && receipt.BindingId != Guid.Empty && receipt.SkillId == request.SkillId &&
+                receipt.DefinitionId == request.DefinitionId && ProjectContext.Matches(receipt.ProjectId, request.ProjectId) &&
+                receipt.RequestId == request.RequestId && receipt.PreviousDefinitionRevision == request.ExpectedDefinitionRevision &&
+                receipt.DefinitionRevision == request.ExpectedDefinitionRevision + 1;
+            _notice = confirmed ? "標籤已綁定。" : "暫時無法確認結果，可以重試原請求。";
+            if (confirmed)
+            {
+                _pending = null;
+                refresh = true;
+            }
+        }
+        catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest or
+            HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+        {
+            if (_disposed) return;
+
+            _pending = null;
+            _notice = error.StatusCode == HttpStatusCode.Conflict ? "標籤狀態已變更，請重新選擇。" : "目前無法綁定此標籤。";
+            refresh = true;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (!_disposed)
+                _notice = "暫時無法確認結果，可以重試原請求。";
+        }
+        finally { _saving = false; }
+
+        if (_disposed || !refresh) return;
+        _page = null;
+        _selectedId = Guid.Empty;
+        if (confirmed)
+            await OnAssigned.InvokeAsync();
+        await ReadCandidatesAsync(0, keepNotice: true);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

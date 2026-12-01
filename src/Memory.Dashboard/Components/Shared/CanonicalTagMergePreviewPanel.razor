@@ -1,0 +1,119 @@
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+
+@if (_project.Length > 0)
+{
+    <section class="panel merge-preview-panel" aria-label="標籤合併影響預覽">
+        <h2 class="panel-title">標籤合併影響預覽</h2>
+        <form class="detail-actions" @onsubmit="PreviewAsync" @onsubmit:preventDefault="true">
+            <label class="dashboard-scope-field">
+                <span>來源標籤 ID</span>
+                <input type="text" name="sourceId" @bind="_sourceInput" @bind:event="oninput" @bind:after="ResetPreview"
+                       maxlength="36" required spellcheck="false" aria-invalid="@(_sourceInvalid ? "true" : "false")"
+                       aria-describedby="@(_sourceInvalid ? _statusId : null)" />
+            </label>
+            <label class="dashboard-scope-field">
+                <span>目標標籤 ID</span>
+                <input type="text" name="targetId" @bind="_targetInput" @bind:event="oninput" @bind:after="ResetPreview"
+                       maxlength="36" required spellcheck="false" aria-invalid="@(_targetInvalid ? "true" : "false")"
+                       aria-describedby="@(_targetInvalid ? _statusId : null)" />
+            </label>
+            <button type="submit" class="ghost-button" disabled="@(_request is not null)">預覽影響</button>
+        </form>
+        <p id="@_statusId" role="status">@_status</p>
+        @if (_result is { } result)
+        {
+            <dl>
+                <dt>受影響的來源綁定</dt>
+                <dd>@DashboardFormatting.Integer(result.AffectedBindings)</dd>
+                <dt>目標已有綁定</dt>
+                <dd>@DashboardFormatting.Integer(result.ConflictingBindings)</dd>
+            </dl>
+        }
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
+
+    private readonly string _statusId = $"canonical-tag-merge-preview-{Guid.NewGuid():N}";
+    private string _project = string.Empty;
+    private string _sourceInput = string.Empty;
+    private string _targetInput = string.Empty;
+    private string _status = string.Empty;
+    private bool _sourceInvalid;
+    private bool _targetInvalid;
+    private CanonicalTagMergePreview? _result;
+    private CancellationTokenSource? _request;
+
+    protected override void OnParametersSet()
+    {
+        var nextProject = ProjectId.Trim();
+        if (string.Equals(_project, nextProject, StringComparison.Ordinal)) return;
+
+        _project = nextProject;
+        _sourceInput = _targetInput = string.Empty;
+        ResetPreview();
+    }
+
+    private async Task PreviewAsync()
+    {
+        if (_project.Length == 0 || _request is not null) return;
+
+        ResetPreview();
+        _sourceInvalid = !Guid.TryParseExact(_sourceInput.Trim(), "D", out var sourceId) || sourceId == Guid.Empty;
+        _targetInvalid = !Guid.TryParseExact(_targetInput.Trim(), "D", out var targetId) || targetId == Guid.Empty ||
+            (!_sourceInvalid && sourceId == targetId);
+        if (_sourceInvalid || _targetInvalid)
+        {
+            _status = "請輸入兩個不同的有效標籤 ID。";
+            return;
+        }
+
+        using var request = new CancellationTokenSource();
+        _request = request;
+        _status = "正在載入合併影響…";
+        try
+        {
+            var result = await ApiClient.GetCanonicalTagMergePreviewAsync(_project, sourceId, targetId, request.Token);
+            if (!ReferenceEquals(_request, request)) return;
+
+            if (result is null)
+            {
+                _status = "目前無法取得合併影響。";
+                return;
+            }
+            if (result.SourceId != sourceId || result.TargetId != targetId || result.AffectedBindings < 0 ||
+                result.ConflictingBindings < 0 || result.ConflictingBindings > result.AffectedBindings)
+            {
+                _status = "服務回覆的合併影響無法核對。";
+                return;
+            }
+
+            _result = result;
+            _status = "已取得唯讀預覽。";
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (ReferenceEquals(_request, request))
+                _status = "無法載入合併影響，請確認標籤與存取權限後再試。";
+        }
+        finally
+        {
+            if (ReferenceEquals(_request, request)) _request = null;
+        }
+    }
+
+    private void ResetPreview()
+    {
+        var pending = _request;
+        _request = null;
+        pending?.Cancel();
+        _result = null;
+        _status = string.Empty;
+        _sourceInvalid = _targetInvalid = false;
+    }
+
+    public void Dispose() => ResetPreview();
+}

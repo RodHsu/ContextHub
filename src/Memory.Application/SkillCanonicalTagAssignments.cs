@@ -10,6 +10,11 @@ public sealed record SkillCanonicalTagAssignmentReceipt(
     Guid ReceiptId, Guid SkillId, string ProjectId, Guid DefinitionId, Guid BindingId, string RequestId,
     long PreviousDefinitionRevision, long DefinitionRevision, DateTimeOffset AssignedAt, bool Replayed = false);
 
+public sealed record SkillCanonicalTagCandidate(Guid DefinitionId, string Name, long DefinitionRevision);
+
+public sealed record SkillCanonicalTagCandidatesResult(
+    Guid SkillId, string ProjectId, int Offset, bool HasMore, IReadOnlyList<SkillCanonicalTagCandidate> Items);
+
 public static class SkillCanonicalTagAssignmentConflicts
 {
     public const string StaleDefinitionRevision = nameof(StaleDefinitionRevision);
@@ -28,6 +33,7 @@ public sealed class SkillCanonicalTagAssignmentConflictException(string code, lo
 
 public interface ISkillCanonicalTagAssignmentService
 {
+    Task<SkillCanonicalTagCandidatesResult> ListCandidatesAsync(Guid skillId, string? projectId, string? search, int offset, int limit, CancellationToken cancellationToken);
     Task<SkillCanonicalTagAssignmentReceipt> AssignAsync(SkillCanonicalTagAssignmentRequest request, CancellationToken cancellationToken);
 }
 
@@ -40,6 +46,51 @@ internal static class CanonicalTagMutationAuthority
 public sealed class SkillCanonicalTagAssignmentService(
     IApplicationDbContext dbContext, IRequestActorAccessor actorAccessor, IClock clock) : ISkillCanonicalTagAssignmentService
 {
+    public async Task<SkillCanonicalTagCandidatesResult> ListCandidatesAsync(
+        Guid skillId, string? projectId, string? search, int offset, int limit, CancellationToken cancellationToken)
+    {
+        var actor = actorAccessor.Current;
+        ActorAuthorization.EnsureAuthenticatedUser(actor);
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.SkillsManage);
+        var project = ValidateProject(projectId);
+        var searchText = search?.Trim() ?? string.Empty;
+        if (skillId == Guid.Empty || searchText.Length > 100 || searchText.Any(char.IsControl) ||
+            offset is < 0 or > 10_000 || limit is < 1 or > 50)
+            throw new ArgumentException("A valid scoped Skill canonical tag candidate query is required.");
+
+        ActorAuthorization.EnsureProjectAllowed(actor, project, write: true);
+        var tenantId = actor.TenantId!.Value;
+        var ownerId = actor.UserId!.Value;
+        var ownedSkill = dbContext.Skills.AsNoTracking().Where(skill =>
+            skill.Id == skillId && skill.TenantId == tenantId && skill.OwnerUserId == ownerId && skill.ArchivedAt == null);
+        if (!await ownedSkill.AnyAsync(cancellationToken))
+            throw Unavailable();
+
+        var resourceId = skillId.ToString("D");
+        var boundDefinitionIds = dbContext.CanonicalTagBindings.AsNoTracking().Where(binding =>
+            binding.TenantId == tenantId && binding.OwnerUserId == ownerId &&
+            ProjectContext.Matches(binding.ProjectId, project) && binding.ResourceType == "Skill" && binding.ResourceId == resourceId)
+            .Select(binding => binding.DefinitionId);
+        var definitions = dbContext.CanonicalTagDefinitions.AsNoTracking().Where(definition =>
+            definition.TenantId == tenantId && definition.OwnerUserId == ownerId &&
+            ProjectContext.Matches(definition.ProjectId, project) && definition.Status == CanonicalTagStatus.Active &&
+            definition.Revision > 0 && definition.Revision < long.MaxValue && !boundDefinitionIds.Contains(definition.Id) && ownedSkill.Any());
+        if (searchText.Length > 0)
+        {
+            var prefix = CanonicalTagResolver.NormalizeTag(searchText);
+            if (prefix.Length == 0)
+                return new(skillId, project, offset, false, []);
+
+            definitions = definitions.Where(definition => definition.NormalizedName.StartsWith(prefix));
+        }
+
+        var rows = await definitions.OrderBy(definition => definition.NormalizedName).ThenBy(definition => definition.Id)
+            .Skip(offset).Take(limit + 1)
+            .Select(definition => new SkillCanonicalTagCandidate(definition.Id, definition.CanonicalName, definition.Revision))
+            .ToArrayAsync(cancellationToken);
+        return new(skillId, project, offset, rows.Length > limit, rows.Take(limit).ToArray());
+    }
+
     public async Task<SkillCanonicalTagAssignmentReceipt> AssignAsync(SkillCanonicalTagAssignmentRequest request, CancellationToken cancellationToken)
     {
         var actor = actorAccessor.Current;
@@ -141,13 +192,22 @@ public sealed class SkillCanonicalTagAssignmentService(
     private static string Validate(SkillCanonicalTagAssignmentRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var project = request.ProjectId?.Trim();
-        if (string.IsNullOrEmpty(project) || project.Length > 200 || project.Any(char.IsControl) ||
-            project == ProjectContext.AllProjectIdsSentinel || ProjectContext.IsShared(project) || ProjectContext.IsUser(project) ||
-            ProjectContext.Matches(project, ProjectContext.DefaultProjectId) || request.SkillId == Guid.Empty || request.DefinitionId == Guid.Empty ||
+        var project = ValidateProject(request.ProjectId);
+        if (request.SkillId == Guid.Empty || request.DefinitionId == Guid.Empty ||
             request.ExpectedDefinitionRevision <= 0 || request.RequestId is not { Length: >= 1 and <= 128 } ||
             request.RequestId.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '.' and not '-' and not '_'))
             throw new ArgumentException("A valid scoped Skill canonical tag assignment is required.");
+
+        return project;
+    }
+
+    private static string ValidateProject(string? projectId)
+    {
+        var project = projectId?.Trim();
+        if (string.IsNullOrEmpty(project) || project.Length > 200 || project.Any(char.IsControl) ||
+            project == ProjectContext.AllProjectIdsSentinel || ProjectContext.IsShared(project) || ProjectContext.IsUser(project) ||
+            ProjectContext.Matches(project, ProjectContext.DefaultProjectId))
+            throw new ArgumentException("An explicit writable project is required for Skill canonical tags.");
 
         return project;
     }

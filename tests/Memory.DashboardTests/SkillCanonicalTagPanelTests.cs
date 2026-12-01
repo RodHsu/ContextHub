@@ -147,6 +147,149 @@ public sealed class SkillCanonicalTagPanelTests
         HasText(fixture.Renderer, "目前無法取得此專案").Should().BeTrue();
     }
 
+    [Fact]
+    public async Task Candidate_query_encodes_scope_and_assignment_preserves_http_conflict()
+    {
+        var skill = Guid.NewGuid();
+        var definition = Guid.NewGuid();
+        var page = new SkillCanonicalTagCandidatesResult(skill, "team/one", 0, false, [new(definition, "Tag", 7)]);
+        using var handler = new Handler(page);
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        var api = new ContextHubApiClient(http);
+
+        var found = await api.GetSkillCanonicalTagCandidatesAsync(skill, "team/one", "active tag", 0, 25, default);
+        found.Should().BeEquivalentTo(page);
+        handler.Method.Should().Be(HttpMethod.Get);
+        handler.Uri!.AbsolutePath.Should().Be($"/api/skills/{skill:D}/canonical-tags/candidates");
+        handler.Uri.Query.Should().Contain("projectId=team%2Fone").And.Contain("search=active%20tag");
+
+        handler.Status = HttpStatusCode.Conflict;
+        var request = new SkillCanonicalTagAssignmentRequest(skill, "team/one", definition, 7, "original-request");
+        var action = () => api.AssignSkillCanonicalTagAsync(request, default);
+        var conflict = await action.Should().ThrowAsync<HttpRequestException>();
+        conflict.Which.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        handler.Method.Should().Be(HttpMethod.Post);
+        handler.Uri!.AbsolutePath.Should().Be($"/api/skills/{skill:D}/canonical-tags");
+    }
+
+    [Fact]
+    public async Task Unconfirmed_assignment_reuses_the_exact_original_request()
+    {
+        var skill = Guid.NewGuid();
+        var definition = Guid.NewGuid();
+        var submitted = new List<SkillCanonicalTagAssignmentRequest>();
+        var confirmed = 0;
+        await using var fixture = new Fixture(
+            (id, project, offset, _) => Task.FromResult<SkillCanonicalTagBindingsResult?>(Page(id, project, offset)),
+            (id, project, offset, _) => Task.FromResult<SkillCanonicalTagCandidatesResult?>(
+                new(id, project, offset, false, confirmed == 0 ? [new(definition, "Eligible tag", 7)] : [])),
+            (request, _) =>
+            {
+                submitted.Add(request);
+                if (submitted.Count == 1)
+                    return Task.FromException<SkillCanonicalTagAssignmentReceipt>(
+                        new HttpRequestException("Synthetic gateway failure", null, HttpStatusCode.ServiceUnavailable));
+
+                return Task.FromResult(new SkillCanonicalTagAssignmentReceipt(Guid.NewGuid(), request.SkillId, request.ProjectId,
+                    request.DefinitionId, Guid.NewGuid(), request.RequestId, request.ExpectedDefinitionRevision,
+                    request.ExpectedDefinitionRevision + 1, DateTimeOffset.UnixEpoch, Replayed: true));
+            });
+        await fixture.Renderer.MountAsync<SkillCanonicalTagAssignmentPanel>(
+            AssignmentParameters(skill, "one", () => confirmed++));
+
+        Button(fixture.Renderer, "綁定標籤").Disabled.Should().BeTrue();
+        await SelectTagAsync(fixture.Renderer, definition);
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "綁定標籤"), "onclick", new MouseEventArgs());
+        HasText(fixture.Renderer, "暫時無法確認結果").Should().BeTrue();
+        confirmed.Should().Be(0);
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "重試原請求"), "onclick", new MouseEventArgs());
+
+        submitted.Should().HaveCount(2);
+        submitted[1].Should().Be(submitted[0]);
+        submitted[0].SkillId.Should().Be(skill);
+        submitted[0].ProjectId.Should().Be("one");
+        submitted[0].DefinitionId.Should().Be(definition);
+        submitted[0].ExpectedDefinitionRevision.Should().Be(7);
+        submitted[0].RequestId.Should().NotBeNullOrEmpty();
+        confirmed.Should().Be(1);
+        HasText(fixture.Renderer, "標籤已綁定。").Should().BeTrue();
+        HasText(fixture.Renderer, "Eligible tag").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Conflict_refreshes_candidates_and_requires_a_deliberate_new_selection()
+    {
+        var skill = Guid.NewGuid();
+        var definition = Guid.NewGuid();
+        var lookups = 0;
+        var submitted = new List<SkillCanonicalTagAssignmentRequest>();
+        await using var fixture = new Fixture(
+            (id, project, offset, _) => Task.FromResult<SkillCanonicalTagBindingsResult?>(Page(id, project, offset)),
+            (id, project, offset, _) => Task.FromResult<SkillCanonicalTagCandidatesResult?>(
+                new(id, project, offset, false, [new(definition, "Eligible tag", 7 + lookups++)])),
+            (request, _) =>
+            {
+                submitted.Add(request);
+                return Task.FromException<SkillCanonicalTagAssignmentReceipt>(
+                    new HttpRequestException("Synthetic revision conflict", null, HttpStatusCode.Conflict));
+            });
+        await fixture.Renderer.MountAsync<SkillCanonicalTagAssignmentPanel>(AssignmentParameters(skill, "one"));
+        await SelectTagAsync(fixture.Renderer, definition);
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "綁定標籤"), "onclick", new MouseEventArgs());
+
+        HasText(fixture.Renderer, "標籤狀態已變更，請重新選擇。").Should().BeTrue();
+        lookups.Should().Be(2);
+        submitted.Should().ContainSingle().Which.ExpectedDefinitionRevision.Should().Be(7);
+        Button(fixture.Renderer, "綁定標籤").Disabled.Should().BeTrue();
+
+        await SelectTagAsync(fixture.Renderer, definition);
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "綁定標籤"), "onclick", new MouseEventArgs());
+        submitted[1].ExpectedDefinitionRevision.Should().Be(8);
+        submitted[1].RequestId.Should().NotBe(submitted[0].RequestId);
+    }
+
+    [Fact]
+    public async Task Switching_project_cancels_an_old_candidate_load_and_hides_its_options()
+    {
+        var skill = Guid.NewGuid();
+        var stale = new TaskCompletionSource<SkillCanonicalTagCandidatesResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var fixture = new Fixture(
+            (id, project, offset, _) => Task.FromResult<SkillCanonicalTagBindingsResult?>(Page(id, project, offset)),
+            (id, project, offset, token) =>
+            {
+                if (project == "other")
+                    return Task.FromResult<SkillCanonicalTagCandidatesResult?>(
+                        new(id, project, offset, false, [new(Guid.NewGuid(), "Other tag", 2)]));
+
+                started.SetResult(token);
+                return stale.Task;
+            });
+        await fixture.Renderer.MountAsync<SkillCanonicalTagPanel>(Parameters(skill));
+        var first = ChangeProjectAsync(fixture.Renderer, "one");
+        var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await ChangeProjectAsync(fixture.Renderer, "other");
+        token.IsCancellationRequested.Should().BeTrue();
+        stale.SetResult(new(skill, "one", 0, false, [new(Guid.NewGuid(), "Old tag", 2)]));
+        await first;
+
+        HasText(fixture.Renderer, "Other tag").Should().BeTrue();
+        HasText(fixture.Renderer, "Old tag").Should().BeFalse();
+    }
+
+    private static ParameterView AssignmentParameters(Guid skill, string project, Action? confirmed = null)
+        => ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(SkillCanonicalTagAssignmentPanel.SkillId)] = skill,
+            [nameof(SkillCanonicalTagAssignmentPanel.ProjectId)] = project,
+            [nameof(SkillCanonicalTagAssignmentPanel.OnAssigned)] = confirmed is null
+                ? default(EventCallback) : EventCallback.Factory.Create(new object(), confirmed)
+        });
+
+    private static Task SelectTagAsync(WorkItemEditorTestRenderer renderer, Guid definition)
+        => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "select"), "onchange",
+            new ChangeEventArgs { Value = definition.ToString("D") });
+
     private static ParameterView Parameters(Guid skill, long refreshGeneration = 0) => ParameterView.FromDictionary(
         new Dictionary<string, object?>
         {
@@ -171,12 +314,20 @@ public sealed class SkillCanonicalTagPanelTests
         private readonly ServiceProvider _services;
         public WorkItemEditorTestRenderer Renderer { get; }
 
-        public Fixture(Func<Guid, string, int, CancellationToken, Task<SkillCanonicalTagBindingsResult?>> read)
+        public Fixture(Func<Guid, string, int, CancellationToken, Task<SkillCanonicalTagBindingsResult?>> read,
+            Func<Guid, string, int, CancellationToken, Task<SkillCanonicalTagCandidatesResult?>>? candidates = null,
+            Func<SkillCanonicalTagAssignmentRequest, CancellationToken, Task<SkillCanonicalTagAssignmentReceipt>>? assign = null)
         {
             var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
             ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
             {
                 nameof(IContextHubApiClient.GetSkillCanonicalTagsAsync) => read((Guid)args[0]!, (string)args[1]!, (int)args[2]!, (CancellationToken)args[4]!),
+                nameof(IContextHubApiClient.GetSkillCanonicalTagCandidatesAsync) => candidates?.Invoke(
+                    (Guid)args[0]!, (string)args[1]!, (int)args[3]!, (CancellationToken)args[5]!)
+                    ?? Task.FromResult<SkillCanonicalTagCandidatesResult?>(null),
+                nameof(IContextHubApiClient.AssignSkillCanonicalTagAsync) => assign?.Invoke(
+                    (SkillCanonicalTagAssignmentRequest)args[0]!, (CancellationToken)args[1]!)
+                    ?? throw new InvalidOperationException(method),
                 nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>(
                     [Project("one"), Project("ONE"), Project("other"), Project("default"), Project("shared"), Project("user"), Project("*")]),
                 _ => throw new InvalidOperationException(method)
@@ -195,7 +346,7 @@ public sealed class SkillCanonicalTagPanelTests
         }
     }
 
-    private sealed class Handler(SkillCanonicalTagBindingsResult page) : HttpMessageHandler
+    private sealed class Handler(object page) : HttpMessageHandler
     {
         public HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
         public HttpMethod? Method { get; private set; }
