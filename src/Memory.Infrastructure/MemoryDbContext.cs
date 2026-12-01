@@ -76,6 +76,7 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
     public DbSet<CanonicalTagRelation> CanonicalTagRelations => Set<CanonicalTagRelation>();
     public DbSet<CanonicalTagBinding> CanonicalTagBindings => Set<CanonicalTagBinding>();
     public DbSet<SkillCanonicalTagAssignmentAudit> SkillCanonicalTagAssignmentAudits => Set<SkillCanonicalTagAssignmentAudit>();
+    public DbSet<SkillCanonicalTagBindingReceipt> SkillCanonicalTagBindingReceipts => Set<SkillCanonicalTagBindingReceipt>();
     public DbSet<CanonicalTagSuggestion> CanonicalTagSuggestions => Set<CanonicalTagSuggestion>();
     public DbSet<ManagedObject> ManagedObjects => Set<ManagedObject>();
     public DbSet<ManagedObjectReclaimClaim> ManagedObjectReclaimClaims => Set<ManagedObjectReclaimClaim>();

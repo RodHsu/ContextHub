@@ -2131,6 +2131,7 @@ public interface IApplicationDbContext
     DbSet<CanonicalTagRelation> CanonicalTagRelations => throw new NotSupportedException();
     DbSet<CanonicalTagBinding> CanonicalTagBindings => throw new NotSupportedException();
     DbSet<SkillCanonicalTagAssignmentAudit> SkillCanonicalTagAssignmentAudits => throw new NotSupportedException();
+    DbSet<SkillCanonicalTagBindingReceipt> SkillCanonicalTagBindingReceipts => throw new NotSupportedException();
     DbSet<CanonicalTagSuggestion> CanonicalTagSuggestions => throw new NotSupportedException();
     DbSet<ManagedObject> ManagedObjects => throw new NotSupportedException();
     DbSet<ManagedObjectReclaimClaim> ManagedObjectReclaimClaims => throw new NotSupportedException();

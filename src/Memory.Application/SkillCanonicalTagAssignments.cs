@@ -194,14 +194,17 @@ public sealed class SkillCanonicalTagAssignmentService(
         ArgumentNullException.ThrowIfNull(request);
         var project = ValidateProject(request.ProjectId);
         if (request.SkillId == Guid.Empty || request.DefinitionId == Guid.Empty ||
-            request.ExpectedDefinitionRevision <= 0 || request.RequestId is not { Length: >= 1 and <= 128 } ||
-            request.RequestId.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '.' and not '-' and not '_'))
+            request.ExpectedDefinitionRevision <= 0 || !IsValidRequestId(request.RequestId))
             throw new ArgumentException("A valid scoped Skill canonical tag assignment is required.");
 
         return project;
     }
 
-    private static string ValidateProject(string? projectId)
+    internal static bool IsValidRequestId(string? requestId)
+        => requestId is { Length: >= 1 and <= 128 } &&
+           requestId.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_');
+
+    internal static string ValidateProject(string? projectId)
     {
         var project = projectId?.Trim();
         if (string.IsNullOrEmpty(project) || project.Length > 200 || project.Any(char.IsControl) ||
