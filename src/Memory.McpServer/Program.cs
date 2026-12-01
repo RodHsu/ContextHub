@@ -1787,6 +1787,7 @@ knowledgeReviews.MapGet("/tombstones/{resourceId:guid}", async (Guid resourceId,
 
 var projectHierarchy = app.MapGroup("/api/projects/hierarchy");
 projectHierarchy.RequireAuthIfEnabled(requireAuthentication);
+projectHierarchy.MapTopologyImpactPreviewEndpoints(requireAuthentication);
 projectHierarchy.MapGet("/{projectId}/effective-rights", async (
     string projectId,
     string rights,

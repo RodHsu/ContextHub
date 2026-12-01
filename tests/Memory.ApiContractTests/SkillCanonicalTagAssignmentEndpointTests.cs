@@ -126,6 +126,66 @@ public sealed class SkillCanonicalTagAssignmentEndpointTests(ContainerTestEnviro
         (await db.CanonicalTagDefinitions.AsNoTracking().SingleAsync(row => row.Id == seed.Definition.Id)).Revision.Should().Be(seed.Definition.Revision);
     }
 
+    [DockerRequiredTheory]
+    [InlineData("Removed")]
+    [InlineData("Superseded")]
+    public async Task A_durable_assignment_replays_its_original_receipt_across_restart_after_binding_becomes_historical(string status)
+    {
+        var seed = await SeedAsync();
+        var request = Command(seed);
+        SkillCanonicalTagAssignmentReceipt original;
+        using (var caller = OwnerClient(seed))
+            original = await AssignAsync(caller, request);
+        original.Replayed.Should().BeFalse();
+
+        if (status == "Superseded")
+        {
+            await RunGovernanceAsync(seed, service => service.ApplyMergeAsync(
+                seed.Project, seed.Definition.Id, seed.Target.Id, original.DefinitionRevision, default));
+        }
+        else
+        {
+            // Seed the historical state in this fixture. Assignment intentionally has no manual-removal operation.
+            using var setup = environment.GetFactory().Services.CreateScope();
+            var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var binding = await db.CanonicalTagBindings.SingleAsync(row => row.Id == original.BindingId);
+            binding.Status = status;
+            await db.SaveChangesAsync();
+        }
+
+        var before = await HistoryAsync();
+        before.Status.Should().Be(status);
+        await environment.RestartApplicationAsync();
+        using var restarted = OwnerClient(seed);
+        var exact = request with { ProjectId = seed.Project.ToUpperInvariant() };
+        (await AssignAsync(restarted, exact)).Should().Be(original with { Replayed = true });
+        await AssertConflictAsync(restarted, exact with { ExpectedDefinitionRevision = before.Revision },
+            SkillCanonicalTagAssignmentConflicts.RequestIdentityMismatch);
+        await AssertConflictAsync(restarted, exact with
+        {
+            ExpectedDefinitionRevision = before.Revision,
+            RequestId = Guid.NewGuid().ToString("N")
+        }, status == "Removed" ? SkillCanonicalTagAssignmentConflicts.HistoricalBinding : SkillCanonicalTagAssignmentConflicts.InactiveDefinition);
+        using (var scope = environment.GetFactory().Services.CreateScope())
+        {
+            var security = scope.ServiceProvider.GetRequiredService<ITenantSecurityService>();
+            using var otherOwner = await ScopedClientAsync(security, seed.Tenant, seed.OtherOwner.Id, seed.Project, [SecurityScopes.SkillsManage]);
+            await AssertStatusAsync(otherOwner, exact, HttpStatusCode.NotFound);
+        }
+        (await HistoryAsync()).Should().Be(before);
+
+        async Task<(string Status, string Evidence, long Revision, int BindingCount, Guid ReceiptId)> HistoryAsync()
+        {
+            using var scope = environment.GetFactory().Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var binding = await db.CanonicalTagBindings.AsNoTracking().SingleAsync(row => row.Id == original.BindingId);
+            var revision = await db.CanonicalTagDefinitions.Where(row => row.Id == request.DefinitionId).Select(row => row.Revision).SingleAsync();
+            var scopeBindings = await db.CanonicalTagBindings.CountAsync(row => row.ResourceType == "Skill" && row.ResourceId == seed.Skill.Id.ToString("D"));
+            var receiptId = await db.SkillCanonicalTagAssignmentAudits.Where(row => row.SkillId == seed.Skill.Id).Select(row => row.Id).SingleAsync();
+            return (binding.Status, binding.EvidenceRef, revision, scopeBindings, receiptId);
+        }
+    }
+
     [DockerRequiredFact]
     public async Task Receipt_write_failure_rolls_back_entire_assignment_and_exact_retry_can_succeed()
     {
