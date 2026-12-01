@@ -1,8 +1,10 @@
 @implements IDisposable
 @inject IContextHubApiClient ApiClient
+@using System.Net
 
 <section class="panel" aria-label="Canonical tag 綁定">
     <div class="panel-title">Canonical tag 綁定</div>
+    <span role="status">@_operationNotice</span>
     @if (_loadingProjects)
     {
         <p role="status">正在讀取專案清單。</p>
@@ -38,7 +40,16 @@
                 <ul class="stack-list">
                     @foreach (var tag in page.Items)
                     {
-                        <li class="stack-item">@tag.Name <span class="muted">修訂 @tag.TagRevision</span></li>
+                        <li class="stack-item" @key="tag.BindingId">
+                            @tag.Name <span class="muted">修訂 @tag.TagRevision</span>
+                            @if (_history is not null)
+                            {
+                                <button type="button" class="ghost-button" aria-label="@($"移除標籤 {tag.Name}")"
+                                        disabled="@(!CanChangeBinding)" @onclick="() => StartBindingOperationAsync(tag.TagId, tag.BindingId, tag.TagRevision)">
+                                    移除
+                                </button>
+                            }
+                        </li>
                     }
                 </ul>
             }
@@ -53,6 +64,33 @@
         else if (_project.Length > 0)
         {
             <p role="status">目前無法取得此專案的標籤綁定。</p>
+        }
+        @if (_history is { } history && (history.Items.Count > 0 || history.Offset > 0))
+        {
+            <div class="panel-title">已移除的標籤</div>
+            <ul class="stack-list" aria-label="已移除的標籤">
+                @foreach (var tag in history.Items)
+                {
+                    <li class="stack-item" @key="tag.BindingId">
+                        @tag.Name
+                        <button type="button" class="ghost-button" aria-label="@($"恢復標籤 {tag.Name}")"
+                                disabled="@(!CanChangeBinding)" @onclick="() => StartBindingOperationAsync(tag.DefinitionId, tag.BindingId, tag.DefinitionRevision, tag.RemovalReceiptId)">
+                            恢復
+                        </button>
+                    </li>
+                }
+            </ul>
+            @if (history.Offset > 0 || history.HasMore)
+            {
+                <nav class="file-pagination" aria-label="已移除標籤分頁">
+                    <button type="button" class="ghost-button" disabled="@(history.Offset == 0)" @onclick="() => ReadPageAsync(_offset, Math.Max(0, history.Offset - PageSize))">上頁</button>
+                    <button type="button" class="ghost-button" disabled="@(!history.HasMore || history.Offset >= MaxOffset)" @onclick="() => ReadPageAsync(_offset, history.Offset + PageSize)">下頁</button>
+                </nav>
+            }
+        }
+        @if (_pendingOperation is not null)
+        {
+            <button type="button" class="ghost-button" disabled="@(_operation is not null)" @onclick="SendBindingOperationAsync">重試原請求</button>
         }
         @if (_project.Length > 0)
         {
@@ -70,8 +108,12 @@
     private const int MaxOffset = 10_000;
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _request;
+    private CancellationTokenSource? _operation;
     private IReadOnlyList<ProjectInformationResult> _projects = [];
     private SkillCanonicalTagBindingsResult? _page;
+    private RestorableSkillCanonicalTags? _history;
+    private SkillCanonicalTagBindingRequest? _pendingOperation;
+    private string _operationNotice = string.Empty;
     private string _project = string.Empty;
     private Guid _appliedSkillId;
     private long _appliedRefreshGeneration;
@@ -79,6 +121,8 @@
     private bool _loadingProjects = true;
     private bool _loadingPage;
     private bool _disposed;
+
+    private bool CanChangeBinding => !_disposed && !_loadingPage && _history is not null && _pendingOperation is null && _operation is null;
 
     protected override async Task OnInitializedAsync()
     {
@@ -102,6 +146,7 @@
     {
         if (_appliedSkillId != SkillId)
         {
+            ResetBindingOperation();
             _appliedSkillId = SkillId;
             _appliedRefreshGeneration = RefreshGeneration;
             _project = string.Empty;
@@ -115,17 +160,20 @@
     private Task ChangeProjectAsync(ChangeEventArgs args)
     {
         var chosen = args.Value?.ToString();
-        _project = _projects.FirstOrDefault(item => ProjectContext.Matches(item.ProjectId, chosen))?.ProjectId ?? string.Empty;
+        var project = _projects.FirstOrDefault(item => ProjectContext.Matches(item.ProjectId, chosen))?.ProjectId ?? string.Empty;
+        if (!ProjectContext.Matches(_project, project)) ResetBindingOperation();
+        _project = project;
         return ReadPageAsync(0);
     }
 
-    private async Task ReadPageAsync(int offset)
+    private async Task ReadPageAsync(int offset, int historyOffset = 0)
     {
         CancelRequest();
         _offset = offset;
         _page = null;
+        _history = null;
         _loadingPage = false;
-        if (_disposed || _project.Length == 0 || offset is < 0 or > MaxOffset) return;
+        if (_disposed || _project.Length == 0 || offset is < 0 or > MaxOffset || historyOffset is < 0 or > MaxOffset) return;
 
         var project = _project;
         var skill = SkillId;
@@ -134,12 +182,21 @@
         _loadingPage = true;
         try
         {
-            var page = await ApiClient.GetSkillCanonicalTagsAsync(skill, project, offset, PageSize, token);
+            var historyRead = ReadHistoryAsync(skill, project, historyOffset, token);
+            var pageRead = ApiClient.GetSkillCanonicalTagsAsync(skill, project, offset, PageSize, token);
+            await Task.WhenAll(pageRead, historyRead);
+            var page = await pageRead;
             if (IsCurrent(request, skill, project, offset) &&
                 page is { Items: not null } && page.SkillId == skill && page.Offset == offset &&
                 ProjectContext.Matches(page.ProjectId, project))
             {
                 _page = page;
+            }
+            var history = await historyRead;
+            if (IsCurrent(request, skill, project, offset) && history is { Items: not null } && history.SkillId == skill &&
+                history.Offset == historyOffset && ProjectContext.Matches(history.ProjectId, project))
+            {
+                _history = history;
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -153,6 +210,85 @@
                 request.Dispose();
             }
         }
+    }
+
+    private async Task<RestorableSkillCanonicalTags?> ReadHistoryAsync(Guid skill, string project, int offset, CancellationToken token)
+    {
+        try { return await ApiClient.GetRestorableSkillCanonicalTagsAsync(skill, project, offset, PageSize, token); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
+        catch (Exception) { return null; }
+    }
+
+    private Task StartBindingOperationAsync(Guid definitionId, Guid bindingId, long revision, Guid? removalReceipt = null)
+    {
+        if (!CanChangeBinding || definitionId == Guid.Empty || bindingId == Guid.Empty ||
+            revision is <= 0 or long.MaxValue || removalReceipt == Guid.Empty)
+            return Task.CompletedTask;
+
+        _pendingOperation = new(SkillId, _project, definitionId, bindingId, revision, Guid.NewGuid().ToString("N"),
+            removalReceipt.HasValue ? SkillCanonicalTagBindingOperation.Restore : SkillCanonicalTagBindingOperation.Remove, removalReceipt);
+        return SendBindingOperationAsync();
+    }
+
+    private async Task SendBindingOperationAsync()
+    {
+        var request = _pendingOperation;
+        if (_disposed || _operation is not null || request is null) return;
+
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _operation = operation;
+        _operationNotice = "正在更新標籤綁定。";
+        var refresh = false;
+        try
+        {
+            var result = await ApiClient.ApplySkillCanonicalTagBindingAsync(request, operation.Token);
+            if (!ReferenceEquals(_operation, operation)) return;
+
+            refresh = result.ReceiptId != Guid.Empty && result.SkillId == request.SkillId &&
+                ProjectContext.Matches(result.ProjectId, request.ProjectId) && result.DefinitionId == request.DefinitionId &&
+                result.BindingId == request.BindingId && result.RequestId == request.RequestId && result.Operation == request.Operation &&
+                result.RestoresRemovalReceiptId == request.ExpectedRemovalReceiptId &&
+                result.PreviousDefinitionRevision == request.ExpectedDefinitionRevision &&
+                result.DefinitionRevision == request.ExpectedDefinitionRevision + 1;
+            if (refresh)
+            {
+                _pendingOperation = null;
+                _operationNotice = result.Operation == SkillCanonicalTagBindingOperation.Remove ? "已移除標籤。" : "已恢復標籤。";
+            }
+            else
+            {
+                _operationNotice = "暫時無法確認結果，可以重試原請求。";
+            }
+        }
+        catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest or
+            HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+        {
+            if (!ReferenceEquals(_operation, operation)) return;
+            _pendingOperation = null;
+            _operationNotice = error.StatusCode == HttpStatusCode.Conflict ? "標籤狀態已變更，請重新選擇。" : "目前無法更新此標籤。";
+            refresh = true;
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (ReferenceEquals(_operation, operation))
+                _operationNotice = "暫時無法確認結果，可以重試原請求。";
+        }
+        finally
+        {
+            if (ReferenceEquals(_operation, operation)) _operation = null;
+        }
+        if (refresh && !_disposed && SkillId == request.SkillId && ProjectContext.Matches(_project, request.ProjectId))
+            await ReadPageAsync(0);
+    }
+
+    private void ResetBindingOperation()
+    {
+        var pending = _operation;
+        _operation = null;
+        pending?.Cancel();
+        _pendingOperation = null;
+        _operationNotice = string.Empty;
     }
 
     private bool IsCurrent(CancellationTokenSource request, Guid skill, string project, int offset)
@@ -178,6 +314,7 @@
         if (_disposed) return;
         _disposed = true;
         CancelRequest();
+        ResetBindingOperation();
         _lifetime.Cancel();
         _lifetime.Dispose();
     }

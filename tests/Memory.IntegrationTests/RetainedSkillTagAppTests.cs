@@ -29,10 +29,23 @@ public sealed class RetainedSkillTagAppFactAttribute : FactAttribute
     }
 }
 
+public sealed class RetainedSkillTagBindingAppFactAttribute : FactAttribute
+{
+    public RetainedSkillTagBindingAppFactAttribute()
+    {
+        if (Environment.GetEnvironmentVariable(RetainedSkillTagAppTests.BindingReceiptVariable) is null)
+            Skip = "The exact pre-067 app bundle and fixture receipt are required.";
+        else if (!DockerTestGate.Current.IsAvailable)
+            Skip = DockerTestGate.Current.Reason;
+    }
+}
+
 public sealed class RetainedSkillTagAppTests
 {
     public const string ReceiptVariable = "CONTEXTHUB_SKILL_TAG_RETAINED_RECEIPT";
+    public const string BindingReceiptVariable = "CONTEXTHUB_SKILL_TAG_BINDING_RETAINED_RECEIPT";
     private const string ReceiptHashVariable = "CONTEXTHUB_SKILL_TAG_RETAINED_RECEIPT_SHA256";
+    private const string BindingReceiptHashVariable = "CONTEXTHUB_SKILL_TAG_BINDING_RETAINED_RECEIPT_SHA256";
     private const string DotnetVariable = "CONTEXTHUB_SKILL_TAG_RETAINED_DOTNET";
     private const string RetainedSource = "b0517c19943b95f0c36688862915b2430d1a1956";
     private const string RetainedTree = "40742eb72ae2502617b0794d57287a8d6b78cc25";
@@ -83,6 +96,85 @@ public sealed class RetainedSkillTagAppTests
         {
             await environment.DisposeAsync();
         }
+    }
+
+    [RetainedSkillTagBindingAppFact]
+    public async Task Retained_pre067_preserves_manual_removal_and_original_assignment_on_roll_forward()
+    {
+        using var retained = await RetainedBundle.OpenAsync(BindingReceiptVariable, BindingReceiptHashVariable,
+            "fefc65640aa4375c5633a3efa167a2c55086f30a", "0af42c1985738276764e4d915df77fd0d480efd3", 808);
+        var environment = new ContainerTestEnvironment();
+        try
+        {
+            await environment.InitializeAsync();
+            var factory = environment.GetFactory();
+            var seed = await SeedAsync(factory);
+            var connection = environment.PostgresConnectionString!;
+            var ledger = await LoadLedgerAsync(connection);
+            ledger.Should().HaveCount(70).And.Contain(row => row.Name == "067_skill_canonical_tag_binding_receipts.sql");
+            var route = $"/api/skills/{seed.SkillId:D}/canonical-tags";
+            var assign = new SkillCanonicalTagAssignmentRequest(seed.SkillId, seed.ProjectId, seed.TagId, 1, Guid.NewGuid().ToString("N"));
+            var original = await AssignAsync(factory, seed, route, assign);
+            var remove = new SkillCanonicalTagBindingRequest(seed.SkillId, seed.ProjectId, seed.TagId, original.BindingId,
+                original.DefinitionRevision, Guid.NewGuid().ToString("N"), SkillCanonicalTagBindingOperation.Remove);
+            SkillCanonicalTagBindingOperationResult removed;
+            using (var client = factory.CreateClient())
+            {
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", seed.AssignToken);
+                removed = await ApplyBindingAsync(client, route, remove);
+            }
+            var removedState = await ReadStateAsync(connection, seed, "Removed");
+            removedState.Audit.Should().Be(original);
+            removedState.DefinitionRevision.Should().Be(removed.DefinitionRevision);
+
+            var start = CreateRetainedStart(retained.Directory, factory.Services.GetRequiredService<IConfiguration>(), out var address);
+            await factory.DisposeAsync();
+            await WithRetainedClientAsync(start, address, async client =>
+            {
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", seed.ReadToken);
+                var active = await client.GetFromJsonAsync<SkillCanonicalTagBindingsResult>(
+                    route + "?projectId=" + Uri.EscapeDataString(seed.ProjectId));
+                active!.Items.Should().BeEmpty();
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", seed.AssignToken);
+                using var response = await client.PostAsJsonAsync(route, assign);
+                response.StatusCode.Should().Be(HttpStatusCode.OK);
+                (await response.Content.ReadFromJsonAsync<SkillCanonicalTagAssignmentReceipt>()).Should().Be(original with { Replayed = true });
+                using var unavailable = await client.GetAsync(route + "/restorable?projectId=" + Uri.EscapeDataString(seed.ProjectId));
+                unavailable.StatusCode.Should().Be(HttpStatusCode.NotFound);
+            });
+            (await LoadLedgerAsync(connection)).Should().Equal(ledger);
+            (await ReadStateAsync(connection, seed, "Removed")).Should().Be(removedState);
+
+            await environment.RestartApplicationAsync();
+            using var restarted = environment.GetFactory().CreateClient();
+            restarted.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", seed.AssignToken);
+            (await ApplyBindingAsync(restarted, route, remove)).Should().Be(removed with { Replayed = true });
+            var restore = remove with
+            {
+                ExpectedDefinitionRevision = removed.DefinitionRevision,
+                ExpectedRemovalReceiptId = removed.ReceiptId,
+                Operation = SkillCanonicalTagBindingOperation.Restore,
+                RequestId = Guid.NewGuid().ToString("N")
+            };
+            var restored = await ApplyBindingAsync(restarted, route, restore);
+            restored.BindingId.Should().Be(original.BindingId);
+            restored.RestoresRemovalReceiptId.Should().Be(removed.ReceiptId);
+            var state = await ReadStateAsync(connection, seed);
+            state.Should().Be(removedState with { DefinitionRevision = restored.DefinitionRevision });
+            (await LoadLedgerAsync(connection)).Should().Equal(ledger);
+        }
+        finally
+        {
+            await environment.DisposeAsync();
+        }
+    }
+
+    private static async Task<SkillCanonicalTagBindingOperationResult> ApplyBindingAsync(
+        HttpClient client, string route, SkillCanonicalTagBindingRequest request)
+    {
+        using var response = await client.PostAsJsonAsync(route + "/binding-operations", request);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        return (await response.Content.ReadFromJsonAsync<SkillCanonicalTagBindingOperationResult>())!;
     }
 
     private static async Task<Seed> SeedAsync(MemoryApplicationFactory factory)
@@ -138,7 +230,7 @@ public sealed class RetainedSkillTagAppTests
         return (await response.Content.ReadFromJsonAsync<SkillCanonicalTagAssignmentReceipt>())!;
     }
 
-    private static async Task<BindingState> ReadStateAsync(string connectionString, Seed seed)
+    private static async Task<BindingState> ReadStateAsync(string connectionString, Seed seed, string expectedStatus = "Active")
     {
         await using var db = new MemoryDbContext(new DbContextOptionsBuilder<MemoryDbContext>()
             .UseNpgsql(connectionString, options => options.UseVector()).Options);
@@ -147,7 +239,7 @@ public sealed class RetainedSkillTagAppTests
         var resourceId = seed.SkillId.ToString("D");
         var binding = await db.CanonicalTagBindings.AsNoTracking().SingleAsync(row => row.DefinitionId == seed.TagId &&
             row.ResourceType == "Skill" && row.ResourceId == resourceId);
-        binding.Status.Should().Be("Active");
+        binding.Status.Should().Be(expectedStatus);
         binding.ProjectId.Should().Be(seed.ProjectId);
         binding.OwnerUserId.Should().Be(seed.OwnerId);
         var audit = await db.SkillCanonicalTagAssignmentAudits.AsNoTracking().SingleAsync(row => row.SkillId == seed.SkillId);
@@ -172,13 +264,8 @@ public sealed class RetainedSkillTagAppTests
     private static async Task VerifyRetainedReadsAsync(ProcessStartInfo start, Uri address, Seed seed, string route,
         SkillCanonicalTagAssignmentReceipt committed)
     {
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the retained Skills test app.");
-        var stdout = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
-        var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
-        try
+        await WithRetainedClientAsync(start, address, async client =>
         {
-            using var client = new HttpClient { BaseAddress = address, Timeout = TimeSpan.FromSeconds(10) };
-            await WaitForReadyAsync(client, process);
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", seed.ReadToken);
             using var response = await client.GetAsync(route + "?projectId=" + Uri.EscapeDataString(seed.ProjectId.ToLowerInvariant()));
             response.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -193,6 +280,19 @@ public sealed class RetainedSkillTagAppTests
             auditRead.StatusCode.Should().Be(HttpStatusCode.OK);
             var auditRows = (await auditRead.Content.ReadFromJsonAsync<SecurityAuditEventResult[]>())!;
             auditRows.Should().NotBeEmpty().And.Contain(row => row.EventType == SecurityAuditEventType.ApiTokenCreated);
+        });
+    }
+
+    private static async Task WithRetainedClientAsync(ProcessStartInfo start, Uri address, Func<HttpClient, Task> read)
+    {
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the retained Skills test app.");
+        var stdout = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+        var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        try
+        {
+            using var client = new HttpClient { BaseAddress = address, Timeout = TimeSpan.FromSeconds(10) };
+            await WaitForReadyAsync(client, process);
+            await read(client);
         }
         finally
         {
@@ -280,19 +380,20 @@ public sealed class RetainedSkillTagAppTests
         private readonly List<FileStream> _held = [];
         public string Directory { get; } = directory;
 
-        public static async Task<RetainedBundle> OpenAsync()
+        public static async Task<RetainedBundle> OpenAsync(string receiptVariable = ReceiptVariable, string hashVariable = ReceiptHashVariable,
+            string expectedSource = RetainedSource, string expectedTree = RetainedTree, int trackedFiles = 766)
         {
-            var path = AbsoluteFixturePath(ReceiptVariable);
-            var hash = Environment.GetEnvironmentVariable(ReceiptHashVariable)
-                ?? throw new InvalidOperationException($"{ReceiptHashVariable} is required.");
+            var path = AbsoluteFixturePath(receiptVariable);
+            var hash = Environment.GetEnvironmentVariable(hashVariable)
+                ?? throw new InvalidOperationException($"{hashVariable} is required.");
             var directory = Path.Combine(Path.GetDirectoryName(path)!, "app");
             var retained = new RetainedBundle(directory);
             try
             {
                 using var document = await JsonDocument.ParseAsync(await retained.HoldAsync(path, hash));
-                document.RootElement.GetProperty("source").GetString().Should().Be(RetainedSource);
-                document.RootElement.GetProperty("tree").GetString().Should().Be(RetainedTree);
-                document.RootElement.GetProperty("trackedFiles").GetInt32().Should().Be(766);
+                document.RootElement.GetProperty("source").GetString().Should().Be(expectedSource);
+                document.RootElement.GetProperty("tree").GetString().Should().Be(expectedTree);
+                document.RootElement.GetProperty("trackedFiles").GetInt32().Should().Be(trackedFiles);
                 var names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var entry in document.RootElement.GetProperty("files").EnumerateArray())
                 {
