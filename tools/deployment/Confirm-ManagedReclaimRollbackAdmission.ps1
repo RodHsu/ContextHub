@@ -2,13 +2,17 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('\A[0-9a-f]{40}\z')][string]$RetainedSourceSha,
     [Parameter(Mandatory)][ValidatePattern('\A[0-9a-f]{40}\z')][string]$CandidateSourceSha,
-    [Parameter(Mandatory)][ValidatePattern('\A[0-9a-f]{40}\z')][string]$TargetRevision
+    [Parameter(Mandatory)][ValidatePattern('\A[0-9a-f]{40}\z')][string]$TargetRevision,
+    [Collections.IDictionary]$Configuration
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$configPath = Join-Path $PSScriptRoot 'managed-reclaim-rollback-preparation.json'
-$config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -AsHashtable
+$config = $Configuration
+if ($null -eq $config) {
+    $configPath = Join-Path $PSScriptRoot 'managed-reclaim-rollback-preparation.json'
+    $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json -AsHashtable
+}
 if ($config['retainedSourceSha'] -cne $RetainedSourceSha -or
     $config['candidateSourceSha'] -cne $CandidateSourceSha -or
     $config['targetRevision'] -cne $TargetRevision -or

@@ -124,6 +124,16 @@ database response also blocks rollback. This check reads database and
 container state. The controller owns the writer fence and must also preserve
 any other applicable rollback checks.
 
+The controller integration in `TargetDeployment.ManagedReclaimCutover.ps1`
+checks the promotion plan against both release descriptors before clearing
+stale apply processes. It then finds the one Worker whose image matches the
+release journal, disables its restart policy, and waits for it to exit. It
+passes the observed full Worker ID to the admission check in memory. If the
+check fails, the stopped Worker stays stopped and the transaction latches.
+After retained Apply and verification, restore the planned restart policy only
+for the verified, healthy retained Worker. Both calls belong inside the same
+release lock.
+
 The controller first builds locally tagged images and verifies the current running
 image identities and health. It saves a recovery journal before applying changes. It
 starts only the listed Compose services. If apply fails, health is missing, or the
