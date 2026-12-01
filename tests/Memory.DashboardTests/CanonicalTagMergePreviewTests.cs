@@ -4,7 +4,9 @@ using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Components.Shared;
 using Memory.Dashboard.Services;
+using Memory.Domain;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -80,34 +82,99 @@ public sealed class CanonicalTagMergePreviewTests
         await using var renderer = CreateRenderer(services);
         await renderer.MountAsync<CanonicalTagMergePreviewPanel>(Project("p"));
 
-        renderer.Elements().Where(element => element.Tag == "input").Should().OnlyContain(element =>
+        MergeInputs(renderer).Should().OnlyContain(element =>
             Equals(element.Attribute("aria-invalid"), "false") && element.Attribute("aria-describedby") == null);
         await FillAsync(renderer, SourceId, SourceId);
         await SubmitAsync(renderer);
         calls.Should().Be(0);
-        var error = renderer.Elements().Single(element => Equals(element.Attribute("role"), "status"));
+        var error = renderer.Find("canonical-tag-merge-status");
         error.Text.Should().Contain("不同");
         var target = renderer.Elements().Single(element => Equals(element.Attribute("name"), "targetId"));
         target.Attribute("aria-invalid").Should().Be("true");
         target.Attribute("aria-describedby").Should().Be(error.Attribute("id"));
 
         await FillAsync(renderer, SourceId, TargetId);
-        renderer.Elements().Where(element => element.Tag == "input").Should().OnlyContain(element =>
+        MergeInputs(renderer).Should().OnlyContain(element =>
             Equals(element.Attribute("aria-invalid"), "false") && element.Attribute("aria-describedby") == null);
         await SubmitAsync(renderer);
         calls.Should().Be(1);
-        var status = renderer.Elements().Single(element => Equals(element.Attribute("role"), "status")).Text;
+        var status = renderer.Find("canonical-tag-merge-status").Text;
         status.Should().Contain("存取權限").And.NotContain("internal-only");
         renderer.Elements().Should().NotContain(element => element.Tag == "dd");
     }
 
+    [Fact]
+    public async Task Registry_results_fill_read_only_merge_preview_without_exposing_other_rows()
+    {
+        var methods = new List<(HttpMethod Method, string Path)>();
+        using var handler = new PreviewHandler((request, _) =>
+        {
+            methods.Add((request.Method, request.RequestUri!.PathAndQuery));
+            return Task.FromResult(request.RequestUri.AbsolutePath.EndsWith("/registry", StringComparison.Ordinal)
+                ? RegistryReply("scope")
+                : Reply());
+        });
+        using var http = CreateHttp(handler);
+        using var services = CreateServices(http);
+        await using var renderer = CreateRenderer(services);
+        await renderer.MountAsync<CanonicalTagMergePreviewPanel>(Project("scope"));
+
+        await renderer.DispatchAsync(renderer.Elements().Single(element => Equals(element.Attribute("name"), "canonicalTagSearch")),
+            "onchange", new ChangeEventArgs { Value = "alpha alias" });
+        await SubmitRegistryAsync(renderer);
+        methods.Should().ContainSingle().Which.Should().Be((HttpMethod.Get, "/api/canonical-tags/scope/registry?search=alpha%20alias&offset=0&limit=25"));
+        renderer.Elements().Should().Contain(element => element.Tag == "p" && element.Text.Contains("Alpha alias", StringComparison.Ordinal));
+        await renderer.DispatchAsync(renderer.Elements().Single(element => Equals(element.Attribute("aria-label"), "將 Alpha 帶入合併來源")),
+            "onclick", new MouseEventArgs());
+        await renderer.DispatchAsync(renderer.Elements().Single(element => Equals(element.Attribute("aria-label"), "將 Beta 帶入合併目標")),
+            "onclick", new MouseEventArgs());
+        await SubmitAsync(renderer);
+        methods.Last().Should().Be((HttpMethod.Get, $"/api/canonical-tags/scope/merge-preview?sourceId={SourceId:D}&targetId={TargetId:D}"));
+        renderer.Elements().Where(element => element.Tag == "dd").Select(element => element.Text).Should().Equal("17", "3");
+    }
+
+    [Fact]
+    public async Task Registry_project_change_discards_late_aliases_and_merge_selection()
+    {
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new PreviewHandler((_, token) =>
+        {
+            started.SetResult(token);
+            return reply.Task;
+        });
+        using var http = CreateHttp(handler);
+        using var services = CreateServices(http);
+        await using var renderer = CreateRenderer(services);
+        await renderer.MountAsync<CanonicalTagMergePreviewPanel>(Project("first"));
+        var pending = SubmitRegistryAsync(renderer);
+        var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await renderer.UpdateAsync(Project("second"));
+        token.IsCancellationRequested.Should().BeTrue();
+        reply.SetResult(RegistryReply("first"));
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        renderer.Elements().Should().NotContain(element => element.Tag == "li" || Equals(element.Attribute("aria-label"), "將 Alpha 帶入合併來源"));
+        MergeInputs(renderer).Should().OnlyContain(element => string.IsNullOrEmpty(element.Attribute("value") as string));
+    }
+
+    private static Task SubmitRegistryAsync(WorkItemEditorTestRenderer renderer)
+        => renderer.DispatchAsync(renderer.Elements().Single(element => Equals(element.Attribute("name"), "canonicalTagRegistry")),
+            "onsubmit", EventArgs.Empty);
+
     private static Task SubmitAsync(WorkItemEditorTestRenderer renderer)
-        => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "form"), "onsubmit", EventArgs.Empty);
+        => renderer.DispatchAsync(renderer.Elements().Single(element => Equals(element.Attribute("name"), "canonicalTagMergePreview")),
+            "onsubmit", EventArgs.Empty);
+
+    private static WorkItemEditorElement[] MergeInputs(WorkItemEditorTestRenderer renderer)
+        => renderer.Elements().Where(element => element.Tag == "input" &&
+            element.Attribute("name") is "sourceId" or "targetId").ToArray();
 
     private static async Task FillAsync(WorkItemEditorTestRenderer renderer, Guid sourceId, Guid targetId)
     {
-        await renderer.DispatchAsync(renderer.Elements().First(element => element.Tag == "input"), "oninput", new ChangeEventArgs { Value = sourceId.ToString("D") });
-        await renderer.DispatchAsync(renderer.Elements().Last(element => element.Tag == "input"), "oninput", new ChangeEventArgs { Value = targetId.ToString("D") });
+        await renderer.DispatchAsync(MergeInputs(renderer).Single(element => Equals(element.Attribute("name"), "sourceId")),
+            "oninput", new ChangeEventArgs { Value = sourceId.ToString("D") });
+        await renderer.DispatchAsync(MergeInputs(renderer).Single(element => Equals(element.Attribute("name"), "targetId")),
+            "oninput", new ChangeEventArgs { Value = targetId.ToString("D") });
     }
 
     private static ParameterView Project(string projectId)
@@ -125,6 +192,15 @@ public sealed class CanonicalTagMergePreviewTests
     private static HttpResponseMessage Reply() => new(HttpStatusCode.OK)
     {
         Content = JsonContent.Create(new CanonicalTagMergePreview(SourceId, TargetId, 17, 3, ["fixture-resource-reference"]))
+    };
+
+    private static HttpResponseMessage RegistryReply(string projectId) => new(HttpStatusCode.OK)
+    {
+        Content = JsonContent.Create(new CanonicalTagRegistryPage(projectId, 0, false,
+        [
+            new(SourceId, "Alpha", CanonicalTagStatus.Active, 1, null, ["Alpha alias"], false, [], false),
+            new(TargetId, "Beta", CanonicalTagStatus.Active, 2, null, [], false, [], false)
+        ]))
     };
 
     private sealed class PreviewHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler

@@ -40,6 +40,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromResult<ManagedFileContentMetadata?>(null);
     Task<ManagedFileAuditPage?> ReadFileAuditAsync(string projectId, Guid fileId, Guid versionId, int limit, int offset, CancellationToken ct)
         => Task.FromResult<ManagedFileAuditPage?>(null);
+    Task<CanonicalTagRegistryPage?> GetCanonicalTagRegistryAsync(string projectId, string search, CanonicalTagStatus? status, int offset, int limit, CancellationToken cancellationToken)
+        => Task.FromResult<CanonicalTagRegistryPage?>(null);
     Task<IReadOnlyList<CanonicalTagQualityWindow>?> GetCanonicalTagQualityAsync(string projectId, int days, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<CanonicalTagQualityWindow>?>(null);
     Task<CanonicalTagMergePreview?> GetCanonicalTagMergePreviewAsync(string projectId, Guid sourceId, Guid targetId, CancellationToken cancellationToken)
@@ -296,6 +298,18 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
     public Task<ManagedFileAuditPage?> ReadFileAuditAsync(string projectId, Guid fileId, Guid versionId, int limit, int offset, CancellationToken ct)
         => GetOptionalTelemetryAsync<ManagedFileAuditPage>(FileMetadataUrl($"/api/files/{fileId:D}/versions/{versionId:D}/audit", projectId, limit, offset), ct);
+
+    public Task<CanonicalTagRegistryPage?> GetCanonicalTagRegistryAsync(
+        string projectId, string search, CanonicalTagStatus? status, int offset, int limit, CancellationToken cancellationToken)
+        => GetOptionalTelemetryAsync<CanonicalTagRegistryPage>(QueryHelpers.AddQueryString(
+            $"/api/canonical-tags/{Uri.EscapeDataString(projectId.Trim())}/registry",
+            new Dictionary<string, string?>
+            {
+                ["search"] = search,
+                ["status"] = status?.ToString(),
+                ["offset"] = offset.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["limit"] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            }), cancellationToken);
 
     public Task<IReadOnlyList<CanonicalTagQualityWindow>?> GetCanonicalTagQualityAsync(string projectId, int days, CancellationToken cancellationToken)
     {
