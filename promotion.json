@@ -3,5 +3,5 @@
   "sourceSha": "c0a90b6a2f07c4cec123ed4586228f6854d8adb2",
   "version": "1.1.135",
   "rollbackContract": "developer02-dashboard-canary-v1",
-  "retryOf": "866370bc44ba16dc721f7b5b74535d8450a3e856"
+  "retryOf": "4606d0fc918cf257fe1472c3f90612c31136bed1"
 }
