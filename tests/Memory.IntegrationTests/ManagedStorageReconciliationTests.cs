@@ -72,8 +72,56 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             await delete();
 
             await store.DeleteObjectAsync(ready.StorageId, CancellationToken.None);
+            var claim = new ManagedObjectReclaimClaim
+            {
+                ManagedObjectId = ready.Id,
+                ClaimId = Guid.NewGuid(),
+                Kind = ManagedObjectReclaimKind.FilePrimary,
+                EncryptionGeneration = ready.EncryptionGeneration,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.ManagedObjectReclaimClaims.Add(claim);
+            await db.SaveChangesAsync();
+            (await Run(new() { LegacyPhysicalReclamationEnabled = false })).Should().Be(new ManagedObjectReconciliationResult(0, 0, 1));
+            (await ReadState(ready.Id)).Should().Be(ManagedObjectState.Ready);
+            db.ManagedObjectReclaimClaims.Remove(claim);
+            await db.SaveChangesAsync();
+
             (await Run(new() { LegacyPhysicalReclamationEnabled = false })).Should().Be(new ManagedObjectReconciliationResult(0, 1, 1));
             (await ReadState(ready.Id)).Should().Be(ManagedObjectState.Missing);
+
+            var expiring = CreateSession(ManagedTransferSessionState.Active);
+            var revoked = CreateSession(ManagedTransferSessionState.Revoked);
+            db.ManagedTransferSessions.AddRange(expiring, revoked);
+            await db.SaveChangesAsync();
+            var reconciliationOptions = new ManagedTransferOptions { LegacyPhysicalReclamationEnabled = false };
+            await Task.WhenAll(Run(reconciliationOptions), Run(reconciliationOptions));
+            var expired = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(x => x.Id == expiring.Id);
+            expired.State.Should().Be(ManagedTransferSessionState.Expired);
+            expired.Revision.Should().Be(expiring.Revision + 1);
+            var stillRevoked = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(x => x.Id == revoked.Id);
+            stillRevoked.State.Should().Be(ManagedTransferSessionState.Revoked);
+            stillRevoked.Revision.Should().Be(revoked.Revision);
+
+            ManagedTransferSession CreateSession(ManagedTransferSessionState state) => new()
+            {
+                ManagedObjectId = staged.Id,
+                TenantId = owner.TenantId,
+                OwnerUserId = owner.Id,
+                ProjectId = staged.ProjectId,
+                ActorId = owner.Id.ToString("D"),
+                CapabilityHash = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(),
+                Operation = ManagedTransferOperation.Upload,
+                Purpose = "verify session expiry",
+                MaxBytes = 8,
+                MaxConcurrency = 1,
+                MaxBytesPerSecond = 64 * 1024,
+                State = state,
+                ExpiresAt = now,
+                CreatedAt = now.AddHours(-1),
+                UpdatedAt = now.AddHours(-1)
+            };
         }
         finally
         {

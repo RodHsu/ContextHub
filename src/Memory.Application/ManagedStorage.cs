@@ -251,7 +251,7 @@ public sealed class ManagedTransferService(
         {
             return await dbContext.ExecuteInTransactionAsync(async transactionToken =>
             {
-                await dbContext.AcquireTransactionLockAsync($"managed-transfer:{request.SessionId:D}", transactionToken);
+                await dbContext.AcquireTransactionLockAsync(SessionLockKey(request.SessionId), transactionToken);
                 var session = await LoadSessionAsync(request.SessionId, request.Capability, ManagedTransferOperation.Upload, null,
                     transactionToken, onlyChunkIndex: request.ChunkIndex, track: false);
                 var recorded = await FindUploadOperationAsync(session, request.RequestId, request.ExpectedRevision, transactionToken);
@@ -337,7 +337,7 @@ public sealed class ManagedTransferService(
     public Task<ManagedTransferMutationResult> CompleteUploadAsync(Guid sessionId, string capability, long expectedRevision, string requestId, CancellationToken cancellationToken)
         => dbContext.ExecuteInTransactionAsync(async transactionToken =>
         {
-            await dbContext.AcquireTransactionLockAsync($"managed-transfer:{sessionId:D}", transactionToken);
+            await dbContext.AcquireTransactionLockAsync(SessionLockKey(sessionId), transactionToken);
             var session = await LoadSessionAsync(sessionId, capability, ManagedTransferOperation.Upload, null, transactionToken, track: false);
             var managedObject = session.ManagedObject!;
             var recorded = await FindUploadOperationAsync(session, requestId, expectedRevision, transactionToken);
@@ -389,7 +389,7 @@ public sealed class ManagedTransferService(
     public Task<long> CopyRangeAsync(ManagedRangeReadRequest request, Stream destination, CancellationToken cancellationToken)
         => dbContext.ExecuteInTransactionAsync(async transactionToken =>
         {
-            await dbContext.AcquireTransactionLockAsync($"managed-transfer:{request.SessionId:D}", transactionToken);
+            await dbContext.AcquireTransactionLockAsync(SessionLockKey(request.SessionId), transactionToken);
             var provisional = await LoadSessionAsync(request.SessionId, request.Capability, ManagedTransferOperation.Download,
                 request.ExpectedRevision, transactionToken, track: false, includeChunks: false);
             await ManagedObjectLifecycle.LockSharedAsync(dbContext, provisional.ManagedObjectId, transactionToken);
@@ -494,32 +494,49 @@ public sealed class ManagedTransferService(
         }
     }
 
-    public async Task RevokeAsync(Guid sessionId, CancellationToken cancellationToken)
+    public Task RevokeAsync(Guid sessionId, CancellationToken cancellationToken)
     {
         var actor = actorAccessor.Current;
-        var session = await Scope(dbContext.ManagedTransferSessions, actor).SingleOrDefaultAsync(x => x.Id == sessionId, cancellationToken)
-            ?? throw new KeyNotFoundException("Transfer session was not found.");
-        ActorAuthorization.EnsureProjectAllowed(actor, session.ProjectId, write: true);
-        session.State = ManagedTransferSessionState.Revoked;
-        session.Revision++;
-        session.UpdatedAt = clock.UtcNow;
-        await dbContext.SaveChangesAsync(cancellationToken);
+        return dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await dbContext.AcquireTransactionLockAsync(SessionLockKey(sessionId), ct);
+            var sessions = Scope(dbContext.ManagedTransferSessions.AsNoTracking(), actor).Where(x => x.Id == sessionId);
+            var session = await sessions.Select(x => new { x.ProjectId, x.Revision }).SingleOrDefaultAsync(ct)
+                ?? throw new KeyNotFoundException("Transfer session was not found.");
+            ActorAuthorization.EnsureProjectAllowed(actor, session.ProjectId, write: true);
+            var now = clock.UtcNow;
+            var affected = await sessions.Where(x => x.Revision == session.Revision).ExecuteUpdateAsync(update => update
+                .SetProperty(x => x.State, ManagedTransferSessionState.Revoked)
+                .SetProperty(x => x.Revision, x => x.Revision + 1)
+                .SetProperty(x => x.UpdatedAt, now), ct);
+            if (affected != 1) throw new InvalidOperationException("Transfer session changed during revocation.");
+            return true;
+        }, cancellationToken);
     }
 
-    public async Task RewrapObjectKeyAsync(Guid objectId, CancellationToken cancellationToken)
+    public Task RewrapObjectKeyAsync(Guid objectId, CancellationToken cancellationToken)
     {
         var actor = actorAccessor.Current;
         ActorAuthorization.EnsureAdminOrScopeAllowed(actor, SecurityScopes.SecurityManage);
-        var managedObject = await Scope(dbContext.ManagedObjects, actor).SingleOrDefaultAsync(x => x.Id == objectId, cancellationToken)
-            ?? throw new KeyNotFoundException("Managed object was not found.");
-        var rewrapped = keyAuthority.Rewrap(managedObject.Id, managedObject.EncryptionGeneration, Wrapped(managedObject));
-        managedObject.KeyId = rewrapped.KeyId;
-        managedObject.WrappedDek = rewrapped.Ciphertext;
-        managedObject.WrapNonce = rewrapped.Nonce;
-        managedObject.WrapTag = rewrapped.Tag;
-        managedObject.UpdatedAt = clock.UtcNow;
-        await dbContext.SaveChangesAsync(cancellationToken);
+        return dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await ManagedObjectLifecycle.LockAsync(dbContext, objectId, ct);
+            var objects = Scope(ManagedObjectLifecycle.Unclaimed(dbContext), actor).Where(x => x.Id == objectId);
+            var managedObject = await objects.SingleOrDefaultAsync(ct) ?? throw new KeyNotFoundException("Managed object was not found.");
+            var rewrapped = keyAuthority.Rewrap(managedObject.Id, managedObject.EncryptionGeneration, Wrapped(managedObject));
+            var now = clock.UtcNow;
+            var affected = await objects.Where(x => x.EncryptionGeneration == managedObject.EncryptionGeneration).ExecuteUpdateAsync(update => update
+                .SetProperty(x => x.KeyId, rewrapped.KeyId)
+                .SetProperty(x => x.WrappedDek, rewrapped.Ciphertext)
+                .SetProperty(x => x.WrapNonce, rewrapped.Nonce)
+                .SetProperty(x => x.WrapTag, rewrapped.Tag)
+                .SetProperty(x => x.UpdatedAt, now), ct);
+            if (affected != 1) throw new KeyNotFoundException("Managed object was not found.");
+            return true;
+        }, cancellationToken);
     }
+
+    internal static string SessionLockKey(Guid sessionId) => $"managed-transfer:{sessionId:D}";
 
     private ContextHubRequestActor RequireActor(string projectId, bool write)
     {
@@ -767,27 +784,54 @@ public sealed class ManagedObjectReconciliationService(
                 orphaned++;
                 continue;
             }
-            foreach (var chunk in item.Chunks)
-            {
-                if (!await objectStore.ChunkExistsAsync(ManagedChunkAddress.ForChunk(item.StorageId, chunk), cancellationToken))
-                {
-                    item.State = ManagedObjectState.Missing;
-                    item.UpdatedAt = now;
-                    missing++;
-                    break;
-                }
-            }
-        }
-        var expiredSessions = await dbContext.ManagedTransferSessions
-            .Where(x => x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now)
-            .ToArrayAsync(cancellationToken);
-        foreach (var session in expiredSessions)
-        {
-            session.State = ManagedTransferSessionState.Expired;
-            session.Revision++;
-            session.UpdatedAt = now;
+            if (await HasMissingChunkAsync(item, cancellationToken) &&
+                await MarkMissingAsync(item.Id, now, cancellationToken))
+                missing++;
         }
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        var expiredSessions = await dbContext.ManagedTransferSessions
+            .Where(x => x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now)
+            .Select(x => x.Id)
+            .ToArrayAsync(cancellationToken);
+        foreach (var sessionId in expiredSessions)
+        {
+            await dbContext.ExecuteInTransactionAsync(async ct =>
+            {
+                await dbContext.AcquireTransactionLockAsync(ManagedTransferService.SessionLockKey(sessionId), ct);
+                return await dbContext.ManagedTransferSessions
+                    .Where(x => x.Id == sessionId && x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now)
+                    .ExecuteUpdateAsync(update => update
+                        .SetProperty(x => x.State, ManagedTransferSessionState.Expired)
+                        .SetProperty(x => x.Revision, x => x.Revision + 1)
+                        .SetProperty(x => x.UpdatedAt, now), ct);
+            }, cancellationToken);
+        }
         return new ManagedObjectReconciliationResult(orphaned, missing, candidates.Length);
+    }
+
+    private Task<bool> MarkMissingAsync(Guid objectId, DateTimeOffset now, CancellationToken cancellationToken)
+        => dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await ManagedObjectLifecycle.LockAsync(dbContext, objectId, ct);
+            var ready = ManagedObjectLifecycle.Unclaimed(dbContext)
+                .Where(x => x.Id == objectId && x.State == ManagedObjectState.Ready);
+            var item = await ready.Include(x => x.Chunks).SingleOrDefaultAsync(ct);
+            if (item is null || !await HasMissingChunkAsync(item, ct)) return false;
+            return await ready
+                .Where(x => x.EncryptionGeneration == item.EncryptionGeneration && x.StorageId == item.StorageId)
+                .ExecuteUpdateAsync(update => update
+                    .SetProperty(x => x.State, ManagedObjectState.Missing)
+                    .SetProperty(x => x.UpdatedAt, now), ct) == 1;
+        }, cancellationToken);
+
+    private async Task<bool> HasMissingChunkAsync(ManagedObject item, CancellationToken cancellationToken)
+    {
+        foreach (var chunk in item.Chunks)
+        {
+            if (!await objectStore.ChunkExistsAsync(ManagedChunkAddress.ForChunk(item.StorageId, chunk), cancellationToken))
+                return true;
+        }
+        return false;
     }
 }
