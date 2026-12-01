@@ -1,6 +1,6 @@
 {
   "target": "targets/developer02",
-  "sourceSha": "44890bf7c8678fd99278fc8fd49e0af2d9bee646",
-  "version": "1.1.133",
+  "sourceSha": "98b7c696690ad0d7f4d83b4807bdc38278ddd7a6",
+  "version": "1.1.134",
   "rollbackContract": "developer02-dashboard-canary-v1"
 }
