@@ -49,7 +49,17 @@ public sealed record CanonicalTagQualityWindow(
     IReadOnlyList<string> Signals,
     bool MeetsGovernanceThreshold);
 
-public sealed record CanonicalTagMergePreview(Guid SourceId, Guid TargetId, int AffectedBindings, int ConflictingBindings, IReadOnlyList<string> SampleResourceIds);
+public sealed record CanonicalTagMergePreview(Guid SourceId, Guid TargetId, int AffectedBindings, int ConflictingBindings, IReadOnlyList<string> SampleResourceIds)
+{
+    public int BlockingHistoricalBindings { get; init; }
+}
+
+public sealed class CanonicalTagHistoricalBindingConflictException(int blockingBindings)
+    : InvalidOperationException("The merge would overwrite historical bindings on the target tag.")
+{
+    public int BlockingBindings { get; } = blockingBindings;
+}
+
 public sealed record CanonicalTagSplitPreview(Guid SourceId, IReadOnlyList<string> CandidateResourceIds, int TotalBindings);
 public sealed record CanonicalTagLifecycleRequest(Guid DefinitionId, CanonicalTagGovernanceProposalKind Kind, string Value, long ExpectedRevision);
 
@@ -170,12 +180,14 @@ public sealed class CanonicalTagGovernanceService(
         var normalized = ProjectContext.Normalize(projectId);
         var (source, target) = await LoadDefinitionsAsync(normalized, sourceId, targetId, actor, cancellationToken);
         var sameOwner = HasSameOwner(source, target);
-        var sourceBindings = await ActiveMergeBindings(normalized, source, actor, sameOwner).ToArrayAsync(cancellationToken);
-        var targetKeys = await ActiveMergeBindings(normalized, target, actor, sameOwner)
-            .Select(x => x.ResourceType + "\u001f" + x.ResourceId).ToArrayAsync(cancellationToken);
-        var set = targetKeys.ToHashSet(StringComparer.Ordinal);
-        var conflicts = sourceBindings.Count(x => set.Contains(x.ResourceType + "\u001f" + x.ResourceId));
-        return new(sourceId, targetId, sourceBindings.Length, conflicts, sourceBindings.Take(25).Select(x => x.ResourceType + ":" + x.ResourceId).ToArray());
+        var sourceBindings = await MergeBindings(normalized, source, actor, sameOwner)
+            .Where(binding => binding.Status == "Active").AsNoTracking().ToArrayAsync(cancellationToken);
+        var (activeTargets, historicalTargets) = await ReadMergeTargetKeysAsync(normalized, target, actor, sameOwner, cancellationToken);
+        var conflicts = sourceBindings.Count(binding => activeTargets.Contains((binding.ResourceType, binding.ResourceId)));
+        return new(sourceId, targetId, sourceBindings.Length, conflicts, sourceBindings.Take(25).Select(x => x.ResourceType + ":" + x.ResourceId).ToArray())
+        {
+            BlockingHistoricalBindings = sourceBindings.Count(binding => historicalTargets.Contains((binding.ResourceType, binding.ResourceId)))
+        };
     }
 
     public async Task ApplyMergeAsync(string projectId, Guid sourceId, Guid targetId, long expectedSourceRevision, CancellationToken cancellationToken)
@@ -192,13 +204,14 @@ public sealed class CanonicalTagGovernanceService(
             var sameOwner = HasSameOwner(source, target);
             var tenantId = sameOwner ? target.TenantId : actor.TenantId;
             var ownerUserId = sameOwner ? target.OwnerUserId : actor.UserId;
-            var sourceBindings = await ActiveMergeBindings(normalized, source, actor, sameOwner).ToArrayAsync(ct);
-            var targetKeys = (await ActiveMergeBindings(normalized, target, actor, sameOwner).ToArrayAsync(ct))
-                .ToDictionary(x => x.ResourceType + "\u001f" + x.ResourceId, StringComparer.Ordinal);
+            var sourceBindings = await MergeBindings(normalized, source, actor, sameOwner)
+                .Where(binding => binding.Status == "Active").ToArrayAsync(ct);
+            var (activeTargets, historicalTargets) = await ReadMergeTargetKeysAsync(normalized, target, actor, sameOwner, ct);
+            var blockingBindings = sourceBindings.Count(binding => historicalTargets.Contains((binding.ResourceType, binding.ResourceId)));
+            if (blockingBindings > 0) throw new CanonicalTagHistoricalBindingConflictException(blockingBindings);
             foreach (var binding in sourceBindings)
             {
-                var key = binding.ResourceType + "\u001f" + binding.ResourceId;
-                if (!targetKeys.ContainsKey(key))
+                if (!activeTargets.Contains((binding.ResourceType, binding.ResourceId)))
                 {
                     await dbContext.CanonicalTagBindings.AddAsync(new CanonicalTagBinding
                     {
@@ -346,14 +359,28 @@ public sealed class CanonicalTagGovernanceService(
     private static bool HasSameOwner(CanonicalTagDefinition source, CanonicalTagDefinition target)
         => source.TenantId == target.TenantId && source.OwnerUserId == target.OwnerUserId;
 
-    private IQueryable<CanonicalTagBinding> ActiveMergeBindings(
+    private IQueryable<CanonicalTagBinding> MergeBindings(
         string projectId, CanonicalTagDefinition definition, ContextHubRequestActor actor, bool sameOwner)
     {
         var bindings = Scope(dbContext.CanonicalTagBindings, actor).Where(binding =>
-            ProjectContext.Matches(binding.ProjectId, projectId) && binding.DefinitionId == definition.Id && binding.Status == "Active");
+            ProjectContext.Matches(binding.ProjectId, projectId) && binding.DefinitionId == definition.Id);
         return sameOwner
             ? bindings.Where(binding => binding.TenantId == definition.TenantId && binding.OwnerUserId == definition.OwnerUserId)
             : bindings;
+    }
+
+    private async Task<(HashSet<(string Type, string Id)> Active, HashSet<(string Type, string Id)> Historical)> ReadMergeTargetKeysAsync(
+        string projectId, CanonicalTagDefinition target, ContextHubRequestActor actor, bool sameOwner, CancellationToken cancellationToken)
+    {
+        var tenantId = sameOwner ? target.TenantId : actor.TenantId;
+        var ownerUserId = sameOwner ? target.OwnerUserId : actor.UserId;
+        var rows = await MergeBindings(projectId, target, actor, sameOwner).AsNoTracking()
+            .Where(binding => binding.Status == "Active" || (binding.TenantId == tenantId && binding.OwnerUserId == ownerUserId))
+            .Select(binding => new { binding.ResourceType, binding.ResourceId, binding.Status }).ToArrayAsync(cancellationToken);
+        var active = rows.Where(row => row.Status == "Active").Select(row => (row.ResourceType, row.ResourceId)).ToHashSet();
+        var historical = rows.Where(row => row.Status != "Active").Select(row => (row.ResourceType, row.ResourceId)).ToHashSet();
+        historical.ExceptWith(active);
+        return (active, historical);
     }
 
     private async Task<(CanonicalTagDefinition Source, CanonicalTagDefinition Target)> LoadDefinitionsAsync(string projectId, Guid sourceId, Guid targetId, ContextHubRequestActor actor, CancellationToken cancellationToken)

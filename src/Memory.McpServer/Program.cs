@@ -2510,8 +2510,15 @@ canonicalTags.MapGet("/{projectId}/merge-preview", async (string projectId, Guid
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 canonicalTags.MapPost("/{projectId}/merge", async (string projectId, CanonicalTagMergeBody request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
 {
-    await service.ApplyMergeAsync(projectId, request.SourceId, request.TargetId, request.ExpectedSourceRevision, cancellationToken);
-    return Results.NoContent();
+    try
+    {
+        await service.ApplyMergeAsync(projectId, request.SourceId, request.TargetId, request.ExpectedSourceRevision, cancellationToken);
+        return Results.NoContent();
+    }
+    catch (CanonicalTagHistoricalBindingConflictException conflict)
+    {
+        return Results.Conflict(new { code = "HistoricalTargetBindingConflict", blockingBindings = conflict.BlockingBindings });
+    }
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 canonicalTags.MapPost("/{projectId}/split-preview", async (string projectId, CanonicalTagSplitBody request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.PreviewSplitAsync(projectId, request.SourceId, request.CandidateResourceIds, cancellationToken)))
