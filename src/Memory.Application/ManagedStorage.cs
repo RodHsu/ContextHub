@@ -441,7 +441,7 @@ public sealed class ManagedTransferService(
                 {
                     var chunk = managedObject.Chunks.SingleOrDefault(x => x.ChunkIndex == index)
                         ?? throw new CryptographicException("Managed object chunk metadata is incomplete.");
-                    var read = await objectStore.ReadChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk),
+                    var read = await ReadRangeChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk),
                         buffer.AsMemory(0, chunk.CiphertextLength), transactionToken);
                     if (read != chunk.CiphertextLength || !FixedEquals(chunk.CiphertextSha256, Convert.ToHexString(SHA256.HashData(buffer.AsSpan(0, read))).ToLowerInvariant()))
                         throw new CryptographicException("Managed object integrity validation failed.");
@@ -478,6 +478,20 @@ public sealed class ManagedTransferService(
                 ArrayPool<byte>.Shared.Return(plaintext);
             }
         }, cancellationToken);
+
+    private async Task<int> ReadRangeChunkAsync(ManagedChunkAddress address, Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await objectStore.ReadChunkAsync(address, buffer, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not FileNotFoundException &&
+            exception is (IOException or UnauthorizedAccessException or System.Security.SecurityException))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new ManagedObjectReadUnavailableException();
+        }
+    }
 
     public async Task RevokeAsync(Guid sessionId, CancellationToken cancellationToken)
     {
