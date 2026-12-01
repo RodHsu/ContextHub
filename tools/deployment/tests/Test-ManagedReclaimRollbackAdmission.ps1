@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$ResultDirectory)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../TargetDeployment.ManagedReclaimCutover.ps1')
 $resultPath = (Resolve-Path -LiteralPath $ResultDirectory).Path
 $docker = (Get-Command docker -CommandType Application | Select-Object -First 1).Source
 $project = 'ctx-reclaim-guard-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
@@ -119,6 +120,63 @@ VALUES ('$objectId', '$claimId', 'StagedExpiry', 1, 1, now() - interval '3 hours
     $resources.RemoveAt($resources.Count - 1)
     if ($resources.Count -ne $remaining.Count) { throw 'Unexpected fixture inventory after duplicate removal.' }
     Test-Guard 'empty-claims-after-drain' ''
+
+    Invoke-FixtureDocker @('rm', $worker) | Out-Null
+    $resources.RemoveAt($resources.IndexOf($worker))
+    $worker = New-FixtureContainer 'worker' @('--restart', 'unless-stopped', '--stop-signal', 'SIGTERM', '--entrypoint', '/bin/sh', $image,
+        '-c', 'trap "exit 0" TERM; touch /tmp/reclaim-drain-ready; while :; do sleep 1 & wait $!; done')
+    Invoke-FixtureDocker @('start', $worker) | Out-Null
+    $workerReady = $false
+    for ($attempt = 0; $attempt -lt 10; $attempt++) {
+        & $docker exec $worker test -f /tmp/reclaim-drain-ready *> $null
+        if ($LASTEXITCODE -eq 0) { $workerReady = $true; break }
+        Start-Sleep -Seconds 1
+    }
+    if (!$workerReady) { throw 'Isolated worker did not become ready.' }
+    $workerImage = Invoke-FixtureDocker @('inspect', '--format', '{{.Image}}', $worker)
+    $plan = @{
+        targetRevision=$target; retainedSourceSha=$retained; candidateSourceSha=$candidate
+        composeProject=$project; postgresContainerId=$postgres; database='postgres'; databaseUser='postgres'
+        retainedRestartPolicy='unless-stopped'
+    }
+    $pending = @{
+        targetRevision=$target
+        previous=@{sourceSha=$retained;groups=@(@{images=@(@{service='worker';id=$workerImage})})}
+        candidate=@{sourceSha=$candidate;groups=@(@{images=@(@{service='worker';id=$workerImage})})}
+    }
+    $groups = @(@{project=$project;services=@(@{name='worker'})})
+    $calls = @{
+        Plan=$plan; Pending=$pending; Groups=$groups; StopStaleApply={}
+        InvokeDocker={
+            param($Items, $Seconds)
+            if ($Seconds -lt 1) { throw 'The fixture Docker deadline must be positive.' }
+            (Invoke-FixtureDocker $Items) -join "`n"
+        }
+        ConfirmAdmission={
+            param($Identity)
+            & $guard -RetainedSourceSha $retained -CandidateSourceSha $candidate -TargetRevision $target -Configuration $Identity
+        }
+    }
+    Invoke-FixtureSql @"
+INSERT INTO public.managed_object_reclaim_claims
+  (managed_object_id, claim_id, kind, encryption_generation, attempt_count, created_at, updated_at)
+VALUES ('$objectId', '$claimId', 'FilePrimary', 1, 0, now(), now());
+"@
+    $failure = $null
+    try { [void](Invoke-TargetManagedReclaimRollback @calls) }
+    catch { $failure = $_.Exception.Message }
+    if ($failure -cne 'Durable reclaim claims prevent rollback.') {
+        throw "Live worker drain did not reject the durable claim. Result: $failure"
+    }
+    $stopped = Invoke-FixtureDocker @('inspect', '--format', '{{.State.Status}}/{{.State.ExitCode}}/{{.HostConfig.RestartPolicy.Name}}', $worker)
+    if ($stopped -cne 'exited/0/no') { throw 'The denied rollback left a running or restarting writer.' }
+    $checks.Add('controller-drains-running-worker-and-rejects-claim')
+    Invoke-FixtureSql 'DELETE FROM public.managed_object_reclaim_claims;'
+    $admitted = Invoke-TargetManagedReclaimRollback @calls
+    if ($admitted.Source -cne $retained -or $admitted.RetainedImage -cne $workerImage) {
+        throw 'An already drained worker with an empty claim table did not admit the retained image.'
+    }
+    $checks.Add('controller-admits-empty-table-after-drain')
 } finally {
     foreach ($id in $resources) {
         $proof = Invoke-FixtureDocker @('inspect', '--type', 'container', $id) | ConvertFrom-Json
