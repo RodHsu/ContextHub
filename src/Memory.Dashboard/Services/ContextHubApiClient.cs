@@ -147,6 +147,12 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<SkillCanonicalTagAssignmentReceipt> AssignSkillCanonicalTagAsync(
         SkillCanonicalTagAssignmentRequest request, CancellationToken cancellationToken)
         => Task.FromException<SkillCanonicalTagAssignmentReceipt>(new NotSupportedException());
+    Task<RestorableSkillCanonicalTags?> GetRestorableSkillCanonicalTagsAsync(
+        Guid skillId, string projectId, int offset, int limit, CancellationToken cancellationToken)
+        => Task.FromResult<RestorableSkillCanonicalTags?>(null);
+    Task<SkillCanonicalTagBindingOperationResult> ApplySkillCanonicalTagBindingAsync(
+        SkillCanonicalTagBindingRequest request, CancellationToken cancellationToken)
+        => Task.FromException<SkillCanonicalTagBindingOperationResult>(new NotSupportedException());
     Task<IReadOnlyList<SkillTelemetryAggregateResult>> GetSkillAnalyticsAsync(string? projectId, int windowDays, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, CancellationToken cancellationToken);
     Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(CancellationToken cancellationToken);
@@ -377,6 +383,19 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     {
         using var response = await httpClient.PostAsJsonAsync($"/api/skills/{request.SkillId:D}/canonical-tags", request, cancellationToken);
         return await ReadRequiredAsync<SkillCanonicalTagAssignmentReceipt>(response, cancellationToken, FailureStatus.Direct);
+    }
+
+    public Task<RestorableSkillCanonicalTags?> GetRestorableSkillCanonicalTagsAsync(
+        Guid skillId, string projectId, int offset, int limit, CancellationToken cancellationToken)
+        => GetOptionalTelemetryAsync<RestorableSkillCanonicalTags>(
+            FileMetadataUrl($"/api/skills/{skillId:D}/canonical-tags/restorable", projectId, limit, offset), cancellationToken);
+
+    public async Task<SkillCanonicalTagBindingOperationResult> ApplySkillCanonicalTagBindingAsync(
+        SkillCanonicalTagBindingRequest request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync(
+            $"/api/skills/{request.SkillId:D}/canonical-tags/binding-operations", request, cancellationToken);
+        return await ReadRequiredAsync<SkillCanonicalTagBindingOperationResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public Task<AgentExecutionDashboardResult> GetAgentExecutionDashboardAsync(string projectId, CancellationToken cancellationToken)

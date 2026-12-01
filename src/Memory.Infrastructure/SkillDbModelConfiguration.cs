@@ -27,6 +27,32 @@ internal static class SkillDbModelConfiguration
             entity.HasIndex(x => x.BindingId).IsUnique();
         });
 
+        modelBuilder.Entity<SkillCanonicalTagBindingReceipt>(entity =>
+        {
+            entity.ToTable("skill_canonical_tag_binding_receipts");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.TenantId).HasColumnName("tenant_id");
+            entity.Property(x => x.ActorUserId).HasColumnName("actor_user_id");
+            entity.Property(x => x.ProjectId).HasColumnName("project_id");
+            entity.Property(x => x.ProjectKey).HasColumnName("project_key").UseCollation("C");
+            entity.Property(x => x.SkillId).HasColumnName("skill_id");
+            entity.Property(x => x.DefinitionId).HasColumnName("definition_id");
+            entity.Property(x => x.BindingId).HasColumnName("binding_id");
+            entity.Property(x => x.RequestId).HasColumnName("request_id").UseCollation("C");
+            entity.Property(x => x.Operation).HasColumnName("operation").HasConversion<string>();
+            entity.Property(x => x.RestoresRemovalReceiptId).HasColumnName("restores_removal_receipt_id");
+            entity.Property(x => x.PreviousDefinitionRevision).HasColumnName("previous_definition_revision");
+            entity.Property(x => x.DefinitionRevision).HasColumnName("definition_revision");
+            entity.Property(x => x.ChangedAt).HasColumnName("changed_at");
+            entity.HasIndex(x => new { x.TenantId, x.ActorUserId, x.ProjectKey, x.RequestId }).IsUnique();
+            entity.HasIndex(x => new { x.BindingId, x.DefinitionRevision }).IsUnique();
+            entity.HasIndex(x => new { x.TenantId, x.ActorUserId, x.ProjectKey, x.SkillId });
+            entity.HasIndex(x => x.RestoresRemovalReceiptId).IsUnique();
+            entity.HasOne<SkillCanonicalTagBindingReceipt>().WithMany()
+                .HasForeignKey(x => x.RestoresRemovalReceiptId).OnDelete(DeleteBehavior.Restrict);
+        });
+
         modelBuilder.Entity<Skill>(entity =>
         {
             entity.ToTable("skills");

@@ -62,6 +62,107 @@ public sealed class SkillCanonicalTagAssignmentEndpointTests(ContainerTestEnviro
     }
 
     [DockerRequiredFact]
+    public async Task Manual_binding_removal_and_restore_keep_exact_receipts_and_original_assignment()
+    {
+        var seed = await SeedAsync();
+        using var owner = OwnerClient(seed);
+        using var concurrent = OwnerClient(seed);
+        var assignment = Command(seed);
+        var assigned = await AssignAsync(owner, assignment);
+        var path = PathFor(seed.Skill.Id);
+        var projectQuery = "?projectId=" + Uri.EscapeDataString(seed.Project);
+        var remove = new SkillCanonicalTagBindingRequest(seed.Skill.Id, seed.Project, assigned.DefinitionId, assigned.BindingId,
+            assigned.DefinitionRevision, Guid.NewGuid().ToString("N"), SkillCanonicalTagBindingOperation.Remove);
+        var removals = await Task.WhenAll(
+            ApplyBindingOperationAsync(owner, remove),
+            ApplyBindingOperationAsync(concurrent, remove with { ProjectId = seed.Project.ToUpperInvariant() }));
+        var removed = removals.Single(result => !result.Replayed);
+        removals.Single(result => result.Replayed).Should().Be(removed with { Replayed = true });
+        removed.BindingId.Should().Be(assigned.BindingId);
+        removed.DefinitionRevision.Should().Be(assigned.DefinitionRevision + 1);
+        (await AssignAsync(owner, assignment)).Should().Be(assigned with { Replayed = true });
+        (await owner.GetFromJsonAsync<SkillCanonicalTagBindingsResult>(path + projectQuery))!.Items.Should().BeEmpty();
+
+        await environment.RestartApplicationAsync();
+        using var restarted = OwnerClient(seed);
+        using var historicalResponse = await restarted.GetAsync(path + "/restorable" + projectQuery);
+        historicalResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        historicalResponse.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var historical = (await historicalResponse.Content.ReadFromJsonAsync<RestorableSkillCanonicalTags>())!;
+        var restorable = historical.Items.Should().ContainSingle().Subject;
+        restorable.Should().Be(new RestorableSkillCanonicalTag(assigned.DefinitionId, assigned.BindingId,
+            seed.Definition.CanonicalName, removed.DefinitionRevision, removed.ReceiptId, removed.ChangedAt));
+
+        var restore = remove with
+        {
+            Operation = SkillCanonicalTagBindingOperation.Restore,
+            ExpectedDefinitionRevision = restorable.DefinitionRevision,
+            ExpectedRemovalReceiptId = restorable.RemovalReceiptId,
+            RequestId = Guid.NewGuid().ToString("N")
+        };
+        await AssertBindingConflictAsync(restarted, restore with { RequestId = remove.RequestId },
+            SkillCanonicalTagAssignmentConflicts.RequestIdentityMismatch);
+        await AssertBindingConflictAsync(restarted, restore with { ExpectedDefinitionRevision = assigned.DefinitionRevision },
+            SkillCanonicalTagAssignmentConflicts.StaleDefinitionRevision);
+        await AssertBindingConflictAsync(restarted, restore with { ExpectedRemovalReceiptId = Guid.NewGuid() }, "RemovalReceiptMismatch");
+        var restored = await ApplyBindingOperationAsync(restarted, restore);
+        restored.DefinitionRevision.Should().Be(removed.DefinitionRevision + 1);
+        restored.RestoresRemovalReceiptId.Should().Be(removed.ReceiptId);
+        (await ApplyBindingOperationAsync(restarted, restore)).Should().Be(restored with { Replayed = true });
+        (await ApplyBindingOperationAsync(restarted, remove)).Should().Be(removed with { Replayed = true });
+        (await AssignAsync(restarted, assignment)).Should().Be(assigned with { Replayed = true });
+        (await restarted.GetFromJsonAsync<RestorableSkillCanonicalTags>(path + "/restorable" + projectQuery))!.Items.Should().BeEmpty();
+        (await restarted.GetFromJsonAsync<SkillCanonicalTagBindingsResult>(path + projectQuery))!.Items
+            .Should().ContainSingle().Which.Should().Be(new SkillCanonicalTagBindingResult(
+                assigned.BindingId, assigned.DefinitionId, seed.Definition.CanonicalName, restored.DefinitionRevision, "Manual", 1m));
+
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var binding = await db.CanonicalTagBindings.AsNoTracking().SingleAsync(row => row.Id == assigned.BindingId);
+        binding.Status.Should().Be("Active");
+        binding.EvidenceRef.Should().Be($"skill-tag-assignment:{assigned.ReceiptId:D}");
+        (await db.SkillCanonicalTagAssignmentAudits.CountAsync(row => row.BindingId == binding.Id)).Should().Be(1);
+        (await db.SkillCanonicalTagBindingReceipts.CountAsync(row => row.BindingId == binding.Id)).Should().Be(2);
+        Func<Task> mutate = () => db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE skill_canonical_tag_binding_receipts SET changed_at = changed_at WHERE id = {removed.ReceiptId}");
+        await mutate.Should().ThrowAsync<PostgresException>();
+    }
+
+    [DockerRequiredFact]
+    public async Task Binding_restore_never_exposes_or_resurrects_unowned_or_unattested_history()
+    {
+        var seed = await SeedAsync();
+        using var owner = OwnerClient(seed);
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var historical = NewBinding(seed, seed.Definition.Id, "Removed");
+        var superseded = NewBinding(seed, seed.Target.Id, "Superseded");
+        db.CanonicalTagBindings.AddRange(historical, superseded);
+        await db.SaveChangesAsync();
+
+        var request = new SkillCanonicalTagBindingRequest(seed.Skill.Id, seed.Project, seed.Definition.Id, historical.Id,
+            seed.Definition.Revision, Guid.NewGuid().ToString("N"), SkillCanonicalTagBindingOperation.Restore, Guid.NewGuid());
+        var path = PathFor(seed.Skill.Id);
+        var operation = path + "/binding-operations";
+        var restorable = path + "/restorable?projectId=" + Uri.EscapeDataString(seed.Project);
+        (await owner.GetFromJsonAsync<RestorableSkillCanonicalTags>(restorable))!.Items.Should().BeEmpty();
+        await AssertBindingConflictAsync(owner, request, "RemovalReceiptMismatch");
+        await AssertBindingConflictAsync(owner, request with { BindingId = superseded.Id, DefinitionId = seed.Target.Id }, "BindingStateConflict");
+
+        var security = scope.ServiceProvider.GetRequiredService<ITenantSecurityService>();
+        using var foreign = await ScopedClientAsync(security, seed.Tenant, seed.OtherOwner.Id, seed.Project, [SecurityScopes.SkillsManage]);
+        using var hiddenOperation = await foreign.PostAsJsonAsync(operation, request);
+        using var hiddenHistory = await foreign.GetAsync(restorable);
+        hiddenOperation.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        hiddenHistory.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await hiddenOperation.Content.ReadAsStringAsync()).Should().BeEmpty();
+        (await hiddenHistory.Content.ReadAsStringAsync()).Should().BeEmpty();
+        using var missingAction = await owner.PostAsJsonAsync(operation, request with { Operation = default, ExpectedRemovalReceiptId = null });
+        missingAction.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await db.SkillCanonicalTagBindingReceipts.CountAsync(row => row.SkillId == seed.Skill.Id)).Should().Be(0);
+    }
+
+    [DockerRequiredFact]
     public async Task Rejected_authorization_and_malformed_intent_cannot_create_binding_or_audit()
     {
         var seed = await SeedAsync();
@@ -472,6 +573,22 @@ public sealed class SkillCanonicalTagAssignmentEndpointTests(ContainerTestEnviro
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         response.Headers.CacheControl!.NoStore.Should().BeTrue();
         return (await response.Content.ReadFromJsonAsync<SkillCanonicalTagAssignmentReceipt>())!;
+    }
+
+    private static async Task<SkillCanonicalTagBindingOperationResult> ApplyBindingOperationAsync(HttpClient client, SkillCanonicalTagBindingRequest request)
+    {
+        using var response = await client.PostAsJsonAsync(PathFor(request.SkillId) + "/binding-operations", request);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        return (await response.Content.ReadFromJsonAsync<SkillCanonicalTagBindingOperationResult>())!;
+    }
+
+    private static async Task AssertBindingConflictAsync(HttpClient client, SkillCanonicalTagBindingRequest request, string code)
+    {
+        using var response = await client.PostAsJsonAsync(PathFor(request.SkillId) + "/binding-operations", request);
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("code").GetString().Should().Be(code);
     }
 
     private static async Task AssertConflictAsync(HttpClient client, SkillCanonicalTagAssignmentRequest request, string code,

@@ -2660,6 +2660,7 @@ public static class DependencyInjection
         services.AddSingleton<ISkillSandboxSelfTestRunner, DisabledSkillSandboxSelfTestRunner>();
         services.AddScoped<ISkillService, SkillService>();
         services.AddScoped<ISkillCanonicalTagAssignmentService, SkillCanonicalTagAssignmentService>();
+        services.AddScoped<ISkillCanonicalTagBindingService, SkillCanonicalTagBindingService>();
         services.AddScoped<ISuggestedActionReconciliationService, SuggestedActionReconciliationService>();
         services.AddScoped<IMemoryService, MemoryService>();
         services.AddScoped<IMemoryEditingService, MemoryEditingService>();

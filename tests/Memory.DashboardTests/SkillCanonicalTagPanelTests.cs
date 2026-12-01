@@ -5,6 +5,7 @@ using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Components.Shared;
 using Memory.Dashboard.Services;
+using Memory.Domain;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
@@ -249,6 +250,89 @@ public sealed class SkillCanonicalTagPanelTests
     }
 
     [Fact]
+    public async Task Removal_retries_the_original_intent_and_restore_reuses_the_verified_removal_receipt()
+    {
+        var skill = Guid.NewGuid();
+        var definition = Guid.NewGuid();
+        var binding = Guid.NewGuid();
+        var removalReceipt = Guid.NewGuid();
+        var submitted = new List<SkillCanonicalTagBindingRequest>();
+        var removed = false;
+        long revision = 4;
+        await using var fixture = new Fixture(
+            (id, project, offset, _) => Task.FromResult<SkillCanonicalTagBindingsResult?>(
+                new(id, project, offset, false, removed ? [] : [new(binding, definition, "Tag", revision, "Manual", 1)])),
+            history: (id, project, offset, _) => Task.FromResult<RestorableSkillCanonicalTags?>(new(id, project, offset, false,
+                removed ? [new(definition, binding, "Tag", revision, removalReceipt, DateTimeOffset.UnixEpoch)] : [])),
+            changeBinding: (request, _) =>
+            {
+                submitted.Add(request);
+                if (submitted.Count == 1)
+                    return Task.FromException<SkillCanonicalTagBindingOperationResult>(
+                        new HttpRequestException("Synthetic ambiguous response", null, HttpStatusCode.ServiceUnavailable));
+
+                removed = request.Operation == SkillCanonicalTagBindingOperation.Remove;
+                revision++;
+                return Task.FromResult(new SkillCanonicalTagBindingOperationResult(
+                    removed ? removalReceipt : Guid.NewGuid(), request.SkillId, request.ProjectId, request.DefinitionId,
+                    request.BindingId, request.RequestId, request.Operation, request.ExpectedRemovalReceiptId,
+                    request.ExpectedDefinitionRevision, revision, DateTimeOffset.UnixEpoch));
+            });
+        await fixture.Renderer.MountAsync<SkillCanonicalTagPanel>(Parameters(skill));
+        await ChangeProjectAsync(fixture.Renderer, "one");
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "移除"), "onclick", new MouseEventArgs());
+        HasText(fixture.Renderer, "暫時無法確認結果").Should().BeTrue();
+        Button(fixture.Renderer, "移除").Disabled.Should().BeTrue();
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "重試原請求"), "onclick", new MouseEventArgs());
+        submitted.Should().HaveCount(2);
+        submitted[1].Should().Be(submitted[0]);
+        submitted[0].SkillId.Should().Be(skill);
+        submitted[0].DefinitionId.Should().Be(definition);
+        submitted[0].BindingId.Should().Be(binding);
+        submitted[0].ExpectedDefinitionRevision.Should().Be(4);
+        HasText(fixture.Renderer, "已移除標籤。").Should().BeTrue();
+
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "恢復"), "onclick", new MouseEventArgs());
+        submitted.Should().HaveCount(3);
+        submitted[2].Operation.Should().Be(SkillCanonicalTagBindingOperation.Restore);
+        submitted[2].BindingId.Should().Be(binding);
+        submitted[2].ExpectedRemovalReceiptId.Should().Be(removalReceipt);
+        submitted[2].ExpectedDefinitionRevision.Should().Be(5);
+        HasText(fixture.Renderer, "已恢復標籤。").Should().BeTrue();
+        Button(fixture.Renderer, "移除").Disabled.Should().BeFalse();
+        HasText(fixture.Renderer, "已移除的標籤").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Late_binding_completion_cannot_change_another_project_panel()
+    {
+        var skill = Guid.NewGuid();
+        var started = new TaskCompletionSource<(SkillCanonicalTagBindingRequest Request, CancellationToken Token)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var late = new TaskCompletionSource<SkillCanonicalTagBindingOperationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var fixture = new Fixture(
+            (id, project, offset, _) => Task.FromResult<SkillCanonicalTagBindingsResult?>(Page(id, project, offset, project)),
+            history: (id, project, offset, _) => Task.FromResult<RestorableSkillCanonicalTags?>(new(id, project, offset, false, [])),
+            changeBinding: (request, token) =>
+            {
+                started.SetResult((request, token));
+                return late.Task;
+            });
+        await fixture.Renderer.MountAsync<SkillCanonicalTagPanel>(Parameters(skill));
+        await ChangeProjectAsync(fixture.Renderer, "one");
+        var operation = fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "移除"), "onclick", new MouseEventArgs());
+        var (request, token) = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await ChangeProjectAsync(fixture.Renderer, "other");
+        token.IsCancellationRequested.Should().BeTrue();
+        late.SetResult(new(Guid.NewGuid(), skill, request.ProjectId, request.DefinitionId, request.BindingId,
+            request.RequestId, request.Operation, null, request.ExpectedDefinitionRevision,
+            request.ExpectedDefinitionRevision + 1, DateTimeOffset.UnixEpoch));
+        await operation;
+        HasText(fixture.Renderer, "已移除標籤。").Should().BeFalse();
+        Button(fixture.Renderer, "移除").Disabled.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Switching_project_cancels_an_old_candidate_load_and_hides_its_options()
     {
         var skill = Guid.NewGuid();
@@ -316,7 +400,9 @@ public sealed class SkillCanonicalTagPanelTests
 
         public Fixture(Func<Guid, string, int, CancellationToken, Task<SkillCanonicalTagBindingsResult?>> read,
             Func<Guid, string, int, CancellationToken, Task<SkillCanonicalTagCandidatesResult?>>? candidates = null,
-            Func<SkillCanonicalTagAssignmentRequest, CancellationToken, Task<SkillCanonicalTagAssignmentReceipt>>? assign = null)
+            Func<SkillCanonicalTagAssignmentRequest, CancellationToken, Task<SkillCanonicalTagAssignmentReceipt>>? assign = null,
+            Func<Guid, string, int, CancellationToken, Task<RestorableSkillCanonicalTags?>>? history = null,
+            Func<SkillCanonicalTagBindingRequest, CancellationToken, Task<SkillCanonicalTagBindingOperationResult>>? changeBinding = null)
         {
             var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
             ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
@@ -327,6 +413,12 @@ public sealed class SkillCanonicalTagPanelTests
                     ?? Task.FromResult<SkillCanonicalTagCandidatesResult?>(null),
                 nameof(IContextHubApiClient.AssignSkillCanonicalTagAsync) => assign?.Invoke(
                     (SkillCanonicalTagAssignmentRequest)args[0]!, (CancellationToken)args[1]!)
+                    ?? throw new InvalidOperationException(method),
+                nameof(IContextHubApiClient.GetRestorableSkillCanonicalTagsAsync) => history?.Invoke(
+                    (Guid)args[0]!, (string)args[1]!, (int)args[2]!, (CancellationToken)args[4]!)
+                    ?? Task.FromResult<RestorableSkillCanonicalTags?>(null),
+                nameof(IContextHubApiClient.ApplySkillCanonicalTagBindingAsync) => changeBinding?.Invoke(
+                    (SkillCanonicalTagBindingRequest)args[0]!, (CancellationToken)args[1]!)
                     ?? throw new InvalidOperationException(method),
                 nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>(
                     [Project("one"), Project("ONE"), Project("other"), Project("default"), Project("shared"), Project("user"), Project("*")]),
