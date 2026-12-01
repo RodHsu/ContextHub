@@ -13,6 +13,68 @@ namespace Memory.IntegrationTests;
 public sealed class ManagedStorageWorkflowTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
     [DockerRequiredFact]
+    public async Task Revocation_uses_the_current_revision_and_rewrap_denies_a_durable_claim()
+    {
+        var ct = CancellationToken.None;
+        var services = environment.GetFactory().Services;
+        await using var originalScope = services.CreateAsyncScope();
+        await using var otherScope = services.CreateAsyncScope();
+        UseBootstrapActor(originalScope.ServiceProvider);
+        UseBootstrapActor(otherScope.ServiceProvider);
+        var db = originalScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var otherDb = otherScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var clock = new MutableClock(DateTimeOffset.UtcNow);
+        var settings = new ManagedFileKeyAuthorityOptions
+        {
+            CurrentKeyId = "fence-old",
+            Keys =
+            {
+                ["fence-old"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+                ["fence-new"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
+            }
+        };
+        var authority = new AesGcmManagedFileKeyAuthority(Options.Create(settings));
+        var store = new FileSystemManagedObjectStore(Options.Create(new ManagedObjectStorageOptions()));
+        var original = CreateService(originalScope.ServiceProvider);
+        var other = CreateService(otherScope.ServiceProvider);
+        var upload = await original.CreateUploadAsync(new CreateManagedUploadRequest(
+            "managed-storage-write-fences", 1, "isolate transfer write fences", Guid.NewGuid().ToString("N")), ct);
+        var objectId = upload.Object.ObjectId;
+
+        // A stale tracked row must not replace a revision already committed by another actor.
+        await other.RevokeAsync(upload.SessionId, ct);
+        await original.RevokeAsync(upload.SessionId, ct);
+        var session = await otherDb.ManagedTransferSessions.AsNoTracking().SingleAsync(x => x.Id == upload.SessionId, ct);
+        session.Revision.Should().Be(upload.Revision + 2);
+        session.State.Should().Be(ManagedTransferSessionState.Revoked);
+
+        var claim = new ManagedObjectReclaimClaim
+        {
+            ManagedObjectId = objectId,
+            ClaimId = Guid.NewGuid(),
+            Kind = ManagedObjectReclaimKind.StagedExpiry,
+            EncryptionGeneration = upload.Object.Generation,
+            CreatedAt = clock.UtcNow,
+            UpdatedAt = clock.UtcNow
+        };
+        otherDb.ManagedObjectReclaimClaims.Add(claim);
+        await otherDb.SaveChangesAsync(ct);
+        settings.CurrentKeyId = "fence-new";
+        await FluentActions.Awaiting(() => original.RewrapObjectKeyAsync(objectId, ct))
+            .Should().ThrowAsync<KeyNotFoundException>().WithMessage("Managed object was not found.");
+        (await otherDb.ManagedObjects.AsNoTracking().SingleAsync(x => x.Id == objectId, ct)).KeyId.Should().Be("fence-old");
+
+        otherDb.ManagedObjectReclaimClaims.Remove(claim);
+        await otherDb.SaveChangesAsync(ct);
+        await original.RewrapObjectKeyAsync(objectId, ct);
+        (await db.ManagedObjects.AsNoTracking().SingleAsync(x => x.Id == objectId, ct)).KeyId.Should().Be("fence-new");
+
+        ManagedTransferService CreateService(IServiceProvider provider) => new(
+            provider.GetRequiredService<MemoryDbContext>(), provider.GetRequiredService<IRequestActorAccessor>(),
+            clock, store, authority, provider.GetRequiredService<IPlatformFoundationStore>(), Options.Create(new ManagedTransferOptions()));
+    }
+
+    [DockerRequiredFact]
     public async Task Encrypted_chunk_upload_range_download_rewrap_and_tamper_paths_should_fail_closed()
     {
         using var scope = environment.GetFactory().Services.CreateScope();
