@@ -33,6 +33,10 @@ public interface IPlatformFoundationStore
     Task<AuthorizationRule> UpsertPolicyAsync(AuthorizationRuleUpsertRequest request, CancellationToken cancellationToken);
     Task<AuthorizationRule> UpsertExplicitGrantAsync(AuthorizationRuleUpsertRequest request, CancellationToken cancellationToken);
     Task<EffectiveRightsResult> EvaluateAsync(string projectId, string principalId, IReadOnlyList<string> rights, string? resourceType, string? resourceId, CancellationToken cancellationToken);
+    Task<TopologyEdgeRevisionResult?> ReadTopologyEdgeRevisionAsync(TopologyEdgeRevisionRequest request, CancellationToken cancellationToken)
+        => throw new NotSupportedException();
+    Task<TopologyImpactPreviewResult?> PreviewDisablingEdgeAsync(TopologyImpactPreviewRequest request, CancellationToken cancellationToken)
+        => throw new NotSupportedException();
     Task<CanonicalTagSuggestion> SuggestTagAsync(CanonicalTagSuggestionRequest request, CancellationToken cancellationToken);
 }
 
@@ -43,6 +47,7 @@ public sealed class PlatformFoundationStore(
     IEffectiveRightsEvaluator evaluator) : IPlatformFoundationStore
 {
     private const string AuthorizationTopologyLockKey = "project-authorization-topology";
+    private static readonly TimeSpan TopologyReadTimeout = TimeSpan.FromSeconds(3);
 
     public async Task<AuthorizationTopologyEdge> UpsertTopologyEdgeAsync(TopologyEdgeUpsertRequest request, CancellationToken cancellationToken)
     {
@@ -127,6 +132,60 @@ public sealed class PlatformFoundationStore(
         {
             AuthorityScope = authorityScope
         });
+    }
+
+    public async Task<TopologyEdgeRevisionResult?> ReadTopologyEdgeRevisionAsync(
+        TopologyEdgeRevisionRequest request, CancellationToken cancellationToken)
+    {
+        var edge = TopologyImpactPreview.NormalizeEdge(request);
+        var actor = AuthorizeTopologyRead(edge.ParentProjectId, edge.ChildProjectId);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TopologyReadTimeout);
+        try
+        {
+            var revision = await dbContext.ReadTopologyEdgeRevisionAsync(edge, actor.TenantId!.Value, actor.UserId!.Value, deadline.Token);
+            if (revision is <= 0) throw new TopologyImpactPreviewUnavailableException();
+            return revision.HasValue ? new(edge.ParentProjectId, edge.ChildProjectId, edge.Dimension, revision.Value) : null;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TopologyImpactPreviewUnavailableException();
+        }
+    }
+
+    public async Task<TopologyImpactPreviewResult?> PreviewDisablingEdgeAsync(
+        TopologyImpactPreviewRequest request, CancellationToken cancellationToken)
+    {
+        var normalized = TopologyImpactPreview.Normalize(request);
+        var actor = AuthorizeTopologyRead(normalized.ParentProjectId, normalized.ChildProjectId);
+        var principal = actor.UserId!.Value.ToString("D");
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TopologyReadTimeout);
+        try
+        {
+            var snapshot = await dbContext.ReadTopologyImpactAuthorityAsync(
+                normalized, principal, actor.TenantId!.Value, actor.UserId.Value,
+                TopologyImpactPreview.MaxProjects, TopologyImpactPreview.MaxEdges, TopologyImpactPreview.MaxRules, deadline.Token);
+            return snapshot is null ? null : TopologyImpactPreview.Compare(normalized, principal, snapshot, deadline.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TopologyImpactPreviewUnavailableException();
+        }
+    }
+
+    private ContextHubRequestActor AuthorizeTopologyRead(string parentProjectId, string childProjectId)
+    {
+        var actor = actorAccessor.Current;
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryWrite);
+        if (actor.IsServiceActor)
+            throw new UnauthorizedAccessException("An owner-scoped identity is required.");
+
+        ActorAuthorization.EnsureProjectAllowed(actor, childProjectId, write: true);
+        ActorAuthorization.EnsureProjectAllowed(actor, parentProjectId, write: false);
+        return actor;
     }
 
     public async Task<CanonicalTagSuggestion> SuggestTagAsync(CanonicalTagSuggestionRequest request, CancellationToken cancellationToken)
@@ -337,6 +396,12 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
         Validate(request);
         var key = (request.AuthorityScope, BuildCacheKey(request));
         return cache.GetOrAdd(key, _ => EvaluateCore(request));
+    }
+
+    internal static EffectiveRightsResult EvaluateWithoutCache(EffectiveRightsRequest request)
+    {
+        Validate(request);
+        return EvaluateCore(request);
     }
 
     public void InvalidateProject(string projectId)

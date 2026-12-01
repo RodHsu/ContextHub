@@ -14,6 +14,14 @@ This foundation implements the frozen topology, authorization, revision, and can
 - `PolicyDerived` rules are input to every evaluation and are not materialized as effective rights. `ExplicitGrant` is persisted independently. Every decision includes its selected tier, evidence references, and an explanation.
 - Break-glass is deliberately not represented as an ordinary rule source. It remains a separate high-risk authority path.
 
+## Read-only topology impact preview
+
+Use `GET /api/projects/hierarchy/impact-preview/edge` with the three query parameters `parentProjectId`, `childProjectId`, and `dimension` to look up one existing authorization-inheritable edge. Project IDs use normal project identity matching. The dimension uses exact case. The response contains those three identifiers and `revision`.
+
+Pass those identifiers, the returned revision as `expectedRevision`, and up to eight explicit rights to `POST /api/projects/hierarchy/impact-preview`. The preview shows the caller's project-level decisions before and after a simulated edge disable. If the preview returns `409` with `StaleReadVersion`, refresh the revision before requesting a new preview.
+
+Both endpoints require `memory:read` and `memory:write`, parent read access, and child write access. They read the caller's tenant and owner scope, return the same empty `404` for missing and inaccessible edges, and send `Cache-Control: no-store`.
+
 ## Correctness model
 
 `ProjectSecurityRevision` separates topology, policy, explicit-grant, and tag revisions. Effective-right cache keys contain the complete revision vector. Mutators must perform expected-revision checks, increment only the affected revision, then precisely invalidate affected project keys. Request-time evaluation rejects invalid revision values and cycles. A full reconciliation may detect drift, repair projections, or prewarm caches; it is never an authorization source.
