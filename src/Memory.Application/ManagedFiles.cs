@@ -431,7 +431,13 @@ public sealed class ManagedFileService(
             }
             else
             {
-                await dbContext.SaveChangesAsync(ct);
+                var reason = (assessment.ScannerAvailable, assessment.ParserSupported) switch
+                {
+                    (false, _) => "AssessmentScannerUnavailable",
+                    (_, false) => "AssessmentParserUnsupported",
+                    _ => "SecurityAssessmentApplied"
+                };
+                await RecordAccessAsync(version, actor, FileOperation.SecurityRescan, "security-assessment", true, reason, ct);
             }
             return version;
         }, cancellationToken);

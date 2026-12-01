@@ -22,13 +22,17 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
         var plainToken = RandomNumberGenerator.GetHexString(48);
         var factory = environment.GetFactory();
         Guid allowed;
+        Guid scannerUnavailable;
+        Guid parserUnsupported;
         Guid forbidden;
         Guid deletedAsset;
         Guid deletedVersion;
+        Guid actorId;
         using (var seed = factory.Services.CreateScope())
         {
             var db = seed.ServiceProvider.GetRequiredService<MemoryDbContext>();
             var actor = await db.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin");
+            actorId = actor.Id;
             var now = DateTimeOffset.UtcNow;
             db.ApiTokens.Add(new ApiToken
             {
@@ -45,6 +49,8 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
                 UpdatedAt = now
             });
             allowed = await SeedVersionAsync(project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
+            scannerUnavailable = await SeedVersionAsync(project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
+            parserUnsupported = await SeedVersionAsync(project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
             forbidden = await SeedVersionAsync(otherProject, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
             deletedAsset = await SeedVersionAsync(project, FileAssetState.LogicalDeleted, FileVersionLifecycle.IntegrityVerified);
             deletedVersion = await SeedVersionAsync(project, FileAssetState.Active, FileVersionLifecycle.LogicalDeleted);
@@ -130,6 +136,12 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
         using var repeated = await client.PostAsJsonAsync($"/api/files/{allowed:D}/security-assessments", report);
         first.StatusCode.Should().Be(HttpStatusCode.OK);
         repeated.StatusCode.Should().Be(HttpStatusCode.OK);
+        using var unavailable = await client.PostAsJsonAsync($"/api/files/{scannerUnavailable:D}/security-assessments",
+            report with { ScannerAvailable = false });
+        using var unsupported = await client.PostAsJsonAsync($"/api/files/{parserUnsupported:D}/security-assessments",
+            report with { ParserSupported = false });
+        unavailable.StatusCode.Should().Be(HttpStatusCode.OK);
+        unsupported.StatusCode.Should().Be(HttpStatusCode.OK);
 
         using var verification = factory.Services.CreateScope();
         var readback = verification.ServiceProvider.GetRequiredService<MemoryDbContext>();
@@ -147,5 +159,22 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
         accepted.Classification.Should().Be(FileClassification.Sensitive);
         accepted.ClassificationRevision.Should().Be(3);
         (await readback.FileSecurityFindings.CountAsync(finding => finding.FileVersionId == allowed)).Should().Be(1);
+
+        var assessed = new[] { allowed, scannerUnavailable, parserUnsupported };
+        var history = await readback.FileAccessEvents.AsNoTracking()
+            .Where(entry => entry.FileVersionId.HasValue && assessed.Contains(entry.FileVersionId.Value))
+            .ToArrayAsync();
+        history.Should().HaveCount(4).And.OnlyContain(entry => entry.ActorId == actorId.ToString("D") &&
+            entry.ProjectId == project && entry.Operation == FileOperation.SecurityRescan &&
+            entry.Allowed && entry.Purpose == "security-assessment");
+        history.Where(entry => entry.FileVersionId == allowed).Select(entry => entry.ReasonCode)
+            .Should().Equal("SecurityAssessmentApplied", "SecurityAssessmentApplied");
+        history.Single(entry => entry.FileVersionId == scannerUnavailable).ReasonCode.Should().Be("AssessmentScannerUnavailable");
+        history.Single(entry => entry.FileVersionId == parserUnsupported).ReasonCode.Should().Be("AssessmentParserUnsupported");
+        var incomplete = new[] { scannerUnavailable, parserUnsupported };
+        var incompleteVersions = await readback.FileVersions.AsNoTracking()
+            .Where(version => incomplete.Contains(version.Id)).ToArrayAsync();
+        incompleteVersions.Should().HaveCount(2).And.OnlyContain(version => version.NeedsRescan &&
+            !version.SearchProjectionAllowed && !version.EmbeddingAllowed);
     }
 }
