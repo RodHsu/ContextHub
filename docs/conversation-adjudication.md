@@ -52,6 +52,22 @@ An optional preview `governanceRunId` scopes `newlyResolvedCount` and `reopenedC
 4. Take a new full guarded preview after the approved work, keeping the reconciliation run ID. Compare insight IDs and dispositions against the baseline, and match run-scoped transitions to committed operation receipts. An exact replay must preserve receipt identity and leave transition counts unchanged. Explain concurrent additions or removals separately. The current unresolved count does not necessarily equal total inventory minus resolved, and transition events are not unique candidate counts.
 5. Run a fresh Scheduled Review to verify complete coverage, zero reversible actions and the remaining human-decision inventory. Record the review and receipt identities. Verify the four-tool Scheduled catalog, check that DisplayName and ordinary business Work Items stayed the same, and confirm that the existing retention and OAuth/ACL boundaries still hold.
 
+### Verify saved reconciliation evidence
+
+Use the offline verifier to compare already captured General adjudication evidence for one project and one run. Keep the input in the restricted evidence store because the original requests and previews may contain private data.
+
+```powershell
+pwsh -NoProfile -File tools/automation/verify-conversation-adjudication-evidence.ps1 -EvidencePath .agent/local/adjudication-evidence.json
+```
+
+The input is one JSON object with these fields.
+
+- `projectId` and `governanceRunId` are the explicit scope of the reconciliation. Use the same captured project spelling throughout and the same run as `counterGovernanceRunId` on every page.
+- `before` is the array of guarded preview response bodies in offset order, starting at zero. For MCP, save the structured tool data from each response. `after` can contain a separate complete set of guarded preview responses from the same project and run. Each set uses its own stable inventory token.
+- `operations` can contain the original `request` for each already approved `Reconcile` operation. Set `receiptLookup` to the response from the exact original-request lookup. Save the `receiptLookup` field from MCP preview or the full REST receipt-lookup response. If an exact replay was already captured, provide its adjudication response in `replayReceipt`.
+
+The verifier checks evidence consistency and returns a summary without candidate titles, request reasons, or tokens. Contradictory input exits with an error. Missing receipts, replay, post-review or attributable counter changes are reported as `Unproven` for the affected checks. A verified scoped result leaves `fullHistoricalReconciliation` and `freshScheduledHostAcceptance` at `Unproven`. Source provenance, approvals, cross-project scope, protected-state read-back and fresh Host evidence still come from the controlled workflow above.
+
 General `knowledge_review` also exposes current `unresolvedHumanDecisionCount` and `resolvedHumanDecisionCount`, plus `newlyResolvedHumanDecisionCount` and `reopenedHumanDecisionCount` for its run ID. Receipt exception deltas continue to report unchanged exceptions. Resolved ledger records are absent from the active exception inventory.
 
 Review exception identity uses the underlying finding/insight ID, excluding refresh timestamps. Legacy receipt keys are normalized during comparison without rewriting old receipts. Semantic changes appear as escalations, while timestamp-only refreshes remain unchanged. Execution cursors remain version-bound. Unknown actions such as `NeedsReview` count as human decisions, not executable actions. A general execution candidate still requires the executor's current policy checks; this count is not Scheduled execution authorization.
