@@ -229,6 +229,21 @@ public sealed class ManagedStorageSecurityTests
     }
 
     [Fact]
+    public async Task Admitted_range_completes_accounting_when_capability_expires_during_delivery()
+    {
+        var fixture = new RangeFixture();
+        using var output = new RangeOutput(() => fixture.Clock.UtcNow = fixture.Session.ExpiresAt);
+
+        (await fixture.CopyAsync(0, fixture.Content.Length, output)).Should().Be(fixture.Content.Length);
+
+        output.ToArray().Should().Equal(fixture.Content);
+        fixture.Clock.UtcNow.Should().Be(fixture.Session.ExpiresAt);
+        fixture.Session.UsedBytes.Should().Be(fixture.Content.Length);
+        fixture.Session.Revision.Should().Be(2);
+        fixture.Operations.Should().ContainSingle().Which.BytesTransferred.Should().Be(fixture.Content.Length);
+    }
+
+    [Fact]
     public async Task Range_identity_keeps_existing_trimmed_length_and_stored_identity_rules()
     {
         var fixture = new RangeFixture();
@@ -589,6 +604,7 @@ public sealed class ManagedStorageSecurityTests
         public RangeDbProxy Proxy { get; }
         public RangeKeys Keys { get; }
         public RangeStore Store { get; }
+        public RangeClock Clock { get; } = new();
         private readonly ManagedTransferService service;
 
         public RangeFixture(ManagedTransferOperation operation = ManagedTransferOperation.Download)
@@ -664,7 +680,7 @@ public sealed class ManagedStorageSecurityTests
             Proxy.ObjectSet = new RangeSet<ManagedObject>([Object]);
             Proxy.SessionSet = new RangeSet<ManagedTransferSession>([Session]);
             Proxy.OperationSet = new RangeSet<ManagedTransferOperationRecord>(Operations);
-            service = new ManagedTransferService(db, actor, new RangeClock(), Store, Keys, null!,
+            service = new ManagedTransferService(db, actor, Clock, Store, Keys, null!,
                 Options.Create(new ManagedTransferOptions { MaxRangeBytes = 65536 }));
         }
 
@@ -710,10 +726,12 @@ public sealed class ManagedStorageSecurityTests
             switch (method!.Name)
             {
                 case "get_ManagedObjects": return ObjectSet;
+                case "get_ManagedObjectReclaimClaims": return new RangeSet<ManagedObjectReclaimClaim>([]);
                 case "get_FileVersions": return new RangeSet<FileVersion>([]);
                 case "get_ManagedTransferSessions": return SessionSet;
                 case "get_ManagedTransferOperationRecords": OperationReads++; return OperationSet;
-                case "AcquireTransactionLockAsync": return Task.CompletedTask;
+                case "AcquireTransactionLockAsync":
+                case "AcquireSharedTransactionLockAsync": return Task.CompletedTask;
                 case "ExecuteInTransactionAsync":
                     return args![0] switch
                     {
@@ -750,7 +768,19 @@ public sealed class ManagedStorageSecurityTests
         public Task DeleteObjectAsync(string id, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
-    private sealed class RangeClock : IClock { public DateTimeOffset UtcNow => DateTimeOffset.UnixEpoch; }
+    private sealed class RangeClock : IClock
+    {
+        public DateTimeOffset UtcNow { get; set; } = DateTimeOffset.UnixEpoch;
+    }
+
+    private sealed class RangeOutput(Action afterWrite) : MemoryStream
+    {
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await base.WriteAsync(buffer, cancellationToken);
+            afterWrite();
+        }
+    }
 
     private sealed class RangeSet<T>(List<T> values) : DbSet<T>, IQueryable<T>, IAsyncEnumerable<T> where T : class
     {

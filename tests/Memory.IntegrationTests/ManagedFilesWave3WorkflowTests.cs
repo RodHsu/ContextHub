@@ -21,6 +21,151 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
     private static ReadOnlySpan<byte> QuarantineFixtureContent => "inert quarantine review fixture"u8;
 
     [DockerRequiredFact]
+    public async Task File_registration_falls_back_to_the_verified_upload_after_a_claim_commits_while_waiting()
+    {
+        using var runLimit = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var ct = runLimit.Token;
+        var factory = environment.GetFactory();
+        using var writer = factory.Services.CreateScope();
+        UseBootstrapActor(writer.ServiceProvider);
+        var db = writer.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var files = writer.ServiceProvider.GetRequiredService<IManagedFileService>();
+        var root = Path.Combine(AppContext.BaseDirectory, "managed-claim-fixtures", Guid.NewGuid().ToString("N"));
+        var transfer = CreateTransfer(writer.ServiceProvider, db, root);
+        var project = $"claim-attachment-{Guid.NewGuid():N}";
+        var payload = "synthetic payload for the verified upload"u8.ToArray();
+        try
+        {
+            var sourceId = await UploadAsync(transfer, project, payload, "source");
+            var source = await files.CreateAsync(new(sourceId, "source.txt", "text/plain", "review", "source-file", project), ct);
+            source.Outcome.Should().Be(ManagedFileCreateOutcome.Created);
+            var uploadId = await UploadAsync(transfer, project, payload, "fallback");
+            var request = new CreateManagedFileRequest(uploadId, "fallback.txt", "text/plain", "review", "fallback-file",
+                project, ManagedFileCreateIntent.CreateSeparateLogicalFile, SemanticPurposeConfirmed: true);
+
+            using var holder = factory.Services.CreateScope();
+            var holderDb = holder.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            await db.Database.OpenConnectionAsync(ct);
+            await holderDb.Database.OpenConnectionAsync(ct);
+            await using var transaction = await holderDb.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await holderDb.AcquireTransactionLockAsync($"managed-object-lifecycle:{sourceId:D}", ct);
+            await using var barrier = await PostgresAdvisoryLockBarrier.CreateAsync(transaction, holderDb.Database.GetDbConnection(),
+                db.Database.GetDbConnection(), environment.PostgresConnectionString!, ct);
+            var register = files.CreateAsync(request, ct);
+            try
+            {
+                await barrier.WaitForWriterBlockedAsync(ct);
+                holderDb.ManagedObjectReclaimClaims.Add(TestClaim(sourceId, ManagedObjectReclaimKind.FilePrimary));
+                await holderDb.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                await barrier.ReleaseHolderAsync(ct);
+                var result = await register;
+                result.Outcome.Should().Be(ManagedFileCreateOutcome.Created);
+                result.BinaryReused.Should().BeFalse();
+                result.CandidateFileIds.Should().BeEmpty();
+                (await db.FileVersions.AsNoTracking().SingleAsync(row => row.Id == result.FileVersionId, ct))
+                    .ManagedObjectId.Should().Be(uploadId);
+                (await db.ManagedObjects.AsNoTracking().SingleAsync(row => row.Id == uploadId, ct))
+                    .State.Should().Be(ManagedObjectState.Ready);
+                var replay = await files.CreateAsync(request, ct);
+                replay.FileVersionId.Should().Be(result.FileVersionId);
+                var attachClaimedUpload = () => files.CreateAsync(request with { ManagedObjectId = sourceId, IdempotencyKey = "new-receipt", FileName = "third.txt" }, ct);
+                await attachClaimedUpload.Should().ThrowAsync<InvalidOperationException>().WithMessage("*integrity verified and ready*");
+            }
+            finally
+            {
+                await barrier.ReleaseHolderAsync(CancellationToken.None);
+                await Task.WhenAny(register, Task.Delay(TimeSpan.FromSeconds(10)));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [DockerRequiredFact]
+    public async Task Reclaim_claims_block_representation_and_upload_mutations_while_completed_receipts_still_replay()
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        UseBootstrapActor(scope.ServiceProvider);
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var root = Path.Combine(AppContext.BaseDirectory, "managed-claim-fixtures", Guid.NewGuid().ToString("N"));
+        var transfer = CreateTransfer(scope.ServiceProvider, db, root);
+        var files = scope.ServiceProvider.GetRequiredService<IManagedFileService>();
+        var project = $"claim-transfer-{Guid.NewGuid():N}";
+        var payload = "benign transfer fixture"u8.ToArray();
+        var hash = Hash(payload);
+        var ct = CancellationToken.None;
+        try
+        {
+            var original = await UploadAsync(transfer, project, "ordinary source fixture"u8.ToArray(), "logical-source");
+            var registered = await files.CreateAsync(new(original, "approved-source.txt", "text/plain", "review", "ready-source", project), ct);
+            var version = registered.FileVersionId!.Value;
+            await files.ApplySecurityAssessmentAsync(version, new(true, true, "fixture-scanner", "fixture-policy", []), ct);
+
+            var completed = await transfer.CreateUploadAsync(new(project, payload.Length, "review", "completed-fixture"), ct);
+            var completeChunk = new ManagedChunkWriteRequest(completed.SessionId, completed.Capability, completed.Revision,
+                "complete-chunk", 0, payload.ToArray(), hash);
+            var acceptedChunk = await transfer.UploadChunkAsync(completeChunk, ct);
+            var acceptedComplete = await transfer.CompleteUploadAsync(completed.SessionId, completed.Capability, acceptedChunk.Revision, "complete-upload", ct);
+            var usableObject = await UploadAsync(transfer, project, payload, "usable-artifact");
+            var representation = new CreateFileRepresentationRequest(version, FileRepresentationKind.Preview, hash,
+                FileClassification.Normal, usableObject);
+            (await files.AddRepresentationAsync(representation, ct)).ManagedObjectId.Should().Be(usableObject);
+            (await files.AddRepresentationAsync(representation with { ManagedObjectId = null }, ct)).ManagedObjectId.Should().BeNull();
+
+            var incomplete = await transfer.CreateUploadAsync(new(project, payload.Length, "review", "incomplete-fixture"), ct);
+            var staged = await transfer.CreateUploadAsync(new(project, payload.Length, "review", "staged-fixture"), ct);
+            var received = await transfer.UploadChunkAsync(
+                new(staged.SessionId, staged.Capability, staged.Revision, "staged-chunk", 0, payload.ToArray(), hash), ct);
+            using (var claims = environment.GetFactory().Services.CreateScope())
+            {
+                var claimsDb = claims.ServiceProvider.GetRequiredService<MemoryDbContext>();
+                claimsDb.ManagedObjectReclaimClaims.AddRange(
+                    TestClaim(completed.Object.ObjectId, ManagedObjectReclaimKind.FilePrimary),
+                    TestClaim(incomplete.Object.ObjectId, ManagedObjectReclaimKind.StagedExpiry),
+                    TestClaim(staged.Object.ObjectId, ManagedObjectReclaimKind.StagedExpiry));
+                await claimsDb.SaveChangesAsync(ct);
+            }
+
+            var claimedRepresentation = () => files.AddRepresentationAsync(representation with { ManagedObjectId = completed.Object.ObjectId }, ct);
+            await claimedRepresentation.Should().ThrowAsync<UnauthorizedAccessException>().WithMessage("*not available*");
+            var deniedWrite = () => transfer.UploadChunkAsync(new(incomplete.SessionId, incomplete.Capability,
+                incomplete.Revision, "blocked-chunk", 0, payload.ToArray(), hash), ct);
+            await deniedWrite.Should().ThrowAsync<UnauthorizedAccessException>().WithMessage("*not active*");
+            var deniedComplete = () => transfer.CompleteUploadAsync(staged.SessionId, staged.Capability, received.Revision, "blocked-complete", ct);
+            await deniedComplete.Should().ThrowAsync<UnauthorizedAccessException>().WithMessage("*not active*");
+            (await transfer.UploadChunkAsync(completeChunk with { Plaintext = payload.ToArray() }, ct))
+                .Should().Be(acceptedChunk with { Replayed = true });
+            (await transfer.CompleteUploadAsync(completed.SessionId, completed.Capability, acceptedChunk.Revision, "complete-upload", ct))
+                .Should().Be(acceptedComplete with { Replayed = true });
+            (await db.ManagedObjectChunks.AsNoTracking().CountAsync(row => row.ManagedObjectId == incomplete.Object.ObjectId, ct)).Should().Be(0);
+            (await db.ManagedObjects.AsNoTracking().SingleAsync(row => row.Id == staged.Object.ObjectId, ct)).State.Should().Be(ManagedObjectState.Staged);
+            (await db.ManagedTransferOperationRecords.AsNoTracking().CountAsync(row => row.SessionId == completed.SessionId, ct)).Should().Be(3);
+            (await db.FileRepresentations.AsNoTracking().CountAsync(row => row.FileVersionId == version, ct)).Should().Be(2);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static ManagedObjectReclaimClaim TestClaim(Guid objectId, ManagedObjectReclaimKind kind)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return new ManagedObjectReclaimClaim
+        {
+            ManagedObjectId = objectId,
+            ClaimId = Guid.NewGuid(),
+            Kind = kind,
+            EncryptionGeneration = 1,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+    }
+
+    [DockerRequiredFact]
     public async Task Logical_delete_observes_a_hold_committed_while_waiting_for_the_asset_lock()
     {
         var factory = environment.GetFactory();
