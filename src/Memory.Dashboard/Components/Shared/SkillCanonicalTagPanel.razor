@@ -54,6 +54,11 @@
         {
             <p role="status">目前無法取得此專案的標籤綁定。</p>
         }
+        @if (_project.Length > 0)
+        {
+            <SkillCanonicalTagAssignmentPanel @key="(SkillId, _project)" SkillId="@SkillId" ProjectId="@_project"
+                                              OnAssigned="() => ReadPageAsync(0)" />
+        }
     }
 </section>
 

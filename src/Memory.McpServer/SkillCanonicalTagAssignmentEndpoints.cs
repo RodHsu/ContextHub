@@ -6,10 +6,33 @@ public static class SkillCanonicalTagAssignmentEndpoints
 {
     public static void MapSkillCanonicalTagAssignment(this RouteGroupBuilder skills, bool requireAuthentication)
     {
+        skills.MapGet("/{skillId:guid}/canonical-tags/candidates",
+                (Guid skillId, string? projectId, string? search, int? offset, int? limit,
+                    ISkillCanonicalTagAssignmentService service, HttpContext context)
+                    => ListCandidatesAsync(skillId, projectId, search, offset ?? 0, limit ?? 25, service, context))
+            .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SkillsManage);
         skills.MapPost("/{skillId:guid}/canonical-tags",
                 (Guid skillId, SkillCanonicalTagAssignmentRequest request, ISkillCanonicalTagAssignmentService service, HttpContext context)
                     => AssignAsync(skillId, request, service, context))
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SkillsManage);
+    }
+
+    private static async Task<IResult> ListCandidatesAsync(Guid skillId, string? projectId, string? search, int offset, int limit,
+        ISkillCanonicalTagAssignmentService service, HttpContext context)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            return Results.Ok(await service.ListCandidatesAsync(skillId, projectId, search, offset, limit, context.RequestAborted));
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or KeyNotFoundException)
+        {
+            return Results.NotFound();
+        }
+        catch (ArgumentException)
+        {
+            return Results.BadRequest(new { code = "InvalidCandidateQuery" });
+        }
     }
 
     private static async Task<IResult> AssignAsync(Guid skillId, SkillCanonicalTagAssignmentRequest request,

@@ -42,6 +42,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromResult<ManagedFileAuditPage?>(null);
     Task<IReadOnlyList<CanonicalTagQualityWindow>?> GetCanonicalTagQualityAsync(string projectId, int days, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<CanonicalTagQualityWindow>?>(null);
+    Task<CanonicalTagMergePreview?> GetCanonicalTagMergePreviewAsync(string projectId, Guid sourceId, Guid targetId, CancellationToken cancellationToken)
+        => Task.FromResult<CanonicalTagMergePreview?>(null);
     Task<EffectiveRightsResult> GetEffectiveRightsAsync(string projectId, IReadOnlyList<string> rights, string? resourceType, string? resourceId, CancellationToken cancellationToken);
     Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(StepUpOperationClass operation, string purpose, string? resourceType, string? resourceId, CancellationToken cancellationToken);
     Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken);
@@ -137,6 +139,12 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, CancellationToken cancellationToken);
     Task<SkillCanonicalTagBindingsResult?> GetSkillCanonicalTagsAsync(Guid skillId, string projectId, int offset, int limit, CancellationToken cancellationToken)
         => Task.FromResult<SkillCanonicalTagBindingsResult?>(null);
+    Task<SkillCanonicalTagCandidatesResult?> GetSkillCanonicalTagCandidatesAsync(
+        Guid skillId, string projectId, string? search, int offset, int limit, CancellationToken cancellationToken)
+        => Task.FromResult<SkillCanonicalTagCandidatesResult?>(null);
+    Task<SkillCanonicalTagAssignmentReceipt> AssignSkillCanonicalTagAsync(
+        SkillCanonicalTagAssignmentRequest request, CancellationToken cancellationToken)
+        => Task.FromException<SkillCanonicalTagAssignmentReceipt>(new NotSupportedException());
     Task<IReadOnlyList<SkillTelemetryAggregateResult>> GetSkillAnalyticsAsync(string? projectId, int windowDays, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, CancellationToken cancellationToken);
     Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(CancellationToken cancellationToken);
@@ -294,6 +302,16 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             }), cancellationToken);
     }
 
+    public Task<CanonicalTagMergePreview?> GetCanonicalTagMergePreviewAsync(string projectId, Guid sourceId, Guid targetId, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(projectId)) throw new ArgumentException("A project is required.", nameof(projectId));
+        if (sourceId == Guid.Empty || targetId == Guid.Empty || sourceId == targetId)
+            throw new ArgumentException("Two distinct tag IDs are required.");
+        return GetOptionalTelemetryAsync<CanonicalTagMergePreview>(QueryHelpers.AddQueryString(
+            $"/api/canonical-tags/{Uri.EscapeDataString(projectId.Trim())}/merge-preview",
+            new Dictionary<string, string?> { ["sourceId"] = sourceId.ToString("D"), ["targetId"] = targetId.ToString("D") }), cancellationToken);
+    }
+
     public Task<EffectiveRightsResult> GetEffectiveRightsAsync(
         string projectId,
         IReadOnlyList<string> rights,
@@ -340,6 +358,23 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return GetOptionalTelemetryAsync<SkillCanonicalTagBindingsResult>(
             FileMetadataUrl($"/api/skills/{skillId:D}/canonical-tags", projectId, limit, offset),
             cancellationToken, preserveFailureStatusCode: true);
+    }
+
+    public Task<SkillCanonicalTagCandidatesResult?> GetSkillCanonicalTagCandidatesAsync(
+        Guid skillId, string projectId, string? search, int offset, int limit, CancellationToken cancellationToken)
+    {
+        var path = FileMetadataUrl($"/api/skills/{skillId:D}/canonical-tags/candidates", projectId, limit, offset);
+        if (!string.IsNullOrWhiteSpace(search))
+            path = QueryHelpers.AddQueryString(path, "search", search);
+
+        return GetOptionalTelemetryAsync<SkillCanonicalTagCandidatesResult>(path, cancellationToken, preserveFailureStatusCode: true);
+    }
+
+    public async Task<SkillCanonicalTagAssignmentReceipt> AssignSkillCanonicalTagAsync(
+        SkillCanonicalTagAssignmentRequest request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync($"/api/skills/{request.SkillId:D}/canonical-tags", request, cancellationToken);
+        return await ReadRequiredAsync<SkillCanonicalTagAssignmentReceipt>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public Task<AgentExecutionDashboardResult> GetAgentExecutionDashboardAsync(string projectId, CancellationToken cancellationToken)
