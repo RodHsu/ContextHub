@@ -1183,6 +1183,90 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
     }
 
     [DockerRequiredFact]
+    public async Task Canonical_tag_merge_reports_historical_target_collisions_without_changing_bindings()
+    {
+        var factory = environment.GetFactory();
+        var projectId = $"canonical-merge-history-{Guid.NewGuid():N}";
+        CanonicalTagDefinition source;
+        CanonicalTagDefinition target;
+        Dictionary<Guid, (string Status, string EvidenceRef)> originalBindings;
+        using (var setup = factory.Services.CreateScope())
+        {
+            var actor = UseBootstrapActor(setup.ServiceProvider);
+            var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            source = Definition("source");
+            target = Definition("target");
+            db.CanonicalTagDefinitions.AddRange(source, target);
+            await db.SaveChangesAsync();
+
+            CanonicalTagBinding[] bindings =
+            [
+                Binding(source, "removed", "Active"),
+                Binding(source, "superseded", "Active"),
+                Binding(source, "existing", "Active"),
+                Binding(source, "new", "Active"),
+                Binding(target, "removed", "Removed"),
+                Binding(target, "superseded", "Superseded"),
+                Binding(target, "existing", "Active")
+            ];
+            originalBindings = bindings.ToDictionary(binding => binding.Id, binding => (binding.Status, binding.EvidenceRef));
+            db.CanonicalTagBindings.AddRange(bindings);
+            await db.SaveChangesAsync();
+
+            CanonicalTagDefinition Definition(string name) => new()
+            {
+                TenantId = actor.TenantId,
+                OwnerUserId = actor.UserId,
+                ProjectId = projectId,
+                CanonicalName = name,
+                NormalizedName = name,
+                Revision = 1
+            };
+            CanonicalTagBinding Binding(CanonicalTagDefinition definition, string resourceId, string status) => new()
+            {
+                TenantId = definition.TenantId,
+                OwnerUserId = definition.OwnerUserId,
+                ProjectId = projectId,
+                DefinitionId = definition.Id,
+                ResourceType = "Skill",
+                ResourceId = resourceId,
+                Status = status,
+                EvidenceRef = $"fixture:{definition.CanonicalName}:{resourceId}"
+            };
+        }
+
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+        var routes = $"/api/canonical-tags/{projectId}";
+        using var previewResponse = await client.GetAsync($"{routes}/merge-preview?sourceId={source.Id:D}&targetId={target.Id:D}");
+        previewResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var preview = (await previewResponse.Content.ReadFromJsonAsync<CanonicalTagMergePreview>())!;
+        preview.AffectedBindings.Should().Be(4);
+        preview.ConflictingBindings.Should().Be(1);
+        preview.BlockingHistoricalBindings.Should().Be(2);
+
+        using var applyResponse = await client.PostAsJsonAsync($"{routes}/merge",
+            new { SourceId = source.Id, TargetId = target.Id, ExpectedSourceRevision = source.Revision });
+        applyResponse.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        var conflict = await applyResponse.Content.ReadFromJsonAsync<JsonElement>();
+        conflict.GetProperty("code").GetString().Should().Be("HistoricalTargetBindingConflict");
+        conflict.GetProperty("blockingBindings").GetInt32().Should().Be(preview.BlockingHistoricalBindings);
+
+        using var verification = factory.Services.CreateScope();
+        var readback = verification.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var definitions = await readback.CanonicalTagDefinitions.AsNoTracking()
+            .Where(definition => definition.Id == source.Id || definition.Id == target.Id).ToArrayAsync();
+        definitions.Should().HaveCount(2).And.OnlyContain(definition =>
+            definition.Revision == 1 && definition.Status == CanonicalTagStatus.Active && definition.RedirectToId == null);
+        var finalBindings = await readback.CanonicalTagBindings.AsNoTracking()
+            .Where(binding => binding.DefinitionId == source.Id || binding.DefinitionId == target.Id).ToArrayAsync();
+        finalBindings.ToDictionary(binding => binding.Id, binding => (binding.Status, binding.EvidenceRef))
+            .Should().BeEquivalentTo(originalBindings);
+        (await readback.CanonicalTagAliases.AnyAsync(alias => alias.DefinitionId == target.Id)).Should().BeFalse();
+        (await readback.CanonicalTagGovernanceProposals.AnyAsync(proposal => proposal.SourceDefinitionId == source.Id)).Should().BeFalse();
+    }
+
+    [DockerRequiredFact]
     public async Task Canonical_tag_telemetry_aggregates_quality_merge_split_and_query_redaction_are_governed()
     {
         using var scope = environment.GetFactory().Services.CreateScope();
