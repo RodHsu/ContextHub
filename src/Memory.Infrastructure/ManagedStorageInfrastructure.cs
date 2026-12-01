@@ -210,12 +210,16 @@ public sealed class FileSystemManagedObjectStore(IOptions<ManagedObjectStorageOp
         try
         {
             Directory.Delete(directory, recursive: true);
-            return Task.CompletedTask;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            throw new IOException("Managed object storage operation failed.");
+            // A previous attempt can finish deleting this immutable storage identity
+            // while a retry is in progress. Confirm absence against the reachable store.
         }
+
+        if (EntryExists(directory, isDirectory: true))
+            throw new IOException("Managed object storage operation failed.");
+        return Task.CompletedTask;
     }
 
     private bool EntryExists(string path, bool isDirectory)

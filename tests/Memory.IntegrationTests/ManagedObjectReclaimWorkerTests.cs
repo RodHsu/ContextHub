@@ -21,6 +21,117 @@ public sealed class ManagedObjectReclaimWorkerTests(ManagedObjectReclaimWorkerTe
     private static readonly DateTimeOffset InitialTime = new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero).AddTicks(7);
 
     [DockerRequiredFact]
+    public async Task Staged_expiry_defers_live_uploads_retained_references_and_objects_outside_its_scope()
+    {
+        var ct = CancellationToken.None;
+        var active = await SeedAsync(0, ct, staged: true);
+        var attached = await SeedAsync(1, ct, staged: true);
+        var unexpired = await SeedAsync(0, ct, staged: true);
+        var secret = await SeedAsync(0, ct, staged: true);
+        await using (var scope = fixture.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var activeObject = await db.ManagedObjects.SingleAsync(item => item.Id == active.ObjectId, ct);
+            db.ManagedTransferSessions.Add(new ManagedTransferSession
+            {
+                ManagedObjectId = active.ObjectId,
+                TenantId = activeObject.TenantId,
+                OwnerUserId = activeObject.OwnerUserId,
+                ActorId = SeedOwner.ToString("D"),
+                ProjectId = active.ProjectId,
+                CapabilityHash = Digest,
+                Operation = ManagedTransferOperation.Upload,
+                Purpose = "synthetic live upload",
+                MaxBytes = 1,
+                MaxConcurrency = 1,
+                MaxBytesPerSecond = 64 * 1024,
+                ExpiresAt = InitialTime.AddMinutes(1),
+                CreatedAt = InitialTime,
+                UpdatedAt = InitialTime
+            });
+            var later = await db.ManagedObjects.SingleAsync(item => item.Id == unexpired.ObjectId, ct);
+            later.StagedUntil = InitialTime.AddHours(1);
+            var otherDomain = await db.ManagedObjects.SingleAsync(item => item.Id == secret.ObjectId, ct);
+            otherDomain.SecurityDomain = ManagedObjectSecurityDomain.Secret;
+            await db.SaveChangesAsync(ct);
+        }
+
+        var provider = new SyntheticStore((_, _) => throw new InvalidOperationException("Unexpected physical reclamation."));
+        var worker = new ManagedObjectReclaimWorker(fixture.ScopeFactory, provider, new MutableClock(InitialTime));
+        foreach (var seed in new[] { active, attached, unexpired, secret })
+            (await worker.ReclaimStagedExpiryAsync(seed.ObjectId, ct)).Should().Be(ManagedObjectReclaimOutcome.Deferred);
+
+        provider.Count.Should().Be(0);
+        await using var verify = fixture.Services.CreateAsyncScope();
+        var persisted = verify.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        Guid[] ids = [active.ObjectId, attached.ObjectId, unexpired.ObjectId, secret.ObjectId];
+        (await persisted.ManagedObjectReclaimClaims.AnyAsync(claim => ids.Contains(claim.ManagedObjectId), ct)).Should().BeFalse();
+    }
+
+    [DockerRequiredFact]
+    public async Task Staged_expiry_preserves_the_claim_on_outage_and_retries_confirmed_absence()
+    {
+        var ct = CancellationToken.None;
+        var seed = await SeedAsync(0, ct, staged: true);
+        var clock = new MutableClock(InitialTime);
+        var root = Directory.CreateTempSubdirectory("contexthub-staged-reclaim-");
+        try
+        {
+            var store = new FileSystemManagedObjectStore(Options.Create(new ManagedObjectStorageOptions
+            {
+                Enabled = true,
+                RootPath = Path.Combine(root.FullName, "reachable-store")
+            }));
+            var worker = new ManagedObjectReclaimWorker(fixture.ScopeFactory, store, clock);
+            (await worker.ReclaimStagedExpiryAsync(seed.ObjectId, ct)).Should().Be(ManagedObjectReclaimOutcome.RetryableFailure);
+            var durable = await ReadClaimAsync();
+            durable.Kind.Should().Be(ManagedObjectReclaimKind.StagedExpiry);
+            durable.AttemptId.Should().BeNull();
+            durable.AttemptCount.Should().Be(1);
+
+            await store.PutChunkAsync(seed.StorageId, 0, new byte[] { 1 }, ct);
+            var uncertain = new SyntheticStore(async (storageId, token) =>
+            {
+                storageId.Should().Be(seed.StorageId);
+                await using var verify = fixture.Services.CreateAsyncScope();
+                var db = verify.ServiceProvider.GetRequiredService<MemoryDbContext>();
+                await using var observer = await db.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
+                await ManagedObjectLifecycle.LockAsync(db, seed.ObjectId, token);
+                var claim = await db.ManagedObjectReclaimClaims.AsNoTracking().SingleAsync(x => x.ManagedObjectId == seed.ObjectId, token);
+                claim.ClaimId.Should().Be(durable.ClaimId);
+                claim.AttemptId.Should().NotBeNull();
+                claim.AttemptCount.Should().Be(2);
+                await observer.CommitAsync(token);
+                await store.DeleteObjectAsync(storageId, token);
+                throw new IOException("Synthetic loss of the deletion response.");
+            });
+            var interrupted = new ManagedObjectReclaimWorker(fixture.ScopeFactory, uncertain, clock);
+            (await interrupted.ReclaimStagedExpiryAsync(seed.ObjectId, ct)).Should().Be(ManagedObjectReclaimOutcome.RetryableFailure);
+            (await ReadClaimAsync()).ClaimId.Should().Be(durable.ClaimId);
+            (await store.ChunkExistsAsync(seed.StorageId, 0, ct)).Should().BeFalse();
+
+            (await worker.ReclaimStagedExpiryAsync(seed.ObjectId, ct)).Should().Be(ManagedObjectReclaimOutcome.Completed);
+            (await worker.ReclaimStagedExpiryAsync(seed.ObjectId, ct)).Should().Be(ManagedObjectReclaimOutcome.Deferred);
+            await using var final = fixture.Services.CreateAsyncScope();
+            var persisted = final.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            (await persisted.ManagedObjects.AsNoTracking().SingleAsync(x => x.Id == seed.ObjectId, ct)).State.Should().Be(ManagedObjectState.Orphaned);
+            (await persisted.ManagedObjectReclaimClaims.AnyAsync(x => x.ManagedObjectId == seed.ObjectId, ct)).Should().BeFalse();
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+
+        async Task<ManagedObjectReclaimClaim> ReadClaimAsync()
+        {
+            await using var scope = fixture.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            (await db.ManagedObjects.AsNoTracking().SingleAsync(x => x.Id == seed.ObjectId, ct)).State.Should().Be(ManagedObjectState.Staged);
+            return await db.ManagedObjectReclaimClaims.AsNoTracking().SingleAsync(x => x.ManagedObjectId == seed.ObjectId, ct);
+        }
+    }
+
+    [DockerRequiredFact]
     public async Task Disabled_legacy_reconciler_leaves_the_provider_and_pending_receipt_untouched()
     {
         var ct = CancellationToken.None;
@@ -262,7 +373,7 @@ public sealed class ManagedObjectReclaimWorkerTests(ManagedObjectReclaimWorkerTe
         return await db.ManagedObjectReclaimClaims.AsNoTracking().SingleAsync(row => row.ManagedObjectId == objectId, ct);
     }
 
-    private async Task<Seed> SeedAsync(int aliasCount, CancellationToken ct)
+    private async Task<Seed> SeedAsync(int aliasCount, CancellationToken ct, bool staged = false)
     {
         await using var scope = fixture.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
@@ -273,7 +384,7 @@ public sealed class ManagedObjectReclaimWorkerTests(ManagedObjectReclaimWorkerTe
             OwnerUserId = owner.Id,
             ProjectId = "reclaim-worker-" + Guid.NewGuid().ToString("N"),
             StorageId = new string('0', 32) + Guid.NewGuid().ToString("N"),
-            State = ManagedObjectState.Ready,
+            State = staged ? ManagedObjectState.Staged : ManagedObjectState.Ready,
             PlaintextLength = 1,
             PlaintextSha256 = Digest,
             ChunkSize = 65536,
