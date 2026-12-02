@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Data.Common;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -9,12 +11,92 @@ using Memory.Domain;
 using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Memory.ApiContractTests;
 
 public sealed class ManagedTransferUploadEndpointTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
+    [DockerRequiredFact]
+    public async Task Concurrent_upload_initialization_returns_one_capability_and_one_consumed_conflict()
+    {
+        var barrier = new UploadInitializationLockBarrier();
+        await using var factory = environment.GetFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.ConfigureDbContext<MemoryDbContext>(options => options.AddInterceptors(barrier));
+            services.PostConfigure<ManagedFileKeyAuthorityOptions>(options =>
+            {
+                options.CurrentKeyId = "test-init-kek";
+                options.Keys[options.CurrentKeyId] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            });
+        }));
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+        var project = $"transfer-init-{Guid.NewGuid():N}";
+        const string key = " exact initialization ";
+        var original = new CreateManagedUploadRequest(project, 81, " test ", key);
+        var retry = original with { ProjectId = project.ToUpperInvariant(), Purpose = "test" };
+
+        var responses = await Task.WhenAll(
+            client.PostAsJsonAsync("/api/transfers/uploads", original),
+            client.PostAsJsonAsync("/api/transfers/uploads", retry));
+        barrier.LockKeys.Should().HaveCount(2);
+        barrier.LockKeys.Distinct(StringComparer.Ordinal).Should().ContainSingle();
+        using var created = responses.Should().ContainSingle(response => response.StatusCode == HttpStatusCode.OK).Which;
+        using var consumed = responses.Should().ContainSingle(response => response.StatusCode == HttpStatusCode.Conflict).Which;
+        created.Headers.CacheControl!.NoStore.Should().BeTrue();
+        consumed.Headers.CacheControl!.NoStore.Should().BeTrue();
+        consumed.Headers.GetValues("CDN-Cache-Control").Should().Equal("no-store");
+        var session = (await created.Content.ReadFromJsonAsync<ManagedTransferSessionResult>())!;
+        session.Capability.Should().NotBeNullOrWhiteSpace();
+        var body = await consumed.Content.ReadAsStringAsync();
+        body.Should().NotContain(session.Capability)
+            .And.NotContain(session.SessionId.ToString("D"))
+            .And.NotContain(session.Object.ObjectId.ToString("D"));
+        using var problem = JsonDocument.Parse(body);
+        problem.RootElement.GetProperty("code").GetString().Should().Be("UploadInitializationConsumed");
+
+        using var again = await client.PostAsJsonAsync("/api/transfers/uploads", original);
+        again.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var persisted = await db.ManagedTransferSessions.AsNoTracking()
+            .Where(item => ProjectContext.Matches(item.ProjectId, project)).ToArrayAsync();
+        persisted.Should().ContainSingle().Which.Id.Should().Be(session.SessionId);
+        var objects = await db.ManagedObjects.AsNoTracking()
+            .Where(item => ProjectContext.Matches(item.ProjectId, project)).ToArrayAsync();
+        objects.Should().ContainSingle().Which.Id.Should().Be(session.Object.ObjectId);
+        var receipts = await db.ManagedTransferOperationRecords.AsNoTracking()
+            .Where(item => item.SessionId == session.SessionId).ToArrayAsync();
+        receipts.Should().ContainSingle().Which.RequestId.Should().Be(key);
+    }
+
+    private sealed class UploadInitializationLockBarrier : DbCommandInterceptor
+    {
+        private readonly TaskCompletionSource bothReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int arrived;
+
+        public ConcurrentQueue<string> LockKeys { get; } = new();
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.StartsWith("SELECT pg_advisory_xact_lock(", StringComparison.Ordinal) &&
+                command.Parameters.Cast<DbParameter>().Select(parameter => parameter.Value).OfType<string>()
+                    .FirstOrDefault(value => value.StartsWith("managed-upload-initialization:", StringComparison.Ordinal)) is { } key)
+            {
+                LockKeys.Enqueue(key);
+                // Both requests reach their real database lock before either can acquire it.
+                if (Interlocked.Increment(ref arrived) == 2)
+                    bothReady.TrySetResult();
+                await bothReady.Task.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
+            }
+
+            return result;
+        }
+    }
+
     [DockerRequiredFact]
     public async Task Chunk_upload_masks_storage_write_failures_and_can_retry_after_recovery()
     {
