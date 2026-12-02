@@ -40,12 +40,25 @@ public sealed class RetainedSkillTagBindingAppFactAttribute : FactAttribute
     }
 }
 
+public sealed class RetainedCanonicalTagMergeAppFactAttribute : FactAttribute
+{
+    public RetainedCanonicalTagMergeAppFactAttribute()
+    {
+        if (Environment.GetEnvironmentVariable(RetainedSkillTagAppTests.MergeReceiptVariable) is null)
+            Skip = "The exact pre-068 app bundle and fixture receipt are required.";
+        else if (!DockerTestGate.Current.IsAvailable)
+            Skip = DockerTestGate.Current.Reason;
+    }
+}
+
 public sealed class RetainedSkillTagAppTests
 {
     public const string ReceiptVariable = "CONTEXTHUB_SKILL_TAG_RETAINED_RECEIPT";
     public const string BindingReceiptVariable = "CONTEXTHUB_SKILL_TAG_BINDING_RETAINED_RECEIPT";
+    public const string MergeReceiptVariable = "CONTEXTHUB_CANONICAL_TAG_MERGE_RETAINED_RECEIPT";
     private const string ReceiptHashVariable = "CONTEXTHUB_SKILL_TAG_RETAINED_RECEIPT_SHA256";
     private const string BindingReceiptHashVariable = "CONTEXTHUB_SKILL_TAG_BINDING_RETAINED_RECEIPT_SHA256";
+    private const string MergeReceiptHashVariable = "CONTEXTHUB_CANONICAL_TAG_MERGE_RETAINED_RECEIPT_SHA256";
     private const string DotnetVariable = "CONTEXTHUB_SKILL_TAG_RETAINED_DOTNET";
     private const string RetainedSource = "b0517c19943b95f0c36688862915b2430d1a1956";
     private const string RetainedTree = "40742eb72ae2502617b0794d57287a8d6b78cc25";
@@ -175,6 +188,84 @@ public sealed class RetainedSkillTagAppTests
         using var response = await client.PostAsJsonAsync(route + "/binding-operations", request);
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         return (await response.Content.ReadFromJsonAsync<SkillCanonicalTagBindingOperationResult>())!;
+    }
+
+    [RetainedCanonicalTagMergeAppFact]
+    public async Task Retained_pre068_reads_committed_redirect_and_roll_forward_replays_the_exact_merge_receipt()
+    {
+        using var retained = await RetainedBundle.OpenAsync(MergeReceiptVariable, MergeReceiptHashVariable,
+            "5f985a1cb5a6f9bef094b43894040a5228e7cbdc", "437a794924a2fb451d371e16e0dd99716fecc423", 817);
+        var environment = new ContainerTestEnvironment();
+        try
+        {
+            await environment.InitializeAsync();
+            var factory = environment.GetFactory();
+            var seed = await SeedAsync(factory);
+            var connection = environment.PostgresConnectionString!;
+            var ledger = await LoadLedgerAsync(connection);
+            ledger.Should().HaveCount(71).And.Contain(row => row.Name == "068_canonical_tag_merge_receipts.sql");
+            var assignmentRoute = $"/api/skills/{seed.SkillId:D}/canonical-tags";
+            var assign = new SkillCanonicalTagAssignmentRequest(seed.SkillId, seed.ProjectId, seed.TagId, 1, Guid.NewGuid().ToString("N"));
+            var original = await AssignAsync(factory, seed, assignmentRoute, assign);
+            var target = new CanonicalTagDefinition
+            {
+                TenantId = seed.TenantId,
+                OwnerUserId = seed.OwnerId,
+                ProjectId = seed.ProjectId,
+                CanonicalName = "Synthetic merge target",
+                NormalizedName = "synthetic-merge-target",
+                Revision = 1
+            };
+            using (var setup = factory.Services.CreateScope())
+            {
+                var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
+                db.CanonicalTagDefinitions.Add(target);
+                await db.SaveChangesAsync();
+            }
+
+            var root = $"/api/canonical-tags/{Uri.EscapeDataString(seed.ProjectId)}";
+            var mergeRoute = root + "/merge/confirm";
+            ConfirmCanonicalTagMergeRequest request;
+            CanonicalTagMergeConfirmationResult receipt;
+            using (var client = factory.CreateClient())
+            {
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+                var preview = (await client.GetFromJsonAsync<CanonicalTagMergePreview>(
+                    $"{root}/merge-preview?sourceId={seed.TagId:D}&targetId={target.Id:D}"))!;
+                var proof = preview.Confirmation!;
+                request = new(seed.TagId, target.Id, proof.SourceRevision, proof.TargetRevision, proof.ImpactSha256, Guid.NewGuid().ToString("N"));
+                using var response = await client.PostAsJsonAsync(mergeRoute, request);
+                response.StatusCode.Should().Be(HttpStatusCode.OK);
+                receipt = (await response.Content.ReadFromJsonAsync<CanonicalTagMergeConfirmationResult>())!;
+                receipt.Replayed.Should().BeFalse();
+            }
+
+            var start = CreateRetainedStart(retained.Directory, factory.Services.GetRequiredService<IConfiguration>(), out var address);
+            await factory.DisposeAsync();
+            await WithRetainedClientAsync(start, address, async client =>
+            {
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+                var registry = (await client.GetFromJsonAsync<CanonicalTagRegistryPage>(root + "/registry"))!;
+                registry.Items.Should().ContainSingle(item => item.DefinitionId == seed.TagId && item.Status == CanonicalTagStatus.Superseded &&
+                    item.RedirectToId == target.Id);
+                registry.Items.Should().ContainSingle(item => item.DefinitionId == target.Id && item.Status == CanonicalTagStatus.Active);
+
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", seed.AssignToken);
+                using var originalResponse = await client.PostAsJsonAsync(assignmentRoute, assign);
+                originalResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+                (await originalResponse.Content.ReadFromJsonAsync<SkillCanonicalTagAssignmentReceipt>()).Should().Be(original with { Replayed = true });
+            });
+            (await LoadLedgerAsync(connection)).Should().Equal(ledger);
+
+            await environment.RestartApplicationAsync();
+            using var restarted = environment.GetFactory().CreateClient();
+            restarted.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+            using var replay = await restarted.PostAsJsonAsync(mergeRoute, request);
+            replay.StatusCode.Should().Be(HttpStatusCode.OK);
+            (await replay.Content.ReadFromJsonAsync<CanonicalTagMergeConfirmationResult>()).Should().Be(receipt with { Replayed = true });
+            (await LoadLedgerAsync(connection)).Should().Equal(ledger);
+        }
+        finally { await environment.DisposeAsync(); }
     }
 
     private static async Task<Seed> SeedAsync(MemoryApplicationFactory factory)
