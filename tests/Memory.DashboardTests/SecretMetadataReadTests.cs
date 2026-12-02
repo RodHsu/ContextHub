@@ -332,16 +332,39 @@ public sealed class SecretMetadataReadTests
     [Fact]
     public async Task Rendered_page_binds_real_project_and_keeps_both_actions_disabled_even_for_allowed_previews()
     {
-        var row = Row("p"); var requests = new List<string>();
+        var row = Row("p");
+        var resourceId = row.Id.ToString("D");
+        const string principal = "synthetic-reader";
+        AuthorizationRule[] rules =
+        [
+            new("p", principal, "secret.metadata", AuthorizationEffect.Allow, AuthorizationRuleSource.PolicyDerived, "metadata-policy"),
+            new("p", principal, "secret.use", AuthorizationEffect.Allow, AuthorizationRuleSource.ExplicitGrant, "use-grant", "Secret", resourceId),
+            new("p", principal, "secret.reveal", AuthorizationEffect.Deny, AuthorizationRuleSource.ExplicitGrant, "reveal-deny", "Secret", resourceId)
+        ];
+        var evaluator = new EffectiveRightsEvaluator();
+        var requests = new List<string>();
+        var evaluations = new List<EffectiveRightsRequest>();
+        var purposes = new List<string>();
         var api = Api((method, args) =>
         {
             requests.Add(method);
+            if (method == nameof(IContextHubApiClient.GetEffectiveRightsAsync))
+            {
+                var evaluation = new EffectiveRightsRequest(
+                    (string)args[0]!, principal, (IReadOnlyList<string>)args[1]!, [], rules,
+                    new(1, 1, 1, 1), (string?)args[2], (string?)args[3]);
+                evaluations.Add(evaluation);
+                return Task.FromResult(evaluator.Evaluate(evaluation));
+            }
+            if (method == nameof(IContextHubApiClient.GetStepUpRequirementAsync))
+            {
+                purposes.Add((string)args[1]!);
+                return Task.FromResult(new StepUpAuthorizationResult(StepUpRequirementOutcome.Allowed, AssuranceLevel.Aal2, "synthetic-only"));
+            }
             return method switch
             {
                 nameof(IContextHubApiClient.GetSecretsAsync) => (string)args[0]! == "p" ? Task.FromResult<IReadOnlyList<SecretSummary>>([row]) : throw new InvalidOperationException("Wrong project"),
                 nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
-                nameof(IContextHubApiClient.GetEffectiveRightsAsync) => Task.FromResult(Rights((string)args[0]!)),
-                nameof(IContextHubApiClient.GetStepUpRequirementAsync) => Task.FromResult(new StepUpAuthorizationResult(StepUpRequirementOutcome.Allowed, AssuranceLevel.Aal2, "synthetic-only")),
                 _ => throw new InvalidOperationException("Unexpected metadata request")
             };
         });
@@ -353,6 +376,15 @@ public sealed class SecretMetadataReadTests
             (await renderer.RenderComponentAsync<Secrets>(ParameterView.Empty)).ToHtmlString()));
         html.Should().MatchRegex("<select[^>]*value=\"p\"");
         html.Should().Contain(row.Id.ToString("D")).And.NotContain("_projectId").And.NotContain("_searchText").And.NotContain("_loadError");
+        var lookup = evaluations.Should().ContainSingle().Which;
+        lookup.ProjectId.Should().Be("p");
+        lookup.ResourceType.Should().Be("Secret");
+        lookup.ResourceId.Should().Be(resourceId);
+        lookup.Rights.Should().Equal("secret.metadata", "secret.use", "secret.manage", "secret.rotate", "secret.revoke", "secret.reveal", "secret.export");
+        html.Should().MatchRegex(@"Allowed</span>\s*<strong>secret\.use</strong>\s*<small>Resource ·");
+        html.Should().MatchRegex(@"Denied</span>\s*<strong>secret\.reveal</strong>\s*<small>Resource ·");
+        html.Should().MatchRegex(@"Denied</span>\s*<strong>secret\.export</strong>\s*<small>DefaultDeny ·");
+        purposes.Should().Equal("secret:reveal", "secret:revoke");
         html.Should().MatchRegex(@"<button[^>]*disabled[^>]*>\s*開始 Reveal");
         html.Should().MatchRegex(@"<button[^>]*disabled[^>]*>\s*撤銷 credential");
         requests.Should().HaveCount(5).And.OnlyContain(method => method.StartsWith("Get", StringComparison.Ordinal));

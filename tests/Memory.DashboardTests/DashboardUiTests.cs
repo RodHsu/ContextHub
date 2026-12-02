@@ -1494,10 +1494,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
             new SecurityRevisionVector(4, 7, 9, 3),
             rights.Select(right => new EffectiveRightDecision(
                 right,
-                !string.Equals(right, "reveal", StringComparison.OrdinalIgnoreCase),
+                !string.Equals(right, "secret.reveal", StringComparison.OrdinalIgnoreCase),
                 resourceType is null ? "Project" : "Resource",
                 [$"policy:{projectId}:{right}"],
-                string.Equals(right, "reveal", StringComparison.OrdinalIgnoreCase)
+                string.Equals(right, "secret.reveal", StringComparison.OrdinalIgnoreCase)
                     ? "Explicit deny keeps secret material non-observable."
                     : "The current project policy grants this right.")).ToArray()));
 

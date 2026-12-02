@@ -93,7 +93,9 @@ public sealed class SecretMetadataReadState(IContextHubApiClient api) : IDisposa
         SelectionLoading = true;
         try
         {
-            var rights = await api.GetEffectiveRightsAsync(project, ["metadata", "use", "manage", "rotate", "revoke", "reveal", "export"], "Secret", resource, token);
+            var rights = await api.GetEffectiveRightsAsync(project,
+                ["secret.metadata", "secret.use", "secret.manage", "secret.rotate", "secret.revoke", "secret.reveal", "secret.export"],
+                "Secret", resource, token);
             if (!CurrentSelection(request, project, secretId)) return;
             if (!ProjectContext.Matches(rights.ProjectId, project)) throw new InvalidOperationException("Secret rights scope does not match its request.");
             var reveal = await api.GetStepUpRequirementAsync(StepUpOperationClass.SecretReveal, "secret:reveal", "Secret", resource, token);

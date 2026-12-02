@@ -302,16 +302,21 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
                 await firstDomainLink.FocusAsync();
                 (await firstDomainLink.EvaluateAsync<bool>("element => element === document.activeElement")).Should().BeTrue();
                 var fileRoute = route.StartsWith("/files?", StringComparison.Ordinal);
-                var selectors = page.Locator(fileRoute ? ".domain-list-panel tbody .file-select-button" : ".domain-list-panel tbody tr");
+                var selectors = page.Locator(fileRoute ? ".domain-list-panel tbody .file-select-button" : ".domain-list-panel tbody .credential-name-button");
                 var firstSelection = selectors.First;
                 await firstSelection.FocusAsync();
                 (await firstSelection.EvaluateAsync<bool>("element => element === document.activeElement")).Should().BeTrue();
-                if (fileRoute)
+
+                var secondSelection = selectors.Nth(1);
+                var name = await secondSelection.InnerTextAsync();
+                await secondSelection.PressAsync("Enter");
+                await Assertions.Expect(page.Locator(".domain-detail-panel .panel-title")).ToHaveTextAsync(name);
+                if (!fileRoute)
                 {
-                    var secondSelection = selectors.Nth(1);
-                    var name = await secondSelection.InnerTextAsync();
-                    await secondSelection.PressAsync("Enter");
-                    await Assertions.Expect(page.Locator(".domain-detail-panel .panel-title")).ToHaveTextAsync(name);
+                    var use = page.Locator(".rights-list article").Filter(new() { Has = page.GetByText("secret.use", new() { Exact = true }) });
+                    var reveal = page.Locator(".rights-list article").Filter(new() { Has = page.GetByText("secret.reveal", new() { Exact = true }) });
+                    await Assertions.Expect(use.Locator(".status-badge")).ToHaveTextAsync("Allowed");
+                    await Assertions.Expect(reveal.Locator(".status-badge")).ToHaveTextAsync("Denied");
                 }
 
                 var layout = await AnalyzeLayoutAsync(
