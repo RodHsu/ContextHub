@@ -36,9 +36,13 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             await db.SaveChangesAsync();
 
             var dueDuringOutage = CreateSession(ManagedTransferSessionState.Active, now);
+            var overdue = Enumerable.Range(0, ManagedObjectReconciliationService.ExpiryPageSize)
+                .Select(_ => CreateSession(ManagedTransferSessionState.Active, now.AddMinutes(-1))).ToArray();
+            var overdueIds = overdue.Select(session => session.Id).ToArray();
             var stillActive = CreateSession(ManagedTransferSessionState.Active, now.AddHours(1));
             var revoked = CreateSession(ManagedTransferSessionState.Revoked, now);
             db.ManagedTransferSessions.AddRange(dueDuringOutage, stillActive, revoked);
+            db.ManagedTransferSessions.AddRange(overdue);
             await db.SaveChangesAsync();
 
             settings.RootPath = Path.Combine(fixture.FullName, "offline-store");
@@ -57,6 +61,11 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
                 expiredDuringOutage.State.Should().Be(ManagedTransferSessionState.Expired);
                 expiredDuringOutage.Revision.Should().Be(dueDuringOutage.Revision + 1);
                 expiredDuringOutage.UpdatedAt.Should().Be(now);
+                var expiredPages = await db.ManagedTransferSessions.AsNoTracking()
+                    .Where(session => overdueIds.Contains(session.Id)).ToArrayAsync();
+                expiredPages.Should().HaveCount(overdue.Length).And.OnlyContain(session =>
+                    session.State == ManagedTransferSessionState.Expired &&
+                    session.Revision == dueDuringOutage.Revision + 1 && session.UpdatedAt == now);
                 await AssertSessionUnchangedAsync(stillActive);
                 await AssertSessionUnchangedAsync(revoked);
             }
@@ -138,6 +147,22 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             (await Run(reconciliationOptions)).Should().Be(new ManagedObjectReconciliationResult(0, 0, 1));
             (await ReadState(completeManifest.Id)).Should().Be(ManagedObjectState.Ready);
 
+            var pagedObjects = Enumerable.Range(0, ManagedObjectReconciliationService.PresenceObjectPageSize)
+                .Select(_ => CreateObject(ManagedObjectState.Ready)).ToArray();
+            var tail = CreateObject(ManagedObjectState.Ready, ManagedObjectReconciliationService.PresenceChunkPageSize + 1);
+            tail.Id = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff");
+            db.ManagedObjects.AddRange(pagedObjects);
+            db.ManagedObjects.Add(tail);
+            foreach (var item in pagedObjects)
+                await SeedChunkAsync(item, 0);
+            for (var index = 0; index < tail.ChunkCount; index++)
+                await SeedChunkAsync(tail, index, present: index < tail.ChunkCount - 1);
+            await db.SaveChangesAsync();
+
+            (await Run(reconciliationOptions)).Should().Be(new ManagedObjectReconciliationResult(0, 1, pagedObjects.Length + 2));
+            (await ReadState(tail.Id)).Should().Be(ManagedObjectState.Missing);
+            (await Run(reconciliationOptions)).Should().Be(new ManagedObjectReconciliationResult(0, 0, pagedObjects.Length + 1));
+
             async Task AssertSessionUnchangedAsync(ManagedTransferSession expected)
             {
                 var actual = await ReadSession(expected.Id);
@@ -173,12 +198,13 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             fixture.Delete(recursive: true);
         }
 
-        async Task SeedChunkAsync(ManagedObject item, int index)
+        async Task SeedChunkAsync(ManagedObject item, int index, bool present = true)
         {
             var length = index == item.ChunkCount - 1 ? 8 : item.ChunkSize;
             var opaque = RandomNumberGenerator.GetBytes(length);
             var hash = Convert.ToHexString(SHA256.HashData(opaque)).ToLowerInvariant();
-            await store.PutChunkAsync(item.StorageId, index, opaque, CancellationToken.None);
+            if (present)
+                await store.PutChunkAsync(item.StorageId, index, opaque, CancellationToken.None);
             db.ManagedObjectChunks.Add(new ManagedObjectChunk
             {
                 ManagedObjectId = item.Id,

@@ -94,10 +94,13 @@ public interface IManagedFileKeyAuthority
 public readonly record struct ManagedChunkAddress(string StorageId, int ChunkIndex, Guid? AttemptId = null)
 {
     internal static ManagedChunkAddress ForChunk(string storageId, ManagedObjectChunk chunk)
-        => chunk.LocatorFormat switch
+        => ForChunk(storageId, chunk.ChunkIndex, chunk.LocatorFormat, chunk.Id);
+
+    internal static ManagedChunkAddress ForChunk(string storageId, int chunkIndex, ManagedChunkLocatorFormat format, Guid chunkId)
+        => format switch
         {
-            ManagedChunkLocatorFormat.LegacyIndex => new(storageId, chunk.ChunkIndex),
-            ManagedChunkLocatorFormat.ImmutableAttempt when chunk.Id != Guid.Empty => new(storageId, chunk.ChunkIndex, chunk.Id),
+            ManagedChunkLocatorFormat.LegacyIndex => new(storageId, chunkIndex),
+            ManagedChunkLocatorFormat.ImmutableAttempt when chunkId != Guid.Empty => new(storageId, chunkIndex, chunkId),
             _ => throw new InvalidOperationException("Managed object chunk address is invalid.")
         };
 }
@@ -784,32 +787,26 @@ public sealed class ManagedObjectReconciliationService(
     IClock clock,
     IOptions<ManagedTransferOptions> options) : IManagedObjectReconciliationService
 {
+    internal const int ExpiryPageSize = 128;
+    internal const int PresenceObjectPageSize = 32;
+    internal const int PresenceChunkPageSize = 128;
+
     public async Task<ManagedObjectReconciliationResult> RunAsync(CancellationToken cancellationToken)
     {
         var now = clock.UtcNow;
         // Provider failures must not postpone transfer expiry in the database.
-        var expiredSessions = await dbContext.ManagedTransferSessions
-            .Where(x => x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now)
-            .Select(x => x.Id)
-            .ToArrayAsync(cancellationToken);
-        foreach (var sessionId in expiredSessions)
-        {
-            await dbContext.ExecuteInTransactionAsync(async ct =>
-            {
-                await dbContext.AcquireTransactionLockAsync(ManagedTransferService.SessionLockKey(sessionId), ct);
-                return await dbContext.ManagedTransferSessions
-                    .Where(x => x.Id == sessionId && x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now)
-                    .ExecuteUpdateAsync(update => update
-                        .SetProperty(x => x.State, ManagedTransferSessionState.Expired)
-                        .SetProperty(x => x.Revision, x => x.Revision + 1)
-                        .SetProperty(x => x.UpdatedAt, now), ct);
-            }, cancellationToken);
-        }
+        await ExpireDueSessionsAsync(now, cancellationToken);
 
-        var reclaimStagedObjects = options.Value.LegacyPhysicalReclamationEnabled;
+        return options.Value.LegacyPhysicalReclamationEnabled
+            ? await RunLegacyReconciliationAsync(now, cancellationToken)
+            : await ScanReadyObjectsAsync(now, cancellationToken);
+    }
+
+    private async Task<ManagedObjectReconciliationResult> RunLegacyReconciliationAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    {
         var candidates = await dbContext.ManagedObjects.Include(x => x.Chunks)
             .Where(x => x.State == ManagedObjectState.Ready ||
-                (reclaimStagedObjects && x.State == ManagedObjectState.Staged && x.StagedUntil <= now))
+                (x.State == ManagedObjectState.Staged && x.StagedUntil <= now))
             .ToArrayAsync(cancellationToken);
         var orphaned = 0;
         var missing = 0;
@@ -831,13 +828,74 @@ public sealed class ManagedObjectReconciliationService(
         return new ManagedObjectReconciliationResult(orphaned, missing, candidates.Length);
     }
 
+    private async Task<ManagedObjectReconciliationResult> ScanReadyObjectsAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var ready = dbContext.ManagedObjects.AsNoTracking().Where(x => x.State == ManagedObjectState.Ready);
+        var upper = await ready.OrderByDescending(x => x.Id).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(cancellationToken);
+        if (upper is not Guid lastId) return new(0, 0, 0);
+
+        var candidates = ready.Where(x => x.Id.CompareTo(lastId) <= 0);
+        Guid? cursor = null;
+        var checkedCount = 0;
+        var missing = 0;
+        while (true)
+        {
+            var remaining = cursor is Guid after ? candidates.Where(x => x.Id.CompareTo(after) > 0) : candidates;
+            var page = await SelectPresenceCandidates(remaining.OrderBy(x => x.Id).Take(PresenceObjectPageSize))
+                .ToArrayAsync(cancellationToken);
+            foreach (var item in page)
+            {
+                if (await HasMissingChunkAsync(item, cancellationToken) &&
+                    await MarkMissingAsync(item.Id, now, cancellationToken))
+                    missing++;
+            }
+
+            checkedCount += page.Length;
+            if (page.Length < PresenceObjectPageSize) return new(0, missing, checkedCount);
+            cursor = page[^1].Id;
+        }
+    }
+
+    private async Task ExpireDueSessionsAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var due = dbContext.ManagedTransferSessions
+            .Where(x => x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now);
+        var upper = await due.OrderByDescending(x => x.Id)
+            .Select(x => (Guid?)x.Id).FirstOrDefaultAsync(cancellationToken);
+        if (upper is not Guid lastId) return;
+
+        var candidates = due.Where(x => x.Id.CompareTo(lastId) <= 0);
+        Guid? cursor = null;
+        while (true)
+        {
+            var remaining = cursor is Guid after ? candidates.Where(x => x.Id.CompareTo(after) > 0) : candidates;
+            var page = await remaining.OrderBy(x => x.Id).Select(x => x.Id)
+                .Take(ExpiryPageSize).ToArrayAsync(cancellationToken);
+            foreach (var sessionId in page)
+            {
+                await dbContext.ExecuteInTransactionAsync(async ct =>
+                {
+                    await dbContext.AcquireTransactionLockAsync(ManagedTransferService.SessionLockKey(sessionId), ct);
+                    return await due.Where(x => x.Id == sessionId)
+                        .ExecuteUpdateAsync(update => update
+                            .SetProperty(x => x.State, ManagedTransferSessionState.Expired)
+                            .SetProperty(x => x.Revision, x => x.Revision + 1)
+                            .SetProperty(x => x.UpdatedAt, now), ct);
+                }, cancellationToken);
+            }
+
+            if (page.Length < ExpiryPageSize) return;
+            cursor = page[^1];
+        }
+    }
+
     private Task<bool> MarkMissingAsync(Guid objectId, DateTimeOffset now, CancellationToken cancellationToken)
         => dbContext.ExecuteInTransactionAsync(async ct =>
         {
             await ManagedObjectLifecycle.LockAsync(dbContext, objectId, ct);
             var ready = ManagedObjectLifecycle.Unclaimed(dbContext)
                 .Where(x => x.Id == objectId && x.State == ManagedObjectState.Ready);
-            var item = await ready.Include(x => x.Chunks).SingleOrDefaultAsync(ct);
+            var item = await SelectPresenceCandidates(ready).SingleOrDefaultAsync(ct);
             if (item is null || !await HasMissingChunkAsync(item, ct)) return false;
             return await ready
                 .Where(x => x.EncryptionGeneration == item.EncryptionGeneration && x.StorageId == item.StorageId)
@@ -845,6 +903,31 @@ public sealed class ManagedObjectReconciliationService(
                     .SetProperty(x => x.State, ManagedObjectState.Missing)
                     .SetProperty(x => x.UpdatedAt, now), ct) == 1;
         }, cancellationToken);
+
+    private static IQueryable<PresenceCandidate> SelectPresenceCandidates(IQueryable<ManagedObject> objects)
+        => objects.Select(x => new PresenceCandidate(x.Id, x.StorageId, x.ChunkCount, x.EncryptionGeneration));
+
+    private async Task<bool> HasMissingChunkAsync(PresenceCandidate item, CancellationToken cancellationToken)
+    {
+        var chunks = dbContext.ManagedObjectChunks.AsNoTracking().Where(x => x.ManagedObjectId == item.Id);
+        int? cursor = null;
+        var presentCount = 0;
+        while (true)
+        {
+            var remaining = cursor is int after ? chunks.Where(x => x.ChunkIndex > after) : chunks;
+            var page = await remaining.OrderBy(x => x.ChunkIndex).Take(PresenceChunkPageSize)
+                .Select(x => new { x.ChunkIndex, x.LocatorFormat, x.Id }).ToArrayAsync(cancellationToken);
+            foreach (var chunk in page)
+            {
+                var address = ManagedChunkAddress.ForChunk(item.StorageId, chunk.ChunkIndex, chunk.LocatorFormat, chunk.Id);
+                if (!await objectStore.ChunkExistsAsync(address, cancellationToken)) return true;
+                if (chunk.ChunkIndex >= 0 && chunk.ChunkIndex < item.ChunkCount) presentCount++;
+            }
+
+            if (page.Length < PresenceChunkPageSize) return presentCount < item.ChunkCount;
+            cursor = page[^1].ChunkIndex;
+        }
+    }
 
     private async Task<bool> HasMissingChunkAsync(ManagedObject item, CancellationToken cancellationToken)
     {
@@ -855,4 +938,6 @@ public sealed class ManagedObjectReconciliationService(
         }
         return item.Chunks.Count(chunk => chunk.ChunkIndex >= 0 && chunk.ChunkIndex < item.ChunkCount) < item.ChunkCount;
     }
+
+    private sealed record PresenceCandidate(Guid Id, string StorageId, int ChunkCount, int EncryptionGeneration);
 }
