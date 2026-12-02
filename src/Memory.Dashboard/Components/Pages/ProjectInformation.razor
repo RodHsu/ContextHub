@@ -113,6 +113,11 @@
                 </div>
             </aside>
         </section>
+        @if (TagSource is { } tagSource)
+        {
+            <MemoryCanonicalTagPanel @key="tagSource" Source="tagSource" Recovery="_tagRecovery"
+                                     IsCurrentSource="@(() => TagSource == tagSource)" />
+        }
         <CanonicalTagQualityPanel ProjectId="@_projectId" />
         <CanonicalTagMergePreviewPanel ProjectId="@_projectId" />
     </ChildContent>
@@ -139,6 +144,11 @@
     private bool _includeInactive;
     private string[] _childProjectIds = [];
     private bool _initialized;
+    private readonly MemoryCanonicalTagRecovery _tagRecovery = new();
+    private MemoryCanonicalTagSource? TagSource => !_loading && _information is { IsArchived: false } information &&
+        information.MemoryId != Guid.Empty && ProjectContext.Matches(information.ProjectId, _projectId) &&
+        MemoryCanonicalTagSource.IsRegularProject(information.ProjectId)
+            ? new(MemoryCanonicalTagTargetKind.Project, information.ProjectId, information.MemoryId) : null;
 
     [SupplyParameterFromQuery(Name = "projectId")]
     public string? ProjectIdQuery { get; set; }

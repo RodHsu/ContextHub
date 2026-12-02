@@ -316,6 +316,11 @@
                         </section>
 
                         <MemoryRevisionHistory @key="_selected" Details="_selected" />
+                        @if (TagSource is { } tagSource)
+                        {
+                            <MemoryCanonicalTagPanel @key="tagSource" Source="tagSource" Recovery="_tagRecovery"
+                                                     IsCurrentSource="@(() => TagSource == tagSource)" />
+                        }
 
                         <section class="memory-detail-section">
                             <div class="section-heading-row">
@@ -418,6 +423,13 @@
     private long _messageSequence;
     private IReadOnlyList<ProjectSuggestionResult> _projectSuggestions = [];
     private ProjectShortcutState? _projectShortcutState;
+    private readonly MemoryCanonicalTagRecovery _tagRecovery = new();
+    private MemoryCanonicalTagSource? TagSource => _loadedScope &&
+        _selected?.Document is { Status: MemoryStatus.Active, IsReadOnly: false, Version: > 0 } document &&
+        document.Id != Guid.Empty && document.Scope != MemoryScope.User && document.MemoryType != MemoryType.Preference &&
+        !string.Equals(document.ExternalKey, DurableMemoryGovernancePolicy.ProjectInformationExternalKey, StringComparison.Ordinal) &&
+        MemoryCanonicalTagSource.IsRegularProject(document.ProjectId)
+            ? new(MemoryCanonicalTagTargetKind.Knowledge, document.ProjectId, document.Id, document.Version) : null;
 
     protected override async Task OnInitializedAsync()
     {

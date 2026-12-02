@@ -138,6 +138,113 @@ public sealed class ManagedFileTagMigrationTests
         }
     }
 
+    [DockerRequiredFact]
+    public async Task Migration_after_071_rejects_conflicting_schema_and_preserves_file_binding_receipt_and_ledger()
+    {
+        const string nextMigration = "072_memory_canonical_tag_assignment_receipts.sql";
+        await using var postgres = new PostgreSqlBuilder("pgvector/pgvector:pg17")
+            .WithName("context-hub-memory-tag-migration-" + Guid.NewGuid().ToString("N"))
+            .WithLabel("contexthub.test.scope", "memory-tag-migration")
+            .WithPortBinding(5432, true)
+            .WithDatabase("contexthub")
+            .WithUsername("contexthub")
+            .WithPassword("ContextHub_TestFixture_Only")
+            .Build();
+        await postgres.StartAsync();
+        await using var source = NpgsqlDataSource.Create(postgres.GetConnectionString());
+        await using var connection = await source.OpenConnectionAsync();
+        await ApplyThroughPreviousAsync(connection, Migration);
+
+        var retainedLedger = await ReadLedgerAsync(connection);
+        retainedLedger.Should().ContainKey(Migration).And.NotContainKey(nextMigration);
+        var options = new DbContextOptionsBuilder<MemoryDbContext>().UseNpgsql(source).Options;
+        await using var db = new MemoryDbContext(options);
+        var retained = await SeedAsync(db);
+        var fileReceipt = Guid.NewGuid();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE canonical_tag_definitions SET revision = 2 WHERE id = {retained.Tag.TagId};
+            INSERT INTO file_canonical_tag_assignment_audits
+              (id, tenant_id, actor_user_id, project_id, project_key, file_id, file_version_id,
+               classification_revision, definition_id, binding_id, request_id, previous_definition_revision, definition_revision, assigned_at)
+            VALUES ({fileReceipt}, {retained.TenantId}, {retained.OwnerId}, {Project}, public.project_identity_key({Project}),
+                    {retained.FileId}, {retained.FileVersionId}, 1, {retained.Tag.TagId}, {retained.Tag.BindingId},
+                    'retained-file-071', 1, 2, now());
+            """);
+        const string retainedRows = """
+            SELECT jsonb_build_array(to_jsonb(receipt), to_jsonb(binding), to_jsonb(definition))::text
+            FROM file_canonical_tag_assignment_audits receipt
+            JOIN canonical_tag_bindings binding ON binding.id = receipt.binding_id
+            JOIN canonical_tag_definitions definition ON definition.id = receipt.definition_id
+            WHERE receipt.request_id = 'retained-file-071'
+            """;
+        var fileBefore = await ScalarAsync<string>(connection, retainedRows);
+        fileBefore.Should().Contain(fileReceipt.ToString("D")).And.Contain(retained.Tag.BindingId.ToString("D"));
+
+        await ExecuteAsync(connection, """
+            CREATE TABLE memory_canonical_tag_assignment_audits (
+                tenant_id uuid, actor_user_id uuid, project_key text, request_id text, binding_id uuid, fixture_marker text
+            );
+            INSERT INTO memory_canonical_tag_assignment_audits (fixture_marker) VALUES ('retained collision');
+            """);
+        var migrator = new DatabaseMigrationHostedService(source, NullLogger<DatabaseMigrationHostedService>.Instance);
+        var rejected = await FluentActions.Invoking(() => migrator.StartAsync(default)).Should().ThrowAsync<PostgresException>();
+        rejected.Which.SqlState.Should().Be(PostgresErrorCodes.DuplicateTable);
+        (await ReadLedgerAsync(connection)).Should().BeEquivalentTo(retainedLedger);
+        (await ScalarAsync<string>(connection, retainedRows)).Should().Be(fileBefore);
+        (await ScalarAsync<string>(connection, "SELECT fixture_marker FROM memory_canonical_tag_assignment_audits"))
+            .Should().Be("retained collision");
+        (await ScalarAsync<bool>(connection, """
+            SELECT to_regclass('public.ux_memory_canonical_tag_assignment_request') IS NULL
+               AND to_regclass('public.ux_memory_canonical_tag_assignment_binding') IS NULL
+               AND NOT EXISTS (SELECT 1 FROM pg_trigger
+                              WHERE tgrelid = 'public.memory_canonical_tag_assignment_audits'::regclass AND NOT tgisinternal)
+            """)).Should().BeTrue();
+
+        // This malformed table was created only inside the disposable fixture database.
+        await ExecuteAsync(connection, "DROP TABLE public.memory_canonical_tag_assignment_audits");
+        await migrator.StartAsync(default);
+        var upgradedLedger = await ReadLedgerAsync(connection);
+        upgradedLedger.Should().ContainKey(nextMigration);
+        foreach (var (name, timestamp) in retainedLedger)
+            upgradedLedger[name].Should().Be(timestamp);
+        await migrator.StartAsync(default);
+        (await ReadLedgerAsync(connection)).Should().BeEquivalentTo(upgradedLedger);
+        (await ScalarAsync<string>(connection, retainedRows)).Should().Be(fileBefore);
+
+        (await ScalarAsync<string[]>(connection, """
+            SELECT array_agg(column_name::text ORDER BY ordinal_position)
+            FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'memory_canonical_tag_assignment_audits'
+            """)).Should().Equal("id", "tenant_id", "actor_user_id", "project_id", "project_key", "resource_type", "target_id",
+                "target_version", "definition_id", "binding_id", "request_id", "previous_definition_revision", "definition_revision", "assigned_at");
+        (await ScalarAsync<long>(connection, """
+            SELECT count(*) FROM pg_trigger
+            WHERE tgrelid = 'public.memory_canonical_tag_assignment_audits'::regclass AND NOT tgisinternal
+              AND tgname = 'trg_memory_canonical_tag_assignment_audit_immutable' AND tgenabled = 'O'
+              AND tgtype = 27 AND tgfoid = 'audit.reject_immutable_mutation()'::regprocedure
+            """)).Should().Be(1);
+
+        var memoryReceipt = Guid.NewGuid();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO memory_canonical_tag_assignment_audits
+              (id, tenant_id, actor_user_id, project_id, project_key, resource_type, target_id, target_version,
+               definition_id, binding_id, request_id, previous_definition_revision, definition_revision, assigned_at)
+            VALUES ({memoryReceipt}, {retained.TenantId}, {retained.OwnerId}, {Project}, public.project_identity_key({Project}),
+                    'Project', {Guid.NewGuid()}, 1, {retained.Tag.TagId}, {Guid.NewGuid()}, 'migration-probe', 2, 3, now());
+            """);
+        await FluentActions.Invoking(() => db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE memory_canonical_tag_assignment_audits SET assigned_at = now() WHERE id = {memoryReceipt}"))
+            .Should().ThrowAsync<PostgresException>();
+        await FluentActions.Invoking(() => db.Database.ExecuteSqlInterpolatedAsync(
+            $"DELETE FROM memory_canonical_tag_assignment_audits WHERE id = {memoryReceipt}"))
+            .Should().ThrowAsync<PostgresException>();
+        await FluentActions.Invoking(() => db.Database.ExecuteSqlInterpolatedAsync(
+            $"DELETE FROM file_canonical_tag_assignment_audits WHERE id = {fileReceipt}"))
+            .Should().ThrowAsync<PostgresException>();
+        (await ScalarAsync<Guid>(connection, "SELECT id FROM memory_canonical_tag_assignment_audits")).Should().Be(memoryReceipt);
+        (await ScalarAsync<string>(connection, retainedRows)).Should().Be(fileBefore);
+    }
+
     private static async Task<Retained> SeedAsync(MemoryDbContext db)
     {
         var now = DateTimeOffset.UtcNow;
@@ -219,7 +326,7 @@ public sealed class ManagedFileTagMigrationTests
         return new(tenant.Id, owner.Id, file.Id, version.Id, new(binding.Id, definition.Id, definition.CanonicalName, definition.Revision));
     }
 
-    private static async Task ApplyThroughPreviousAsync(NpgsqlConnection connection)
+    private static async Task ApplyThroughPreviousAsync(NpgsqlConnection connection, string lastMigration = PreviousMigration)
     {
         await ExecuteAsync(connection, "CREATE TABLE schema_migrations(name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())");
         const string prefix = "Memory.Infrastructure.Sql.Migrations.";
@@ -227,7 +334,7 @@ public sealed class ManagedFileTagMigrationTests
         var retained = assembly.GetManifestResourceNames()
             .Where(resource => resource.StartsWith(prefix, StringComparison.Ordinal) && resource.EndsWith(".sql", StringComparison.Ordinal))
             .Order(StringComparer.Ordinal)
-            .TakeWhile(resource => string.CompareOrdinal(resource[prefix.Length..], PreviousMigration) <= 0);
+            .TakeWhile(resource => string.CompareOrdinal(resource[prefix.Length..], lastMigration) <= 0);
         foreach (var resource in retained)
         {
             using var script = new StreamReader(assembly.GetManifestResourceStream(resource)!);

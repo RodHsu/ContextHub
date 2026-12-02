@@ -38,6 +38,15 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<ManagedFileCanonicalTagAssignmentReceipt> AssignManagedFileCanonicalTagAsync(ManagedFileCanonicalTagAssignmentRequest request,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<ManagedFileCanonicalTagAssignmentReceipt>(new NotSupportedException());
+    Task<MemoryCanonicalTagBindingsResult?> GetMemoryCanonicalTagBindingsAsync(MemoryCanonicalTagTargetKind kind, string projectId,
+        Guid targetId, int limit, int offset, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<MemoryCanonicalTagBindingsResult?>(null);
+    Task<MemoryCanonicalTagCandidatesResult?> GetMemoryCanonicalTagCandidatesAsync(MemoryCanonicalTagTargetKind kind, string projectId,
+        Guid targetId, string? search, int limit, int offset, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<MemoryCanonicalTagCandidatesResult?>(null);
+    Task<MemoryCanonicalTagAssignmentReceipt> AssignMemoryCanonicalTagAsync(MemoryCanonicalTagTargetKind kind,
+        MemoryCanonicalTagAssignmentRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<MemoryCanonicalTagAssignmentReceipt>(new NotSupportedException());
     Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken);
     Task<PersonalMfaStatus?> GetPersonalMfaStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<PersonalMfaStatus?>(null);
@@ -329,6 +338,42 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         DashboardExportAccount account, CancellationToken cancellationToken)
         => PostAccountBoundAsync<ManagedFileCanonicalTagAssignmentRequest, ManagedFileCanonicalTagAssignmentReceipt>(
             $"/api/files/{request.FileId:D}/canonical-tags", request, account, cancellationToken);
+
+    public Task<MemoryCanonicalTagBindingsResult?> GetMemoryCanonicalTagBindingsAsync(MemoryCanonicalTagTargetKind kind,
+        string projectId, Guid targetId, int limit, int offset, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<MemoryCanonicalTagBindingsResult>(
+            MemoryCanonicalTagReadUrl(kind, projectId, targetId, false, null, limit, offset), account, cancellationToken, FailureStatus.Direct);
+
+    public Task<MemoryCanonicalTagCandidatesResult?> GetMemoryCanonicalTagCandidatesAsync(MemoryCanonicalTagTargetKind kind,
+        string projectId, Guid targetId, string? search, int limit, int offset, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<MemoryCanonicalTagCandidatesResult>(
+            MemoryCanonicalTagReadUrl(kind, projectId, targetId, true, search, limit, offset), account, cancellationToken, FailureStatus.Direct);
+
+    public Task<MemoryCanonicalTagAssignmentReceipt> AssignMemoryCanonicalTagAsync(MemoryCanonicalTagTargetKind kind,
+        MemoryCanonicalTagAssignmentRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<MemoryCanonicalTagAssignmentRequest, MemoryCanonicalTagAssignmentReceipt>(
+            MemoryCanonicalTagPath(kind, request.ProjectId, request.TargetId), request, account, cancellationToken);
+
+    private static string MemoryCanonicalTagReadUrl(MemoryCanonicalTagTargetKind kind, string projectId, Guid targetId,
+        bool candidates, string? search, int limit, int offset)
+    {
+        var path = MemoryCanonicalTagPath(kind, projectId, targetId) + (candidates ? "/candidates" : string.Empty);
+        return QueryHelpers.AddQueryString(path, new Dictionary<string, string?>
+        {
+            ["projectId"] = kind == MemoryCanonicalTagTargetKind.Knowledge ? projectId.Trim() : null,
+            ["limit"] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["offset"] = offset.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["search"] = string.IsNullOrWhiteSpace(search) ? null : search.Trim()
+        });
+    }
+
+    internal static string MemoryCanonicalTagPath(MemoryCanonicalTagTargetKind kind, string projectId, Guid targetId)
+        => kind switch
+        {
+            MemoryCanonicalTagTargetKind.Project => $"/api/projects/information/{Uri.EscapeDataString(projectId.Trim())}/canonical-tags",
+            MemoryCanonicalTagTargetKind.Knowledge => $"/api/memories/{targetId:D}/canonical-tags",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
 
     public Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken)
         => GetRequiredAsync<IReadOnlyList<SecretSummary>>(QueryHelpers.AddQueryString("/api/secrets", "projectId", projectId), cancellationToken, FailureStatus.LegacyInventory);

@@ -1,0 +1,318 @@
+@using System.Net
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
+
+<section class="memory-detail-section" aria-labelledby="@HeadingId">
+    <h3 id="@HeadingId" class="subpanel-title">正式標籤</h3>
+    @if (_account is not null)
+    {
+        <button type="button" class="ghost-button" disabled="@_working" @onclick="ReloadAsync">讀取標籤</button>
+    }
+    @if (_bindings is { } bindings)
+    {
+        @if (bindings.Items.Count > 0)
+        {
+            <ul>
+                @foreach (var item in bindings.Items)
+                {
+                    <li @key="item.BindingId">@item.Name</li>
+                }
+            </ul>
+        }
+        else
+        {
+            <p>目前沒有正式標籤。</p>
+        }
+        @if (bindings.Offset > 0 || bindings.HasMore)
+        {
+            <nav class="file-pagination" aria-label="已綁定標籤分頁">
+                <button type="button" class="ghost-button" disabled="@(_working || bindings.Offset == 0)"
+                        @onclick="() => ReloadAsync(Math.Max(0, bindings.Offset - PageSize))">上一頁標籤</button>
+                <button type="button" class="ghost-button" disabled="@(_working || !bindings.HasMore || bindings.Offset > MaxOffset - PageSize)"
+                        @onclick="() => ReloadAsync(bindings.Offset + PageSize)">下一頁標籤</button>
+            </nav>
+        }
+        @if (!_writeDenied && _pending is null)
+        {
+            <search>
+                <form action="@WorkspacePath" method="get" aria-labelledby="@SearchLabelId" @onsubmit="SearchAsync" @onsubmit:preventDefault>
+                    <label id="@SearchLabelId" for="@SearchId">搜尋可指派的標籤</label>
+                    <input id="@SearchId" type="search" name="search" maxlength="100" autocomplete="off" spellcheck="false" @bind="_search" />
+                    <button type="submit" class="ghost-button" disabled="@_working">查詢候選標籤</button>
+                </form>
+            </search>
+        }
+        @if (!_writeDenied && (_pending is not null || _candidates is { Items.Count: > 0 }))
+        {
+            <form action="@AssignmentPath" method="post" aria-labelledby="@HeadingId" @onsubmit="AssignAsync" @onsubmit:preventDefault>
+                @if (_pending is null && _candidates is { } choices)
+                {
+                    <label for="@SelectId">選擇標籤（必填）</label>
+                    <select id="@SelectId" name="definitionId" required @bind="_selection">
+                        <option value="" disabled>請選擇標籤</option>
+                        @foreach (var candidate in choices.Items)
+                        {
+                            <option @key="candidate.DefinitionId" value="@candidate.DefinitionId.ToString("D")">@candidate.Name</option>
+                        }
+                    </select>
+                }
+                <button type="submit" class="primary-button" disabled="@_working">@(_pending is null ? "指派標籤" : "重試原指派")</button>
+            </form>
+        }
+        @if (_pending is null && _candidates is { } page && (page.Offset > 0 || page.HasMore))
+        {
+            <nav class="file-pagination" aria-label="可指派標籤分頁">
+                <button type="button" class="ghost-button" disabled="@(_working || page.Offset == 0)"
+                        @onclick="() => ReadCandidatesAsync(_appliedSearch, Math.Max(0, page.Offset - PageSize))">上一頁候選</button>
+                <button type="button" class="ghost-button" disabled="@(_working || !page.HasMore || page.Offset > MaxOffset - PageSize)"
+                        @onclick="() => ReadCandidatesAsync(_appliedSearch, page.Offset + PageSize)">下一頁候選</button>
+            </nav>
+        }
+    }
+    <p role="status">@_status</p>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public MemoryCanonicalTagSource Source { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<bool> IsCurrentSource { get; set; } = default!;
+    [Parameter, EditorRequired] public MemoryCanonicalTagRecovery Recovery { get; set; } = default!;
+
+    private const int PageSize = 25;
+    private const int MaxOffset = 10_000;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly string _id = $"memory-tag-{Guid.NewGuid():N}";
+    private string HeadingId => $"{_id}-heading";
+    private string SearchId => $"{_id}-search";
+    private string SearchLabelId => $"{_id}-search-label";
+    private string SelectId => $"{_id}-definition";
+    private string WorkspacePath => Source.Kind == MemoryCanonicalTagTargetKind.Project ? "/project-information" : "/memories";
+    private string AssignmentPath => ContextHubApiClient.MemoryCanonicalTagPath(Source.Kind, Source.ProjectId, Source.TargetId);
+    private DashboardExportAccount? _account;
+    private MemoryCanonicalTagBindingsResult? _bindings;
+    private MemoryCanonicalTagCandidatesResult? _candidates;
+    private MemoryCanonicalTagAssignmentRequest? _pending;
+    private string _selection = string.Empty;
+    private string _search = string.Empty;
+    private string _appliedSearch = string.Empty;
+    private string? _status;
+    private bool _working;
+    private bool _writeDenied;
+    private bool _disposed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Authentication.AuthenticationStateChanged += AuthenticationChanged;
+        var token = _lifetime.Token;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(Authentication);
+            if (!await IsCurrentAsync(account, token)) return;
+            _account = account;
+            _pending = Recovery.Find(account, Source);
+            await ReloadAsync();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (!token.IsCancellationRequested) ClearAccount();
+        }
+    }
+
+    private Task ReloadAsync() => ReloadAsync(0);
+
+    private async Task ReloadAsync(int offset)
+    {
+        if (_account is not { } account || _working || offset is < 0 or > MaxOffset) return;
+        _working = true;
+        _writeDenied = false;
+        _bindings = null;
+        ClearCandidates();
+        _status = "正在讀取標籤…";
+        var token = _lifetime.Token;
+        try
+        {
+            if (!await IsCurrentAsync(account, token)) return;
+            var loaded = await ReadBindingsAsync(account, offset, token);
+            if (await IsCurrentAsync(account, token))
+                _status = !loaded ? "無法讀取目前條目的標籤。請重新載入資料並確認權限。"
+                    : _pending is not null ? "尚未取得指派回執，可使用原請求重試。" : null;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (await IsCurrentAsync(account, token)) _status = "標籤讀取未完成，請重試。";
+        }
+        finally { _working = false; }
+    }
+
+    private async Task<bool> ReadBindingsAsync(DashboardExportAccount account, int offset, CancellationToken token)
+    {
+        var page = await ApiClient.GetMemoryCanonicalTagBindingsAsync(Source.Kind, Source.ProjectId, Source.TargetId,
+            PageSize, offset, account, token);
+        if (!await IsCurrentAsync(account, token) || page is null ||
+            !MatchesSource(page.TargetId, page.ProjectId, page.TargetVersion) || page.Offset != offset ||
+            page.Items.Count > PageSize || page.Items.Select(item => item.BindingId).Distinct().Count() != page.Items.Count ||
+            page.Items.Any(item => item.BindingId == Guid.Empty || item.DefinitionId == Guid.Empty ||
+                string.IsNullOrWhiteSpace(item.Name) || item.DefinitionRevision <= 0))
+            return false;
+        _bindings = page;
+        return true;
+    }
+
+    private Task SearchAsync() => ReadCandidatesAsync(_search.Trim(), 0);
+
+    private async Task ReadCandidatesAsync(string search, int offset)
+    {
+        if (_account is not { } account || _working || _writeDenied || _pending is not null ||
+            _bindings is not { } bindings || offset is < 0 or > MaxOffset) return;
+        _working = true;
+        ClearCandidates();
+        _status = "正在查詢候選標籤…";
+        var token = _lifetime.Token;
+        try
+        {
+            if (!await IsCurrentAsync(account, token)) return;
+            var page = await ApiClient.GetMemoryCanonicalTagCandidatesAsync(Source.Kind, Source.ProjectId, Source.TargetId,
+                search, PageSize, offset, account, token);
+            if (!await IsCurrentAsync(account, token)) return;
+            if (page is null || !MatchesSource(page.TargetId, page.ProjectId, page.TargetVersion) ||
+                page.TargetVersion != bindings.TargetVersion || page.Offset != offset ||
+                page.Items.Count > PageSize || page.Items.Select(item => item.DefinitionId).Distinct().Count() != page.Items.Count ||
+                page.Items.Any(item => item.DefinitionId == Guid.Empty || string.IsNullOrWhiteSpace(item.Name) ||
+                    item.DefinitionRevision is <= 0 or long.MaxValue))
+            {
+                _status = "資料已變更或候選標籤無法核對，請重新讀取標籤。";
+                return;
+            }
+            _appliedSearch = search;
+            _candidates = page;
+            _status = page.Items.Count == 0 ? "本頁沒有可指派的標籤。" : null;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.Forbidden)
+        {
+            if (await IsCurrentAsync(account, token))
+            {
+                _writeDenied = true;
+                _status = "目前帳號沒有標籤指派權限。";
+            }
+        }
+        catch (Exception)
+        {
+            if (await IsCurrentAsync(account, token)) _status = "候選標籤讀取未完成，請重試。";
+        }
+        finally { _working = false; }
+    }
+
+    private async Task AssignAsync()
+    {
+        if (_account is not { } account || _working || _writeDenied || _bindings is not { } bindings) return;
+        var request = _pending;
+        var retrying = request is not null;
+        if (request is null)
+        {
+            if (_candidates is not { } page || !MatchesSource(page.TargetId, page.ProjectId, page.TargetVersion) ||
+                page.TargetVersion != bindings.TargetVersion || !Guid.TryParse(_selection, out var definitionId) ||
+                page.Items.SingleOrDefault(item => item.DefinitionId == definitionId) is not { } candidate) return;
+            request = new(Source.TargetId, Source.ProjectId, page.TargetVersion, definitionId,
+                candidate.DefinitionRevision, Guid.NewGuid().ToString("D"));
+        }
+
+        _working = true;
+        _status = "正在確認標籤指派…";
+        var token = _lifetime.Token;
+        var confirmed = false;
+        try
+        {
+            if (!await IsCurrentAsync(account, token)) return;
+            Recovery.Remember(account, Source.Kind, request);
+            _pending = request;
+            var receipt = await ApiClient.AssignMemoryCanonicalTagAsync(Source.Kind, request, account, token);
+            if (!await IsCurrentAsync(account, token)) return;
+            if (!MatchesReceipt(receipt, request)) throw new InvalidDataException("Assignment receipt did not match.");
+            ClearIntent(account, request);
+            confirmed = true;
+            _bindings = null;
+            var refreshed = await ReadBindingsAsync(account, 0, token);
+            if (await IsCurrentAsync(account, token))
+                _status = refreshed ? "已確認指派並更新標籤。" : "已確認指派，請重新讀取目前標籤。";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (HttpRequestException error) when (!confirmed && (error.StatusCode == HttpStatusCode.Conflict ||
+            (!retrying && error.StatusCode is (HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound))))
+        {
+            if (!await IsCurrentAsync(account, token)) return;
+            ClearIntent(account, request);
+            _bindings = null;
+            _status = "指派未完成。請重新讀取目前標籤，再查詢候選。";
+        }
+        catch (Exception)
+        {
+            if (await IsCurrentAsync(account, token))
+                _status = confirmed ? "已確認指派，請重新讀取目前標籤。" : "尚未取得指派回執，可使用原請求重試。";
+        }
+        finally { _working = false; }
+    }
+
+    private bool MatchesSource(Guid id, string project, int version)
+        => id == Source.TargetId && ProjectContext.Matches(project, Source.ProjectId) && version > 0 &&
+            (!Source.KnownVersion.HasValue || Source.KnownVersion == version);
+
+    private static bool MatchesReceipt(MemoryCanonicalTagAssignmentReceipt receipt, MemoryCanonicalTagAssignmentRequest request)
+        => receipt.ReceiptId != Guid.Empty && receipt.BindingId != Guid.Empty && receipt.AssignedAt != default &&
+            receipt.TargetId == request.TargetId && ProjectContext.Matches(receipt.ProjectId, request.ProjectId) &&
+            receipt.TargetVersion == request.ExpectedTargetVersion && receipt.DefinitionId == request.DefinitionId &&
+            receipt.PreviousDefinitionRevision == request.ExpectedDefinitionRevision &&
+            receipt.DefinitionRevision == request.ExpectedDefinitionRevision + 1 &&
+            string.Equals(receipt.RequestId, request.RequestId, StringComparison.Ordinal);
+
+    private void ClearCandidates()
+    {
+        _candidates = null;
+        _selection = string.Empty;
+    }
+
+    private void ClearIntent(DashboardExportAccount account, MemoryCanonicalTagAssignmentRequest request)
+    {
+        Recovery.Forget(account, Source.Kind, request);
+        _pending = null;
+        ClearCandidates();
+    }
+
+    private async Task<bool> IsCurrentAsync(DashboardExportAccount account, CancellationToken token)
+    {
+        if (token.IsCancellationRequested || !IsCurrentSource()) return false;
+        try { await account.EnsureCurrentAsync(Authentication); }
+        catch (UnauthorizedAccessException)
+        {
+            if (!token.IsCancellationRequested) ClearAccount();
+            return false;
+        }
+        return !token.IsCancellationRequested && IsCurrentSource();
+    }
+
+    private void AuthenticationChanged(Task<AuthenticationState> stateTask)
+        => _ = InvokeAsync(async () =>
+        {
+            if (_disposed || _account is not { } account) return;
+            if (!await IsCurrentAsync(account, _lifetime.Token) && !_disposed) StateHasChanged();
+        });
+
+    private void ClearAccount()
+    {
+        _account = null;
+        _bindings = null;
+        _pending = null;
+        ClearCandidates();
+        _search = string.Empty;
+        _status = "無法確認目前帳號。請重新載入資料後再操作。";
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= AuthenticationChanged;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

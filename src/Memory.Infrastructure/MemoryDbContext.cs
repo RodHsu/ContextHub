@@ -91,6 +91,7 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
     public DbSet<FileRepresentation> FileRepresentations => Set<FileRepresentation>();
     public DbSet<FileAccessEvent> FileAccessEvents => Set<FileAccessEvent>();
     public DbSet<ManagedFileCanonicalTagAssignmentAudit> ManagedFileCanonicalTagAssignmentAudits => Set<ManagedFileCanonicalTagAssignmentAudit>();
+    public DbSet<MemoryCanonicalTagAssignmentAudit> MemoryCanonicalTagAssignmentAudits => Set<MemoryCanonicalTagAssignmentAudit>();
     public DbSet<FileSecurityFinding> FileSecurityFindings => Set<FileSecurityFinding>();
     public DbSet<FileSearchProjection> FileSearchProjections => Set<FileSearchProjection>();
     public DbSet<FileDeletionRecord> FileDeletionRecords => Set<FileDeletionRecord>();
@@ -408,6 +409,24 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
             ORDER BY id
             FOR NO KEY UPDATE
             """).AsNoTracking().ToListAsync(cancellationToken);
+    }
+
+    public async Task<bool> LockMemoryCanonicalTagTargetAsync(Guid targetId, Guid tenantId, Guid ownerUserId,
+        string projectId, CancellationToken cancellationToken)
+    {
+        if (!Database.IsNpgsql() || Database.CurrentTransaction?.GetDbTransaction().IsolationLevel != IsolationLevel.ReadCommitted)
+            throw new InvalidOperationException("Canonical tag assignment requires a PostgreSQL read committed transaction.");
+
+        var locked = await Database.SqlQuery<Guid>($"""
+            SELECT id AS "Value"
+            FROM memory_items
+            WHERE id = {targetId}
+              AND tenant_id = {tenantId}
+              AND owner_user_id = {ownerUserId}
+              AND public.project_identity_equals(project_id, {projectId})
+            FOR UPDATE
+            """).ToListAsync(cancellationToken);
+        return locked.Count == 1;
     }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -2170,6 +2189,27 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
             entity.Property(x => x.FileId).HasColumnName("file_id");
             entity.Property(x => x.FileVersionId).HasColumnName("file_version_id");
             entity.Property(x => x.ClassificationRevision).HasColumnName("classification_revision");
+            entity.Property(x => x.DefinitionId).HasColumnName("definition_id");
+            entity.Property(x => x.BindingId).HasColumnName("binding_id");
+            entity.Property(x => x.RequestId).HasColumnName("request_id").UseCollation("C");
+            entity.Property(x => x.PreviousDefinitionRevision).HasColumnName("previous_definition_revision");
+            entity.Property(x => x.DefinitionRevision).HasColumnName("definition_revision");
+            entity.Property(x => x.AssignedAt).HasColumnName("assigned_at");
+            entity.HasIndex(x => new { x.TenantId, x.ActorUserId, x.ProjectKey, x.RequestId }).IsUnique();
+            entity.HasIndex(x => x.BindingId).IsUnique();
+        });
+        modelBuilder.Entity<MemoryCanonicalTagAssignmentAudit>(entity =>
+        {
+            entity.ToTable("memory_canonical_tag_assignment_audits");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.TenantId).HasColumnName("tenant_id");
+            entity.Property(x => x.ActorUserId).HasColumnName("actor_user_id");
+            entity.Property(x => x.ProjectId).HasColumnName("project_id");
+            entity.Property(x => x.ProjectKey).HasColumnName("project_key").UseCollation("C");
+            entity.Property(x => x.ResourceType).HasColumnName("resource_type");
+            entity.Property(x => x.TargetId).HasColumnName("target_id");
+            entity.Property(x => x.TargetVersion).HasColumnName("target_version");
             entity.Property(x => x.DefinitionId).HasColumnName("definition_id");
             entity.Property(x => x.BindingId).HasColumnName("binding_id");
             entity.Property(x => x.RequestId).HasColumnName("request_id").UseCollation("C");

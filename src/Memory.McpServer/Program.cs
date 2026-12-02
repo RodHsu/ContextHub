@@ -299,6 +299,7 @@ var memories = app.MapGroup("/api/memories");
 memories.RequireAuthIfEnabled(requireAuthentication);
 memories.RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 memories.MapMemoryEditingEndpoints(requireAuthentication);
+memories.MapKnowledgeCanonicalTags(requireAuthentication);
 memories.MapPost("/manifest/read", async (MemoryManifestReadRequest request, IMemoryManifestService service, CancellationToken cancellationToken) =>
 {
     try { return Results.Ok(await service.ReadAsync(request, cancellationToken)); }
@@ -511,6 +512,7 @@ memories.MapGet("/{id:guid}/revisions/{revisionId:guid}", async (
 
 var projectInformation = app.MapGroup("/api/projects/information");
 projectInformation.RequireAuthIfEnabled(requireAuthentication);
+projectInformation.MapProjectCanonicalTags(requireAuthentication);
 projectInformation.MapGet("/", async (bool? includeInactive, IProjectInformationService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.ListAsync(includeInactive ?? false, cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
