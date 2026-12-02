@@ -11,6 +11,7 @@ using Microsoft.Extensions.Options;
 
 namespace Memory.Application;
 
+public sealed record PersonalMfaStatus(bool HasActiveTotp, bool HasActiveWebAuthn);
 public sealed record TotpEnrollmentStartRequest(StepUpProof StepUp);
 public sealed record TotpEnrollmentStartResult(Guid FactorId, string Secret, string OtpAuthUri, DateTimeOffset ExpiresAt);
 public sealed record TotpEnrollmentConfirmRequest(Guid FactorId, string Code, string Purpose, string? ResourceType = null, string? ResourceId = null, int MaxUses = 1);
@@ -58,6 +59,7 @@ public interface IWebAuthnCeremonyVerifier
 
 public interface IMultiFactorAuthenticationService
 {
+    Task<PersonalMfaStatus> ReadPersonalStatusAsync(CancellationToken cancellationToken);
     Task<TotpEnrollmentStartResult> StartTotpEnrollmentAsync(TotpEnrollmentStartRequest request, CancellationToken cancellationToken);
     Task<TotpEnrollmentConfirmResult> ConfirmTotpEnrollmentAsync(TotpEnrollmentConfirmRequest request, CancellationToken cancellationToken);
     Task<StepUpAssertionResult> VerifyTotpAsync(TotpVerificationRequest request, CancellationToken cancellationToken);
@@ -201,6 +203,23 @@ public sealed class MultiFactorAuthenticationService(
     private const int NonceBytes = 12;
     private const int TagBytes = 16;
     private const int RecoveryIterations = 100_000;
+
+    public async Task<PersonalMfaStatus> ReadPersonalStatusAsync(CancellationToken cancellationToken)
+    {
+        var actor = RequireInteractiveActor();
+        if (actor.IsServiceActor) throw new UnauthorizedAccessException("Human MFA requires an authorized interactive session.");
+
+        return await dbContext.TenantUsers.AsNoTracking()
+            .Where(user => user.TenantId == actor.TenantId && user.Id == actor.UserId &&
+                user.Status == TenantUserStatus.Active && user.Tenant!.Status == TenantStatus.Active)
+            .Select(user => new PersonalMfaStatus(
+                dbContext.TotpFactors.Any(factor => factor.TenantId == user.TenantId &&
+                    factor.ActorUserId == user.Id && factor.State == MfaFactorState.Active),
+                dbContext.WebAuthnCredentials.Any(credential => credential.TenantId == user.TenantId &&
+                    credential.ActorUserId == user.Id && credential.State == MfaFactorState.Active)))
+            .SingleOrDefaultAsync(cancellationToken)
+            ?? throw new UnauthorizedAccessException("Human MFA requires an authorized interactive session.");
+    }
 
     public async Task<TotpEnrollmentStartResult> StartTotpEnrollmentAsync(TotpEnrollmentStartRequest request, CancellationToken cancellationToken)
     {

@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -18,6 +20,120 @@ namespace Memory.IntegrationTests;
 
 public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
+    [DockerRequiredFact]
+    public async Task Personal_status_returns_only_active_factors_for_the_current_interactive_account()
+    {
+        const string path = "/api/step-up/mfa/status";
+        var factory = environment.GetFactory();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var actor = await CreateActorAsync(db);
+        var clock = scope.ServiceProvider.GetRequiredService<IClock>();
+        var otherTenant = new Tenant
+        {
+            Slug = $"mfa-status-{Guid.NewGuid():N}",
+            DisplayName = "Synthetic MFA status tenant",
+            CreatedAt = clock.UtcNow,
+            UpdatedAt = clock.UtcNow
+        };
+        db.Tenants.Add(otherTenant);
+        await db.SaveChangesAsync();
+        var otherTenantActor = await CreateActorAsync(db, otherTenant);
+        otherTenant.Id.Should().NotBe(actor.TenantId!.Value);
+        var peer = new TenantUser
+        {
+            TenantId = actor.TenantId!.Value,
+            Username = $"status-peer-{Guid.NewGuid():N}",
+            DisplayName = "Synthetic status peer",
+            CreatedAt = clock.UtcNow,
+            UpdatedAt = clock.UtcNow
+        };
+        db.TenantUsers.Add(peer);
+        var peerCredential = new WebAuthnCredential
+        {
+            TenantId = peer.TenantId,
+            ActorUserId = peer.Id,
+            UserHandle = peer.Id.ToByteArray(),
+            CredentialId = RandomNumberGenerator.GetBytes(32),
+            PublicKey = RandomNumberGenerator.GetBytes(32),
+            Kind = WebAuthnCredentialKind.Passkey,
+            CreatedAt = clock.UtcNow,
+            LastUsedAt = clock.UtcNow
+        };
+        db.WebAuthnCredentials.Add(peerCredential);
+        await db.SaveChangesAsync();
+
+        var accessor = scope.ServiceProvider.GetRequiredService<IRequestActorAccessor>();
+        accessor.Current = actor;
+        var service = CreateRealService(scope.ServiceProvider, db, accessor, clock, new TestKeyAuthority(), new FakeWebAuthn());
+        var proof = await SeedAssertionAsync(db, actor, AuthenticationMethod.Password, AssuranceLevel.Aal1,
+            "mfa:totp:enroll", "User", actor.UserId!.Value.ToString("D"), clock.UtcNow);
+        var pending = await service.StartTotpEnrollmentAsync(new TotpEnrollmentStartRequest(proof.Proof), CancellationToken.None);
+        var security = scope.ServiceProvider.GetRequiredService<ITenantSecurityService>();
+        var ordinaryToken = await security.CreateTokenAsync(new(actor.TenantId.Value, actor.UserId.Value,
+            "Synthetic MFA metadata test", Scopes: [SecurityScopes.MemoryRead], AllowedProjectIds: ["ContextHub"]), CancellationToken.None);
+
+        using var bootstrap = factory.CreateClient();
+        using var anonymous = factory.CreateClient();
+        anonymous.DefaultRequestHeaders.Authorization = null;
+        using var unsigned = await anonymous.GetAsync(path);
+        unsigned.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        unsigned.Headers.CacheControl!.NoStore.Should().BeTrue();
+        using var serviceAccount = await bootstrap.GetAsync(path);
+        serviceAccount.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        serviceAccount.Headers.CacheControl!.NoStore.Should().BeTrue();
+
+        using var ordinary = factory.CreateClient();
+        ordinary.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", ordinaryToken.PlainToken);
+        using var ordinaryResponse = await ordinary.GetAsync(path);
+        ordinaryResponse.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        using var invalidDelegation = await ReadAsAsync(ordinary, peer.TenantId, peer.Id);
+        invalidDelegation.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        using var wrongTenant = await ReadAsAsync(bootstrap, otherTenantActor.TenantId!.Value, peer.Id);
+        wrongTenant.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        await AssertStatusAsync(actor.TenantId.Value, actor.UserId.Value, totp: false, webAuthn: false);
+        var code = ComputeTotp(Base32Decode(pending.Secret), clock.UtcNow.ToUnixTimeSeconds() / 30);
+        await service.ConfirmTotpEnrollmentAsync(new TotpEnrollmentConfirmRequest(pending.FactorId, code, "test-status"), CancellationToken.None);
+        var securityEvents = await db.MfaSecurityEvents.CountAsync();
+        var authorities = await db.MfaAuthorityStates.CountAsync();
+        var totpRevision = await db.TotpFactors.Where(x => x.Id == pending.FactorId).Select(x => x.Revision).SingleAsync();
+
+        await AssertStatusAsync(peer.TenantId, peer.Id, totp: false, webAuthn: true);
+        await AssertStatusAsync(actor.TenantId.Value, actor.UserId.Value, totp: true, webAuthn: false);
+        await AssertStatusAsync(otherTenantActor.TenantId.Value, otherTenantActor.UserId!.Value, totp: false, webAuthn: false);
+        (await db.MfaSecurityEvents.CountAsync()).Should().Be(securityEvents);
+        (await db.MfaAuthorityStates.CountAsync()).Should().Be(authorities);
+        (await db.TotpFactors.Where(x => x.Id == pending.FactorId).Select(x => x.Revision).SingleAsync()).Should().Be(totpRevision);
+        (await db.WebAuthnCredentials.Where(x => x.Id == peerCredential.Id).Select(x => x.Revision).SingleAsync()).Should().Be(peerCredential.Revision);
+
+        peer.Status = TenantUserStatus.Disabled;
+        await db.SaveChangesAsync();
+        using var disabled = await ReadAsAsync(bootstrap, peer.TenantId, peer.Id);
+        disabled.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        disabled.Headers.CacheControl!.NoStore.Should().BeTrue();
+
+        async Task AssertStatusAsync(Guid tenantId, Guid userId, bool totp, bool webAuthn)
+        {
+            using var response = await ReadAsAsync(bootstrap, tenantId, userId);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var status = body.RootElement;
+            status.EnumerateObject().Select(property => property.Name).Should().BeEquivalentTo(new[] { "hasActiveTotp", "hasActiveWebAuthn" });
+            status.GetProperty("hasActiveTotp").GetBoolean().Should().Be(totp);
+            status.GetProperty("hasActiveWebAuthn").GetBoolean().Should().Be(webAuthn);
+        }
+
+        static async Task<HttpResponseMessage> ReadAsAsync(HttpClient client, Guid tenantId, Guid userId)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, path);
+            request.Headers.Add("X-ContextHub-Act-As-TenantId", tenantId.ToString("D"));
+            request.Headers.Add("X-ContextHub-Act-As-UserId", userId.ToString("D"));
+            return await client.SendAsync(request);
+        }
+    }
+
     [DockerRequiredTheory]
     [InlineData(true)]
     [InlineData(false)]
@@ -427,9 +543,9 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
             services.GetRequiredService<IStepUpAssertionIssuer>(), services.GetRequiredService<IHighAssuranceApprovalVerifier>(), keys, webAuthn,
             services.GetRequiredService<IOptions<StepUpAuthenticationOptions>>(), services.GetRequiredService<IMfaAuthorityCoordinator>());
 
-    private static async Task<ContextHubRequestActor> CreateActorAsync(MemoryDbContext db)
+    private static async Task<ContextHubRequestActor> CreateActorAsync(MemoryDbContext db, Tenant? tenant = null)
     {
-        var tenant = await db.Tenants.FirstAsync();
+        tenant ??= await db.Tenants.FirstAsync();
         var user = new TenantUser
         {
             TenantId = tenant.Id,
