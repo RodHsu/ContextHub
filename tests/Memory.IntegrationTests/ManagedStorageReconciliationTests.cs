@@ -20,7 +20,7 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
         var root = Path.Combine(fixture.FullName, "store");
         var settings = new ManagedObjectStorageOptions { Enabled = true, RootPath = root };
         var store = new FileSystemManagedObjectStore(Options.Create(settings));
-        var now = DateTimeOffset.UtcNow;
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         using var setup = services.CreateScope();
         var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
         var owner = await db.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin");
@@ -31,23 +31,14 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             var staged = CreateObject(ManagedObjectState.Staged);
             await db.ManagedObjects.AddRangeAsync(ready, staged);
             await db.SaveChangesAsync();
-            foreach (var item in new[] { ready, staged })
-            {
-                var opaque = RandomNumberGenerator.GetBytes(8);
-                var hash = Convert.ToHexString(SHA256.HashData(opaque)).ToLowerInvariant();
-                await store.PutChunkAsync(item.StorageId, 0, opaque, CancellationToken.None);
-                db.ManagedObjectChunks.Add(new ManagedObjectChunk
-                {
-                    ManagedObjectId = item.Id,
-                    PlaintextLength = opaque.Length,
-                    CiphertextLength = opaque.Length,
-                    Nonce = new byte[12],
-                    AuthenticationTag = new byte[16],
-                    PlaintextSha256 = hash,
-                    CiphertextSha256 = hash,
-                    CreatedAt = now
-                });
-            }
+            await SeedChunkAsync(ready, 0);
+            await SeedChunkAsync(staged, 0);
+            await db.SaveChangesAsync();
+
+            var dueDuringOutage = CreateSession(ManagedTransferSessionState.Active, now);
+            var stillActive = CreateSession(ManagedTransferSessionState.Active, now.AddHours(1));
+            var revoked = CreateSession(ManagedTransferSessionState.Revoked, now);
+            db.ManagedTransferSessions.AddRange(dueDuringOutage, stillActive, revoked);
             await db.SaveChangesAsync();
 
             settings.RootPath = Path.Combine(fixture.FullName, "offline-store");
@@ -55,9 +46,20 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             var delete = () => store.DeleteObjectAsync(staged.StorageId, CancellationToken.None);
             await probe.Should().ThrowAsync<IOException>().WithMessage("Managed object storage is unavailable.");
             await delete.Should().ThrowAsync<IOException>().WithMessage("Managed object storage is unavailable.");
-            await FluentActions.Awaiting(() => Run(new())).Should().ThrowAsync<IOException>();
-            (await ReadState(ready.Id)).Should().Be(ManagedObjectState.Ready);
-            (await ReadState(staged.Id)).Should().Be(ManagedObjectState.Staged);
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                await FluentActions.Awaiting(() => Run(new())).Should().ThrowAsync<IOException>()
+                    .WithMessage("Managed object storage is unavailable.");
+                (await ReadState(ready.Id)).Should().Be(ManagedObjectState.Ready);
+                (await ReadState(staged.Id)).Should().Be(ManagedObjectState.Staged);
+
+                var expiredDuringOutage = await ReadSession(dueDuringOutage.Id);
+                expiredDuringOutage.State.Should().Be(ManagedTransferSessionState.Expired);
+                expiredDuringOutage.Revision.Should().Be(dueDuringOutage.Revision + 1);
+                expiredDuringOutage.UpdatedAt.Should().Be(now);
+                await AssertSessionUnchangedAsync(stillActive);
+                await AssertSessionUnchangedAsync(revoked);
+            }
 
             settings.RootPath = root;
             (await store.ChunkExistsAsync(ready.StorageId, 0, CancellationToken.None)).Should().BeTrue();
@@ -91,20 +93,63 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             (await Run(new() { LegacyPhysicalReclamationEnabled = false })).Should().Be(new ManagedObjectReconciliationResult(0, 1, 1));
             (await ReadState(ready.Id)).Should().Be(ManagedObjectState.Missing);
 
-            var expiring = CreateSession(ManagedTransferSessionState.Active);
-            var revoked = CreateSession(ManagedTransferSessionState.Revoked);
-            db.ManagedTransferSessions.AddRange(expiring, revoked);
+            var expiring = CreateSession(ManagedTransferSessionState.Active, now);
+            db.ManagedTransferSessions.Add(expiring);
             await db.SaveChangesAsync();
             var reconciliationOptions = new ManagedTransferOptions { LegacyPhysicalReclamationEnabled = false };
             await Task.WhenAll(Run(reconciliationOptions), Run(reconciliationOptions));
-            var expired = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(x => x.Id == expiring.Id);
+            var expired = await ReadSession(expiring.Id);
             expired.State.Should().Be(ManagedTransferSessionState.Expired);
             expired.Revision.Should().Be(expiring.Revision + 1);
-            var stillRevoked = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(x => x.Id == revoked.Id);
-            stillRevoked.State.Should().Be(ManagedTransferSessionState.Revoked);
-            stillRevoked.Revision.Should().Be(revoked.Revision);
+            (await ReadSession(dueDuringOutage.Id)).Revision.Should().Be(dueDuringOutage.Revision + 1);
+            await AssertSessionUnchangedAsync(stillActive);
+            await AssertSessionUnchangedAsync(revoked);
 
-            ManagedTransferSession CreateSession(ManagedTransferSessionState state) => new()
+            var emptyManifest = CreateObject(ManagedObjectState.Ready);
+            var partialManifest = CreateObject(ManagedObjectState.Ready, chunkCount: 2);
+            var completeManifest = CreateObject(ManagedObjectState.Ready, chunkCount: 2);
+            db.ManagedObjects.AddRange(emptyManifest, partialManifest, completeManifest);
+            await SeedChunkAsync(partialManifest, 0);
+            await SeedChunkAsync(completeManifest, 0);
+            await SeedChunkAsync(completeManifest, 1);
+            var manifestClaim = new ManagedObjectReclaimClaim
+            {
+                ManagedObjectId = emptyManifest.Id,
+                ClaimId = Guid.NewGuid(),
+                Kind = ManagedObjectReclaimKind.FilePrimary,
+                EncryptionGeneration = emptyManifest.EncryptionGeneration,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.ManagedObjectReclaimClaims.Add(manifestClaim);
+            await db.SaveChangesAsync();
+
+            (await Run(reconciliationOptions)).Should().Be(new ManagedObjectReconciliationResult(0, 1, 3));
+            (await ReadState(partialManifest.Id)).Should().Be(ManagedObjectState.Missing);
+            (await ReadState(emptyManifest.Id)).Should().Be(ManagedObjectState.Ready);
+            (await ReadState(completeManifest.Id)).Should().Be(ManagedObjectState.Ready);
+            (await store.ChunkExistsAsync(partialManifest.StorageId, 0, CancellationToken.None)).Should().BeTrue();
+
+            db.ManagedObjectReclaimClaims.Remove(manifestClaim);
+            await db.SaveChangesAsync();
+            (await Run(reconciliationOptions)).Should().Be(new ManagedObjectReconciliationResult(0, 1, 2));
+            (await ReadState(emptyManifest.Id)).Should().Be(ManagedObjectState.Missing);
+
+            (await Run(reconciliationOptions)).Should().Be(new ManagedObjectReconciliationResult(0, 0, 1));
+            (await ReadState(completeManifest.Id)).Should().Be(ManagedObjectState.Ready);
+
+            async Task AssertSessionUnchangedAsync(ManagedTransferSession expected)
+            {
+                var actual = await ReadSession(expected.Id);
+                actual.State.Should().Be(expected.State);
+                actual.Revision.Should().Be(expected.Revision);
+                actual.UpdatedAt.Should().Be(expected.UpdatedAt);
+            }
+
+            Task<ManagedTransferSession> ReadSession(Guid id)
+                => db.ManagedTransferSessions.AsNoTracking().SingleAsync(item => item.Id == id);
+
+            ManagedTransferSession CreateSession(ManagedTransferSessionState state, DateTimeOffset expiresAt) => new()
             {
                 ManagedObjectId = staged.Id,
                 TenantId = owner.TenantId,
@@ -118,7 +163,7 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
                 MaxConcurrency = 1,
                 MaxBytesPerSecond = 64 * 1024,
                 State = state,
-                ExpiresAt = now,
+                ExpiresAt = expiresAt,
                 CreatedAt = now.AddHours(-1),
                 UpdatedAt = now.AddHours(-1)
             };
@@ -128,16 +173,37 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             fixture.Delete(recursive: true);
         }
 
-        ManagedObject CreateObject(ManagedObjectState state) => new()
+        async Task SeedChunkAsync(ManagedObject item, int index)
+        {
+            var length = index == item.ChunkCount - 1 ? 8 : item.ChunkSize;
+            var opaque = RandomNumberGenerator.GetBytes(length);
+            var hash = Convert.ToHexString(SHA256.HashData(opaque)).ToLowerInvariant();
+            await store.PutChunkAsync(item.StorageId, index, opaque, CancellationToken.None);
+            db.ManagedObjectChunks.Add(new ManagedObjectChunk
+            {
+                ManagedObjectId = item.Id,
+                ChunkIndex = index,
+                PlaintextOffset = (long)index * item.ChunkSize,
+                PlaintextLength = length,
+                CiphertextLength = length,
+                Nonce = RandomNumberGenerator.GetBytes(12),
+                AuthenticationTag = new byte[16],
+                PlaintextSha256 = hash,
+                CiphertextSha256 = hash,
+                CreatedAt = now
+            });
+        }
+
+        ManagedObject CreateObject(ManagedObjectState state, int chunkCount = 1) => new()
         {
             TenantId = owner.TenantId,
             OwnerUserId = owner.Id,
             ProjectId = "managed-storage-reconciliation-test",
             State = state,
             StorageId = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(),
-            PlaintextLength = 8,
+            PlaintextLength = (chunkCount - 1L) * 64 * 1024 + 8,
             ChunkSize = 64 * 1024,
-            ChunkCount = 1,
+            ChunkCount = chunkCount,
             KeyId = "synthetic-opaque-chunk",
             WrappedDek = new byte[32],
             WrapNonce = new byte[12],
