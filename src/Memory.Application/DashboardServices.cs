@@ -266,33 +266,8 @@ public sealed class DashboardQueryService(
                 observed);
         }).ToArray();
 
-        var recentRuns = await runQuery
-            .OrderByDescending(item => item.UpdatedAt)
-            .Take(40)
-            .Select(item => new DashboardBackgroundRunResult(
-                item.Id,
-                item.ProjectId,
-                item.JobType,
-                item.Mode,
-                item.Status,
-                item.Generation,
-                item.AuthoritySequenceBoundary,
-                item.Cursor,
-                item.ExpectedCount,
-                item.ScannedCount,
-                item.CoverageComplete,
-                item.StaleCount,
-                item.DriftCount,
-                item.RepairedCount,
-                item.RebuiltCount,
-                item.FailedCount,
-                item.Attempt,
-                item.MaxAttempts,
-                item.UpdatedAt,
-                item.CompletedAt,
-                item.FailureCode,
-                false))
-            .ToArrayAsync(cancellationToken);
+        var incrementalRuns = await ReadRecentRunsAsync(PlatformBackgroundMode.Incremental);
+        var fullRuns = await ReadRecentRunsAsync(PlatformBackgroundMode.Full);
 
         var executionCounts = await executionQuery
             .GroupBy(item => item.Status)
@@ -342,8 +317,8 @@ public sealed class DashboardQueryService(
             dependencies?.Payload.Services ?? [],
             authority,
             projectionStates,
-            recentRuns.Where(item => item.Mode == PlatformBackgroundMode.Incremental).Take(12).ToArray(),
-            recentRuns.Where(item => item.Mode == PlatformBackgroundMode.Full).Take(12).ToArray(),
+            incrementalRuns,
+            fullRuns,
             agentExecutions,
             logicalStorage,
             dependencyStatus.CapturedAtUtc == DateTimeOffset.MinValue ? now : dependencyStatus.CapturedAtUtc,
@@ -352,6 +327,35 @@ public sealed class DashboardQueryService(
         long Count(AgentExecutionStatus status) => executionCounts.GetValueOrDefault(status);
         long ObjectCount(ManagedObjectState state) => objectCounts.GetValueOrDefault(state);
         long TransferCount(ManagedTransferSessionState state) => transferCounts.GetValueOrDefault(state);
+
+        Task<DashboardBackgroundRunResult[]> ReadRecentRunsAsync(PlatformBackgroundMode mode)
+            => runQuery.Where(item => item.Mode == mode)
+                .OrderByDescending(item => item.UpdatedAt)
+                .Take(12)
+                .Select(item => new DashboardBackgroundRunResult(
+                    item.Id,
+                    item.ProjectId,
+                    item.JobType,
+                    item.Mode,
+                    item.Status,
+                    item.Generation,
+                    item.AuthoritySequenceBoundary,
+                    item.Cursor,
+                    item.ExpectedCount,
+                    item.ScannedCount,
+                    item.CoverageComplete,
+                    item.StaleCount,
+                    item.DriftCount,
+                    item.RepairedCount,
+                    item.RebuiltCount,
+                    item.FailedCount,
+                    item.Attempt,
+                    item.MaxAttempts,
+                    item.UpdatedAt,
+                    item.CompletedAt,
+                    item.FailureCode,
+                    false))
+                .ToArrayAsync(cancellationToken);
     }
 
     private static IReadOnlyList<EmbeddingUsageWindowResult> CreateEmptyEmbeddingUsage(DateTimeOffset now)
