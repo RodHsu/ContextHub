@@ -87,11 +87,11 @@ public sealed class ManagedFileDisasterRecoveryTests
             foreach (var chunk in ciphertext)
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(metadataFirstStorage, chunk.RelativePath))!);
             var recoveredRequest = await OpenReadAsync(recoveryConnection, metadataFirstStorage, file, bothKeys);
-            await AssertRejectedReadAsync<InvalidOperationException>(recoveryConnection, metadataFirstStorage, file, bothKeys,
+            await AssertRejectedReadAsync<ManagedObjectContentMissingException>(recoveryConnection, metadataFirstStorage, file, bothKeys,
                 recoveredRequest, "*content is unavailable*");
             RestoreCiphertext(metadataFirstStorage, ciphertext.Take(1));
             var missingRange = recoveredRequest with { Offset = ChunkBytes, Length = ChunkBytes, RequestId = "missing-restored-chunk" };
-            await AssertRejectedReadAsync<InvalidOperationException>(recoveryConnection, metadataFirstStorage, file, bothKeys,
+            await AssertRejectedReadAsync<ManagedObjectContentMissingException>(recoveryConnection, metadataFirstStorage, file, bothKeys,
                 missingRange, "*content is unavailable*");
 
             RestoreCiphertext(metadataFirstStorage, ciphertext.Skip(1));
