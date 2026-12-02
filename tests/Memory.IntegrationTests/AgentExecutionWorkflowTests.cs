@@ -1,15 +1,19 @@
+using System.Data.Common;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Domain;
 using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Npgsql;
 
 namespace Memory.IntegrationTests;
@@ -514,6 +518,197 @@ public sealed class AgentExecutionWorkflowTests(ContainerTestEnvironment environ
         execution.LeaseTokenHash.Should().BeEmpty();
     }
 
+    [DockerRequiredTheory]
+    [InlineData("heartbeat", "grant-expiry")]
+    [InlineData("checkpoint", "policy-deny")]
+    [InlineData("complete", "foundation-deny")]
+    [InlineData("complete", "version-expiry")]
+    public async Task Credential_authority_drift_should_block_active_execution(string operation, string drift)
+    {
+        var projectId = $"agent-credential-{Guid.NewGuid():N}";
+        const string repositoryId = "repo-credential";
+        const string workerId = "credential-worker";
+        var secret = new Secret { ProjectId = projectId, Name = "synthetic", NormalizedName = "synthetic", Revision = 2 };
+        var requirement = new AgentExecutionResourceRequirement(Guid.NewGuid(), AgentExecutionResourceKind.Credential,
+            secret.Id, AgentExecutionResourceResolutionMode.LogicalCurrent, Purpose: "integration:credential");
+        var now = DateTimeOffset.UtcNow;
+        var version = CredentialVersion(secret.Id, 2, now);
+        Guid executionId;
+        Guid workItemId;
+        Guid foundationGrantId;
+        Guid? secretGrantId = null;
+        Guid? secretPolicyId = null;
+        AuthorizationRuleUpsertRequest foundationRequest;
+        await using (var setup = environment.GetFactory().Services.CreateAsyncScope())
+        {
+            var services = setup.ServiceProvider;
+            var actor = UseAgentActor(services);
+            var db = services.GetRequiredService<MemoryDbContext>();
+            var principal = actor.UserId!.Value.ToString("D");
+            secret.TenantId = actor.TenantId;
+            secret.OwnerUserId = actor.UserId;
+            secret.CreatedAt = secret.UpdatedAt = now;
+            db.Secrets.Add(secret);
+            await db.SaveChangesAsync();
+
+            var history = CredentialVersion(secret.Id, 1, now.AddMinutes(-1));
+            history.State = SecretVersionState.Retired;
+            history.RetiredAt = now;
+            db.SecretVersions.AddRange(history, version);
+            await db.SaveChangesAsync();
+            secret.CurrentVersionId = version.Id;
+            if (drift == "grant-expiry")
+            {
+                var grant = new SecretGrant
+                {
+                    ProjectId = projectId,
+                    TenantId = actor.TenantId,
+                    OwnerUserId = actor.UserId,
+                    SecretId = secret.Id,
+                    PrincipalId = principal,
+                    Right = SecretRight.Use,
+                    Effect = AuthorizationEffect.Allow,
+                    EvidenceRef = "credential-fixture",
+                    ExpiresAt = now.AddMinutes(10),
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                db.SecretGrants.Add(grant);
+                secretGrantId = grant.Id;
+            }
+            else
+            {
+                var policy = new SecretPolicy
+                {
+                    ProjectId = projectId,
+                    TenantId = actor.TenantId,
+                    OwnerUserId = actor.UserId,
+                    SecretId = secret.Id,
+                    PrincipalId = principal,
+                    Right = SecretRight.Use,
+                    Effect = AuthorizationEffect.Allow,
+                    EvidenceRef = "credential-fixture",
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                db.SecretPolicies.Add(policy);
+                secretPolicyId = policy.Id;
+            }
+            await db.SaveChangesAsync();
+
+            foundationRequest = new(null, projectId, principal, "secret.use", AuthorizationEffect.Allow,
+                "credential-fixture", 0, "Secret", secret.Id.ToString("D"));
+            await services.GetRequiredService<IPlatformFoundationStore>().UpsertExplicitGrantAsync(foundationRequest, default);
+            foundationGrantId = await db.ProjectExplicitGrants.Where(row => row.ProjectId == projectId).Select(row => row.Id).SingleAsync();
+            var workItem = await services.GetRequiredService<IProjectWorkItemService>().CreateAsync(
+                new(projectId, "Credential drift fixture", string.Empty, [], [], 50), default);
+            workItemId = workItem.Id;
+            var prepared = await services.GetRequiredService<IAgentExecutionService>().PrepareAsync(
+                Prepare(workItem.Id, projectId, repositoryId, $"prepare-{projectId}") with { ResourceRequirements = [requirement] }, default);
+            executionId = prepared.Id;
+            await SeedCredentialApprovalAsync(db, actor, prepared, requirement, secret.Revision, now);
+        }
+
+        AgentExecutionClaimResult claim;
+        var probe = new CredentialVersionReadProbe();
+        await using (var worker = environment.GetFactory().Services.CreateAsyncScope())
+        {
+            var services = worker.ServiceProvider;
+            UseAgentActor(services);
+            await using var db = new MemoryDbContext(new DbContextOptionsBuilder<MemoryDbContext>(
+                services.GetRequiredService<DbContextOptions<MemoryDbContext>>()).AddInterceptors(probe).Options);
+            var service = CredentialExecutionService(services, db);
+            claim = await service.ClaimNextAsync(Claim(projectId, repositoryId, workerId, $"claim-{projectId}"), default);
+            claim.HasExecution.Should().BeTrue();
+            claim.Execution!.Status.Should().Be(AgentExecutionStatus.Claimed);
+            claim.ResolutionSnapshot!.Items.Should().ContainSingle().Which.ResolvedVersionId.Should().Be(version.Id);
+            claim.CredentialCapabilities.Should().ContainSingle().Which.RequirementId.Should().Be(requirement.RequirementId);
+            probe.VersionReads.Should().BeGreaterThan(0);
+
+            var heartbeat = await service.HeartbeatAsync(new(executionId, workerId, claim.LeaseToken!, claim.Execution.LeaseVersion,
+                300, $"baseline-{projectId}"), default);
+            heartbeat.Execution.Status.Should().Be(AgentExecutionStatus.Running);
+        }
+        var credentialLease = claim.CredentialCapabilities!.Single();
+        var leaseVersion = claim.Execution!.LeaseVersion;
+
+        await using (var change = environment.GetFactory().Services.CreateAsyncScope())
+        {
+            var services = change.ServiceProvider;
+            UseAgentActor(services);
+            var db = services.GetRequiredService<MemoryDbContext>();
+            switch (drift)
+            {
+                case "grant-expiry":
+                    (await db.SecretGrants.Where(x => x.Id == secretGrantId)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.ExpiresAt, now.AddSeconds(-1)))).Should().Be(1);
+                    break;
+                case "policy-deny":
+                    (await db.SecretPolicies.Where(x => x.Id == secretPolicyId)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Effect, AuthorizationEffect.Deny))).Should().Be(1);
+                    break;
+                case "foundation-deny":
+                    await services.GetRequiredService<IPlatformFoundationStore>().UpsertExplicitGrantAsync(
+                        foundationRequest with { Id = foundationGrantId, ExpectedRevision = 1, Effect = AuthorizationEffect.Deny }, default);
+                    break;
+                case "version-expiry":
+                    (await db.SecretVersions.Where(x => x.Id == version.Id)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.ExpiresAt, now.AddSeconds(-1)))).Should().Be(1);
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(drift));
+            }
+
+            var storedSecret = await db.Secrets.AsNoTracking().SingleAsync(row => row.Id == secret.Id);
+            storedSecret.State.Should().Be(SecretState.Active);
+            storedSecret.CurrentVersionId.Should().Be(version.Id);
+            storedSecret.Revision.Should().Be(secret.Revision);
+            var lease = await db.SecretLeases.AsNoTracking().SingleAsync(row => row.Id == credentialLease.LeaseId);
+            lease.State.Should().Be(SecretLeaseState.Active);
+            lease.ExpiresAt.Should().BeAfter(DateTimeOffset.UtcNow);
+            lease.AuthorityRevision.Should().Be(secret.Revision);
+            var execution = await db.AgentExecutions.AsNoTracking().SingleAsync(row => row.Id == executionId);
+            execution.Status.Should().Be(AgentExecutionStatus.Running);
+            execution.LeaseVersion.Should().Be(leaseVersion);
+            execution.LeaseExpiresAt.Should().BeAfter(DateTimeOffset.UtcNow);
+        }
+
+        await using (var worker = environment.GetFactory().Services.CreateAsyncScope())
+        {
+            UseAgentActor(worker.ServiceProvider);
+            var service = worker.ServiceProvider.GetRequiredService<IAgentExecutionService>();
+            var key = $"drift-{projectId}";
+            var result = operation switch
+            {
+                "heartbeat" => await service.HeartbeatAsync(new(executionId, workerId, claim.LeaseToken!, leaseVersion, 300, key), default),
+                "checkpoint" => await service.CheckpointAsync(new(executionId, workerId, claim.LeaseToken!, leaseVersion,
+                    "verify", "must be blocked", [], 300, key), default),
+                "complete" => await service.CompleteAsync(new(executionId, workerId, claim.LeaseToken!, leaseVersion,
+                    "Completed", "must be blocked", ["test:credential-drift"], false, key), default),
+                _ => throw new ArgumentOutOfRangeException(nameof(operation))
+            };
+            result.Outcome.Should().Be("BlockedByResourceAuthority");
+            result.Execution.Status.Should().Be(AgentExecutionStatus.Blocked);
+            result.Execution.LeaseExpiresAt.Should().BeNull();
+            result.Execution.ClaimedByAgentId.Should().BeEmpty();
+        }
+
+        await using var verify = environment.GetFactory().Services.CreateAsyncScope();
+        UseAgentActor(verify.ServiceProvider);
+        var verificationDb = verify.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var persisted = await verificationDb.AgentExecutions.AsNoTracking().SingleAsync(row => row.Id == executionId);
+        persisted.Status.Should().Be(AgentExecutionStatus.Blocked);
+        persisted.LeaseTokenHash.Should().BeEmpty();
+        var events = await verificationDb.AgentExecutionEvents.AsNoTracking().Where(row => row.ExecutionId == executionId)
+            .OrderBy(row => row.Sequence).ToArrayAsync();
+        events.Select(row => row.EventType).Should().ContainInOrder(AgentExecutionEventType.Heartbeat, AgentExecutionEventType.ResourceResolutionBlocked);
+        events.Select(row => row.EventType).Should().NotContain(AgentExecutionEventType.Completed).And.NotContain(AgentExecutionEventType.Checkpoint);
+        using var blockedEvent = JsonDocument.Parse(events[^1].PayloadJson);
+        blockedEvent.RootElement.GetProperty("phase").GetString().Should().Be(operation);
+        (await verificationDb.ProjectWorkItems.AsNoTracking().SingleAsync(row => row.Id == workItemId)).Status.Should().Be(ProjectWorkItemStatus.Pending);
+        probe.MaterialReads.Should().Be(0, "credential resolution and revalidation require only version metadata");
+    }
+
     [DockerRequiredFact]
     public async Task Queue_with_2001_items_should_apply_priority_and_capability_filters_with_bounded_claim_latency()
     {
@@ -560,6 +755,90 @@ public sealed class AgentExecutionWorkflowTests(ContainerTestEnvironment environ
             .Where(x => x.ProjectId == projectId && (x.Status == AgentExecutionStatus.Claimed || x.Status == AgentExecutionStatus.Running))
             .GroupBy(x => x.WorkItemId).Where(x => x.Count() > 1).CountAsync();
         duplicateOwners.Should().Be(0);
+    }
+
+    private static SecretVersion CredentialVersion(Guid secretId, int number, DateTimeOffset now) => new()
+    {
+        SecretId = secretId,
+        VersionNumber = number,
+        KeyId = "fixture-key",
+        WrappedDek = new byte[32],
+        WrapNonce = new byte[12],
+        WrapTag = new byte[16],
+        Ciphertext = new byte[4],
+        CiphertextNonce = new byte[12],
+        CiphertextTag = new byte[16],
+        CiphertextSha256 = new string('0', 64),
+        PlaintextLength = 4,
+        CreatedAt = now,
+        ExpiresAt = now.AddMinutes(10)
+    };
+
+    private static async Task SeedCredentialApprovalAsync(MemoryDbContext db, ContextHubRequestActor actor,
+        AgentExecutionResult execution, AgentExecutionResourceRequirement requirement, long revision, DateTimeOffset now)
+    {
+        var assertion = new StepUpAssertion
+        {
+            TenantId = actor.TenantId!.Value,
+            ActorUserId = actor.UserId!.Value,
+            SessionHash = new string('0', 64),
+            NonceHash = new string('1', 64),
+            MfaPolicyRevision = "fixture-v1",
+            Purpose = "secret:lease:create",
+            ResourceType = "Secret",
+            ResourceId = requirement.LogicalResourceId.ToString("D"),
+            AuthTime = now,
+            IssuedAt = now,
+            ExpiresAt = now.AddMinutes(10),
+            UsedCount = 1,
+            State = StepUpAssertionState.Exhausted
+        };
+        db.StepUpAssertions.Add(assertion);
+        await db.SaveChangesAsync();
+        db.AgentExecutionResourceApprovals.Add(new()
+        {
+            ExecutionId = execution.Id,
+            RequirementId = requirement.RequirementId,
+            Attempt = execution.Attempt,
+            ApprovedByUserId = actor.UserId.Value,
+            AssertionId = assertion.Id,
+            AuthorityRevision = revision,
+            PolicyRevision = "secret-policy-v1",
+            CreatedAt = now,
+            UpdatedAt = now,
+            ExpiresAt = assertion.ExpiresAt
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private static AgentExecutionService CredentialExecutionService(IServiceProvider services, MemoryDbContext db)
+    {
+        var actor = services.GetRequiredService<IRequestActorAccessor>();
+        var clock = services.GetRequiredService<IClock>();
+        var foundation = new PlatformFoundationStore(db, actor, clock, services.GetRequiredService<IEffectiveRightsEvaluator>());
+        var resolver = new AgentExecutionResourceResolver(db, actor, clock, services.GetRequiredService<IManagedFileService>(),
+            foundation, services.GetRequiredService<IStepUpAuthenticationService>(), services.GetRequiredService<IOptions<SecretManagementOptions>>());
+        return new(db, actor, services.GetRequiredService<ISkillService>(), resolver, services.GetRequiredService<ISecretProtector>(), clock);
+    }
+
+    private sealed class CredentialVersionReadProbe : DbCommandInterceptor
+    {
+        public int VersionReads { get; private set; }
+        public int MaterialReads { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.TrimStart().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("secret_versions", StringComparison.OrdinalIgnoreCase))
+            {
+                VersionReads++;
+                if (Regex.IsMatch(command.CommandText, @"\b(ciphertext|ciphertext_nonce|ciphertext_tag|wrapped_dek|wrap_nonce|wrap_tag)\b",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                    MaterialReads++;
+            }
+            return ValueTask.FromResult(result);
+        }
     }
 
     private static async Task<bool> WaitForAliasClaimLockOrResolverAsync(
