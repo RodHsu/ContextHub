@@ -2145,6 +2145,7 @@ public interface IApplicationDbContext
     DbSet<FileRepresentation> FileRepresentations => throw new NotSupportedException();
     DbSet<FileAccessEvent> FileAccessEvents => throw new NotSupportedException();
     DbSet<ManagedFileCanonicalTagAssignmentAudit> ManagedFileCanonicalTagAssignmentAudits => throw new NotSupportedException();
+    DbSet<MemoryCanonicalTagAssignmentAudit> MemoryCanonicalTagAssignmentAudits => throw new NotSupportedException();
     DbSet<FileSecurityFinding> FileSecurityFindings => throw new NotSupportedException();
     DbSet<FileSearchProjection> FileSearchProjections => throw new NotSupportedException();
     DbSet<FileDeletionRecord> FileDeletionRecords => throw new NotSupportedException();
@@ -2231,6 +2232,8 @@ public interface IApplicationDbContext
         string projectId, CancellationToken cancellationToken) => throw new NotSupportedException("Transactional insight evidence locking is required.");
     Task<IReadOnlyList<MemoryItem>> LoadLockedArtifactPairAsync(Guid duplicateId, Guid authorityId, Guid tenantId,
         Guid ownerUserId, string projectId, CancellationToken cancellationToken) => throw new NotSupportedException("Transactional artifact evidence locking is required.");
+    Task<bool> LockMemoryCanonicalTagTargetAsync(Guid targetId, Guid tenantId, Guid ownerUserId, string projectId,
+        CancellationToken cancellationToken) => throw new NotSupportedException("Transactional canonical tag target locking is required.");
     Task<T> ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken = default);
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 }

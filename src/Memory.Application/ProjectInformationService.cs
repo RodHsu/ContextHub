@@ -11,7 +11,7 @@ public sealed class ProjectInformationService(
     IRequestActorAccessor actorAccessor,
     IMaintenanceCoordinator maintenanceCoordinator) : IProjectInformationService
 {
-    private const string ExternalKey = "system:project-information";
+    private const string ExternalKey = DurableMemoryGovernancePolicy.ProjectInformationExternalKey;
     private const string SourceType = "project-information";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -290,6 +290,8 @@ public sealed class ProjectInformationService(
             lifecycle.ArchivedAt,
             lifecycle.ArchivedAt?.AddDays(7));
     }
+
+    internal static bool IsArchivedMetadata(string? metadataJson) => ReadLifecycle(metadataJson).ArchivedAt is not null;
 
     private static ProjectLifecycleMetadata ReadLifecycle(string? metadataJson)
     {
