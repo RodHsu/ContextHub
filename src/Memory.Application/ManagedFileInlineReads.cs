@@ -55,7 +55,7 @@ public sealed class ManagedFileInlineReadService(
             return new(ManagedFileInlineReadOutcome.Unavailable);
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException or KeyNotFoundException or CryptographicException or
-            ManagedObjectReadUnavailableException ||
+            ManagedObjectReadUnavailableException or ManagedObjectContentMissingException ||
             exception is InvalidOperationException { Message: "Managed object is not available for transfer." or "Managed object content is unavailable." })
         {
             return new(ManagedFileInlineReadOutcome.Unavailable);
