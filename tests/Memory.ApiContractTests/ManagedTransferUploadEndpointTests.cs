@@ -5,8 +5,10 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using FluentAssertions;
 using Memory.Application;
+using Memory.Domain;
 using Memory.Infrastructure;
 using Memory.Tests.Shared;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Memory.ApiContractTests;
@@ -71,10 +73,184 @@ public sealed class ManagedTransferUploadEndpointTests(ContainerTestEnvironment 
         }
     }
 
-    private static async Task<HttpResponseMessage> WriteChunkAsync(HttpClient client, ManagedTransferSessionResult session,
-        byte[] payload, string capability)
+    [DockerRequiredFact]
+    public async Task Upload_status_reads_consistent_committed_pages_and_only_returns_the_finalized_digest()
     {
-        using var request = new HttpRequestMessage(HttpMethod.Put, $"{session.ResourcePath}/chunks/0")
+        const int chunkSize = 64 * 1024;
+        const int totalBytes = 2 * chunkSize + 17;
+        var storage = Directory.CreateTempSubdirectory("contexthub-upload-status-");
+        try
+        {
+            await using var factory = environment.GetFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            {
+                services.PostConfigure<ManagedTransferOptions>(options => options.ChunkBytes = chunkSize);
+                services.PostConfigure<ManagedObjectStorageOptions>(options =>
+                {
+                    options.Enabled = true;
+                    options.RootPath = storage.FullName;
+                });
+                services.PostConfigure<ManagedFileKeyAuthorityOptions>(options =>
+                {
+                    options.CurrentKeyId = "status-kek";
+                    options.Keys[options.CurrentKeyId] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+                });
+            }));
+            using var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+            var payload = RandomNumberGenerator.GetBytes(totalBytes);
+            var project = $"transfer-status-{Guid.NewGuid():N}";
+            using var created = await client.PostAsJsonAsync("/api/transfers/uploads",
+                new CreateManagedUploadRequest(project, payload.Length, "test", "create"));
+            created.StatusCode.Should().Be(HttpStatusCode.OK);
+            var session = (await created.Content.ReadFromJsonAsync<ManagedTransferSessionResult>())!;
+            using var invalid = await GetStatusAsync(client, session, "?limit=129");
+            invalid.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            using var missingRevision = await GetStatusAsync(client, session, "?afterChunkIndex=0");
+            missingRevision.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            using var wrongCapability = await GetStatusAsync(client, session, capability: "invalid-capability");
+            await AssertHiddenAsync(wrongCapability);
+
+            var initial = await ReadStatusAsync(client, session);
+            initial.SessionId.Should().Be(session.SessionId);
+            initial.Revision.Should().Be(session.Revision);
+            initial.State.Should().Be("Active");
+            initial.UsedBytes.Should().Be(0);
+            initial.TotalBytes.Should().Be(totalBytes);
+            initial.ExpiresAt.Should().BeCloseTo(session.ExpiresAt, TimeSpan.FromMilliseconds(1));
+            initial.CommittedChunkIndexes.Should().BeEmpty();
+            initial.PlaintextSha256.Should().BeNull();
+
+            using var tail = await WriteChunkAsync(client, session, payload[(2 * chunkSize)..], session.Capability, 2);
+            tail.StatusCode.Should().Be(HttpStatusCode.OK);
+            var tailCommitted = await ReadStatusAsync(client, session);
+            tailCommitted.UsedBytes.Should().Be(17);
+            tailCommitted.CommittedChunkIndexes.Should().Equal(2);
+            tailCommitted.PlaintextSha256.Should().BeNull();
+
+            using var first = await WriteChunkAsync(client, session with { Revision = tailCommitted.Revision },
+                payload[..chunkSize], session.Capability);
+            first.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var conflict = await GetStatusAsync(client, session, $"?afterChunkIndex=0&limit=1&expectedRevision={tailCommitted.Revision}");
+            conflict.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            using var problem = JsonDocument.Parse(await conflict.Content.ReadAsStringAsync());
+            problem.RootElement.GetProperty("code").GetString().Should().Be("UploadStatusRevisionChanged");
+            conflict.Headers.CacheControl!.NoStore.Should().BeTrue();
+
+            var pageOne = await ReadStatusAsync(client, session, "?limit=1");
+            pageOne.Revision.Should().Be(tailCommitted.Revision + 1);
+            pageOne.UsedBytes.Should().Be(chunkSize + 17);
+            pageOne.CommittedChunkIndexes.Should().Equal(0);
+            pageOne.NextAfterChunkIndex.Should().Be(0);
+            var pageTwo = await ReadStatusAsync(client, session,
+                $"?afterChunkIndex={pageOne.NextAfterChunkIndex}&limit=1&expectedRevision={pageOne.Revision}");
+            pageTwo.Revision.Should().Be(pageOne.Revision);
+            pageTwo.UsedBytes.Should().Be(pageOne.UsedBytes);
+            pageTwo.CommittedChunkIndexes.Should().Equal(2);
+            pageTwo.NextAfterChunkIndex.Should().BeNull();
+
+            using var middle = await WriteChunkAsync(client, session with { Revision = pageTwo.Revision },
+                payload[chunkSize..(2 * chunkSize)], session.Capability, 1);
+            middle.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var completion = new HttpRequestMessage(HttpMethod.Post, $"{session.ResourcePath}/complete");
+            completion.Headers.Add("X-ContextHub-Capability", session.Capability);
+            completion.Headers.Add("X-Transfer-Revision", (pageTwo.Revision + 1).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            completion.Headers.Add("X-Request-Id", "complete");
+            using var completed = await client.SendAsync(completion);
+            completed.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var final = await ReadStatusAsync(client, session);
+            final.State.Should().Be("Completed");
+            final.Revision.Should().Be(session.Revision + 4);
+            final.UsedBytes.Should().Be(totalBytes);
+            final.CommittedChunkIndexes.Should().Equal(0, 1, 2);
+            final.PlaintextSha256.Should().Be(Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant());
+
+            await using var proofScope = factory.Services.CreateAsyncScope();
+            var db = proofScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var persisted = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(item => item.Id == session.SessionId);
+            persisted.Revision.Should().Be(final.Revision);
+            persisted.UsedBytes.Should().Be(final.UsedBytes);
+            (await db.ManagedTransferOperationRecords.CountAsync(item => item.SessionId == session.SessionId)).Should().Be(5);
+            var objectId = session.Object.ObjectId;
+            await db.ManagedObjects.Where(item => item.Id == objectId)
+                .ExecuteUpdateAsync(update => update.SetProperty(item => item.ProjectId, $"{project}-other"));
+            using var wrongProject = await GetStatusAsync(client, session);
+            await AssertHiddenAsync(wrongProject);
+            await db.ManagedObjects.Where(item => item.Id == objectId)
+                .ExecuteUpdateAsync(update => update.SetProperty(item => item.ProjectId, project.ToUpperInvariant()));
+            var alias = await ReadStatusAsync(client, session);
+            alias.PlaintextSha256.Should().Be(final.PlaintextSha256);
+            await db.ManagedObjects.Where(item => item.Id == objectId)
+                .ExecuteUpdateAsync(update => update.SetProperty(item => item.ProjectId, project)
+                    .SetProperty(item => item.State, ManagedObjectState.Missing));
+            using var missing = await GetStatusAsync(client, session);
+            await AssertHiddenAsync(missing);
+            await db.ManagedObjects.Where(item => item.Id == objectId)
+                .ExecuteUpdateAsync(update => update.SetProperty(item => item.State, ManagedObjectState.Ready));
+
+            var claim = new ManagedObjectReclaimClaim
+            {
+                ManagedObjectId = objectId,
+                ClaimId = Guid.NewGuid(),
+                Kind = ManagedObjectReclaimKind.StagedExpiry,
+                EncryptionGeneration = session.Object.Generation,
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow
+            };
+            db.ManagedObjectReclaimClaims.Add(claim);
+            await db.SaveChangesAsync();
+            using var claimed = await GetStatusAsync(client, session);
+            await AssertHiddenAsync(claimed);
+            db.ManagedObjectReclaimClaims.Remove(claim);
+            await db.SaveChangesAsync();
+
+            await db.ManagedTransferSessions.Where(item => item.Id == session.SessionId)
+                .ExecuteUpdateAsync(update => update.SetProperty(item => item.ExpiresAt, DateTimeOffset.UtcNow.AddMinutes(-1)));
+            using var expired = await GetStatusAsync(client, session);
+            await AssertHiddenAsync(expired);
+            await db.ManagedTransferSessions.Where(item => item.Id == session.SessionId)
+                .ExecuteUpdateAsync(update => update.SetProperty(item => item.ExpiresAt, persisted.ExpiresAt));
+            using var revoked = await client.DeleteAsync(session.ResourcePath);
+            revoked.StatusCode.Should().Be(HttpStatusCode.NoContent);
+            using var unavailable = await GetStatusAsync(client, session);
+            await AssertHiddenAsync(unavailable);
+        }
+        finally
+        {
+            storage.Delete(recursive: true);
+        }
+    }
+
+    private static async Task<ManagedUploadStatusResult> ReadStatusAsync(HttpClient client, ManagedTransferSessionResult session, string query = "")
+    {
+        using var response = await GetStatusAsync(client, session, query);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        response.Headers.GetValues("CDN-Cache-Control").Should().Equal("no-store");
+        var body = await response.Content.ReadAsStringAsync();
+        body.Should().NotContain(session.Capability).And.NotContain(session.Object.ObjectId.ToString("D"));
+        return JsonSerializer.Deserialize<ManagedUploadStatusResult>(body, JsonSerializerOptions.Web)!;
+    }
+
+    private static async Task<HttpResponseMessage> GetStatusAsync(HttpClient client, ManagedTransferSessionResult session,
+        string query = "", string? capability = null)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"{session.ResourcePath}/status{query}");
+        request.Headers.Add("X-ContextHub-Capability", capability ?? session.Capability);
+        return await client.SendAsync(request);
+    }
+
+    private static async Task AssertHiddenAsync(HttpResponseMessage response)
+    {
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        (await response.Content.ReadAsStringAsync()).Should().BeEmpty();
+    }
+
+    private static async Task<HttpResponseMessage> WriteChunkAsync(HttpClient client, ManagedTransferSessionResult session,
+        byte[] payload, string capability, int chunkIndex = 0)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"{session.ResourcePath}/chunks/{chunkIndex}")
         {
             Content = new ByteArrayContent(payload)
         };
@@ -82,7 +258,7 @@ public sealed class ManagedTransferUploadEndpointTests(ContainerTestEnvironment 
         request.Content.Headers.ContentLength = payload.Length;
         request.Headers.Add("X-ContextHub-Capability", capability);
         request.Headers.Add("X-Transfer-Revision", session.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        request.Headers.Add("X-Request-Id", "chunk-0");
+        request.Headers.Add("X-Request-Id", $"chunk-{chunkIndex}");
         request.Headers.Add("X-Content-SHA256", Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant());
         return await client.SendAsync(request);
     }

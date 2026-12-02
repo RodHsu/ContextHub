@@ -4,6 +4,37 @@ namespace Memory.McpServer;
 
 internal static class ManagedTransferContentEndpoints
 {
+    public static RouteHandlerBuilder MapManagedUploadStatusEndpoint(this RouteGroupBuilder transfers)
+        => transfers.MapGet("/{sessionId:guid}/status", async (
+            Guid sessionId, int? afterChunkIndex, int? limit, long? expectedRevision, HttpContext context,
+            IManagedTransferService service, CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            try
+            {
+                var capability = context.Request.Headers["X-ContextHub-Capability"];
+                if (capability.Count != 1 || string.IsNullOrWhiteSpace(capability[0]))
+                    return Results.NotFound();
+
+                var request = new ManagedUploadStatusRequest(sessionId, capability[0]!.Trim(), afterChunkIndex,
+                    limit ?? 64, expectedRevision);
+                return Results.Ok(await service.GetUploadStatusAsync(request, cancellationToken));
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return Results.NotFound();
+            }
+            catch (ArgumentException)
+            {
+                return Results.BadRequest();
+            }
+            catch (ManagedUploadStatusRevisionChangedException ex)
+            {
+                return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: ex.Message,
+                    extensions: new Dictionary<string, object?> { ["code"] = "UploadStatusRevisionChanged" });
+            }
+        });
+
     public static RouteHandlerBuilder MapManagedTransferCompletionEndpoint(this RouteGroupBuilder transfers)
         => transfers.MapPost("/{sessionId:guid}/complete", async (
             Guid sessionId, HttpRequest request, IManagedTransferService service, CancellationToken cancellationToken) =>

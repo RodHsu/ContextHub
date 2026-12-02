@@ -21,6 +21,70 @@ public sealed class ManagedTransferContentEndpointTests
     private const string Capability = "synthetic-transfer-capability";
     private const string InternalDetail = "synthetic-provider-location";
 
+    [Fact]
+    public async Task Upload_status_binds_page_without_a_mutation_header_and_returns_only_its_contract()
+    {
+        var id = Guid.NewGuid();
+        ManagedUploadStatusRequest? received = null;
+        var service = new Ranges((_, _) => throw new NotSupportedException(), status: request =>
+        {
+            received = request;
+            return new ManagedUploadStatusResult(id, "Active", 7, 42, 100, DateTimeOffset.UnixEpoch, [3, 5], null, null);
+        });
+        await using var app = await HostAsync(service);
+        using var client = app.GetTestClient();
+        using var http = new HttpRequestMessage(HttpMethod.Get,
+            $"/api/transfers/{id:D}/status?afterChunkIndex=2&limit=2&expectedRevision=7");
+        http.Headers.Add("Authorization", "Bearer synthetic-auth");
+        http.Headers.Add("X-ContextHub-Capability", Capability);
+        using var response = await client.SendAsync(http);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        received.Should().Be(new ManagedUploadStatusRequest(id, Capability, 2, 2, 7));
+        var body = await response.Content.ReadAsStringAsync();
+        body.Should().NotContain(Capability);
+        using var json = JsonDocument.Parse(body);
+        json.RootElement.EnumerateObject().Select(property => property.Name).Should().BeEquivalentTo(
+            ["sessionId", "state", "revision", "usedBytes", "totalBytes", "expiresAt", "committedChunkIndexes",
+                "nextAfterChunkIndex", "plaintextSha256"]);
+        json.RootElement.GetProperty("committedChunkIndexes").EnumerateArray().Select(item => item.GetInt32()).Should().Equal(3, 5);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.Conflict)]
+    public async Task Upload_status_normalizes_errors_without_echoing_capabilities_or_private_details(HttpStatusCode expected)
+    {
+        var service = new Ranges((_, _) => throw new NotSupportedException(), status: _ => throw expected switch
+        {
+            HttpStatusCode.NotFound => new UnauthorizedAccessException(InternalDetail),
+            HttpStatusCode.BadRequest => new ArgumentException(InternalDetail),
+            _ => new ManagedUploadStatusRevisionChangedException()
+        });
+        await using var app = await HostAsync(service);
+        using var client = app.GetTestClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/transfers/{Guid.NewGuid():D}/status");
+        request.Headers.Add("Authorization", "Bearer synthetic-auth");
+        request.Headers.Add("X-ContextHub-Capability", Capability);
+        using var response = await client.SendAsync(request);
+
+        response.StatusCode.Should().Be(expected);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var body = await response.Content.ReadAsStringAsync();
+        body.Should().NotContain(InternalDetail).And.NotContain(Capability);
+        if (expected == HttpStatusCode.Conflict)
+        {
+            using var json = JsonDocument.Parse(body);
+            json.RootElement.GetProperty("code").GetString().Should().Be("UploadStatusRevisionChanged");
+        }
+        else
+        {
+            body.Should().BeEmpty();
+        }
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.ServiceUnavailable, "StorageUnavailable")]
     [InlineData(HttpStatusCode.Conflict, "ContentMissing")]
@@ -191,6 +255,7 @@ public sealed class ManagedTransferContentEndpointTests
         var transfers = app.MapGroup("/api/transfers").RequireAuthorization();
         transfers.MapManagedTransferContentEndpoint();
         transfers.MapManagedTransferCompletionEndpoint();
+        transfers.MapManagedUploadStatusEndpoint();
         await app.StartAsync();
         return app;
     }
@@ -204,7 +269,8 @@ public sealed class ManagedTransferContentEndpointTests
                 : AuthenticateResult.NoResult());
     }
 
-    private sealed class Ranges(Func<Stream, CancellationToken, Task<long>> copy, Exception? completionFailure = null) : IManagedTransferService
+    private sealed class Ranges(Func<Stream, CancellationToken, Task<long>> copy, Exception? completionFailure = null,
+        Func<ManagedUploadStatusRequest, ManagedUploadStatusResult>? status = null) : IManagedTransferService
     {
         public int Calls { get; private set; }
 
@@ -218,6 +284,8 @@ public sealed class ManagedTransferContentEndpointTests
             => throw new NotSupportedException();
         public Task<ManagedTransferSessionResult> CreateDownloadAsync(CreateManagedDownloadRequest request, CancellationToken cancellationToken)
             => throw new NotSupportedException();
+        public Task<ManagedUploadStatusResult> GetUploadStatusAsync(ManagedUploadStatusRequest request, CancellationToken cancellationToken)
+            => Task.FromResult(status is null ? throw new NotSupportedException() : status(request));
         public Task<ManagedTransferMutationResult> UploadChunkAsync(ManagedChunkWriteRequest request, CancellationToken cancellationToken)
             => throw new NotSupportedException();
         public Task<ManagedTransferMutationResult> CompleteUploadAsync(Guid sessionId, string capability, long expectedRevision,
