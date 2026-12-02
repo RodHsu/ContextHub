@@ -2,6 +2,7 @@ using System.Data;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Memory.Domain;
 using Microsoft.EntityFrameworkCore;
@@ -45,6 +46,18 @@ public sealed record ManagedFileCreateResult(
     FileVersionLifecycle? Lifecycle,
     IReadOnlyList<Guid> CandidateFileIds,
     bool BinaryReused);
+
+public sealed record ConfirmManagedFileReuseRequest(
+    string ProjectId, Guid SourceFileId, Guid SourceFileVersionId, long ExpectedClassificationRevision,
+    string PlaintextSha256, long PlaintextLength, string FileName, string Purpose, string IdempotencyKey);
+
+public sealed record ManagedFileReuseReceipt(
+    Guid FileId, Guid FileVersionId, Guid SourceFileId, Guid SourceFileVersionId, DateTimeOffset CreatedAt, bool Replayed = false);
+
+public sealed class ManagedFileReuseConflictException(string code) : InvalidOperationException(code)
+{
+    public string Code { get; } = code;
+}
 
 public sealed record FileSecurityFindingDraft(
     string ScannerRuleId,
@@ -121,6 +134,7 @@ public sealed class DenyHighAssuranceApprovalVerifier : IHighAssuranceApprovalVe
 public interface IManagedFileService
 {
     Task<ManagedFileCreateResult> CreateAsync(CreateManagedFileRequest request, CancellationToken cancellationToken);
+    Task<ManagedFileReuseReceipt> ConfirmReuseAsync(ConfirmManagedFileReuseRequest request, CancellationToken cancellationToken);
     Task<FileVersion> ApplySecurityAssessmentAsync(Guid fileVersionId, FileSecurityAssessment assessment, CancellationToken cancellationToken);
     Task<FileOperationDecision> AuthorizeOperationAsync(Guid fileVersionId, FileOperation operation, string purpose, CancellationToken cancellationToken);
     Task<FileRepresentation> AddRepresentationAsync(CreateFileRepresentationRequest request, CancellationToken cancellationToken);
@@ -137,6 +151,164 @@ public sealed class ManagedFileService(
     IPlatformFoundationStore foundation,
     IHighAssuranceApprovalVerifier approvalVerifier) : IManagedFileService
 {
+    public Task<ManagedFileReuseReceipt> ConfirmReuseAsync(ConfirmManagedFileReuseRequest request, CancellationToken cancellationToken)
+    {
+        const string receiptPrefix = "SemanticReuse:v1:";
+        var actor = RequireActor(SecurityScopes.MemoryWrite);
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+        var project = RequireText(request.ProjectId, nameof(request.ProjectId), 512);
+        var fileName = RequireText(request.FileName, nameof(request.FileName), 512);
+        var normalizedName = NormalizeFileName(fileName);
+        var purpose = RequireText(request.Purpose, nameof(request.Purpose), 200);
+        var key = RequireText(request.IdempotencyKey, nameof(request.IdempotencyKey), 200);
+        var digest = RequireText(request.PlaintextSha256, nameof(request.PlaintextSha256), 64).ToLowerInvariant();
+        if (ProjectContext.Matches(project, ProjectContext.DefaultProjectId) || ProjectContext.IsShared(project) ||
+            ProjectContext.IsUser(project) || project.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal) ||
+            project.Any(char.IsControl) || fileName.Any(char.IsControl) || purpose.Any(char.IsControl) ||
+            key.Any(char.IsControl) || request.SourceFileId == Guid.Empty || request.SourceFileVersionId == Guid.Empty ||
+            request.ExpectedClassificationRevision < 1 || digest.Length != 64 || !digest.All(Uri.IsHexDigit) ||
+            request.PlaintextLength < 1 || normalizedName.Length == 0)
+            throw new ArgumentException("Valid scoped content identity, a distinct logical filename, and purpose are required.");
+
+        ActorAuthorization.EnsureProjectAllowed(actor, project, write: true);
+        var projectKey = ProjectContext.IdentityKey(project);
+        var actorId = ActorId(actor);
+        var receiptScope = JsonSerializer.Serialize(new { Kind = receiptPrefix, actor.TenantId, actor.UserId, Project = projectKey, Key = key });
+        var receiptId = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(receiptScope)).AsSpan(0, 16));
+        var reason = receiptPrefix + Hash(JsonSerializer.Serialize(new
+        {
+            request.SourceFileId,
+            request.SourceFileVersionId,
+            request.ExpectedClassificationRevision,
+            Digest = digest,
+            request.PlaintextLength,
+            FileName = fileName,
+            Purpose = purpose
+        }));
+
+        return dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await dbContext.AcquireTransactionLockAsync($"managed-file-reuse-request:{receiptId:D}", ct);
+            await dbContext.AcquireTransactionLockAsync($"managed-file:{actor.TenantId}:{actor.UserId}:{projectKey}:{normalizedName}", ct);
+            await dbContext.AcquireTransactionLockAsync($"managed-file-delete:{request.SourceFileId:D}", ct);
+            await dbContext.AcquireTransactionLockAsync($"file-security:{request.SourceFileVersionId}", ct);
+
+            var source = await dbContext.FileVersions.AsNoTracking().Include(version => version.FileAsset)
+                .SingleOrDefaultAsync(version => version.Id == request.SourceFileVersionId && version.FileAssetId == request.SourceFileId &&
+                    version.FileAsset!.TenantId == actor.TenantId && version.FileAsset.OwnerUserId == actor.UserId &&
+                    version.FileAsset.State == FileAssetState.Active && ProjectContext.Matches(version.FileAsset.ProjectId, project), ct);
+            if (source?.FileAsset is not { } sourceAsset) throw new UnauthorizedAccessException("File reuse source is not available.");
+
+            await ManagedObjectLifecycle.LockForAttachmentAsync(dbContext, source.ManagedObjectId, null, ct);
+            await EnsureReuseMetadataAccessAsync(actorId, project, sourceAsset.Id, ct);
+            ManagedObject content;
+            try
+            {
+                content = await ManagedDownloadAuthorization.AuthorizeAsync(dbContext, foundation, actor, project,
+                    source.ManagedObjectId, source.Id, purpose, ct);
+            }
+            catch (KeyNotFoundException)
+            {
+                throw new UnauthorizedAccessException("File reuse source is not available.");
+            }
+            catch (InvalidOperationException exception) when (exception.Message == "Managed object is not available for transfer.")
+            {
+                throw new UnauthorizedAccessException("File reuse source is not available.");
+            }
+            if (content.TenantId != actor.TenantId || content.OwnerUserId != actor.UserId ||
+                content.SecurityDomain != ManagedObjectSecurityDomain.ManagedFile)
+                throw new UnauthorizedAccessException("File reuse source is not available.");
+            if (source.ClassificationRevision != request.ExpectedClassificationRevision || source.ContentSha256 != digest ||
+                content.PlaintextSha256 != digest || content.PlaintextLength != request.PlaintextLength)
+                throw new ManagedFileReuseConflictException("SourceIdentityChanged");
+            if (sourceAsset.NormalizedFileName == normalizedName)
+                throw new ManagedFileReuseConflictException("DistinctFileNameRequired");
+
+            var prior = await dbContext.FileAccessEvents.AsNoTracking().SingleOrDefaultAsync(item => item.Id == receiptId, ct);
+            if (prior is not null)
+            {
+                if (prior.TenantId != actor.TenantId || prior.OwnerUserId != actor.UserId || prior.ActorId != actorId ||
+                    !ProjectContext.Matches(prior.ProjectId, project) || prior.Operation != FileOperation.Metadata || !prior.Allowed ||
+                    prior.ReasonCode != reason || prior.FileVersionId is not Guid priorVersionId)
+                    throw new ManagedFileReuseConflictException("RequestIdentityMismatch");
+
+                var targetExists = await dbContext.FileVersions.AsNoTracking().AnyAsync(version =>
+                    version.Id == priorVersionId && version.FileAssetId == prior.FileAssetId &&
+                    version.FileAsset!.TenantId == actor.TenantId && version.FileAsset.OwnerUserId == actor.UserId &&
+                    version.FileAsset.State == FileAssetState.Active && ProjectContext.Matches(version.FileAsset.ProjectId, project) &&
+                    version.Lifecycle != FileVersionLifecycle.LogicalDeleted, ct);
+                if (!targetExists) throw new UnauthorizedAccessException("File reuse result is not available.");
+
+                await EnsureReuseMetadataAccessAsync(actorId, project, prior.FileAssetId, ct);
+                return new ManagedFileReuseReceipt(prior.FileAssetId, priorVersionId, sourceAsset.Id, source.Id, prior.CreatedAt, Replayed: true);
+            }
+
+            var targetNameExists = await dbContext.FileAssets.AsNoTracking().AnyAsync(asset =>
+                asset.TenantId == actor.TenantId && asset.OwnerUserId == actor.UserId && asset.State == FileAssetState.Active &&
+                ProjectContext.Matches(asset.ProjectId, project) && asset.NormalizedFileName == normalizedName, ct);
+            if (targetNameExists) throw new ManagedFileReuseConflictException("DestinationFileNameUnavailable");
+
+            var timestamp = clock.UtcNow;
+            // Match the timestamp precision PostgreSQL retains for exact receipt replay.
+            var now = timestamp.AddTicks(-(timestamp.Ticks % TimeSpan.TicksPerMicrosecond));
+            var asset = new FileAsset
+            {
+                TenantId = actor.TenantId,
+                OwnerUserId = actor.UserId,
+                ProjectId = project,
+                LogicalFileName = fileName,
+                NormalizedFileName = normalizedName,
+                State = FileAssetState.Active,
+                CreatedByActorId = actorId,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            await EnsureReuseMetadataAccessAsync(actorId, project, asset.Id, ct);
+            var destination = new FileVersion
+            {
+                FileAssetId = asset.Id,
+                ManagedObjectId = content.Id,
+                VersionNumber = 1,
+                ContentSha256 = digest,
+                ContentType = source.ContentType,
+                DeduplicationScopeKey = Hash($"explicit-managed-reuse:v1:{asset.Id:D}:{digest}"),
+                Lifecycle = FileVersionLifecycle.IntegrityVerified,
+                Classification = FileClassification.Restricted,
+                SearchProjectionAllowed = false,
+                EmbeddingAllowed = false,
+                NeedsRescan = true,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            await dbContext.FileAssets.AddAsync(asset, ct);
+            await dbContext.FileVersions.AddAsync(destination, ct);
+            await dbContext.FileAccessEvents.AddAsync(new FileAccessEvent
+            {
+                Id = receiptId,
+                FileAssetId = asset.Id,
+                FileVersionId = destination.Id,
+                TenantId = actor.TenantId,
+                OwnerUserId = actor.UserId,
+                ProjectId = project,
+                ActorId = actorId,
+                Operation = FileOperation.Metadata,
+                Purpose = purpose,
+                Allowed = true,
+                ReasonCode = reason,
+                CreatedAt = now
+            }, ct);
+            await dbContext.SaveChangesAsync(ct);
+            return new ManagedFileReuseReceipt(asset.Id, destination.Id, sourceAsset.Id, source.Id, now);
+        }, cancellationToken);
+    }
+
+    private async Task EnsureReuseMetadataAccessAsync(string principal, string project, Guid fileId, CancellationToken cancellationToken)
+    {
+        var access = await foundation.EvaluateAsync(project, principal, ["metadata"], "File", fileId.ToString("D"), cancellationToken);
+        if (access.Decisions.Count != 1 || access.Decisions[0].Right != "metadata" || !access.Decisions[0].Allowed)
+            throw new UnauthorizedAccessException("File reuse reference is not available.");
+    }
+
     public Task<ManagedFileCreateResult> CreateAsync(CreateManagedFileRequest request, CancellationToken cancellationToken)
         => dbContext.ExecuteInTransactionAsync(async ct =>
         {
