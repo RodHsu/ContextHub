@@ -770,6 +770,25 @@ public sealed class ManagedObjectReconciliationService(
     public async Task<ManagedObjectReconciliationResult> RunAsync(CancellationToken cancellationToken)
     {
         var now = clock.UtcNow;
+        // Provider failures must not postpone transfer expiry in the database.
+        var expiredSessions = await dbContext.ManagedTransferSessions
+            .Where(x => x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now)
+            .Select(x => x.Id)
+            .ToArrayAsync(cancellationToken);
+        foreach (var sessionId in expiredSessions)
+        {
+            await dbContext.ExecuteInTransactionAsync(async ct =>
+            {
+                await dbContext.AcquireTransactionLockAsync(ManagedTransferService.SessionLockKey(sessionId), ct);
+                return await dbContext.ManagedTransferSessions
+                    .Where(x => x.Id == sessionId && x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now)
+                    .ExecuteUpdateAsync(update => update
+                        .SetProperty(x => x.State, ManagedTransferSessionState.Expired)
+                        .SetProperty(x => x.Revision, x => x.Revision + 1)
+                        .SetProperty(x => x.UpdatedAt, now), ct);
+            }, cancellationToken);
+        }
+
         var reclaimStagedObjects = options.Value.LegacyPhysicalReclamationEnabled;
         var candidates = await dbContext.ManagedObjects.Include(x => x.Chunks)
             .Where(x => x.State == ManagedObjectState.Ready ||
@@ -792,24 +811,6 @@ public sealed class ManagedObjectReconciliationService(
                 missing++;
         }
         await dbContext.SaveChangesAsync(cancellationToken);
-
-        var expiredSessions = await dbContext.ManagedTransferSessions
-            .Where(x => x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now)
-            .Select(x => x.Id)
-            .ToArrayAsync(cancellationToken);
-        foreach (var sessionId in expiredSessions)
-        {
-            await dbContext.ExecuteInTransactionAsync(async ct =>
-            {
-                await dbContext.AcquireTransactionLockAsync(ManagedTransferService.SessionLockKey(sessionId), ct);
-                return await dbContext.ManagedTransferSessions
-                    .Where(x => x.Id == sessionId && x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now)
-                    .ExecuteUpdateAsync(update => update
-                        .SetProperty(x => x.State, ManagedTransferSessionState.Expired)
-                        .SetProperty(x => x.Revision, x => x.Revision + 1)
-                        .SetProperty(x => x.UpdatedAt, now), ct);
-            }, cancellationToken);
-        }
         return new ManagedObjectReconciliationResult(orphaned, missing, candidates.Length);
     }
 

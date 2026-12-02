@@ -20,7 +20,7 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
         var root = Path.Combine(fixture.FullName, "store");
         var settings = new ManagedObjectStorageOptions { Enabled = true, RootPath = root };
         var store = new FileSystemManagedObjectStore(Options.Create(settings));
-        var now = DateTimeOffset.UtcNow;
+        var now = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         using var setup = services.CreateScope();
         var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
         var owner = await db.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin");
@@ -50,14 +50,31 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             }
             await db.SaveChangesAsync();
 
+            var dueDuringOutage = CreateSession(ManagedTransferSessionState.Active, now);
+            var stillActive = CreateSession(ManagedTransferSessionState.Active, now.AddHours(1));
+            var revoked = CreateSession(ManagedTransferSessionState.Revoked, now);
+            db.ManagedTransferSessions.AddRange(dueDuringOutage, stillActive, revoked);
+            await db.SaveChangesAsync();
+
             settings.RootPath = Path.Combine(fixture.FullName, "offline-store");
             var probe = () => store.ChunkExistsAsync(ready.StorageId, 0, CancellationToken.None);
             var delete = () => store.DeleteObjectAsync(staged.StorageId, CancellationToken.None);
             await probe.Should().ThrowAsync<IOException>().WithMessage("Managed object storage is unavailable.");
             await delete.Should().ThrowAsync<IOException>().WithMessage("Managed object storage is unavailable.");
-            await FluentActions.Awaiting(() => Run(new())).Should().ThrowAsync<IOException>();
-            (await ReadState(ready.Id)).Should().Be(ManagedObjectState.Ready);
-            (await ReadState(staged.Id)).Should().Be(ManagedObjectState.Staged);
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                await FluentActions.Awaiting(() => Run(new())).Should().ThrowAsync<IOException>()
+                    .WithMessage("Managed object storage is unavailable.");
+                (await ReadState(ready.Id)).Should().Be(ManagedObjectState.Ready);
+                (await ReadState(staged.Id)).Should().Be(ManagedObjectState.Staged);
+
+                var expiredDuringOutage = await ReadSession(dueDuringOutage.Id);
+                expiredDuringOutage.State.Should().Be(ManagedTransferSessionState.Expired);
+                expiredDuringOutage.Revision.Should().Be(dueDuringOutage.Revision + 1);
+                expiredDuringOutage.UpdatedAt.Should().Be(now);
+                await AssertSessionUnchangedAsync(stillActive);
+                await AssertSessionUnchangedAsync(revoked);
+            }
 
             settings.RootPath = root;
             (await store.ChunkExistsAsync(ready.StorageId, 0, CancellationToken.None)).Should().BeTrue();
@@ -91,20 +108,30 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             (await Run(new() { LegacyPhysicalReclamationEnabled = false })).Should().Be(new ManagedObjectReconciliationResult(0, 1, 1));
             (await ReadState(ready.Id)).Should().Be(ManagedObjectState.Missing);
 
-            var expiring = CreateSession(ManagedTransferSessionState.Active);
-            var revoked = CreateSession(ManagedTransferSessionState.Revoked);
-            db.ManagedTransferSessions.AddRange(expiring, revoked);
+            var expiring = CreateSession(ManagedTransferSessionState.Active, now);
+            db.ManagedTransferSessions.Add(expiring);
             await db.SaveChangesAsync();
             var reconciliationOptions = new ManagedTransferOptions { LegacyPhysicalReclamationEnabled = false };
             await Task.WhenAll(Run(reconciliationOptions), Run(reconciliationOptions));
-            var expired = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(x => x.Id == expiring.Id);
+            var expired = await ReadSession(expiring.Id);
             expired.State.Should().Be(ManagedTransferSessionState.Expired);
             expired.Revision.Should().Be(expiring.Revision + 1);
-            var stillRevoked = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(x => x.Id == revoked.Id);
-            stillRevoked.State.Should().Be(ManagedTransferSessionState.Revoked);
-            stillRevoked.Revision.Should().Be(revoked.Revision);
+            (await ReadSession(dueDuringOutage.Id)).Revision.Should().Be(dueDuringOutage.Revision + 1);
+            await AssertSessionUnchangedAsync(stillActive);
+            await AssertSessionUnchangedAsync(revoked);
 
-            ManagedTransferSession CreateSession(ManagedTransferSessionState state) => new()
+            async Task AssertSessionUnchangedAsync(ManagedTransferSession expected)
+            {
+                var actual = await ReadSession(expected.Id);
+                actual.State.Should().Be(expected.State);
+                actual.Revision.Should().Be(expected.Revision);
+                actual.UpdatedAt.Should().Be(expected.UpdatedAt);
+            }
+
+            Task<ManagedTransferSession> ReadSession(Guid id)
+                => db.ManagedTransferSessions.AsNoTracking().SingleAsync(item => item.Id == id);
+
+            ManagedTransferSession CreateSession(ManagedTransferSessionState state, DateTimeOffset expiresAt) => new()
             {
                 ManagedObjectId = staged.Id,
                 TenantId = owner.TenantId,
@@ -118,7 +145,7 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
                 MaxConcurrency = 1,
                 MaxBytesPerSecond = 64 * 1024,
                 State = state,
-                ExpiresAt = now,
+                ExpiresAt = expiresAt,
                 CreatedAt = now.AddHours(-1),
                 UpdatedAt = now.AddHours(-1)
             };
