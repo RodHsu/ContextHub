@@ -2215,6 +2215,10 @@ public interface IApplicationDbContext
     Task<long?> ReadTopologyEdgeRevisionAsync(
         TopologyEdgeRevisionRequest request, Guid tenantId, Guid ownerUserId, CancellationToken cancellationToken)
         => throw new NotSupportedException("An exact topology edge revision read is required.");
+    Task<IReadOnlyList<TopologyEdgeRevisionResult>> ReadTopologyPreviewEdgesAsync(
+        TopologyPreviewEdgesQuery query, Guid tenantId, Guid ownerUserId,
+        IReadOnlyList<string> readableParentKeys, CancellationToken cancellationToken)
+        => throw new NotSupportedException("An owner-scoped topology edge inventory read is required.");
     Task<TopologyImpactAuthoritySnapshot?> ReadTopologyImpactAuthorityAsync(
         TopologyImpactPreviewRequest request, string principalId, Guid tenantId, Guid ownerUserId,
         int maxProjects, int maxEdges, int maxRules,

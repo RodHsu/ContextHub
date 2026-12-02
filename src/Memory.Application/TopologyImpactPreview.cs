@@ -4,6 +4,11 @@ public sealed record TopologyEdgeRevisionRequest(string ParentProjectId, string 
 
 public sealed record TopologyEdgeRevisionResult(string ParentProjectId, string ChildProjectId, string Dimension, long Revision);
 
+public sealed record TopologyPreviewEdgesQuery(string ChildProjectId, int Limit = 25, int Offset = 0);
+
+public sealed record TopologyPreviewEdgesPage(
+    string ChildProjectId, IReadOnlyList<TopologyEdgeRevisionResult> Items, int Limit, int Offset, bool HasMore);
+
 public sealed record TopologyImpactPreviewRequest(
     string ParentProjectId, string ChildProjectId, string Dimension, long ExpectedRevision, IReadOnlyList<string> Rights);
 
@@ -45,16 +50,26 @@ internal static class TopologyImpactPreview
         var parent = RequireText(request.ParentProjectId, 200);
         var child = RequireText(request.ChildProjectId, 200);
         var dimension = RequireText(request.Dimension, 100);
-        if (parent == ProjectContext.AllProjectIdsSentinel || child == ProjectContext.AllProjectIdsSentinel ||
-            ProjectContext.Matches(parent, ProjectContext.DefaultProjectId) || ProjectContext.Matches(child, ProjectContext.DefaultProjectId) ||
-            ProjectContext.IsShared(parent) || ProjectContext.IsShared(child) || ProjectContext.IsUser(parent) ||
-            ProjectContext.IsUser(child) || ProjectContext.Matches(parent, child))
+        if (!IsOrdinaryProject(parent) || !IsOrdinaryProject(child) || ProjectContext.Matches(parent, child))
         {
             throw new ArgumentException("An exact existing topology relation is required.");
         }
 
         return new(parent, child, dimension);
     }
+
+    internal static TopologyPreviewEdgesQuery NormalizeEdgesQuery(TopologyPreviewEdgesQuery query)
+    {
+        var child = RequireText(query.ChildProjectId, 200);
+        if (!IsOrdinaryProject(child) || query.Limit is < 1 or > 50 || query.Offset is < 0 or > 10_000)
+            throw new ArgumentException("An explicit child project and bounded page are required.");
+
+        return query with { ChildProjectId = child };
+    }
+
+    private static bool IsOrdinaryProject(string project)
+        => project != ProjectContext.AllProjectIdsSentinel && !ProjectContext.Matches(project, ProjectContext.DefaultProjectId) &&
+            !ProjectContext.IsShared(project) && !ProjectContext.IsUser(project);
 
     internal static bool MatchesTarget(AuthorizationTopologyEdge edge, TopologyImpactPreviewRequest request)
         => edge.AuthorizationInheritable && edge.Dimension == request.Dimension &&

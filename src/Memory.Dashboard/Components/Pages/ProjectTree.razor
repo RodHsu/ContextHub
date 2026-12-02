@@ -148,6 +148,15 @@
                         }
                     </section>
 
+                    @if (SelectedProject.ProjectId != ProjectContext.AllProjectIdsSentinel &&
+                        !ProjectContext.Matches(SelectedProject.ProjectId, ProjectContext.DefaultProjectId) &&
+                        !ProjectContext.IsShared(SelectedProject.ProjectId) && !ProjectContext.IsUser(SelectedProject.ProjectId))
+                    {
+                        <section class="project-tree-description">
+                            <TopologyImpactPreviewPanel @key="SelectedProject.ProjectId" ChildProjectId="@SelectedProject.ProjectId" />
+                        </section>
+                    }
+
                     <nav class="project-tree-quick-links" aria-label="專案工作入口">
                         <a href="@ProjectInfoHref">專案工作區</a>
                         <a href="/project-work-items">專案待辦</a>

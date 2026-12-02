@@ -27,7 +27,10 @@ public sealed class TopologyImpactPreviewPostgresTests(ContainerTestEnvironment 
         var suffix = Guid.NewGuid().ToString("N");
         var request = new TopologyImpactPreviewRequest(
             $"preview-parent-{suffix}", $"preview-child-{suffix}", "organization", 1, ["download"]);
-        string[] projects = [request.ParentProjectId, request.ChildProjectId];
+        var excludedParent = $"a-excluded-{suffix}";
+        var secondParent = $"z-visible-{suffix}";
+        var peerParent = $"peer-parent-{suffix}";
+        string[] projects = [request.ParentProjectId, request.ChildProjectId, secondParent, peerParent];
         string[] bothScopes = [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite];
         var peer = new TenantUser
         {
@@ -41,14 +44,29 @@ public sealed class TopologyImpactPreviewPostgresTests(ContainerTestEnvironment 
         await db.SaveChangesAsync();
 
         scope.ServiceProvider.GetRequiredService<IRequestActorAccessor>().Current =
-            new(owner.TenantId, owner.Id, owner.Username, owner.Role, bothScopes, projects, true);
+            new(owner.TenantId, owner.Id, owner.Username, owner.Role, bothScopes, [.. projects, excludedParent], true);
         var topology = scope.ServiceProvider.GetRequiredService<IPlatformFoundationStore>();
         var edge = await topology.UpsertTopologyEdgeAsync(
             new(request.ParentProjectId, request.ChildProjectId, request.Dimension, true, 0), default);
         await topology.UpsertTopologyEdgeAsync(
             new(request.ParentProjectId, request.ChildProjectId, "discussion", false, 0), default);
+        var second = await topology.UpsertTopologyEdgeAsync(new(secondParent, request.ChildProjectId, "Ops", true, 0), default);
+        await topology.UpsertTopologyEdgeAsync(new(excludedParent, request.ChildProjectId, "organization", true, 0), default);
         await topology.UpsertPolicyAsync(
             new(null, request.ParentProjectId, "*", "download", AuthorizationEffect.Allow, "synthetic-private-evidence", 0), default);
+        db.ProjectHierarchies.Add(new ProjectHierarchy
+        {
+            TenantId = peer.TenantId,
+            OwnerUserId = peer.Id,
+            ParentProjectId = peerParent,
+            ChildProjectId = request.ChildProjectId,
+            Dimension = request.Dimension,
+            AuthorizationInheritable = true,
+            Revision = 3,
+            CreatedAt = DateTimeOffset.UnixEpoch,
+            UpdatedAt = DateTimeOffset.UnixEpoch
+        });
+        await db.SaveChangesAsync();
 
         var tokens = scope.ServiceProvider.GetRequiredService<ITenantSecurityService>();
         using var caller = await ClientAsync(owner.Id, bothScopes);
@@ -56,12 +74,30 @@ public sealed class TopologyImpactPreviewPostgresTests(ContainerTestEnvironment 
         using var writeOnly = await ClientAsync(owner.Id, [SecurityScopes.MemoryWrite]);
         using var otherOwner = await ClientAsync(peer.Id, bothScopes);
         using var childOnly = await ClientAsync(owner.Id, bothScopes, [request.ChildProjectId]);
+        using var parentOnly = await ClientAsync(owner.Id, bothScopes, [request.ParentProjectId]);
         using var anonymous = factory.CreateClient();
         anonymous.DefaultRequestHeaders.Authorization = null;
 
         await AssertStatusAsync(anonymous, HttpStatusCode.Unauthorized);
         await AssertStatusAsync(readOnly, HttpStatusCode.Forbidden);
         await AssertStatusAsync(writeOnly, HttpStatusCode.Forbidden);
+
+        var firstPage = await ReadEdgesAsync(caller, 0);
+        firstPage.HasMore.Should().BeTrue();
+        firstPage.Items.Should().ContainSingle().Which.Should().Be(
+            new TopologyEdgeRevisionResult(request.ParentProjectId, request.ChildProjectId, request.Dimension, edge.Revision));
+        var secondPage = await ReadEdgesAsync(caller, 1);
+        secondPage.HasMore.Should().BeFalse();
+        secondPage.Items.Should().ContainSingle().Which.Should().Be(new TopologyEdgeRevisionResult(secondParent, request.ChildProjectId, "Ops", second.Revision));
+        var childOnlyPage = await ReadEdgesAsync(childOnly, 0);
+        childOnlyPage.Items.Should().BeEmpty();
+        childOnlyPage.HasMore.Should().BeFalse();
+        var peerPage = await ReadEdgesAsync(otherOwner, 0);
+        peerPage.Items.Should().ContainSingle().Which.ParentProjectId.Should().Be(peerParent);
+        peerPage.HasMore.Should().BeFalse();
+        using var denied = await parentOnly.GetAsync(EdgesRoute(0));
+        denied.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await denied.Content.ReadAsStringAsync()).Should().BeEmpty();
 
         using var lookup = await caller.GetAsync(EdgeRoute(request.Dimension));
         lookup.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -105,7 +141,7 @@ public sealed class TopologyImpactPreviewPostgresTests(ContainerTestEnvironment 
 
         var persisted = await db.ProjectHierarchies.AsNoTracking().SingleAsync(row =>
             row.TenantId == owner.TenantId && row.OwnerUserId == owner.Id &&
-            row.ChildProjectId == request.ChildProjectId && row.Dimension == request.Dimension);
+            row.ChildProjectId == request.ChildProjectId && row.ParentProjectId == request.ParentProjectId && row.Dimension == request.Dimension);
         persisted.Revision.Should().Be(edge.Revision);
         persisted.AuthorizationInheritable.Should().BeTrue();
 
@@ -122,9 +158,26 @@ public sealed class TopologyImpactPreviewPostgresTests(ContainerTestEnvironment 
         {
             using var response = await client.PostAsJsonAsync(Route, request);
             using var lookupResponse = await client.GetAsync(EdgeRoute(request.Dimension));
+            using var edges = await client.GetAsync(EdgesRoute(0));
             response.StatusCode.Should().Be(expected);
             lookupResponse.StatusCode.Should().Be(expected);
+            edges.StatusCode.Should().Be(expected);
         }
+
+        async Task<TopologyPreviewEdgesPage> ReadEdgesAsync(HttpClient client, int offset)
+        {
+            using var response = await client.GetAsync(EdgesRoute(offset));
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            var page = (await response.Content.ReadFromJsonAsync<TopologyPreviewEdgesPage>())!;
+            page.ChildProjectId.Should().Be(request.ChildProjectId.ToUpperInvariant());
+            page.Offset.Should().Be(offset);
+            page.Limit.Should().Be(1);
+            return page;
+        }
+
+        string EdgesRoute(int offset)
+            => $"{Route}/edges?childProjectId={Uri.EscapeDataString(request.ChildProjectId.ToUpperInvariant())}&limit=1&offset={offset}";
 
         string EdgeRoute(string dimension)
             => $"{Route}/edge?parentProjectId={Uri.EscapeDataString(request.ParentProjectId.ToUpperInvariant())}" +
