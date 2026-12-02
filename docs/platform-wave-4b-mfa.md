@@ -41,6 +41,7 @@ Increase `MFA_POLICY_REVISION` whenever deployed MFA assurance policy changes. A
 
 - Migration `049_mfa_totp_webauthn.sql` adds TOTP factors, recovery-code hashes, WebAuthn public credentials, one-time ceremonies, MFA audit events, durable user-scoped MFA authority revisions, and AAL-aware step-up constraints.
 - The REST surface is under `/api/step-up`: TOTP enrollment/confirmation/verification, recovery verification/regeneration, WebAuthn registration/authentication options and completion, and factor removal.
+- `GET /api/step-up/mfa/status` returns `hasActiveTotp` and `hasActiveWebAuthn` for the active account of the current trusted interactive session. The response uses `Cache-Control: no-store`. Evaluate operation authorization and assurance through the step-up requirements endpoint.
 - Browser clients must pass WebAuthn option and credential JSON without changing binary encodings. The server remains authoritative for challenge, RP, origin, user verification, ownership, expiry, replay, and sign-counter validation.
 - Production deployment is separate from repository delivery and is not part of Wave 4B.
 
