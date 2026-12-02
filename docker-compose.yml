@@ -446,6 +446,7 @@ services:
       ContextHub__InstanceId: ${CONTEXT_HUB_INSTANCE_ID:-default}
       ContextHub__SecretKey: ${CONTEXTHUB_SECRET_KEY:-${DASHBOARD_SECRET_KEY:-}}
       <<: [*embedding-config, *telemetry-retention-config, *managed-storage-config]
+      ManagedTransfers__CiphertextAuditEnabled: ${MANAGED_TRANSFER_CIPHERTEXT_AUDIT_ENABLED:-false}
       ASPNETCORE_URLS: http://0.0.0.0:8082
       Embeddings__Provider: Http
       Embeddings__BaseUrl: http://embedding-service:8081
