@@ -37,12 +37,21 @@
         <div class="tag-quality-table" tabindex="0" role="region" aria-label="標籤品質統計，可橫向捲動">
             <table>
                 <caption>@ProjectId · 最近 @_days 天 · 最少 20 次曝光才符合治理樣本門檻</caption>
-                <thead><tr><th scope="col">標籤 ID</th><th scope="col">曝光／選取</th><th scope="col">選取率</th><th scope="col">品質代理值</th><th scope="col">樣本與訊號</th></tr></thead>
+                <thead><tr><th scope="col">標籤</th><th scope="col">曝光／選取</th><th scope="col">選取率</th><th scope="col">品質代理值</th><th scope="col">樣本與訊號</th></tr></thead>
                 <tbody>
                     @foreach (var row in _state.Rows)
                     {
                         <tr @key="row.DefinitionId">
-                            <th scope="row"><code>@row.DefinitionId</code></th>
+                            <th scope="row">
+                                @if (string.IsNullOrWhiteSpace(row.CanonicalName))
+                                {
+                                    <code>@row.DefinitionId</code>
+                                }
+                                else
+                                {
+                                    @row.CanonicalName
+                                }
+                            </th>
                             <td>@DashboardFormatting.Integer(row.Impressions) / @DashboardFormatting.Integer(row.Selections)</td>
                             <td>@CanonicalTagQualityState.Rate(row.SelectionRate, row.Impressions)</td>
                             <td>@CanonicalTagQualityState.Rate(row.PrecisionProxy, row.Impressions)</td>

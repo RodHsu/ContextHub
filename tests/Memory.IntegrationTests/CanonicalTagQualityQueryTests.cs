@@ -25,6 +25,7 @@ public sealed class CanonicalTagQualityQueryTests(ContainerTestEnvironment envir
         var alias = project.ToUpperInvariant();
         var services = environment.GetFactory().Services;
         CanonicalTagDefinition[] visible;
+        Guid[] unavailableNames;
         TenantUser reader;
 
         await using (var seed = services.CreateAsyncScope())
@@ -53,11 +54,20 @@ public sealed class CanonicalTagQualityQueryTests(ContainerTestEnvironment envir
             };
             db.CanonicalTagDefinitions.AddRange(visible.Concat(hidden));
             await db.SaveChangesAsync();
+            unavailableNames = hidden.Select(tag => tag.Id).ToArray();
 
             var offsets = new[] { 0, -6, -29, -89 };
             db.CanonicalTagDailyAggregates.AddRange(visible.SelectMany((tag, index) => offsets.Select((offset, dayIndex) =>
                 Bucket(tag, dayIndex % 2 == 0 ? project : alias, today.AddDays(offset), index == 0 ? scale : index == 1 ? 0 : 1))));
             db.CanonicalTagDailyAggregates.AddRange(hidden.Select(tag => Bucket(tag, tag.ProjectId, today, scale)));
+            foreach (var tag in hidden)
+            {
+                // Preserve readable historical metrics when the definition itself is outside the reader scope.
+                var metric = Bucket(tag, project, today.AddDays(-1), 1);
+                metric.TenantId = reader.TenantId;
+                metric.OwnerUserId = reader.Id;
+                db.CanonicalTagDailyAggregates.Add(metric);
+            }
             db.CanonicalTagDailyAggregates.AddRange(
                 Bucket(visible[0], alias, today.AddDays(-90), scale),
                 Bucket(visible[0], project, today.AddDays(1), scale));
@@ -79,8 +89,13 @@ public sealed class CanonicalTagQualityQueryTests(ContainerTestEnvironment envir
             interceptor.Commands.Clear();
             var results = await service.GetQualityAsync(alias, days, 20, CancellationToken.None);
 
-            results.Select(row => row.DefinitionId).Should().BeEquivalentTo(visible.Select(tag => tag.Id));
+            results.Select(row => row.DefinitionId).Should().BeEquivalentTo(visible.Select(tag => tag.Id).Concat(unavailableNames));
             results.Should().OnlyContain(row => row.Days == days);
+            results.Where(row => unavailableNames.Contains(row.DefinitionId)).Should().OnlyContain(row =>
+                row.CanonicalName == null && row.Impressions == 100);
+            var visibleLabels = results.Where(row => row.CanonicalName is not null)
+                .ToDictionary(row => row.DefinitionId, row => row.CanonicalName);
+            visibleLabels.Should().BeEquivalentTo(visible.ToDictionary(tag => tag.Id, tag => tag.CanonicalName));
             var mature = results.Single(row => row.DefinitionId == visible[0].Id);
             (mature.Impressions, mature.FilterUses, mature.Selections, mature.Rejections, mature.Mismatches).Should().Be(
                 (100 * scale * includedBuckets, 4 * scale * includedBuckets, 2 * scale * includedBuckets,
