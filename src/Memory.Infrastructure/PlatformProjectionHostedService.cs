@@ -46,7 +46,6 @@ public sealed class PlatformProjectionHostedService(
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
-        var service = scope.ServiceProvider.GetRequiredService<IPlatformProjectionService>();
         var now = DateTimeOffset.UtcNow;
         for (var offset = 0; ; offset += ScopePageSize)
         {
@@ -60,37 +59,59 @@ public sealed class PlatformProjectionHostedService(
                 .ToArrayAsync(cancellationToken);
             foreach (var project in projects)
             {
-                var tenantScopeKey = project.TenantId?.ToString("D") ?? "system";
-                var state = await dbContext.MonitoringProjectionStates.AsNoTracking().SingleOrDefaultAsync(
-                    x => x.ProjectionName == PlatformProjectionContract.ProjectionName && x.TenantScopeKey == tenantScopeKey && Memory.Application.ProjectContext.Matches(x.ProjectId, project.ProjectId),
-                    cancellationToken);
-                var mode = PlatformBackgroundMode.Incremental;
-                if (state?.LastSuccessAt is not null)
+                cancellationToken.ThrowIfCancellationRequested();
+                try
                 {
-                    // Incremental success advances LastSuccessAt on every poll. Anchor full
-                    // reconciliation to completed run history so steady traffic cannot defer it.
-                    var completedRuns = dbContext.PlatformBackgroundRuns.AsNoTracking()
-                        .Where(run => run.TenantId == project.TenantId && Memory.Application.ProjectContext.Matches(run.ProjectId, project.ProjectId) &&
-                                      run.JobType == PlatformProjectionContract.ProjectionName &&
-                                      run.Status == PlatformBackgroundRunStatus.Completed && run.CompletedAt != null);
-                    var reconciliationAnchor = await completedRuns
-                        .Where(run => run.Mode == PlatformBackgroundMode.Full)
-                        .MaxAsync(run => run.CompletedAt, cancellationToken);
-                    reconciliationAnchor ??= await completedRuns.MinAsync(run => run.CompletedAt, cancellationToken);
-                    if (reconciliationAnchor is null || reconciliationAnchor <= now - FullRebuildInterval)
-                        mode = PlatformBackgroundMode.Full;
+                    await ProjectScopeAsync(project.TenantId, project.ProjectId, now, cancellationToken);
                 }
-                var result = await service.RunAsync(new PlatformProjectionRunRequest(project.TenantId, project.ProjectId, mode, ownerId), cancellationToken);
-                if (result.Status == PlatformBackgroundRunStatus.Running)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    // A bounded run deliberately yields at a checkpoint. The next poll resumes it
-                    // using the persisted cursor and a fresh fenced lease.
-                    logger.LogDebug("Platform projection checkpoint {RunId} for {ProjectId} at {Cursor}/{Boundary}.",
-                        result.RunId, project.ProjectId, result.Cursor, result.AuthoritySequenceBoundary);
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    logger.LogError(exception, "Platform monitoring projection scope failed; authority commits remain available for replay.");
                 }
             }
 
             if (projects.Length < ScopePageSize) break;
+        }
+    }
+
+    private async Task ProjectScopeAsync(Guid? tenantId, string projectId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        // Dispose the failed scope before the next project can use its own change tracker.
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var service = scope.ServiceProvider.GetRequiredService<IPlatformProjectionService>();
+        var tenantScopeKey = tenantId?.ToString("D") ?? "system";
+        var state = await dbContext.MonitoringProjectionStates.AsNoTracking().SingleOrDefaultAsync(
+            x => x.ProjectionName == PlatformProjectionContract.ProjectionName && x.TenantScopeKey == tenantScopeKey && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId),
+            cancellationToken);
+        var mode = PlatformBackgroundMode.Incremental;
+        if (state?.LastSuccessAt is not null)
+        {
+            // Incremental success advances LastSuccessAt on every poll. Anchor full
+            // reconciliation to completed run history so steady traffic cannot defer it.
+            var completedRuns = dbContext.PlatformBackgroundRuns.AsNoTracking()
+                .Where(run => run.TenantId == tenantId && Memory.Application.ProjectContext.Matches(run.ProjectId, projectId) &&
+                              run.JobType == PlatformProjectionContract.ProjectionName &&
+                              run.Status == PlatformBackgroundRunStatus.Completed && run.CompletedAt != null);
+            var reconciliationAnchor = await completedRuns
+                .Where(run => run.Mode == PlatformBackgroundMode.Full)
+                .MaxAsync(run => run.CompletedAt, cancellationToken);
+            reconciliationAnchor ??= await completedRuns.MinAsync(run => run.CompletedAt, cancellationToken);
+            if (reconciliationAnchor is null || reconciliationAnchor <= now - FullRebuildInterval)
+                mode = PlatformBackgroundMode.Full;
+        }
+
+        var result = await service.RunAsync(new PlatformProjectionRunRequest(tenantId, projectId, mode, ownerId), cancellationToken);
+        if (result.Status == PlatformBackgroundRunStatus.Running)
+        {
+            // A bounded run deliberately yields at a checkpoint. The next poll resumes it
+            // using the persisted cursor and a fresh fenced lease.
+            logger.LogDebug("Platform projection checkpoint {RunId} for {ProjectId} at {Cursor}/{Boundary}.",
+                result.RunId, projectId, result.Cursor, result.AuthoritySequenceBoundary);
         }
     }
 }

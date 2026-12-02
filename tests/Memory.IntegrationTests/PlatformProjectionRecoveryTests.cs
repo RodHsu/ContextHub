@@ -101,6 +101,72 @@ public sealed class PlatformProjectionRecoveryTests(ContainerTestEnvironment env
         (await CountsAsync(project)).Should().Be((6L, 6L, 6L));
     }
 
+    [DockerRequiredTheory]
+    [InlineData(PlatformBackgroundMode.Incremental)]
+    [InlineData(PlatformBackgroundMode.Full)]
+    public async Task Replacement_worker_should_resume_the_durable_checkpoint_after_lease_expiry(PlatformBackgroundMode mode)
+    {
+        const string startingOwner = "projection-before-restart";
+        const string replacementOwner = "projection-after-restart";
+        var project = Project();
+        var clock = new TestClock();
+        var events = (await SeedAsync(project, 5)).OrderBy(item => item.Sequence).ToArray();
+
+        // Each call disposes its database scope. The only checkpoint available to the
+        // replacement worker is the one committed by the starting worker.
+        var first = await RunAsync(project, mode, clock, startingOwner);
+        first.Status.Should().Be(PlatformBackgroundRunStatus.Running);
+        first.Cursor.Should().Be(events[1].Sequence);
+        first.AuthoritySequenceBoundary.Should().Be(events[^1].Sequence);
+        first.Scanned.Should().Be(2);
+        first.CoverageComplete.Should().BeFalse();
+        var later = (await SeedAsync(project, 1)).Single();
+        later.Sequence.Should().BeGreaterThan(first.AuthoritySequenceBoundary);
+
+        await using var verification = environment.GetFactory().Services.CreateAsyncScope();
+        var db = verification.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var checkpoint = await db.PlatformBackgroundRuns.AsNoTracking().SingleAsync(run => run.ProjectId == project);
+        var priorAuditCount = await db.PlatformBackgroundEvents.CountAsync(item => item.RunId == checkpoint.Id);
+        var leaseExpiry = checkpoint.LeaseExpiresAt!.Value;
+        clock.UtcNow = leaseExpiry.AddSeconds(-1);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => RunAsync(project, mode, clock, replacementOwner));
+        var denied = await db.PlatformBackgroundRuns.AsNoTracking().SingleAsync(run => run.ProjectId == project);
+        denied.Id.Should().Be(checkpoint.Id);
+        denied.Cursor.Should().Be(checkpoint.Cursor);
+        denied.OwnerId.Should().Be(startingOwner);
+        denied.LeaseVersion.Should().Be(checkpoint.LeaseVersion);
+        denied.LeaseTokenHash.Should().Be(checkpoint.LeaseTokenHash);
+        (await db.PlatformBackgroundEvents.CountAsync(item => item.RunId == checkpoint.Id)).Should().Be(priorAuditCount);
+        (await CountsAsync(project)).Should().Be((6L, 2L, 2L));
+
+        clock.UtcNow = leaseExpiry.AddSeconds(1);
+        var resumed = await RunAsync(project, mode, clock, replacementOwner);
+        resumed.Status.Should().Be(PlatformBackgroundRunStatus.Running);
+        resumed.RunId.Should().Be(first.RunId);
+        resumed.Generation.Should().Be(first.Generation);
+        resumed.AuthoritySequenceBoundary.Should().Be(first.AuthoritySequenceBoundary);
+        resumed.Cursor.Should().Be(events[3].Sequence);
+        resumed.Scanned.Should().Be(4);
+        resumed.LeaseVersion.Should().Be(first.LeaseVersion + 1);
+        var reclaimed = await db.PlatformBackgroundRuns.AsNoTracking().SingleAsync(run => run.ProjectId == project);
+        reclaimed.OwnerId.Should().Be(replacementOwner);
+        reclaimed.LeaseTokenHash.Should().NotBe(checkpoint.LeaseTokenHash);
+
+        var completed = await RunAsync(project, mode, clock, replacementOwner);
+        completed.RunId.Should().Be(first.RunId);
+        completed.Status.Should().Be(PlatformBackgroundRunStatus.Completed);
+        completed.AuthoritySequenceBoundary.Should().Be(first.AuthoritySequenceBoundary);
+        completed.Scanned.Should().Be(5);
+        completed.CoverageComplete.Should().BeTrue();
+        var eventIds = events.Select(item => item.Id).Append(later.Id).ToArray();
+        var deliveries = await db.PlatformOutboxDeliveries.AsNoTracking()
+            .Where(item => eventIds.Contains(item.OutboxEventId) && item.Consumer == PlatformProjectionContract.ProjectionName)
+            .ToArrayAsync();
+        deliveries.Select(item => item.OutboxEventId).Should().BeEquivalentTo(events.Select(item => item.Id));
+        deliveries.Should().OnlyContain(item => item.Attempt == 1 && item.Status == PlatformOutboxDeliveryStatus.Delivered);
+        (await CountsAsync(project)).Should().Be((6L, 5L, 5L));
+    }
+
     [DockerRequiredFact]
     public async Task Repeated_first_run_failures_should_retain_boundary_until_dead_letter_without_losing_authority()
     {
@@ -130,11 +196,12 @@ public sealed class PlatformProjectionRecoveryTests(ContainerTestEnvironment env
 
     private static string Project() => $"projection-recovery-{Guid.NewGuid():N}";
 
-    private async Task<PlatformProjectionRunResult> RunAsync(string project, PlatformBackgroundMode mode, TestClock clock)
+    private async Task<PlatformProjectionRunResult> RunAsync(
+        string project, PlatformBackgroundMode mode, TestClock clock, string ownerId = "recovery-test-owner")
     {
         await using var scope = environment.GetFactory().Services.CreateAsyncScope();
         var service = new PlatformProjectionService(scope.ServiceProvider.GetRequiredService<MemoryDbContext>(), clock);
-        return await service.RunAsync(new(null, project, mode, "recovery-test-owner", BatchSize: 2), CancellationToken.None);
+        return await service.RunAsync(new(null, project, mode, ownerId, BatchSize: 2), CancellationToken.None);
     }
 
     private async Task<AuthorityOutboxEvent[]> SeedAsync(string project, int count)
