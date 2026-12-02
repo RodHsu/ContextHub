@@ -190,10 +190,8 @@ public sealed class ManagedFileReadService(
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         cancellationToken = operation.Token;
 
-        var eligible = LatestVersions(actor, project).Where(version => version.FileAssetId == fileId &&
-            version.FileAsset!.TenantId == actor.TenantId && version.FileAsset.OwnerUserId == actor.UserId &&
-            version.Lifecycle == FileVersionLifecycle.Ready && !version.NeedsRescan &&
-            version.Classification == FileClassification.Normal && version.SearchProjectionAllowed);
+        var eligible = ManagedFileCanonicalTagAuthority.Eligible(LatestVersions(actor, project).Where(version =>
+            version.FileAssetId == fileId && version.FileAsset!.TenantId == actor.TenantId && version.FileAsset.OwnerUserId == actor.UserId));
         if (!await eligible.AnyAsync(cancellationToken) || !await CanReadMetadataAsync(actor, project, fileId, cancellationToken))
             return null;
 
@@ -269,12 +267,8 @@ public sealed class ManagedFileReadService(
         => await Assets(actor, project).AnyAsync(asset => asset.Id == fileId && asset.Versions.Any(version => version.Lifecycle != FileVersionLifecycle.LogicalDeleted), cancellationToken) &&
            await CanReadMetadataAsync(actor, project, fileId, cancellationToken);
 
-    private async Task<bool> CanReadMetadataAsync(ContextHubRequestActor actor, string project, Guid fileId, CancellationToken cancellationToken)
-    {
-        var result = await foundation.EvaluateAsync(project, actor.UserId?.ToString("D") ?? actor.Username,
-            ["metadata"], "File", fileId.ToString("D"), cancellationToken);
-        return result.Decisions.Count == 1 && result.Decisions[0].Right == "metadata" && result.Decisions[0].Allowed;
-    }
+    private Task<bool> CanReadMetadataAsync(ContextHubRequestActor actor, string project, Guid fileId, CancellationToken cancellationToken)
+        => ManagedFileCanonicalTagAuthority.CanReadMetadataAsync(foundation, actor, project, fileId, cancellationToken);
 
     private static ManagedFileMetadataPage Page(List<ManagedFileInventoryResult> rows, int limit, int offset)
         => new(rows.Take(limit).ToArray(), limit, offset, rows.Count > limit);

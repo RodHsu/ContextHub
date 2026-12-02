@@ -90,6 +90,7 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
     public DbSet<FileProfile> FileProfiles => Set<FileProfile>();
     public DbSet<FileRepresentation> FileRepresentations => Set<FileRepresentation>();
     public DbSet<FileAccessEvent> FileAccessEvents => Set<FileAccessEvent>();
+    public DbSet<ManagedFileCanonicalTagAssignmentAudit> ManagedFileCanonicalTagAssignmentAudits => Set<ManagedFileCanonicalTagAssignmentAudit>();
     public DbSet<FileSecurityFinding> FileSecurityFindings => Set<FileSecurityFinding>();
     public DbSet<FileSearchProjection> FileSearchProjections => Set<FileSearchProjection>();
     public DbSet<FileDeletionRecord> FileDeletionRecords => Set<FileDeletionRecord>();
@@ -2156,6 +2157,27 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
             entity.Property(x => x.ReasonCode).HasColumnName("reason_code");
             entity.Property(x => x.CreatedAt).HasColumnName("created_at");
             entity.HasIndex(x => new { x.TenantId, x.ProjectId, x.FileAssetId, x.CreatedAt });
+        });
+        modelBuilder.Entity<ManagedFileCanonicalTagAssignmentAudit>(entity =>
+        {
+            entity.ToTable("file_canonical_tag_assignment_audits");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.TenantId).HasColumnName("tenant_id");
+            entity.Property(x => x.ActorUserId).HasColumnName("actor_user_id");
+            entity.Property(x => x.ProjectId).HasColumnName("project_id");
+            entity.Property(x => x.ProjectKey).HasColumnName("project_key").UseCollation("C");
+            entity.Property(x => x.FileId).HasColumnName("file_id");
+            entity.Property(x => x.FileVersionId).HasColumnName("file_version_id");
+            entity.Property(x => x.ClassificationRevision).HasColumnName("classification_revision");
+            entity.Property(x => x.DefinitionId).HasColumnName("definition_id");
+            entity.Property(x => x.BindingId).HasColumnName("binding_id");
+            entity.Property(x => x.RequestId).HasColumnName("request_id").UseCollation("C");
+            entity.Property(x => x.PreviousDefinitionRevision).HasColumnName("previous_definition_revision");
+            entity.Property(x => x.DefinitionRevision).HasColumnName("definition_revision");
+            entity.Property(x => x.AssignedAt).HasColumnName("assigned_at");
+            entity.HasIndex(x => new { x.TenantId, x.ActorUserId, x.ProjectKey, x.RequestId }).IsUnique();
+            entity.HasIndex(x => x.BindingId).IsUnique();
         });
         modelBuilder.Entity<FileSecurityFinding>(entity =>
         {

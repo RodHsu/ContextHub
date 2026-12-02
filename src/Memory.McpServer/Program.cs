@@ -2242,6 +2242,7 @@ files.MapLogicalFileDownloadEndpoints(requireAuthentication);
 files.MapManagedFileUploadAdmission(requireAuthentication);
 files.RequireAuthIfEnabled(requireAuthentication);
 files.MapFileMetadataReadEndpoints(requireAuthentication);
+files.MapFileCanonicalTagAssignmentEndpoints(requireAuthentication);
 files.MapFileDisclosureReadEndpoints(requireAuthentication);
 files.MapGet(string.Empty, async (string projectId, int? limit, IManagedFileService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.ListAsync(projectId, limit ?? 50, cancellationToken)))
