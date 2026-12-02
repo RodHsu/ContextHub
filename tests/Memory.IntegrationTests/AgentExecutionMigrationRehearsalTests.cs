@@ -9,6 +9,78 @@ namespace Memory.IntegrationTests;
 public sealed class AgentExecutionMigrationRehearsalTests
 {
     [DockerRequiredFact]
+    public async Task Recent_background_run_index_rejects_catalog_drift_and_replays_without_changing_history()
+    {
+        await using var postgres = new PostgreSqlBuilder("pgvector/pgvector:pg17")
+            .WithPortBinding(5432, true).WithDatabase("contexthub")
+            .WithUsername("contexthub").WithPassword("ContextHub_TestFixture_Only").Build();
+        await postgres.StartAsync();
+        await using var connection = new NpgsqlConnection(postgres.GetConnectionString());
+        await connection.OpenAsync();
+        var migrations = ReadMigrations();
+        await ApplyThroughAsync(connection, migrations, "068_canonical_tag_merge_receipts.sql");
+        var tenant = Guid.NewGuid();
+        await ExecuteAsync(connection, """
+            INSERT INTO authority.background_runs
+                (id, tenant_id, project_id, job_type, scope_key, mode, status, eligible_at, created_at, updated_at)
+            SELECT md5('recent-run-index:' || item::text)::uuid,
+                   CASE WHEN item = 50 THEN @other_tenant ELSE @tenant END,
+                   CASE WHEN item = 49 THEN 'Other' WHEN item % 2 = 0 THEN 'ContextHub' ELSE 'contexthub' END,
+                   'Rehearsal', 'fixture', 'Incremental', 'Completed', now(), now(),
+                   timestamptz '2026-01-01 00:00:00+00' + item * interval '1 second'
+            FROM generate_series(1, 50) AS item;
+            """, new NpgsqlParameter<Guid>("tenant", tenant), new NpgsqlParameter<Guid>("other_tenant", Guid.NewGuid()));
+        const string recentHistory = """
+            SELECT string_agg(id::text, ',' ORDER BY updated_at DESC) FROM (
+                SELECT id, updated_at FROM authority.background_runs
+                WHERE tenant_id = @tenant AND public.project_identity_equals(project_id, 'ContextHub')
+                ORDER BY updated_at DESC LIMIT 40
+            ) AS recent;
+            """;
+        var before = await ScalarAsync<string>(connection, recentHistory, new NpgsqlParameter<Guid>("tenant", tenant));
+        before.Split(',').Should().HaveCount(40);
+
+        await ExecuteAsync(connection,
+            "CREATE INDEX pi1_background_runs_recent_scope ON authority.background_runs (updated_at);");
+        var migrate = () => ApplyRemainingAsync(connection, migrations);
+        (await migrate.Should().ThrowAsync<PostgresException>()).Which.SqlState.Should().Be(PostgresErrorCodes.DuplicateTable);
+        const string receiptCount = "SELECT count(*) FROM schema_migrations WHERE name = '069_background_runs_recent_scope.sql';";
+        (await ScalarAsync<long>(connection, receiptCount)).Should().Be(0);
+        (await ScalarAsync<string>(connection,
+            "SELECT pg_get_indexdef('authority.pi1_background_runs_recent_scope'::regclass);")).Should().EndWith("(updated_at)");
+
+        await ExecuteAsync(connection, "DROP INDEX authority.pi1_background_runs_recent_scope;");
+        await migrate();
+        await migrate();
+
+        (await ScalarAsync<long>(connection, receiptCount)).Should().Be(1);
+        (await ScalarAsync<bool>(connection, """
+            SELECT COALESCE((
+                SELECT access_method.amname = 'btree' AND NOT idx.indisunique AND idx.indisvalid AND idx.indisready AND idx.indislive
+                    AND idx.indnkeyatts = 3 AND idx.indnatts = 3 AND idx.indpred IS NULL AND idx.indexprs IS NOT NULL
+                    AND pg_get_indexdef(idx.indexrelid, 1, false) = 'tenant_id'
+                    AND pg_get_indexdef(idx.indexrelid, 2, false) IN ('project_identity_key(project_id)', 'public.project_identity_key(project_id)')
+                    AND pg_get_indexdef(idx.indexrelid, 3, false) = 'updated_at'
+                    AND idx.indoption[0] = 0 AND idx.indoption[1] = 0 AND (idx.indoption[2] & 1) = 1
+                    AND EXISTS (SELECT 1 FROM pg_depend dep
+                        WHERE dep.classid = 'pg_class'::regclass AND dep.objid = idx.indexrelid
+                            AND dep.refclassid = 'pg_proc'::regclass AND dep.refobjid = 'public.project_identity_key(text)'::regprocedure)
+                FROM pg_index idx
+                JOIN pg_class cls ON cls.oid = idx.indexrelid
+                JOIN pg_am access_method ON access_method.oid = cls.relam
+                WHERE idx.indrelid = 'authority.background_runs'::regclass
+                    AND idx.indexrelid = 'authority.pi1_background_runs_recent_scope'::regclass
+            ), false);
+            """)).Should().BeTrue();
+        (await ScalarAsync<bool>(connection, """
+            SELECT to_regclass('authority.ix_background_runs_scope') IS NOT NULL
+                AND to_regclass('authority.pi1_background_runs_active_identity') IS NOT NULL;
+            """)).Should().BeTrue();
+        (await ScalarAsync<string>(connection, recentHistory, new NpgsqlParameter<Guid>("tenant", tenant))).Should().Be(before);
+        (await ScalarAsync<long>(connection, "SELECT count(*) FROM authority.background_runs;")).Should().Be(50);
+    }
+
+    [DockerRequiredFact]
     public async Task Generated_summary_alias_collision_and_inconsistent_reference_fail_migration_without_merging()
     {
         await using var postgres = new PostgreSqlBuilder("pgvector/pgvector:pg17")
