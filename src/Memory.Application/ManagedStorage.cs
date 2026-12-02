@@ -448,9 +448,8 @@ public sealed class ManagedTransferService(
                     var read = await ReadStoredChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk),
                         buffer.AsMemory(0, chunk.CiphertextLength), transactionToken);
                     if (read != chunk.CiphertextLength || !FixedEquals(chunk.CiphertextSha256, Convert.ToHexString(SHA256.HashData(buffer.AsSpan(0, read))).ToLowerInvariant()))
-                        throw new CryptographicException("Managed object integrity validation failed.");
-                    using var aes = new AesGcm(dek, TagBytes);
-                    aes.Decrypt(chunk.Nonce, buffer.AsSpan(0, read), chunk.AuthenticationTag, plaintext.AsSpan(0, chunk.PlaintextLength), BuildAad(managedObject, index, chunk.PlaintextLength));
+                        throw new ManagedObjectContentIntegrityException();
+                    DecryptStoredChunk(managedObject, chunk, dek, buffer.AsSpan(0, read), plaintext.AsSpan(0, chunk.PlaintextLength));
                     var chunkStart = chunk.PlaintextOffset;
                     var copyStart = Math.Max(request.Offset, chunkStart);
                     var copyEnd = Math.Min(end, chunkStart + chunk.PlaintextLength);
@@ -673,10 +672,9 @@ public sealed class ManagedTransferService(
                 if (read != chunk.CiphertextLength || !FixedEquals(chunk.CiphertextSha256, Convert.ToHexString(SHA256.HashData(ciphertext.AsSpan(0, read))).ToLowerInvariant()))
                 {
                     managedObject.State = ManagedObjectState.Corrupt;
-                    throw new CryptographicException("Managed object integrity validation failed while finalizing upload.");
+                    throw new ManagedObjectContentIntegrityException();
                 }
-                using var aes = new AesGcm(dek, TagBytes);
-                aes.Decrypt(chunk.Nonce, ciphertext.AsSpan(0, read), chunk.AuthenticationTag, plaintext.AsSpan(0, chunk.PlaintextLength), BuildAad(managedObject, chunk.ChunkIndex, chunk.PlaintextLength));
+                DecryptStoredChunk(managedObject, chunk, dek, ciphertext.AsSpan(0, read), plaintext.AsSpan(0, chunk.PlaintextLength));
                 hash.AppendData(plaintext.AsSpan(0, chunk.PlaintextLength));
                 CryptographicOperations.ZeroMemory(plaintext.AsSpan(0, chunk.PlaintextLength));
             }
@@ -689,6 +687,21 @@ public sealed class ManagedTransferService(
             CryptographicOperations.ZeroMemory(plaintext);
             ArrayPool<byte>.Shared.Return(ciphertext);
             ArrayPool<byte>.Shared.Return(plaintext);
+        }
+    }
+
+    private static void DecryptStoredChunk(
+        ManagedObject managedObject, ManagedObjectChunk chunk, ReadOnlySpan<byte> dek, ReadOnlySpan<byte> ciphertext, Span<byte> plaintext)
+    {
+        using var aes = new AesGcm(dek, TagBytes);
+        try
+        {
+            aes.Decrypt(chunk.Nonce, ciphertext, chunk.AuthenticationTag, plaintext,
+                BuildAad(managedObject, chunk.ChunkIndex, chunk.PlaintextLength));
+        }
+        catch (AuthenticationTagMismatchException)
+        {
+            throw new ManagedObjectContentIntegrityException();
         }
     }
 

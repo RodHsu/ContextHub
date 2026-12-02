@@ -177,7 +177,7 @@ public sealed class FileSystemManagedObjectStore(IOptions<ManagedObjectStorageOp
                 if (read == 0) break;
                 total += read;
             }
-            if (stream.ReadByte() != -1) throw new CryptographicException("Managed object chunk exceeds its authenticated metadata boundary.");
+            if (stream.ReadByte() != -1) throw new ManagedObjectContentIntegrityException();
             return total;
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)

@@ -173,6 +173,20 @@ public sealed class ManagedStorageWorkflowTests(ContainerTestEnvironment environ
             }
             await AssertUploadUnchangedAsync();
 
+            var savedCiphertext = await File.ReadAllBytesAsync(chunkPath);
+            var incorrectCiphertext = savedCiphertext.ToArray();
+            incorrectCiphertext[0] ^= 1;
+            await File.WriteAllBytesAsync(chunkPath, incorrectCiphertext);
+            try
+            {
+                await complete.Should().ThrowExactlyAsync<ManagedObjectContentIntegrityException>();
+            }
+            finally
+            {
+                await File.WriteAllBytesAsync(chunkPath, savedCiphertext);
+            }
+            await AssertUploadUnchangedAsync();
+
             var completed = await service.CompleteUploadAsync(upload.SessionId, upload.Capability, revision, "complete", CancellationToken.None);
             var replayedCompletion = await service.CompleteUploadAsync(upload.SessionId, upload.Capability, revision, "complete", CancellationToken.None);
             replayedCompletion.Should().Be(completed with { Replayed = true });
@@ -232,7 +246,7 @@ public sealed class ManagedStorageWorkflowTests(ContainerTestEnvironment environ
             await using var sink = new MemoryStream();
             var tamperRead = () => service.CopyRangeAsync(new ManagedRangeReadRequest(
                 tampered.SessionId, tampered.Capability, tampered.Revision, "range-tamper", 0, 1024), sink, CancellationToken.None);
-            await tamperRead.Should().ThrowAsync<CryptographicException>();
+            await tamperRead.Should().ThrowExactlyAsync<ManagedObjectContentIntegrityException>();
 
             transferSettings.MaxBytesPerSecond = 64 * 1024;
             var rateLimited = await service.CreateUploadAsync(new CreateManagedUploadRequest(

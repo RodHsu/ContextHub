@@ -103,7 +103,7 @@ public sealed class ManagedStorageSecurityTests
 
             await store.PutChunkAsync(storageId, 0, new byte[2], CancellationToken.None);
             var oversized = () => store.ReadChunkAsync(storageId, 0, destination, CancellationToken.None);
-            await oversized.Should().ThrowExactlyAsync<CryptographicException>();
+            await oversized.Should().ThrowExactlyAsync<ManagedObjectContentIntegrityException>();
 
             var token = new CancellationToken(canceled: true);
             var canceled = () => unavailableStore.ReadChunkAsync(storageId, 0, destination, token);
@@ -677,8 +677,22 @@ public sealed class ManagedStorageSecurityTests
         missing.Which.InnerException.Should().BeNull();
 
         fixture.Store.Fault = null;
-        fixture.Object.Chunks.Single().CiphertextSha256 = new string('0', 64);
+        var chunk = fixture.Object.Chunks.Single();
+        var expectedHash = chunk.CiphertextSha256;
+        chunk.CiphertextSha256 = new string('0', 64);
+        var integrityFailure = await action.Should().ThrowExactlyAsync<ManagedObjectContentIntegrityException>();
+        integrityFailure.Which.InnerException.Should().BeNull();
+        chunk.CiphertextSha256 = expectedHash;
+
+        chunk.AuthenticationTag[0] ^= 1;
+        await action.Should().ThrowExactlyAsync<ManagedObjectContentIntegrityException>();
+        chunk.AuthenticationTag[0] ^= 1;
+
+        var readsBeforeInvalidKey = fixture.Store.Reads;
+        fixture.Object.WrapTag[0] ^= 1;
         await action.Should().ThrowExactlyAsync<CryptographicException>();
+        fixture.Object.WrapTag[0] ^= 1;
+        fixture.Store.Reads.Should().Be(readsBeforeInvalidKey);
 
         using var cancellation = new CancellationTokenSource();
         await cancellation.CancelAsync();
