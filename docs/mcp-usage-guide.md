@@ -204,6 +204,8 @@ Each server admits up to four concurrent inline reads and limits valid requests 
 actor and 120 per tenant in a one-minute window. Transfer records count bytes read from
 storage. The client receives content after the whole-version digest is verified.
 
+`memory_search` accepts an optional `canonicalTag` in both MCP catalogs. The REST equivalent is `GET /api/memories/search?query=...&canonicalTag=...`. Supply an exact canonical name or alias. Merged tags resolve to their current canonical tag. Tagged searches return current knowledge items with an active tag binding, under the existing project and item access rules.
+
 ## Common Tools
 
 | Tool | Use When |

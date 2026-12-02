@@ -1007,7 +1007,12 @@ public sealed class McpProtocolTests(ContainerTestEnvironment environment) : ICl
 
         tools.Should().NotBeEmpty();
         tools.Select(x => x.ProtocolTool.Name).Should().Contain("describe_context_hub");
-        tools.Select(x => x.ProtocolTool.Name).Should().Contain("memory_search");
+        var searchInput = tools.Single(x => x.ProtocolTool.Name == "memory_search").ProtocolTool.InputSchema;
+        searchInput.GetProperty("properties").TryGetProperty("canonicalTag", out _).Should().BeTrue();
+        if (searchInput.TryGetProperty("required", out var searchRequired))
+        {
+            searchRequired.EnumerateArray().Select(field => field.GetString()).Should().NotContain("canonicalTag");
+        }
         tools.Select(x => x.ProtocolTool.Name).Should().Contain("user_preference_upsert");
     }
 

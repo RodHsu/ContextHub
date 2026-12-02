@@ -68,6 +68,7 @@ public sealed class MemoryMcpTools(
         IReadOnlyList<string>? includedProjectIds = null,
         MemoryQueryMode queryMode = MemoryQueryMode.CurrentOnly,
         bool useSummaryLayer = false,
+        [Description("Optional exact canonical tag name or alias for current knowledge items.")] string? canonicalTag = null,
         CancellationToken cancellationToken = default)
         => memoryService.SearchAsync(
             new MemorySearchRequest(
@@ -78,7 +79,8 @@ public sealed class MemoryMcpTools(
                 includedProjectIds,
                 queryMode,
                 useSummaryLayer,
-                new RetrievalTelemetryContext("memory_search", "mcp", "ad hoc retrieval")),
+                new RetrievalTelemetryContext("memory_search", "mcp", "ad hoc retrieval"),
+                canonicalTag),
             cancellationToken);
 
     [McpServerTool(UseStructuredContent = true), Description("Get a single memory item by id.")]

@@ -4897,6 +4897,12 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
             .ToArray();
         var searchTool = listedTools.EnumerateArray()
             .Single(tool => tool.GetProperty("name").GetString() == "memory_search");
+        var searchInput = searchTool.GetProperty("inputSchema");
+        searchInput.GetProperty("properties").TryGetProperty("canonicalTag", out _).Should().BeTrue();
+        if (searchInput.TryGetProperty("required", out var searchRequired))
+        {
+            searchRequired.EnumerateArray().Select(field => field.GetString()).Should().NotContain("canonicalTag");
+        }
         searchTool.TryGetProperty("outputSchema", out var searchOutputSchema).Should().BeTrue();
         searchOutputSchema.ValueKind.Should().Be(JsonValueKind.Object);
         listedToolNames.Should().BeEquivalentTo(ChatGptGatewayToolCatalog.PublishedToolNames);
