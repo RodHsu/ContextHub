@@ -5,7 +5,9 @@ using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 
 namespace Memory.IntegrationTests;
 
@@ -89,17 +91,78 @@ public sealed class PlatformProjectionSchedulerTests(ContainerTestEnvironment en
         (await verificationDb.PlatformOutboxDeliveries.CountAsync(item => events.Contains(item.OutboxEventId))).Should().Be(2);
     }
 
-    private async Task<PlatformBackgroundRun> RunScheduledPassAsync(string project, Guid previousRunId)
+    [DockerRequiredFact]
+    public async Task Scheduled_pass_should_project_later_scope_when_earlier_scope_fails()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var fixtureId = Guid.NewGuid().ToString("N");
+        var failing = Event($"scheduler-a-{fixtureId}");
+        var healthy = Event($"scheduler-b-{fixtureId}");
+        var triggerName = $"test_scheduler_failure_{fixtureId}";
+        var failureMessage = $"Synthetic scheduler failure {fixtureId}";
+        var services = environment.GetFactory().Services;
+        await using (var setup = services.CreateAsyncScope())
+        {
+            var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            db.AuthorityOutboxEvents.AddRange(failing, healthy);
+            await db.SaveChangesAsync();
+        }
+
+        var source = services.GetRequiredService<NpgsqlDataSource>();
+        // The trigger applies only to this fixture's generated project.
+        await using (var install = source.CreateCommand($$"""
+            CREATE FUNCTION monitoring.{{triggerName}}() RETURNS trigger LANGUAGE plpgsql AS $body$
+            BEGIN
+                IF NEW.project_id = '{{failing.ProjectId}}' THEN RAISE EXCEPTION '{{failureMessage}}'; END IF;
+                RETURN NEW;
+            END $body$;
+            CREATE TRIGGER {{triggerName}} BEFORE INSERT ON monitoring.activity_projections
+            FOR EACH ROW EXECUTE FUNCTION monitoring.{{triggerName}}();
+            """))
+            await install.ExecuteNonQueryAsync();
+
+        try
+        {
+            var logger = new PassFailureObserver(failureMessage);
+            var healthyRun = await RunScheduledPassAsync(healthy.ProjectId, Guid.Empty, logger);
+            logger.AbortedPass.Should().BeFalse("the later scope must run in the same poll as the failure");
+            healthyRun.CoverageComplete.Should().BeTrue();
+            healthyRun.ScannedCount.Should().Be(1);
+            await using var verification = services.CreateAsyncScope();
+            var db = verification.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var failedRun = await db.PlatformBackgroundRuns.AsNoTracking().SingleAsync(run => run.ProjectId == failing.ProjectId);
+            failedRun.Status.Should().Be(PlatformBackgroundRunStatus.RetryScheduled);
+            failedRun.AuthoritySequenceBoundary.Should().Be(failing.Sequence);
+            failedRun.ScannedCount.Should().Be(0);
+            var eventIds = new[] { failing.Id, healthy.Id };
+            var authority = await db.AuthorityOutboxEvents.AsNoTracking().CountAsync(item => eventIds.Contains(item.Id));
+            var projections = await db.MonitoringActivityProjections.AsNoTracking()
+                .Where(item => eventIds.Contains(item.OutboxEventId)).Select(item => item.OutboxEventId).ToArrayAsync();
+            var deliveries = await db.PlatformOutboxDeliveries.AsNoTracking()
+                .Where(item => eventIds.Contains(item.OutboxEventId)).Select(item => item.OutboxEventId).ToArrayAsync();
+            authority.Should().Be(2);
+            projections.Should().Equal(healthy.Id);
+            deliveries.Should().Equal(healthy.Id);
+        }
+        finally
+        {
+            await using var remove = source.CreateCommand($"DROP TRIGGER IF EXISTS {triggerName} ON monitoring.activity_projections; DROP FUNCTION IF EXISTS monitoring.{triggerName}();");
+            await remove.ExecuteNonQueryAsync();
+        }
+    }
+
+    private async Task<PlatformBackgroundRun> RunScheduledPassAsync(string project, Guid previousRunId, PassFailureObserver? observer = null)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         using var worker = new PlatformProjectionHostedService(
             environment.GetFactory().Services.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<PlatformProjectionHostedService>.Instance);
+            observer is null ? NullLogger<PlatformProjectionHostedService>.Instance : observer);
         try
         {
             await worker.StartAsync(timeout.Token);
             while (true)
             {
+                // A later poll could skip the failed scope during its retry delay.
+                Assert.False(observer?.AbortedPass == true, "the projection failure aborted the poll");
                 await using var scope = environment.GetFactory().Services.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
                 var run = await db.PlatformBackgroundRuns.AsNoTracking().SingleOrDefaultAsync(
@@ -133,6 +196,28 @@ public sealed class PlatformProjectionSchedulerTests(ContainerTestEnvironment en
         public DockerRequiredTheoryAttribute()
         {
             if (!DockerTestGate.Current.IsAvailable) Skip = DockerTestGate.Current.Reason;
+        }
+    }
+
+    private sealed class PassFailureObserver(string failureMessage) : ILogger<PlatformProjectionHostedService>
+    {
+        private int abortedPass;
+
+        public bool AbortedPass => Volatile.Read(ref abortedPass) != 0;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Error &&
+                exception?.GetBaseException() is PostgresException databaseError &&
+                databaseError.MessageText == failureMessage &&
+                formatter(state, exception) == "Platform monitoring projection pass failed; authority commits remain available for replay.")
+            {
+                Interlocked.Exchange(ref abortedPass, 1);
+            }
         }
     }
 }
