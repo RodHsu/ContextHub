@@ -204,6 +204,71 @@ public sealed class SkillCanonicalTagPanelTests
     }
 
     [Fact]
+    public async Task Initial_candidate_read_failure_can_retry_the_same_skill_and_project()
+    {
+        var skill = Guid.NewGuid();
+        var requests = new List<(Guid Skill, string Project, int Offset)>();
+        await using var fixture = new Fixture(
+            (id, project, offset, _) => Task.FromResult<SkillCanonicalTagBindingsResult?>(Page(id, project, offset)),
+            (id, project, offset, _) =>
+            {
+                requests.Add((id, project, offset));
+                return requests.Count == 1
+                    ? Task.FromException<SkillCanonicalTagCandidatesResult?>(new HttpRequestException("Synthetic outage", null, HttpStatusCode.ServiceUnavailable))
+                    : Task.FromResult<SkillCanonicalTagCandidatesResult?>(new(id, project, offset, false, [new(Guid.NewGuid(), "Recovered tag", 7)]));
+            });
+        await fixture.Renderer.MountAsync<SkillCanonicalTagAssignmentPanel>(AssignmentParameters(skill, "one", fixture.Authentication.Account));
+
+        HasText(fixture.Renderer, "目前無法讀取可綁定的標籤。").Should().BeTrue();
+        Button(fixture.Renderer, "綁定標籤").Disabled.Should().BeTrue();
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "查詢"), "onclick", new MouseEventArgs());
+
+        requests.Should().Equal((skill, "one", 0), (skill, "one", 0));
+        HasText(fixture.Renderer, "Recovered tag").Should().BeTrue();
+        HasText(fixture.Renderer, "目前無法讀取可綁定的標籤。").Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task Unavailable_candidate_surface_does_not_offer_assignment(HttpStatusCode status)
+    {
+        var skill = Guid.NewGuid();
+        await using var fixture = new Fixture(
+            (id, project, offset, _) => Task.FromResult<SkillCanonicalTagBindingsResult?>(Page(id, project, offset)),
+            (_, _, _, _) => status == HttpStatusCode.NotFound
+                ? Task.FromResult<SkillCanonicalTagCandidatesResult?>(null)
+                : Task.FromException<SkillCanonicalTagCandidatesResult?>(new HttpRequestException("Synthetic forbidden", null, status)));
+        await fixture.Renderer.MountAsync<SkillCanonicalTagAssignmentPanel>(AssignmentParameters(skill, "one", fixture.Authentication.Account));
+
+        HasText(fixture.Renderer, "新增標籤綁定").Should().BeFalse();
+        HasText(fixture.Renderer, "目前無法讀取可綁定的標籤。").Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Forbidden_candidate_refresh_keeps_the_confirmed_assignment_notice()
+    {
+        var skill = Guid.NewGuid();
+        var definition = Guid.NewGuid();
+        var confirmed = 0;
+        await using var fixture = new Fixture(
+            (id, project, offset, _) => Task.FromResult<SkillCanonicalTagBindingsResult?>(Page(id, project, offset)),
+            (id, project, offset, _) => confirmed == 0
+                ? Task.FromResult<SkillCanonicalTagCandidatesResult?>(new(id, project, offset, false, [new(definition, "Eligible tag", 7)]))
+                : Task.FromException<SkillCanonicalTagCandidatesResult?>(new HttpRequestException("Synthetic forbidden", null, HttpStatusCode.Forbidden)),
+            (request, _) => Task.FromResult(new SkillCanonicalTagAssignmentReceipt(Guid.NewGuid(), request.SkillId, request.ProjectId,
+                request.DefinitionId, Guid.NewGuid(), request.RequestId, request.ExpectedDefinitionRevision,
+                request.ExpectedDefinitionRevision + 1, DateTimeOffset.UnixEpoch)));
+        await fixture.Renderer.MountAsync<SkillCanonicalTagAssignmentPanel>(AssignmentParameters(skill, "one", fixture.Authentication.Account, () => confirmed++));
+        await SelectTagAsync(fixture.Renderer, definition);
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "綁定標籤"), "onclick", new MouseEventArgs());
+
+        confirmed.Should().Be(1);
+        HasText(fixture.Renderer, "標籤已綁定。").Should().BeTrue();
+        HasText(fixture.Renderer, "新增標籤綁定").Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Unconfirmed_assignment_reuses_the_exact_original_request()
     {
         var skill = Guid.NewGuid();

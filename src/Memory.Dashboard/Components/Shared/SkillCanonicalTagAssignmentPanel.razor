@@ -3,9 +3,9 @@
 @inject IContextHubApiClient ApiClient
 @inject AuthenticationStateProvider Authentication
 
-@if (_wasAvailable)
+@if (_wasAvailable || _candidateReadFailed)
 {
-    <section class="subpanel" aria-label="新增標籤綁定">
+    <section class="subpanel" aria-label="新增標籤綁定" aria-busy="@(_loading ? "true" : "false")">
         <div class="subpanel-title">新增標籤綁定</div>
         <div class="detail-actions">
             <label class="dashboard-scope-field">
@@ -44,9 +44,9 @@
         {
             <button type="button" class="primary-button" disabled="@(!CanChoose || _selectedId == Guid.Empty)" @onclick="AssignAsync">綁定標籤</button>
         }
-        <p role="status">@StatusMessage</p>
     </section>
 }
+<span role="status">@StatusMessage</span>
 
 @code {
     [Parameter, EditorRequired] public Guid SkillId { get; set; }
@@ -65,12 +65,13 @@
     private string _notice = string.Empty;
     private DashboardExportAccount _account = default!;
     private bool _wasAvailable;
+    private bool _candidateReadFailed;
     private bool _loading;
     private bool _saving;
     private bool _disposed;
 
     private bool CanChoose => !_loading && !_saving && _pending is null;
-    private string StatusMessage => _saving ? "正在處理標籤綁定。" : _loading ? "正在讀取可綁定的標籤。" :
+    private string StatusMessage => _saving ? "正在處理標籤綁定。" : _loading ? string.Empty :
         _notice.Length > 0 ? _notice : _page is { Items.Count: 0 } ? "目前沒有符合條件的標籤。" : string.Empty;
 
     protected override Task OnInitializedAsync()
@@ -101,18 +102,35 @@
 
             _page = page is { Items: not null } && page.SkillId == SkillId && page.Offset == offset &&
                 ProjectContext.Matches(page.ProjectId, ProjectId) ? page : null;
+            _candidateReadFailed = false;
             _wasAvailable |= _page is not null;
             if (_page is null && _wasAvailable && _notice.Length == 0)
                 _notice = "目前無法讀取可綁定的標籤。";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (UnauthorizedAccessException) { ClearAccountState(); }
+        catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            var notice = keepNotice && error.StatusCode == HttpStatusCode.Forbidden ? _notice : string.Empty;
+            ClearAccountState();
+            if (notice.Length > 0 && !_disposed)
+            {
+                try
+                {
+                    await account.EnsureCurrentAsync(Authentication);
+                    if (!_disposed && Account == account)
+                        _notice = notice;
+                }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
         catch (Exception)
         {
             if (!_disposed)
             {
                 _page = null;
-                if (_wasAvailable && _notice.Length == 0)
+                _candidateReadFailed = true;
+                if (_notice.Length == 0)
                     _notice = "目前無法讀取可綁定的標籤。";
             }
         }
@@ -192,6 +210,7 @@
         _pending = null;
         _selectedId = Guid.Empty;
         _wasAvailable = false;
+        _candidateReadFailed = false;
         _notice = string.Empty;
     }
 
