@@ -227,12 +227,15 @@ public sealed class DashboardQueryService(
             transferQuery = transferQuery.Where(item => Memory.Application.ProjectContext.Matches(item.ProjectId, normalizedProjectId));
         }
 
-        var authorityEventCount = await authorityQuery.LongCountAsync(cancellationToken);
-        var authority = new DashboardAuthorityStateResult(
-            authorityEventCount,
-            await authorityQuery.Select(item => (long?)item.Sequence).MaxAsync(cancellationToken) ?? 0,
-            await authorityQuery.LongCountAsync(item => item.SecurityCritical, cancellationToken),
-            await authorityQuery.Select(item => (DateTimeOffset?)item.OccurredAt).MaxAsync(cancellationToken));
+        var authority = await authorityQuery
+            .GroupBy(_ => 1)
+            .Select(group => new DashboardAuthorityStateResult(
+                group.LongCount(),
+                group.Max(item => item.Sequence),
+                group.LongCount(item => item.SecurityCritical),
+                group.Max(item => item.OccurredAt),
+                true))
+            .SingleOrDefaultAsync(cancellationToken) ?? new DashboardAuthorityStateResult(0, 0, 0, null);
 
         var storedProjectionStates = await projectionQuery
             .OrderByDescending(item => item.UpdatedAt)
