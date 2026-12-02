@@ -2129,6 +2129,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
               "Dashboard UI test project information.",
               DateTimeOffset.UtcNow));
 
+    public Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(
+        bool includeInactive, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetProjectInformationProjectsAsync(includeInactive, cancellationToken);
+
     public Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(bool includeInactive, CancellationToken cancellationToken)
     {
         IReadOnlyList<ProjectInformationListItem> projects =
