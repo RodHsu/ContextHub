@@ -122,6 +122,7 @@ public static class DependencyInjection
             services.AddSingleton<IManagedCiphertextAuditStateStore, ManagedCiphertextAuditStateStore>();
             services.AddHostedService<ManagedCiphertextAuditHostedService>();
             services.AddHostedService<ManagedFileReconciliationHostedService>();
+            services.AddHostedService<CanonicalTagReconciliationHostedService>();
             services.AddHostedService<SecretReconciliationHostedService>();
         }
         services.AddSingleton<ISkillMaterializationStore, FileSystemSkillMaterializationStore>();
