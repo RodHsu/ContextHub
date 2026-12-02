@@ -19,7 +19,8 @@ public sealed class ProjectionFreshnessAcceptanceTests(ContainerTestEnvironment 
         var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
         var owner = await db.TenantUsers.AsNoTracking().SingleAsync(x => x.Username == "contract-test-admin");
         var project = "freshness-" + Guid.NewGuid().ToString("N");
-        var first = Event(project);
+        var now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var first = Event(project, owner.TenantId, now, critical: false);
         db.AuthorityOutboxEvents.Add(first);
         await db.SaveChangesAsync();
         var state = new MonitoringProjectionState
@@ -38,14 +39,17 @@ public sealed class ProjectionFreshnessAcceptanceTests(ContainerTestEnvironment 
         await db.SaveChangesAsync();
         using var client = factory.CreateClient();
         var uri = "/api/dashboard/operations?projectId=" + project;
-        var current = (await client.GetFromJsonAsync<DashboardOperationsResult>(uri))!.Projections.Single();
+        var initial = (await client.GetFromJsonAsync<DashboardOperationsResult>(uri))!;
+        initial.Authority.Should().Be(new DashboardAuthorityStateResult(1, first.Sequence, 0, now));
+        var current = initial.Projections.Single();
         current.IsStale.Should().BeFalse();
         current.Lag.Should().Be(0);
-        var pending = Event(project.ToUpperInvariant());
+        var pending = Event(project.ToUpperInvariant(), owner.TenantId, now.AddSeconds(-1), critical: true);
         db.AuthorityOutboxEvents.Add(pending);
         await db.SaveChangesAsync();
-        var unrelated = Event(project + "-unrelated");
-        db.AuthorityOutboxEvents.Add(unrelated);
+        var unrelated = Event(project + "-unrelated", owner.TenantId, now.AddSeconds(1), critical: true);
+        var otherTenant = Event(project, Guid.NewGuid(), now.AddSeconds(2), critical: true);
+        db.AuthorityOutboxEvents.AddRange(unrelated, otherTenant);
         await db.SaveChangesAsync();
         unrelated.Sequence.Should().BeGreaterThan(pending.Sequence);
         var result = (await client.GetFromJsonAsync<DashboardOperationsResult>(uri))!;
@@ -55,17 +59,20 @@ public sealed class ProjectionFreshnessAcceptanceTests(ContainerTestEnvironment 
         stale.Cursor.Should().Be(first.Sequence);
         stale.Lag.Should().Be(pending.Sequence - first.Sequence);
         stale.IsStale.Should().BeTrue();
-        result.Authority.LatestSequence.Should().Be(pending.Sequence);
+        result.Authority.Should().Be(new DashboardAuthorityStateResult(2, pending.Sequence, 1, now));
+        var empty = (await client.GetFromJsonAsync<DashboardOperationsResult>(uri + "-absent"))!;
+        empty.Authority.Should().Be(new DashboardAuthorityStateResult(0, 0, 0, null));
 
-        AuthorityOutboxEvent Event(string target) => new()
+        static AuthorityOutboxEvent Event(string target, Guid tenantId, DateTimeOffset occurredAt, bool critical) => new()
         {
-            TenantId = owner.TenantId,
+            TenantId = tenantId,
             ProjectId = target,
             Category = "Authorization",
             AggregateType = "Fixture",
             AggregateId = Guid.NewGuid().ToString("N"),
             EventType = "Added",
-            OccurredAt = DateTimeOffset.UtcNow,
+            OccurredAt = occurredAt,
+            SecurityCritical = critical,
             PayloadJson = "{}"
         };
     }
