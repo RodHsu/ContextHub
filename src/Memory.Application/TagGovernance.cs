@@ -47,7 +47,10 @@ public sealed record CanonicalTagQualityWindow(
     decimal MismatchRate,
     decimal PrecisionProxy,
     IReadOnlyList<string> Signals,
-    bool MeetsGovernanceThreshold);
+    bool MeetsGovernanceThreshold)
+{
+    public string? CanonicalName { get; init; }
+}
 
 public sealed record CanonicalTagMergePreview(Guid SourceId, Guid TargetId, int AffectedBindings, int ConflictingBindings, IReadOnlyList<string> SampleResourceIds)
 {
@@ -221,7 +224,7 @@ public sealed class CanonicalTagGovernanceService(
         if (days is not 7 and not 30 and not 90) throw new InvalidOperationException("Tag quality window must be 7, 30, or 90 days.");
         var today = DateOnly.FromDateTime(clock.UtcNow.UtcDateTime);
         var since = today.AddDays(1 - days);
-        var aggregates = await Scope(dbContext.CanonicalTagDailyAggregates.AsNoTracking(), actor)
+        var totals = Scope(dbContext.CanonicalTagDailyAggregates.AsNoTracking(), actor)
             .Where(x => ProjectContext.Matches(x.ProjectId, normalized) && x.Day >= since && x.Day <= today)
             .GroupBy(x => x.DefinitionId)
             .Select(group => new
@@ -232,10 +235,17 @@ public sealed class CanonicalTagGovernanceService(
                 Selections = group.Sum(x => x.Selections),
                 Rejections = group.Sum(x => x.Rejections),
                 Mismatches = group.Sum(x => x.Mismatches)
-            })
+            });
+        var definitions = Scope(dbContext.CanonicalTagDefinitions.AsNoTracking(), actor)
+            .Where(x => ProjectContext.Matches(x.ProjectId, normalized));
+        var aggregates = await (from total in totals
+                                join definition in definitions on total.DefinitionId equals definition.Id into visible
+                                from definition in visible.DefaultIfEmpty()
+                                select new { Total = total, CanonicalName = definition == null ? null : definition.CanonicalName })
             .ToArrayAsync(cancellationToken);
-        return aggregates.Select(group =>
+        return aggregates.Select(row =>
         {
+            var group = row.Total;
             var impressions = group.Impressions;
             var selections = group.Selections;
             var rejections = group.Rejections;
@@ -249,7 +259,10 @@ public sealed class CanonicalTagGovernanceService(
             if (rejectionRate >= 0.25m) signals.Add(CanonicalTagReasonCodes.Overbroad);
             if (mismatchRate >= 0.20m) signals.Add(CanonicalTagReasonCodes.TaxonomyConflict);
             if (impressions == 0) signals.Add(CanonicalTagReasonCodes.StaleUnused);
-            return new CanonicalTagQualityWindow(group.DefinitionId, days, impressions, group.FilterUses, selections, rejections, mismatches, selectionRate, rejectionRate, mismatchRate, precision, signals, impressions >= minimumSamples);
+            return new CanonicalTagQualityWindow(group.DefinitionId, days, impressions, group.FilterUses, selections, rejections, mismatches, selectionRate, rejectionRate, mismatchRate, precision, signals, impressions >= minimumSamples)
+            {
+                CanonicalName = row.CanonicalName
+            };
         }).ToArray();
     }
 

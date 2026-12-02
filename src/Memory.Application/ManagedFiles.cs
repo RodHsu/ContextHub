@@ -395,14 +395,14 @@ public sealed class ManagedFileService(
                 return Result(ManagedFileCreateOutcome.ExactDuplicate, reused.FileAssetId, reused, [], true);
             }
 
-            var visibleAssets = await Scope(dbContext.FileAssets.AsNoTracking(), actor)
-                .Include(x => x.Versions)
-                .Where(x => x.State != FileAssetState.LogicalDeleted && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId))
-                .ToArrayAsync(ct);
-            var sameName = visibleAssets.Where(x => x.NormalizedFileName == normalizedFileName).ToArray();
-            if (sameName.Length > 0 && request.Intent == ManagedFileCreateIntent.Detect)
+            var visibleAssets = Scope(dbContext.FileAssets.AsNoTracking(), actor)
+                .Where(x => x.State != FileAssetState.LogicalDeleted && ProjectContext.Matches(x.ProjectId, projectId));
+            if (request.Intent == ManagedFileCreateIntent.Detect)
             {
-                return new(ManagedFileCreateOutcome.PossibleExistingFile, null, null, null, null, null, sameName.Select(x => x.Id).Distinct().ToArray(), false);
+                var sameName = await visibleAssets.Where(x => x.NormalizedFileName == normalizedFileName)
+                    .OrderBy(x => x.Id).Select(x => x.Id).ToArrayAsync(ct);
+                if (sameName.Length > 0)
+                    return new(ManagedFileCreateOutcome.PossibleExistingFile, null, null, null, null, null, sameName, false);
             }
             if (reused is not null && !request.SemanticPurposeConfirmed && request.Intent is not ManagedFileCreateIntent.CreateNewVersion)
             {
@@ -411,14 +411,18 @@ public sealed class ManagedFileService(
             }
 
             FileAsset asset;
+            var versionNumber = 1;
             if (request.Intent == ManagedFileCreateIntent.CreateNewVersion)
             {
                 if (!request.ExistingFileId.HasValue) throw new InvalidOperationException("CreateNewVersion requires ExistingFileId.");
-                asset = visibleAssets.SingleOrDefault(x => x.Id == request.ExistingFileId.Value)
+                asset = await visibleAssets.SingleOrDefaultAsync(x => x.Id == request.ExistingFileId.Value, ct)
                     ?? throw new UnauthorizedAccessException("Existing file is not available.");
                 if (asset.TenantId != actor.TenantId || asset.OwnerUserId != actor.UserId)
                     throw new UnauthorizedAccessException("Existing file is not available.");
                 if (!string.Equals(asset.NormalizedFileName, normalizedFileName, StringComparison.Ordinal)) throw new InvalidOperationException("A new version must retain the logical filename.");
+                var lastVersion = await dbContext.FileVersions.Where(x => x.FileAssetId == asset.Id)
+                    .MaxAsync(x => (int?)x.VersionNumber, ct);
+                versionNumber = checked((lastVersion ?? 0) + 1);
             }
             else
             {
@@ -438,10 +442,9 @@ public sealed class ManagedFileService(
                 await dbContext.FileAssets.AddAsync(asset, ct);
             }
 
-            var versionNumber = asset.Versions.Count == 0
-                ? await dbContext.FileVersions.CountAsync(x => x.FileAssetId == asset.Id, ct) + 1
-                : asset.Versions.Max(x => x.VersionNumber) + 1;
-            var dedupKey = Hash(string.Join('|', actor.TenantId, actor.UserId, projectId ?? "unassigned", normalizedFileName, uploaded.PlaintextSha256));
+            // Byte reuse is decided above. The persisted key identifies this version, including when
+            // a new asset replaces a logically deleted file whose immutable history still exists.
+            var dedupKey = Hash(FormattableString.Invariant($"managed-file-version:v2:{asset.Id:D}:{versionNumber}"));
             var version = new FileVersion
             {
                 FileAssetId = asset.Id,

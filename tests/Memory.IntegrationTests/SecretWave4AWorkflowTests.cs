@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Domain;
@@ -395,6 +396,109 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
             "https://api.example.test/token", "cross-project", rewrappedRevision, 1, 1, null, null, proof), CancellationToken.None);
         await outOfProject.Should().ThrowAsync<UnauthorizedAccessException>().WithMessage("Secret resource is unavailable.");
     }
+
+    [DockerRequiredFact]
+    public async Task Secret_lifecycle_reads_only_the_material_needed_by_an_authorized_use()
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var probe = new SecretMaterialReadProbe();
+        await using var db = new MemoryDbContext(new DbContextOptionsBuilder<MemoryDbContext>(
+            services.GetRequiredService<DbContextOptions<MemoryDbContext>>()).AddInterceptors(probe).Options);
+        var accessor = services.GetRequiredService<IRequestActorAccessor>();
+        var owner = await db.TenantUsers.SingleAsync(x => x.Username == "contract-test-admin");
+        accessor.Current = Actor(owner, interactive: true);
+        var keys = new TestSecretKeyAuthority();
+        var service = CreateSecretService(db, accessor, keys, new AllowApproval());
+        var proof = Proof();
+        var secret = await service.CreateAsync(new("ContextHub", $"read-budget-{Guid.NewGuid():N}", SecretKind.Opaque, proof), default);
+        foreach (var right in new[] { SecretRight.Use, SecretRight.Rotate, SecretRight.Revoke })
+            await SeedRulesAsync(db, owner, secret.Id, owner.Id.ToString("D"), right, AuthorizationEffect.Allow);
+
+        var oldMaterial = RandomNumberGenerator.GetBytes(64);
+        var currentMaterial = RandomNumberGenerator.GetBytes(64);
+        var consumer = new CapturingConsumer();
+        try
+        {
+            var first = await service.AddVersionAsync(new(secret.Id, oldMaterial, secret.Revision, "budget-initial", proof), default);
+            var second = await service.AddVersionAsync(new(secret.Id, oldMaterial, first.SecretRevision, "budget-rotation-one", proof,
+                ExternalApprovalReference: "approved"), default);
+            var current = await service.AddVersionAsync(new(secret.Id, currentMaterial, second.SecretRevision, "budget-rotation-two", proof,
+                ExternalApprovalReference: "approved"), default);
+            new[] { first.VersionNumber, second.VersionNumber, current.VersionNumber }.Should().Equal(1, 2, 3);
+            probe.MaterialReads.Should().BeEmpty();
+
+            keys.CurrentKeyId = "kek-v2";
+            var rewrapped = await service.RewrapCurrentVersionAsync(secret.Id, current.SecretRevision, "approved", "budget-rewrap", default);
+            rewrapped.Applied.Should().BeTrue();
+            var revision = rewrapped.Revision ?? throw new InvalidOperationException("Rewrap did not return a revision.");
+            keys.Remove("kek-v1");
+            const string purpose = "fixture:use";
+            const string target = "https://example.test/read-budget";
+            var lease = await service.CreateLeaseAsync(new(secret.Id, SecretLeaseKind.Use, purpose, target, "budget-lease", revision,
+                2, 1, TimeSpan.FromMinutes(5), null, proof), default);
+            lease.SecretVersionId.Should().Be(current.VersionId);
+            probe.MaterialReads.Should().BeEmpty();
+
+            var staleRequest = new SecretUseRequest(lease.LeaseId, lease.Capability, lease.Revision + 1, "budget-stale", purpose, target);
+            var rejectedUse = () => service.UseAsync(staleRequest, consumer, default);
+            await rejectedUse.Should().ThrowAsync<UnauthorizedAccessException>();
+            consumer.Calls.Should().Be(0);
+            probe.MaterialReads.Should().BeEmpty();
+
+            var request = new SecretUseRequest(lease.LeaseId, lease.Capability, lease.Revision, "budget-use", purpose, target);
+            (await service.UseAsync(request, consumer, default)).State.Should().Be(SecretLeaseState.Active);
+            consumer.Captured.AsSpan().SequenceEqual(currentMaterial).Should().BeTrue();
+            var materialRead = probe.MaterialReads.Should().ContainSingle().Subject;
+            materialRead.JoinsHistory.Should().BeFalse();
+            materialRead.Ids.Should().Contain(current.VersionId);
+            materialRead.Ids.Should().NotContain(first.VersionId).And.NotContain(second.VersionId);
+
+            (await service.RevokeAsync(secret.Id, revision, "approved", "budget-revoke", default)).Applied.Should().BeTrue();
+            probe.MaterialReads.Should().ContainSingle();
+            var versions = await db.SecretVersions.AsNoTracking().Where(x => x.SecretId == secret.Id).OrderBy(x => x.VersionNumber)
+                .Select(x => new { x.VersionNumber, x.State, x.RetiredAt, x.KeyId }).ToArrayAsync();
+            versions.Select(x => x.State).Should().Equal(SecretVersionState.Retired, SecretVersionState.Retired, SecretVersionState.Active);
+            versions.Take(2).Should().OnlyContain(x => x.RetiredAt != null);
+            versions[^1].KeyId.Should().Be("kek-v2");
+            (await db.SecretLeases.AsNoTracking().Where(x => x.Id == lease.LeaseId).Select(x => x.State).SingleAsync())
+                .Should().Be(SecretLeaseState.Revoked);
+            var audit = await db.SecretAccessEvents.AsNoTracking().Where(x => x.SecretId == secret.Id && x.RequestId.StartsWith("budget-"))
+                .Select(x => new { x.RequestId, x.SecretVersionId, x.Operation, x.Allowed }).ToArrayAsync();
+            audit.Should().ContainSingle(x => x.RequestId == "budget-rotation-two" && x.SecretVersionId == current.VersionId &&
+                x.Operation == SecretAccessOperation.Rotate && x.Allowed);
+            audit.Should().ContainSingle(x => x.RequestId == "budget-rewrap" && x.SecretVersionId == current.VersionId &&
+                x.Operation == SecretAccessOperation.Rotate && x.Allowed);
+            audit.Should().ContainSingle(x => x.RequestId == "budget-revoke" && x.SecretVersionId == null &&
+                x.Operation == SecretAccessOperation.Revoke && x.Allowed);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(oldMaterial);
+            CryptographicOperations.ZeroMemory(currentMaterial);
+            CryptographicOperations.ZeroMemory(consumer.Captured);
+        }
+    }
+
+    private sealed class SecretMaterialReadProbe : DbCommandInterceptor
+    {
+        public List<MaterialRead> MaterialReads { get; } = [];
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.TrimStart().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("secret_versions", StringComparison.OrdinalIgnoreCase)
+                && Regex.IsMatch(command.CommandText, @"\bciphertext\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            {
+                MaterialReads.Add(new(command.CommandText.Contains("JOIN", StringComparison.OrdinalIgnoreCase),
+                    command.Parameters.Cast<DbParameter>().Select(x => x.Value).OfType<Guid>().ToArray()));
+            }
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed record MaterialRead(bool JoinsHistory, Guid[] Ids);
 
     [DockerRequiredFact]
     public async Task Failed_unwrap_releases_the_active_slot_without_refunding_the_use()

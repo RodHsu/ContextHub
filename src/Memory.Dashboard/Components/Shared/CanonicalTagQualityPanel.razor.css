@@ -9,5 +9,5 @@ table { width: 100%; border-collapse: collapse; font-size: .8rem; }
 caption { text-align: left; padding: .75rem 0; }
 th, td { text-align: left; padding: .65rem; border-bottom: 1px solid var(--border); }
 td span { display: block; margin-top: .25rem; overflow-wrap: anywhere; }
-code { overflow-wrap: anywhere; }
+tbody th { overflow-wrap: anywhere; }
 @media (max-width: 720px) { .tag-quality-controls { width: 100%; } th, td { padding: .5rem; } }

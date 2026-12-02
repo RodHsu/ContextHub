@@ -148,21 +148,24 @@ public sealed class SecretManagementService(
 
         var replayed = await dbContext.SecretAccessEvents.AnyAsync(x => x.SecretId == secret.Id && x.RequestId == requestId, cancellationToken);
         if (replayed) throw new InvalidOperationException("Secret mutation request was already used.");
-        var version = EncryptVersion(secret, request.Material.Span, request.ExpiresAt);
-        var previous = secret.CurrentVersionId.HasValue
-            ? await dbContext.SecretVersions.SingleAsync(x => x.Id == secret.CurrentVersionId.Value, cancellationToken)
-            : null;
-        if (previous is not null)
+        var latestNumber = await dbContext.SecretVersions.Where(x => x.SecretId == secret.Id)
+            .MaxAsync(x => (int?)x.VersionNumber, cancellationToken);
+        var version = EncryptVersion(secret.Id, checked((latestNumber ?? 0) + 1), request.Material.Span, request.ExpiresAt);
+        var rotating = secret.CurrentVersionId.HasValue;
+        if (secret.CurrentVersionId is { } previousId)
         {
-            previous.State = SecretVersionState.Retired;
-            previous.RetiredAt = clock.UtcNow;
+            var now = clock.UtcNow;
+            var retired = await dbContext.SecretVersions.Where(x => x.SecretId == secret.Id && x.Id == previousId)
+                .ExecuteUpdateAsync(update => update.SetProperty(x => x.State, SecretVersionState.Retired)
+                    .SetProperty(x => x.RetiredAt, now), cancellationToken);
+            if (retired != 1) throw Unavailable();
         }
         await dbContext.SecretVersions.AddAsync(version, cancellationToken);
         secret.CurrentVersionId = version.Id;
         secret.Revision++;
         secret.UpdatedAt = clock.UtcNow;
-        await AddAccessEventAsync(secret, version, null, actor, previous is null ? SecretAccessOperation.AddVersion : SecretAccessOperation.Rotate,
-            previous is null ? "secret:version:create" : "secret:rotate", secret.ProjectId, requestId, true, previous is null ? "VersionCreated" : "Rotated", cancellationToken);
+        await AddAccessEventAsync(secret, version.Id, null, actor, rotating ? SecretAccessOperation.Rotate : SecretAccessOperation.AddVersion,
+            rotating ? "secret:rotate" : "secret:version:create", secret.ProjectId, requestId, true, rotating ? "Rotated" : "VersionCreated", cancellationToken);
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new SecretVersionResult(secret.Id, version.Id, version.VersionNumber, version.State, version.ExpiresAt, secret.Revision);
@@ -189,7 +192,8 @@ public sealed class SecretManagementService(
         if (secret.Revision != request.ExpectedSecretRevision || secret.State != SecretState.Active || !secret.CurrentVersionId.HasValue) throw Unavailable();
         await EnsureFoundationRightAsync(actor, secret.ProjectId, right, secret.Id, cancellationToken);
         await EnsureSecretRuleAsync(actor, secret, right, cancellationToken);
-        var version = await dbContext.SecretVersions.AsNoTracking().SingleAsync(x => x.Id == secret.CurrentVersionId.Value, cancellationToken);
+        var versionId = secret.CurrentVersionId.Value;
+        var version = await ReadVersionAvailabilityAsync(secret.Id, versionId, cancellationToken);
         if (version.State != SecretVersionState.Active || version.ExpiresAt <= clock.UtcNow) throw Unavailable();
         if (request.Kind == SecretLeaseKind.SshSigner && secret.Kind != SecretKind.SshPrivateKeyPkcs8) throw new InvalidOperationException("The requested secret is not an SSH signer credential.");
         if (request.Kind == SecretLeaseKind.Use && secret.Kind == SecretKind.SshPrivateKeyPkcs8) throw Unavailable();
@@ -202,7 +206,7 @@ public sealed class SecretManagementService(
         var lease = new SecretLease
         {
             SecretId = secret.Id,
-            SecretVersionId = version.Id,
+            SecretVersionId = versionId,
             TenantId = actor.TenantId,
             OwnerUserId = actor.UserId,
             ProjectId = secret.ProjectId,
@@ -220,10 +224,10 @@ public sealed class SecretManagementService(
             UpdatedAt = now
         };
         await dbContext.SecretLeases.AddAsync(lease, cancellationToken);
-        await AddAccessEventAsync(secret, version, lease, actor, SecretAccessOperation.Use, purpose, target, request.RequestId, true, "LeaseCreated", cancellationToken);
+        await AddAccessEventAsync(secret, versionId, lease, actor, SecretAccessOperation.Use, purpose, target, request.RequestId, true, "LeaseCreated", cancellationToken);
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return new SecretLeaseResult(lease.Id, lease.CapabilityId, capability, secret.Id, version.Id, lease.Kind, lease.Purpose, lease.Target, lease.Revision, lease.MaxUses, lease.MaxConcurrency, lease.ExpiresAt);
+        return new SecretLeaseResult(lease.Id, lease.CapabilityId, capability, secret.Id, versionId, lease.Kind, lease.Purpose, lease.Target, lease.Revision, lease.MaxUses, lease.MaxConcurrency, lease.ExpiresAt);
     }
 
     public async Task<SecretUseResult> UseAsync(SecretUseRequest request, ISecretMaterialConsumer consumer, CancellationToken cancellationToken)
@@ -239,15 +243,17 @@ public sealed class SecretManagementService(
             await dbContext.AcquireTransactionLockAsync($"secret-lease:{request.LeaseId:D}", cancellationToken);
             lease = await Scope(dbContext.SecretLeases, actor).SingleOrDefaultAsync(x => x.Id == request.LeaseId, cancellationToken) ?? throw Unavailable();
             secret = await FindVisibleSecretAsync(lease.SecretId, actor, tracking: true, cancellationToken);
-            version = await dbContext.SecretVersions.SingleAsync(x => x.Id == lease.SecretVersionId, cancellationToken);
-            await ValidateLeaseAsync(actor, secret, version, lease, request.Capability, request.ExpectedRevision, request.Purpose, request.Target,
+            var availability = await ReadVersionAvailabilityAsync(secret.Id, lease.SecretVersionId, cancellationToken);
+            await ValidateLeaseAsync(actor, secret, availability, lease, request.Capability, request.ExpectedRevision, request.Purpose, request.Target,
                 request.RequestId, request.RequiredKind, cancellationToken);
+            version = await dbContext.SecretVersions.AsNoTracking()
+                .SingleOrDefaultAsync(x => x.SecretId == secret.Id && x.Id == lease.SecretVersionId, cancellationToken) ?? throw Unavailable();
             lease.ActiveUses++;
             lease.UsedCount++;
             lease.Revision++;
             lease.UpdatedAt = clock.UtcNow;
             if (lease.UsedCount >= lease.MaxUses) lease.State = SecretLeaseState.Exhausted;
-            await AddAccessEventAsync(secret, version, lease, actor, SecretAccessOperation.Use, lease.Purpose, lease.Target, request.RequestId, true, "UseStarted", cancellationToken);
+            await AddAccessEventAsync(secret, version.Id, lease, actor, SecretAccessOperation.Use, lease.Purpose, lease.Target, request.RequestId, true, "UseStarted", cancellationToken);
             await dbContext.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             reservation = new SecretUseResult(lease.Revision, lease.UsedCount, Math.Max(0, lease.MaxUses - lease.UsedCount), lease.State);
@@ -365,15 +371,21 @@ public sealed class SecretManagementService(
         if (secret.Revision != expectedRevision || !secret.CurrentVersionId.HasValue) throw new DbUpdateConcurrencyException("Secret revision conflict; reload before retrying.");
         await EnsureFoundationRightAsync(actor, secret.ProjectId, SecretRight.Rotate, secret.Id, cancellationToken);
         await EnsureSecretRuleAsync(actor, secret, SecretRight.Rotate, cancellationToken);
-        var version = await dbContext.SecretVersions.SingleAsync(x => x.Id == secret.CurrentVersionId.Value, cancellationToken);
-        var rewrapped = keyAuthority.Rewrap(secret.Id, version.Id, Wrapped(version));
-        version.KeyId = rewrapped.KeyId;
-        version.WrappedDek = rewrapped.Ciphertext;
-        version.WrapNonce = rewrapped.Nonce;
-        version.WrapTag = rewrapped.Tag;
+        var versionId = secret.CurrentVersionId.Value;
+        var versions = dbContext.SecretVersions.Where(x => x.SecretId == secret.Id && x.Id == versionId);
+        var wrapped = await versions.AsNoTracking()
+            .Select(x => new WrappedSecretKey(x.KeyId, x.WrappedDek, x.WrapNonce, x.WrapTag))
+            .SingleOrDefaultAsync(cancellationToken) ?? throw Unavailable();
+        var rewrapped = keyAuthority.Rewrap(secret.Id, versionId, wrapped);
+        var updated = await versions.ExecuteUpdateAsync(update => update
+            .SetProperty(x => x.KeyId, rewrapped.KeyId)
+            .SetProperty(x => x.WrappedDek, rewrapped.Ciphertext)
+            .SetProperty(x => x.WrapNonce, rewrapped.Nonce)
+            .SetProperty(x => x.WrapTag, rewrapped.Tag), cancellationToken);
+        if (updated != 1) throw Unavailable();
         secret.Revision++;
         secret.UpdatedAt = clock.UtcNow;
-        await AddAccessEventAsync(secret, version, null, actor, SecretAccessOperation.Rotate, "secret:kek:rewrap", secret.ProjectId, requestId, true, "KekRewrapped", cancellationToken);
+        await AddAccessEventAsync(secret, versionId, null, actor, SecretAccessOperation.Rotate, "secret:kek:rewrap", secret.ProjectId, requestId, true, "KekRewrapped", cancellationToken);
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new(true, StepUpRequirementOutcome.Allowed, AssuranceLevel.Aal2, "ExternalApprovalSatisfied", secret.Revision);
@@ -393,7 +405,7 @@ public sealed class SecretManagementService(
             .ToArrayAsync(cancellationToken);
     }
 
-    private SecretVersion EncryptVersion(Secret secret, ReadOnlySpan<byte> material, DateTimeOffset? expiresAt)
+    private SecretVersion EncryptVersion(Guid secretId, int versionNumber, ReadOnlySpan<byte> material, DateTimeOffset? expiresAt)
     {
         var versionId = Guid.NewGuid();
         var dek = RandomNumberGenerator.GetBytes(KeyBytes);
@@ -403,13 +415,13 @@ public sealed class SecretManagementService(
         try
         {
             using var aes = new AesGcm(dek, TagBytes);
-            aes.Encrypt(nonce, material, ciphertext, tag, BuildAad(secret.Id, versionId));
-            var wrapped = keyAuthority.Wrap(secret.Id, versionId, dek);
+            aes.Encrypt(nonce, material, ciphertext, tag, BuildAad(secretId, versionId));
+            var wrapped = keyAuthority.Wrap(secretId, versionId, dek);
             return new SecretVersion
             {
                 Id = versionId,
-                SecretId = secret.Id,
-                VersionNumber = secret.Versions.Count == 0 ? 1 : secret.Versions.Max(x => x.VersionNumber) + 1,
+                SecretId = secretId,
+                VersionNumber = versionNumber,
                 KeyId = wrapped.KeyId,
                 WrappedDek = wrapped.Ciphertext,
                 WrapNonce = wrapped.Nonce,
@@ -454,7 +466,7 @@ public sealed class SecretManagementService(
         }
     }
 
-    private async Task ValidateLeaseAsync(ContextHubRequestActor actor, Secret secret, SecretVersion version, SecretLease lease,
+    private async Task ValidateLeaseAsync(ContextHubRequestActor actor, Secret secret, SecretVersionAvailability version, SecretLease lease,
         string capability, long expectedRevision, string purpose, string target, string requestId, SecretLeaseKind? requiredKind,
         CancellationToken cancellationToken)
     {
@@ -517,17 +529,23 @@ public sealed class SecretManagementService(
 
     private async Task<Secret> FindVisibleSecretAsync(Guid id, ContextHubRequestActor actor, bool tracking, CancellationToken cancellationToken)
     {
-        var query = Scope(dbContext.Secrets, actor).Include(x => x.Versions).AsQueryable();
+        var query = Scope(dbContext.Secrets, actor);
         if (!tracking) query = query.AsNoTracking();
         return await query.SingleOrDefaultAsync(x => x.Id == id, cancellationToken) ?? throw Unavailable();
     }
 
-    private async Task AddAccessEventAsync(Secret secret, SecretVersion? version, SecretLease? lease, ContextHubRequestActor actor,
+    private async Task<SecretVersionAvailability> ReadVersionAvailabilityAsync(Guid secretId, Guid versionId, CancellationToken cancellationToken)
+        => await dbContext.SecretVersions.AsNoTracking().Where(x => x.SecretId == secretId && x.Id == versionId)
+            .Select(x => new SecretVersionAvailability(x.State, x.ExpiresAt)).SingleOrDefaultAsync(cancellationToken) ?? throw Unavailable();
+
+    private sealed record SecretVersionAvailability(SecretVersionState State, DateTimeOffset? ExpiresAt);
+
+    private async Task AddAccessEventAsync(Secret secret, Guid? versionId, SecretLease? lease, ContextHubRequestActor actor,
         SecretAccessOperation operation, string purpose, string target, string requestId, bool allowed, string reasonCode, CancellationToken cancellationToken)
         => await dbContext.SecretAccessEvents.AddAsync(new SecretAccessEvent
         {
             SecretId = secret.Id,
-            SecretVersionId = version?.Id,
+            SecretVersionId = versionId,
             LeaseId = lease?.Id,
             TenantId = actor.TenantId,
             OwnerUserId = actor.UserId,

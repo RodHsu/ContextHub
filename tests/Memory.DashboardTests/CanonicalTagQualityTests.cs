@@ -148,6 +148,16 @@ public sealed class CanonicalTagQualityTests
     }
 
     [Fact]
+    public async Task Rendered_panel_should_label_rows_with_the_canonical_name_and_keep_the_id_fallback()
+    {
+        var named = Row() with { DefinitionId = Guid.Parse("349dedd8-f78a-4ed3-ba2b-bf9ae8cda440"), CanonicalName = "Archive & Search" };
+        var html = await RenderAsync(HttpStatusCode.OK, [named, Row()]);
+        html.Should().MatchRegex(@"<th scope=""row""(?:\s[^>]*)?>\s*Archive &amp; Search\s*</th>");
+        html.Should().NotContain(named.DefinitionId.ToString());
+        html.Should().MatchRegex(@"<th scope=""row""(?:\s[^>]*)?>\s*<code(?:\s[^>]*)?>b132049f-91a9-4d5f-bc66-05563d34ca95</code>\s*</th>");
+    }
+
+    [Fact]
     public async Task Rendered_empty_unsupported_and_error_states_should_be_distinct()
     {
         var empty = await RenderAsync(HttpStatusCode.OK, []);

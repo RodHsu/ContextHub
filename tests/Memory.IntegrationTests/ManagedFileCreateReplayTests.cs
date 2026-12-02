@@ -1,10 +1,13 @@
+using System.Data.Common;
 using System.Security.Cryptography;
+using System.Text;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Domain;
 using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Memory.IntegrationTests;
@@ -169,6 +172,169 @@ public sealed class ManagedFileCreateReplayTests(ContainerTestEnvironment enviro
         await db.SaveChangesAsync();
         await replay.Should().ThrowAsync<UnauthorizedAccessException>().WithMessage("File version is not available.");
         (await db.FileAccessEvents.CountAsync(row => row.ReasonCode == "Created:" + request.IdempotencyKey)).Should().Be(1);
+    }
+
+    [DockerRequiredFact]
+    public async Task Same_name_and_content_can_be_registered_again_after_logical_deletion()
+    {
+        await using var scope = environment.GetFactory().Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var actor = await GetBootstrapActorAsync(db);
+        services.GetRequiredService<IRequestActorAccessor>().Current = actor;
+        var project = $"reupload-history-{Guid.NewGuid():N}";
+        var originalObject = AddReadyObject(db, actor, project);
+        var replacementObject = AddReadyObject(db, actor, project);
+        replacementObject.PlaintextSha256 = originalObject.PlaintextSha256;
+        await db.SaveChangesAsync();
+
+        var files = services.GetRequiredService<IManagedFileService>();
+        var originalRequest = Request(originalObject, project, Guid.NewGuid().ToString("N"));
+        var original = await files.CreateAsync(originalRequest, default);
+        var originalAssetId = original.FileId!.Value;
+        var originalVersionId = original.FileVersionId!.Value;
+
+        // Keep a legacy v1 key in persisted history to cover upgrades as well as fresh databases.
+        var legacyInput = string.Join('|', actor.TenantId, actor.UserId, project, originalRequest.FileName, originalObject.PlaintextSha256);
+        var legacyKey = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(legacyInput)));
+        await db.FileVersions.Where(version => version.Id == originalVersionId)
+            .ExecuteUpdateAsync(update => update.SetProperty(version => version.DeduplicationScopeKey, legacyKey));
+        var delete = await files.RequestDeleteAsync(new(originalAssetId, "Fixture retirement", "retire-original"), default);
+        delete.State.Should().Be(FileDeletionState.PhysicalDeletePending);
+
+        var replacementRequest = Request(replacementObject, project, Guid.NewGuid().ToString("N"));
+        var replacement = await files.CreateAsync(replacementRequest, default);
+        replacement.Outcome.Should().Be(ManagedFileCreateOutcome.Created);
+        replacement.FileId.Should().NotBe(originalAssetId);
+        replacement.FileVersionId.Should().NotBe(originalVersionId);
+        replacement.VersionNumber.Should().Be(1);
+        replacement.BinaryReused.Should().BeFalse();
+        var replay = await files.CreateAsync(replacementRequest with { ProjectId = project.ToUpperInvariant() }, default);
+        replay.FileId.Should().Be(replacement.FileId);
+        replay.FileVersionId.Should().Be(replacement.FileVersionId);
+
+        var retired = await db.FileVersions.AsNoTracking().SingleAsync(version => version.Id == originalVersionId);
+        retired.DeduplicationScopeKey.Should().Be(legacyKey);
+        retired.Lifecycle.Should().Be(FileVersionLifecycle.LogicalDeleted);
+        var current = await db.FileVersions.AsNoTracking().SingleAsync(version => version.Id == replacement.FileVersionId);
+        current.DeduplicationScopeKey.Should().NotBe(legacyKey);
+        current.ContentSha256.Should().Be(retired.ContentSha256);
+        current.ManagedObjectId.Should().Be(replacementObject.Id);
+        (await db.FileAccessEvents.CountAsync(row => row.ReasonCode == "Created:" + originalRequest.IdempotencyKey)).Should().Be(1);
+        (await db.FileAccessEvents.CountAsync(row => row.ReasonCode == "Created:" + replacementRequest.IdempotencyKey)).Should().Be(1);
+        (await db.ManagedObjects.AsNoTracking().SingleAsync(row => row.Id == originalObject.Id)).State.Should().Be(ManagedObjectState.Ready);
+    }
+
+    [DockerRequiredFact]
+    public async Task Registration_queries_only_scoped_same_name_ids_or_the_target_version_number()
+    {
+        await using var scope = environment.GetFactory().Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var admin = await GetBootstrapActorAsync(db);
+        var now = DateTimeOffset.UtcNow;
+        var member = new TenantUser
+        {
+            TenantId = admin.TenantId!.Value,
+            Username = $"files-query-{Guid.NewGuid():N}",
+            DisplayName = "File Query Fixture",
+            Email = $"{Guid.NewGuid():N}@example.test",
+            PasswordHash = "synthetic-fixture-only",
+            Role = TenantUserRole.Member,
+            Status = TenantUserStatus.Active,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.TenantUsers.Add(member);
+        await db.SaveChangesAsync();
+        var project = $"file-registration-query-{Guid.NewGuid():N}";
+        var actor = admin with { UserId = member.Id, Username = member.Username, Role = member.Role, AllowedProjectIds = [project] };
+        var accessor = services.GetRequiredService<IRequestActorAccessor>();
+        accessor.Current = actor;
+        var target = SeedFile(actor, project, "fixture.txt", FileAssetState.Active, 1, 4);
+        var sameName = SeedFile(actor, project.ToUpperInvariant(), "fixture.txt", FileAssetState.Active, 1);
+        SeedFile(actor, project, "fixture.txt", FileAssetState.LogicalDeleted, 1);
+        SeedFile(admin, project, "fixture.txt", FileAssetState.Active, 1);
+        SeedFile(actor, project + "-adjacent", "fixture.txt", FileAssetState.Active, 1);
+        for (var index = 0; index < 12; index++)
+            SeedFile(actor, project, $"unrelated-{index}.txt", FileAssetState.Active, 1, 2, 3, 4, 5, 6);
+        var upload = AddReadyObject(db, actor, project);
+        await db.SaveChangesAsync();
+
+        var interceptor = new CaptureRegistrationQueries();
+        var options = new DbContextOptionsBuilder<MemoryDbContext>(services.GetRequiredService<DbContextOptions<MemoryDbContext>>())
+            .AddInterceptors(interceptor).Options;
+        await using var registrationDb = new MemoryDbContext(options);
+        var files = new ManagedFileService(registrationDb, accessor, services.GetRequiredService<IClock>(),
+            services.GetRequiredService<IPlatformFoundationStore>(), services.GetRequiredService<IHighAssuranceApprovalVerifier>());
+        var request = Request(upload, project.ToUpperInvariant(), Guid.NewGuid().ToString("N"));
+
+        var detected = await files.CreateAsync(request with { Intent = ManagedFileCreateIntent.Detect }, default);
+        detected.Outcome.Should().Be(ManagedFileCreateOutcome.PossibleExistingFile);
+        detected.CandidateFileIds.Should().BeEquivalentTo(new[] { target.Id, sameName.Id });
+        interceptor.Commands.Should().Contain(command =>
+            command.StartsWith("SELECT f.id", StringComparison.OrdinalIgnoreCase) &&
+            command.Contains("FROM file_assets AS", StringComparison.OrdinalIgnoreCase) &&
+            command.Contains("normalized_file_name", StringComparison.OrdinalIgnoreCase));
+        interceptor.Commands.Should().NotContain(command => command.Contains("LEFT JOIN file_versions", StringComparison.OrdinalIgnoreCase));
+
+        interceptor.Commands.Clear();
+        var newVersion = await files.CreateAsync(request with { Intent = ManagedFileCreateIntent.CreateNewVersion, ExistingFileId = target.Id }, default);
+        newVersion.FileId.Should().Be(target.Id);
+        newVersion.VersionNumber.Should().Be(5);
+        interceptor.Commands.Should().Contain(command =>
+            command.Contains("max(", StringComparison.OrdinalIgnoreCase) &&
+            command.Contains("FROM file_versions AS", StringComparison.OrdinalIgnoreCase) &&
+            command.Contains("file_asset_id", StringComparison.OrdinalIgnoreCase));
+        interceptor.Commands.Should().NotContain(command => command.Contains("LEFT JOIN file_versions", StringComparison.OrdinalIgnoreCase));
+        (await db.FileVersions.AsNoTracking().Where(version => version.FileAssetId == target.Id)
+            .OrderBy(version => version.VersionNumber).Select(version => version.VersionNumber).ToArrayAsync()).Should().Equal(1, 4, 5);
+
+        FileAsset SeedFile(ContextHubRequestActor owner, string scopeProject, string name, FileAssetState state, params int[] versions)
+        {
+            var content = AddReadyObject(db, owner, scopeProject);
+            var asset = new FileAsset
+            {
+                TenantId = owner.TenantId,
+                OwnerUserId = owner.UserId,
+                ProjectId = scopeProject,
+                LogicalFileName = name,
+                NormalizedFileName = name,
+                State = state,
+                CreatedByActorId = owner.UserId!.Value.ToString("D"),
+                CreatedAt = now,
+                UpdatedAt = now,
+                DeletedAt = state == FileAssetState.LogicalDeleted ? now : null
+            };
+            foreach (var version in versions)
+            {
+                asset.Versions.Add(new FileVersion
+                {
+                    ManagedObjectId = content.Id,
+                    VersionNumber = version,
+                    ContentSha256 = content.PlaintextSha256,
+                    DeduplicationScopeKey = RandomHash(),
+                    Lifecycle = state == FileAssetState.LogicalDeleted ? FileVersionLifecycle.LogicalDeleted : FileVersionLifecycle.IntegrityVerified,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                });
+            }
+            db.FileAssets.Add(asset);
+            return asset;
+        }
+    }
+
+    private sealed class CaptureRegistrationQueries : DbCommandInterceptor
+    {
+        public List<string> Commands { get; } = [];
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            Commands.Add(command.CommandText);
+            return ValueTask.FromResult(result);
+        }
     }
 
     private static CreateManagedFileRequest Request(ManagedObject managedObject, string projectId, string key)
