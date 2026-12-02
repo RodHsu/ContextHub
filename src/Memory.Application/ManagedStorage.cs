@@ -836,6 +836,6 @@ public sealed class ManagedObjectReconciliationService(
             if (!await objectStore.ChunkExistsAsync(ManagedChunkAddress.ForChunk(item.StorageId, chunk), cancellationToken))
                 return true;
         }
-        return false;
+        return item.Chunks.Count(chunk => chunk.ChunkIndex >= 0 && chunk.ChunkIndex < item.ChunkCount) < item.ChunkCount;
     }
 }

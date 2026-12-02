@@ -31,23 +31,8 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             var staged = CreateObject(ManagedObjectState.Staged);
             await db.ManagedObjects.AddRangeAsync(ready, staged);
             await db.SaveChangesAsync();
-            foreach (var item in new[] { ready, staged })
-            {
-                var opaque = RandomNumberGenerator.GetBytes(8);
-                var hash = Convert.ToHexString(SHA256.HashData(opaque)).ToLowerInvariant();
-                await store.PutChunkAsync(item.StorageId, 0, opaque, CancellationToken.None);
-                db.ManagedObjectChunks.Add(new ManagedObjectChunk
-                {
-                    ManagedObjectId = item.Id,
-                    PlaintextLength = opaque.Length,
-                    CiphertextLength = opaque.Length,
-                    Nonce = new byte[12],
-                    AuthenticationTag = new byte[16],
-                    PlaintextSha256 = hash,
-                    CiphertextSha256 = hash,
-                    CreatedAt = now
-                });
-            }
+            await SeedChunkAsync(ready, 0);
+            await SeedChunkAsync(staged, 0);
             await db.SaveChangesAsync();
 
             var dueDuringOutage = CreateSession(ManagedTransferSessionState.Active, now);
@@ -120,6 +105,39 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             await AssertSessionUnchangedAsync(stillActive);
             await AssertSessionUnchangedAsync(revoked);
 
+            var emptyManifest = CreateObject(ManagedObjectState.Ready);
+            var partialManifest = CreateObject(ManagedObjectState.Ready, chunkCount: 2);
+            var completeManifest = CreateObject(ManagedObjectState.Ready, chunkCount: 2);
+            db.ManagedObjects.AddRange(emptyManifest, partialManifest, completeManifest);
+            await SeedChunkAsync(partialManifest, 0);
+            await SeedChunkAsync(completeManifest, 0);
+            await SeedChunkAsync(completeManifest, 1);
+            var manifestClaim = new ManagedObjectReclaimClaim
+            {
+                ManagedObjectId = emptyManifest.Id,
+                ClaimId = Guid.NewGuid(),
+                Kind = ManagedObjectReclaimKind.FilePrimary,
+                EncryptionGeneration = emptyManifest.EncryptionGeneration,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.ManagedObjectReclaimClaims.Add(manifestClaim);
+            await db.SaveChangesAsync();
+
+            (await Run(reconciliationOptions)).Should().Be(new ManagedObjectReconciliationResult(0, 1, 3));
+            (await ReadState(partialManifest.Id)).Should().Be(ManagedObjectState.Missing);
+            (await ReadState(emptyManifest.Id)).Should().Be(ManagedObjectState.Ready);
+            (await ReadState(completeManifest.Id)).Should().Be(ManagedObjectState.Ready);
+            (await store.ChunkExistsAsync(partialManifest.StorageId, 0, CancellationToken.None)).Should().BeTrue();
+
+            db.ManagedObjectReclaimClaims.Remove(manifestClaim);
+            await db.SaveChangesAsync();
+            (await Run(reconciliationOptions)).Should().Be(new ManagedObjectReconciliationResult(0, 1, 2));
+            (await ReadState(emptyManifest.Id)).Should().Be(ManagedObjectState.Missing);
+
+            (await Run(reconciliationOptions)).Should().Be(new ManagedObjectReconciliationResult(0, 0, 1));
+            (await ReadState(completeManifest.Id)).Should().Be(ManagedObjectState.Ready);
+
             async Task AssertSessionUnchangedAsync(ManagedTransferSession expected)
             {
                 var actual = await ReadSession(expected.Id);
@@ -155,16 +173,37 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             fixture.Delete(recursive: true);
         }
 
-        ManagedObject CreateObject(ManagedObjectState state) => new()
+        async Task SeedChunkAsync(ManagedObject item, int index)
+        {
+            var length = index == item.ChunkCount - 1 ? 8 : item.ChunkSize;
+            var opaque = RandomNumberGenerator.GetBytes(length);
+            var hash = Convert.ToHexString(SHA256.HashData(opaque)).ToLowerInvariant();
+            await store.PutChunkAsync(item.StorageId, index, opaque, CancellationToken.None);
+            db.ManagedObjectChunks.Add(new ManagedObjectChunk
+            {
+                ManagedObjectId = item.Id,
+                ChunkIndex = index,
+                PlaintextOffset = (long)index * item.ChunkSize,
+                PlaintextLength = length,
+                CiphertextLength = length,
+                Nonce = RandomNumberGenerator.GetBytes(12),
+                AuthenticationTag = new byte[16],
+                PlaintextSha256 = hash,
+                CiphertextSha256 = hash,
+                CreatedAt = now
+            });
+        }
+
+        ManagedObject CreateObject(ManagedObjectState state, int chunkCount = 1) => new()
         {
             TenantId = owner.TenantId,
             OwnerUserId = owner.Id,
             ProjectId = "managed-storage-reconciliation-test",
             State = state,
             StorageId = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(),
-            PlaintextLength = 8,
+            PlaintextLength = (chunkCount - 1L) * 64 * 1024 + 8,
             ChunkSize = 64 * 1024,
-            ChunkCount = 1,
+            ChunkCount = chunkCount,
             KeyId = "synthetic-opaque-chunk",
             WrappedDek = new byte[32],
             WrapNonce = new byte[12],
