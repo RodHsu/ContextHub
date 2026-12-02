@@ -10209,6 +10209,25 @@ a.button-like {
     overflow-wrap: anywhere;
 }
 
+.domain-list-panel .credential-name-button {
+    min-block-size: 1.5rem;
+    max-inline-size: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: .2rem;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-weight: 700;
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.domain-list-panel .credential-name-button:hover {
+    text-decoration: underline;
+}
+
 .domain-list-panel .data-table tbody tr {
     cursor: pointer;
 }
