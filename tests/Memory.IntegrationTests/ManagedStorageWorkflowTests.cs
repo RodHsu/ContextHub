@@ -135,9 +135,48 @@ public sealed class ManagedStorageWorkflowTests(ContainerTestEnvironment environ
             await foreignTenant.Should().ThrowAsync<UnauthorizedAccessException>();
             actorAccessor.Current = actor;
 
+            var complete = () => service.CompleteUploadAsync(upload.SessionId, upload.Capability, revision, "complete", CancellationToken.None);
+            async Task AssertUploadUnchangedAsync()
+            {
+                (await db.ManagedObjects.AsNoTracking().SingleAsync(x => x.Id == upload.Object.ObjectId)).State.Should().Be(ManagedObjectState.Staged);
+                var current = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(x => x.Id == upload.SessionId);
+                current.State.Should().Be(ManagedTransferSessionState.Active);
+                current.Revision.Should().Be(revision);
+                (await db.ManagedTransferOperationRecords.AnyAsync(x => x.SessionId == upload.SessionId && x.RequestId == "complete")).Should().BeFalse();
+            }
+
+            var detachedRoot = root + ".detached";
+            Directory.Move(root, detachedRoot);
+            try
+            {
+                await complete.Should().ThrowAsync<ManagedObjectReadUnavailableException>();
+            }
+            finally
+            {
+                Directory.Move(detachedRoot, root);
+            }
+            await AssertUploadUnchangedAsync();
+
+            var staged = await db.ManagedObjects.AsNoTracking().Include(x => x.Chunks).SingleAsync(x => x.Id == upload.Object.ObjectId);
+            var chunkToHide = staged.Chunks.Single(x => x.ChunkIndex == 0);
+            var chunkPath = Path.Combine(root, staged.StorageId[..2], staged.StorageId, $"{chunkToHide.ChunkIndex:D10}.{chunkToHide.Id:N}.bin");
+            var hiddenChunk = chunkPath + ".hidden";
+            File.Move(chunkPath, hiddenChunk);
+            try
+            {
+                var missing = await complete.Should().ThrowAsync<ManagedObjectContentMissingException>();
+                missing.Which.FileName.Should().BeNull();
+            }
+            finally
+            {
+                File.Move(hiddenChunk, chunkPath);
+            }
+            await AssertUploadUnchangedAsync();
+
             var completed = await service.CompleteUploadAsync(upload.SessionId, upload.Capability, revision, "complete", CancellationToken.None);
             var replayedCompletion = await service.CompleteUploadAsync(upload.SessionId, upload.Capability, revision, "complete", CancellationToken.None);
             replayedCompletion.Should().Be(completed with { Replayed = true });
+            (await db.ManagedTransferOperationRecords.CountAsync(x => x.SessionId == upload.SessionId && x.RequestId == "complete")).Should().Be(1);
 
             var firstChunk = original.AsSpan(0, transferSettings.NormalizedChunkBytes).ToArray();
             var firstHash = Convert.ToHexString(SHA256.HashData(firstChunk)).ToLowerInvariant();

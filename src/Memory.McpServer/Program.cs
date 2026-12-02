@@ -2213,16 +2213,7 @@ transfers.MapPut("/{sessionId:guid}/chunks/{chunkIndex:int}", async (
     }
 });
 
-transfers.MapPost("/{sessionId:guid}/complete", async (
-    Guid sessionId,
-    HttpRequest request,
-    IManagedTransferService service,
-    CancellationToken cancellationToken) => Results.Ok(await service.CompleteUploadAsync(
-        sessionId,
-        RequireTransferHeader(request, "X-ContextHub-Capability"),
-        RequireTransferRevision(request),
-        RequireTransferHeader(request, "X-Request-Id"),
-        cancellationToken)));
+transfers.MapManagedTransferCompletionEndpoint();
 
 transfers.MapManagedTransferContentEndpoint();
 

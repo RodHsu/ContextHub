@@ -180,13 +180,12 @@ public sealed class FileSystemManagedObjectStore(IOptions<ManagedObjectStorageOp
             if (stream.ReadByte() != -1) throw new CryptographicException("Managed object chunk exceeds its authenticated metadata boundary.");
             return total;
         }
-        catch (DirectoryNotFoundException)
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
             EnsureStoreRootAvailable();
             throw new FileNotFoundException("Managed object content is unavailable.");
         }
-        catch (Exception exception) when (exception is not FileNotFoundException &&
-            exception is (IOException or UnauthorizedAccessException or System.Security.SecurityException))
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             throw new IOException("Managed object storage operation failed.");
         }

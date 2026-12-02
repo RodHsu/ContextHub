@@ -21,6 +21,34 @@ public sealed class ManagedTransferContentEndpointTests
     private const string Capability = "synthetic-transfer-capability";
     private const string InternalDetail = "synthetic-provider-location";
 
+    [Theory]
+    [InlineData(true, HttpStatusCode.ServiceUnavailable, "StorageUnavailable")]
+    [InlineData(false, HttpStatusCode.Conflict, "ContentMissing")]
+    public async Task Upload_completion_normalizes_storage_failure(bool providerUnavailable, HttpStatusCode expectedStatus, string expectedCode)
+    {
+        Exception failure = providerUnavailable ? new ManagedObjectReadUnavailableException() : new ManagedObjectContentMissingException();
+        var service = new Ranges((_, _) => throw new NotSupportedException(), failure);
+        await using var app = await HostAsync(service);
+        using var client = app.GetTestClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/transfers/{Guid.NewGuid():D}/complete");
+        request.Headers.Add("Authorization", "Bearer synthetic-auth");
+        request.Headers.Add("X-ContextHub-Capability", Capability);
+        request.Headers.Add("X-Transfer-Revision", "2");
+        request.Headers.Add("X-Request-Id", "synthetic-complete");
+        using var response = await client.SendAsync(request);
+
+        response.StatusCode.Should().Be(expectedStatus);
+        response.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        response.Headers.Location.Should().BeNull();
+        var body = await response.Content.ReadAsStringAsync();
+        body.Should().NotContain(InternalDetail).And.NotContain(Capability);
+        using var problem = JsonDocument.Parse(body);
+        problem.RootElement.GetProperty("code").GetString().Should().Be(expectedCode);
+        problem.RootElement.TryGetProperty("detail", out _).Should().BeFalse();
+        service.Calls.Should().Be(1);
+    }
+
     [Fact]
     public async Task Unavailable_first_read_replaces_binary_headers_with_an_opaque_uncacheable_problem()
     {
@@ -144,7 +172,9 @@ public sealed class ManagedTransferContentEndpointTests
             context.Response.Headers["X-Correlation-Id"] = "synthetic-correlation";
             await next(context);
         });
-        app.MapGroup("/api/transfers").RequireAuthorization().MapManagedTransferContentEndpoint();
+        var transfers = app.MapGroup("/api/transfers").RequireAuthorization();
+        transfers.MapManagedTransferContentEndpoint();
+        transfers.MapManagedTransferCompletionEndpoint();
         await app.StartAsync();
         return app;
     }
@@ -158,7 +188,7 @@ public sealed class ManagedTransferContentEndpointTests
                 : AuthenticateResult.NoResult());
     }
 
-    private sealed class Ranges(Func<Stream, CancellationToken, Task<long>> copy) : IManagedTransferService
+    private sealed class Ranges(Func<Stream, CancellationToken, Task<long>> copy, Exception? completionFailure = null) : IManagedTransferService
     {
         public int Calls { get; private set; }
 
@@ -175,7 +205,11 @@ public sealed class ManagedTransferContentEndpointTests
         public Task<ManagedTransferMutationResult> UploadChunkAsync(ManagedChunkWriteRequest request, CancellationToken cancellationToken)
             => throw new NotSupportedException();
         public Task<ManagedTransferMutationResult> CompleteUploadAsync(Guid sessionId, string capability, long expectedRevision,
-            string requestId, CancellationToken cancellationToken) => throw new NotSupportedException();
+            string requestId, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromException<ManagedTransferMutationResult>(completionFailure ?? new NotSupportedException());
+        }
         public Task RevokeAsync(Guid sessionId, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task RewrapObjectKeyAsync(Guid objectId, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
