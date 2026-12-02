@@ -17,6 +17,115 @@ public sealed class SkillCanonicalTagAssignmentEndpointTests(ContainerTestEnviro
     : IClassFixture<ContainerTestEnvironment>
 {
     [DockerRequiredFact]
+    public async Task Registry_lists_only_scoped_definitions_and_bounds_aliases_and_taxonomy()
+    {
+        var seed = await SeedAsync();
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var security = scope.ServiceProvider.GetRequiredService<ITenantSecurityService>();
+        var now = DateTimeOffset.UtcNow;
+        CanonicalTagDefinition Tag(string name, Guid tenantId, Guid ownerId, string projectId) => new()
+        {
+            TenantId = tenantId,
+            OwnerUserId = ownerId,
+            ProjectId = projectId,
+            CanonicalName = name,
+            NormalizedName = CanonicalTagResolver.NormalizeTag(name),
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+
+        var ownerId = seed.OtherOwner.Id;
+        var visible = seed.ForeignDefinition;
+        var deprecated = Tag("Archived local topic", seed.Tenant, ownerId, seed.Project.ToLowerInvariant());
+        deprecated.Status = CanonicalTagStatus.Deprecated;
+        var superseded = Tag("Old local topic", seed.Tenant, ownerId, seed.Project);
+        superseded.Status = CanonicalTagStatus.Superseded;
+        superseded.RedirectToId = visible.Id;
+        var hiddenRedirect = Tag("Old hidden redirect", seed.Tenant, ownerId, seed.Project);
+        hiddenRedirect.Status = CanonicalTagStatus.Superseded;
+        hiddenRedirect.RedirectToId = seed.Target.Id;
+        var crossProject = Tag("Other project topic", seed.Tenant, ownerId, seed.Project + "-outside");
+        var crossTenant = Tag("Other tenant topic", seed.OtherTenant.Id, seed.OtherTenantOwner.Id, seed.Project);
+        db.CanonicalTagDefinitions.AddRange(deprecated, superseded, hiddenRedirect, crossProject, crossTenant);
+        await db.SaveChangesAsync();
+
+        CanonicalTagAlias Alias(string name, Guid owner, string project) => new()
+        {
+            TenantId = seed.Tenant,
+            OwnerUserId = owner,
+            ProjectId = project,
+            DefinitionId = visible.Id,
+            Alias = name,
+            NormalizedAlias = CanonicalTagResolver.NormalizeTag(name)
+        };
+        db.CanonicalTagAliases.AddRange(Enumerable.Range(0, 9).Select(index => Alias($"Alternative {index}", ownerId, seed.Project)));
+        db.CanonicalTagAliases.Add(Alias("Private other owner alias", seed.Owner, seed.Project));
+        db.CanonicalTagAliases.Add(Alias("Private cross project alias", ownerId, crossProject.ProjectId));
+        db.CanonicalTagRelations.AddRange(new[] { deprecated.Id, seed.Target.Id, crossProject.Id, crossTenant.Id }.Select(id =>
+            new CanonicalTagRelation { SourceDefinitionId = visible.Id, TargetDefinitionId = id, RelationType = "Related" }));
+        await db.SaveChangesAsync();
+
+        using var member = await ScopedClientAsync(security, seed.Tenant, ownerId, seed.Project, [SecurityScopes.MemoryRead]);
+        var path = $"/api/canonical-tags/{Uri.EscapeDataString(seed.Project.ToUpperInvariant())}/registry";
+        using var response = await member.GetAsync(path + "?search=Alternative%208");
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var match = (await response.Content.ReadFromJsonAsync<CanonicalTagRegistryPage>())!.Items.Should().ContainSingle().Subject;
+        match.DefinitionId.Should().Be(visible.Id);
+        match.Aliases.Should().Equal(Enumerable.Range(0, 8).Select(index => $"Alternative {index}"));
+        match.HasMoreAliases.Should().BeTrue();
+        match.Relations.Should().ContainSingle().Which.Should().Be(new CanonicalTagRegistryRelation(deprecated.Id, deprecated.CanonicalName, "Related"));
+        (await member.GetFromJsonAsync<CanonicalTagRegistryPage>(path + "?search=Private"))!.Items.Should().BeEmpty();
+        var old = (await member.GetFromJsonAsync<CanonicalTagRegistryPage>(path + "?status=Superseded"))!.Items;
+        old.Select(entry => entry.DefinitionId).Should().BeEquivalentTo(new[] { superseded.Id, hiddenRedirect.Id });
+        old.Single(entry => entry.DefinitionId == superseded.Id).RedirectToId.Should().Be(visible.Id);
+        old.Single(entry => entry.DefinitionId == hiddenRedirect.Id).RedirectToId.Should().BeNull();
+
+        using var denied = await member.GetAsync($"/api/canonical-tags/{crossProject.ProjectId}/registry");
+        denied.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        using var invalid = await member.GetAsync("/api/canonical-tags/default/registry");
+        invalid.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var unbounded = await member.GetAsync(path + "?limit=51");
+        unbounded.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var missingScope = OwnerClient(seed);
+        using var missingScopeResult = await missingScope.GetAsync(path);
+        missingScopeResult.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [DockerRequiredFact]
+    public async Task Registry_paginates_stably_beyond_two_thousand_definitions()
+    {
+        var seed = await SeedAsync();
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var security = scope.ServiceProvider.GetRequiredService<ITenantSecurityService>();
+        var now = DateTimeOffset.UtcNow;
+        db.CanonicalTagDefinitions.AddRange(Enumerable.Range(0, 2_101).Select(index => new CanonicalTagDefinition
+        {
+            TenantId = seed.Tenant,
+            OwnerUserId = seed.OtherOwner.Id,
+            ProjectId = seed.Project,
+            CanonicalName = $"Topic {index:D4}",
+            NormalizedName = $"topic-{index:D4}",
+            CreatedAt = now,
+            UpdatedAt = now
+        }));
+        await db.SaveChangesAsync();
+        using var member = await ScopedClientAsync(security, seed.Tenant, seed.OtherOwner.Id, seed.Project, [SecurityScopes.MemoryRead]);
+        var path = $"/api/canonical-tags/{seed.Project}/registry?search=Topic&limit=50&offset=";
+        var first = (await member.GetFromJsonAsync<CanonicalTagRegistryPage>(path + "2000"))!;
+        var next = (await member.GetFromJsonAsync<CanonicalTagRegistryPage>(path + "2050"))!;
+        var last = (await member.GetFromJsonAsync<CanonicalTagRegistryPage>(path + "2100"))!;
+        first.Items.Select(item => item.Name).Should().Equal(Enumerable.Range(2000, 50).Select(index => $"Topic {index:D4}"));
+        next.Items.Select(item => item.Name).Should().Equal(Enumerable.Range(2050, 50).Select(index => $"Topic {index:D4}"));
+        last.Items.Should().ContainSingle().Which.Name.Should().Be("Topic 2100");
+        first.HasMore.Should().BeTrue();
+        next.HasMore.Should().BeTrue();
+        last.HasMore.Should().BeFalse();
+    }
+
+    [DockerRequiredFact]
     public async Task Exact_concurrent_request_replays_original_assignment_and_one_immutable_audit_across_restart()
     {
         var seed = await SeedAsync();

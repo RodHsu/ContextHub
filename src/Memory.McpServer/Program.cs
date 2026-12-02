@@ -2495,6 +2495,23 @@ sshCertificates.MapPost("/{certificateLeaseId:guid}/revoke", async (Guid certifi
 
 var canonicalTags = app.MapGroup("/api/canonical-tags");
 canonicalTags.RequireAuthIfEnabled(requireAuthentication);
+canonicalTags.MapGet("/{projectId}/registry", async (string projectId, string? search, CanonicalTagStatus? status,
+    int? offset, int? limit, ICanonicalTagGovernanceService service, HttpContext context) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    try
+    {
+        return Results.Ok(await service.ListAsync(projectId, search, status, offset ?? 0, limit ?? 25, context.RequestAborted));
+    }
+    catch (UnauthorizedAccessException)
+    {
+        return Results.NotFound();
+    }
+    catch (ArgumentException)
+    {
+        return Results.BadRequest(new { code = "InvalidCanonicalTagRegistryQuery" });
+    }
+}).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 canonicalTags.MapPost("/telemetry", async (RecordTagTelemetryRequest request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
 {
     await service.RecordAsync(request, cancellationToken);
