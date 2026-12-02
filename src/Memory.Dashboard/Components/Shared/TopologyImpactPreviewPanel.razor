@@ -150,12 +150,15 @@
         {
             if (!_disposed) InvalidateAccount();
         }
-        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Conflict)
+        catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound
+            or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
             if (!_disposed && !_accountInvalidated)
             {
                 ClearPage();
-                _notice = "關係修訂已變更，請重新讀取並選擇。";
+                _notice = error.StatusCode == HttpStatusCode.Conflict
+                    ? "關係修訂已變更，請重新讀取並選擇。"
+                    : "目前無法預覽此關係，請重新讀取並選擇。";
             }
         }
         catch (Exception)

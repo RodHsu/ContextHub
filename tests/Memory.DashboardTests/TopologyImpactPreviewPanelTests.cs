@@ -21,8 +21,12 @@ public sealed class TopologyImpactPreviewPanelTests
     private static readonly TopologyImpactPreviewResult Preview =
         new(Edge.ParentProjectId, Edge.ChildProjectId, Edge.Dimension, Edge.Revision, [new("read", true, false)]);
 
-    [Fact]
-    public async Task Preview_uses_the_selected_exact_edge_and_requires_a_new_read_after_conflict()
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict)]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task Preview_uses_the_selected_exact_edge_and_requires_a_new_read_after_it_is_stale_or_unavailable(HttpStatusCode status)
     {
         var queries = new List<TopologyPreviewEdgesQuery>();
         var previews = new List<TopologyImpactPreviewRequest>();
@@ -36,7 +40,7 @@ public sealed class TopologyImpactPreviewPanelTests
             {
                 previews.Add(request);
                 return previews.Count == 1 ? Task.FromResult(Preview)
-                    : Task.FromException<TopologyImpactPreviewResult>(new HttpRequestException("Synthetic drift", null, HttpStatusCode.Conflict));
+                    : Task.FromException<TopologyImpactPreviewResult>(new HttpRequestException("Synthetic stale or unavailable edge", null, status));
             });
         await fixture.MountAsync();
         queries.Should().BeEmpty();
