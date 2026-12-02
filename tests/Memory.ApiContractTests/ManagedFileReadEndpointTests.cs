@@ -70,9 +70,42 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
         await using var app = await Host(reads, false);
         using var client = app.GetTestClient();
         var file = Guid.NewGuid(); var version = Guid.NewGuid();
-        foreach (var path in new[] { "/inventory", "/dlp-summary", $"/{file}", $"/{file}/versions", $"/{file}/versions/{version}" })
+        foreach (var path in new[] { "/inventory", "/dlp-summary", $"/{file}", $"/{file}/versions", $"/{file}/versions/{version}", $"/{file}/canonical-tags" })
             (await client.GetAsync("/api/files" + path + "?projectId=ContextHub")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
         reads.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Canonical_tags_bind_file_and_page_and_keep_unavailable_results_private()
+    {
+        var file = Guid.NewGuid();
+        var tag = new ManagedFileCanonicalTag(Guid.NewGuid(), Guid.NewGuid(), "Synthetic tag", 7);
+        var reads = new Reads();
+        await using var app = await Host(reads);
+        using var client = app.GetTestClient();
+        var path = $"/api/files/{file:D}/canonical-tags?projectId=ContextHub";
+
+        using var unavailable = await client.GetAsync(path);
+        unavailable.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        unavailable.Headers.CacheControl!.NoStore.Should().BeTrue();
+        reads.CanonicalRequest.Should().Be(("ContextHub", file, 50, 0));
+        (await unavailable.Content.ReadAsStringAsync()).Should().BeEmpty();
+
+        reads.CanonicalTags = new ManagedFileCanonicalTagPage(file, "ContextHub", 2, true, [tag]);
+        using var success = await client.GetAsync(path + "&limit=1&offset=2");
+        success.StatusCode.Should().Be(HttpStatusCode.OK);
+        success.Headers.CacheControl!.NoStore.Should().BeTrue();
+        reads.CanonicalRequest.Should().Be(("ContextHub", file, 1, 2));
+        using var json = JsonDocument.Parse(await success.Content.ReadAsStringAsync());
+        json.RootElement.EnumerateObject().Select(property => property.Name).Should()
+            .BeEquivalentTo(["fileId", "projectId", "offset", "hasMore", "items"]);
+        json.RootElement.GetProperty("items")[0].EnumerateObject().Select(property => property.Name).Should()
+            .BeEquivalentTo(["bindingId", "tagId", "name", "tagRevision"]);
+
+        reads.CancelRead = true;
+        using var incomplete = await client.GetAsync(path);
+        incomplete.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        incomplete.Headers.CacheControl!.NoStore.Should().BeTrue();
     }
 
     [Theory]
@@ -163,6 +196,8 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
         public string? SummaryProject { get; private set; }
         public ManagedFileDlpSummary Summary { get; set; } = new(0, 0, 0, 0);
         public ManagedFileInventoryResult? Result { get; set; }
+        public (string?, Guid, int, int) CanonicalRequest { get; private set; }
+        public ManagedFileCanonicalTagPage? CanonicalTags { get; set; }
         public Task<ManagedFileMetadataPage> ListAsync(string projectId, int limit, int offset, CancellationToken ct)
         { Calls++; if (CancelRead) throw new OperationCanceledException(); PageRequest = (projectId, limit, offset); return Task.FromResult(new ManagedFileMetadataPage([], limit, offset, false)); }
         public Task<ManagedFileDlpSummary> GetDlpSummaryAsync(string? projectId, CancellationToken ct)
@@ -173,6 +208,8 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
         { Calls++; return Task.FromResult<ManagedFileMetadataPage?>(null); }
         public Task<ManagedFileInventoryResult?> GetVersionAsync(string projectId, Guid fileId, Guid versionId, CancellationToken ct)
         { Calls++; VersionRequest = (projectId, fileId, versionId); return Task.FromResult(Result); }
+        public Task<ManagedFileCanonicalTagPage?> ListCanonicalTagsAsync(string? projectId, Guid fileId, int limit, int offset, CancellationToken ct)
+        { Calls++; if (CancelRead) throw new OperationCanceledException(); CanonicalRequest = (projectId, fileId, limit, offset); return Task.FromResult(CanonicalTags); }
     }
 }
 
@@ -299,6 +336,159 @@ public sealed class ManagedFileDlpSummaryPostgresTests(ContainerTestEnvironment 
         using var incomplete = await client.GetAsync($"/api/files/dlp-summary?projectId={projectId}");
         incomplete.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
         (await incomplete.Content.ReadAsStringAsync()).Should().Contain("MetadataReadIncomplete").And.NotContain("visibleLatestVersions");
+    }
+
+    [DockerRequiredFact]
+    public async Task Canonical_tags_read_only_active_owned_file_bindings_and_never_fall_back_to_an_older_ready_version()
+    {
+        await using var scope = environment.GetFactory().Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var suffix = Guid.NewGuid().ToString("N");
+        var project = "file-tags-" + suffix;
+        var foreignProject = "other-" + project;
+        var now = DateTimeOffset.UtcNow;
+        var tenant = new Tenant { Slug = project, DisplayName = "File tag fixture" };
+        db.Tenants.Add(tenant);
+        await db.SaveChangesAsync();
+        var owner = new TenantUser { TenantId = tenant.Id, Username = "owner" };
+        var otherOwner = new TenantUser { TenantId = tenant.Id, Username = "other-owner" };
+        db.TenantUsers.AddRange(owner, otherOwner);
+        await db.SaveChangesAsync();
+        var storage = new ManagedObject
+        {
+            TenantId = tenant.Id,
+            OwnerUserId = owner.Id,
+            ProjectId = project,
+            State = ManagedObjectState.Ready,
+            StorageId = suffix + suffix,
+            PlaintextLength = 1,
+            ChunkSize = 65536,
+            ChunkCount = 1,
+            KeyId = "fixture",
+            WrappedDek = new byte[32],
+            WrapNonce = new byte[12],
+            WrapTag = new byte[16],
+            CreatedAt = now,
+            UpdatedAt = now,
+            StagedUntil = now
+        };
+        db.ManagedObjects.Add(storage);
+        FileAsset AddAsset(TenantUser fileOwner, string name)
+        {
+            var asset = new FileAsset
+            {
+                TenantId = tenant.Id,
+                OwnerUserId = fileOwner.Id,
+                ProjectId = project,
+                State = FileAssetState.Active,
+                LogicalFileName = name,
+                NormalizedFileName = name,
+                CreatedByActorId = "file-tag-fixture",
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.FileAssets.Add(asset);
+            return asset;
+        }
+        FileVersion AddVersion(FileAsset asset, int number, FileClassification classification)
+        {
+            var version = new FileVersion
+            {
+                FileAsset = asset,
+                ManagedObject = storage,
+                VersionNumber = number,
+                ContentType = "text/plain",
+                ContentSha256 = new string('b', 64),
+                DeduplicationScopeKey = $"{asset.Id:D}:{number}",
+                Classification = classification,
+                SearchProjectionAllowed = classification == FileClassification.Normal,
+                Lifecycle = classification == FileClassification.Quarantined ? FileVersionLifecycle.Quarantined : FileVersionLifecycle.Ready,
+                CreatedAt = now,
+                UpdatedAt = now,
+                LastScanAt = now
+            };
+            db.FileVersions.Add(version);
+            return version;
+        }
+        var file = AddAsset(owner, "synthetic-normal.txt");
+        var denied = AddAsset(owner, "synthetic-denied.txt");
+        var foreign = AddAsset(otherOwner, "synthetic-other-owner.txt");
+        var previous = AddVersion(file, 1, FileClassification.Normal);
+        AddVersion(denied, 1, FileClassification.Normal);
+        AddVersion(foreign, 1, FileClassification.Normal);
+        await db.SaveChangesAsync();
+
+        var bindings = new List<CanonicalTagBinding>();
+        void AddTag(string name, Guid? tagOwner = null, Guid? bindingOwner = null, string? tagProject = null,
+            CanonicalTagStatus tagStatus = CanonicalTagStatus.Active, string bindingStatus = "Active", Guid? resource = null)
+        {
+            var tag = new CanonicalTagDefinition
+            {
+                TenantId = tenant.Id,
+                OwnerUserId = tagOwner ?? owner.Id,
+                ProjectId = tagProject ?? project,
+                CanonicalName = name,
+                NormalizedName = name.ToLowerInvariant(),
+                Status = tagStatus,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.CanonicalTagDefinitions.Add(tag);
+            bindings.Add(new CanonicalTagBinding
+            {
+                TenantId = tenant.Id,
+                OwnerUserId = bindingOwner ?? owner.Id,
+                DefinitionId = tag.Id,
+                ProjectId = project.ToUpperInvariant(),
+                ResourceType = "File",
+                ResourceId = (resource ?? file.Id).ToString("D"),
+                Status = bindingStatus,
+                EvidenceRef = "internal-fixture",
+                CreatedAt = now
+            });
+        }
+        AddTag("Alpha");
+        AddTag("Beta");
+        AddTag("Wrong definition owner", tagOwner: otherOwner.Id);
+        AddTag("Wrong binding owner", bindingOwner: otherOwner.Id);
+        AddTag("Wrong definition project", tagProject: foreignProject);
+        AddTag("Inactive definition", tagStatus: CanonicalTagStatus.Deprecated);
+        AddTag("Removed binding", bindingStatus: "Removed");
+        AddTag("Version id only", resource: previous.Id);
+        await db.SaveChangesAsync();
+        db.CanonicalTagBindings.AddRange(bindings);
+        await db.SaveChangesAsync();
+
+        var actor = new SummaryActor(new(tenant.Id, owner.Id, owner.Username, TenantUserRole.Admin,
+            [SecurityScopes.MemoryRead], [project], true));
+        var rights = new MetadataRights(denied.Id);
+        await using var app = await ManagedFileReadEndpointTests.Host(new ManagedFileReadService(db, actor, rights), actor: actor);
+        using var client = app.GetTestClient();
+        string PathFor(Guid fileId) => $"/api/files/{fileId:D}/canonical-tags?projectId={project.ToUpperInvariant()}&limit=1";
+        var first = await client.GetFromJsonAsync<ManagedFileCanonicalTagPage>(PathFor(file.Id));
+        first!.Items.Should().ContainSingle().Which.Name.Should().Be("Alpha");
+        first.HasMore.Should().BeTrue();
+        var second = await client.GetFromJsonAsync<ManagedFileCanonicalTagPage>(PathFor(file.Id) + "&offset=1");
+        second!.Items.Should().ContainSingle().Which.Name.Should().Be("Beta");
+        second.HasMore.Should().BeFalse();
+        foreach (var hidden in new[] { denied.Id, foreign.Id, Guid.NewGuid() })
+        {
+            using var missing = await client.GetAsync(PathFor(hidden));
+            missing.StatusCode.Should().Be(HttpStatusCode.NotFound);
+            missing.Headers.CacheControl!.NoStore.Should().BeTrue();
+            (await missing.Content.ReadAsStringAsync()).Should().BeEmpty();
+        }
+
+        var latest = AddVersion(file, 2, FileClassification.Quarantined);
+        await db.SaveChangesAsync();
+        (await client.GetAsync(PathFor(file.Id))).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        await db.FileVersions.Where(version => version.Id == latest.Id).ExecuteUpdateAsync(update => update
+            .SetProperty(version => version.Classification, FileClassification.Normal)
+            .SetProperty(version => version.Lifecycle, FileVersionLifecycle.Ready)
+            .SetProperty(version => version.SearchProjectionAllowed, true)
+            .SetProperty(version => version.NeedsRescan, true));
+        (await client.GetAsync(PathFor(file.Id))).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await client.GetAsync($"/api/files/{file.Id:D}/canonical-tags?projectId=default")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 
     private sealed class SummaryActor(ContextHubRequestActor actor) : IRequestActorAccessor

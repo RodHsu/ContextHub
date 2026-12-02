@@ -10,6 +10,11 @@ public sealed record ManagedFileMetadataPage(
     int Offset,
     bool HasMore);
 
+public sealed record ManagedFileCanonicalTag(Guid BindingId, Guid TagId, string Name, long TagRevision);
+
+public sealed record ManagedFileCanonicalTagPage(
+    Guid FileId, string ProjectId, int Offset, bool HasMore, IReadOnlyList<ManagedFileCanonicalTag> Items);
+
 /// <summary>
 /// Counts the latest visible version of each active file. The status counts can overlap.
 /// Initial pending means integrity verified with no recorded assessment. A failed assessment contributes to NeedsRescan.
@@ -27,6 +32,7 @@ public interface IManagedFileReadService
     Task<ManagedFileInventoryResult?> GetAsync(string projectId, Guid fileId, CancellationToken cancellationToken);
     Task<ManagedFileMetadataPage?> ListVersionsAsync(string projectId, Guid fileId, int limit, int offset, CancellationToken cancellationToken);
     Task<ManagedFileInventoryResult?> GetVersionAsync(string projectId, Guid fileId, Guid versionId, CancellationToken cancellationToken);
+    Task<ManagedFileCanonicalTagPage?> ListCanonicalTagsAsync(string? projectId, Guid fileId, int limit, int offset, CancellationToken cancellationToken);
 }
 
 /// <summary>Reads the same safe status metadata as the inventory, without granting content or audit access.</summary>
@@ -166,6 +172,47 @@ public sealed class ManagedFileReadService(
         return await Versions(actor, project)
             .Where(version => version.FileAssetId == fileId && version.Id == versionId)
             .Select(MetadataProjection).SingleOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task<ManagedFileCanonicalTagPage?> ListCanonicalTagsAsync(string? projectId, Guid fileId, int limit, int offset,
+        CancellationToken cancellationToken)
+    {
+        var requestedProject = projectId?.Trim();
+        if (string.IsNullOrEmpty(requestedProject) || requestedProject.Length > 200 || requestedProject.Any(char.IsControl) ||
+            requestedProject == ProjectContext.AllProjectIdsSentinel ||
+            ProjectContext.Matches(requestedProject, ProjectContext.DefaultProjectId) ||
+            fileId == Guid.Empty || limit is < 1 or > 100 || offset is < 0 or > 10_000)
+            throw new ArgumentException("A file ID, explicit project and bounded pagination are required.");
+
+        var (actor, project) = RequireActor(requestedProject);
+        ActorAuthorization.EnsureAuthenticatedUser(actor);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15), timeProvider ?? TimeProvider.System);
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        cancellationToken = operation.Token;
+
+        var eligible = LatestVersions(actor, project).Where(version => version.FileAssetId == fileId &&
+            version.FileAsset!.TenantId == actor.TenantId && version.FileAsset.OwnerUserId == actor.UserId &&
+            version.Lifecycle == FileVersionLifecycle.Ready && !version.NeedsRescan &&
+            version.Classification == FileClassification.Normal && version.SearchProjectionAllowed);
+        if (!await eligible.AnyAsync(cancellationToken) || !await CanReadMetadataAsync(actor, project, fileId, cancellationToken))
+            return null;
+
+        var resourceId = fileId.ToString("D");
+        var bindings = dbContext.CanonicalTagBindings.AsNoTracking().Where(binding =>
+            binding.TenantId == actor.TenantId && binding.OwnerUserId == actor.UserId &&
+            ProjectContext.Matches(binding.ProjectId, project) && binding.ResourceType == "File" &&
+            binding.ResourceId == resourceId && binding.Status == "Active");
+        var definitions = dbContext.CanonicalTagDefinitions.AsNoTracking().Where(definition =>
+            definition.TenantId == actor.TenantId && definition.OwnerUserId == actor.UserId &&
+            ProjectContext.Matches(definition.ProjectId, project) && definition.Status == CanonicalTagStatus.Active);
+        // Recheck the current file version in the binding query after the metadata authorization read.
+        var rows = await (from binding in bindings
+                          join definition in definitions on binding.DefinitionId equals definition.Id
+                          where eligible.Any()
+                          orderby definition.NormalizedName, definition.Id, binding.Id
+                          select new ManagedFileCanonicalTag(binding.Id, definition.Id, definition.CanonicalName, definition.Revision))
+            .Skip(offset).Take(limit + 1).ToArrayAsync(cancellationToken);
+        return new(fileId, project, offset, rows.Length > limit, rows.Take(limit).ToArray());
     }
 
     private (ContextHubRequestActor Actor, string Project) RequireActor(string projectId)
