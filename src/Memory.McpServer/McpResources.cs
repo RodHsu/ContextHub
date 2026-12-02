@@ -9,7 +9,7 @@ using ModelContextProtocol.Server;
 
 namespace Memory.McpServer;
 
-internal static class WorkingContextMcpResources
+internal static class McpResources
 {
     private const string WorkingContextScheme = "working-context";
     private const string WorkingContextPrefix = WorkingContextScheme + "://";
@@ -34,7 +34,8 @@ internal static class WorkingContextMcpResources
                     UriTemplate = WorkingContextTemplate,
                     Description = "Build a structured working context for a target project using the same payload shape as build_working_context.",
                     MimeType = JsonMimeType
-                }
+                },
+                ManagedFileMcpResources.CreateTemplate()
             ]
         });
     }
@@ -47,6 +48,9 @@ internal static class WorkingContextMcpResources
             ?? throw InvalidParams("Resource URI is required.");
         var services = request.Services
             ?? throw new McpProtocolException("Request services are unavailable.");
+        if (ManagedFileMcpResources.Handles(resourceUri))
+            return await ManagedFileMcpResources.ReadAsync(resourceUri, services, cancellationToken);
+
         var workingContextRequest = ParseRequest(resourceUri);
         var memoryService = services.GetRequiredService<IMemoryService>();
         var result = await memoryService.BuildWorkingContextAsync(workingContextRequest, cancellationToken);

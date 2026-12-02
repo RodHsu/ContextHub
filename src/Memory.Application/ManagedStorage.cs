@@ -13,6 +13,7 @@ public sealed class ManagedTransferOptions
     public int ChunkBytes { get; set; } = 4 * 1024 * 1024;
     public long MaxObjectBytes { get; set; } = 5L * 1024 * 1024 * 1024;
     public int MaxRangeBytes { get; set; } = 16 * 1024 * 1024;
+    public int InlineMcpMaxBytes { get; set; } = 64 * 1024;
     public int SessionTtlMinutes { get; set; } = 15;
     public int StagedObjectTtlHours { get; set; } = 24;
     public int MaxConcurrency { get; set; } = 1;
@@ -24,6 +25,7 @@ public sealed class ManagedTransferOptions
     public int NormalizedChunkBytes => Math.Clamp(ChunkBytes, 64 * 1024, 16 * 1024 * 1024);
     public long NormalizedMaxObjectBytes => Math.Clamp(MaxObjectBytes, NormalizedChunkBytes, 5L * 1024 * 1024 * 1024 * 1024);
     public int NormalizedMaxRangeBytes => Math.Clamp(MaxRangeBytes, 64 * 1024, 64 * 1024 * 1024);
+    public int NormalizedInlineMcpMaxBytes => Math.Clamp(InlineMcpMaxBytes, 0, 1024 * 1024);
     public TimeSpan NormalizedSessionTtl => TimeSpan.FromMinutes(Math.Clamp(SessionTtlMinutes, 1, 60));
     public TimeSpan NormalizedStagedObjectTtl => TimeSpan.FromHours(Math.Clamp(StagedObjectTtlHours, 1, 168));
     public int NormalizedMaxConcurrency => Math.Clamp(MaxConcurrency, 1, 8);

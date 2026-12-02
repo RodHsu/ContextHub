@@ -100,8 +100,8 @@ builder.Services.AddMcpServer(options => options.ServerInfo = new Implementation
     {
         Resources = []
     }))
-    .WithListResourceTemplatesHandler(WorkingContextMcpResources.ListTemplatesAsync)
-    .WithReadResourceHandler(WorkingContextMcpResources.ReadAsync);
+    .WithListResourceTemplatesHandler(McpResources.ListTemplatesAsync)
+    .WithReadResourceHandler(McpResources.ReadAsync);
 
 var app = builder.Build();
 const bool requireAuthentication = true;
