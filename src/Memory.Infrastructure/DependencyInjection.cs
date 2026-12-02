@@ -118,6 +118,9 @@ public static class DependencyInjection
                 .ValidateOnStart();
             services.AddHostedService<ManagedObjectReclaimHostedService>();
             services.AddHostedService<ManagedObjectReconciliationHostedService>();
+            services.AddManagedCiphertextAudit();
+            services.AddSingleton<IManagedCiphertextAuditStateStore, ManagedCiphertextAuditStateStore>();
+            services.AddHostedService<ManagedCiphertextAuditHostedService>();
             services.AddHostedService<ManagedFileReconciliationHostedService>();
             services.AddHostedService<SecretReconciliationHostedService>();
         }
