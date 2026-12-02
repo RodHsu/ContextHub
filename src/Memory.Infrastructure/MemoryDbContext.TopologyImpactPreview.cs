@@ -14,6 +14,39 @@ public sealed partial class MemoryDbContext
             ProjectContext.IdentityKey(request.ParentProjectId), ProjectContext.IdentityKey(request.ChildProjectId),
             request.Dimension, cancellationToken);
 
+    public async Task<IReadOnlyList<TopologyEdgeRevisionResult>> ReadTopologyPreviewEdgesAsync(
+        TopologyPreviewEdgesQuery query, Guid tenantId, Guid ownerUserId,
+        IReadOnlyList<string> readableParentKeys, CancellationToken cancellationToken)
+    {
+        var childKey = ProjectContext.IdentityKey(query.ChildProjectId);
+        var excludedParents = ProjectContext.IdentityKeys([query.ChildProjectId, ProjectContext.DefaultProjectId,
+            ProjectContext.SharedProjectId, ProjectContext.UserProjectId, ProjectContext.AllProjectIdsSentinel]);
+        var edges = OwnedInheritableTopologyEdges(tenantId, ownerUserId)
+            .Where(edge => ProjectContext.IdentityKey(edge.ChildProjectId) == childKey &&
+                !excludedParents.Contains(ProjectContext.IdentityKey(edge.ParentProjectId)) &&
+                edge.ParentProjectId.Length > 0 && edge.ParentProjectId.Length <= 200 &&
+                edge.Dimension.Length > 0 && edge.Dimension.Length <= 100 && edge.Revision > 0);
+        if (readableParentKeys.Count > 0)
+        {
+            var allowed = readableParentKeys.ToArray();
+            edges = edges.Where(edge => allowed.Contains(ProjectContext.IdentityKey(edge.ParentProjectId)));
+        }
+
+        try
+        {
+            return await edges.OrderBy(edge => ProjectContext.IdentityKey(edge.ParentProjectId))
+                .ThenBy(edge => edge.Dimension).ThenBy(edge => edge.Id)
+                .Skip(query.Offset).Take(query.Limit + 1)
+                .Select(edge => new TopologyEdgeRevisionResult(edge.ParentProjectId, edge.ChildProjectId, edge.Dimension, edge.Revision))
+                .ToArrayAsync(cancellationToken);
+        }
+        catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.QueryCanceled)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new TopologyImpactPreviewUnavailableException();
+        }
+    }
+
     public async Task<TopologyImpactAuthoritySnapshot?> ReadTopologyImpactAuthorityAsync(
         TopologyImpactPreviewRequest request, string principalId, Guid tenantId, Guid ownerUserId,
         int maxProjects, int maxEdges, int maxRules, CancellationToken cancellationToken)

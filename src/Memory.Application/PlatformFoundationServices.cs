@@ -35,6 +35,8 @@ public interface IPlatformFoundationStore
     Task<EffectiveRightsResult> EvaluateAsync(string projectId, string principalId, IReadOnlyList<string> rights, string? resourceType, string? resourceId, CancellationToken cancellationToken);
     Task<TopologyEdgeRevisionResult?> ReadTopologyEdgeRevisionAsync(TopologyEdgeRevisionRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
+    Task<TopologyPreviewEdgesPage> ListTopologyPreviewEdgesAsync(TopologyPreviewEdgesQuery query, CancellationToken cancellationToken)
+        => throw new NotSupportedException();
     Task<TopologyImpactPreviewResult?> PreviewDisablingEdgeAsync(TopologyImpactPreviewRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
     Task<CanonicalTagSuggestion> SuggestTagAsync(CanonicalTagSuggestionRequest request, CancellationToken cancellationToken);
@@ -175,7 +177,34 @@ public sealed class PlatformFoundationStore(
         }
     }
 
+    public async Task<TopologyPreviewEdgesPage> ListTopologyPreviewEdgesAsync(
+        TopologyPreviewEdgesQuery query, CancellationToken cancellationToken)
+    {
+        var normalized = TopologyImpactPreview.NormalizeEdgesQuery(query);
+        var actor = AuthorizeTopologyChild(normalized.ChildProjectId);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TopologyReadTimeout);
+        try
+        {
+            var items = await dbContext.ReadTopologyPreviewEdgesAsync(normalized, actor.TenantId!.Value, actor.UserId!.Value,
+                ProjectContext.IdentityKeys(actor.AllowedProjectIds), deadline.Token);
+            return new(normalized.ChildProjectId, items.Take(normalized.Limit).ToArray(), normalized.Limit,
+                normalized.Offset, items.Count > normalized.Limit);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TopologyImpactPreviewUnavailableException();
+        }
+    }
+
     private ContextHubRequestActor AuthorizeTopologyRead(string parentProjectId, string childProjectId)
+    {
+        var actor = AuthorizeTopologyChild(childProjectId);
+        ActorAuthorization.EnsureProjectAllowed(actor, parentProjectId, write: false);
+        return actor;
+    }
+
+    private ContextHubRequestActor AuthorizeTopologyChild(string childProjectId)
     {
         var actor = actorAccessor.Current;
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
@@ -184,7 +213,6 @@ public sealed class PlatformFoundationStore(
             throw new UnauthorizedAccessException("An owner-scoped identity is required.");
 
         ActorAuthorization.EnsureProjectAllowed(actor, childProjectId, write: true);
-        ActorAuthorization.EnsureProjectAllowed(actor, parentProjectId, write: false);
         return actor;
     }
 

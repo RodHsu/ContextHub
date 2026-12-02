@@ -16,6 +16,8 @@ This foundation implements the frozen topology, authorization, revision, and can
 
 ## Read-only topology impact preview
 
+Use `GET /api/projects/hierarchy/impact-preview/edges?childProjectId=Child` to list the caller's authorization-inheritable edges for one explicit child. The page includes the edge identifiers and revisions, `limit`, `offset`, and `hasMore`. The default limit is 25, the maximum is 50, and the offset is bounded to 10,000. The server filters tenant, owner, and readable parent projects before paging. The route requires the same scopes and writable child as the exact edge lookup.
+
 Use `GET /api/projects/hierarchy/impact-preview/edge` with the three query parameters `parentProjectId`, `childProjectId`, and `dimension` to look up one existing authorization-inheritable edge. Project IDs use normal project identity matching. The dimension uses exact case. The response contains those three identifiers and `revision`.
 
 Pass those identifiers, the returned revision as `expectedRevision`, and up to eight explicit rights to `POST /api/projects/hierarchy/impact-preview`. The preview shows the caller's project-level decisions before and after a simulated edge disable. If the preview returns `409` with `StaleReadVersion`, refresh the revision before requesting a new preview.

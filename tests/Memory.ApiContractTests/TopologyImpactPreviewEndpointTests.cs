@@ -21,6 +21,7 @@ public sealed class TopologyImpactPreviewEndpointTests
 {
     private const string Path = "/api/projects/hierarchy/impact-preview";
     private const string EdgePath = Path + "/edge";
+    private const string EdgesPath = Path + "/edges?childProjectId=Child";
     private const string ScopedEdge = EdgePath + "?parentProjectId=Parent&childProjectId=Child&dimension=organization";
     private const string PrivateDetail = "private-version-or-topology-detail";
     private static readonly TopologyImpactPreviewRequest Request = new("Parent", "Child", "organization", 7, ["read", "download"]);
@@ -45,6 +46,25 @@ public sealed class TopologyImpactPreviewEndpointTests
 
         preview.StatusCode.Should().Be(HttpStatusCode.OK);
         store.Received.Should().BeEquivalentTo(Request);
+    }
+
+    [Fact]
+    public async Task Edge_inventory_passes_one_child_and_returns_only_the_bounded_page_shape()
+    {
+        var store = new PreviewStore();
+        await using var app = await HostAsync(store);
+        using var client = CreateClient(app);
+        using var duplicate = await client.GetAsync(EdgesPath + "&childProjectId=Other");
+        duplicate.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        duplicate.Headers.CacheControl!.NoStore.Should().BeTrue();
+        store.EdgesQuery.Should().BeNull();
+
+        using var response = await client.GetAsync(EdgesPath + "&limit=1&offset=3");
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        store.EdgesQuery.Should().Be(new TopologyPreviewEdgesQuery("Child", 1, 3));
+        var result = await response.Content.ReadFromJsonAsync<TopologyPreviewEdgesPage>();
+        result.Should().BeEquivalentTo(new TopologyPreviewEdgesPage("Child", [new("Parent", "Child", "organization", 7)], 1, 3, false));
     }
 
     [Theory]
@@ -116,13 +136,17 @@ public sealed class TopologyImpactPreviewEndpointTests
         using var client = CreateClient(app, authenticated);
         using var response = await client.PostAsJsonAsync(Path, Request);
         using var lookup = await client.GetAsync(ScopedEdge);
+        using var edges = await client.GetAsync(EdgesPath);
 
         response.StatusCode.Should().Be(expected);
         response.Headers.CacheControl!.NoStore.Should().BeTrue();
         lookup.StatusCode.Should().Be(expected);
         lookup.Headers.CacheControl!.NoStore.Should().BeTrue();
+        edges.StatusCode.Should().Be(expected);
+        edges.Headers.CacheControl!.NoStore.Should().BeTrue();
         store.Calls.Should().Be(0);
         store.EdgeRequest.Should().BeNull();
+        store.EdgesQuery.Should().BeNull();
     }
 
     [Fact]
@@ -211,6 +235,14 @@ public sealed class TopologyImpactPreviewEndpointTests
         public int Calls { get; private set; }
         public TopologyImpactPreviewRequest? Received { get; private set; }
         public TopologyEdgeRevisionRequest? EdgeRequest { get; private set; }
+        public TopologyPreviewEdgesQuery? EdgesQuery { get; private set; }
+
+        public Task<TopologyPreviewEdgesPage> ListTopologyPreviewEdgesAsync(TopologyPreviewEdgesQuery query, CancellationToken cancellationToken)
+        {
+            EdgesQuery = query;
+            return Task.FromResult(new TopologyPreviewEdgesPage(query.ChildProjectId,
+                [new("Parent", query.ChildProjectId, "organization", 7)], query.Limit, query.Offset, false));
+        }
 
         public Task<TopologyEdgeRevisionResult?> ReadTopologyEdgeRevisionAsync(TopologyEdgeRevisionRequest request, CancellationToken cancellationToken)
         {

@@ -6,6 +6,9 @@ public static class TopologyImpactPreviewEndpoints
 {
     public static RouteGroupBuilder MapTopologyImpactPreviewEndpoints(this RouteGroupBuilder hierarchy, bool requireAuthentication)
     {
+        hierarchy.MapGet("/impact-preview/edges", ListPreviewEdgesAsync)
+            .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead)
+            .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
         hierarchy.MapGet("/impact-preview/edge", ReadEdgeRevisionAsync)
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead)
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
@@ -13,6 +16,33 @@ public static class TopologyImpactPreviewEndpoints
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead)
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
         return hierarchy;
+    }
+
+    private static async Task<IResult> ListPreviewEdgesAsync(
+        string? childProjectId, int? limit, int? offset, IPlatformFoundationStore service, HttpContext context)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        var query = context.Request.Query;
+        if (query[nameof(childProjectId)].Count != 1 || query[nameof(limit)].Count > 1 || query[nameof(offset)].Count > 1)
+            return Results.BadRequest(new { code = "InvalidTopologyEdgeScope" });
+
+        try
+        {
+            return Results.Ok(await service.ListTopologyPreviewEdgesAsync(new(childProjectId ?? "", limit ?? 25, offset ?? 0),
+                context.RequestAborted));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Results.NotFound();
+        }
+        catch (ArgumentException)
+        {
+            return Results.BadRequest(new { code = "InvalidTopologyEdgeScope" });
+        }
+        catch (TopologyImpactPreviewUnavailableException)
+        {
+            return Unavailable();
+        }
     }
 
     private static async Task<IResult> ReadEdgeRevisionAsync(
