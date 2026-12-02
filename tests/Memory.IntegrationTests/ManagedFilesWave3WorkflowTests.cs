@@ -607,6 +607,19 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
             blocked.Select(row => row.Operation).Should().BeEquivalentTo(operations);
             blocked.Should().OnlyContain(row => !row.Allowed && row.ReasonCode == "SecurityScanRequired");
 
+            await db.FileSearchProjections.Where(row => row.FileVersionId == versionId)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.RedactedText, "untrusted-invalidated-text"));
+            await db.FileVersions.Where(version => version.Id == versionId)
+                .ExecuteUpdateAsync(update => update.SetProperty(version => version.NeedsRescan, false));
+            (await reconciler.RunAsync(CancellationToken.None)).Should().Be(1);
+            var rebuilt = await db.FileSearchProjections.AsNoTracking().SingleAsync(row => row.FileVersionId == versionId);
+            rebuilt.ContentSearchEnabled.Should().BeTrue();
+            rebuilt.EmbeddingEnabled.Should().BeTrue();
+            rebuilt.InvalidatedAt.Should().BeNull();
+            rebuilt.RedactedText.Should().BeEmpty();
+            (await files.SearchAsync(project, "readiness.txt", 10, CancellationToken.None)).Should().ContainSingle();
+            (await files.SearchAsync(project, "untrusted-invalidated-text", 10, CancellationToken.None)).Should().BeEmpty();
+
             async Task<FileOperationDecision> DecideAsync(FileOperation operation, string purpose)
             {
                 using var response = await client.PostAsJsonAsync(authorizePath, new { Operation = operation, Purpose = purpose });

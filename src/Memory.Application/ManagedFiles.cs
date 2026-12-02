@@ -903,6 +903,7 @@ public sealed class ManagedFileService(
                         !x.version.NeedsRescan && x.version.SearchProjectionAllowed &&
                         x.projection.ContentSearchEnabled && x.projection.InvalidatedAt == null &&
                         x.projection.ClassificationRevision == x.version.ClassificationRevision &&
+                        x.projection.Classification == x.version.Classification &&
                         x.version.Classification <= FileClassification.Sensitive &&
                         (x.version.FileAsset.LogicalFileName.ToLower().Contains(normalizedTerm) || x.projection.RedactedText.ToLower().Contains(normalizedTerm)))
             .OrderByDescending(x => x.version.UpdatedAt)
@@ -1174,7 +1175,7 @@ public sealed class ManagedFileProjectionReconciler(IApplicationDbContext dbCont
         var stale = from projection in dbContext.FileSearchProjections.AsNoTracking()
                     join version in dbContext.FileVersions.AsNoTracking() on projection.FileVersionId equals version.Id
                     let ready = version.FileAsset!.State != FileAssetState.LogicalDeleted && version.Lifecycle == FileVersionLifecycle.Ready &&
-                                !version.NeedsRescan && version.Classification <= FileClassification.Sensitive
+                                !version.NeedsRescan && (version.Classification == FileClassification.Normal || version.Classification == FileClassification.Sensitive)
                     let searchEnabled = ready && version.SearchProjectionAllowed
                     let embeddingEnabled = ready && version.EmbeddingAllowed
                     where projection.ClassificationRevision != version.ClassificationRevision || projection.Classification != version.Classification ||
@@ -1194,7 +1195,8 @@ public sealed class ManagedFileProjectionReconciler(IApplicationDbContext dbCont
 
                 var projection = row.Projection;
                 var now = clock.UtcNow;
-                var text = row.SearchEnabled && projection.Classification == row.Classification &&
+                var text = row.SearchEnabled && projection.ContentSearchEnabled && projection.InvalidatedAt is null &&
+                    projection.Classification == row.Classification &&
                     projection.ClassificationRevision == row.ClassificationRevision ? projection.RedactedText : string.Empty;
                 DateTimeOffset? invalidatedAt = row.SearchEnabled ? null : projection.InvalidatedAt ?? now;
                 return await dbContext.FileSearchProjections.Where(value => value.FileVersionId == versionId)
