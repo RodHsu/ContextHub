@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using FluentAssertions;
 using Memory.Application;
@@ -12,6 +15,140 @@ namespace Memory.IntegrationTests;
 
 public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
+    private const string ReusePath = "/api/files/uploads/reuse";
+
+    [DockerRequiredFact]
+    public async Task Explicit_reuse_creates_one_logical_reference_and_recovers_the_same_receipt()
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var actor = await ReadActorAsync(db);
+        var project = "explicit-reuse-" + NewIdentity();
+        services.GetRequiredService<IRequestActorAccessor>().Current = actor with { AllowedProjectIds = [project] };
+        var (source, content) = await SeedFileAsync(db, actor, project);
+        var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+        await foundation.UpsertExplicitGrantAsync(new(Guid.NewGuid(), project, actor.UserId!.Value.ToString("D"),
+            "metadata", AuthorizationEffect.Allow, "fixture", 0), default);
+        await GrantReuseRightAsync(foundation, actor, project, source.FileAssetId, "download", Guid.NewGuid(), AuthorizationEffect.Allow, 0);
+        using var first = await CreateReuseClientAsync(services, actor, project);
+        using var second = await CreateReuseClientAsync(services, actor, project);
+        var request = ReuseRequest(project, source, content);
+
+        var results = await Task.WhenAll(ConfirmReuseAsync(first, request),
+            ConfirmReuseAsync(second, request with { ProjectId = project.ToUpperInvariant() }));
+        var created = results.Single(result => !result.Replayed);
+        results.Single(result => result.Replayed).Should().Be(created with { Replayed = true });
+        created.SourceFileId.Should().Be(source.FileAssetId);
+        created.SourceFileVersionId.Should().Be(source.Id);
+        created.FileId.Should().NotBe(source.FileAssetId);
+        created.FileVersionId.Should().NotBe(source.Id);
+        (await ConfirmReuseAsync(first, request)).Should().Be(created with { Replayed = true });
+        using var conflictingReplay = await first.PostAsJsonAsync(ReusePath, request with { Purpose = "different request" });
+        conflictingReplay.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await conflictingReplay.Content.ReadAsStringAsync()).Should().Contain("RequestIdentityMismatch");
+        using var competingName = await first.PostAsJsonAsync(ReusePath, request with { IdempotencyKey = NewIdentity() });
+        competingName.StatusCode.Should().Be(HttpStatusCode.Conflict);
+
+        var attached = await db.FileVersions.AsNoTracking().SingleAsync(version => version.Id == created.FileVersionId);
+        attached.ManagedObjectId.Should().Be(content.Id);
+        attached.Classification.Should().Be(FileClassification.Restricted);
+        attached.Lifecycle.Should().Be(FileVersionLifecycle.IntegrityVerified);
+        attached.NeedsRescan.Should().BeTrue();
+        attached.SearchProjectionAllowed.Should().BeFalse();
+        attached.EmbeddingAllowed.Should().BeFalse();
+        (await db.ManagedObjects.CountAsync(item => item.ProjectId == project)).Should().Be(1);
+        (await db.ManagedTransferSessions.CountAsync(item => item.ProjectId == project)).Should().Be(0);
+        (await db.ManagedObjectChunks.CountAsync(item => item.ManagedObjectId == content.Id)).Should().Be(0);
+        (await db.FileVersions.CountAsync(item => item.ManagedObjectId == content.Id)).Should().Be(2);
+        var audit = await db.FileAccessEvents.AsNoTracking().SingleAsync(item => item.FileAssetId == created.FileId);
+        audit.ActorId.Should().Be(actor.UserId!.Value.ToString("D"));
+        audit.Purpose.Should().Be(request.Purpose);
+        audit.ReasonCode.Should().StartWith("SemanticReuse:v1:").And.NotContain(request.IdempotencyKey).And.NotContain(request.PlaintextSha256);
+
+        await services.GetRequiredService<IManagedFileService>().RequestDeleteAsync(new(created.FileId, "fixture retirement", NewIdentity()), default);
+        using var retiredReplay = await first.PostAsJsonAsync(ReusePath, request);
+        retiredReplay.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        var replacement = await ConfirmReuseAsync(first, request with
+        {
+            ProjectId = project.ToUpperInvariant(),
+            IdempotencyKey = NewIdentity()
+        });
+        replacement.FileId.Should().NotBe(created.FileId);
+        (await db.FileVersions.AsNoTracking().SingleAsync(version => version.Id == replacement.FileVersionId))
+            .ManagedObjectId.Should().Be(content.Id);
+    }
+
+    [DockerRequiredFact]
+    public async Task Explicit_reuse_masks_hidden_sources_and_rechecks_classification_and_reclaim_claims()
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var actor = await ReadActorAsync(db);
+        var project = "explicit-reuse-deny-" + NewIdentity();
+        services.GetRequiredService<IRequestActorAccessor>().Current = actor with { AllowedProjectIds = [project] };
+        var (source, content) = await SeedFileAsync(db, actor, project);
+        var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+        var metadata = Guid.NewGuid();
+        var download = Guid.NewGuid();
+        await GrantReuseRightAsync(foundation, actor, project, source.FileAssetId, "metadata", metadata, AuthorizationEffect.Allow, 0);
+        await GrantReuseRightAsync(foundation, actor, project, source.FileAssetId, "download", download, AuthorizationEffect.Allow, 0);
+        using var owner = await CreateReuseClientAsync(services, actor, project);
+        var foreign = await AddActorAsync(db, actor, actor.TenantId!.Value);
+        using var outsider = await CreateReuseClientAsync(services, foreign, project);
+        var request = ReuseRequest(project, source, content);
+        await ExpectAsync(outsider, request, HttpStatusCode.NotFound);
+        await ExpectAsync(owner, request with { SourceFileVersionId = Guid.NewGuid() }, HttpStatusCode.NotFound);
+        await ExpectAsync(owner, request with { ExpectedClassificationRevision = request.ExpectedClassificationRevision + 1 }, HttpStatusCode.Conflict);
+        await ExpectAsync(owner, request with { PlaintextSha256 = NewDigest() }, HttpStatusCode.Conflict);
+        await ExpectAsync(owner, request with { PlaintextLength = request.PlaintextLength + 1 }, HttpStatusCode.Conflict);
+        await ExpectAsync(owner, request with { FileName = "ＦＩＸＴＵＲＥ.txt" }, HttpStatusCode.Conflict);
+
+        await GrantReuseRightAsync(foundation, actor, project, source.FileAssetId, "metadata", metadata, AuthorizationEffect.Deny, 1);
+        await ExpectAsync(owner, request, HttpStatusCode.NotFound);
+        await GrantReuseRightAsync(foundation, actor, project, source.FileAssetId, "metadata", metadata, AuthorizationEffect.Allow, 2);
+        await GrantReuseRightAsync(foundation, actor, project, source.FileAssetId, "download", download, AuthorizationEffect.Deny, 1);
+        await ExpectAsync(owner, request, HttpStatusCode.NotFound);
+        await GrantReuseRightAsync(foundation, actor, project, source.FileAssetId, "download", download, AuthorizationEffect.Allow, 2);
+        await ExpectAsync(owner, request, HttpStatusCode.NotFound);
+        await foundation.UpsertExplicitGrantAsync(new(Guid.NewGuid(), project, actor.UserId!.Value.ToString("D"),
+            "metadata", AuthorizationEffect.Allow, "fixture", 0), default);
+
+        source.Lifecycle = FileVersionLifecycle.Quarantined;
+        source.Classification = FileClassification.Quarantined;
+        await db.SaveChangesAsync();
+        await ExpectAsync(owner, request, HttpStatusCode.NotFound);
+        source.Lifecycle = FileVersionLifecycle.Ready;
+        source.Classification = FileClassification.Normal;
+        await db.SaveChangesAsync();
+        var now = DateTimeOffset.UtcNow;
+        db.ManagedObjectReclaimClaims.Add(new ManagedObjectReclaimClaim
+        {
+            ManagedObjectId = content.Id,
+            ClaimId = Guid.NewGuid(),
+            Kind = ManagedObjectReclaimKind.FilePrimary,
+            EncryptionGeneration = content.EncryptionGeneration,
+            CreatedAt = now,
+            UpdatedAt = now
+        });
+        await db.SaveChangesAsync();
+        await ExpectAsync(owner, request, HttpStatusCode.NotFound);
+
+        (await db.FileAssets.CountAsync(item => item.ProjectId == project)).Should().Be(1);
+        (await db.FileVersions.CountAsync(item => item.ManagedObjectId == content.Id)).Should().Be(1);
+        (await db.FileAccessEvents.CountAsync(item => item.ProjectId == project && item.ReasonCode.StartsWith("SemanticReuse:"))).Should().Be(0);
+
+        static async Task ExpectAsync(HttpClient client, ConfirmManagedFileReuseRequest command, HttpStatusCode expected)
+        {
+            using var response = await client.PostAsJsonAsync(ReusePath, command);
+            response.StatusCode.Should().Be(expected);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            if (expected == HttpStatusCode.NotFound)
+                (await response.Content.ReadAsStringAsync()).Should().BeEmpty();
+        }
+    }
+
     [DockerRequiredFact]
     public async Task Admission_discloses_only_ready_owned_matches_with_both_effective_rights_before_wrapping_or_writing()
     {
@@ -226,6 +363,35 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
 
     private static AdmitManagedFileUploadRequest Request(string project, string digest)
         => new(project, "fixture.txt", digest, 16, "synthetic purpose", NewIdentity());
+
+    private static ConfirmManagedFileReuseRequest ReuseRequest(string project, FileVersion source, ManagedObject content)
+        => new(project, source.FileAssetId, source.Id, source.ClassificationRevision, content.PlaintextSha256!,
+            content.PlaintextLength, "second-usage.txt", "secondary purpose", NewIdentity());
+
+    private async Task<HttpClient> CreateReuseClientAsync(IServiceProvider services, ContextHubRequestActor actor, string project)
+    {
+        var service = services.GetRequiredService<ITenantSecurityService>();
+        var token = await service.CreateTokenAsync(new(actor.TenantId!.Value, actor.UserId!.Value,
+            "Synthetic file reuse", Scopes: [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite], AllowedProjectIds: [project]), default);
+        var client = environment.GetFactory().CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
+        return client;
+    }
+
+    private static Task<AuthorizationRule> GrantReuseRightAsync(IPlatformFoundationStore foundation, ContextHubRequestActor actor,
+        string project, Guid fileId, string right, Guid ruleId, AuthorizationEffect effect, long revision)
+        => foundation.UpsertExplicitGrantAsync(new(ruleId, project, actor.UserId!.Value.ToString("D"), right, effect,
+            "fixture", revision, "File", fileId.ToString("D")), default);
+
+    private static async Task<ManagedFileReuseReceipt> ConfirmReuseAsync(HttpClient client, ConfirmManagedFileReuseRequest request)
+    {
+        using var response = await client.PostAsJsonAsync(ReusePath, request);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var payload = await response.Content.ReadAsStringAsync();
+        payload.Should().NotContain(request.PlaintextSha256).And.NotContain(request.IdempotencyKey).And.NotContain("capability").And.NotContain("provider");
+        return (await response.Content.ReadFromJsonAsync<ManagedFileReuseReceipt>())!;
+    }
 
     private static string NewIdentity() => Guid.NewGuid().ToString("N");
 

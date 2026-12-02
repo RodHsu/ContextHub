@@ -1,4 +1,5 @@
 using Memory.Application;
+using Microsoft.AspNetCore.Mvc;
 
 namespace Memory.McpServer;
 
@@ -15,6 +16,15 @@ public static class ManagedFileUploadAdmissionEndpoints
             catch (ArgumentException) { return Results.BadRequest(new { code = "InvalidUploadAdmission" }); }
             catch (UnauthorizedAccessException) { return Results.Forbid(); }
             catch (ManagedFileUploadAdmissionConsumedException) { return Results.Conflict(new { code = "UploadAdmissionConsumed" }); }
+        }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
+        files.MapPost("/uploads/reuse", async (ConfirmManagedFileReuseRequest request,
+            [FromServices] IManagedFileService service, HttpResponse response, CancellationToken ct) =>
+        {
+            response.Headers.CacheControl = "no-store";
+            try { return Results.Ok(await service.ConfirmReuseAsync(request, ct)); }
+            catch (ArgumentException) { return Results.BadRequest(new { code = "InvalidFileReuseQuery" }); }
+            catch (UnauthorizedAccessException) { return Results.NotFound(); }
+            catch (ManagedFileReuseConflictException conflict) { return Results.Conflict(new { code = conflict.Code }); }
         }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
         return files;
     }
