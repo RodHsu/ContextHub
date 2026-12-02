@@ -221,16 +221,25 @@ public sealed class CanonicalTagGovernanceService(
         if (days is not 7 and not 30 and not 90) throw new InvalidOperationException("Tag quality window must be 7, 30, or 90 days.");
         var today = DateOnly.FromDateTime(clock.UtcNow.UtcDateTime);
         var since = today.AddDays(1 - days);
-        var aggregates = await Scope(dbContext.CanonicalTagDailyAggregates, actor)
+        var aggregates = await Scope(dbContext.CanonicalTagDailyAggregates.AsNoTracking(), actor)
             .Where(x => ProjectContext.Matches(x.ProjectId, normalized) && x.Day >= since && x.Day <= today)
+            .GroupBy(x => x.DefinitionId)
+            .Select(group => new
+            {
+                DefinitionId = group.Key,
+                Impressions = group.Sum(x => x.SearchImpressions),
+                FilterUses = group.Sum(x => x.FilterUses),
+                Selections = group.Sum(x => x.Selections),
+                Rejections = group.Sum(x => x.Rejections),
+                Mismatches = group.Sum(x => x.Mismatches)
+            })
             .ToArrayAsync(cancellationToken);
-        return aggregates.GroupBy(x => x.DefinitionId).Select(group =>
+        return aggregates.Select(group =>
         {
-            var impressions = group.Sum(x => x.SearchImpressions);
-            var filterUses = group.Sum(x => x.FilterUses);
-            var selections = group.Sum(x => x.Selections);
-            var rejections = group.Sum(x => x.Rejections);
-            var mismatches = group.Sum(x => x.Mismatches);
+            var impressions = group.Impressions;
+            var selections = group.Selections;
+            var rejections = group.Rejections;
+            var mismatches = group.Mismatches;
             var selectionRate = Rate(selections, impressions);
             var rejectionRate = Rate(rejections, Math.Max(1, selections + rejections));
             var mismatchRate = Rate(mismatches, Math.Max(1, impressions));
@@ -240,7 +249,7 @@ public sealed class CanonicalTagGovernanceService(
             if (rejectionRate >= 0.25m) signals.Add(CanonicalTagReasonCodes.Overbroad);
             if (mismatchRate >= 0.20m) signals.Add(CanonicalTagReasonCodes.TaxonomyConflict);
             if (impressions == 0) signals.Add(CanonicalTagReasonCodes.StaleUnused);
-            return new CanonicalTagQualityWindow(group.Key, days, impressions, filterUses, selections, rejections, mismatches, selectionRate, rejectionRate, mismatchRate, precision, signals, impressions >= minimumSamples);
+            return new CanonicalTagQualityWindow(group.DefinitionId, days, impressions, group.FilterUses, selections, rejections, mismatches, selectionRate, rejectionRate, mismatchRate, precision, signals, impressions >= minimumSamples);
         }).ToArray();
     }
 

@@ -472,7 +472,7 @@ public sealed class ManagedStorageSecurityTests
         var first = await fixture.CreateAsync(firstPurpose, " init-id ");
 
         await FluentActions.Awaiting(() => fixture.CreateAsync(repeatedPurpose, " init-id "))
-            .Should().ThrowAsync<InvalidOperationException>()
+            .Should().ThrowAsync<ManagedUploadInitializationConsumedException>()
             .WithMessage("The upload idempotency identity has already been consumed.");
 
         fixture.Proxy.Sessions.Should().ContainSingle().Which.Id.Should().Be(first.SessionId);
@@ -602,6 +602,9 @@ public sealed class ManagedStorageSecurityTests
                 case "get_ManagedObjects": return new RangeSet<ManagedObject>(Objects);
                 case "get_ManagedTransferSessions": SessionReads++; return new RangeSet<ManagedTransferSession>(Sessions);
                 case "get_ManagedTransferOperationRecords": return new RangeSet<ManagedTransferOperationRecord>(Records);
+                case "AcquireTransactionLockAsync": return Task.CompletedTask;
+                case "ExecuteInTransactionAsync":
+                    return ((Func<CancellationToken, Task<ManagedTransferSessionResult>>)args![0]!)((CancellationToken)args[1]!);
                 case "SaveChangesAsync":
                     ((CancellationToken)args![0]!).ThrowIfCancellationRequested();
                     foreach (var session in Sessions)

@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Memory.Domain;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -98,6 +99,11 @@ public sealed class ManagedUploadStatusRevisionChangedException : Exception
     public ManagedUploadStatusRevisionChangedException() : base("The upload revision changed. Request the first status page again.") { }
 }
 
+public sealed class ManagedUploadInitializationConsumedException : InvalidOperationException
+{
+    public ManagedUploadInitializationConsumedException() : base("The upload idempotency identity has already been consumed.") { }
+}
+
 public sealed record ManagedRangeReadRequest(
     Guid SessionId,
     string Capability,
@@ -187,55 +193,63 @@ public sealed class ManagedTransferService(
         }
 
         var normalizedPurpose = request.Purpose.Trim();
-        var existing = await Scope(dbContext.ManagedTransferSessions.AsNoTracking(), actor)
-            .Where(x => x.Operation == ManagedTransferOperation.Upload && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId) && x.Purpose == normalizedPurpose)
-            .Join(dbContext.ManagedTransferOperationRecords, session => session.Id, operation => operation.SessionId, (session, operation) => new { session, operation })
-            .SingleOrDefaultAsync(x => x.operation.RequestId == request.IdempotencyKey, cancellationToken);
-        if (existing is not null)
+        // Tenant-wide actors can see another owner's receipt. Serialize both actors
+        // on the same key while keeping the existing lookup's visibility rules.
+        var identity = JsonSerializer.SerializeToUtf8Bytes(new[]
         {
-            throw new InvalidOperationException("The upload idempotency identity has already been consumed.");
-        }
+            actor.TenantId?.ToString("D"), ProjectContext.IdentityKey(projectId), normalizedPurpose, request.IdempotencyKey
+        });
+        var lockKey = "managed-upload-initialization:" + Convert.ToHexStringLower(SHA256.HashData(identity));
+        return await dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await dbContext.AcquireTransactionLockAsync(lockKey, ct);
+            var consumed = await Scope(dbContext.ManagedTransferSessions.AsNoTracking(), actor)
+                .Where(x => x.Operation == ManagedTransferOperation.Upload && ProjectContext.Matches(x.ProjectId, projectId) && x.Purpose == normalizedPurpose)
+                .Join(dbContext.ManagedTransferOperationRecords, session => session.Id, operation => operation.SessionId, (_, operation) => operation)
+                .AnyAsync(operation => operation.RequestId == request.IdempotencyKey, ct);
+            if (consumed) throw new ManagedUploadInitializationConsumedException();
 
-        var now = clock.UtcNow;
-        var objectId = Guid.NewGuid();
-        var dek = RandomNumberGenerator.GetBytes(DekBytes);
-        try
-        {
-            var wrapped = keyAuthority.Wrap(objectId, 1, dek);
-            var managedObject = new ManagedObject
+            var now = clock.UtcNow;
+            var objectId = Guid.NewGuid();
+            var dek = RandomNumberGenerator.GetBytes(DekBytes);
+            try
             {
-                Id = objectId,
-                TenantId = actor.TenantId,
-                OwnerUserId = actor.UserId,
-                ProjectId = projectId,
-                StorageId = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(),
-                PlaintextLength = request.PlaintextLength,
-                ChunkSize = settings.NormalizedChunkBytes,
-                ChunkCount = checked((int)((request.PlaintextLength + settings.NormalizedChunkBytes - 1) / settings.NormalizedChunkBytes)),
-                KeyId = wrapped.KeyId,
-                WrappedDek = wrapped.Ciphertext,
-                WrapNonce = wrapped.Nonce,
-                WrapTag = wrapped.Tag,
-                StagedUntil = now + settings.NormalizedStagedObjectTtl,
-                CreatedAt = now,
-                UpdatedAt = now
-            };
-            var (session, token) = CreateSession(managedObject, actor, request.Purpose, request.AgentId, request.ExecutionId, ManagedTransferOperation.Upload, request.PlaintextLength, now, settings);
-            session.Operations.Add(new ManagedTransferOperationRecord
+                var wrapped = keyAuthority.Wrap(objectId, 1, dek);
+                var managedObject = new ManagedObject
+                {
+                    Id = objectId,
+                    TenantId = actor.TenantId,
+                    OwnerUserId = actor.UserId,
+                    ProjectId = projectId,
+                    StorageId = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant(),
+                    PlaintextLength = request.PlaintextLength,
+                    ChunkSize = settings.NormalizedChunkBytes,
+                    ChunkCount = checked((int)((request.PlaintextLength + settings.NormalizedChunkBytes - 1) / settings.NormalizedChunkBytes)),
+                    KeyId = wrapped.KeyId,
+                    WrappedDek = wrapped.Ciphertext,
+                    WrapNonce = wrapped.Nonce,
+                    WrapTag = wrapped.Tag,
+                    StagedUntil = now + settings.NormalizedStagedObjectTtl,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                var (session, token) = CreateSession(managedObject, actor, request.Purpose, request.AgentId, request.ExecutionId, ManagedTransferOperation.Upload, request.PlaintextLength, now, settings);
+                session.Operations.Add(new ManagedTransferOperationRecord
+                {
+                    RequestId = request.IdempotencyKey,
+                    RequestHash = HashRequest("create-upload", projectId, request.PlaintextLength.ToString(), request.Purpose),
+                    CreatedAt = now
+                });
+                await dbContext.ManagedObjects.AddAsync(managedObject, ct);
+                await dbContext.ManagedTransferSessions.AddAsync(session, ct);
+                await dbContext.SaveChangesAsync(ct);
+                return Result(session, managedObject, token, settings.NormalizedChunkBytes);
+            }
+            finally
             {
-                RequestId = request.IdempotencyKey,
-                RequestHash = HashRequest("create-upload", projectId, request.PlaintextLength.ToString(), request.Purpose),
-                CreatedAt = now
-            });
-            await dbContext.ManagedObjects.AddAsync(managedObject, cancellationToken);
-            await dbContext.ManagedTransferSessions.AddAsync(session, cancellationToken);
-            await dbContext.SaveChangesAsync(cancellationToken);
-            return Result(session, managedObject, token, settings.NormalizedChunkBytes);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(dek);
-        }
+                CryptographicOperations.ZeroMemory(dek);
+            }
+        }, cancellationToken);
     }
 
     public async Task<ManagedTransferSessionResult> CreateDownloadAsync(CreateManagedDownloadRequest request, CancellationToken cancellationToken)

@@ -362,29 +362,80 @@ public sealed class ManagedObjectReconciliationHostedService(
 public sealed class ManagedFileReconciliationHostedService(
     IServiceScopeFactory scopeFactory,
     IOptions<ManagedTransferOptions> options,
-    ILogger<ManagedFileReconciliationHostedService> logger) : BackgroundService
+    ILogger<ManagedFileReconciliationHostedService> logger,
+    TimeProvider? timeProvider = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(Math.Clamp(options.Value.ReconciliationIntervalMinutes, 5, 1440)));
-        while (await timer.WaitForNextTickAsync(stoppingToken))
+        using var timer = new PeriodicTimer(
+            TimeSpan.FromMinutes(Math.Clamp(options.Value.ReconciliationIntervalMinutes, 5, 1440)), timeProvider ?? TimeProvider.System);
+        try
         {
-            try
+            while (await timer.WaitForNextTickAsync(stoppingToken))
             {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                var projections = await scope.ServiceProvider.GetRequiredService<IManagedFileProjectionReconciler>().RunAsync(stoppingToken);
-                var deletions = await scope.ServiceProvider.GetRequiredService<IManagedFileDeletionReconciler>().RunAsync(stoppingToken);
-                var tags = await scope.ServiceProvider.GetRequiredService<ICanonicalTagBackgroundReconciler>().RunAsync(stoppingToken);
-                logger.LogInformation("Managed file reconciliation repaired {ProjectionCount} projections, completed {DeletionCount} primary deletions, and reconciled {TagCount} tag rows.", projections, deletions, tags);
+                await ReconcileOnceAsync(stoppingToken);
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+    }
+
+    internal async Task ReconcileOnceAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var projections = await scope.ServiceProvider.GetRequiredService<IManagedFileProjectionReconciler>().RunAsync(stoppingToken);
+            var deletions = await scope.ServiceProvider.GetRequiredService<IManagedFileDeletionReconciler>().RunAsync(stoppingToken);
+            logger.LogInformation("Managed file reconciliation repaired {ProjectionCount} projections and completed {DeletionCount} primary deletions. Outcome: {Outcome}.",
+                projections, deletions, "Succeeded");
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // File storage exceptions may contain provider locations or connection details.
+            logger.LogError("Managed file reconciliation failed closed. Outcome: {Outcome}.", "Failed");
+        }
+    }
+}
+
+public sealed class CanonicalTagReconciliationHostedService(
+    IServiceScopeFactory scopeFactory,
+    IOptions<ManagedTransferOptions> options,
+    ILogger<CanonicalTagReconciliationHostedService> logger,
+    TimeProvider? timeProvider = null) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(
+            TimeSpan.FromMinutes(Math.Clamp(options.Value.ReconciliationIntervalMinutes, 5, 1440)), timeProvider ?? TimeProvider.System);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken))
             {
-                return;
+                await ReconcileOnceAsync(stoppingToken);
             }
-            catch (Exception exception)
-            {
-                logger.LogError(exception, "Managed file reconciliation failed closed.");
-            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+    }
+
+    internal async Task ReconcileOnceAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var tags = await scope.ServiceProvider.GetRequiredService<ICanonicalTagBackgroundReconciler>().RunAsync(stoppingToken);
+            logger.LogInformation("Canonical tag reconciliation processed {TagCount} rows. Outcome: {Outcome}.", tags, "Succeeded");
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            logger.LogError("Canonical tag reconciliation failed. Outcome: {Outcome}.", "Failed");
         }
     }
 }

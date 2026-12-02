@@ -39,6 +39,8 @@ The server returns committed indexes in ascending order. The default limit is 64
 
 Use the returned revision for a new chunk operation and keep each original request identity for exact retry. An unknown upload initialization result cannot be recovered through this endpoint if the initialization response carrying the session ID and capability was lost.
 
+Upload initialization consumes an exact request identity within its authorized scope. Concurrent retries in the same project and purpose create one object and one session. A consumed initialization returns an uncacheable `409 UploadInitializationConsumed` without returning the session ID or bearer again.
+
 ### Logical FileVersion download initialization
 
 Trusted transport clients can initialize a download without receiving or supplying an internal object reference:

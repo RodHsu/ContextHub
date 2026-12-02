@@ -2161,8 +2161,20 @@ maintenance.MapGet("/runs", async (
 var transfers = app.MapGroup("/api/transfers");
 transfers.RequireAuthIfEnabled(requireAuthentication);
 
-transfers.MapPost("/uploads", async (CreateManagedUploadRequest request, IManagedTransferService service, CancellationToken cancellationToken) =>
-    Results.Ok(await service.CreateUploadAsync(request, cancellationToken)));
+transfers.MapPost("/uploads", async (CreateManagedUploadRequest request, HttpResponse response,
+    IManagedTransferService service, CancellationToken cancellationToken) =>
+{
+    response.Headers.CacheControl = "no-store";
+    try
+    {
+        return Results.Ok(await service.CreateUploadAsync(request, cancellationToken));
+    }
+    catch (ManagedUploadInitializationConsumedException)
+    {
+        return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "The upload initialization identity has already been consumed.",
+            extensions: new Dictionary<string, object?> { ["code"] = "UploadInitializationConsumed" });
+    }
+});
 
 transfers.MapPost("/downloads", async (CreateManagedDownloadRequest request, IManagedTransferService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.CreateDownloadAsync(request, cancellationToken)));
