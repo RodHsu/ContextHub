@@ -898,9 +898,12 @@ public sealed class ManagedFileService(
         var boundedLimit = Math.Clamp(limit, 1, 100);
         var candidates = await ScopeByAsset(dbContext.FileVersions.Include(x => x.FileAsset), actor)
             .Join(dbContext.FileSearchProjections, version => version.Id, projection => projection.FileVersionId, (version, projection) => new { version, projection })
-            .Where(x => Memory.Application.ProjectContext.Matches(x.version.FileAsset!.ProjectId, normalizedProject) && x.version.Lifecycle == FileVersionLifecycle.Ready &&
+            .Where(x => Memory.Application.ProjectContext.Matches(x.version.FileAsset!.ProjectId, normalizedProject) &&
+                        x.version.FileAsset.State != FileAssetState.LogicalDeleted && x.version.Lifecycle == FileVersionLifecycle.Ready &&
+                        !x.version.NeedsRescan && x.version.SearchProjectionAllowed &&
                         x.projection.ContentSearchEnabled && x.projection.InvalidatedAt == null &&
                         x.projection.ClassificationRevision == x.version.ClassificationRevision &&
+                        x.projection.Classification == x.version.Classification &&
                         x.version.Classification <= FileClassification.Sensitive &&
                         (x.version.FileAsset.LogicalFileName.ToLower().Contains(normalizedTerm) || x.projection.RedactedText.ToLower().Contains(normalizedTerm)))
             .OrderByDescending(x => x.version.UpdatedAt)
@@ -1169,23 +1172,45 @@ public sealed class ManagedFileProjectionReconciler(IApplicationDbContext dbCont
 {
     public async Task<int> RunAsync(CancellationToken cancellationToken)
     {
-        var stale = await dbContext.FileSearchProjections
-            .Join(dbContext.FileVersions, projection => projection.FileVersionId, version => version.Id, (projection, version) => new { projection, version })
-            .Where(x => x.projection.ClassificationRevision != x.version.ClassificationRevision ||
-                        (x.version.Classification >= FileClassification.Restricted && (x.projection.ContentSearchEnabled || x.projection.EmbeddingEnabled)))
-            .ToArrayAsync(cancellationToken);
-        foreach (var row in stale)
+        var stale = from projection in dbContext.FileSearchProjections.AsNoTracking()
+                    join version in dbContext.FileVersions.AsNoTracking() on projection.FileVersionId equals version.Id
+                    let ready = version.FileAsset!.State != FileAssetState.LogicalDeleted && version.Lifecycle == FileVersionLifecycle.Ready &&
+                                !version.NeedsRescan && (version.Classification == FileClassification.Normal || version.Classification == FileClassification.Sensitive)
+                    let searchEnabled = ready && version.SearchProjectionAllowed
+                    let embeddingEnabled = ready && version.EmbeddingAllowed
+                    where projection.ClassificationRevision != version.ClassificationRevision || projection.Classification != version.Classification ||
+                          projection.ContentSearchEnabled != searchEnabled || projection.EmbeddingEnabled != embeddingEnabled ||
+                          (projection.InvalidatedAt == null) != searchEnabled || (!searchEnabled && projection.RedactedText != string.Empty)
+                    select new { Projection = projection, version.Classification, version.ClassificationRevision, SearchEnabled = searchEnabled, EmbeddingEnabled = embeddingEnabled };
+
+        var candidates = await stale.Select(row => row.Projection.FileVersionId).ToArrayAsync(cancellationToken);
+        var repaired = 0;
+        foreach (var versionId in candidates)
         {
-            row.projection.Classification = row.version.Classification;
-            row.projection.ClassificationRevision = row.version.ClassificationRevision;
-            row.projection.ContentSearchEnabled = row.version.SearchProjectionAllowed && row.version.Classification <= FileClassification.Sensitive;
-            row.projection.EmbeddingEnabled = row.version.EmbeddingAllowed && row.version.Classification <= FileClassification.Sensitive;
-            if (!row.projection.ContentSearchEnabled) row.projection.RedactedText = string.Empty;
-            row.projection.InvalidatedAt = row.projection.ContentSearchEnabled ? null : clock.UtcNow;
-            row.projection.UpdatedAt = clock.UtcNow;
+            repaired += await dbContext.ExecuteInTransactionAsync(async ct =>
+            {
+                await dbContext.AcquireTransactionLockAsync($"file-security:{versionId}", ct);
+                var row = await stale.SingleOrDefaultAsync(value => value.Projection.FileVersionId == versionId, ct);
+                if (row is null) return 0;
+
+                var projection = row.Projection;
+                var now = clock.UtcNow;
+                var text = row.SearchEnabled && projection.ContentSearchEnabled && projection.InvalidatedAt is null &&
+                    projection.Classification == row.Classification &&
+                    projection.ClassificationRevision == row.ClassificationRevision ? projection.RedactedText : string.Empty;
+                DateTimeOffset? invalidatedAt = row.SearchEnabled ? null : projection.InvalidatedAt ?? now;
+                return await dbContext.FileSearchProjections.Where(value => value.FileVersionId == versionId)
+                    .ExecuteUpdateAsync(update => update
+                        .SetProperty(value => value.Classification, row.Classification)
+                        .SetProperty(value => value.ClassificationRevision, row.ClassificationRevision)
+                        .SetProperty(value => value.ContentSearchEnabled, row.SearchEnabled)
+                        .SetProperty(value => value.EmbeddingEnabled, row.EmbeddingEnabled)
+                        .SetProperty(value => value.RedactedText, text)
+                        .SetProperty(value => value.InvalidatedAt, invalidatedAt)
+                        .SetProperty(value => value.UpdatedAt, now), ct);
+            }, cancellationToken);
         }
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return stale.Length;
+        return repaired;
     }
 }
 
