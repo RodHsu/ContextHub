@@ -172,6 +172,12 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<SkillCanonicalTagBindingOperationResult> ApplySkillCanonicalTagBindingAsync(
         SkillCanonicalTagBindingRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<SkillCanonicalTagBindingOperationResult>(new NotSupportedException());
+    Task<TopologyPreviewEdgesPage?> GetTopologyPreviewEdgesAsync(
+        TopologyPreviewEdgesQuery query, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<TopologyPreviewEdgesPage?>(null);
+    Task<TopologyImpactPreviewResult> PreviewTopologyImpactAsync(
+        TopologyImpactPreviewRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<TopologyImpactPreviewResult>(new NotSupportedException());
     Task<IReadOnlyList<SkillTelemetryAggregateResult>> GetSkillAnalyticsAsync(string? projectId, int windowDays, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, CancellationToken cancellationToken);
     Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(CancellationToken cancellationToken);
@@ -459,7 +465,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         if (string.IsNullOrWhiteSpace(projectId) || projectId.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal))
             throw new ArgumentException("An explicit project is required.", nameof(projectId));
 
-        return ReadSkillTagPageAsync<SkillCanonicalTagBindingsResult>(
+        return GetAccountBoundTelemetryAsync<SkillCanonicalTagBindingsResult>(
             FileMetadataUrl($"/api/skills/{skillId:D}/canonical-tags", projectId, limit, offset),
             account, cancellationToken, FailureStatus.Direct);
     }
@@ -471,25 +477,41 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         if (!string.IsNullOrWhiteSpace(search))
             path = QueryHelpers.AddQueryString(path, "search", search);
 
-        return ReadSkillTagPageAsync<SkillCanonicalTagCandidatesResult>(path, account, cancellationToken, FailureStatus.Direct);
+        return GetAccountBoundTelemetryAsync<SkillCanonicalTagCandidatesResult>(path, account, cancellationToken, FailureStatus.Direct);
     }
 
     public Task<SkillCanonicalTagAssignmentReceipt> AssignSkillCanonicalTagAsync(
         SkillCanonicalTagAssignmentRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
-        => SendSkillTagOperationAsync<SkillCanonicalTagAssignmentRequest, SkillCanonicalTagAssignmentReceipt>(
+        => PostAccountBoundAsync<SkillCanonicalTagAssignmentRequest, SkillCanonicalTagAssignmentReceipt>(
             $"/api/skills/{request.SkillId:D}/canonical-tags", request, account, cancellationToken);
 
     public Task<RestorableSkillCanonicalTags?> GetRestorableSkillCanonicalTagsAsync(
         Guid skillId, string projectId, int offset, int limit, DashboardExportAccount account, CancellationToken cancellationToken)
-        => ReadSkillTagPageAsync<RestorableSkillCanonicalTags>(
+        => GetAccountBoundTelemetryAsync<RestorableSkillCanonicalTags>(
             FileMetadataUrl($"/api/skills/{skillId:D}/canonical-tags/restorable", projectId, limit, offset), account, cancellationToken);
 
     public Task<SkillCanonicalTagBindingOperationResult> ApplySkillCanonicalTagBindingAsync(
         SkillCanonicalTagBindingRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
-        => SendSkillTagOperationAsync<SkillCanonicalTagBindingRequest, SkillCanonicalTagBindingOperationResult>(
+        => PostAccountBoundAsync<SkillCanonicalTagBindingRequest, SkillCanonicalTagBindingOperationResult>(
             $"/api/skills/{request.SkillId:D}/canonical-tags/binding-operations", request, account, cancellationToken);
 
-    private async Task<T?> ReadSkillTagPageAsync<T>(
+    public Task<TopologyPreviewEdgesPage?> GetTopologyPreviewEdgesAsync(
+        TopologyPreviewEdgesQuery query, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<TopologyPreviewEdgesPage>(QueryHelpers.AddQueryString(
+            "/api/projects/hierarchy/impact-preview/edges",
+            new Dictionary<string, string?>
+            {
+                ["childProjectId"] = query.ChildProjectId,
+                ["limit"] = query.Limit.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["offset"] = query.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            }), account, cancellationToken, FailureStatus.Direct);
+
+    public Task<TopologyImpactPreviewResult> PreviewTopologyImpactAsync(
+        TopologyImpactPreviewRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<TopologyImpactPreviewRequest, TopologyImpactPreviewResult>(
+            "/api/projects/hierarchy/impact-preview", request, account, cancellationToken);
+
+    private async Task<T?> GetAccountBoundTelemetryAsync<T>(
         string path, DashboardExportAccount account, CancellationToken cancellationToken, FailureStatus failureStatus = FailureStatus.None) where T : class
     {
         ArgumentNullException.ThrowIfNull(account);
@@ -500,7 +522,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<T>(response, cancellationToken, failureStatus);
     }
 
-    private async Task<TResult> SendSkillTagOperationAsync<TRequest, TResult>(
+    private async Task<TResult> PostAccountBoundAsync<TRequest, TResult>(
         string path, TRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(account);

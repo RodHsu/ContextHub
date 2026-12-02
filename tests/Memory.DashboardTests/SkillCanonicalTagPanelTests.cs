@@ -540,7 +540,7 @@ public sealed class SkillCanonicalTagPanelTests
         }
     }
 
-    private sealed class TagAuthenticationState : AuthenticationStateProvider
+    internal sealed class TagAuthenticationState : AuthenticationStateProvider
     {
         private readonly Guid _tenantId = Guid.NewGuid();
         private Guid _userId = Guid.NewGuid();

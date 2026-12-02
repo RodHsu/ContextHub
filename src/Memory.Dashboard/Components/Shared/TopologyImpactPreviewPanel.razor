@@ -1,0 +1,226 @@
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
+@using System.Net
+
+<details>
+    <summary>權限繼承影響預覽</summary>
+    <button class="ghost-button" type="button" disabled="@(_busy || _accountInvalidated)" @onclick="() => LoadAsync(0)">
+        讀取可繼承關係
+    </button>
+    <p role="status">@_notice</p>
+    @if (_page is { } page)
+    {
+        @if (page.Items.Count > 0)
+        {
+            <label class="dashboard-scope-field">
+                <span>父專案與維度</span>
+                <select value="@_edgeIndex" @onchange="SelectEdge" disabled="@_busy">
+                    <option value="-1">選擇繼承關係</option>
+                    @for (var index = 0; index < page.Items.Count; index++)
+                    {
+                        var edge = page.Items[index];
+                        <option value="@index">@edge.ParentProjectId · @edge.Dimension</option>
+                    }
+                </select>
+            </label>
+            <label class="dashboard-scope-field">
+                <span>要預覽的權限（逗號分隔，最多 8 個）</span>
+                <input value="@_rightsInput" @oninput="ChangeRights" maxlength="1607" disabled="@_busy" />
+            </label>
+            <button class="ghost-button" type="button" disabled="@(_busy || SelectedEdge is null)" @onclick="PreviewAsync">
+                預覽停用影響
+            </button>
+        }
+        @if (page.Offset > 0 || page.HasMore)
+        {
+            <nav class="file-pagination" aria-label="可繼承關係分頁">
+                <button class="ghost-button" type="button" disabled="@(_busy || page.Offset == 0)"
+                        @onclick="() => LoadAsync(Math.Max(0, page.Offset - PageSize))">上一頁</button>
+                <button class="ghost-button" type="button" disabled="@(_busy || !page.HasMore || page.Offset + PageSize > MaxOffset)"
+                        @onclick="() => LoadAsync(page.Offset + PageSize)">下一頁</button>
+            </nav>
+        }
+    }
+    @if (_preview is { } preview)
+    {
+        <dl class="definition-grid">
+            @foreach (var decision in preview.Decisions)
+            {
+                <div @key="decision.Right">
+                    <dt>@decision.Right</dt>
+                    <dd>目前：@(decision.BeforeAllowed ? "允許" : "拒絕")，停用後：@(decision.AfterAllowed ? "允許" : "拒絕")</dd>
+                </div>
+            }
+        </dl>
+    }
+</details>
+
+@code {
+    [Parameter, EditorRequired] public string ChildProjectId { get; set; } = string.Empty;
+
+    private const int PageSize = 25;
+    private const int MaxOffset = 10_000;
+    private readonly CancellationTokenSource _lifetime = new();
+    private DashboardExportAccount? _account;
+    private TopologyPreviewEdgesPage? _page;
+    private TopologyImpactPreviewResult? _preview;
+    private int _edgeIndex = -1;
+    private string _rightsInput = "read";
+    private string _notice = string.Empty;
+    private bool _busy;
+    private bool _accountInvalidated;
+    private bool _disposed;
+
+    private TopologyEdgeRevisionResult? SelectedEdge => _page is { } page && _edgeIndex >= 0 && _edgeIndex < page.Items.Count
+        ? page.Items[_edgeIndex] : null;
+
+    protected override void OnInitialized() => Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
+
+    private Task LoadAsync(int offset) => RunAsync("正在讀取可繼承關係。", async (account, child, token) =>
+    {
+        ClearPage();
+        var page = await ApiClient.GetTopologyPreviewEdgesAsync(new(child, PageSize, offset), account, token);
+        if (!await IsCurrentAsync(account, child)) return;
+
+        if (page is { Items: not null } && page.Offset == offset && page.Limit == PageSize && page.Items.Count <= PageSize &&
+            ProjectContext.Matches(page.ChildProjectId, child) &&
+            page.Items.All(edge => ProjectContext.Matches(edge.ChildProjectId, child) && edge.Revision > 0 &&
+                !string.IsNullOrWhiteSpace(edge.ParentProjectId) && !string.IsNullOrWhiteSpace(edge.Dimension)))
+        {
+            _page = page;
+            _notice = page.Items.Count == 0 ? "此頁沒有目前可預覽的可繼承關係。" : "請選擇要預覽的父關係。";
+        }
+        else
+        {
+            _notice = "目前無法讀取此專案的可繼承關係。";
+        }
+    });
+
+    private Task PreviewAsync()
+    {
+        if (_busy || _disposed || _accountInvalidated || SelectedEdge is not { } edge) return Task.CompletedTask;
+        var rights = _rightsInput.Split(',', StringSplitOptions.TrimEntries);
+        _preview = null;
+        if (rights.Length is < 1 or > 8 || rights.Any(right => right.Length is 0 or > 200 || right == "*") ||
+            rights.Distinct(StringComparer.OrdinalIgnoreCase).Count() != rights.Length)
+        {
+            _notice = "請輸入 1 至 8 個不同的明確權限。";
+            return Task.CompletedTask;
+        }
+
+        return RunAsync("正在預覽停用影響。", async (account, child, token) =>
+        {
+            var current = await ApiClient.PreviewTopologyImpactAsync(
+                new(edge.ParentProjectId, child, edge.Dimension, edge.Revision, rights), account, token);
+            if (!await IsCurrentAsync(account, child)) return;
+
+            if (current.Revision == edge.Revision && current.Dimension == edge.Dimension &&
+                ProjectContext.Matches(current.ParentProjectId, edge.ParentProjectId) && ProjectContext.Matches(current.ChildProjectId, child) &&
+                current.Decisions is not null && current.Decisions.Count == rights.Length &&
+                current.Decisions.Select(decision => decision.Right).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(rights))
+            {
+                _preview = current;
+                _notice = "已預覽此關係對目前帳號的權限影響。";
+            }
+            else
+            {
+                _notice = "目前無法確認這筆預覽。";
+            }
+        });
+    }
+
+    private async Task RunAsync(string progress, Func<DashboardExportAccount, string, CancellationToken, Task> read)
+    {
+        if (_busy || _disposed || _accountInvalidated) return;
+        var child = ChildProjectId;
+        var token = _lifetime.Token;
+        _busy = true;
+        _notice = progress;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(Authentication);
+            if (_disposed || _accountInvalidated) return;
+            _account ??= account;
+            if (_account != account) throw new UnauthorizedAccessException();
+            await read(account, child, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (UnauthorizedAccessException)
+        {
+            if (!_disposed) InvalidateAccount();
+        }
+        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Conflict)
+        {
+            if (!_disposed && !_accountInvalidated)
+            {
+                ClearPage();
+                _notice = "關係修訂已變更，請重新讀取並選擇。";
+            }
+        }
+        catch (Exception)
+        {
+            if (!_disposed && !_accountInvalidated)
+                _notice = "目前無法完成這筆查詢。";
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task<bool> IsCurrentAsync(DashboardExportAccount account, string child)
+    {
+        await account.EnsureCurrentAsync(Authentication);
+        return !_disposed && !_accountInvalidated && ProjectContext.Matches(ChildProjectId, child);
+    }
+
+    private void SelectEdge(ChangeEventArgs args)
+    {
+        if (_busy || _accountInvalidated) return;
+        _edgeIndex = int.TryParse(args.Value?.ToString(), out var index) ? index : -1;
+        _preview = null;
+    }
+
+    private void ChangeRights(ChangeEventArgs args)
+    {
+        if (_busy || _accountInvalidated) return;
+        _rightsInput = args.Value?.ToString() ?? string.Empty;
+        _preview = null;
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
+        => _ = InvokeAsync(async () =>
+        {
+            if (_disposed || _account is not { } account) return;
+            try
+            {
+                if (DashboardExportAccount.Require((await state).User) == account) return;
+            }
+            catch (Exception) { }
+            if (_disposed) return;
+            InvalidateAccount();
+            StateHasChanged();
+        });
+
+    private void ClearPage()
+    {
+        _page = null;
+        _edgeIndex = -1;
+        _preview = null;
+    }
+
+    private void InvalidateAccount()
+    {
+        _accountInvalidated = true;
+        ClearPage();
+        _notice = "登入身分已變更，請重新開啟專案檢視。";
+        _lifetime.Cancel();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}
