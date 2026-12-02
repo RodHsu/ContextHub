@@ -24,7 +24,7 @@ public sealed class DashboardNavigationAuthorizationTests
         var routes = DashboardNavigation.VisibleGroups(DashboardRouteAuthorization.IsAdmin(member))
             .SelectMany(group => group.Items).Select(item => item.Href).ToArray();
 
-        routes.Should().BeEquivalentTo(new[] { "/memories", "/graph", "/preferences", "/account/tokens" });
+        routes.Should().BeEquivalentTo(new[] { "/memories", "/graph", "/preferences", "/account/tokens", "/account/authentication" });
         foreach (var route in routes)
         {
             DashboardRouteAuthorization.CanAccess(member, new PathString(route)).Should().BeTrue(route);
@@ -70,6 +70,7 @@ public sealed class DashboardNavigationAuthorizationTests
         DashboardRouteAuthorization.CanAccess(member, "/graph-admin").Should().BeFalse();
         DashboardRouteAuthorization.CanAccess(member, "/preferences-admin").Should().BeFalse();
         DashboardRouteAuthorization.CanAccess(member, "/account/tokens-admin").Should().BeFalse();
+        DashboardRouteAuthorization.CanAccess(member, "/account/authentication-admin").Should().BeFalse();
     }
 
     [Fact]
@@ -92,7 +93,7 @@ public sealed class DashboardNavigationAuthorizationTests
         html.Should().Contain("主要導覽").And.Contain("workspace-mobile-nav").And.Contain("workspace-command");
         foreach (var route in new[] { "/project-information", "/project-tree", "/discussions", "/files" })
             AssertNavigationLinks(html, route, management);
-        foreach (var route in new[] { "/memories", "/graph", "/preferences", "/account/tokens" })
+        foreach (var route in new[] { "/memories", "/graph", "/preferences", "/account/tokens", "/account/authentication" })
             AssertNavigationLinks(html, route, true);
     }
 

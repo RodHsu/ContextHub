@@ -303,6 +303,18 @@ var loginEndpoint = app.MapPost("/account/login", async (
         return await SignInDashboardUserAsync(context, admin, form.ReturnUrl, settings.SessionTimeoutMinutes);
     }
 
+    if (useBrowserTestDoubles && app.Environment.IsEnvironment("Testing") &&
+        DashboardRouting.NormalizeReturnUrl(form.ReturnUrl) == "/account/authentication")
+    {
+        var member = new TenantUser
+        {
+            TenantId = Guid.NewGuid(),
+            Username = settings.AdminUsername,
+            Role = TenantUserRole.Member
+        };
+        return await SignInDashboardUserAsync(context, member, form.ReturnUrl, settings.SessionTimeoutMinutes);
+    }
+
     return await SignInLegacyAdminAsync(context, settings, form.ReturnUrl);
 });
 if (!useBrowserTestDoubles && !builder.Environment.IsEnvironment("Testing"))
@@ -513,7 +525,7 @@ bool IsDashboardAdmin(TenantUserRole role)
     => role is TenantUserRole.Owner or TenantUserRole.Admin;
 
 string NormalizeUserReturnUrl(string returnUrl)
-    => returnUrl is "/memories" or "/graph" or "/preferences" or "/account/tokens"
+    => returnUrl is "/memories" or "/graph" or "/preferences" or "/account/tokens" or "/account/authentication"
         ? returnUrl
         : "/memories";
 
@@ -701,6 +713,7 @@ internal static class DashboardRouteAuthorization
         "/graph",
         "/preferences",
         "/account/tokens",
+        "/account/authentication",
         "/account/session/refresh",
         "/forbidden",
         "/account/logout"

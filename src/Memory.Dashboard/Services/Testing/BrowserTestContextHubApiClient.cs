@@ -11,7 +11,9 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
 {
     private readonly DashboardBrowserTestProfileAccessor _profileAccessor;
     private readonly NavigationManager _navigation;
+    private readonly IWebHostEnvironment _environment;
     private ProjectInformationResult? _projectInformation;
+    private int _personalMfaStatusReads;
     private readonly Dictionary<string, int> _inventoryPermissionReads = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<Guid, ConcurrentDictionary<string, UserPreferenceResult>> MetadataPreferenceSessions = new();
     private ConcurrentDictionary<string, UserPreferenceResult> MetadataPreferences
@@ -22,13 +24,18 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
             "Synthetic browser regression", ["user-preference", "ToolingPreference", "custom-alpha", "custom-beta"],
             0.41m, 0.73m, MemoryStatus.Active, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch)) }));
 
-    public BrowserTestContextHubApiClient(DashboardBrowserTestProfileAccessor profileAccessor, NavigationManager navigation)
+    public BrowserTestContextHubApiClient(DashboardBrowserTestProfileAccessor profileAccessor, NavigationManager navigation, IWebHostEnvironment environment)
     {
         _profileAccessor = profileAccessor;
         _navigation = navigation;
+        _environment = environment;
     }
 
     private DashboardBrowserTestProfile Profile => _profileAccessor.Current;
+
+    public Task<PersonalMfaStatus?> GetPersonalMfaStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<PersonalMfaStatus?>(_environment.IsEnvironment("Testing") &&
+            Interlocked.Increment(ref _personalMfaStatusReads) > 1 ? new(true, false) : null);
 
     public Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken)
     {

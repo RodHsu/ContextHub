@@ -1,0 +1,13 @@
+@page "/account/authentication"
+
+<PageTitle>個人驗證 | Context Hub</PageTitle>
+
+<PageViewport Title="個人驗證" BodyClass="page-viewport-body page-grid-body">
+    <ChildContent>
+        <AuthorizeView>
+            <Authorized Context="session">
+                <PersonalMfaStatusPanel @key="session.User" />
+            </Authorized>
+        </AuthorizeView>
+    </ChildContent>
+</PageViewport>
