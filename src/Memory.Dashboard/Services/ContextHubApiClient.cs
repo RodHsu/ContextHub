@@ -38,6 +38,11 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromResult<SecretManagementHistoryPage?>(null);
     Task<ManagedFileContentMetadata?> ReadFileContentMetadataAsync(string projectId, Guid fileId, Guid versionId, string purpose, CancellationToken ct)
         => Task.FromResult<ManagedFileContentMetadata?>(null);
+    Task<ManagedFileContentMetadata?> ReadFileReuseSourceAsync(string projectId, Guid fileId, Guid versionId, string purpose,
+        DashboardExportAccount account, CancellationToken ct)
+        => Task.FromException<ManagedFileContentMetadata?>(new NotSupportedException());
+    Task<ManagedFileReuseReceipt> ConfirmManagedFileReuseAsync(ConfirmManagedFileReuseRequest request, DashboardExportAccount account, CancellationToken ct)
+        => Task.FromException<ManagedFileReuseReceipt>(new NotSupportedException());
     Task<ManagedFileAuditPage?> ReadFileAuditAsync(string projectId, Guid fileId, Guid versionId, int limit, int offset, CancellationToken ct)
         => Task.FromResult<ManagedFileAuditPage?>(null);
     Task<CanonicalTagRegistryPage?> GetCanonicalTagRegistryAsync(string projectId, string search, CanonicalTagStatus? status, int offset, int limit, CancellationToken cancellationToken)
@@ -285,15 +290,41 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public Task<SecretManagementHistoryPage?> GetSecretManagementHistoryAsync(string projectId, Guid secretId, int limit, int offset, CancellationToken ct)
         => GetOptionalTelemetryAsync<SecretManagementHistoryPage>(FileMetadataUrl($"/api/secrets/{secretId:D}/management/history", projectId, limit, offset), ct);
 
-    public async Task<ManagedFileContentMetadata?> ReadFileContentMetadataAsync(string projectId, Guid fileId, Guid versionId, string purpose, CancellationToken ct)
+    public Task<ManagedFileContentMetadata?> ReadFileContentMetadataAsync(string projectId, Guid fileId, Guid versionId, string purpose, CancellationToken ct)
+        => ReadFileContentMetadataCoreAsync(projectId, fileId, versionId, purpose, null, ct);
+
+    public Task<ManagedFileContentMetadata?> ReadFileReuseSourceAsync(string projectId, Guid fileId, Guid versionId, string purpose,
+        DashboardExportAccount account, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return ReadFileContentMetadataCoreAsync(projectId, fileId, versionId, purpose, account, ct);
+    }
+
+    private async Task<ManagedFileContentMetadata?> ReadFileContentMetadataCoreAsync(string projectId, Guid fileId, Guid versionId, string purpose,
+        DashboardExportAccount? account, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(projectId) || string.IsNullOrWhiteSpace(purpose) || purpose.Trim().Length > 200)
             throw new ArgumentException("An explicit project and bounded purpose are required.");
-        using var response = await httpClient.PostAsJsonAsync($"/api/files/{fileId:D}/versions/{versionId:D}/content-metadata",
-            new FileContentMetadataRequest(projectId.Trim(), purpose), ct);
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"/api/files/{fileId:D}/versions/{versionId:D}/content-metadata")
+        {
+            Content = JsonContent.Create(new FileContentMetadataRequest(projectId.Trim(), purpose))
+        };
+        if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, ct);
         if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.NotImplemented) return null;
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<ManagedFileContentMetadata>(cancellationToken: ct);
+    }
+
+    public async Task<ManagedFileReuseReceipt> ConfirmManagedFileReuseAsync(ConfirmManagedFileReuseRequest request, DashboardExportAccount account, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        using var message = new HttpRequestMessage(HttpMethod.Post, "/api/files/uploads/reuse") { Content = JsonContent.Create(request) };
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<ManagedFileReuseReceipt>(cancellationToken: ct)
+            ?? throw new InvalidDataException("The file reuse receipt is missing.");
     }
 
     public Task<ManagedFileAuditPage?> ReadFileAuditAsync(string projectId, Guid fileId, Guid versionId, int limit, int offset, CancellationToken ct)

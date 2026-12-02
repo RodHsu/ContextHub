@@ -201,6 +201,17 @@
                                         </dl>
                                     }
                                 </section>
+                                @if (_state.Version is { State: FileAssetState.Active, Lifecycle: FileVersionLifecycle.Ready, NeedsRescan: false, ClassificationRevision: > 0 } reuseSource &&
+                                     _rights?.Decisions.Any(x => x.Right == "download" && x.Allowed) == true &&
+                                     !ProjectContext.Matches(_projectId, ProjectContext.DefaultProjectId) &&
+                                     !ProjectContext.IsShared(_projectId) && !ProjectContext.IsUser(_projectId) &&
+                                     !_projectId.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal))
+                                {
+                                    <ManagedFileReusePanel @key="(_projectId, reuseSource.FileId, reuseSource.FileVersionId, reuseSource.ClassificationRevision)"
+                                                           ProjectId="@_projectId" Source="reuseSource"
+                                                           FindRecovery="@(account => FindReuseRecovery(account, reuseSource))"
+                                                           UpdateRecovery="UpdateReuseRecovery" />
+                                }
                                 <section class="file-version-panel" aria-label="已遮罩的版本稽核">
                                     <div class="subpanel-title">版本稽核（唯讀）</div>
                                     <p>限既有稽核讀取資格；操作者、用途與拒絕詳細資訊預設遮罩。</p>
@@ -268,6 +279,7 @@
     ];
 
     private readonly CancellationTokenSource _cts = new();
+    private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId, Guid VersionId, long Revision), ConfirmManagedFileReuseRequest> _reuseRecovery = [];
     private string _contentPurpose = string.Empty;
     private FileMetadataReadState _state = default!;
     private IReadOnlyList<ManagedFileInventoryResult> _files => _state.Files;
@@ -323,6 +335,16 @@
     private Task NextVersionsAsync() => WithFreshPurpose(() => _selected is null ? Task.CompletedTask : _state.SelectAsync(_selected, _state.RequestedVersionId, _state.VersionsOffset + FileMetadataReadState.PageSize));
 
     private Task WithFreshPurpose(Func<Task> read) { _contentPurpose = string.Empty; return read(); }
+
+    private ConfirmManagedFileReuseRequest? FindReuseRecovery(DashboardExportAccount account, ManagedFileInventoryResult source)
+        => _reuseRecovery.GetValueOrDefault((account, ProjectContext.IdentityKey(source.ProjectId), source.FileId, source.FileVersionId, source.ClassificationRevision));
+
+    private void UpdateReuseRecovery(DashboardExportAccount account, ConfirmManagedFileReuseRequest request, bool retain)
+    {
+        var key = (account, ProjectContext.IdentityKey(request.ProjectId), request.SourceFileId, request.SourceFileVersionId, request.ExpectedClassificationRevision);
+        if (retain) _reuseRecovery[key] = request;
+        else if (_reuseRecovery.GetValueOrDefault(key) == request) _reuseRecovery.Remove(key);
+    }
 
     private string SelectedClass(Guid id) => _selected?.FileId == id ? "is-selected" : string.Empty;
     private static string ClassificationClass(FileClassification value) => value switch

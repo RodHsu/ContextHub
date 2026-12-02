@@ -94,6 +94,35 @@ public sealed class AccountExportIdentityTests
         await account.EnsureCurrentAsync(new CircuitAuthenticationState(original));
     }
 
+    [Fact]
+    public async Task File_reuse_reads_and_confirms_with_the_same_bound_account_without_HttpContext()
+    {
+        var account = DashboardExportAccount.Require(Principal(Guid.NewGuid(), Guid.NewGuid()));
+        var fileId = Guid.NewGuid();
+        var versionId = Guid.NewGuid();
+        var digest = new string('a', 64);
+        var metadata = new ManagedFileContentMetadata(fileId, versionId, 14, digest);
+        var receipt = new ManagedFileReuseReceipt(Guid.NewGuid(), Guid.NewGuid(), fileId, versionId, DateTimeOffset.UtcNow);
+        var request = new ConfirmManagedFileReuseRequest("p", fileId, versionId, 2, digest, 14, "new.pdf", "review", Guid.NewGuid().ToString("D"));
+        using var transport = new Capture(message => message.RequestUri!.AbsolutePath == "/api/files/uploads/reuse"
+            ? JsonContent.Create(receipt) : JsonContent.Create(metadata));
+        var accessor = new HttpContextAccessor();
+        using var http = CreateClient(accessor, transport);
+        var client = new ContextHubApiClient(http);
+
+        Assert.Equal(metadata, await client.ReadFileReuseSourceAsync("p", fileId, versionId, "review", account, default));
+        Assert.Equal(receipt, await client.ConfirmManagedFileReuseAsync(request, account, default));
+        Assert.All(transport.Accounts, forwarded => Assert.Equal((account.TenantId, account.UserId), forwarded));
+
+        accessor.HttpContext = new DefaultHttpContext { User = Principal(account.TenantId, Guid.NewGuid()) };
+        try
+        {
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => client.ConfirmManagedFileReuseAsync(request, account, default));
+            Assert.Equal(2, transport.Calls);
+        }
+        finally { accessor.HttpContext = null; }
+    }
+
     private static ClaimsPrincipal Principal(Guid tenantId, Guid userId) => new(new ClaimsIdentity(
         [new("contexthub:tenant_id", tenantId.ToString("D")), new("contexthub:user_id", userId.ToString("D"))], "Test"));
 
@@ -112,7 +141,7 @@ public sealed class AccountExportIdentityTests
         return client;
     }
 
-    private sealed class Capture : HttpMessageHandler
+    private sealed class Capture(Func<HttpRequestMessage, HttpContent>? content = null) : HttpMessageHandler
     {
         public int Calls { get; private set; }
         public List<(Guid TenantId, Guid UserId)> Accounts { get; } = [];
@@ -124,11 +153,11 @@ public sealed class AccountExportIdentityTests
                 Guid.Parse(request.Headers.GetValues("X-ContextHub-Act-As-UserId").Single())));
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = request.Method == HttpMethod.Post
+                Content = content?.Invoke(request) ?? (request.Method == HttpMethod.Post
                     ? JsonContent.Create(new MemoryTransferDownloadResult("test.json", "application/json", "", 0, false))
                     : request.RequestUri!.AbsolutePath.StartsWith("/api/skills/", StringComparison.Ordinal)
                         ? JsonContent.Create(new PortableSkillBundle([]))
-                        : JsonContent.Create(Array.Empty<UserPreferenceResult>())
+                        : JsonContent.Create(Array.Empty<UserPreferenceResult>()))
             });
         }
     }
