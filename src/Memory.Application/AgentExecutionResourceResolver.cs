@@ -220,12 +220,9 @@ public sealed class AgentExecutionResourceResolver(
         CancellationToken cancellationToken)
     {
         var actor = actorAccessor.Current;
-        var secret = await VisibleSecrets(actor).Include(x => x.Versions).SingleOrDefaultAsync(
-            x => x.Id == requirement.LogicalResourceId && Memory.Application.ProjectContext.Matches(x.ProjectId, execution.ProjectId) && x.State == SecretState.Active, cancellationToken);
-        if (secret?.CurrentVersionId is null) return Denied(requirement, "ResourceUnavailable");
-        var version = secret.Versions.SingleOrDefault(x => x.Id == (prior?.ResolvedVersionId ?? secret.CurrentVersionId.Value));
-        if (version is null || version.State != SecretVersionState.Active || version.ExpiresAt <= clock.UtcNow ||
-            (prior is not null && secret.CurrentVersionId != prior.ResolvedVersionId)) return Denied(requirement, "ResourceUnavailable");
+        var secret = await ReadCurrentCredentialAsync(actor, execution.ProjectId, requirement.LogicalResourceId,
+            prior?.ResolvedVersionId, clock.UtcNow, cancellationToken);
+        if (secret is null || (prior is not null && secret.VersionId != prior.ResolvedVersionId)) return Denied(requirement, "ResourceUnavailable");
         if (!await SecretUseAllowedAsync(actor, secret, cancellationToken)) return Denied(requirement, "ResourceUnavailable");
         var approval = await dbContext.AgentExecutionResourceApprovals.SingleOrDefaultAsync(x =>
             x.ExecutionId == execution.Id && x.RequirementId == requirement.RequirementId && x.Attempt == execution.Attempt && x.Status == AgentExecutionResourceApprovalStatus.Active, cancellationToken);
@@ -240,7 +237,7 @@ public sealed class AgentExecutionResourceResolver(
         var lease = new SecretLease
         {
             SecretId = secret.Id,
-            SecretVersionId = version.Id,
+            SecretVersionId = secret.VersionId,
             TenantId = actor.TenantId,
             OwnerUserId = actor.UserId,
             ProjectId = secret.ProjectId,
@@ -261,7 +258,7 @@ public sealed class AgentExecutionResourceResolver(
         await dbContext.SecretAccessEvents.AddAsync(new SecretAccessEvent
         {
             SecretId = secret.Id,
-            SecretVersionId = version.Id,
+            SecretVersionId = secret.VersionId,
             LeaseId = lease.Id,
             TenantId = actor.TenantId,
             OwnerUserId = actor.UserId,
@@ -276,7 +273,7 @@ public sealed class AgentExecutionResourceResolver(
             CreatedAt = now
         }, cancellationToken);
         capabilities.Add(new(requirement.RequirementId, lease.Id, capability, lease.Revision, lease.ExpiresAt));
-        return Item(requirement, version.Id, string.Empty, secret.Revision, requirement.PolicyRevision ?? "secret-policy-v1", "Resolved", $"secret:{secret.Id:D}", lease.Id, lease.ExpiresAt);
+        return Item(requirement, secret.VersionId, string.Empty, secret.Revision, requirement.PolicyRevision ?? "secret-policy-v1", "Resolved", $"secret:{secret.Id:D}", lease.Id, lease.ExpiresAt);
     }
 
     private async Task<AgentExecutionResolutionItem> ResolveConnectionAsync(AgentExecution execution, AgentExecutionResourceRequirement requirement, AgentExecutionResolutionItem? prior, CancellationToken cancellationToken)
@@ -309,11 +306,7 @@ public sealed class AgentExecutionResourceResolver(
                 x.Id == item.ResolvedVersionId && x.FileAssetId == item.LogicalResourceId && Memory.Application.ProjectContext.Matches(x.FileAsset!.ProjectId, execution.ProjectId) &&
                 x.FileAsset.State == FileAssetState.Active && x.Lifecycle == FileVersionLifecycle.Ready && x.Classification != FileClassification.Quarantined &&
                 x.ContentSha256 == item.IntegrityIdentity && Math.Max(x.FileAsset.Revision, x.ClassificationRevision) == item.AuthorityRevision, cancellationToken),
-            AgentExecutionResourceKind.Credential => await dbContext.Secrets.AsNoTracking().AnyAsync(x =>
-                x.Id == item.LogicalResourceId && Memory.Application.ProjectContext.Matches(x.ProjectId, execution.ProjectId) && x.State == SecretState.Active &&
-                x.CurrentVersionId == item.ResolvedVersionId && x.Revision == item.AuthorityRevision, cancellationToken) &&
-                await dbContext.SecretLeases.AsNoTracking().AnyAsync(x => x.Id == item.CapabilityLeaseId && x.ExecutionId == execution.Id &&
-                    x.SecretVersionId == item.ResolvedVersionId && x.State == SecretLeaseState.Active && x.ExpiresAt > clock.UtcNow && x.AuthorityRevision == item.AuthorityRevision, cancellationToken),
+            AgentExecutionResourceKind.Credential => await IsCredentialCurrentAsync(execution, item, cancellationToken),
             AgentExecutionResourceKind.ConnectionProfile => await IsConnectionCurrentAsync(execution, item, cancellationToken),
             // Skill lifecycle and policy remain authoritative in the existing SkillService revalidation path.
             AgentExecutionResourceKind.Skill => true,
@@ -329,16 +322,62 @@ public sealed class AgentExecutionResourceResolver(
         return profile is not null && FixedEquals(Hash($"{profile.SourceKind}|{profile.Revision}|{profile.ConfigJson}"), item.IntegrityIdentity);
     }
 
-    private async Task<bool> SecretUseAllowedAsync(ContextHubRequestActor actor, Secret secret, CancellationToken cancellationToken)
+    private async Task<bool> IsCredentialCurrentAsync(AgentExecution execution, AgentExecutionResolutionItem item, CancellationToken cancellationToken)
     {
+        if (!item.ResolvedVersionId.HasValue || !item.CapabilityLeaseId.HasValue) return false;
+        var actor = actorAccessor.Current;
+        var now = clock.UtcNow;
+        var secret = await ReadCurrentCredentialAsync(actor, execution.ProjectId, item.LogicalResourceId,
+            item.ResolvedVersionId, now, cancellationToken);
+        if (secret is null || secret.Revision != item.AuthorityRevision) return false;
+
+        var principal = actor.UserId?.ToString("D") ?? actor.Username;
+        var target = ExecutionTarget(execution.Id, item.RequirementId);
+        var usable = await dbContext.SecretLeases.AsNoTracking().AnyAsync(x =>
+            x.Id == item.CapabilityLeaseId && x.ExecutionId == execution.Id && x.SecretId == secret.Id &&
+            x.SecretVersionId == secret.VersionId && x.AuthorityRevision == secret.Revision &&
+            x.TenantId == actor.TenantId && x.OwnerUserId == actor.UserId && x.ActorId == principal &&
+            Memory.Application.ProjectContext.Matches(x.ProjectId, secret.ProjectId) &&
+            x.Kind == SecretLeaseKind.Use && x.Target == target && x.State == SecretLeaseState.Active && x.ExpiresAt > now,
+            cancellationToken);
+        return usable && await SecretUseAllowedAsync(actor, secret, cancellationToken);
+    }
+
+    private Task<CurrentCredential?> ReadCurrentCredentialAsync(ContextHubRequestActor actor, string projectId,
+        Guid secretId, Guid? expectedVersionId, DateTimeOffset now, CancellationToken cancellationToken)
+        => VisibleSecrets(actor).AsNoTracking()
+            .Where(x => x.Id == secretId && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId) &&
+                x.State == SecretState.Active && x.CurrentVersionId.HasValue &&
+                (!expectedVersionId.HasValue || x.CurrentVersionId == expectedVersionId) &&
+                x.Versions.Any(version => version.Id == x.CurrentVersionId && version.State == SecretVersionState.Active &&
+                    (version.ExpiresAt == null || version.ExpiresAt > now)))
+            .Select(x => new CurrentCredential(x.Id, x.ProjectId, x.CurrentVersionId!.Value, x.Revision))
+            .SingleOrDefaultAsync(cancellationToken);
+
+    private sealed record CurrentCredential(Guid Id, string ProjectId, Guid VersionId, long Revision);
+
+    private async Task<bool> SecretUseAllowedAsync(ContextHubRequestActor actor, CurrentCredential secret, CancellationToken cancellationToken)
+    {
+        if (!actor.HasScope(SecurityScopes.MemoryRead)) return false;
         var principal = actor.UserId?.ToString("D") ?? actor.Username;
         var effective = await foundation.EvaluateAsync(secret.ProjectId, principal, ["secret.use"], "Secret", secret.Id.ToString("D"), cancellationToken);
         if (!effective.Decisions.Single().Allowed) return false;
         var now = clock.UtcNow;
-        var grants = await dbContext.SecretGrants.AsNoTracking().Where(x => x.SecretId == secret.Id && (x.PrincipalId == principal || x.PrincipalId == "*") && x.Right == SecretRight.Use && (x.ExpiresAt == null || x.ExpiresAt > now)).Select(x => x.Effect).ToArrayAsync(cancellationToken);
-        var secretPolicies = await dbContext.SecretPolicies.AsNoTracking().Where(x => Memory.Application.ProjectContext.Matches(x.ProjectId, secret.ProjectId) && x.SecretId == secret.Id && (x.PrincipalId == principal || x.PrincipalId == "*") && x.Right == SecretRight.Use).Select(x => x.Effect).ToArrayAsync(cancellationToken);
-        var projectPolicies = await dbContext.SecretPolicies.AsNoTracking().Where(x => Memory.Application.ProjectContext.Matches(x.ProjectId, secret.ProjectId) && x.SecretId == null && (x.PrincipalId == principal || x.PrincipalId == "*") && x.Right == SecretRight.Use).Select(x => x.Effect).ToArrayAsync(cancellationToken);
-        var tier = grants.Length > 0 ? grants : secretPolicies.Length > 0 ? secretPolicies : projectPolicies;
+        var grants = await dbContext.SecretGrants.AsNoTracking()
+            .Where(x => x.SecretId == secret.Id && Memory.Application.ProjectContext.Matches(x.ProjectId, secret.ProjectId) &&
+                x.TenantId == actor.TenantId && (actor.IsServiceActor || x.OwnerUserId == actor.UserId) &&
+                (x.PrincipalId == principal || x.PrincipalId == "*") && x.Right == SecretRight.Use &&
+                (x.ExpiresAt == null || x.ExpiresAt > now))
+            .Select(x => x.Effect).ToArrayAsync(cancellationToken);
+        if (grants.Length > 0) return !grants.Contains(AuthorizationEffect.Deny) && grants.Contains(AuthorizationEffect.Allow);
+        var policies = await dbContext.SecretPolicies.AsNoTracking()
+            .Where(x => Memory.Application.ProjectContext.Matches(x.ProjectId, secret.ProjectId) &&
+                (x.SecretId == secret.Id || x.SecretId == null) &&
+                x.TenantId == actor.TenantId && (actor.IsServiceActor || x.OwnerUserId == actor.UserId) &&
+                (x.PrincipalId == principal || x.PrincipalId == "*") && x.Right == SecretRight.Use)
+            .Select(x => new { x.SecretId, x.Effect }).ToArrayAsync(cancellationToken);
+        var tier = policies.Where(x => x.SecretId == secret.Id).Select(x => x.Effect).ToArray();
+        if (tier.Length == 0) tier = policies.Select(x => x.Effect).ToArray();
         return tier.Length > 0 && !tier.Contains(AuthorizationEffect.Deny) && tier.Contains(AuthorizationEffect.Allow);
     }
 
