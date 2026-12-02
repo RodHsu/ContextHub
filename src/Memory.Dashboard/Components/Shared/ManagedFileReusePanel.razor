@@ -125,12 +125,14 @@
         catch (HttpRequestException exception) when (!_uncertain && exception.StatusCode is (HttpStatusCode.BadRequest
             or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Conflict))
         {
+            if (token.IsCancellationRequested) return;
             _pending = null;
             UpdateRecovery?.Invoke(account, request, false);
             _error = "伺服器拒絕建立檔案。請重新載入來源版本並確認權限、用途及新檔名。";
         }
         catch (Exception)
         {
+            if (token.IsCancellationRequested) return;
             _uncertain = true;
             _error = "尚未取得建立回執。留在此處可用同一筆請求重試。";
         }
