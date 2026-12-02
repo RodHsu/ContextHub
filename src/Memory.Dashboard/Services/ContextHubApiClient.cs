@@ -33,6 +33,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileCanonicalTagPage?>(null);
     Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken);
+    Task<PersonalMfaStatus?> GetPersonalMfaStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<PersonalMfaStatus?>(null);
     Task<SecretManagementExpiry?> GetSecretManagementExpiryAsync(string projectId, Guid secretId, CancellationToken ct)
         => Task.FromResult<SecretManagementExpiry?>(null);
     Task<SecretManagementLeasePage?> GetSecretManagementLeasesAsync(string projectId, Guid secretId, int limit, int offset, CancellationToken ct)
@@ -510,6 +512,17 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         TopologyImpactPreviewRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => PostAccountBoundAsync<TopologyImpactPreviewRequest, TopologyImpactPreviewResult>(
             "/api/projects/hierarchy/impact-preview", request, account, cancellationToken);
+
+    public async Task<PersonalMfaStatus?> GetPersonalMfaStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        var status = await GetAccountBoundTelemetryAsync<PersonalMfaStatusPayload>(
+            "/api/step-up/mfa/status", account, cancellationToken, FailureStatus.Direct);
+        return status is { HasActiveTotp: bool totp, HasActiveWebAuthn: bool webAuthn }
+            ? new PersonalMfaStatus(totp, webAuthn)
+            : null;
+    }
+
+    private sealed record PersonalMfaStatusPayload(bool? HasActiveTotp, bool? HasActiveWebAuthn);
 
     private async Task<T?> GetAccountBoundTelemetryAsync<T>(
         string path, DashboardExportAccount account, CancellationToken cancellationToken, FailureStatus failureStatus = FailureStatus.None) where T : class

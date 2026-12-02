@@ -1,0 +1,80 @@
+@using System.Text.Json
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
+@implements IDisposable
+
+<section class="panel">
+    <h2 class="panel-title">多重要素驗證方式</h2>
+    <div class="settings-button-row">
+        <button type="button" class="ghost-button" aria-disabled="@(_loading ? "true" : "false")" @onclick="@(() => LoadAsync(true))">
+            重新讀取驗證狀態
+        </button>
+    </div>
+    <p role="status">@_notice</p>
+    @if (_loading && _notice is null)
+    {
+        <p>正在讀取驗證狀態。</p>
+    }
+    @if (_status is { } status)
+    {
+        <dl class="definition-grid">
+            <div>
+                <dt>驗證器應用程式（TOTP）</dt>
+                <dd>@EnrollmentText(status.HasActiveTotp)</dd>
+            </div>
+            <div>
+                <dt>通行金鑰或安全金鑰（WebAuthn）</dt>
+                <dd>@EnrollmentText(status.HasActiveWebAuthn)</dd>
+            </div>
+        </dl>
+    }
+</section>
+
+@code {
+    private const string UnconfirmedStatus = "無法確認目前帳號的驗證狀態。請重新讀取。";
+    private readonly CancellationTokenSource _lifetime = new();
+    private PersonalMfaStatus? _status;
+    private string? _notice;
+    private bool _loading;
+    private bool _disposed;
+
+    protected override Task OnInitializedAsync() => LoadAsync(false);
+
+    private async Task LoadAsync(bool refresh)
+    {
+        if (_disposed || _loading) return;
+
+        _loading = true;
+        _status = null;
+        _notice = refresh ? "正在重新讀取驗證狀態。" : null;
+        var token = _lifetime.Token;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(Authentication);
+            var status = await ApiClient.GetPersonalMfaStatusAsync(account, token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (_disposed) return;
+
+            _status = status;
+            _notice = status is null ? UnconfirmedStatus : refresh ? "已更新驗證狀態。" : null;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or UnauthorizedAccessException
+            or NotSupportedException or InvalidOperationException or OperationCanceledException)
+        {
+            if (!_disposed) _notice = UnconfirmedStatus;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private static string EnrollmentText(bool enrolled) => enrolled ? "已啟用" : "未啟用";
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

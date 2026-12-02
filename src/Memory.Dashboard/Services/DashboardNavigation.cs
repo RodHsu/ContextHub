@@ -50,7 +50,8 @@ public static class DashboardNavigation
         new("設定與帳戶", [
             new("Y", "系統設定", "/settings", "平台設定與更新頻率"),
             new("U", "偏好", "/preferences", "個人顯示與行為", RequiresAdmin: false),
-            new("N", "存取權杖", "/account/tokens", "個人 token lifecycle", RequiresAdmin: false)
+            new("N", "存取權杖", "/account/tokens", "個人 token lifecycle", RequiresAdmin: false),
+            new("A", "個人驗證", "/account/authentication", "多重要素驗證狀態", RequiresAdmin: false)
         ])
     ];
 

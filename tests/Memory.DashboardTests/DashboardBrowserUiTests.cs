@@ -372,6 +372,32 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
     }
 
     [Fact]
+    public async Task Personal_authentication_requires_login_and_supports_keyboard_status_refresh()
+    {
+        const string path = "/account/authentication";
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("personal-authentication", 390, 844));
+        var page = await context.NewPageAsync();
+
+        await page.GotoAsync(new Uri(_fixture.BaseUri, path).ToString());
+        new Uri(page.Url).AbsolutePath.Should().Be("/login");
+        await LoginAndOpenAsync(page, path);
+        await page.GetByRole(AriaRole.Heading, new PageGetByRoleOptions { Name = "個人驗證", Exact = true }).WaitForAsync();
+        (await page.Locator("a[href='/security']").CountAsync()).Should().Be(0);
+
+        var notice = page.GetByRole(AriaRole.Status).Filter(new() { HasText = "無法確認目前帳號的驗證狀態" });
+        await notice.WaitForAsync();
+        var refresh = page.GetByRole(AriaRole.Button, new PageGetByRoleOptions { Name = "重新讀取驗證狀態", Exact = true });
+        await refresh.FocusAsync();
+        await refresh.PressAsync("Enter");
+
+        await page.GetByRole(AriaRole.Status).Filter(new() { HasText = "已更新驗證狀態" }).WaitForAsync();
+        await Assertions.Expect(refresh).ToBeFocusedAsync();
+        (await page.GetByText("已啟用", new PageGetByTextOptions { Exact = true }).CountAsync()).Should().Be(1);
+        (await page.GetByText("未啟用", new PageGetByTextOptions { Exact = true }).CountAsync()).Should().Be(1);
+    }
+
+    [Fact]
     public async Task Project_Information_Should_Restore_Selected_Project_After_Browser_Reload()
     {
         await _fixture.EnsureDashboardRunningAsync();
