@@ -12,6 +12,44 @@ namespace Memory.IntegrationTests;
 public sealed class ProjectionFreshnessAcceptanceTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
     [DockerRequiredFact]
+    public async Task Operations_selects_recent_runs_per_mode_without_losing_full_runs_to_incremental_volume()
+    {
+        var factory = environment.GetFactory();
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var owner = await db.TenantUsers.AsNoTracking().SingleAsync(x => x.Username == "contract-test-admin");
+        var project = "recent-runs-" + Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+        var incremental = Enumerable.Range(0, 45).Select(index => Run(project, PlatformBackgroundMode.Incremental, now.AddSeconds(-index))).ToArray();
+        var full = Enumerable.Range(0, 13).Select(index => Run(project.ToUpperInvariant(), PlatformBackgroundMode.Full, now.AddMinutes(-2).AddSeconds(-index))).ToArray();
+        db.PlatformBackgroundRuns.AddRange(incremental);
+        db.PlatformBackgroundRuns.AddRange(full);
+        db.PlatformBackgroundRuns.Add(Run(project + "-unrelated", PlatformBackgroundMode.Full, now.AddSeconds(1)));
+        await db.SaveChangesAsync();
+
+        using var client = factory.CreateClient();
+        var result = await client.GetFromJsonAsync<DashboardOperationsResult>("/api/dashboard/operations?projectId=" + project);
+        result.Should().NotBeNull();
+        result!.IncrementalRuns.Select(item => item.RunId).Should().Equal(incremental.Take(12).Select(item => item.Id));
+        result.FullReconciliationRuns.Select(item => item.RunId).Should().Equal(full.Take(12).Select(item => item.Id));
+
+        PlatformBackgroundRun Run(string target, PlatformBackgroundMode mode, DateTimeOffset updatedAt) => new()
+        {
+            TenantId = owner.TenantId,
+            ProjectId = target,
+            JobType = PlatformProjectionContract.ProjectionName,
+            ScopeKey = ProjectContext.IdentityKey(target),
+            Mode = mode,
+            Status = PlatformBackgroundRunStatus.Completed,
+            CoverageComplete = true,
+            CreatedAt = updatedAt,
+            EligibleAt = updatedAt,
+            UpdatedAt = updatedAt,
+            CompletedAt = updatedAt
+        };
+    }
+
+    [DockerRequiredFact]
     public async Task Operations_must_report_new_unprojected_authority_without_counting_another_project()
     {
         var factory = environment.GetFactory();
