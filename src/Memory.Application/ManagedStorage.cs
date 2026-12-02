@@ -445,7 +445,7 @@ public sealed class ManagedTransferService(
                 {
                     var chunk = managedObject.Chunks.SingleOrDefault(x => x.ChunkIndex == index)
                         ?? throw new CryptographicException("Managed object chunk metadata is incomplete.");
-                    var read = await ReadRangeChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk),
+                    var read = await ReadStoredChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk),
                         buffer.AsMemory(0, chunk.CiphertextLength), transactionToken);
                     if (read != chunk.CiphertextLength || !FixedEquals(chunk.CiphertextSha256, Convert.ToHexString(SHA256.HashData(buffer.AsSpan(0, read))).ToLowerInvariant()))
                         throw new CryptographicException("Managed object integrity validation failed.");
@@ -483,14 +483,18 @@ public sealed class ManagedTransferService(
             }
         }, cancellationToken);
 
-    private async Task<int> ReadRangeChunkAsync(ManagedChunkAddress address, Memory<byte> buffer, CancellationToken cancellationToken)
+    private async Task<int> ReadStoredChunkAsync(ManagedChunkAddress address, Memory<byte> buffer, CancellationToken cancellationToken)
     {
         try
         {
             return await objectStore.ReadChunkAsync(address, buffer, cancellationToken);
         }
-        catch (Exception exception) when (exception is not FileNotFoundException &&
-            exception is (IOException or UnauthorizedAccessException or System.Security.SecurityException))
+        catch (FileNotFoundException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new ManagedObjectContentMissingException();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             cancellationToken.ThrowIfCancellationRequested();
             throw new ManagedObjectReadUnavailableException();
@@ -664,7 +668,7 @@ public sealed class ManagedTransferService(
         {
             foreach (var chunk in managedObject.Chunks.OrderBy(x => x.ChunkIndex))
             {
-                var read = await objectStore.ReadChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk),
+                var read = await ReadStoredChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk),
                     ciphertext.AsMemory(0, chunk.CiphertextLength), cancellationToken);
                 if (read != chunk.CiphertextLength || !FixedEquals(chunk.CiphertextSha256, Convert.ToHexString(SHA256.HashData(ciphertext.AsSpan(0, read))).ToLowerInvariant()))
                 {

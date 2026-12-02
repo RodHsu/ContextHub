@@ -4,6 +4,34 @@ namespace Memory.McpServer;
 
 internal static class ManagedTransferContentEndpoints
 {
+    public static RouteHandlerBuilder MapManagedTransferCompletionEndpoint(this RouteGroupBuilder transfers)
+        => transfers.MapPost("/{sessionId:guid}/complete", async (
+            Guid sessionId, HttpRequest request, IManagedTransferService service, CancellationToken cancellationToken) =>
+        {
+            try
+            {
+                return Results.Ok(await service.CompleteUploadAsync(
+                    sessionId,
+                    RequireTransferHeader(request, "X-ContextHub-Capability"),
+                    RequireTransferRevision(request),
+                    RequireTransferHeader(request, "X-Request-Id"),
+                    cancellationToken));
+            }
+            catch (ManagedObjectReadUnavailableException)
+            {
+                request.HttpContext.Response.Headers.CacheControl = "no-store";
+                return StorageUnavailableProblem();
+            }
+            catch (ManagedObjectContentMissingException)
+            {
+                request.HttpContext.Response.Headers.CacheControl = "no-store";
+                return Results.Problem(
+                    statusCode: StatusCodes.Status409Conflict,
+                    title: "Managed upload content is unavailable.",
+                    extensions: new Dictionary<string, object?> { ["code"] = "ContentMissing" });
+            }
+        });
+
     public static RouteHandlerBuilder MapManagedTransferContentEndpoint(this RouteGroupBuilder transfers)
         => transfers.MapGet("/{sessionId:guid}/content", async (
             Guid sessionId, long offset, int length, HttpContext context, IManagedTransferService service,
@@ -36,12 +64,15 @@ internal static class ManagedTransferContentEndpoints
 
                 context.Response.ContentLength = null;
                 context.Response.ContentType = null;
-                await Results.Problem(
-                    statusCode: StatusCodes.Status503ServiceUnavailable,
-                    title: "Managed object storage is unavailable for reading.",
-                    extensions: new Dictionary<string, object?> { ["code"] = "StorageUnavailable" }).ExecuteAsync(context);
+                await StorageUnavailableProblem().ExecuteAsync(context);
             }
         });
+
+    private static IResult StorageUnavailableProblem()
+        => Results.Problem(
+            statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Managed object storage is unavailable for reading.",
+            extensions: new Dictionary<string, object?> { ["code"] = "StorageUnavailable" });
 
     internal static string RequireTransferHeader(HttpRequest request, string name)
     {
