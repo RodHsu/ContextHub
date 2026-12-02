@@ -63,10 +63,21 @@ public sealed class CanonicalTagHistoricalBindingConflictException(int blockingB
 public sealed record CanonicalTagSplitPreview(Guid SourceId, IReadOnlyList<string> CandidateResourceIds, int TotalBindings);
 public sealed record CanonicalTagLifecycleRequest(Guid DefinitionId, CanonicalTagGovernanceProposalKind Kind, string Value, long ExpectedRevision);
 
+public sealed record CanonicalTagRegistryRelation(Guid TargetId, string TargetName, string Type);
+
+public sealed record CanonicalTagRegistryEntry(
+    Guid DefinitionId, string Name, CanonicalTagStatus Status, long Revision, Guid? RedirectToId,
+    IReadOnlyList<string> Aliases, bool HasMoreAliases,
+    IReadOnlyList<CanonicalTagRegistryRelation> Relations, bool HasMoreRelations);
+
+public sealed record CanonicalTagRegistryPage(
+    string ProjectId, int Offset, bool HasMore, IReadOnlyList<CanonicalTagRegistryEntry> Items);
+
 public interface ICanonicalTagGovernanceService
 {
     Task RecordAsync(RecordTagTelemetryRequest request, CancellationToken cancellationToken);
     Task<int> ReconcileAsync(string projectId, DateOnly? day, CancellationToken cancellationToken);
+    Task<CanonicalTagRegistryPage> ListAsync(string projectId, string? search, CanonicalTagStatus? status, int offset, int limit, CancellationToken cancellationToken);
     Task<IReadOnlyList<CanonicalTagQualityWindow>> GetQualityAsync(string projectId, int days, int minimumSamples, CancellationToken cancellationToken);
     Task<CanonicalTagMergePreview> PreviewMergeAsync(string projectId, Guid sourceId, Guid targetId, CancellationToken cancellationToken);
     Task ApplyMergeAsync(string projectId, Guid sourceId, Guid targetId, long expectedSourceRevision, CancellationToken cancellationToken);
@@ -144,6 +155,68 @@ public sealed class CanonicalTagGovernanceService(
         foreach (var definition in definitions) definition.LastValidatedAt = clock.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
         return groups.Length;
+    }
+
+    public async Task<CanonicalTagRegistryPage> ListAsync(
+        string projectId, string? search, CanonicalTagStatus? status, int offset, int limit, CancellationToken cancellationToken)
+    {
+        const int maxRelated = 8;
+        var actor = RequireActor(SecurityScopes.MemoryRead);
+        var project = projectId.Trim();
+        var searchText = search?.Trim() ?? string.Empty;
+        if (project.Length is 0 or > 200 || project.Any(char.IsControl) || project == ProjectContext.AllProjectIdsSentinel ||
+            ProjectContext.IsShared(project) || ProjectContext.IsUser(project) || ProjectContext.Matches(project, ProjectContext.DefaultProjectId) ||
+            searchText.Length > 100 || searchText.Any(char.IsControl) ||
+            (status.HasValue && !Enum.IsDefined(status.Value)) || offset is < 0 or > 10_000 || limit is < 1 or > 50)
+            throw new ArgumentException("A valid explicit project and bounded canonical tag registry query are required.");
+
+        ActorAuthorization.EnsureProjectAllowed(actor, project, write: false);
+        var visibleDefinitions = Scope(dbContext.CanonicalTagDefinitions.AsNoTracking(), actor)
+            .Where(definition => ProjectContext.Matches(definition.ProjectId, project));
+        var visibleAliases = Scope(dbContext.CanonicalTagAliases.AsNoTracking(), actor)
+            .Where(alias => ProjectContext.Matches(alias.ProjectId, project));
+        var visibleRelations = from relation in dbContext.CanonicalTagRelations.AsNoTracking()
+                               join target in visibleDefinitions on relation.TargetDefinitionId equals target.Id
+                               select new { relation.Id, relation.SourceDefinitionId, relation.RelationType, Target = target };
+        var matching = visibleDefinitions;
+        if (status.HasValue)
+            matching = matching.Where(definition => definition.Status == status.Value);
+
+        if (searchText.Length > 0)
+        {
+            var prefix = CanonicalTagResolver.NormalizeTag(searchText);
+            if (prefix.Length == 0)
+                return new(project, offset, false, []);
+
+            matching = matching.Where(definition => definition.NormalizedName.StartsWith(prefix) ||
+                visibleAliases.Any(alias => alias.DefinitionId == definition.Id && alias.OwnerUserId == definition.OwnerUserId &&
+                    alias.NormalizedAlias.StartsWith(prefix)));
+        }
+
+        var rows = await matching.OrderBy(definition => definition.NormalizedName).ThenBy(definition => definition.Id)
+            .Skip(offset).Take(limit + 1)
+            .Select(definition => new
+            {
+                definition.Id,
+                definition.CanonicalName,
+                definition.Status,
+                definition.Revision,
+                RedirectId = visibleDefinitions.Where(target => target.Id == definition.RedirectToId && target.OwnerUserId == definition.OwnerUserId)
+                    .Select(target => (Guid?)target.Id).FirstOrDefault(),
+                Aliases = visibleAliases.Where(alias => alias.DefinitionId == definition.Id && alias.OwnerUserId == definition.OwnerUserId)
+                    .OrderBy(alias => alias.NormalizedAlias).ThenBy(alias => alias.Id).Take(maxRelated + 1)
+                    .Select(alias => alias.Alias).ToArray(),
+                Relations = visibleRelations.Where(relation => relation.SourceDefinitionId == definition.Id &&
+                        relation.Target.OwnerUserId == definition.OwnerUserId)
+                    .OrderBy(relation => relation.RelationType).ThenBy(relation => relation.Target.NormalizedName).ThenBy(relation => relation.Id)
+                    .Take(maxRelated + 1)
+                    .Select(relation => new CanonicalTagRegistryRelation(relation.Target.Id, relation.Target.CanonicalName, relation.RelationType))
+                    .ToArray()
+            }).ToArrayAsync(cancellationToken);
+        return new(project, offset, rows.Length > limit && offset + limit <= 10_000,
+            rows.Take(limit).Select(row => new CanonicalTagRegistryEntry(row.Id, row.CanonicalName, row.Status, row.Revision, row.RedirectId,
+                row.Aliases.Take(maxRelated).ToArray(), row.Aliases.Length > maxRelated,
+                row.Relations.Take(maxRelated).ToArray(), row.Relations.Length > maxRelated)).ToArray());
     }
 
     public async Task<IReadOnlyList<CanonicalTagQualityWindow>> GetQualityAsync(string projectId, int days, int minimumSamples, CancellationToken cancellationToken)

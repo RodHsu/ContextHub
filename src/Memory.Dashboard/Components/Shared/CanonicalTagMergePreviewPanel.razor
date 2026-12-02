@@ -3,9 +3,10 @@
 
 @if (_project.Length > 0)
 {
+    <CanonicalTagRegistryPanel ProjectId="@_project" OnMergeSelection="UseRegistryEntry" />
     <section class="panel merge-preview-panel" aria-label="標籤合併影響預覽">
         <h2 class="panel-title">標籤合併影響預覽</h2>
-        <form class="detail-actions" @onsubmit="PreviewAsync" @onsubmit:preventDefault="true">
+        <form name="canonicalTagMergePreview" class="detail-actions" @onsubmit="PreviewAsync" @onsubmit:preventDefault="true">
             <label class="dashboard-scope-field">
                 <span>來源標籤 ID</span>
                 <input type="text" name="sourceId" @bind="_sourceInput" @bind:event="oninput" @bind:after="ResetPreview"
@@ -20,7 +21,7 @@
             </label>
             <button type="submit" class="ghost-button" disabled="@(_request is not null)">預覽影響</button>
         </form>
-        <p id="@_statusId" role="status">@_status</p>
+        <p id="@_statusId" role="status" data-testid="canonical-tag-merge-status">@_status</p>
         @if (_result is { } result)
         {
             <dl>
@@ -28,6 +29,11 @@
                 <dd>@DashboardFormatting.Integer(result.AffectedBindings)</dd>
                 <dt>目標已有綁定</dt>
                 <dd>@DashboardFormatting.Integer(result.ConflictingBindings)</dd>
+                @if (result.BlockingHistoricalBindings > 0)
+                {
+                    <dt>阻擋合併的歷史綁定</dt>
+                    <dd>@DashboardFormatting.Integer(result.BlockingHistoricalBindings)</dd>
+                }
             </dl>
         }
     </section>
@@ -53,6 +59,16 @@
 
         _project = nextProject;
         _sourceInput = _targetInput = string.Empty;
+        ResetPreview();
+    }
+
+    private void UseRegistryEntry((Guid DefinitionId, bool IsSource) selection)
+    {
+        if (selection.IsSource)
+            _sourceInput = selection.DefinitionId.ToString("D");
+        else
+            _targetInput = selection.DefinitionId.ToString("D");
+
         ResetPreview();
     }
 
@@ -84,7 +100,8 @@
                 return;
             }
             if (result.SourceId != sourceId || result.TargetId != targetId || result.AffectedBindings < 0 ||
-                result.ConflictingBindings < 0 || result.ConflictingBindings > result.AffectedBindings)
+                result.ConflictingBindings < 0 || result.ConflictingBindings > result.AffectedBindings ||
+                result.BlockingHistoricalBindings < 0 || result.BlockingHistoricalBindings > result.AffectedBindings - result.ConflictingBindings)
             {
                 _status = "服務回覆的合併影響無法核對。";
                 return;

@@ -1,0 +1,159 @@
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+
+@if (_project.Length > 0)
+{
+    <section class="panel" aria-label="專案標籤清單">
+        <h2 class="panel-title">專案標籤清單</h2>
+        <form name="canonicalTagRegistry" class="detail-actions" @onsubmit="SearchAsync" @onsubmit:preventDefault="true">
+            <label class="dashboard-scope-field">
+                <span>標籤名稱或別名開頭</span>
+                <input type="search" name="canonicalTagSearch" maxlength="100" @bind="_searchInput" />
+            </label>
+            <label class="dashboard-scope-field">
+                <span>標籤狀態</span>
+                <select @bind="_statusInput">
+                    <option value="">全部</option>
+                    <option value="@nameof(CanonicalTagStatus.Active)">使用中</option>
+                    <option value="@nameof(CanonicalTagStatus.Deprecated)">已停用</option>
+                    <option value="@nameof(CanonicalTagStatus.Superseded)">已取代</option>
+                </select>
+            </label>
+            <button type="submit" class="ghost-button">查詢標籤</button>
+        </form>
+        <p role="status">@_message</p>
+        @if (_page is { } page)
+        {
+            <ul>
+                @foreach (var entry in page.Items)
+                {
+                    <li @key="entry.DefinitionId">
+                        <strong>@entry.Name</strong>
+                        <span>@StatusLabel(entry.Status)</span>
+                        @if (entry.Aliases.Count > 0)
+                        {
+                            <p>別名 @string.Join("、", entry.Aliases)@(entry.HasMoreAliases ? " 等" : "")</p>
+                        }
+                        @if (entry.Relations.Count > 0)
+                        {
+                            <p>分類關聯 @string.Join("、", entry.Relations.Select(relation => relation.TargetName))@(entry.HasMoreRelations ? " 等" : "")</p>
+                        }
+                        @if (entry.Status == CanonicalTagStatus.Active)
+                        {
+                            <div class="detail-actions">
+                                <button type="button" class="ghost-button" aria-label="@($"將 {entry.Name} 帶入合併來源")"
+                                        @onclick="() => SelectAsync(entry, true)">帶入合併來源</button>
+                                <button type="button" class="ghost-button" aria-label="@($"將 {entry.Name} 帶入合併目標")"
+                                        @onclick="() => SelectAsync(entry, false)">帶入合併目標</button>
+                            </div>
+                        }
+                    </li>
+                }
+            </ul>
+            <div class="detail-actions">
+                <button type="button" class="ghost-button" disabled="@(page.Offset == 0)"
+                        @onclick="() => LoadAsync(Math.Max(0, page.Offset - PageSize))">上一頁</button>
+                <button type="button" class="ghost-button" disabled="@(!page.HasMore)"
+                        @onclick="() => LoadAsync(page.Offset + PageSize)">下一頁</button>
+            </div>
+        }
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
+    [Parameter] public EventCallback<(Guid DefinitionId, bool IsSource)> OnMergeSelection { get; set; }
+
+    private const int PageSize = 25;
+    private string _project = string.Empty;
+    private string _searchInput = string.Empty;
+    private CanonicalTagStatus? _statusInput;
+    private string _search = string.Empty;
+    private CanonicalTagStatus? _status;
+    private string _message = string.Empty;
+    private CanonicalTagRegistryPage? _page;
+    private CancellationTokenSource? _pending;
+
+    protected override void OnParametersSet()
+    {
+        var nextProject = ProjectId.Trim();
+        if (string.Equals(_project, nextProject, StringComparison.Ordinal)) return;
+
+        CancelPending();
+        _project = nextProject;
+        _page = null;
+        _searchInput = _search = string.Empty;
+        _statusInput = _status = null;
+        _message = string.Empty;
+    }
+
+    private Task SearchAsync()
+    {
+        _search = _searchInput.Trim();
+        _status = _statusInput;
+        return LoadAsync(0);
+    }
+
+    private async Task LoadAsync(int offset)
+    {
+        if (_project.Length == 0) return;
+
+        CancelPending();
+        var project = _project;
+        using var pending = new CancellationTokenSource();
+        _pending = pending;
+        _page = null;
+        _message = "正在查詢專案標籤…";
+        try
+        {
+            var result = await ApiClient.GetCanonicalTagRegistryAsync(project, _search, _status, offset, PageSize, pending.Token);
+            if (!ReferenceEquals(_pending, pending)) return;
+
+            if (result is null || !string.Equals(result.ProjectId, project, StringComparison.Ordinal) ||
+                result.Offset != offset || result.Items.Count > PageSize)
+            {
+                _message = "無法取得這個專案的標籤清單。";
+                return;
+            }
+
+            _page = result;
+            _message = result.Items.Count == 0 ? "找不到符合條件的標籤。" : $"已顯示本頁 {result.Items.Count} 筆標籤。";
+        }
+        catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (ReferenceEquals(_pending, pending))
+                _message = "無法取得這個專案的標籤清單。";
+        }
+        finally
+        {
+            if (ReferenceEquals(_pending, pending))
+                _pending = null;
+        }
+    }
+
+    private async Task SelectAsync(CanonicalTagRegistryEntry entry, bool isSource)
+    {
+        if (_page?.Items.Contains(entry) != true || entry.Status != CanonicalTagStatus.Active) return;
+
+        _message = isSource ? $"已帶入合併來源 {entry.Name}。" : $"已帶入合併目標 {entry.Name}。";
+        await OnMergeSelection.InvokeAsync((entry.DefinitionId, isSource));
+    }
+
+    private void CancelPending()
+    {
+        var pending = _pending;
+        _pending = null;
+        pending?.Cancel();
+    }
+
+    private static string StatusLabel(CanonicalTagStatus status) => status switch
+    {
+        CanonicalTagStatus.Active => "使用中",
+        CanonicalTagStatus.Deprecated => "已停用",
+        CanonicalTagStatus.Superseded => "已取代",
+        _ => "未知狀態"
+    };
+
+    public void Dispose() => CancelPending();
+}
