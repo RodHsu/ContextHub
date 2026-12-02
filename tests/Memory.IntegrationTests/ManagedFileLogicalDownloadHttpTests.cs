@@ -12,11 +12,157 @@ using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 
 namespace Memory.IntegrationTests;
 
 public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
+    [DockerRequiredFact]
+    public async Task Mcp_resource_returns_only_verified_bounded_file_content_with_transfer_policy()
+    {
+        var storage = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "managed-storage-tests", Guid.NewGuid().ToString("N")));
+        var bytes = "bounded fixture"u8.ToArray();
+        var projectId = $"inline-mcp-{Guid.NewGuid():N}-{new string('測', 40)}";
+        try
+        {
+            await using var factory = environment.GetFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            {
+                services.PostConfigure<ManagedObjectStorageOptions>(options =>
+                {
+                    options.Enabled = true;
+                    options.RootPath = storage.FullName;
+                });
+                services.PostConfigure<ManagedFileKeyAuthorityOptions>(options =>
+                {
+                    options.CurrentKeyId = "inline-mcp-fixture";
+                    options.Keys[options.CurrentKeyId] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+                });
+                services.PostConfigure<ManagedTransferOptions>(options => options.InlineMcpMaxBytes = bytes.Length);
+            }));
+            using var seed = factory.Services.CreateScope();
+            var database = seed.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var owner = await database.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin");
+            seed.ServiceProvider.GetRequiredService<IRequestActorAccessor>().Current = new ContextHubRequestActor(
+                owner.TenantId, owner.Id, owner.Username, owner.Role,
+                [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite, SecurityScopes.SecurityManage], [projectId], IsAuthenticated: true);
+            var files = seed.ServiceProvider.GetRequiredService<IManagedFileService>();
+            var rights = seed.ServiceProvider.GetRequiredService<IPlatformFoundationStore>();
+            var transfers = seed.ServiceProvider.GetRequiredService<IManagedTransferService>();
+            var scanner = new ManagedFileContentScanner();
+            var small = await SeedAsync(bytes, "small");
+            var large = await SeedAsync([.. bytes, 0x7e], "large");
+
+            using var http = factory.CreateClient();
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+            await using var mcp = await McpClient.CreateAsync(new HttpClientTransport(new HttpClientTransportOptions
+            {
+                Endpoint = new Uri(http.BaseAddress!, "/mcp"),
+                TransportMode = HttpTransportMode.StreamableHttp
+            }, http));
+            var templates = await mcp.ListResourceTemplatesAsync();
+            templates.Should().Contain(template => template.UriTemplate == "managed-file://{projectId}/{fileId}/{fileVersionId}{?purpose}");
+            templates.Should().Contain(template => template.Name == "working_context");
+            var uri = ResourceUri(projectId, small.FileId, small.VersionId, new string('查', 200));
+            const int successfulReads = 5;
+            for (var readIndex = 0; readIndex < successfulReads; readIndex++)
+            {
+                var result = await mcp.ReadResourceAsync(uri);
+                var blob = result.Contents.Should().ContainSingle().Which.Should().BeOfType<BlobResourceContents>().Subject;
+                blob.Uri.Should().Be(uri);
+                blob.MimeType.Should().Be("application/octet-stream");
+                blob.DecodedData.ToArray().Should().Equal(bytes);
+            }
+
+            await RejectAsync(ResourceUri(projectId, large.FileId, large.VersionId), "*Use the authenticated Transfer Gateway*");
+            await RejectAsync(ResourceUri(projectId + "-other", small.FileId, small.VersionId), "*resource is unavailable*");
+            await RejectAsync(ResourceUri(projectId, small.FileId, Guid.NewGuid()), "*resource is unavailable*");
+            await RejectAsync(uri + "&purpose=duplicate", "*resource is unavailable*");
+            var sessions = database.ManagedTransferSessions.AsNoTracking()
+                .Where(session => session.ProjectId == projectId && session.Operation == ManagedTransferOperation.Download);
+            var consumed = await sessions.ToArrayAsync();
+            consumed.Should().HaveCount(successfulReads).And.OnlyContain(session =>
+                session.FileVersionId == small.VersionId && session.UsedBytes == bytes.Length);
+
+            var version = await database.FileVersions.SingleAsync(item => item.Id == small.VersionId);
+            var priorSearch = version.SearchProjectionAllowed;
+            var priorEmbedding = version.EmbeddingAllowed;
+            version.Classification = FileClassification.Quarantined;
+            version.Lifecycle = FileVersionLifecycle.Quarantined;
+            version.SearchProjectionAllowed = false;
+            version.EmbeddingAllowed = false;
+            await database.SaveChangesAsync();
+            await RejectAsync(uri, "*resource is unavailable*");
+            (await sessions.CountAsync()).Should().Be(successfulReads);
+            version.Classification = FileClassification.Normal;
+            version.Lifecycle = FileVersionLifecycle.Ready;
+            version.SearchProjectionAllowed = priorSearch;
+            version.EmbeddingAllowed = priorEmbedding;
+            await database.SaveChangesAsync();
+
+            var correctDigest = version.ContentSha256;
+            version.ContentSha256 = new string('0', 64);
+            await database.SaveChangesAsync();
+            await RejectAsync(uri, "*resource is unavailable*");
+            (await sessions.Where(session => session.UsedBytes > 0).CountAsync()).Should().Be(successfulReads + 1);
+            version.ContentSha256 = correctDigest;
+            await database.SaveChangesAsync();
+
+            var chunk = await database.ManagedObjectChunks.SingleAsync(item => item.ManagedObjectId == small.ObjectId);
+            var invalidTag = chunk.AuthenticationTag.ToArray();
+            invalidTag[0] ^= 1;
+            chunk.AuthenticationTag = invalidTag;
+            await database.SaveChangesAsync();
+            await RejectAsync(uri, "*resource is unavailable*");
+            (await sessions.Where(session => session.UsedBytes > 0).CountAsync()).Should().Be(successfulReads + 1);
+            var sessionCount = await sessions.CountAsync();
+            for (var readIndex = 0; readIndex < 30; readIndex++)
+            {
+                try { _ = await mcp.ReadResourceAsync(ResourceUri(projectId, large.FileId, large.VersionId)); }
+                catch (McpProtocolException exception) when (exception.Message.Contains("Retry later", StringComparison.Ordinal))
+                {
+                    (await sessions.CountAsync()).Should().Be(sessionCount);
+                    return;
+                }
+                catch (McpProtocolException exception) when (exception.Message.Contains("Use the authenticated Transfer Gateway", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                throw new InvalidOperationException("Oversized content unexpectedly returned an inline payload.");
+            }
+            throw new InvalidOperationException("The scoped inline request rate was not enforced.");
+
+            async Task<(Guid FileId, Guid VersionId, Guid ObjectId)> SeedAsync(byte[] content, string name)
+            {
+                var objectId = await Upload(transfers, projectId, content, name);
+                var created = await files.CreateAsync(new(objectId, $"{name}.bin", "text/plain", "fixture", $"{name}-file", projectId,
+                    ManagedFileCreateIntent.CreateNewFile), default);
+                var fileId = created.FileId!.Value;
+                var versionId = created.FileVersionId!.Value;
+                var assessment = scanner.Scan(content, "text/plain", "inline-scanner", "inline-policy");
+                (await files.ApplySecurityAssessmentAsync(versionId, assessment, default)).Lifecycle.Should().Be(FileVersionLifecycle.Ready);
+                await rights.UpsertExplicitGrantAsync(new(null, projectId, owner.Id.ToString("D"), "download", AuthorizationEffect.Allow,
+                    "inline-fixture", 0, "File", fileId.ToString("D")), default);
+                return (fileId, versionId, objectId);
+            }
+
+            async Task RejectAsync(string resourceUri, string error)
+            {
+                Func<Task> read = async () => _ = await mcp.ReadResourceAsync(resourceUri);
+                await read.Should().ThrowAsync<McpProtocolException>().WithMessage(error);
+            }
+        }
+        finally
+        {
+            storage.Delete(recursive: true);
+        }
+    }
+
+    private static string ResourceUri(string projectId, Guid fileId, Guid versionId, string purpose = "review")
+        => $"managed-file://{Uri.EscapeDataString(projectId)}/{fileId:D}/{versionId:D}?purpose={Uri.EscapeDataString(purpose)}";
+
     [DockerRequiredFact]
     public async Task Logical_download_uses_the_requested_historical_version_through_the_registered_http_routes()
     {

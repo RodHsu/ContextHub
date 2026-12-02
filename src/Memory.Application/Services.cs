@@ -2620,6 +2620,7 @@ public static class DependencyInjection
         services.AddScoped<IManagedFileService, ManagedFileService>();
         services.AddScoped<IManagedFileReadService, ManagedFileReadService>();
         services.AddScoped<IManagedFileDisclosureService, ManagedFileDisclosureService>();
+        services.AddScoped<IManagedFileInlineReadService, ManagedFileInlineReadService>();
         services.AddScoped<IManagedFileDeletionReconciler, ManagedFileDeletionReconciler>();
         services.AddScoped<IManagedFileProjectionReconciler, ManagedFileProjectionReconciler>();
         services.AddScoped<ICanonicalTagGovernanceService, CanonicalTagGovernanceService>();

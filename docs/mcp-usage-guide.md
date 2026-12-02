@@ -188,6 +188,22 @@ Do not write:
 - brainstorming that has not been accepted
 - data that can be trivially read from source code without interpretation
 
+## Managed File Content
+
+The general MCP endpoint publishes `managed-file://{projectId}/{fileId}/{fileVersionId}{?purpose}`
+through `resources/templates/list`. Supply an explicit URL-encoded project and purpose, and the
+exact file and version IDs. `resources/read` returns a binary Blob resource after the existing
+download authorization, classification, and integrity checks.
+
+The default inline limit is 64 KiB. `ManagedTransfers:InlineMcpMaxBytes` configures it within
+the existing range-read limit and a 1 MiB cap. Set it to zero to use the authenticated Transfer
+Gateway for every download. For a larger authorized version, start the download through
+`POST /api/files/{fileId}/versions/{fileVersionId}/downloads`.
+
+Each server admits up to four concurrent inline reads and limits valid requests to 30 per
+actor and 120 per tenant in a one-minute window. Transfer records count bytes read from
+storage. The client receives content after the whole-version digest is verified.
+
 ## Common Tools
 
 | Tool | Use When |
