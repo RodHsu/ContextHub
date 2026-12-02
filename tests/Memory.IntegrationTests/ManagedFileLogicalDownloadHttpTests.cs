@@ -111,12 +111,33 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             await database.SaveChangesAsync();
 
             var chunk = await database.ManagedObjectChunks.SingleAsync(item => item.ManagedObjectId == small.ObjectId);
-            var invalidTag = chunk.AuthenticationTag.ToArray();
+            var correctTag = chunk.AuthenticationTag;
+            var invalidTag = correctTag.ToArray();
             invalidTag[0] ^= 1;
             chunk.AuthenticationTag = invalidTag;
             await database.SaveChangesAsync();
             await RejectAsync(uri, "*resource is unavailable*");
             (await sessions.Where(session => session.UsedBytes > 0).CountAsync()).Should().Be(successfulReads + 1);
+
+            chunk.AuthenticationTag = correctTag;
+            await database.SaveChangesAsync();
+            var oldSessionIds = await sessions.Select(session => session.Id).ToArrayAsync();
+            var storageId = await database.ManagedObjects.Where(item => item.Id == small.ObjectId)
+                .Select(item => item.StorageId).SingleAsync();
+            await seed.ServiceProvider.GetRequiredService<IManagedObjectStore>().DeleteObjectAsync(storageId, CancellationToken.None);
+            var missingError = await RejectAsync(uri, "*Managed file resource is unavailable.");
+            missingError.Message.Should().NotContain(storageId).And.NotContain(storage.FullName);
+            var missingSession = await sessions.SingleAsync(session => !oldSessionIds.Contains(session.Id));
+            missingSession.FileVersionId.Should().Be(small.VersionId);
+            missingSession.Revision.Should().Be(1);
+            missingSession.UsedBytes.Should().Be(0);
+            var missingReceipts = await database.ManagedTransferOperationRecords.AsNoTracking()
+                .Where(operation => operation.SessionId == missingSession.Id).ToArrayAsync();
+            // Admission writes its own receipt. The failed range must not write another.
+            var admission = missingReceipts.Should().ContainSingle().Which;
+            admission.RequestId.Should().StartWith("mcp-inline-");
+            admission.BytesTransferred.Should().Be(0);
+
             var sessionCount = await sessions.CountAsync();
             for (var readIndex = 0; readIndex < 30; readIndex++)
             {
@@ -148,10 +169,11 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
                 return (fileId, versionId, objectId);
             }
 
-            async Task RejectAsync(string resourceUri, string error)
+            async Task<McpProtocolException> RejectAsync(string resourceUri, string error)
             {
                 Func<Task> read = async () => _ = await mcp.ReadResourceAsync(resourceUri);
-                await read.Should().ThrowAsync<McpProtocolException>().WithMessage(error);
+                var rejection = await read.Should().ThrowAsync<McpProtocolException>().WithMessage(error);
+                return rejection.Which;
             }
         }
         finally
