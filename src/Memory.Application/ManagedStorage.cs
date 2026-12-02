@@ -471,7 +471,7 @@ public sealed class ManagedTransferService(
                 await dbContext.SaveChangesAsync(transactionToken);
                 return copied;
             }
-            catch (FileNotFoundException)
+            catch (FileNotFoundException exception) when (exception is not ManagedObjectContentMissingException)
             {
                 throw new InvalidOperationException("Managed object content is unavailable.");
             }

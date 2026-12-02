@@ -664,7 +664,7 @@ public sealed class ManagedStorageSecurityTests
     }
 
     [Fact]
-    public async Task Missing_integrity_and_cancellation_outcomes_keep_their_existing_semantics()
+    public async Task Missing_integrity_and_cancellation_remain_distinct_without_accounting()
     {
         var fixture = new RangeFixture();
         fixture.Store.FaultIndex = 0;
@@ -672,7 +672,7 @@ public sealed class ManagedStorageSecurityTests
         var action = () => fixture.CopyAsync(0, fixture.Content.Length, output);
 
         fixture.Store.Fault = new FileNotFoundException("synthetic-provider-location");
-        var missing = await action.Should().ThrowExactlyAsync<InvalidOperationException>();
+        var missing = await action.Should().ThrowExactlyAsync<ManagedObjectContentMissingException>();
         missing.Which.Message.Should().Be("Managed object content is unavailable.");
         missing.Which.InnerException.Should().BeNull();
 

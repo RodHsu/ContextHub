@@ -81,7 +81,7 @@ public sealed class ManagedChunkAttemptRecoveryTests(ContainerTestEnvironment en
             File.Move(committedPath, legacyPath, overwrite: false);
             await using var missing = new MemoryStream();
             await FluentActions.Awaiting(() => Read(missing, "missing-attempt"))
-                .Should().ThrowAsync<InvalidOperationException>().WithMessage("Managed object content is unavailable.");
+                .Should().ThrowExactlyAsync<ManagedObjectContentMissingException>().WithMessage("Managed object content is unavailable.");
             missing.Length.Should().Be(0);
 
             // The migrated legacy format continues to read the authentic old layout.

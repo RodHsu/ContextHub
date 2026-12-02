@@ -25,10 +25,7 @@ internal static class ManagedTransferContentEndpoints
             catch (ManagedObjectContentMissingException)
             {
                 request.HttpContext.Response.Headers.CacheControl = "no-store";
-                return Results.Problem(
-                    statusCode: StatusCodes.Status409Conflict,
-                    title: "Managed upload content is unavailable.",
-                    extensions: new Dictionary<string, object?> { ["code"] = "ContentMissing" });
+                return ContentMissingProblem("Managed upload content is unavailable.");
             }
             catch (ManagedObjectContentIntegrityException)
             {
@@ -63,6 +60,12 @@ internal static class ManagedTransferContentEndpoints
                     .LogWarning("Managed object storage read unavailable. ResponseStarted={ResponseStarted}", responseStarted);
                 await WriteContentProblemAsync(context, StorageUnavailableProblem());
             }
+            catch (ManagedObjectContentMissingException)
+            {
+                loggerFactory.CreateLogger("Memory.McpServer.ManagedTransferContent")
+                    .LogWarning("Managed object content is missing. ResponseStarted={ResponseStarted}", context.Response.HasStarted);
+                await WriteContentProblemAsync(context, ContentMissingProblem("Managed object content is unavailable."));
+            }
             catch (ManagedObjectContentIntegrityException)
             {
                 loggerFactory.CreateLogger("Memory.McpServer.ManagedTransferContent")
@@ -95,6 +98,12 @@ internal static class ManagedTransferContentEndpoints
             statusCode: StatusCodes.Status409Conflict,
             title: "Managed object content failed integrity validation.",
             extensions: new Dictionary<string, object?> { ["code"] = "IntegrityFailure" });
+
+    private static IResult ContentMissingProblem(string title)
+        => Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: title,
+            extensions: new Dictionary<string, object?> { ["code"] = "ContentMissing" });
 
     internal static string RequireTransferHeader(HttpRequest request, string name)
     {

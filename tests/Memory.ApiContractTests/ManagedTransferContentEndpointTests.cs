@@ -27,14 +27,7 @@ public sealed class ManagedTransferContentEndpointTests
     [InlineData(HttpStatusCode.Conflict, "IntegrityFailure")]
     public async Task Upload_completion_normalizes_storage_failure(HttpStatusCode expectedStatus, string expectedCode)
     {
-        Exception failure = expectedCode switch
-        {
-            "StorageUnavailable" => new ManagedObjectReadUnavailableException(),
-            "ContentMissing" => new ManagedObjectContentMissingException(),
-            "IntegrityFailure" => new ManagedObjectContentIntegrityException(),
-            _ => throw new InvalidOperationException("Unexpected contract fixture code.")
-        };
-        var service = new Ranges((_, _) => throw new NotSupportedException(), failure);
+        var service = new Ranges((_, _) => throw new NotSupportedException(), ReadFailure(expectedCode));
         await using var app = await HostAsync(service);
         using var client = app.GetTestClient();
         using var request = new HttpRequestMessage(HttpMethod.Post, $"/api/transfers/{Guid.NewGuid():D}/complete");
@@ -57,12 +50,13 @@ public sealed class ManagedTransferContentEndpointTests
     }
 
     [Theory]
-    [InlineData(false, HttpStatusCode.ServiceUnavailable, "StorageUnavailable", "Managed object storage is unavailable for reading.")]
-    [InlineData(true, HttpStatusCode.Conflict, "IntegrityFailure", "Managed object content failed integrity validation.")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "StorageUnavailable", "Managed object storage is unavailable for reading.")]
+    [InlineData(HttpStatusCode.Conflict, "ContentMissing", "Managed object content is unavailable.")]
+    [InlineData(HttpStatusCode.Conflict, "IntegrityFailure", "Managed object content failed integrity validation.")]
     public async Task Failed_first_read_replaces_binary_headers_with_an_opaque_uncacheable_problem(
-        bool integrity, HttpStatusCode expectedStatus, string expectedCode, string expectedTitle)
+        HttpStatusCode expectedStatus, string expectedCode, string expectedTitle)
     {
-        var service = new Ranges((_, _) => Task.FromException<long>(ReadFailure(integrity)));
+        var service = new Ranges((_, _) => Task.FromException<long>(ReadFailure(expectedCode)));
         await using var app = await HostAsync(service);
         using var client = app.GetTestClient();
         using var request = CreateRequest(length: 4096);
@@ -87,9 +81,10 @@ public sealed class ManagedTransferContentEndpointTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Failed_later_read_aborts_without_appending_a_problem_to_the_binary_stream(bool integrity)
+    [InlineData("StorageUnavailable")]
+    [InlineData("ContentMissing")]
+    [InlineData("IntegrityFailure")]
+    public async Task Failed_later_read_aborts_without_appending_a_problem_to_the_binary_stream(string errorCode)
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var prefix = new byte[] { 1, 2, 3, 4 };
@@ -98,7 +93,7 @@ public sealed class ManagedTransferContentEndpointTests
             await response.WriteAsync(prefix, ct);
             await response.FlushAsync(ct);
             await gate.Task.WaitAsync(ct);
-            throw ReadFailure(integrity);
+            throw ReadFailure(errorCode);
         });
         await using var app = await HostAsync(service);
         using var client = app.GetTestClient();
@@ -127,8 +122,14 @@ public sealed class ManagedTransferContentEndpointTests
         }
     }
 
-    private static Exception ReadFailure(bool integrity)
-        => integrity ? new ManagedObjectContentIntegrityException() : new ManagedObjectReadUnavailableException();
+    private static Exception ReadFailure(string errorCode)
+        => errorCode switch
+        {
+            "StorageUnavailable" => new ManagedObjectReadUnavailableException(),
+            "ContentMissing" => new ManagedObjectContentMissingException(),
+            "IntegrityFailure" => new ManagedObjectContentIntegrityException(),
+            _ => throw new InvalidOperationException("Unexpected contract fixture code.")
+        };
 
     [Theory]
     [InlineData(false)]
@@ -144,7 +145,7 @@ public sealed class ManagedTransferContentEndpointTests
         using var response = await client.SendAsync(request);
         response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
         (await response.Content.ReadAsStringAsync()).Should().NotContain("StorageUnavailable")
-            .And.NotContain("IntegrityFailure").And.NotContain(InternalDetail).And.NotContain(Capability);
+            .And.NotContain("ContentMissing").And.NotContain("IntegrityFailure").And.NotContain(InternalDetail).And.NotContain(Capability);
     }
 
     [Fact]

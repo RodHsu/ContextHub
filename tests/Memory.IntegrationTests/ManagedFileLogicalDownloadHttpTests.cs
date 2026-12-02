@@ -251,10 +251,7 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             session.Operation.Should().Be(ManagedTransferOperation.Download);
             session.ResourcePath.Should().Be($"/api/transfers/{session.SessionId:D}");
 
-            using var range = new HttpRequestMessage(HttpMethod.Get, $"{session.ResourcePath}/content?offset=0&length={historicalBytes.Length}");
-            range.Headers.Add("X-ContextHub-Capability", session.Capability);
-            range.Headers.Add("X-Transfer-Revision", session.Revision.ToString(CultureInfo.InvariantCulture));
-            range.Headers.Add("X-Request-Id", "historical-range");
+            using var range = CreateRange(session, "historical-range");
             using var content = await client.SendAsync(range);
             content.StatusCode.Should().Be(HttpStatusCode.OK);
             content.Headers.CacheControl!.NoStore.Should().BeTrue();
@@ -285,6 +282,40 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             byte[] pinnedInput = [0xff, .. Encoding.ASCII.GetBytes(versionHash)];
             var expectedPinnedHash = Convert.ToHexStringLower(SHA256.HashData(pinnedInput));
             persisted.CapabilityHash.Should().Be(expectedPinnedHash).And.NotBe(legacyHash);
+
+            using var retryCreated = await client.PostAsJsonAsync(endpoint, request with { IdempotencyKey = "download-before-content-loss" });
+            retryCreated.StatusCode.Should().Be(HttpStatusCode.OK);
+            var retry = (await retryCreated.Content.ReadFromJsonAsync<LogicalFileDownloadSessionResult>())!;
+            var storageId = await database.ManagedObjects.Where(row => row.Id == historicalObjectId)
+                .Select(row => row.StorageId).SingleAsync();
+            var objectStore = verification.ServiceProvider.GetRequiredService<IManagedObjectStore>();
+            await objectStore.DeleteObjectAsync(storageId, CancellationToken.None);
+
+            using var missingRange = CreateRange(retry, "missing-range");
+            using var missing = await client.SendAsync(missingRange);
+            missing.StatusCode.Should().Be(HttpStatusCode.Conflict);
+            missing.Headers.CacheControl!.NoStore.Should().BeTrue();
+            missing.Headers.Location.Should().BeNull();
+            missing.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
+            var missingBody = await missing.Content.ReadAsStringAsync();
+            missingBody.Should().NotContain(storageId).And.NotContain(retry.Capability);
+            using var missingProblem = JsonDocument.Parse(missingBody);
+            missingProblem.RootElement.GetProperty("code").GetString().Should().Be("ContentMissing");
+            missingProblem.RootElement.TryGetProperty("detail", out _).Should().BeFalse();
+            var unchanged = await database.ManagedTransferSessions.AsNoTracking().SingleAsync(row => row.Id == retry.SessionId);
+            unchanged.UsedBytes.Should().Be(0);
+            unchanged.Revision.Should().Be(retry.Revision);
+            (await database.ManagedTransferOperationRecords.AsNoTracking()
+                .AnyAsync(row => row.SessionId == retry.SessionId && row.RequestId == "missing-range")).Should().BeFalse();
+
+            HttpRequestMessage CreateRange(LogicalFileDownloadSessionResult download, string requestId)
+            {
+                var message = new HttpRequestMessage(HttpMethod.Get, $"{download.ResourcePath}/content?offset=0&length={historicalBytes.Length}");
+                message.Headers.Add("X-ContextHub-Capability", download.Capability);
+                message.Headers.Add("X-Transfer-Revision", download.Revision.ToString(CultureInfo.InvariantCulture));
+                message.Headers.Add("X-Request-Id", requestId);
+                return message;
+            }
         }
         finally
         {
