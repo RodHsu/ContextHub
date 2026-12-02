@@ -62,7 +62,7 @@
 
 @code {
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
-    [Parameter] public EventCallback<(Guid DefinitionId, bool IsSource)> OnMergeSelection { get; set; }
+    [Parameter] public EventCallback<(CanonicalTagRegistryEntry Entry, bool IsSource)> OnMergeSelection { get; set; }
 
     private const int PageSize = 25;
     private string _project = string.Empty;
@@ -137,7 +137,7 @@
         if (_page?.Items.Contains(entry) != true || entry.Status != CanonicalTagStatus.Active) return;
 
         _message = isSource ? $"已帶入合併來源 {entry.Name}。" : $"已帶入合併目標 {entry.Name}。";
-        await OnMergeSelection.InvokeAsync((entry.DefinitionId, isSource));
+        await OnMergeSelection.InvokeAsync((entry, isSource));
     }
 
     private void CancelPending()

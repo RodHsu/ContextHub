@@ -2150,6 +2150,7 @@ public interface IApplicationDbContext
     DbSet<CanonicalTagTelemetryEvent> CanonicalTagTelemetryEvents => throw new NotSupportedException();
     DbSet<CanonicalTagDailyAggregate> CanonicalTagDailyAggregates => throw new NotSupportedException();
     DbSet<CanonicalTagGovernanceProposal> CanonicalTagGovernanceProposals => throw new NotSupportedException();
+    DbSet<CanonicalTagMergeReceipt> CanonicalTagMergeReceipts => throw new NotSupportedException();
     DbSet<Secret> Secrets => throw new NotSupportedException();
     DbSet<SecretVersion> SecretVersions => throw new NotSupportedException();
     DbSet<SecretRelation> SecretRelations => throw new NotSupportedException();

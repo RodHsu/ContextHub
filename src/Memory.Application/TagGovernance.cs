@@ -52,6 +52,18 @@ public sealed record CanonicalTagQualityWindow(
 public sealed record CanonicalTagMergePreview(Guid SourceId, Guid TargetId, int AffectedBindings, int ConflictingBindings, IReadOnlyList<string> SampleResourceIds)
 {
     public int BlockingHistoricalBindings { get; init; }
+    public CanonicalTagMergeObservation? Confirmation { get; init; }
+}
+
+public sealed record CanonicalTagMergeObservation(long SourceRevision, long TargetRevision, string ImpactSha256);
+public sealed record ConfirmCanonicalTagMergeRequest(Guid SourceId, Guid TargetId, long SourceRevision, long TargetRevision, string ImpactSha256, string RequestId);
+public sealed record CanonicalTagMergeConfirmationResult(Guid ReceiptId, Guid SourceId, Guid TargetId, long SourceRevision,
+    long TargetRevision, string ImpactSha256, int AffectedBindings, int ConflictingBindings, DateTimeOffset AppliedAt, bool Replayed);
+
+public sealed class CanonicalTagMergeConfirmationConflictException(string code)
+    : InvalidOperationException("The exact canonical tag merge confirmation could not be applied.")
+{
+    public string Code { get; } = code;
 }
 
 public sealed class CanonicalTagHistoricalBindingConflictException(int blockingBindings)
@@ -81,6 +93,7 @@ public interface ICanonicalTagGovernanceService
     Task<IReadOnlyList<CanonicalTagQualityWindow>> GetQualityAsync(string projectId, int days, int minimumSamples, CancellationToken cancellationToken);
     Task<CanonicalTagMergePreview> PreviewMergeAsync(string projectId, Guid sourceId, Guid targetId, CancellationToken cancellationToken);
     Task ApplyMergeAsync(string projectId, Guid sourceId, Guid targetId, long expectedSourceRevision, CancellationToken cancellationToken);
+    Task<CanonicalTagMergeConfirmationResult> ConfirmMergeAsync(string projectId, ConfirmCanonicalTagMergeRequest request, CancellationToken cancellationToken);
     Task<CanonicalTagSplitPreview> PreviewSplitAsync(string projectId, Guid sourceId, IReadOnlyList<string> candidateResourceIds, CancellationToken cancellationToken);
     Task ApplyLifecycleAsync(string projectId, CanonicalTagLifecycleRequest request, CancellationToken cancellationToken);
 }
@@ -257,21 +270,67 @@ public sealed class CanonicalTagGovernanceService(
             .Where(binding => binding.Status == "Active").AsNoTracking().ToArrayAsync(cancellationToken);
         var (activeTargets, historicalTargets) = await ReadMergeTargetKeysAsync(normalized, target, actor, sameOwner, cancellationToken);
         var conflicts = sourceBindings.Count(binding => activeTargets.Contains((binding.ResourceType, binding.ResourceId)));
+        var blocking = sourceBindings.Count(binding => historicalTargets.Contains((binding.ResourceType, binding.ResourceId)));
+        var confirmation = blocking == 0 && actor.HasScope(SecurityScopes.SecurityManage) && OwnsBothDefinitions(actor, normalized, source, target) &&
+            source.Status == CanonicalTagStatus.Active && target.Status == CanonicalTagStatus.Active &&
+            source.Revision is > 0 and < long.MaxValue && target.Revision > 0 &&
+            !await AliasAlreadyExistsAsync(source, cancellationToken)
+            ? ObserveMerge(normalized, source, target, sourceBindings, activeTargets, historicalTargets) : null;
         return new(sourceId, targetId, sourceBindings.Length, conflicts, sourceBindings.Take(25).Select(x => x.ResourceType + ":" + x.ResourceId).ToArray())
         {
-            BlockingHistoricalBindings = sourceBindings.Count(binding => historicalTargets.Contains((binding.ResourceType, binding.ResourceId)))
+            BlockingHistoricalBindings = blocking,
+            Confirmation = confirmation
         };
     }
 
     public async Task ApplyMergeAsync(string projectId, Guid sourceId, Guid targetId, long expectedSourceRevision, CancellationToken cancellationToken)
+        => _ = await ApplyMergeCoreAsync(projectId, sourceId, targetId, expectedSourceRevision, null, cancellationToken);
+
+    public async Task<CanonicalTagMergeConfirmationResult> ConfirmMergeAsync(string projectId, ConfirmCanonicalTagMergeRequest request, CancellationToken cancellationToken)
     {
-        _ = await dbContext.ExecuteInTransactionAsync(async ct =>
+        if (!IsExplicitMergeProject(projectId) || request.SourceId == Guid.Empty || request.TargetId == Guid.Empty || request.SourceId == request.TargetId ||
+            request.SourceRevision is <= 0 or long.MaxValue || request.TargetRevision <= 0 || request.ImpactSha256 is not { Length: 64 } ||
+            !request.ImpactSha256.All(character => char.IsAsciiDigit(character) || character is >= 'a' and <= 'f') ||
+            request.RequestId is not { Length: >= 1 and <= 128 } ||
+            !request.RequestId.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '.' or '-'))
+            throw new ArgumentException("An explicit scoped merge observation and request identity are required.");
+
+        return (await ApplyMergeCoreAsync(projectId, request.SourceId, request.TargetId, request.SourceRevision, request, cancellationToken))!;
+    }
+
+    private Task<CanonicalTagMergeConfirmationResult?> ApplyMergeCoreAsync(string projectId, Guid sourceId, Guid targetId,
+        long expectedSourceRevision, ConfirmCanonicalTagMergeRequest? confirmation, CancellationToken cancellationToken)
+    {
+        return dbContext.ExecuteInTransactionAsync<CanonicalTagMergeConfirmationResult?>(async ct =>
         {
             var actor = RequireActor(SecurityScopes.SecurityManage);
+            if (confirmation is not null)
+            {
+                ActorAuthorization.EnsureAuthenticatedUser(actor);
+                ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+            }
             var normalized = ProjectContext.Normalize(projectId);
             ActorAuthorization.EnsureProjectAllowed(actor, normalized, write: true);
             await CanonicalTagMutationAuthority.LockAsync(dbContext, actor.TenantId!.Value, normalized, ct);
             var (source, target) = await LoadDefinitionsAsync(normalized, sourceId, targetId, actor, ct);
+            var projectKey = ProjectContext.IdentityKey(normalized);
+            if (confirmation is not null)
+            {
+                if (!OwnsBothDefinitions(actor, normalized, source, target)) throw new UnauthorizedAccessException("Tags are not available for confirmation.");
+                var retained = await dbContext.CanonicalTagMergeReceipts.AsNoTracking().SingleOrDefaultAsync(receipt =>
+                    receipt.TenantId == actor.TenantId.Value && receipt.ActorUserId == actor.UserId!.Value &&
+                    receipt.ProjectKey == projectKey && receipt.RequestId == confirmation.RequestId, ct);
+                if (retained is not null)
+                {
+                    if (retained.SourceId != sourceId || retained.TargetId != targetId || retained.SourceRevision != confirmation.SourceRevision ||
+                        retained.TargetRevision != confirmation.TargetRevision || retained.ImpactSha256 != confirmation.ImpactSha256)
+                        throw new CanonicalTagMergeConfirmationConflictException("RequestIdentityMismatch");
+                    return ToConfirmationResult(retained, replayed: true);
+                }
+                if (source.Revision != expectedSourceRevision || target.Revision != confirmation.TargetRevision ||
+                    source.Status != CanonicalTagStatus.Active || target.Status != CanonicalTagStatus.Active)
+                    throw new CanonicalTagMergeConfirmationConflictException("MergeObservationChanged");
+            }
             if (source.Revision != expectedSourceRevision) throw new DbUpdateConcurrencyException("Canonical tag revision conflict; reload before retrying.");
             if (source.Status != CanonicalTagStatus.Active || target.Status != CanonicalTagStatus.Active) throw new InvalidOperationException("Only active canonical tags can be merged.");
             var sameOwner = HasSameOwner(source, target);
@@ -282,6 +341,32 @@ public sealed class CanonicalTagGovernanceService(
             var (activeTargets, historicalTargets) = await ReadMergeTargetKeysAsync(normalized, target, actor, sameOwner, ct);
             var blockingBindings = sourceBindings.Count(binding => historicalTargets.Contains((binding.ResourceType, binding.ResourceId)));
             if (blockingBindings > 0) throw new CanonicalTagHistoricalBindingConflictException(blockingBindings);
+            CanonicalTagMergeReceipt? mergeReceipt = null;
+            if (confirmation is not null)
+            {
+                var observed = ObserveMerge(normalized, source, target, sourceBindings, activeTargets, historicalTargets);
+                if (observed.ImpactSha256 != confirmation.ImpactSha256 || await AliasAlreadyExistsAsync(source, ct))
+                    throw new CanonicalTagMergeConfirmationConflictException("MergeObservationChanged");
+                var appliedAt = clock.UtcNow;
+                appliedAt = appliedAt.AddTicks(-(appliedAt.Ticks % TimeSpan.TicksPerMicrosecond));
+                mergeReceipt = new()
+                {
+                    TenantId = actor.TenantId.Value,
+                    ActorUserId = actor.UserId!.Value,
+                    ProjectId = normalized,
+                    ProjectKey = projectKey,
+                    RequestId = confirmation.RequestId,
+                    SourceId = sourceId,
+                    TargetId = targetId,
+                    SourceRevision = observed.SourceRevision,
+                    TargetRevision = observed.TargetRevision,
+                    ImpactSha256 = observed.ImpactSha256,
+                    AppliedAt = appliedAt,
+                    AffectedBindings = sourceBindings.Length,
+                    ConflictingBindings = sourceBindings.Count(binding => activeTargets.Contains((binding.ResourceType, binding.ResourceId)))
+                };
+                dbContext.CanonicalTagMergeReceipts.Add(mergeReceipt);
+            }
             foreach (var binding in sourceBindings)
             {
                 if (!activeTargets.Contains((binding.ResourceType, binding.ResourceId)))
@@ -338,9 +423,48 @@ public sealed class CanonicalTagGovernanceService(
                 AppliedAt = clock.UtcNow
             }, ct);
             await dbContext.SaveChangesAsync(ct);
-            return true;
+            return mergeReceipt is null ? null : ToConfirmationResult(mergeReceipt, replayed: false);
         }, cancellationToken);
     }
+
+    private static bool IsExplicitMergeProject(string? project) => project is { Length: > 0 and <= 512 } &&
+        !string.IsNullOrWhiteSpace(project) && !project.Any(char.IsControl) &&
+        !ProjectContext.Matches(project, ProjectContext.DefaultProjectId) && !ProjectContext.IsShared(project) &&
+        !ProjectContext.IsUser(project) && !project.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal);
+
+    private static bool OwnsBothDefinitions(ContextHubRequestActor actor, string project, CanonicalTagDefinition source, CanonicalTagDefinition target)
+        => actor.HasUser && IsExplicitMergeProject(project) && source.TenantId == actor.TenantId && target.TenantId == actor.TenantId &&
+            source.OwnerUserId == actor.UserId && target.OwnerUserId == actor.UserId;
+
+    private Task<bool> AliasAlreadyExistsAsync(CanonicalTagDefinition source, CancellationToken ct)
+        => dbContext.CanonicalTagAliases.AsNoTracking().AnyAsync(alias => alias.TenantId == source.TenantId && alias.OwnerUserId == source.OwnerUserId &&
+            ProjectContext.Matches(alias.ProjectId, source.ProjectId) && alias.NormalizedAlias == source.NormalizedName, ct);
+
+    private static CanonicalTagMergeObservation ObserveMerge(string project, CanonicalTagDefinition source, CanonicalTagDefinition target,
+        IEnumerable<CanonicalTagBinding> bindings, IReadOnlySet<(string Type, string Id)> active, IReadOnlySet<(string Type, string Id)> historical)
+    {
+        var identity = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Contract = "CanonicalTagMerge/v1",
+            Project = ProjectContext.IdentityKey(project),
+            Source = new { source.Id, source.Revision, source.NormalizedName },
+            Target = new { target.Id, target.Revision, target.NormalizedName },
+            Bindings = bindings.OrderBy(binding => binding.Id).Select(binding => new
+            {
+                binding.Id,
+                binding.ResourceType,
+                binding.ResourceId,
+                binding.Confidence,
+                TargetActive = active.Contains((binding.ResourceType, binding.ResourceId)),
+                TargetHistorical = historical.Contains((binding.ResourceType, binding.ResourceId))
+            })
+        });
+        return new(source.Revision, target.Revision, Convert.ToHexStringLower(SHA256.HashData(identity)));
+    }
+
+    private static CanonicalTagMergeConfirmationResult ToConfirmationResult(CanonicalTagMergeReceipt receipt, bool replayed)
+        => new(receipt.Id, receipt.SourceId, receipt.TargetId, receipt.SourceRevision, receipt.TargetRevision, receipt.ImpactSha256,
+            receipt.AffectedBindings, receipt.ConflictingBindings, receipt.AppliedAt, replayed);
 
     public async Task<CanonicalTagSplitPreview> PreviewSplitAsync(string projectId, Guid sourceId, IReadOnlyList<string> candidateResourceIds, CancellationToken cancellationToken)
     {
