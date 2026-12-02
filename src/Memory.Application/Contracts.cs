@@ -2144,6 +2144,7 @@ public interface IApplicationDbContext
     DbSet<FileProfile> FileProfiles => throw new NotSupportedException();
     DbSet<FileRepresentation> FileRepresentations => throw new NotSupportedException();
     DbSet<FileAccessEvent> FileAccessEvents => throw new NotSupportedException();
+    DbSet<ManagedFileCanonicalTagAssignmentAudit> ManagedFileCanonicalTagAssignmentAudits => throw new NotSupportedException();
     DbSet<FileSecurityFinding> FileSecurityFindings => throw new NotSupportedException();
     DbSet<FileSearchProjection> FileSearchProjections => throw new NotSupportedException();
     DbSet<FileDeletionRecord> FileDeletionRecords => throw new NotSupportedException();

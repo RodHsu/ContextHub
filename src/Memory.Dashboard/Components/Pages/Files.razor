@@ -212,6 +212,15 @@
                                         </nav>
                                     </section>
                                 }
+                                @if (TagAssignmentSource is { } assignmentSource)
+                                {
+                                    <ManagedFileCanonicalTagAssignmentPanel @key="(_tagAssignmentEpoch, _projectId, assignmentSource.FileId, assignmentSource.FileVersionId, assignmentSource.ClassificationRevision)"
+                                                                            ProjectId="@_projectId" Source="assignmentSource"
+                                                                            IsCurrentSource="@(() => IsCurrentTagAssignmentSource(assignmentSource))"
+                                                                            FindRecovery="@(account => FindTagAssignmentRecovery(account, assignmentSource))"
+                                                                            UpdateRecovery="UpdateTagAssignmentRecovery"
+                                                                            RefreshBoundTags="RefreshAssignedTagsAsync" />
+                                }
                                 <section class="file-version-panel" aria-label="受下載權限保護的大小與雜湊">
                                     <div class="subpanel-title">大小與 SHA-256</div>
                                     <p>僅在目前版本的下載權限、用途與 DLP 條件通過後顯示；基本資訊權限不會取得這些值。</p>
@@ -315,6 +324,8 @@
 
     private readonly CancellationTokenSource _cts = new();
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId, Guid VersionId, long Revision), ConfirmManagedFileReuseRequest> _reuseRecovery = [];
+    private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId), ManagedFileCanonicalTagAssignmentRequest> _tagAssignmentRecovery = [];
+    private int _tagAssignmentEpoch;
     private string _contentPurpose = string.Empty;
     private FileMetadataReadState _state = default!;
     private IReadOnlyList<ManagedFileInventoryResult> _files => _state.Files;
@@ -327,6 +338,14 @@
     private bool _loading => _state.Loading;
     private string? _loadError => _state.Error;
     private DateTimeOffset? _lastUpdatedAt => _state.LastUpdatedAt;
+
+    private ManagedFileInventoryResult? TagAssignmentSource =>
+        _state.CanReadCanonicalTags && _state.Version is { State: FileAssetState.Active, ClassificationRevision: > 0 } version &&
+        _rights?.Decisions.Any(x => x.Right == "metadata" && x.Allowed) == true &&
+        !ProjectContext.Matches(_projectId, ProjectContext.DefaultProjectId) &&
+        !ProjectContext.IsShared(_projectId) && !ProjectContext.IsUser(_projectId) &&
+        !_projectId.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal)
+            ? version : null;
 
     private IReadOnlyList<ManagedFileInventoryResult> FilteredFiles => _files.Where(file =>
         string.IsNullOrWhiteSpace(_searchText) ||
@@ -348,6 +367,7 @@
     private void OnAuthenticationStateChanged(Task<AuthenticationState> authenticationState)
         => _ = InvokeAsync(() =>
         {
+            _tagAssignmentEpoch++;
             _state.ClearCanonicalTags();
             StateHasChanged();
         });
@@ -387,6 +407,36 @@
         var key = (account, ProjectContext.IdentityKey(request.ProjectId), request.SourceFileId, request.SourceFileVersionId, request.ExpectedClassificationRevision);
         if (retain) _reuseRecovery[key] = request;
         else if (_reuseRecovery.GetValueOrDefault(key) == request) _reuseRecovery.Remove(key);
+    }
+
+    private bool IsCurrentTagAssignmentSource(ManagedFileInventoryResult source)
+        => TagAssignmentSource is { } current && current.FileId == source.FileId &&
+           current.FileVersionId == source.FileVersionId && current.ClassificationRevision == source.ClassificationRevision &&
+           ProjectContext.Matches(current.ProjectId, source.ProjectId);
+
+    private ManagedFileCanonicalTagAssignmentRequest? FindTagAssignmentRecovery(DashboardExportAccount account, ManagedFileInventoryResult source)
+        => _tagAssignmentRecovery.GetValueOrDefault((account, ProjectContext.IdentityKey(source.ProjectId), source.FileId));
+
+    private void UpdateTagAssignmentRecovery(DashboardExportAccount account, ManagedFileCanonicalTagAssignmentRequest request, bool retain)
+    {
+        var key = (account, ProjectContext.IdentityKey(request.ProjectId), request.FileId);
+        if (retain) _tagAssignmentRecovery[key] = request;
+        else if (_tagAssignmentRecovery.GetValueOrDefault(key) == request) _tagAssignmentRecovery.Remove(key);
+    }
+
+    private async Task<bool> RefreshAssignedTagsAsync(DashboardExportAccount account, ManagedFileCanonicalTagAssignmentRequest request)
+    {
+        var epoch = _tagAssignmentEpoch;
+        if (TagAssignmentSource is not { } source || source.FileId != request.FileId ||
+            !ProjectContext.Matches(source.ProjectId, request.ProjectId)) return false;
+
+        await account.EnsureCurrentAsync(Authentication);
+        if (_cts.IsCancellationRequested || epoch != _tagAssignmentEpoch || !IsCurrentTagAssignmentSource(source)) return false;
+        await _state.ReadCanonicalTagsAsync(Authentication);
+        await account.EnsureCurrentAsync(Authentication);
+        if (_cts.IsCancellationRequested || epoch != _tagAssignmentEpoch || !IsCurrentTagAssignmentSource(source)) return false;
+        await InvokeAsync(StateHasChanged);
+        return _state.CanonicalTags is not null;
     }
 
     private string SelectedClass(Guid id) => _selected?.FileId == id ? "is-selected" : string.Empty;

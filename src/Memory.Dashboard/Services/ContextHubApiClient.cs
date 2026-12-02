@@ -32,6 +32,12 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<ManagedFileCanonicalTagPage?> GetManagedFileCanonicalTagsAsync(string projectId, Guid fileId, int limit, int offset,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileCanonicalTagPage?>(null);
+    Task<ManagedFileCanonicalTagCandidatesResult?> GetManagedFileCanonicalTagCandidatesAsync(string projectId, Guid fileId,
+        string? search, int limit, int offset, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<ManagedFileCanonicalTagCandidatesResult?>(null);
+    Task<ManagedFileCanonicalTagAssignmentReceipt> AssignManagedFileCanonicalTagAsync(ManagedFileCanonicalTagAssignmentRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<ManagedFileCanonicalTagAssignmentReceipt>(new NotSupportedException());
     Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken);
     Task<PersonalMfaStatus?> GetPersonalMfaStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<PersonalMfaStatus?>(null);
@@ -308,6 +314,21 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ["offset"] = offset?.ToString(System.Globalization.CultureInfo.InvariantCulture)
         });
     }
+
+    public Task<ManagedFileCanonicalTagCandidatesResult?> GetManagedFileCanonicalTagCandidatesAsync(string projectId, Guid fileId,
+        string? search, int limit, int offset, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        var path = FileMetadataUrl($"/api/files/{fileId:D}/canonical-tags/candidates", projectId, limit, offset);
+        if (!string.IsNullOrWhiteSpace(search))
+            path = QueryHelpers.AddQueryString(path, "search", search);
+
+        return GetAccountBoundTelemetryAsync<ManagedFileCanonicalTagCandidatesResult>(path, account, cancellationToken, FailureStatus.Direct);
+    }
+
+    public Task<ManagedFileCanonicalTagAssignmentReceipt> AssignManagedFileCanonicalTagAsync(ManagedFileCanonicalTagAssignmentRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<ManagedFileCanonicalTagAssignmentRequest, ManagedFileCanonicalTagAssignmentReceipt>(
+            $"/api/files/{request.FileId:D}/canonical-tags", request, account, cancellationToken);
 
     public Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken)
         => GetRequiredAsync<IReadOnlyList<SecretSummary>>(QueryHelpers.AddQueryString("/api/secrets", "projectId", projectId), cancellationToken, FailureStatus.LegacyInventory);

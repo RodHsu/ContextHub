@@ -1,0 +1,245 @@
+@using System.Net
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider AuthenticationState
+
+<section class="file-version-panel" aria-labelledby="@HeadingId">
+    <h3 id="@HeadingId" class="subpanel-title">指派檔案標籤</h3>
+    @if (_account is not null && _pending is null)
+    {
+        <search>
+            <form action="/files" method="get" aria-labelledby="@SearchId" @onsubmit="SearchAsync" @onsubmit:preventDefault>
+                <label id="@SearchId" for="@SearchInputId">搜尋可指派的標籤</label>
+                <input id="@SearchInputId" name="search" type="search" maxlength="100" autocomplete="off" spellcheck="false" @bind="_search" />
+                <button type="submit" class="ghost-button" disabled="@_busy">查詢候選標籤</button>
+            </form>
+        </search>
+    }
+    @if (_account is not null && (_pending is not null || _candidates is { Items.Count: > 0 }))
+    {
+        <form action="@($"/api/files/{Source.FileId:D}/canonical-tags")" method="post" aria-labelledby="@HeadingId"
+              @onsubmit="AssignAsync" @onsubmit:preventDefault>
+            @if (_pending is null && _candidates is { } candidates)
+            {
+                <label for="@SelectId">選擇標籤（必填）</label>
+                <select id="@SelectId" name="definitionId" required @bind="_selection">
+                    <option value="" disabled>請選擇標籤</option>
+                    @foreach (var candidate in candidates.Items)
+                    {
+                        <option @key="candidate.DefinitionId" value="@candidate.DefinitionId.ToString("D")">@candidate.Name</option>
+                    }
+                </select>
+            }
+            <button type="submit" class="primary-button" disabled="@_busy">
+                @(_pending is null ? "指派標籤" : "重試原指派")
+            </button>
+        </form>
+    }
+    @if (_pending is null && _candidates is { } page && (page.Offset > 0 || page.HasMore))
+    {
+        <nav class="file-pagination" aria-label="可指派標籤分頁">
+            <button type="button" class="ghost-button" disabled="@(_busy || page.Offset == 0)"
+                    @onclick="() => ReadCandidatesAsync(_appliedSearch, Math.Max(0, page.Offset - PageSize))">上一頁候選</button>
+            <button type="button" class="ghost-button" disabled="@(_busy || !page.HasMore || page.Offset > MaxOffset - PageSize)"
+                    @onclick="() => ReadCandidatesAsync(_appliedSearch, page.Offset + PageSize)">下一頁候選</button>
+        </nav>
+    }
+    <p role="status">@_status</p>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public ManagedFileInventoryResult Source { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<bool> IsCurrentSource { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<DashboardExportAccount, ManagedFileCanonicalTagAssignmentRequest?> FindRecovery { get; set; } = default!;
+    [Parameter, EditorRequired] public Action<DashboardExportAccount, ManagedFileCanonicalTagAssignmentRequest, bool> UpdateRecovery { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<DashboardExportAccount, ManagedFileCanonicalTagAssignmentRequest, Task<bool>> RefreshBoundTags { get; set; } = default!;
+
+    private const int PageSize = FileMetadataReadState.PageSize;
+    private const int MaxOffset = FileMetadataReadState.MaxCanonicalTagOffset;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly string _id = $"file-tag-assignment-{Guid.NewGuid():N}";
+    private string HeadingId => $"{_id}-heading";
+    private string SearchId => $"{_id}-search-label";
+    private string SearchInputId => $"{_id}-search";
+    private string SelectId => $"{_id}-definition";
+    private string _search = string.Empty;
+    private string _appliedSearch = string.Empty;
+    private string _selection = string.Empty;
+    private string? _status;
+    private bool _busy;
+    private DashboardExportAccount? _account;
+    private ManagedFileCanonicalTagCandidatesResult? _candidates;
+    private ManagedFileCanonicalTagAssignmentRequest? _pending;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var token = _lifetime.Token;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(AuthenticationState);
+            if (!await IsCurrentAsync(account, token)) return;
+
+            _account = account;
+            if (FindRecovery(account) is { } request &&
+                request.FileId == Source.FileId && ProjectContext.Matches(request.ProjectId, ProjectId))
+            {
+                _pending = request;
+                _status = "尚未取得指派回執，可用原請求重試。";
+            }
+        }
+        catch (UnauthorizedAccessException) { ClearAccount(token); }
+    }
+
+    private Task SearchAsync() => ReadCandidatesAsync(_search.Trim(), 0);
+
+    private async Task ReadCandidatesAsync(string search, int offset)
+    {
+        if (_account is not { } account || _busy || _pending is not null || offset is < 0 or > MaxOffset) return;
+        _busy = true;
+        _candidates = null;
+        _selection = string.Empty;
+        _status = "正在查詢候選標籤…";
+        var token = _lifetime.Token;
+        try
+        {
+            if (!await IsCurrentAsync(account, token)) return;
+            var candidates = await ApiClient.GetManagedFileCanonicalTagCandidatesAsync(ProjectId, Source.FileId, search, PageSize, offset, account, token);
+            if (!await IsCurrentAsync(account, token)) return;
+            if (candidates is null || !MatchesSource(candidates.FileId, candidates.ProjectId,
+                    candidates.FileVersionId, candidates.ClassificationRevision) ||
+                candidates.Offset != offset || candidates.Items is null || candidates.Items.Count > PageSize ||
+                candidates.Items.Select(item => item.DefinitionId).Distinct().Count() != candidates.Items.Count ||
+                candidates.Items.Any(item => item.DefinitionId == Guid.Empty || string.IsNullOrWhiteSpace(item.Name) ||
+                    item.DefinitionRevision is <= 0 or long.MaxValue))
+            {
+                _status = "無法核對此檔案版本的候選標籤。請刷新檔案並確認權限。";
+                return;
+            }
+
+            _appliedSearch = search;
+            _candidates = candidates;
+            _status = candidates.Items.Count == 0 ? "本頁沒有可指派的標籤。" : $"本頁有 {candidates.Items.Count} 個候選標籤。";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (await IsCurrentAsync(account, token)) _status = "候選標籤讀取未完成，請重試。";
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task AssignAsync()
+    {
+        if (_account is not { } account || _busy || !IsCurrentSource()) return;
+        var request = _pending;
+        var retrying = request is not null;
+        if (request is null)
+        {
+            if (_candidates is not { } candidates ||
+                !MatchesSource(candidates.FileId, candidates.ProjectId, candidates.FileVersionId, candidates.ClassificationRevision) ||
+                !Guid.TryParse(_selection, out var definitionId) ||
+                candidates.Items.SingleOrDefault(item => item.DefinitionId == definitionId) is not { } candidate) return;
+
+            request = new(Source.FileId, ProjectId, Source.FileVersionId, Source.ClassificationRevision,
+                candidate.DefinitionId, candidate.DefinitionRevision, Guid.NewGuid().ToString("D"));
+        }
+
+        _busy = true;
+        _status = "正在確認標籤指派…";
+        var token = _lifetime.Token;
+        var confirmed = false;
+        try
+        {
+            if (!await IsCurrentAsync(account, token)) return;
+            _pending = request;
+            UpdateRecovery(account, request, true);
+            var receipt = await ApiClient.AssignManagedFileCanonicalTagAsync(request, account, token);
+            if (!await IsCurrentAsync(account, token)) return;
+            if (!MatchesReceipt(receipt, request))
+                throw new InvalidDataException("The file tag assignment receipt does not match the request.");
+
+            ResetIntent(account, request);
+            confirmed = true;
+            _status = "已確認標籤指派，正在刷新目前標籤…";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+        catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.Conflict ||
+            (!retrying && exception.StatusCode is (HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or
+                HttpStatusCode.Forbidden or HttpStatusCode.NotFound)))
+        {
+            if (!await IsCurrentAsync(account, token)) return;
+            ResetIntent(account, request);
+            _status = "指派未完成。請重新查詢候選標籤並確認檔案版本與權限。";
+            return;
+        }
+        catch (Exception)
+        {
+            if (await IsCurrentAsync(account, token)) _status = "尚未取得指派回執，可用原請求重試。";
+            return;
+        }
+        finally
+        {
+            if (!confirmed) _busy = false;
+        }
+
+        try
+        {
+            var refreshed = await RefreshBoundTags(account, request);
+            if (await IsCurrentAsync(account, token))
+                _status = refreshed ? "已確認標籤指派，並刷新目前標籤。" : "已確認標籤指派。請使用「讀取標籤」重新整理。";
+        }
+        catch (Exception)
+        {
+            if (await IsCurrentAsync(account, token)) _status = "已確認標籤指派。請使用「讀取標籤」重新整理。";
+        }
+        finally { _busy = false; }
+    }
+
+    private bool MatchesSource(Guid fileId, string projectId, Guid versionId, long classificationRevision)
+        => fileId == Source.FileId && versionId == Source.FileVersionId &&
+            classificationRevision == Source.ClassificationRevision && ProjectContext.Matches(projectId, ProjectId);
+
+    private static bool MatchesReceipt(ManagedFileCanonicalTagAssignmentReceipt receipt, ManagedFileCanonicalTagAssignmentRequest request)
+        => receipt.ReceiptId != Guid.Empty && receipt.BindingId != Guid.Empty && receipt.AssignedAt != default &&
+            receipt.FileId == request.FileId && receipt.FileVersionId == request.FileVersionId &&
+            receipt.ClassificationRevision == request.ExpectedClassificationRevision &&
+            receipt.DefinitionId == request.DefinitionId && receipt.PreviousDefinitionRevision == request.ExpectedDefinitionRevision &&
+            receipt.DefinitionRevision == request.ExpectedDefinitionRevision + 1 &&
+            ProjectContext.Matches(receipt.ProjectId, request.ProjectId) &&
+            string.Equals(receipt.RequestId, request.RequestId, StringComparison.Ordinal);
+
+    private void ResetIntent(DashboardExportAccount account, ManagedFileCanonicalTagAssignmentRequest request)
+    {
+        UpdateRecovery(account, request, false);
+        _pending = null;
+        _candidates = null;
+        _selection = string.Empty;
+    }
+
+    private async Task<bool> IsCurrentAsync(DashboardExportAccount account, CancellationToken token)
+    {
+        if (token.IsCancellationRequested || !IsCurrentSource()) return false;
+        try { await account.EnsureCurrentAsync(AuthenticationState); }
+        catch (UnauthorizedAccessException) { ClearAccount(token); return false; }
+        return !token.IsCancellationRequested && IsCurrentSource();
+    }
+
+    private void ClearAccount(CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return;
+        _account = null;
+        _candidates = null;
+        _pending = null;
+        _selection = string.Empty;
+        _search = string.Empty;
+        _appliedSearch = string.Empty;
+        _status = "無法確認目前帳號。請重新登入後再操作。";
+    }
+
+    public void Dispose()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}
