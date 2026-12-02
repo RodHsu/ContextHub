@@ -51,6 +51,12 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromResult<IReadOnlyList<CanonicalTagQualityWindow>?>(null);
     Task<CanonicalTagMergePreview?> GetCanonicalTagMergePreviewAsync(string projectId, Guid sourceId, Guid targetId, CancellationToken cancellationToken)
         => Task.FromResult<CanonicalTagMergePreview?>(null);
+    Task<CanonicalTagMergePreview?> GetBoundCanonicalTagMergePreviewAsync(string projectId, Guid sourceId, Guid targetId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<CanonicalTagMergePreview?>(new NotSupportedException());
+    Task<CanonicalTagMergeConfirmationResult> ConfirmCanonicalTagMergeAsync(string projectId, ConfirmCanonicalTagMergeRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<CanonicalTagMergeConfirmationResult>(new NotSupportedException());
     Task<EffectiveRightsResult> GetEffectiveRightsAsync(string projectId, IReadOnlyList<string> rights, string? resourceType, string? resourceId, CancellationToken cancellationToken);
     Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(StepUpOperationClass operation, string purpose, string? resourceType, string? resourceId, CancellationToken cancellationToken);
     Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken);
@@ -356,13 +362,40 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     public Task<CanonicalTagMergePreview?> GetCanonicalTagMergePreviewAsync(string projectId, Guid sourceId, Guid targetId, CancellationToken cancellationToken)
+        => GetOptionalTelemetryAsync<CanonicalTagMergePreview>(CanonicalTagMergePreviewUrl(projectId, sourceId, targetId), cancellationToken);
+
+    public async Task<CanonicalTagMergePreview?> GetBoundCanonicalTagMergePreviewAsync(string projectId, Guid sourceId, Guid targetId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        using var message = new HttpRequestMessage(HttpMethod.Get, CanonicalTagMergePreviewUrl(projectId, sourceId, targetId));
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.NotImplemented) return null;
+        return await ReadRequiredAsync<CanonicalTagMergePreview>(response, cancellationToken, FailureStatus.Direct);
+    }
+
+    public async Task<CanonicalTagMergeConfirmationResult> ConfirmCanonicalTagMergeAsync(string projectId, ConfirmCanonicalTagMergeRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"/api/canonical-tags/{Uri.EscapeDataString(projectId.Trim())}/merge/confirm")
+        {
+            Content = JsonContent.Create(request)
+        };
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        return await ReadRequiredAsync<CanonicalTagMergeConfirmationResult>(response, cancellationToken, FailureStatus.Direct);
+    }
+
+    private static string CanonicalTagMergePreviewUrl(string projectId, Guid sourceId, Guid targetId)
     {
         if (string.IsNullOrWhiteSpace(projectId)) throw new ArgumentException("A project is required.", nameof(projectId));
         if (sourceId == Guid.Empty || targetId == Guid.Empty || sourceId == targetId)
             throw new ArgumentException("Two distinct tag IDs are required.");
-        return GetOptionalTelemetryAsync<CanonicalTagMergePreview>(QueryHelpers.AddQueryString(
+        return QueryHelpers.AddQueryString(
             $"/api/canonical-tags/{Uri.EscapeDataString(projectId.Trim())}/merge-preview",
-            new Dictionary<string, string?> { ["sourceId"] = sourceId.ToString("D"), ["targetId"] = targetId.ToString("D") }), cancellationToken);
+            new Dictionary<string, string?> { ["sourceId"] = sourceId.ToString("D"), ["targetId"] = targetId.ToString("D") });
     }
 
     public Task<EffectiveRightsResult> GetEffectiveRightsAsync(

@@ -1,0 +1,137 @@
+@using System.Net
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider AuthenticationState
+
+@if (CanConfirm || _pending is not null || _receipt is not null || _status.Length > 0)
+{
+    @if (_account is not null && _receipt is null)
+    {
+        @if (_pending is not null)
+        {
+            <button type="button" class="ghost-button" @onclick="ConfirmAsync" disabled="@_busy" data-testid="retry-canonical-tag-merge">重試同一筆標籤合併</button>
+        }
+        else if (CanConfirm)
+        {
+            <p>送出後，來源標籤會重新導向到目標標籤。</p>
+            <button type="button" class="primary-button" @onclick="ConfirmAsync" disabled="@_busy" data-testid="confirm-canonical-tag-merge">確認將「@(Source!.Name)」合併至「@(Target!.Name)」</button>
+        }
+    }
+    <p role="status">@_status</p>
+}
+
+@code {
+    [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public CanonicalTagMergePreview Preview { get; set; } = default!;
+    [Parameter] public CanonicalTagRegistryEntry? Source { get; set; }
+    [Parameter] public CanonicalTagRegistryEntry? Target { get; set; }
+    [Parameter] public Func<DashboardExportAccount, ConfirmCanonicalTagMergeRequest?>? FindRecovery { get; set; }
+    [Parameter] public Action<DashboardExportAccount, string, ConfirmCanonicalTagMergeRequest, bool>? UpdateRecovery { get; set; }
+    [Parameter] public EventCallback OnConfirmed { get; set; }
+
+    private readonly CancellationTokenSource _lifetime = new();
+    private DashboardExportAccount? _account;
+    private ConfirmCanonicalTagMergeRequest? _pending;
+    private CanonicalTagMergeConfirmationResult? _receipt;
+    private bool _busy;
+    private bool _unavailable;
+    private string _status = string.Empty;
+
+    private bool CanConfirm => !_unavailable && Preview.Confirmation is { } proof && Preview.BlockingHistoricalBindings == 0 &&
+        Source is { Status: CanonicalTagStatus.Active } source && Target is { Status: CanonicalTagStatus.Active } target &&
+        source.DefinitionId == Preview.SourceId && target.DefinitionId == Preview.TargetId &&
+        source.Revision == proof.SourceRevision && target.Revision == proof.TargetRevision;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var token = _lifetime.Token;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(AuthenticationState);
+            if (token.IsCancellationRequested) return;
+            _account = account;
+            var request = FindRecovery?.Invoke(account);
+            if (request is not null && request.SourceId == Preview.SourceId && request.TargetId == Preview.TargetId)
+            {
+                _pending = request;
+                _status = "上一筆合併尚未取得回執，可用原請求重試。";
+            }
+        }
+        catch (UnauthorizedAccessException) { _unavailable = true; }
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (_busy || _account is not { } account || _receipt is not null || (!CanConfirm && _pending is null)) return;
+        var token = _lifetime.Token;
+        var project = ProjectId;
+        var previouslyUnsettled = _pending is not null;
+        _busy = true;
+        _status = "正在核對合併…";
+        try
+        {
+            await account.EnsureCurrentAsync(AuthenticationState);
+            if (token.IsCancellationRequested) return;
+            var request = _pending;
+            if (request is null)
+            {
+                var proof = Preview.Confirmation!;
+                var current = await ApiClient.GetBoundCanonicalTagMergePreviewAsync(project, Preview.SourceId, Preview.TargetId, account, token);
+                await account.EnsureCurrentAsync(AuthenticationState);
+                if (token.IsCancellationRequested) return;
+                if (current?.SourceId != Preview.SourceId || current.TargetId != Preview.TargetId || current.Confirmation != proof)
+                {
+                    _unavailable = true;
+                    _status = "合併影響或權限已變更，請重新選取並預覽。";
+                    return;
+                }
+                _pending = request = new(Preview.SourceId, Preview.TargetId, proof.SourceRevision, proof.TargetRevision,
+                    proof.ImpactSha256, Guid.NewGuid().ToString("D"));
+            }
+
+            UpdateRecovery?.Invoke(account, project, request, true);
+            var receipt = await ApiClient.ConfirmCanonicalTagMergeAsync(project, request, account, token);
+            await account.EnsureCurrentAsync(AuthenticationState);
+            if (token.IsCancellationRequested) return;
+            if (receipt.ReceiptId == Guid.Empty || receipt.SourceId != request.SourceId || receipt.TargetId != request.TargetId ||
+                receipt.SourceRevision != request.SourceRevision || receipt.TargetRevision != request.TargetRevision || receipt.ImpactSha256 != request.ImpactSha256)
+                throw new InvalidDataException("The exact tag merge receipt differs.");
+
+            UpdateRecovery?.Invoke(account, project, request, false);
+            _pending = null;
+            _receipt = receipt;
+            _status = $"已取得標籤合併回執 {receipt.ReceiptId:D}。";
+            await OnConfirmed.InvokeAsync();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (UnauthorizedAccessException)
+        {
+            _pending = null;
+            _receipt = null;
+            _account = null;
+            _unavailable = true;
+            _status = "登入帳號已變更或無法確認。請重新登入後再操作。";
+        }
+        catch (HttpRequestException exception) when (!previouslyUnsettled && exception.StatusCode is (HttpStatusCode.BadRequest
+            or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Conflict))
+        {
+            if (token.IsCancellationRequested) return;
+            if (_pending is { } rejected) UpdateRecovery?.Invoke(account, project, rejected, false);
+            _pending = null;
+            _unavailable = true;
+            _status = "目前無法套用合併，請重新預覽並確認存取權限。";
+        }
+        catch (Exception)
+        {
+            if (token.IsCancellationRequested) return;
+            _status = _pending is null ? "合併核對未完成，請重試。" : "尚未取得合併回執，可用同一筆請求重試。";
+        }
+        finally { _busy = false; }
+    }
+
+    public void Dispose()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

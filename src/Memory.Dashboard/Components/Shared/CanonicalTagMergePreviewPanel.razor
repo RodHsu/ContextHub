@@ -3,7 +3,7 @@
 
 @if (_project.Length > 0)
 {
-    <CanonicalTagRegistryPanel ProjectId="@_project" OnMergeSelection="UseRegistryEntry" />
+    <CanonicalTagRegistryPanel @key="_registryRefresh" ProjectId="@_project" OnMergeSelection="UseRegistryEntry" />
     <section class="panel merge-preview-panel" aria-label="標籤合併影響預覽">
         <h2 class="panel-title">標籤合併影響預覽</h2>
         <form name="canonicalTagMergePreview" class="detail-actions" @onsubmit="PreviewAsync" @onsubmit:preventDefault="true">
@@ -35,6 +35,9 @@
                     <dd>@DashboardFormatting.Integer(result.BlockingHistoricalBindings)</dd>
                 }
             </dl>
+            <CanonicalTagMergeConfirmationPanel @key="result" ProjectId="@_project" Preview="result"
+                Source="_sourceEntry" Target="_targetEntry" FindRecovery="@(account => FindRecovery(account, result))"
+                UpdateRecovery="UpdateRecovery" OnConfirmed="RefreshRegistry" />
         }
     </section>
 }
@@ -51,6 +54,10 @@
     private bool _targetInvalid;
     private CanonicalTagMergePreview? _result;
     private CancellationTokenSource? _request;
+    private int _registryRefresh;
+    private CanonicalTagRegistryEntry? _sourceEntry;
+    private CanonicalTagRegistryEntry? _targetEntry;
+    private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid Source, Guid Target), ConfirmCanonicalTagMergeRequest> _recovery = [];
 
     protected override void OnParametersSet()
     {
@@ -59,18 +66,37 @@
 
         _project = nextProject;
         _sourceInput = _targetInput = string.Empty;
+        _sourceEntry = _targetEntry = null;
         ResetPreview();
     }
 
-    private void UseRegistryEntry((Guid DefinitionId, bool IsSource) selection)
+    private void UseRegistryEntry((CanonicalTagRegistryEntry Entry, bool IsSource) selection)
     {
         if (selection.IsSource)
-            _sourceInput = selection.DefinitionId.ToString("D");
+        {
+            _sourceEntry = selection.Entry;
+            _sourceInput = selection.Entry.DefinitionId.ToString("D");
+        }
         else
-            _targetInput = selection.DefinitionId.ToString("D");
+        {
+            _targetEntry = selection.Entry;
+            _targetInput = selection.Entry.DefinitionId.ToString("D");
+        }
 
         ResetPreview();
     }
+
+    private ConfirmCanonicalTagMergeRequest? FindRecovery(DashboardExportAccount account, CanonicalTagMergePreview preview)
+        => _recovery.GetValueOrDefault((account, ProjectContext.IdentityKey(_project), preview.SourceId, preview.TargetId));
+
+    private void UpdateRecovery(DashboardExportAccount account, string project, ConfirmCanonicalTagMergeRequest request, bool retain)
+    {
+        var scope = (account, ProjectContext.IdentityKey(project), request.SourceId, request.TargetId);
+        if (retain) _recovery[scope] = request;
+        else if (_recovery.GetValueOrDefault(scope) == request) _recovery.Remove(scope);
+    }
+
+    private void RefreshRegistry() => _registryRefresh++;
 
     private async Task PreviewAsync()
     {

@@ -2523,9 +2523,12 @@ canonicalTags.MapPost("/{projectId}/reconcile", async (string projectId, DateOnl
 canonicalTags.MapGet("/{projectId}/quality", async (string projectId, int? days, int? minimumSamples, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.GetQualityAsync(projectId, days ?? 30, Math.Clamp(minimumSamples ?? 20, 5, 10000), cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
-canonicalTags.MapGet("/{projectId}/merge-preview", async (string projectId, Guid sourceId, Guid targetId, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
-    Results.Ok(await service.PreviewMergeAsync(projectId, sourceId, targetId, cancellationToken)))
-    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
+canonicalTags.MapGet("/{projectId}/merge-preview", async (string projectId, Guid sourceId, Guid targetId,
+    ICanonicalTagGovernanceService service, HttpContext context) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    return Results.Ok(await service.PreviewMergeAsync(projectId, sourceId, targetId, context.RequestAborted));
+}).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 canonicalTags.MapPost("/{projectId}/merge", async (string projectId, CanonicalTagMergeBody request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
 {
     try
@@ -2538,6 +2541,32 @@ canonicalTags.MapPost("/{projectId}/merge", async (string projectId, CanonicalTa
         return Results.Conflict(new { code = "HistoricalTargetBindingConflict", blockingBindings = conflict.BlockingBindings });
     }
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+canonicalTags.MapPost("/{projectId}/merge/confirm", async (string projectId, ConfirmCanonicalTagMergeRequest request,
+    ICanonicalTagGovernanceService service, HttpContext context) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    try
+    {
+        return Results.Ok(await service.ConfirmMergeAsync(projectId, request, context.RequestAborted));
+    }
+    catch (ArgumentException)
+    {
+        return Results.BadRequest(new { code = "InvalidCanonicalTagMergeConfirmation" });
+    }
+    catch (UnauthorizedAccessException)
+    {
+        return Results.NotFound();
+    }
+    catch (CanonicalTagMergeConfirmationConflictException conflict)
+    {
+        return Results.Conflict(new { code = conflict.Code });
+    }
+    catch (CanonicalTagHistoricalBindingConflictException conflict)
+    {
+        return Results.Conflict(new { code = "HistoricalTargetBindingConflict", blockingBindings = conflict.BlockingBindings });
+    }
+}).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 canonicalTags.MapPost("/{projectId}/split-preview", async (string projectId, CanonicalTagSplitBody request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.PreviewSplitAsync(projectId, request.SourceId, request.CandidateResourceIds, cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);

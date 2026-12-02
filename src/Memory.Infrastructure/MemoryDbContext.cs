@@ -77,6 +77,7 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
     public DbSet<CanonicalTagBinding> CanonicalTagBindings => Set<CanonicalTagBinding>();
     public DbSet<SkillCanonicalTagAssignmentAudit> SkillCanonicalTagAssignmentAudits => Set<SkillCanonicalTagAssignmentAudit>();
     public DbSet<SkillCanonicalTagBindingReceipt> SkillCanonicalTagBindingReceipts => Set<SkillCanonicalTagBindingReceipt>();
+    public DbSet<CanonicalTagMergeReceipt> CanonicalTagMergeReceipts => Set<CanonicalTagMergeReceipt>();
     public DbSet<CanonicalTagSuggestion> CanonicalTagSuggestions => Set<CanonicalTagSuggestion>();
     public DbSet<ManagedObject> ManagedObjects => Set<ManagedObject>();
     public DbSet<ManagedObjectReclaimClaim> ManagedObjectReclaimClaims => Set<ManagedObjectReclaimClaim>();
@@ -2638,6 +2639,28 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_at");
             entity.Property(x => x.AppliedAt).HasColumnName("applied_at");
             entity.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.ProjectId, x.Status, x.Kind });
+        });
+
+        modelBuilder.Entity<CanonicalTagMergeReceipt>(entity =>
+        {
+            entity.ToTable("canonical_tag_merge_receipts");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.TenantId).HasColumnName("tenant_id");
+            entity.Property(x => x.ActorUserId).HasColumnName("actor_user_id");
+            entity.Property(x => x.ProjectId).HasColumnName("project_id");
+            entity.Property(x => x.ProjectKey).HasColumnName("project_key").UseCollation("C");
+            entity.Property(x => x.RequestId).HasColumnName("request_id").UseCollation("C");
+            entity.Property(x => x.SourceId).HasColumnName("source_id");
+            entity.Property(x => x.TargetId).HasColumnName("target_id");
+            entity.Property(x => x.SourceRevision).HasColumnName("source_revision");
+            entity.Property(x => x.TargetRevision).HasColumnName("target_revision");
+            entity.Property(x => x.ImpactSha256).HasColumnName("impact_sha256").UseCollation("C");
+            entity.Property(x => x.AffectedBindings).HasColumnName("affected_bindings");
+            entity.Property(x => x.ConflictingBindings).HasColumnName("conflicting_bindings");
+            entity.Property(x => x.AppliedAt).HasColumnName("applied_at");
+            entity.HasIndex(x => new { x.TenantId, x.ActorUserId, x.ProjectKey, x.RequestId }).IsUnique()
+                .HasDatabaseName("ux_canonical_tag_merge_receipt_request");
         });
     }
 

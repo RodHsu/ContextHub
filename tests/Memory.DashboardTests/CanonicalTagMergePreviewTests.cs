@@ -1,11 +1,13 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Components.Shared;
 using Memory.Dashboard.Services;
 using Memory.Domain;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -134,6 +136,72 @@ public sealed class CanonicalTagMergePreviewTests
     }
 
     [Fact]
+    public async Task Confirmation_rechecks_the_signed_in_account_and_recovers_the_same_request_after_scope_changes()
+    {
+        var proof = new CanonicalTagMergeObservation(1, 2, new string('a', 64));
+        var authentication = new ConfirmationAuthenticationState();
+        var account = await DashboardExportAccount.RequireAsync(authentication);
+        var receiptId = Guid.NewGuid();
+        var writes = new List<ConfirmCanonicalTagMergeRequest>();
+        var boundPreviews = 0;
+        using var handler = new PreviewHandler(async (message, token) =>
+        {
+            var route = message.RequestUri!.AbsolutePath;
+            if (route.EndsWith("/registry", StringComparison.Ordinal)) return RegistryReply("scope");
+            if (message.Method == HttpMethod.Get)
+            {
+                if (message.Options.TryGetValue(DashboardExportAccount.RequestOption, out var actual))
+                {
+                    actual.Should().Be(account);
+                    boundPreviews++;
+                }
+                return Reply(writes.Count == 0 ? proof : null);
+            }
+
+            route.Should().Be("/api/canonical-tags/scope/merge/confirm");
+            message.Options.TryGetValue(DashboardExportAccount.RequestOption, out var writeAccount).Should().BeTrue();
+            writeAccount.Should().Be(account);
+            var request = (await message.Content!.ReadFromJsonAsync<ConfirmCanonicalTagMergeRequest>(token))!;
+            writes.Add(request);
+            if (writes.Count == 1) throw new HttpRequestException("fixture response interrupted");
+            return new(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new CanonicalTagMergeConfirmationResult(receiptId, SourceId, TargetId,
+                    proof.SourceRevision, proof.TargetRevision, proof.ImpactSha256, 17, 3, DateTimeOffset.UtcNow, true))
+            };
+        });
+        using var http = CreateHttp(handler);
+        using var services = CreateServices(http, authentication);
+        await using var renderer = CreateRenderer(services);
+        await renderer.MountAsync<CanonicalTagMergePreviewPanel>(Project("scope"));
+        await SubmitRegistryAsync(renderer);
+        await ChooseAsync("將 Alpha 帶入合併來源");
+        await ChooseAsync("將 Beta 帶入合併目標");
+        await SubmitAsync(renderer);
+        writes.Should().BeEmpty();
+        await renderer.ClickAsync("confirm-canonical-tag-merge");
+        writes.Should().ContainSingle();
+        boundPreviews.Should().Be(1);
+
+        await renderer.UpdateAsync(Project("different"));
+        renderer.Elements().Should().NotContain(element => element.Tag == "button" && element.Text.Contains("重試同一筆"));
+        await renderer.UpdateAsync(Project("scope"));
+        await FillAsync(renderer, SourceId, TargetId);
+        await SubmitAsync(renderer);
+        await renderer.ClickAsync("retry-canonical-tag-merge");
+
+        writes.Should().HaveCount(2);
+        writes[1].Should().Be(writes[0]);
+        Guid.TryParse(writes[0].RequestId, out _).Should().BeTrue();
+        renderer.Elements().Should().Contain(element => element.Attribute("role") as string == "status" &&
+            element.Text.Contains(receiptId.ToString("D"), StringComparison.Ordinal));
+
+        Task ChooseAsync(string name) => renderer.DispatchAsync(renderer.Elements().Single(element => Equals(element.Attribute("aria-label"), name)),
+            "onclick", new MouseEventArgs());
+
+    }
+
+    [Fact]
     public async Task Registry_project_change_discards_late_aliases_and_merge_selection()
     {
         var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -183,15 +251,16 @@ public sealed class CanonicalTagMergePreviewTests
     private static HttpClient CreateHttp(HttpMessageHandler handler)
         => new(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
 
-    private static ServiceProvider CreateServices(HttpClient http)
-        => new ServiceCollection().AddLogging().AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http)).BuildServiceProvider();
+    private static ServiceProvider CreateServices(HttpClient http, AuthenticationStateProvider? authentication = null)
+        => new ServiceCollection().AddLogging().AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .AddSingleton<AuthenticationStateProvider>(authentication ?? new ConfirmationAuthenticationState()).BuildServiceProvider();
 
     private static WorkItemEditorTestRenderer CreateRenderer(ServiceProvider services)
         => new(services, services.GetRequiredService<ILoggerFactory>());
 
-    private static HttpResponseMessage Reply() => new(HttpStatusCode.OK)
+    private static HttpResponseMessage Reply(CanonicalTagMergeObservation? proof = null) => new(HttpStatusCode.OK)
     {
-        Content = JsonContent.Create(new CanonicalTagMergePreview(SourceId, TargetId, 17, 3, ["fixture-resource-reference"]))
+        Content = JsonContent.Create(new CanonicalTagMergePreview(SourceId, TargetId, 17, 3, ["fixture-resource-reference"]) { Confirmation = proof })
     };
 
     private static HttpResponseMessage RegistryReply(string projectId) => new(HttpStatusCode.OK)
@@ -207,5 +276,13 @@ public sealed class CanonicalTagMergePreviewTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => send(request, cancellationToken);
+    }
+
+    private sealed class ConfirmationAuthenticationState : AuthenticationStateProvider
+    {
+        private readonly ClaimsPrincipal _user = new(new ClaimsIdentity(
+            [new("contexthub:tenant_id", Guid.NewGuid().ToString("D")), new("contexthub:user_id", Guid.NewGuid().ToString("D"))], "Test"));
+
+        public override Task<AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(new AuthenticationState(_user));
     }
 }

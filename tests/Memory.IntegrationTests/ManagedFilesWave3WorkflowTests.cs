@@ -1183,6 +1183,118 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
     }
 
     [DockerRequiredFact]
+    public async Task Canonical_tag_confirmation_rejects_equal_count_impact_drift_and_replays_the_original_receipt()
+    {
+        var factory = environment.GetFactory();
+        var projectId = $"canonical-confirm-merge-{Guid.NewGuid():N}";
+        CanonicalTagDefinition source;
+        CanonicalTagDefinition target;
+        Guid conflictingBindingId;
+        using (var setup = factory.Services.CreateScope())
+        {
+            var actor = UseBootstrapActor(setup.ServiceProvider);
+            var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            source = Definition("source");
+            target = Definition("target");
+            db.CanonicalTagDefinitions.AddRange(source, target);
+            await db.SaveChangesAsync();
+            var conflict = Binding(target, "first");
+            conflictingBindingId = conflict.Id;
+            db.CanonicalTagBindings.AddRange(Binding(source, "first"), Binding(source, "second"), conflict);
+            await db.SaveChangesAsync();
+
+            CanonicalTagDefinition Definition(string name) => new()
+            {
+                TenantId = actor.TenantId,
+                OwnerUserId = actor.UserId,
+                ProjectId = projectId,
+                CanonicalName = name,
+                NormalizedName = name,
+                Revision = 1
+            };
+
+            CanonicalTagBinding Binding(CanonicalTagDefinition definition, string resourceId) => new()
+            {
+                TenantId = definition.TenantId,
+                OwnerUserId = definition.OwnerUserId,
+                ProjectId = projectId,
+                DefinitionId = definition.Id,
+                ResourceType = "Skill",
+                ResourceId = resourceId,
+                Status = "Active",
+                EvidenceRef = $"confirmation-fixture:{definition.Id:D}:{resourceId}"
+            };
+        }
+
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+        var root = $"/api/canonical-tags/{projectId}";
+        var previewUrl = $"{root}/merge-preview?sourceId={source.Id:D}&targetId={target.Id:D}";
+        var original = (await client.GetFromJsonAsync<CanonicalTagMergePreview>(previewUrl))!;
+        original.Confirmation.Should().NotBeNull();
+        original.ConflictingBindings.Should().Be(1);
+        using (var readOnly = factory.Services.CreateScope())
+        {
+            var actor = UseBootstrapActor(readOnly.ServiceProvider);
+            readOnly.ServiceProvider.GetRequiredService<IRequestActorAccessor>().Current = actor with { Scopes = [SecurityScopes.MemoryRead] };
+            var service = readOnly.ServiceProvider.GetRequiredService<ICanonicalTagGovernanceService>();
+            var preview = await service.PreviewMergeAsync(projectId, source.Id, target.Id, default);
+            preview.ConflictingBindings.Should().Be(original.ConflictingBindings);
+            preview.Confirmation.Should().BeNull();
+            Func<Task> attempt = () => service.ConfirmMergeAsync(projectId, Confirm(original.Confirmation!, "read-only"), default);
+            await attempt.Should().ThrowAsync<UnauthorizedAccessException>();
+        }
+        using (var change = factory.Services.CreateScope())
+        {
+            var db = change.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var binding = await db.CanonicalTagBindings.SingleAsync(item => item.Id == conflictingBindingId);
+            binding.ResourceId = "second";
+            await db.SaveChangesAsync();
+        }
+
+        using var stale = await client.PostAsJsonAsync($"{root}/merge/confirm", Confirm(original.Confirmation!, "stale"));
+        stale.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await stale.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString().Should().Be("MergeObservationChanged");
+        var current = (await client.GetFromJsonAsync<CanonicalTagMergePreview>(previewUrl))!;
+        current.ConflictingBindings.Should().Be(original.ConflictingBindings);
+        current.AffectedBindings.Should().Be(original.AffectedBindings);
+        current.Confirmation!.SourceRevision.Should().Be(original.Confirmation!.SourceRevision);
+        current.Confirmation.TargetRevision.Should().Be(original.Confirmation.TargetRevision);
+        current.Confirmation.ImpactSha256.Should().NotBe(original.Confirmation.ImpactSha256);
+
+        var request = Confirm(current.Confirmation, "confirmed");
+        using var wrongProject = await client.PostAsJsonAsync($"/api/canonical-tags/{projectId}-other/merge/confirm", request);
+        wrongProject.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        using var accepted = await client.PostAsJsonAsync($"{root}/merge/confirm", request);
+        accepted.StatusCode.Should().Be(HttpStatusCode.OK);
+        accepted.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var receipt = (await accepted.Content.ReadFromJsonAsync<CanonicalTagMergeConfirmationResult>())!;
+        receipt.Replayed.Should().BeFalse();
+        receipt.AffectedBindings.Should().Be(2);
+        receipt.ConflictingBindings.Should().Be(1);
+
+        using var replay = await client.PostAsJsonAsync($"{root}/merge/confirm", request);
+        replay.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await replay.Content.ReadFromJsonAsync<CanonicalTagMergeConfirmationResult>()).Should().Be(receipt with { Replayed = true });
+        using var keyMismatch = await client.PostAsJsonAsync($"{root}/merge/confirm", request with { ImpactSha256 = original.Confirmation.ImpactSha256 });
+        keyMismatch.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await keyMismatch.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString().Should().Be("RequestIdentityMismatch");
+
+        using var readBack = factory.Services.CreateScope();
+        var verified = readBack.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var durable = await verified.CanonicalTagMergeReceipts.AsNoTracking().SingleAsync(item => item.ProjectId == projectId);
+        durable.Id.Should().Be(receipt.ReceiptId);
+        var finalSource = await verified.CanonicalTagDefinitions.AsNoTracking().SingleAsync(item => item.Id == source.Id);
+        finalSource.Status.Should().Be(CanonicalTagStatus.Superseded);
+        finalSource.RedirectToId.Should().Be(target.Id);
+        finalSource.Revision.Should().Be(2);
+        (await verified.CanonicalTagGovernanceProposals.CountAsync(item => item.SourceDefinitionId == source.Id)).Should().Be(1);
+
+        ConfirmCanonicalTagMergeRequest Confirm(CanonicalTagMergeObservation proof, string id)
+            => new(source.Id, target.Id, proof.SourceRevision, proof.TargetRevision, proof.ImpactSha256, id);
+    }
+
+    [DockerRequiredFact]
     public async Task Canonical_tag_merge_reports_historical_target_collisions_without_changing_bindings()
     {
         var factory = environment.GetFactory();
