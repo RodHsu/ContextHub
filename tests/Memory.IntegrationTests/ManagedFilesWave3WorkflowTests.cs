@@ -570,7 +570,20 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
                 new { Kind = FileRepresentationKind.Preview, ContentHash = Hash("fresh"), Classification = FileClassification.Normal });
             readyWrite.StatusCode.Should().Be(HttpStatusCode.OK);
 
+            (await files.SearchAsync(project, "readiness.txt", 10, CancellationToken.None))
+                .Should().ContainSingle().Which.FileVersionId.Should().Be(versionId);
             await db.FileVersions.Where(version => version.Id == versionId).ExecuteUpdateAsync(set => set.SetProperty(version => version.NeedsRescan, true));
+            (await files.SearchAsync(project, "readiness.txt", 10, CancellationToken.None)).Should().BeEmpty();
+
+            using var reconciliation = factory.Services.CreateScope();
+            var reconciler = reconciliation.ServiceProvider.GetRequiredService<IManagedFileProjectionReconciler>();
+            await reconciler.RunAsync(CancellationToken.None);
+            var projection = await db.FileSearchProjections.AsNoTracking().SingleAsync(row => row.FileVersionId == versionId);
+            projection.ClassificationRevision.Should().Be(assessed.ClassificationRevision);
+            projection.ContentSearchEnabled.Should().BeFalse();
+            projection.EmbeddingEnabled.Should().BeFalse();
+            projection.InvalidatedAt.Should().NotBeNull();
+            (await reconciler.RunAsync(CancellationToken.None)).Should().Be(0);
             foreach (var operation in operations)
             {
                 var stale = await DecideAsync(operation, "rescan-required");
@@ -604,6 +617,75 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
         finally
         {
             actors.Current = actor;
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [DockerRequiredFact]
+    public async Task Projection_reconciliation_rechecks_authority_after_waiting_for_file_retirement()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var ct = timeout.Token;
+        var factory = environment.GetFactory();
+        using var holder = factory.Services.CreateScope();
+        using var worker = factory.Services.CreateScope();
+        var services = holder.ServiceProvider;
+        UseBootstrapActor(services);
+        var holderDb = services.GetRequiredService<MemoryDbContext>();
+        var workerDb = worker.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var files = services.GetRequiredService<IManagedFileService>();
+        var reconciler = worker.ServiceProvider.GetRequiredService<IManagedFileProjectionReconciler>();
+        var root = Path.Combine(Path.GetTempPath(), "contexthub-file-projection", Guid.NewGuid().ToString("N"));
+        var project = $"file-projection-{Guid.NewGuid():N}";
+        try
+        {
+            var transfer = CreateTransfer(services, holderDb, root);
+            var objectId = await UploadAsync(transfer, project, "synthetic projection fixture"u8.ToArray(), "projection");
+            var created = await files.CreateAsync(new(objectId, "projection.txt", "text/plain", "projection", "file", project,
+                ManagedFileCreateIntent.CreateNewFile), ct);
+            var versionId = created.FileVersionId!.Value;
+            var ready = await files.ApplySecurityAssessmentAsync(versionId, new(true, true, "scanner", "policy", []), ct);
+            var now = DateTimeOffset.UtcNow;
+            await holderDb.FileSearchProjections.Where(row => row.FileVersionId == versionId)
+                .ExecuteUpdateAsync(update => update
+                    .SetProperty(row => row.ClassificationRevision, ready.ClassificationRevision - 1)
+                    .SetProperty(row => row.ContentSearchEnabled, false)
+                    .SetProperty(row => row.EmbeddingEnabled, false)
+                    .SetProperty(row => row.InvalidatedAt, now), ct);
+            holderDb.ChangeTracker.Clear();
+
+            await workerDb.Database.OpenConnectionAsync(ct);
+            await holderDb.Database.OpenConnectionAsync(ct);
+            await using var transaction = await holderDb.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await holderDb.AcquireTransactionLockAsync($"file-security:{versionId}", ct);
+            await using var barrier = await PostgresAdvisoryLockBarrier.CreateAsync(transaction, holderDb.Database.GetDbConnection(),
+                workerDb.Database.GetDbConnection(), environment.PostgresConnectionString!, ct);
+            var repair = reconciler.RunAsync(ct);
+            try
+            {
+                await barrier.WaitForWriterBlockedAsync(ct);
+                var deletion = await files.RequestDeleteAsync(new(created.FileId!.Value, "synthetic retirement", "projection-race"), ct);
+                deletion.State.Should().Be(FileDeletionState.PhysicalDeletePending);
+                await transaction.CommitAsync(ct);
+                await barrier.ReleaseHolderAsync(ct);
+                (await repair).Should().BeGreaterThanOrEqualTo(1);
+            }
+            finally
+            {
+                await barrier.ReleaseHolderAsync();
+                if (!repair.IsCompleted) await repair.WaitAsync(ct);
+            }
+
+            var repaired = await workerDb.FileSearchProjections.AsNoTracking().SingleAsync(row => row.FileVersionId == versionId, ct);
+            repaired.ClassificationRevision.Should().Be(ready.ClassificationRevision);
+            repaired.ContentSearchEnabled.Should().BeFalse();
+            repaired.EmbeddingEnabled.Should().BeFalse();
+            repaired.RedactedText.Should().BeEmpty();
+            repaired.InvalidatedAt.Should().NotBeNull();
+            (await reconciler.RunAsync(ct)).Should().Be(0);
+        }
+        finally
+        {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
