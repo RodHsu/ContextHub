@@ -1,12 +1,15 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Security.Claims;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Services;
 using Memory.Domain;
 using Memory.Dashboard.Components.Pages;
+using Memory.Dashboard.Components.Shared;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -16,6 +19,167 @@ namespace Memory.DashboardTests;
 
 public sealed class FileMetadataReadTests
 {
+    [Fact]
+    public async Task Reuse_panel_requires_confirmation_and_retries_the_same_request_after_an_uncertain_response()
+    {
+        var file = File();
+        List<ConfirmManagedFileReuseRequest> writes = [];
+        ConfirmManagedFileReuseRequest? recovery = null;
+        DashboardExportAccount? recoveryAccount = null;
+        var authentication = new TestFileAuthenticationState();
+        var originalUser = authentication.UserId;
+        var expectedAccount = await DashboardExportAccount.RequireAsync(authentication);
+        var digest = new string('a', 64);
+        var receipt = new ManagedFileReuseReceipt(Guid.NewGuid(), Guid.NewGuid(), file.FileId, file.FileVersionId, DateTimeOffset.UtcNow, true);
+        var api = Api((method, args) => method switch
+        {
+            nameof(IContextHubApiClient.ReadFileReuseSourceAsync) => Read(args),
+            nameof(IContextHubApiClient.ConfirmManagedFileReuseAsync) => Confirm(args),
+            _ => null
+        });
+        using var services = await CreatePageServicesAsync(api, authentication);
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            await renderer.MountAsync<ManagedFileReusePanel>(Parameters(file));
+            await Click("核對來源版本");
+            renderer.Elements().Single(x => Equals(x.Attribute("role"), "alert")).Text.Should().Contain("請填寫有效");
+            await Fill(0, " separate.txt ");
+            await Fill(1, " new purpose ");
+            await Click("核對來源版本");
+            writes.Should().BeEmpty();
+            await Click("確認建立檔案");
+            renderer.Elements().Single(x => Equals(x.Attribute("role"), "alert")).Text.Should().Contain("尚未取得建立回執");
+            renderer.Elements().Should().NotContain(x => x.Text.Trim() == "修改內容");
+            recovery.Should().Be(writes.Single());
+
+            await renderer.RemoveAsync();
+            await renderer.MountAsync<ManagedFileReusePanel>(Parameters(file with { FileVersionId = Guid.NewGuid() }));
+            renderer.Elements().Should().NotContain(x => x.Text.Trim() == "重試同一筆確認");
+            await renderer.RemoveAsync();
+            await renderer.MountAsync<ManagedFileReusePanel>(Parameters(file));
+            authentication.UserId = Guid.NewGuid();
+            await Click("重試同一筆確認");
+            writes.Should().ContainSingle();
+            renderer.Elements().Single(x => Equals(x.Attribute("role"), "alert")).Text.Should().Contain("登入帳號已變更");
+            await renderer.RemoveAsync();
+            await renderer.MountAsync<ManagedFileReusePanel>(Parameters(file));
+            renderer.Elements().Should().NotContain(x => x.Text.Trim() == "重試同一筆確認");
+            await renderer.RemoveAsync();
+            authentication.UserId = originalUser;
+            await renderer.MountAsync<ManagedFileReusePanel>(Parameters(file));
+            await Click("重試同一筆確認");
+
+            writes.Should().HaveCount(2);
+            writes[1].Should().Be(writes[0]);
+            writes[0].Should().Be(new ConfirmManagedFileReuseRequest(file.ProjectId, file.FileId, file.FileVersionId,
+                file.ClassificationRevision, digest, 123, "separate.txt", "new purpose", writes[0].IdempotencyKey));
+            Guid.TryParse(writes[0].IdempotencyKey, out _).Should().BeTrue();
+            recovery.Should().BeNull();
+            renderer.Elements().Single(x => Equals(x.Attribute("role"), "status")).Text.Should().Contain(receipt.FileId.ToString("D"));
+        }
+        finally { await renderer.DisposeRendererAsync(); }
+
+        Task Click(string text) => renderer.DispatchAsync(renderer.Elements().Single(x => x.Tag == "button" && x.Text.Trim() == text),
+            "onclick", new MouseEventArgs());
+
+        Task Fill(int index, string value) => renderer.DispatchAsync(renderer.Elements().Where(x => x.Tag == "input").ElementAt(index),
+            "oninput", new ChangeEventArgs { Value = value });
+
+        ParameterView Parameters(ManagedFileInventoryResult source) => ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(ManagedFileReusePanel.Source)] = source,
+            [nameof(ManagedFileReusePanel.ProjectId)] = source.ProjectId,
+            [nameof(ManagedFileReusePanel.FindRecovery)] = (Func<DashboardExportAccount, ConfirmManagedFileReuseRequest?>)(
+                account => account == recoveryAccount ? recovery : null),
+            [nameof(ManagedFileReusePanel.UpdateRecovery)] = (Action<DashboardExportAccount, ConfirmManagedFileReuseRequest, bool>)((account, request, retain) =>
+            {
+                recoveryAccount = retain ? account : null;
+                recovery = retain ? request : null;
+            })
+        });
+
+        Task<ManagedFileContentMetadata?> Read(object?[] args)
+        {
+            args.Take(4).Should().Equal(file.ProjectId, file.FileId, file.FileVersionId, "new purpose");
+            args[4].Should().Be(expectedAccount);
+            return Task.FromResult<ManagedFileContentMetadata?>(new(file.FileId, file.FileVersionId, 123, digest));
+        }
+
+        Task<ManagedFileReuseReceipt> Confirm(object?[] args)
+        {
+            args[1].Should().Be(expectedAccount);
+            writes.Add((ConfirmManagedFileReuseRequest)args[0]!);
+            return writes.Count == 1 ? Task.FromException<ManagedFileReuseReceipt>(new HttpRequestException("response unavailable"))
+                : Task.FromResult(receipt);
+        }
+    }
+
+    [Fact]
+    public async Task Late_rejection_from_an_unmounted_panel_does_not_clear_the_active_recovery_request()
+    {
+        var file = File();
+        var auth = new TestFileAuthenticationState();
+        ConfirmManagedFileReuseRequest? recovery = null;
+        var firstReply = new TaskCompletionSource<ManagedFileReuseReceipt>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondReply = new TaskCompletionSource<ManagedFileReuseReceipt>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstCall = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondCall = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writes = new List<ConfirmManagedFileReuseRequest>();
+        var api = Api((method, args) => method switch
+        {
+            nameof(IContextHubApiClient.ReadFileReuseSourceAsync) => Task.FromResult<ManagedFileContentMetadata?>(
+                new(file.FileId, file.FileVersionId, 10, new string('a', 64))),
+            nameof(IContextHubApiClient.ConfirmManagedFileReuseAsync) => Confirm(args),
+            _ => null
+        });
+
+        using var services = await CreatePageServicesAsync(api, auth);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(ManagedFileReusePanel.Source)] = file,
+            [nameof(ManagedFileReusePanel.ProjectId)] = file.ProjectId,
+            [nameof(ManagedFileReusePanel.FindRecovery)] = (Func<DashboardExportAccount, ConfirmManagedFileReuseRequest?>)(_ => recovery),
+            [nameof(ManagedFileReusePanel.UpdateRecovery)] = (Action<DashboardExportAccount, ConfirmManagedFileReuseRequest, bool>)((_, request, retain) =>
+                recovery = retain ? request : null)
+        });
+        await renderer.MountAsync<ManagedFileReusePanel>(parameters);
+        await Fill(0, "new.pdf");
+        await Fill(1, "review");
+        await Click("核對來源版本");
+        var oldResponse = Click("確認建立檔案");
+        var oldToken = await firstCall.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await renderer.RemoveAsync();
+        oldToken.IsCancellationRequested.Should().BeTrue();
+        await renderer.MountAsync<ManagedFileReusePanel>(parameters);
+        var newResponse = Click("重試同一筆確認");
+        var newToken = await secondCall.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        newToken.IsCancellationRequested.Should().BeFalse();
+
+        firstReply.SetException(new HttpRequestException("late conflict", null, HttpStatusCode.Conflict));
+        await oldResponse.WaitAsync(TimeSpan.FromSeconds(5));
+        secondReply.SetException(new HttpRequestException("response interrupted"));
+        await newResponse.WaitAsync(TimeSpan.FromSeconds(5));
+        writes.Should().HaveCount(2);
+        writes[1].Should().Be(writes[0]);
+        recovery.Should().Be(writes[1]);
+
+        Task<ManagedFileReuseReceipt> Confirm(object?[] args)
+        {
+            writes.Add((ConfirmManagedFileReuseRequest)args[0]!);
+            var first = writes.Count == 1;
+            (first ? firstCall : secondCall).SetResult((CancellationToken)args[2]!);
+            return (first ? firstReply : secondReply).Task;
+        }
+
+        Task Click(string text) => renderer.DispatchAsync(renderer.Elements().Single(x => x.Tag == "button" && x.Text.Trim() == text),
+            "onclick", new MouseEventArgs());
+
+        Task Fill(int index, string value) => renderer.DispatchAsync(renderer.Elements().Where(x => x.Tag == "input").ElementAt(index),
+            "oninput", new ChangeEventArgs { Value = value });
+    }
+
     [Fact]
     public async Task Client_should_use_only_scoped_gets_for_page_latest_history_and_pinned_version()
     {
@@ -687,14 +851,24 @@ public sealed class FileMetadataReadTests
         });
     }
 
-    private static async Task<ServiceProvider> CreatePageServicesAsync(IContextHubApiClient api)
+    private static async Task<ServiceProvider> CreatePageServicesAsync(IContextHubApiClient api, AuthenticationStateProvider? authentication = null)
     {
         var fakeSettings = new FakeInstanceSettingsService(Options.Create(new DashboardOptions()));
         var snapshot = await fakeSettings.GetSnapshotAsync(CancellationToken.None);
         snapshot = snapshot with { Behavior = snapshot.Behavior with { DefaultProjectId = "p" } };
         return new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<AuthenticationStateProvider>(authentication ?? new TestFileAuthenticationState())
             .AddSingleton<NavigationManager>(new TestNavigationManager())
             .AddSingleton<IDashboardRuntimeSettingsAccessor>(new TestRuntimeSettings(snapshot)).BuildServiceProvider();
+    }
+
+    private sealed class TestFileAuthenticationState : AuthenticationStateProvider
+    {
+        private readonly Guid _tenantId = Guid.NewGuid();
+        public Guid UserId { get; set; } = Guid.NewGuid();
+
+        public override Task<AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(new AuthenticationState(
+            new ClaimsPrincipal(new ClaimsIdentity([new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", UserId.ToString("D"))], "Test"))));
     }
 
     private sealed class TestNavigationManager : NavigationManager

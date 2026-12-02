@@ -1,0 +1,26 @@
+.file-reuse-panel {
+    min-width: 0;
+    padding: .8rem 0;
+    overflow-wrap: anywhere;
+}
+
+.file-reuse-panel fieldset {
+    border: 0;
+    display: grid;
+    gap: .5rem;
+    margin: 0;
+    min-width: 0;
+    padding: 0;
+    justify-items: start;
+}
+
+.file-reuse-panel label {
+    display: grid;
+    gap: .25rem;
+    width: min(27rem, 100%);
+}
+
+.file-reuse-panel input {
+    min-width: 0;
+    width: 100%;
+}

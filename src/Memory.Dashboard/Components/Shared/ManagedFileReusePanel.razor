@@ -1,0 +1,169 @@
+@using System.Net
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider AuthenticationState
+
+<section class="file-reuse-panel" aria-label="以新用途建立檔案">
+    <div class="subpanel-title">以新用途建立檔案</div>
+    <p>來源為 @Source.FileName（v@Source.VersionNumber）。新檔案共用內容，並等待安全掃描。</p>
+    @if (_receipt is null)
+    {
+        <fieldset disabled="@(_account is null || _busy || _pending is not null)">
+            <label>新檔名<input maxlength="512" @bind="_fileName" @bind:event="oninput" /></label>
+            <label>新用途（不要輸入秘密）<input maxlength="200" @bind="_purpose" @bind:event="oninput" /></label>
+            <button type="button" class="ghost-button" @onclick="PrepareAsync">核對來源版本</button>
+        </fieldset>
+    }
+    @if (_pending is { } pending && _receipt is null)
+    {
+        <p>準備在 @pending.ProjectId 建立「@pending.FileName」，用途為「@pending.Purpose」。</p>
+        <button type="button" class="primary-button" @onclick="ConfirmAsync" disabled="@_busy">
+            @(_uncertain ? "重試同一筆確認" : "確認建立檔案")
+        </button>
+        @if (!_uncertain)
+        {
+            <button type="button" class="ghost-button" @onclick="EditDetails" disabled="@_busy">修改內容</button>
+        }
+    }
+    <div role="status">@Status</div>
+    <div role="alert">@_error</div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public ManagedFileInventoryResult Source { get; set; } = default!;
+    [Parameter] public Func<DashboardExportAccount, ConfirmManagedFileReuseRequest?>? FindRecovery { get; set; }
+    [Parameter] public Action<DashboardExportAccount, ConfirmManagedFileReuseRequest, bool>? UpdateRecovery { get; set; }
+
+    private readonly CancellationTokenSource _lifetime = new();
+    private string _fileName = string.Empty;
+    private string _purpose = string.Empty;
+    private string? _error;
+    private bool _busy;
+    private bool _uncertain;
+    private DashboardExportAccount? _account;
+    private ConfirmManagedFileReuseRequest? _pending;
+    private ManagedFileReuseReceipt? _receipt;
+
+    private string? Status => _receipt is { } receipt ? $"已取得建立回執，檔案識別碼 {receipt.FileId:D}。"
+        : _busy ? "正在確認檔案資料…" : null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var token = _lifetime.Token;
+        DashboardExportAccount account;
+        try { account = await DashboardExportAccount.RequireAsync(AuthenticationState); }
+        catch (UnauthorizedAccessException) { ClearAccount(); return; }
+        if (token.IsCancellationRequested) return;
+        _account = account;
+        if (FindRecovery?.Invoke(account) is not { } request ||
+            !ProjectContext.Matches(ProjectId, request.ProjectId) ||
+            request.SourceFileId != Source.FileId || request.SourceFileVersionId != Source.FileVersionId ||
+            request.ExpectedClassificationRevision != Source.ClassificationRevision) return;
+
+        _pending = request;
+        _fileName = request.FileName;
+        _purpose = request.Purpose;
+        _uncertain = true;
+        _error = "尚未取得建立回執。可用同一筆請求重試。";
+    }
+
+    private async Task PrepareAsync()
+    {
+        if (_account is not { } account || _busy || _pending is not null || _receipt is not null) return;
+        _error = null;
+        var fileName = _fileName.Trim();
+        var purpose = _purpose.Trim();
+        if (fileName.Length is 0 or > 512 || purpose.Length is 0 or > 200 || fileName.Any(char.IsControl) || purpose.Any(char.IsControl))
+        {
+            _error = "請填寫有效的新檔名與新用途。";
+            return;
+        }
+
+        var token = _lifetime.Token;
+        _busy = true;
+        try
+        {
+            if (!await AccountIsCurrentAsync(account, token)) return;
+            var content = await ApiClient.ReadFileReuseSourceAsync(ProjectId, Source.FileId, Source.FileVersionId, purpose, account, token);
+            if (!await AccountIsCurrentAsync(account, token)) return;
+            if (content is null || content.FileId != Source.FileId || content.FileVersionId != Source.FileVersionId ||
+                content.SizeBytes is not > 0 || content.ContentSha256 is not { Length: 64 } digest || !digest.All(Uri.IsHexDigit))
+            {
+                _error = "無法核對目前版本的內容識別，請檢查下載權限、用途及安全狀態。";
+                return;
+            }
+
+            _pending = new(ProjectId, Source.FileId, Source.FileVersionId, Source.ClassificationRevision,
+                digest, content.SizeBytes.Value, fileName, purpose, Guid.NewGuid().ToString("D"));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception) { _error = "來源版本核對未完成，請再試一次。"; }
+        finally { _busy = false; }
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (_account is not { } account || _busy || _pending is not { } request || _receipt is not null) return;
+        _error = null;
+        _busy = true;
+        var token = _lifetime.Token;
+        try
+        {
+            if (!await AccountIsCurrentAsync(account, token)) return;
+            UpdateRecovery?.Invoke(account, request, true);
+            var receipt = await ApiClient.ConfirmManagedFileReuseAsync(request, account, token);
+            if (!await AccountIsCurrentAsync(account, token)) return;
+            if (receipt.SourceFileId != request.SourceFileId || receipt.SourceFileVersionId != request.SourceFileVersionId ||
+                receipt.FileId == Guid.Empty || receipt.FileVersionId == Guid.Empty || receipt.FileId == request.SourceFileId)
+                throw new InvalidDataException("The file reuse receipt does not match the request.");
+            _receipt = receipt;
+            _pending = null;
+            UpdateRecovery?.Invoke(account, request, false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (HttpRequestException exception) when (!_uncertain && exception.StatusCode is (HttpStatusCode.BadRequest
+            or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Conflict))
+        {
+            if (token.IsCancellationRequested) return;
+            _pending = null;
+            UpdateRecovery?.Invoke(account, request, false);
+            _error = "伺服器拒絕建立檔案。請重新載入來源版本並確認權限、用途及新檔名。";
+        }
+        catch (Exception)
+        {
+            if (token.IsCancellationRequested) return;
+            _uncertain = true;
+            _error = "尚未取得建立回執。留在此處可用同一筆請求重試。";
+        }
+        finally { _busy = false; }
+    }
+
+    private void EditDetails()
+    {
+        if (!_busy && !_uncertain) _pending = null;
+    }
+
+    private async Task<bool> AccountIsCurrentAsync(DashboardExportAccount account, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return false;
+        try { await account.EnsureCurrentAsync(AuthenticationState); }
+        catch (UnauthorizedAccessException) { ClearAccount(); return false; }
+        return !token.IsCancellationRequested;
+    }
+
+    private void ClearAccount()
+    {
+        _account = null;
+        _fileName = _purpose = string.Empty;
+        _pending = null;
+        _receipt = null;
+        _error = "登入帳號已變更或無法確認。請重新登入後再操作。";
+    }
+
+    public void Dispose()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}
