@@ -147,6 +147,22 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             (await Run(reconciliationOptions)).Should().Be(new ManagedObjectReconciliationResult(0, 0, 1));
             (await ReadState(completeManifest.Id)).Should().Be(ManagedObjectState.Ready);
 
+            var pagedObjects = Enumerable.Range(0, ManagedObjectReconciliationService.PresenceObjectPageSize)
+                .Select(_ => CreateObject(ManagedObjectState.Ready)).ToArray();
+            var tail = CreateObject(ManagedObjectState.Ready, ManagedObjectReconciliationService.PresenceChunkPageSize + 1);
+            tail.Id = Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff");
+            db.ManagedObjects.AddRange(pagedObjects);
+            db.ManagedObjects.Add(tail);
+            foreach (var item in pagedObjects)
+                await SeedChunkAsync(item, 0);
+            for (var index = 0; index < tail.ChunkCount; index++)
+                await SeedChunkAsync(tail, index, present: index < tail.ChunkCount - 1);
+            await db.SaveChangesAsync();
+
+            (await Run(reconciliationOptions)).Should().Be(new ManagedObjectReconciliationResult(0, 1, pagedObjects.Length + 2));
+            (await ReadState(tail.Id)).Should().Be(ManagedObjectState.Missing);
+            (await Run(reconciliationOptions)).Should().Be(new ManagedObjectReconciliationResult(0, 0, pagedObjects.Length + 1));
+
             async Task AssertSessionUnchangedAsync(ManagedTransferSession expected)
             {
                 var actual = await ReadSession(expected.Id);
@@ -182,12 +198,13 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             fixture.Delete(recursive: true);
         }
 
-        async Task SeedChunkAsync(ManagedObject item, int index)
+        async Task SeedChunkAsync(ManagedObject item, int index, bool present = true)
         {
             var length = index == item.ChunkCount - 1 ? 8 : item.ChunkSize;
             var opaque = RandomNumberGenerator.GetBytes(length);
             var hash = Convert.ToHexString(SHA256.HashData(opaque)).ToLowerInvariant();
-            await store.PutChunkAsync(item.StorageId, index, opaque, CancellationToken.None);
+            if (present)
+                await store.PutChunkAsync(item.StorageId, index, opaque, CancellationToken.None);
             db.ManagedObjectChunks.Add(new ManagedObjectChunk
             {
                 ManagedObjectId = item.Id,
