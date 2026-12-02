@@ -30,6 +30,11 @@ internal static class ManagedTransferContentEndpoints
                     title: "Managed upload content is unavailable.",
                     extensions: new Dictionary<string, object?> { ["code"] = "ContentMissing" });
             }
+            catch (ManagedObjectContentIntegrityException)
+            {
+                request.HttpContext.Response.Headers.CacheControl = "no-store";
+                return IntegrityFailureProblem();
+            }
         });
 
     public static RouteHandlerBuilder MapManagedTransferContentEndpoint(this RouteGroupBuilder transfers)
@@ -56,23 +61,40 @@ internal static class ManagedTransferContentEndpoints
                 var responseStarted = context.Response.HasStarted;
                 loggerFactory.CreateLogger("Memory.McpServer.ManagedTransferContent")
                     .LogWarning("Managed object storage read unavailable. ResponseStarted={ResponseStarted}", responseStarted);
-                if (responseStarted)
-                {
-                    context.Abort();
-                    return;
-                }
-
-                context.Response.ContentLength = null;
-                context.Response.ContentType = null;
-                await StorageUnavailableProblem().ExecuteAsync(context);
+                await WriteContentProblemAsync(context, StorageUnavailableProblem());
+            }
+            catch (ManagedObjectContentIntegrityException)
+            {
+                loggerFactory.CreateLogger("Memory.McpServer.ManagedTransferContent")
+                    .LogWarning("Managed object integrity validation failed. ResponseStarted={ResponseStarted}", context.Response.HasStarted);
+                await WriteContentProblemAsync(context, IntegrityFailureProblem());
             }
         });
+
+    private static Task WriteContentProblemAsync(HttpContext context, IResult problem)
+    {
+        if (context.Response.HasStarted)
+        {
+            context.Abort();
+            return Task.CompletedTask;
+        }
+
+        context.Response.ContentLength = null;
+        context.Response.ContentType = null;
+        return problem.ExecuteAsync(context);
+    }
 
     private static IResult StorageUnavailableProblem()
         => Results.Problem(
             statusCode: StatusCodes.Status503ServiceUnavailable,
             title: "Managed object storage is unavailable for reading.",
             extensions: new Dictionary<string, object?> { ["code"] = "StorageUnavailable" });
+
+    private static IResult IntegrityFailureProblem()
+        => Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            title: "Managed object content failed integrity validation.",
+            extensions: new Dictionary<string, object?> { ["code"] = "IntegrityFailure" });
 
     internal static string RequireTransferHeader(HttpRequest request, string name)
     {

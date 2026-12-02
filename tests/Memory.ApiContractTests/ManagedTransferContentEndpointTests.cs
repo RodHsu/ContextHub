@@ -22,11 +22,18 @@ public sealed class ManagedTransferContentEndpointTests
     private const string InternalDetail = "synthetic-provider-location";
 
     [Theory]
-    [InlineData(true, HttpStatusCode.ServiceUnavailable, "StorageUnavailable")]
-    [InlineData(false, HttpStatusCode.Conflict, "ContentMissing")]
-    public async Task Upload_completion_normalizes_storage_failure(bool providerUnavailable, HttpStatusCode expectedStatus, string expectedCode)
+    [InlineData(HttpStatusCode.ServiceUnavailable, "StorageUnavailable")]
+    [InlineData(HttpStatusCode.Conflict, "ContentMissing")]
+    [InlineData(HttpStatusCode.Conflict, "IntegrityFailure")]
+    public async Task Upload_completion_normalizes_storage_failure(HttpStatusCode expectedStatus, string expectedCode)
     {
-        Exception failure = providerUnavailable ? new ManagedObjectReadUnavailableException() : new ManagedObjectContentMissingException();
+        Exception failure = expectedCode switch
+        {
+            "StorageUnavailable" => new ManagedObjectReadUnavailableException(),
+            "ContentMissing" => new ManagedObjectContentMissingException(),
+            "IntegrityFailure" => new ManagedObjectContentIntegrityException(),
+            _ => throw new InvalidOperationException("Unexpected contract fixture code.")
+        };
         var service = new Ranges((_, _) => throw new NotSupportedException(), failure);
         await using var app = await HostAsync(service);
         using var client = app.GetTestClient();
@@ -49,16 +56,19 @@ public sealed class ManagedTransferContentEndpointTests
         service.Calls.Should().Be(1);
     }
 
-    [Fact]
-    public async Task Unavailable_first_read_replaces_binary_headers_with_an_opaque_uncacheable_problem()
+    [Theory]
+    [InlineData(false, HttpStatusCode.ServiceUnavailable, "StorageUnavailable", "Managed object storage is unavailable for reading.")]
+    [InlineData(true, HttpStatusCode.Conflict, "IntegrityFailure", "Managed object content failed integrity validation.")]
+    public async Task Failed_first_read_replaces_binary_headers_with_an_opaque_uncacheable_problem(
+        bool integrity, HttpStatusCode expectedStatus, string expectedCode, string expectedTitle)
     {
-        var service = new Ranges((_, _) => Task.FromException<long>(new ManagedObjectReadUnavailableException()));
+        var service = new Ranges((_, _) => Task.FromException<long>(ReadFailure(integrity)));
         await using var app = await HostAsync(service);
         using var client = app.GetTestClient();
         using var request = CreateRequest(length: 4096);
         using var response = await client.SendAsync(request);
 
-        response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        response.StatusCode.Should().Be(expectedStatus);
         response.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
         response.Content.Headers.ContentLength.Should().NotBe(4096);
         response.Headers.CacheControl!.NoStore.Should().BeTrue();
@@ -69,15 +79,17 @@ public sealed class ManagedTransferContentEndpointTests
         body.Should().NotContain(InternalDetail).And.NotContain(Capability);
         response.Headers.ToString().Should().NotContain(InternalDetail).And.NotContain(Capability);
         using var problem = JsonDocument.Parse(body);
-        problem.RootElement.GetProperty("status").GetInt32().Should().Be(503);
-        problem.RootElement.GetProperty("code").GetString().Should().Be("StorageUnavailable");
-        problem.RootElement.GetProperty("title").GetString().Should().Be("Managed object storage is unavailable for reading.");
+        problem.RootElement.GetProperty("status").GetInt32().Should().Be((int)expectedStatus);
+        problem.RootElement.GetProperty("code").GetString().Should().Be(expectedCode);
+        problem.RootElement.GetProperty("title").GetString().Should().Be(expectedTitle);
         problem.RootElement.TryGetProperty("detail", out _).Should().BeFalse();
         service.Calls.Should().Be(1);
     }
 
-    [Fact]
-    public async Task Unavailable_later_read_aborts_without_appending_a_problem_to_the_binary_stream()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_later_read_aborts_without_appending_a_problem_to_the_binary_stream(bool integrity)
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var prefix = new byte[] { 1, 2, 3, 4 };
@@ -86,7 +98,7 @@ public sealed class ManagedTransferContentEndpointTests
             await response.WriteAsync(prefix, ct);
             await response.FlushAsync(ct);
             await gate.Task.WaitAsync(ct);
-            throw new ManagedObjectReadUnavailableException();
+            throw ReadFailure(integrity);
         });
         await using var app = await HostAsync(service);
         using var client = app.GetTestClient();
@@ -115,12 +127,15 @@ public sealed class ManagedTransferContentEndpointTests
         }
     }
 
+    private static Exception ReadFailure(bool integrity)
+        => integrity ? new ManagedObjectContentIntegrityException() : new ManagedObjectReadUnavailableException();
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Missing_and_integrity_errors_remain_outside_the_unavailable_http_contract(bool integrity)
+    public async Task Unclassified_errors_do_not_use_the_provider_or_integrity_contract(bool cryptographic)
     {
-        var service = new Ranges((_, _) => Task.FromException<long>(integrity
+        var service = new Ranges((_, _) => Task.FromException<long>(cryptographic
             ? new CryptographicException(InternalDetail)
             : new InvalidOperationException("Managed object content is unavailable.")));
         await using var app = await HostAsync(service);
@@ -129,7 +144,7 @@ public sealed class ManagedTransferContentEndpointTests
         using var response = await client.SendAsync(request);
         response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
         (await response.Content.ReadAsStringAsync()).Should().NotContain("StorageUnavailable")
-            .And.NotContain(InternalDetail).And.NotContain(Capability);
+            .And.NotContain("IntegrityFailure").And.NotContain(InternalDetail).And.NotContain(Capability);
     }
 
     [Fact]
