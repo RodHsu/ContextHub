@@ -50,7 +50,9 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
 
         var clock = new ReconciliationClock(now);
         var service = new SecretReconciliationService(db, clock);
-        (await service.RunAsync(CancellationToken.None)).ExpiredLeases.Should().Be(1);
+        var first = await service.RunAsync(CancellationToken.None);
+        first.ExpiredLeases.Should().Be(1);
+        first.ClearedExhaustedLeases.Should().Be(2);
 
         expiredActive.State = SecretLeaseState.Expired;
         foreach (var lease in new[] { expiredExhausted, boundaryExhausted, expiredActive })
@@ -61,7 +63,9 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
         (await ReadLeasesAsync()).Should().BeEquivalentTo(leases);
 
         clock.UtcNow = now.AddMinutes(1);
-        (await service.RunAsync(CancellationToken.None)).ExpiredLeases.Should().Be(0);
+        var replay = await service.RunAsync(CancellationToken.None);
+        replay.ExpiredLeases.Should().Be(0);
+        replay.ClearedExhaustedLeases.Should().Be(0);
         (await ReadLeasesAsync()).Should().BeEquivalentTo(leases);
 
         SecretLease Lease(SecretLeaseState state, DateTimeOffset expiresAt, int activeUses = 1)
@@ -172,14 +176,20 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
 
         var job = new SecretReconciliationService(verificationDb, clock);
         clock.UtcNow = lease.ExpiresAt.AddMilliseconds(-1);
-        (await job.RunAsync(cancellationToken)).ExpiredLeases.Should().Be(0);
+        var beforeExpiry = await job.RunAsync(cancellationToken);
+        beforeExpiry.ExpiredLeases.Should().Be(0);
+        beforeExpiry.ClearedExhaustedLeases.Should().Be(0);
         (await ReadLeaseAsync()).Should().Be(committed);
         clock.UtcNow = lease.ExpiresAt;
-        (await job.RunAsync(cancellationToken)).ExpiredLeases.Should().Be(0);
+        var atExpiry = await job.RunAsync(cancellationToken);
+        atExpiry.ExpiredLeases.Should().Be(0);
+        atExpiry.ClearedExhaustedLeases.Should().Be(1);
         var cleaned = committed with { ActiveUses = 0, UpdatedAt = clock.UtcNow };
         (await ReadLeaseAsync()).Should().Be(cleaned);
         clock.UtcNow = clock.UtcNow.AddMinutes(1);
-        (await job.RunAsync(cancellationToken)).ExpiredLeases.Should().Be(0);
+        var repeatedTick = await job.RunAsync(cancellationToken);
+        repeatedTick.ExpiredLeases.Should().Be(0);
+        repeatedTick.ClearedExhaustedLeases.Should().Be(0);
         (await ReadLeaseAsync()).Should().Be(cleaned);
 
         var rejectedConsumer = new GatedConsumer();

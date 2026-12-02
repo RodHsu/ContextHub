@@ -169,19 +169,20 @@ public sealed class RsaSshBoundSigner : ISshBoundSigner
 public sealed class SecretReconciliationHostedService(
     IServiceScopeFactory scopeFactory,
     IOptions<SecretManagementOptions> options,
+    TimeProvider timeProvider,
     ILogger<SecretReconciliationHostedService> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(Math.Clamp(options.Value.ReconciliationIntervalMinutes, 5, 1440)));
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(Math.Clamp(options.Value.ReconciliationIntervalMinutes, 5, 1440)), timeProvider);
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             try
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var result = await scope.ServiceProvider.GetRequiredService<ISecretReconciliationService>().RunAsync(stoppingToken);
-                logger.LogInformation("Secret reconciliation expired {ExpiredLeaseCount} leases and {ExpiredCertificateCount} certificates; {StaleRelationCount} stale relations and {PendingKrlCount} KRL entries remain.",
-                    result.ExpiredLeases, result.ExpiredCertificates, result.StaleRelations, result.PendingKrl);
+                logger.LogInformation("Secret reconciliation expired {ExpiredLeaseCount} leases and {ExpiredCertificateCount} certificates, cleared abandoned uses on {ClearedExhaustedLeaseCount} exhausted leases; {StaleRelationCount} stale relations and {PendingKrlCount} KRL entries remain.",
+                    result.ExpiredLeases, result.ExpiredCertificates, result.ClearedExhaustedLeases, result.StaleRelations, result.PendingKrl);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

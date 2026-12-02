@@ -366,7 +366,10 @@ public interface ISecretReconciliationService
     Task<SecretReconciliationResult> RunAsync(CancellationToken cancellationToken);
 }
 
-public sealed record SecretReconciliationResult(int ExpiredLeases, int ExpiredCertificates, int StaleRelations, int PendingKrl);
+public sealed record SecretReconciliationResult(int ExpiredLeases, int ExpiredCertificates, int StaleRelations, int PendingKrl)
+{
+    public int ClearedExhaustedLeases { get; init; }
+}
 
 public sealed class SecretReconciliationService(IApplicationDbContext dbContext, IClock clock) : ISecretReconciliationService
 {
@@ -375,12 +378,12 @@ public sealed class SecretReconciliationService(IApplicationDbContext dbContext,
         var now = clock.UtcNow;
         var expiredLeases = await dbContext.SecretLeases.Where(x => x.State == SecretLeaseState.Active && x.ExpiresAt <= now)
             .ExecuteUpdateAsync(update => update.SetProperty(x => x.State, SecretLeaseState.Expired).SetProperty(x => x.ActiveUses, 0).SetProperty(x => x.UpdatedAt, now), cancellationToken);
-        await dbContext.SecretLeases.Where(x => x.State == SecretLeaseState.Exhausted && x.ExpiresAt <= now && x.ActiveUses > 0)
+        var clearedExhaustedLeases = await dbContext.SecretLeases.Where(x => x.State == SecretLeaseState.Exhausted && x.ExpiresAt <= now && x.ActiveUses > 0)
             .ExecuteUpdateAsync(update => update.SetProperty(x => x.ActiveUses, 0).SetProperty(x => x.UpdatedAt, now), cancellationToken);
         var expiredCertificates = await dbContext.SshCertificateLeases.Where(x => x.State == SshCertificateState.Active && x.ValidBefore <= now)
             .ExecuteUpdateAsync(update => update.SetProperty(x => x.State, SshCertificateState.Expired).SetProperty(x => x.UpdatedAt, now), cancellationToken);
         var staleRelations = await dbContext.SecretRelations.CountAsync(x => x.IsStale, cancellationToken);
         var pendingKrl = await dbContext.SshRevocationRecords.CountAsync(x => x.KrlRequired && x.ReconciledAt == null, cancellationToken);
-        return new(expiredLeases, expiredCertificates, staleRelations, pendingKrl);
+        return new(expiredLeases, expiredCertificates, staleRelations, pendingKrl) { ClearedExhaustedLeases = clearedExhaustedLeases };
     }
 }
