@@ -130,44 +130,25 @@ public sealed class CanonicalTagGovernanceService(
         await dbContext.SaveChangesAsync(cancellationToken);
     }
 
-    public async Task<int> ReconcileAsync(string projectId, DateOnly? day, CancellationToken cancellationToken)
+    public Task<int> ReconcileAsync(string projectId, DateOnly? day, CancellationToken cancellationToken)
     {
         var actor = RequireActor(SecurityScopes.SecurityManage);
         var normalized = ProjectContext.Normalize(projectId);
         ActorAuthorization.EnsureProjectAllowed(actor, normalized, write: true);
-        var targetDay = day ?? DateOnly.FromDateTime(clock.UtcNow.UtcDateTime);
-        var start = new DateTimeOffset(targetDay.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
-        var end = start.AddDays(1);
-        var groups = await Scope(dbContext.CanonicalTagTelemetryEvents, actor)
-            .Where(x => Memory.Application.ProjectContext.Matches(x.ProjectId, normalized) && x.CreatedAt >= start && x.CreatedAt < end)
-            .GroupBy(x => x.DefinitionId)
-            .Select(x => new
-            {
-                DefinitionId = x.Key,
-                SearchImpressions = x.LongCount(y => y.Kind == CanonicalTagTelemetryKind.SearchImpression),
-                FilterUses = x.LongCount(y => y.Kind == CanonicalTagTelemetryKind.FilterUse),
-                Selections = x.LongCount(y => y.Kind == CanonicalTagTelemetryKind.Selection),
-                Rejections = x.LongCount(y => y.Kind == CanonicalTagTelemetryKind.Rejection),
-                Mismatches = x.LongCount(y => y.Kind == CanonicalTagTelemetryKind.Mismatch)
-            })
-            .ToArrayAsync(cancellationToken);
-        foreach (var group in groups)
+        return dbContext.ExecuteInTransactionAsync(async ct =>
         {
-            var aggregate = await Scope(dbContext.CanonicalTagDailyAggregates, actor).SingleOrDefaultAsync(x => Memory.Application.ProjectContext.Matches(x.ProjectId, normalized) && x.DefinitionId == group.DefinitionId && x.Day == targetDay, cancellationToken);
-            var isNew = aggregate is null;
-            aggregate ??= new CanonicalTagDailyAggregate { TenantId = actor.TenantId, OwnerUserId = actor.UserId, DefinitionId = group.DefinitionId, ProjectId = normalized, Day = targetDay };
-            aggregate.SearchImpressions = group.SearchImpressions;
-            aggregate.FilterUses = group.FilterUses;
-            aggregate.Selections = group.Selections;
-            aggregate.Rejections = group.Rejections;
-            aggregate.Mismatches = group.Mismatches;
-            aggregate.UpdatedAt = clock.UtcNow;
-            if (isNew) await dbContext.CanonicalTagDailyAggregates.AddAsync(aggregate, cancellationToken);
-        }
-        var definitions = await Scope(dbContext.CanonicalTagDefinitions, actor).Where(x => Memory.Application.ProjectContext.Matches(x.ProjectId, normalized)).ToArrayAsync(cancellationToken);
-        foreach (var definition in definitions) definition.LastValidatedAt = clock.UtcNow;
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return groups.Length;
+            await dbContext.AcquireTransactionLockAsync(CanonicalTagDailyReconciliation.LockKey, ct);
+            var now = clock.UtcNow;
+            var targetDay = day ?? DateOnly.FromDateTime(now.UtcDateTime);
+            var events = Scope(dbContext.CanonicalTagTelemetryEvents, actor)
+                .Where(x => ProjectContext.Matches(x.ProjectId, normalized));
+            var count = await CanonicalTagDailyReconciliation.RebuildAsync(dbContext, events, targetDay, targetDay.AddDays(1), now, ct);
+            var definitions = await Scope(dbContext.CanonicalTagDefinitions, actor)
+                .Where(x => ProjectContext.Matches(x.ProjectId, normalized)).ToArrayAsync(ct);
+            foreach (var definition in definitions) definition.LastValidatedAt = now;
+            await dbContext.SaveChangesAsync(ct);
+            return count;
+        }, cancellationToken);
     }
 
     public async Task<CanonicalTagRegistryPage> ListAsync(
@@ -238,8 +219,11 @@ public sealed class CanonicalTagGovernanceService(
         var normalized = ProjectContext.Normalize(projectId);
         ActorAuthorization.EnsureProjectAllowed(actor, normalized, write: false);
         if (days is not 7 and not 30 and not 90) throw new InvalidOperationException("Tag quality window must be 7, 30, or 90 days.");
-        var since = DateOnly.FromDateTime(clock.UtcNow.UtcDateTime.AddDays(-(days - 1)));
-        var aggregates = await Scope(dbContext.CanonicalTagDailyAggregates, actor).Where(x => Memory.Application.ProjectContext.Matches(x.ProjectId, normalized) && x.Day >= since).ToArrayAsync(cancellationToken);
+        var today = DateOnly.FromDateTime(clock.UtcNow.UtcDateTime);
+        var since = today.AddDays(1 - days);
+        var aggregates = await Scope(dbContext.CanonicalTagDailyAggregates, actor)
+            .Where(x => ProjectContext.Matches(x.ProjectId, normalized) && x.Day >= since && x.Day <= today)
+            .ToArrayAsync(cancellationToken);
         return aggregates.GroupBy(x => x.DefinitionId).Select(group =>
         {
             var impressions = group.Sum(x => x.SearchImpressions);
@@ -617,28 +601,91 @@ public interface ICanonicalTagBackgroundReconciler
 
 public sealed class CanonicalTagBackgroundReconciler(IApplicationDbContext dbContext, IClock clock) : ICanonicalTagBackgroundReconciler
 {
-    public async Task<int> RunAsync(CancellationToken cancellationToken)
+    public Task<int> RunAsync(CancellationToken cancellationToken)
+        => dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await dbContext.AcquireTransactionLockAsync(CanonicalTagDailyReconciliation.LockKey, ct);
+            var now = clock.UtcNow;
+            var today = DateOnly.FromDateTime(now.UtcDateTime);
+            var count = await CanonicalTagDailyReconciliation.RebuildAsync(dbContext, dbContext.CanonicalTagTelemetryEvents,
+                today.AddDays(-89), today.AddDays(1), now, ct);
+            var staleCutoff = now.AddDays(-90);
+            var staleSuggestions = await dbContext.CanonicalTagSuggestions.Where(x => x.Status == "Pending" && x.UpdatedAt < staleCutoff)
+                .ToArrayAsync(ct);
+            foreach (var suggestion in staleSuggestions) suggestion.Status = "Rejected";
+            await dbContext.SaveChangesAsync(ct);
+            return count + staleSuggestions.Length;
+        }, cancellationToken);
+}
+
+internal static class CanonicalTagDailyReconciliation
+{
+    // The same derived bucket may be rebuilt by either the scheduled or manual service.
+    internal const string LockKey = "canonical-tag-daily-reconciliation";
+
+    internal static async Task<int> RebuildAsync(IApplicationDbContext dbContext, IQueryable<CanonicalTagTelemetryEvent> events,
+        DateOnly firstDay, DateOnly untilDay, DateTimeOffset now, CancellationToken cancellationToken)
     {
-        var since = clock.UtcNow.AddDays(-90);
-        var events = await dbContext.CanonicalTagTelemetryEvents.Where(x => x.CreatedAt >= since).ToArrayAsync(cancellationToken);
-        var groups = events.GroupBy(x => new { x.TenantId, x.OwnerUserId, x.ProjectId, x.DefinitionId, Day = DateOnly.FromDateTime(x.CreatedAt.UtcDateTime) }).ToArray();
+        var start = new DateTimeOffset(firstDay.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+        var end = new DateTimeOffset(untilDay.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+        var groups = await events.Where(x => x.CreatedAt >= start && x.CreatedAt < end)
+            .GroupBy(x => new
+            {
+                x.TenantId,
+                x.OwnerUserId,
+                ProjectKey = ProjectContext.IdentityKey(x.ProjectId),
+                x.DefinitionId,
+                Day = DateOnly.FromDateTime(x.CreatedAt.UtcDateTime)
+            })
+            .Select(group => new
+            {
+                group.Key,
+                ProjectId = group.Min(x => x.ProjectId)!,
+                SearchImpressions = group.LongCount(x => x.Kind == CanonicalTagTelemetryKind.SearchImpression),
+                FilterUses = group.LongCount(x => x.Kind == CanonicalTagTelemetryKind.FilterUse),
+                Selections = group.LongCount(x => x.Kind == CanonicalTagTelemetryKind.Selection),
+                Rejections = group.LongCount(x => x.Kind == CanonicalTagTelemetryKind.Rejection),
+                Mismatches = group.LongCount(x => x.Kind == CanonicalTagTelemetryKind.Mismatch)
+            }).ToArrayAsync(cancellationToken);
         foreach (var group in groups)
         {
-            var aggregate = await dbContext.CanonicalTagDailyAggregates.SingleOrDefaultAsync(x => x.TenantId == group.Key.TenantId && x.OwnerUserId == group.Key.OwnerUserId && Memory.Application.ProjectContext.Matches(x.ProjectId, group.Key.ProjectId) && x.DefinitionId == group.Key.DefinitionId && x.Day == group.Key.Day, cancellationToken);
-            var isNew = aggregate is null;
-            aggregate ??= new CanonicalTagDailyAggregate { TenantId = group.Key.TenantId, OwnerUserId = group.Key.OwnerUserId, ProjectId = group.Key.ProjectId, DefinitionId = group.Key.DefinitionId, Day = group.Key.Day };
-            aggregate.SearchImpressions = group.LongCount(x => x.Kind == CanonicalTagTelemetryKind.SearchImpression);
-            aggregate.FilterUses = group.LongCount(x => x.Kind == CanonicalTagTelemetryKind.FilterUse);
-            aggregate.Selections = group.LongCount(x => x.Kind == CanonicalTagTelemetryKind.Selection);
-            aggregate.Rejections = group.LongCount(x => x.Kind == CanonicalTagTelemetryKind.Rejection);
-            aggregate.Mismatches = group.LongCount(x => x.Kind == CanonicalTagTelemetryKind.Mismatch);
-            aggregate.UpdatedAt = clock.UtcNow;
-            if (isNew) await dbContext.CanonicalTagDailyAggregates.AddAsync(aggregate, cancellationToken);
+            var key = group.Key;
+            var rows = await dbContext.CanonicalTagDailyAggregates
+                .Where(x => x.TenantId == key.TenantId && x.OwnerUserId == key.OwnerUserId &&
+                    ProjectContext.IdentityKey(x.ProjectId) == key.ProjectKey && x.DefinitionId == key.DefinitionId && x.Day == key.Day)
+                .OrderBy(x => x.Id).ToArrayAsync(cancellationToken);
+            var aggregate = rows.FirstOrDefault();
+            if (aggregate is null)
+            {
+                aggregate = new CanonicalTagDailyAggregate
+                {
+                    TenantId = key.TenantId,
+                    OwnerUserId = key.OwnerUserId,
+                    ProjectId = group.ProjectId,
+                    DefinitionId = key.DefinitionId,
+                    Day = key.Day
+                };
+                await dbContext.CanonicalTagDailyAggregates.AddAsync(aggregate, cancellationToken);
+            }
+            aggregate.SearchImpressions = group.SearchImpressions;
+            aggregate.FilterUses = group.FilterUses;
+            aggregate.Selections = group.Selections;
+            aggregate.Rejections = group.Rejections;
+            aggregate.Mismatches = group.Mismatches;
+            aggregate.UpdatedAt = now;
+
+            // Historical spellings could have created multiple rows for one logical bucket.
+            // Keep those rows and place the rebuilt counts on the same primary row on every run.
+            foreach (var duplicate in rows.Skip(1))
+            {
+                duplicate.SearchImpressions = 0;
+                duplicate.FilterUses = 0;
+                duplicate.Selections = 0;
+                duplicate.Rejections = 0;
+                duplicate.Mismatches = 0;
+                duplicate.UpdatedAt = now;
+            }
         }
-        var staleCutoff = clock.UtcNow.AddDays(-90);
-        var staleSuggestions = await dbContext.CanonicalTagSuggestions.Where(x => x.Status == "Pending" && x.UpdatedAt < staleCutoff).ToArrayAsync(cancellationToken);
-        foreach (var suggestion in staleSuggestions) suggestion.Status = "Rejected";
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return groups.Length + staleSuggestions.Length;
+        return groups.Length;
     }
 }
