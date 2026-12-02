@@ -200,6 +200,28 @@ public sealed class FileMetadataReadTests
     }
 
     [Fact]
+    public async Task File_tags_use_the_explicit_circuit_account_and_scope_for_get()
+    {
+        var file = File();
+        var account = await DashboardExportAccount.RequireAsync(new TestFileAuthenticationState());
+        var page = new ManagedFileCanonicalTagPage(file.FileId, "team/one", 25, false, []);
+        using var handler = new MetadataHandler(request =>
+        {
+            request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var selected).Should().BeTrue();
+            selected.Should().Be(account);
+            return JsonContent.Create(page);
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        var api = new ContextHubApiClient(http);
+        var result = await api.GetManagedFileCanonicalTagsAsync("team/one", file.FileId, 25, 25, account, default);
+        result.Should().BeEquivalentTo(page);
+        var sent = handler.Requests.Should().ContainSingle().Subject;
+        sent.Method.Should().Be(HttpMethod.Get);
+        sent.Uri.AbsolutePath.Should().Be($"/api/files/{file.FileId:D}/canonical-tags");
+        sent.Uri.Query.Should().Contain("projectId=team%2Fone").And.Contain("limit=25").And.Contain("offset=25");
+    }
+
+    [Fact]
     public async Task Dlp_client_uses_an_explicit_scoped_get_and_preserves_valid_zero_counts()
     {
         var summary = new ManagedFileDlpSummary(0, 0, 0, 0);
@@ -541,6 +563,7 @@ public sealed class FileMetadataReadTests
         await state.LoadAsync("p");
         await state.SelectAsync(file, pin);
         var page = new Files();
+        typeof(Files).GetProperty("Authentication", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(page, new TestFileAuthenticationState());
         typeof(Files).GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(page, state);
         foreach (var handler in new[] { "NextVersionsAsync", "PreviousVersionsAsync" })
         {
@@ -813,6 +836,76 @@ public sealed class FileMetadataReadTests
         html.Should().NotContain(new string('a', 64)).And.NotContain("raw-actor").And.NotContain("raw-purpose");
     }
 
+    [Fact]
+    public async Task File_tags_render_on_demand_and_distinguish_unavailable_from_a_valid_empty_page()
+    {
+        var row = File();
+        var tag = new ManagedFileCanonicalTag(Guid.NewGuid(), Guid.NewGuid(), "Visible fixture label", 3);
+        var authentication = new TestFileAuthenticationState();
+        var account = await DashboardExportAccount.RequireAsync(authentication);
+        var offsets = new List<int>();
+        var api = DisclosureApi(row, (_, args) =>
+        {
+            args.Take(3).Should().Equal("p", row.FileId, 25);
+            args[4].Should().Be(account);
+            var offset = (int)args[3]!;
+            offsets.Add(offset);
+            if (offset > 0) return Task.FromResult<ManagedFileCanonicalTagPage?>(null);
+            return Task.FromResult<ManagedFileCanonicalTagPage?>(new(row.FileId, "P", 0, offsets.Count == 1, offsets.Count == 1 ? [tag] : []));
+        });
+        using var services = await CreatePageServicesAsync(api, authentication);
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            await renderer.MountAsync<Files>(ParameterView.Empty);
+            offsets.Should().BeEmpty();
+            await Click("讀取標籤");
+            renderer.Elements().Should().Contain(element => element.Tag == "li" && element.Text == tag.Name);
+            await Click("下一頁標籤");
+            renderer.Elements().Should().NotContain(element => element.Tag == "li" && element.Text == tag.Name);
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains("目前無法取得檔案標籤"));
+            await Click("讀取標籤");
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains("本頁沒有標籤"));
+            offsets.Should().Equal(0, 25, 0);
+        }
+        finally { await renderer.DisposeRendererAsync(); }
+
+        Task Click(string text) => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text),
+            "onclick", new MouseEventArgs());
+    }
+
+    [Theory]
+    [InlineData("project")]
+    [InlineData("pin")]
+    [InlineData("account")]
+    [InlineData("dispose")]
+    public async Task File_tag_success_cannot_outlive_its_project_latest_version_or_circuit_account(string change)
+    {
+        var file = File();
+        var authentication = new TestFileAuthenticationState();
+        var source = new TaskCompletionSource<ManagedFileCanonicalTagPage?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = DisclosureApi(file, (_, args) =>
+        {
+            entered.TrySetResult((CancellationToken)args[^1]!);
+            return source.Task;
+        });
+        using var state = new FileMetadataReadState(api);
+        await state.LoadAsync("p");
+        var operation = state.ReadCanonicalTagsAsync(authentication);
+        var token = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (change == "project") await state.LoadAsync("other");
+        if (change == "pin") await state.SelectAsync(state.Selected!, file.FileVersionId);
+        if (change == "account") authentication.UserId = Guid.NewGuid();
+        if (change == "dispose") state.Dispose();
+        source.SetResult(new(file.FileId, "p", 0, true, [new(Guid.NewGuid(), Guid.NewGuid(), "Previous scope", 7)]));
+        await operation;
+        state.CanonicalTags.Should().BeNull();
+        state.CanonicalTagsLoading.Should().BeFalse();
+        token.IsCancellationRequested.Should().Be(change != "account");
+        if (change == "pin") state.CanReadCanonicalTags.Should().BeFalse();
+    }
+
     private static IContextHubApiClient DisclosureApi(ManagedFileInventoryResult row, Func<string, object?[], object?> disclosure)
         => Api((method, args) => method switch
         {
@@ -821,7 +914,8 @@ public sealed class FileMetadataReadTests
             nameof(IContextHubApiClient.GetManagedFileVersionAsync) => Task.FromResult<ManagedFileInventoryResult?>(row with { ProjectId = (string)args[0]!, FileVersionId = (Guid)args[2]! }),
             nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([], 25, 0, false)),
             nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
-            nameof(IContextHubApiClient.ReadFileContentMetadataAsync) or nameof(IContextHubApiClient.ReadFileAuditAsync) => disclosure(method, args),
+            nameof(IContextHubApiClient.ReadFileContentMetadataAsync) or nameof(IContextHubApiClient.ReadFileAuditAsync)
+                or nameof(IContextHubApiClient.GetManagedFileCanonicalTagsAsync) => disclosure(method, args),
             _ => null
         });
 

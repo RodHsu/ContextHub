@@ -29,6 +29,9 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromResult<ManagedFileMetadataPage?>(null);
     Task<ManagedFileInventoryResult?> GetManagedFileVersionAsync(string projectId, Guid fileId, Guid versionId, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileInventoryResult?>(null);
+    Task<ManagedFileCanonicalTagPage?> GetManagedFileCanonicalTagsAsync(string projectId, Guid fileId, int limit, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<ManagedFileCanonicalTagPage?>(null);
     Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken);
     Task<SecretManagementExpiry?> GetSecretManagementExpiryAsync(string projectId, Guid secretId, CancellationToken ct)
         => Task.FromResult<SecretManagementExpiry?>(null);
@@ -264,6 +267,17 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
     public Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, CancellationToken cancellationToken)
         => GetOptionalTelemetryAsync<ManagedFileInventoryResult>(FileMetadataUrl($"/api/files/{fileId:D}", projectId), cancellationToken, preserveFailureStatusCode: true);
+
+    public async Task<ManagedFileCanonicalTagPage?> GetManagedFileCanonicalTagsAsync(string projectId, Guid fileId, int limit, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        using var message = new HttpRequestMessage(HttpMethod.Get, FileMetadataUrl($"/api/files/{fileId:D}/canonical-tags", projectId, limit, offset));
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.NotImplemented) return null;
+        return await ReadRequiredAsync<ManagedFileCanonicalTagPage>(response, cancellationToken, FailureStatus.Direct);
+    }
 
     public Task<ManagedFileMetadataPage?> GetManagedFileVersionsAsync(string projectId, Guid fileId, int limit, int offset, CancellationToken cancellationToken)
         => GetOptionalTelemetryAsync<ManagedFileMetadataPage>(FileMetadataUrl($"/api/files/{fileId:D}/versions", projectId, limit, offset), cancellationToken, preserveFailureStatusCode: true);

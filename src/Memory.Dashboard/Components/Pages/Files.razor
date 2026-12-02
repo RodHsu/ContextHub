@@ -2,6 +2,7 @@
 @implements IAsyncDisposable
 @inject IContextHubApiClient ApiClient
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
+@inject AuthenticationStateProvider Authentication
 
 <PageTitle>Context Hub | 受管檔案</PageTitle>
 
@@ -186,6 +187,31 @@
                                         <p role="status">版本歷史未知：目前服務未提供此讀取功能。</p>
                                     }
                                 </section>
+                                @if (_state.CanReadCanonicalTags)
+                                {
+                                    <section class="file-version-panel" aria-label="目前檔案標籤">
+                                        <div class="subpanel-title">目前檔案標籤</div>
+                                        <button type="button" class="ghost-button" disabled="@_state.CanonicalTagsLoading"
+                                                @onclick="() => _state.ReadCanonicalTagsAsync(Authentication)">讀取標籤</button>
+                                        <p role="status">@(_state.CanonicalTagsLoading ? "正在讀取檔案標籤…" :
+                                            _state.CanonicalTagsError ?? (_state.CanonicalTags is { Items.Count: 0 } ? "本頁沒有標籤。" : null))</p>
+                                        @if (_state.CanonicalTags is { Items.Count: > 0 } tagPage)
+                                        {
+                                            <ul aria-label="本頁檔案標籤">
+                                                @foreach (var tag in tagPage.Items)
+                                                {
+                                                    <li @key="tag.BindingId">@tag.Name</li>
+                                                }
+                                            </ul>
+                                        }
+                                        <nav class="file-pagination" aria-label="檔案標籤分頁">
+                                            <button type="button" class="ghost-button" disabled="@(_state.CanonicalTags is not { Offset: > 0 })"
+                                                    @onclick="PreviousCanonicalTagsAsync">上一頁標籤</button>
+                                            <button type="button" class="ghost-button" disabled="@(!CanReadNextCanonicalTags)"
+                                                    @onclick="NextCanonicalTagsAsync">下一頁標籤</button>
+                                        </nav>
+                                    </section>
+                                }
                                 <section class="file-version-panel" aria-label="受下載權限保護的大小與雜湊">
                                     <div class="subpanel-title">大小與 SHA-256</div>
                                     <p>僅在目前版本的下載權限、用途與 DLP 條件通過後顯示；基本資訊權限不會取得這些值。</p>
@@ -269,6 +295,15 @@
 </PageViewport>
 
 @code {
+    private bool CanReadNextCanonicalTags => _state.CanonicalTags is { HasMore: true } page &&
+        page.Offset <= FileMetadataReadState.MaxCanonicalTagOffset - FileMetadataReadState.PageSize;
+
+    private Task PreviousCanonicalTagsAsync() => _state.CanonicalTags is { Offset: > 0 } page
+        ? _state.ReadCanonicalTagsAsync(Authentication, Math.Max(0, page.Offset - FileMetadataReadState.PageSize)) : Task.CompletedTask;
+
+    private Task NextCanonicalTagsAsync() => CanReadNextCanonicalTags && _state.CanonicalTags is { } page
+        ? _state.ReadCanonicalTagsAsync(Authentication, page.Offset + FileMetadataReadState.PageSize) : Task.CompletedTask;
+
     private static readonly IReadOnlyList<DomainSurfaceLink> FileLinks =
     [
         new("受管檔案", "/files", "FileAsset、DLP、quarantine 與 effective rights"),
@@ -302,12 +337,20 @@
     protected override async Task OnInitializedAsync()
     {
         _state = new FileMetadataReadState(ApiClient);
+        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
         var settings = await RuntimeSettingsAccessor.GetCurrentAsync(_cts.Token);
         _projectId = settings.Behavior.DefaultProjectId;
         var projects = await ApiClient.GetProjectInformationProjectsAsync(false, _cts.Token);
         _projectIds = projects.Select(x => x.Information.ProjectId).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToArray();
         await LoadAsync();
     }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> authenticationState)
+        => _ = InvokeAsync(() =>
+        {
+            _state.ClearCanonicalTags();
+            StateHasChanged();
+        });
 
     private async Task ChangeProjectAsync(string projectId)
     {
@@ -357,6 +400,7 @@
 
     public ValueTask DisposeAsync()
     {
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
         _state?.Dispose();
         _cts.Cancel();
         _cts.Dispose();

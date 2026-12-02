@@ -1,17 +1,20 @@
 using System.Net;
 using Memory.Application;
 using Memory.Domain;
+using Microsoft.AspNetCore.Components.Authorization;
 
 namespace Memory.Dashboard.Services;
 
 public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposable
 {
     public const int PageSize = 25;
+    public const int MaxCanonicalTagOffset = 10_000;
     private CancellationTokenSource? _pageRequest;
     private CancellationTokenSource? _dlpSummaryRequest;
     private CancellationTokenSource? _selectionRequest;
     private CancellationTokenSource? _contentRequest;
     private CancellationTokenSource? _auditRequest;
+    private CancellationTokenSource? _tagRequest;
     private bool _disposed;
     public string ProjectId { get; private set; } = string.Empty;
     public IReadOnlyList<ManagedFileInventoryResult> Files { get; private set; } = [];
@@ -41,6 +44,50 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
     public bool AuditLoading { get; private set; }
     public string? ContentError { get; private set; }
     public string? AuditError { get; private set; }
+    public ManagedFileCanonicalTagPage? CanonicalTags { get; private set; }
+    public bool CanonicalTagsLoading { get; private set; }
+    public string? CanonicalTagsError { get; private set; }
+    public bool CanReadCanonicalTags => !Legacy && !PinnedVersion && !SelectionLoading && !DetailUnavailable &&
+        SelectionError is null && Version is { Lifecycle: FileVersionLifecycle.Ready, Classification: FileClassification.Normal, NeedsRescan: false };
+
+    public async Task ReadCanonicalTagsAsync(AuthenticationStateProvider authentication, int offset = 0)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (offset is < 0 or > MaxCanonicalTagOffset) throw new ArgumentOutOfRangeException(nameof(offset));
+        if (!CanReadCanonicalTags || Version is not { } version) return;
+
+        ClearCanonicalTags();
+        var request = _tagRequest = new();
+        var token = request.Token;
+        var project = ProjectId;
+        var selection = _selectionRequest;
+        CanonicalTagsLoading = true;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(authentication);
+            if (!CurrentDisclosure(request, _tagRequest, selection, project, version)) return;
+            var page = await api.GetManagedFileCanonicalTagsAsync(project, version.FileId, PageSize, offset, account, token);
+            if (!CurrentDisclosure(request, _tagRequest, selection, project, version)) return;
+            await account.EnsureCurrentAsync(authentication);
+            if (!CurrentDisclosure(request, _tagRequest, selection, project, version)) return;
+            if (page is null || page.FileId != version.FileId || !ProjectContext.Matches(page.ProjectId, project) ||
+                page.Offset != offset || page.Items is null || page.Items.Count > PageSize)
+                CanonicalTagsError = "目前無法取得檔案標籤。";
+            else
+                CanonicalTags = page;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (CurrentDisclosure(request, _tagRequest, selection, project, version))
+                CanonicalTagsError = "標籤讀取未完成，請重試。";
+        }
+        finally
+        {
+            if (CurrentDisclosure(request, _tagRequest, selection, project, version))
+                CanonicalTagsLoading = false;
+        }
+    }
 
     public async Task ReadContentMetadataAsync(string purpose)
     {
@@ -283,6 +330,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
 
     private void ClearSelection()
     {
+        ClearCanonicalTags();
         Cancel(ref _contentRequest);
         Cancel(ref _auditRequest);
         ContentMetadata = null; Audit = null;
@@ -296,6 +344,14 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         SelectionLoading = DetailUnavailable = PinnedVersion = false;
         VersionsOffset = 0;
         RequestedVersionId = null;
+    }
+
+    internal void ClearCanonicalTags()
+    {
+        Cancel(ref _tagRequest);
+        CanonicalTags = null;
+        CanonicalTagsError = null;
+        CanonicalTagsLoading = false;
     }
 
     private static void Cancel(ref CancellationTokenSource? request)
