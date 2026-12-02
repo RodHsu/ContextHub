@@ -784,27 +784,13 @@ public sealed class ManagedObjectReconciliationService(
     IClock clock,
     IOptions<ManagedTransferOptions> options) : IManagedObjectReconciliationService
 {
+    internal const int ExpiryPageSize = 128;
+
     public async Task<ManagedObjectReconciliationResult> RunAsync(CancellationToken cancellationToken)
     {
         var now = clock.UtcNow;
         // Provider failures must not postpone transfer expiry in the database.
-        var expiredSessions = await dbContext.ManagedTransferSessions
-            .Where(x => x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now)
-            .Select(x => x.Id)
-            .ToArrayAsync(cancellationToken);
-        foreach (var sessionId in expiredSessions)
-        {
-            await dbContext.ExecuteInTransactionAsync(async ct =>
-            {
-                await dbContext.AcquireTransactionLockAsync(ManagedTransferService.SessionLockKey(sessionId), ct);
-                return await dbContext.ManagedTransferSessions
-                    .Where(x => x.Id == sessionId && x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now)
-                    .ExecuteUpdateAsync(update => update
-                        .SetProperty(x => x.State, ManagedTransferSessionState.Expired)
-                        .SetProperty(x => x.Revision, x => x.Revision + 1)
-                        .SetProperty(x => x.UpdatedAt, now), ct);
-            }, cancellationToken);
-        }
+        await ExpireDueSessionsAsync(now, cancellationToken);
 
         var reclaimStagedObjects = options.Value.LegacyPhysicalReclamationEnabled;
         var candidates = await dbContext.ManagedObjects.Include(x => x.Chunks)
@@ -829,6 +815,39 @@ public sealed class ManagedObjectReconciliationService(
         }
         await dbContext.SaveChangesAsync(cancellationToken);
         return new ManagedObjectReconciliationResult(orphaned, missing, candidates.Length);
+    }
+
+    private async Task ExpireDueSessionsAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var due = dbContext.ManagedTransferSessions
+            .Where(x => x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now);
+        var upper = await due.OrderByDescending(x => x.Id)
+            .Select(x => (Guid?)x.Id).FirstOrDefaultAsync(cancellationToken);
+        if (upper is not Guid lastId) return;
+
+        var candidates = due.Where(x => x.Id.CompareTo(lastId) <= 0);
+        Guid? cursor = null;
+        while (true)
+        {
+            var remaining = cursor is Guid after ? candidates.Where(x => x.Id.CompareTo(after) > 0) : candidates;
+            var page = await remaining.OrderBy(x => x.Id).Select(x => x.Id)
+                .Take(ExpiryPageSize).ToArrayAsync(cancellationToken);
+            foreach (var sessionId in page)
+            {
+                await dbContext.ExecuteInTransactionAsync(async ct =>
+                {
+                    await dbContext.AcquireTransactionLockAsync(ManagedTransferService.SessionLockKey(sessionId), ct);
+                    return await due.Where(x => x.Id == sessionId)
+                        .ExecuteUpdateAsync(update => update
+                            .SetProperty(x => x.State, ManagedTransferSessionState.Expired)
+                            .SetProperty(x => x.Revision, x => x.Revision + 1)
+                            .SetProperty(x => x.UpdatedAt, now), ct);
+                }, cancellationToken);
+            }
+
+            if (page.Length < ExpiryPageSize) return;
+            cursor = page[^1];
+        }
     }
 
     private Task<bool> MarkMissingAsync(Guid objectId, DateTimeOffset now, CancellationToken cancellationToken)
