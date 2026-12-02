@@ -327,19 +327,36 @@ public sealed class ManagedObjectReconciliationHostedService(
         {
             try
             {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                var result = await scope.ServiceProvider.GetRequiredService<IManagedObjectReconciliationService>().RunAsync(stoppingToken);
-                logger.LogInformation("Managed object reconciliation checked {Checked}; orphaned {Orphaned}; missing {Missing}.", result.Checked, result.Orphaned, result.Missing);
+                await ReconcileOnceAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 return;
             }
-            catch (Exception exception)
-            {
-                logger.LogError(exception, "Managed object reconciliation failed closed.");
-            }
         }
+    }
+
+    internal async Task ReconcileOnceAsync(CancellationToken stoppingToken)
+    {
+        ManagedObjectReconciliationResult result;
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            result = await scope.ServiceProvider.GetRequiredService<IManagedObjectReconciliationService>().RunAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // Provider exceptions can contain private paths and provider connection details.
+            logger.LogError("Managed object reconciliation failed closed. Outcome: {Outcome}.", "Failed");
+            return;
+        }
+
+        logger.LogInformation("Managed object reconciliation checked {Checked}; orphaned {Orphaned}; missing {Missing}. Outcome: {Outcome}.",
+            result.Checked, result.Orphaned, result.Missing, "Succeeded");
     }
 }
 
