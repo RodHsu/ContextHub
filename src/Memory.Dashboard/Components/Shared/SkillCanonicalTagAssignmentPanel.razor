@@ -1,6 +1,7 @@
 @using System.Net
 @implements IDisposable
 @inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
 
 @if (_wasAvailable)
 {
@@ -50,6 +51,7 @@
 @code {
     [Parameter, EditorRequired] public Guid SkillId { get; set; }
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public DashboardExportAccount Account { get; set; } = default!;
     [Parameter] public EventCallback OnAssigned { get; set; }
 
     private const int PageSize = 25;
@@ -61,6 +63,7 @@
     private string _search = string.Empty;
     private string _activeSearch = string.Empty;
     private string _notice = string.Empty;
+    private DashboardExportAccount _account = default!;
     private bool _wasAvailable;
     private bool _loading;
     private bool _saving;
@@ -70,23 +73,31 @@
     private string StatusMessage => _saving ? "正在處理標籤綁定。" : _loading ? "正在讀取可綁定的標籤。" :
         _notice.Length > 0 ? _notice : _page is { Items.Count: 0 } ? "目前沒有符合條件的標籤。" : string.Empty;
 
-    protected override Task OnInitializedAsync() => ReadCandidatesAsync(0);
+    protected override Task OnInitializedAsync()
+    {
+        _account = Account;
+        return ReadCandidatesAsync(0);
+    }
 
     private async Task ReadCandidatesAsync(int offset, bool keepNotice = false)
     {
-        if (_disposed || !CanChoose) return;
+        if (_disposed || Account != _account || !CanChoose) return;
 
         if (!keepNotice)
             _notice = string.Empty;
         if (offset == 0)
             _activeSearch = _search.Trim();
         var token = _lifetime.Token;
+        var account = _account;
         _loading = true;
         _selectedId = Guid.Empty;
         try
         {
-            var page = await ApiClient.GetSkillCanonicalTagCandidatesAsync(SkillId, ProjectId, _activeSearch, offset, PageSize, token);
-            if (_disposed) return;
+            await account.EnsureCurrentAsync(Authentication);
+            if (_disposed || Account != account) return;
+            var page = await ApiClient.GetSkillCanonicalTagCandidatesAsync(SkillId, ProjectId, _activeSearch, offset, PageSize, account, token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (_disposed || Account != account) return;
 
             _page = page is { Items: not null } && page.SkillId == SkillId && page.Offset == offset &&
                 ProjectContext.Matches(page.ProjectId, ProjectId) ? page : null;
@@ -95,6 +106,7 @@
                 _notice = "目前無法讀取可綁定的標籤。";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (UnauthorizedAccessException) { ClearAccountState(); }
         catch (Exception)
         {
             if (!_disposed)
@@ -112,7 +124,7 @@
 
     private async Task AssignAsync()
     {
-        if (_disposed || _saving || _loading) return;
+        if (_disposed || Account != _account || _saving || _loading) return;
 
         var request = _pending;
         if (request is null)
@@ -125,13 +137,17 @@
         }
 
         var token = _lifetime.Token;
+        var account = _account;
         var confirmed = false;
         var refresh = false;
         _saving = true;
         try
         {
-            var receipt = await ApiClient.AssignSkillCanonicalTagAsync(request, token);
-            if (_disposed) return;
+            await account.EnsureCurrentAsync(Authentication);
+            if (_disposed || Account != account) return;
+            var receipt = await ApiClient.AssignSkillCanonicalTagAsync(request, account, token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (_disposed || Account != account) return;
 
             confirmed = receipt.ReceiptId != Guid.Empty && receipt.BindingId != Guid.Empty && receipt.SkillId == request.SkillId &&
                 receipt.DefinitionId == request.DefinitionId && ProjectContext.Matches(receipt.ProjectId, request.ProjectId) &&
@@ -144,6 +160,7 @@
                 refresh = true;
             }
         }
+        catch (UnauthorizedAccessException) { ClearAccountState(); }
         catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest or
             HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
         {
@@ -167,6 +184,15 @@
         if (confirmed)
             await OnAssigned.InvokeAsync();
         await ReadCandidatesAsync(0, keepNotice: true);
+    }
+
+    private void ClearAccountState()
+    {
+        _page = null;
+        _pending = null;
+        _selectedId = Guid.Empty;
+        _wasAvailable = false;
+        _notice = string.Empty;
     }
 
     public void Dispose()

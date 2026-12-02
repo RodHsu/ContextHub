@@ -1,5 +1,6 @@
 @implements IDisposable
 @inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
 @using System.Net
 
 <section class="panel" aria-label="Canonical tag 綁定">
@@ -92,9 +93,9 @@
         {
             <button type="button" class="ghost-button" disabled="@(_operation is not null)" @onclick="SendBindingOperationAsync">重試原請求</button>
         }
-        @if (_project.Length > 0)
+        @if (_project.Length > 0 && _account is { } account)
         {
-            <SkillCanonicalTagAssignmentPanel @key="(SkillId, _project)" SkillId="@SkillId" ProjectId="@_project"
+            <SkillCanonicalTagAssignmentPanel @key="(SkillId, _project, account)" SkillId="@SkillId" ProjectId="@_project" Account="@account"
                                               OnAssigned="() => ReadPageAsync(0)" />
         }
     }
@@ -109,6 +110,7 @@
     private readonly CancellationTokenSource _lifetime = new();
     private CancellationTokenSource? _request;
     private CancellationTokenSource? _operation;
+    private DashboardExportAccount? _account;
     private IReadOnlyList<ProjectInformationResult> _projects = [];
     private SkillCanonicalTagBindingsResult? _page;
     private RestorableSkillCanonicalTags? _history;
@@ -122,15 +124,23 @@
     private bool _loadingPage;
     private bool _disposed;
 
-    private bool CanChangeBinding => !_disposed && !_loadingPage && _history is not null && _pendingOperation is null && _operation is null;
+    private bool CanChangeBinding => !_disposed && _account is not null && !_loadingPage && _history is not null &&
+        _pendingOperation is null && _operation is null;
 
     protected override async Task OnInitializedAsync()
     {
+        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
         var token = _lifetime.Token;
         try
         {
-            var projects = await ApiClient.GetProjectInformationProjectsAsync(false, token);
-            if (!_disposed)
+            var account = await DashboardExportAccount.RequireAsync(Authentication);
+            if (_disposed) return;
+            _account = account;
+            await account.EnsureCurrentAsync(Authentication);
+            if (_disposed || _account != account) return;
+            var projects = await ApiClient.GetProjectInformationProjectsAsync(false, account, token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (!_disposed && _account == account)
             {
                 _projects = projects.Select(item => item.Information with { ProjectId = item.Information.ProjectId.Trim() })
                     .Where(IsOrdinaryProject)
@@ -138,8 +148,40 @@
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (UnauthorizedAccessException) { InvalidateAccount(); }
         catch (Exception) { _projects = []; }
         finally { _loadingProjects = false; }
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
+        => _ = InvokeAsync(async () =>
+        {
+            if (_disposed || _account is not { } account) return;
+            try
+            {
+                if (DashboardExportAccount.Require((await state).User) == account) return;
+            }
+            catch (Exception) { }
+            if (!_disposed && _account == account)
+            {
+                InvalidateAccount();
+                StateHasChanged();
+            }
+        });
+
+    private void InvalidateAccount()
+    {
+        if (_disposed) return;
+        _account = null;
+        CancelRequest();
+        ResetBindingOperation();
+        _project = string.Empty;
+        _projects = [];
+        _page = null;
+        _history = null;
+        _loadingProjects = false;
+        _loadingPage = false;
+        _operationNotice = "登入身分已變更，請重新開啟技能詳情。";
     }
 
     protected override Task OnParametersSetAsync()
@@ -173,7 +215,8 @@
         _page = null;
         _history = null;
         _loadingPage = false;
-        if (_disposed || _project.Length == 0 || offset is < 0 or > MaxOffset || historyOffset is < 0 or > MaxOffset) return;
+        if (_disposed || _account is not { } account || _project.Length == 0 ||
+            offset is < 0 or > MaxOffset || historyOffset is < 0 or > MaxOffset) return;
 
         var project = _project;
         var skill = SkillId;
@@ -182,9 +225,12 @@
         _loadingPage = true;
         try
         {
-            var historyRead = ReadHistoryAsync(skill, project, historyOffset, token);
-            var pageRead = ApiClient.GetSkillCanonicalTagsAsync(skill, project, offset, PageSize, token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (!IsCurrent(request, skill, project, offset)) return;
+            var historyRead = ReadHistoryAsync(skill, project, historyOffset, account, token);
+            var pageRead = ApiClient.GetSkillCanonicalTagsAsync(skill, project, offset, PageSize, account, token);
             await Task.WhenAll(pageRead, historyRead);
+            await account.EnsureCurrentAsync(Authentication);
             var page = await pageRead;
             if (IsCurrent(request, skill, project, offset) &&
                 page is { Items: not null } && page.SkillId == skill && page.Offset == offset &&
@@ -200,6 +246,7 @@
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (UnauthorizedAccessException) { InvalidateAccount(); }
         catch (Exception) { }
         finally
         {
@@ -212,10 +259,12 @@
         }
     }
 
-    private async Task<RestorableSkillCanonicalTags?> ReadHistoryAsync(Guid skill, string project, int offset, CancellationToken token)
+    private async Task<RestorableSkillCanonicalTags?> ReadHistoryAsync(
+        Guid skill, string project, int offset, DashboardExportAccount account, CancellationToken token)
     {
-        try { return await ApiClient.GetRestorableSkillCanonicalTagsAsync(skill, project, offset, PageSize, token); }
+        try { return await ApiClient.GetRestorableSkillCanonicalTagsAsync(skill, project, offset, PageSize, account, token); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
+        catch (UnauthorizedAccessException) { throw; }
         catch (Exception) { return null; }
     }
 
@@ -233,7 +282,7 @@
     private async Task SendBindingOperationAsync()
     {
         var request = _pendingOperation;
-        if (_disposed || _operation is not null || request is null) return;
+        if (_disposed || _account is not { } account || _operation is not null || request is null) return;
 
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _operation = operation;
@@ -241,7 +290,10 @@
         var refresh = false;
         try
         {
-            var result = await ApiClient.ApplySkillCanonicalTagBindingAsync(request, operation.Token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (!ReferenceEquals(_operation, operation)) return;
+            var result = await ApiClient.ApplySkillCanonicalTagBindingAsync(request, account, operation.Token);
+            await account.EnsureCurrentAsync(Authentication);
             if (!ReferenceEquals(_operation, operation)) return;
 
             refresh = result.ReceiptId != Guid.Empty && result.SkillId == request.SkillId &&
@@ -260,6 +312,7 @@
                 _operationNotice = "暫時無法確認結果，可以重試原請求。";
             }
         }
+        catch (UnauthorizedAccessException) { InvalidateAccount(); }
         catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest or
             HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
         {
@@ -313,6 +366,7 @@
     {
         if (_disposed) return;
         _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
         CancelRequest();
         ResetBindingOperation();
         _lifetime.Cancel();

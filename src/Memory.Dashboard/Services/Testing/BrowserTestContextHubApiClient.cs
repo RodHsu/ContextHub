@@ -859,6 +859,10 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
             ? _projectInformation
             : null);
 
+    public Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(
+        bool includeInactive, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetProjectInformationProjectsAsync(includeInactive, cancellationToken);
+
     public Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(bool includeInactive, CancellationToken cancellationToken)
     {
         IReadOnlyList<ProjectInformationListItem> projects =
