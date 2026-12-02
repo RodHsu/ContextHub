@@ -75,6 +75,29 @@ public sealed record ManagedChunkWriteRequest(
 
 public sealed record ManagedTransferMutationResult(Guid SessionId, long Revision, long BytesTransferred, bool Replayed);
 
+public sealed record ManagedUploadStatusRequest(
+    Guid SessionId,
+    string Capability,
+    int? AfterChunkIndex = null,
+    int Limit = 64,
+    long? ExpectedRevision = null);
+
+public sealed record ManagedUploadStatusResult(
+    Guid SessionId,
+    string State,
+    long Revision,
+    long UsedBytes,
+    long TotalBytes,
+    DateTimeOffset ExpiresAt,
+    IReadOnlyList<int> CommittedChunkIndexes,
+    int? NextAfterChunkIndex,
+    string? PlaintextSha256);
+
+public sealed class ManagedUploadStatusRevisionChangedException : Exception
+{
+    public ManagedUploadStatusRevisionChangedException() : base("The upload revision changed. Request the first status page again.") { }
+}
+
 public sealed record ManagedRangeReadRequest(
     Guid SessionId,
     string Capability,
@@ -130,6 +153,7 @@ public interface IManagedTransferService
 {
     Task<ManagedTransferSessionResult> CreateUploadAsync(CreateManagedUploadRequest request, CancellationToken cancellationToken);
     Task<ManagedTransferSessionResult> CreateDownloadAsync(CreateManagedDownloadRequest request, CancellationToken cancellationToken);
+    Task<ManagedUploadStatusResult> GetUploadStatusAsync(ManagedUploadStatusRequest request, CancellationToken cancellationToken);
     Task<ManagedTransferMutationResult> UploadChunkAsync(ManagedChunkWriteRequest request, CancellationToken cancellationToken);
     Task<ManagedTransferMutationResult> CompleteUploadAsync(Guid sessionId, string capability, long expectedRevision, string requestId, CancellationToken cancellationToken);
     Task<long> CopyRangeAsync(ManagedRangeReadRequest request, Stream destination, CancellationToken cancellationToken);
@@ -249,6 +273,62 @@ public sealed class ManagedTransferService(
         {
             throw new InvalidOperationException("Managed object is not available for transfer.");
         }
+    }
+
+    public Task<ManagedUploadStatusResult> GetUploadStatusAsync(ManagedUploadStatusRequest request, CancellationToken cancellationToken)
+    {
+        if (request.Limit is < 1 or > 128 || request.AfterChunkIndex is < 0 || request.ExpectedRevision is <= 0 ||
+            (request.AfterChunkIndex.HasValue && !request.ExpectedRevision.HasValue))
+        {
+            throw new ArgumentException("Provide a limit from 1 to 128 and a nonnegative chunk cursor with its positive revision.");
+        }
+
+        return dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            var provisional = await LoadSessionAsync(request.SessionId, request.Capability, ManagedTransferOperation.Upload,
+                null, ct, track: false, includeChunks: false);
+
+            // Upload, revocation and expiry use this same session lock. Protect the object
+            // while checking its state and reading the matching page of committed chunk rows.
+            await dbContext.AcquireSharedTransactionLockAsync(SessionLockKey(request.SessionId), ct);
+            await ManagedObjectLifecycle.LockSharedAsync(dbContext, provisional.ManagedObjectId, ct);
+            var session = await LoadSessionAsync(request.SessionId, request.Capability, ManagedTransferOperation.Upload,
+                null, ct, track: false, includeChunks: false);
+            var managedObject = session.ManagedObject!;
+            var completed = session.State == ManagedTransferSessionState.Completed;
+            var requiredState = completed ? ManagedObjectState.Ready : ManagedObjectState.Staged;
+            if (session.ManagedObjectId != provisional.ManagedObjectId ||
+                !await ManagedObjectLifecycle.Unclaimed(dbContext).AnyAsync(item =>
+                    item.Id == session.ManagedObjectId && item.TenantId == session.TenantId &&
+                    item.OwnerUserId == session.OwnerUserId && ProjectContext.Matches(item.ProjectId, session.ProjectId) &&
+                    item.SecurityDomain == ManagedObjectSecurityDomain.ManagedFile && item.State == requiredState &&
+                    item.EncryptionGeneration == session.EncryptionGeneration, ct))
+            {
+                throw new UnauthorizedAccessException("Upload status is unavailable.");
+            }
+
+            var checksum = completed ? managedObject.PlaintextSha256 : null;
+            if (completed && (session.UsedBytes != managedObject.PlaintextLength ||
+                              checksum is not { Length: 64 } || !checksum.All(Uri.IsHexDigit)))
+            {
+                throw new UnauthorizedAccessException("Upload status is unavailable.");
+            }
+
+            if (request.ExpectedRevision is { } expectedRevision && session.Revision != expectedRevision)
+                throw new ManagedUploadStatusRevisionChangedException();
+
+            var after = request.AfterChunkIndex ?? -1;
+            var indexes = await dbContext.ManagedObjectChunks.AsNoTracking()
+                .Where(chunk => chunk.ManagedObjectId == managedObject.Id && chunk.ChunkIndex > after)
+                .OrderBy(chunk => chunk.ChunkIndex)
+                .Select(chunk => chunk.ChunkIndex)
+                .Take(request.Limit + 1)
+                .ToArrayAsync(ct);
+            var hasMore = indexes.Length > request.Limit;
+            var page = hasMore ? indexes[..request.Limit] : indexes;
+            return new ManagedUploadStatusResult(session.Id, session.State.ToString(), session.Revision, session.UsedBytes,
+                managedObject.PlaintextLength, session.ExpiresAt, page, hasMore ? page[^1] : null, checksum?.ToLowerInvariant());
+        }, cancellationToken);
     }
 
     public async Task<ManagedTransferMutationResult> UploadChunkAsync(ManagedChunkWriteRequest request, CancellationToken cancellationToken)

@@ -18,6 +18,7 @@ This is Managed Processing Encryption: TLS terminates at ContextHub, authorizati
 The REST-only binary path is rooted at `/api/transfers`:
 
 - `POST /api/transfers/uploads` creates a staged object and upload capability.
+- `GET /api/transfers/{sessionId}/status` reads upload progress and committed chunk indexes under the original capability.
 - `PUT /api/transfers/{sessionId}/chunks/{chunkIndex}` accepts one exact bounded chunk. Required headers are `X-ContextHub-Capability`, `X-Transfer-Revision`, `X-Request-Id`, and `X-Content-SHA256`.
 - `POST /api/transfers/{sessionId}/complete` atomically finalizes a complete chunk set.
 - `POST /api/transfers/downloads` creates a range-limited download capability for a ready logical object.
@@ -29,6 +30,14 @@ Before a range response begins, a storage outage returns `503 StorageUnavailable
 Capabilities are random bearer values; only SHA-256 hashes are persisted. The stored binding includes tenant, owner/actor, project, optional agent/execution, logical object, operation, purpose, expiry, revision, encryption generation, byte limit, sustained byte-rate limit, and concurrency limit. A bounded first-chunk/range burst is allowed, after which the persisted session rate is enforced. Database advisory locking serializes each session. Foreign, expired, revoked, stale-revision, over-limit, and mutated-replay requests fail closed.
 
 An exact retry of a committed upload chunk or completion uses the original request ID and expected revision. It returns the committed operation's revision and byte count with `replayed=true`, including after upload completion, while the original capability is still authorized and unexpired. A new upload operation requires an active session and the current revision. Download range request IDs remain single-use.
+
+### Upload progress and recovery
+
+An authenticated client that still holds the original upload capability can call `GET /api/transfers/{sessionId}/status?limit=64` with the `X-ContextHub-Capability` header. The response is uncacheable and contains `sessionId`, `state` (`Active` or `Completed`), `revision`, `usedBytes`, `totalBytes`, `expiresAt`, `committedChunkIndexes`, `nextAfterChunkIndex`, and `plaintextSha256`. The digest is null during upload. A completed Ready object returns the SHA-256 recorded at upload completion. This is the recorded result of completion, independent of any later ciphertext audit.
+
+The server returns committed indexes in ascending order. The default limit is 64 and the maximum is 128. When another page is available, pass its `nextAfterChunkIndex` as `afterChunkIndex` along with the first page's `revision` as `expectedRevision`. If the revision changes between pages, the response is `409 UploadStatusRevisionChanged`. Restart from the first page to assemble a single-revision view. Session expiry, revocation, and unavailable or reclaimed objects yield an empty 404. This read consumes no transfer quota and exposes no capability, internal object ID, or provider information.
+
+Use the returned revision for a new chunk operation and keep each original request identity for exact retry. An unknown upload initialization result cannot be recovered through this endpoint if the initialization response carrying the session ID and capability was lost.
 
 ### Logical FileVersion download initialization
 
@@ -42,7 +51,7 @@ The Application use case resolves the internal object from the exact version und
 
 The response contains `fileId`, `fileVersionId`, `sessionId`, `capabilityId`, the newly issued `capability`, `operation`, `revision`, `chunkBytes`, `maxBytes`, `expiresAt`, and the ContextHub-owned `resourcePath`. It omits the internal object reference, encryption generation, storage locator, content hash and access-audit details. Byte limits are returned only after download authorization, following the existing transfer contract; this does not establish a general metadata size/hash reader policy. Responses use `Cache-Control: no-store`; clients must keep bearer material out of chat, telemetry and logs. The capability is used only with the existing authenticated content/range endpoint and its revision/request headers.
 
-Initial download creation retains the existing semantics: its request identity is recorded on a new session, but repeating initialization creates a different session and bearer. A lost initialization response is an unknown outcome; clients must not automatically replay it or claim recovery of the original bearer. This endpoint does not implement session status/recovery or terminal integrity receipts.
+Initial download creation records its request identity on a new session. Repeating initialization creates a different session and bearer, so treat a lost response as an unknown outcome. Upload recovery applies to upload sessions with their original capabilities.
 
 Migration `062_managed_download_file_version_pin.sql` saves the validated FileVersion ID on new download sessions. Before each range sends bytes, the server rechecks the object, exact version, file lifecycle, classification, rescan state, purpose and effective download right, in addition to the existing capability checks. A missing or inaccessible pin is rejected. Earlier sessions without a pin still work for unlinked managed objects. Once an object has any linked FileVersion, an unpinned session must be replaced with an authorized version-pinned session. The check applies to new range requests. It does not interrupt a stream after bytes have started or establish Production acceptance.
 
