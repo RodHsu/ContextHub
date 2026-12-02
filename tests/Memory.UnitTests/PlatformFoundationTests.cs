@@ -68,11 +68,26 @@ public sealed class PlatformFoundationTests
         var revision = new SecurityRevisionVector(1, 1, 1, 1);
         var deniedRequest = Request(["read"], [], [Rule("target", "read", AuthorizationEffect.Deny, "old")], revisions: revision);
         var allowedRequest = Request(["read"], [], [Rule("target", "read", AuthorizationEffect.Allow, "new")], revisions: revision);
+        var equivalentRequest = allowedRequest with { ProjectId = " TARGET " };
+        var unrelatedRequest = deniedRequest with { ProjectId = "target-other" };
+        var unrelated = evaluator.Evaluate(unrelatedRequest);
 
         evaluator.Evaluate(deniedRequest).Decisions.Single().Allowed.Should().BeFalse();
+        var equivalent = evaluator.Evaluate(deniedRequest with { ProjectId = "TARGET" });
+        equivalent.ProjectId.Should().Be("TARGET");
+        equivalent.Decisions.Single().Allowed.Should().BeFalse();
         evaluator.Evaluate(allowedRequest).Decisions.Single().Allowed.Should().BeFalse("an unchanged revision must not silently replace cached authority");
-        evaluator.InvalidateProjects(["target"]);
-        evaluator.Evaluate(allowedRequest).Decisions.Single().Allowed.Should().BeTrue();
+        evaluator.Evaluate(equivalentRequest).Should().BeSameAs(equivalent);
+
+        evaluator.InvalidateProjects([" Target "]);
+
+        var refreshed = evaluator.Evaluate(allowedRequest);
+        refreshed.ProjectId.Should().Be("target");
+        refreshed.Decisions.Single().Allowed.Should().BeTrue();
+        var refreshedEquivalent = evaluator.Evaluate(equivalentRequest);
+        refreshedEquivalent.ProjectId.Should().Be("TARGET");
+        refreshedEquivalent.Decisions.Single().Allowed.Should().BeTrue();
+        evaluator.Evaluate(unrelatedRequest).Should().BeSameAs(unrelated);
     }
 
     [Fact]

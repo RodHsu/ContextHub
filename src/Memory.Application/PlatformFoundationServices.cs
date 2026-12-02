@@ -417,12 +417,13 @@ public interface IEffectiveRightsEvaluator
 
 public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
 {
-    private readonly ConcurrentDictionary<(EffectiveRightsAuthorityScope Authority, string Request), EffectiveRightsResult> cache = new();
+    private readonly ConcurrentDictionary<(EffectiveRightsAuthorityScope Authority, string ProjectIdentity, string Request), EffectiveRightsResult> cache = new();
 
     public EffectiveRightsResult Evaluate(EffectiveRightsRequest request)
     {
         Validate(request);
-        var key = (request.AuthorityScope, BuildCacheKey(request));
+        var projectId = Normalize(request.ProjectId);
+        var key = (request.AuthorityScope, ProjectContext.IdentityKey(projectId), BuildCacheKey(projectId, request));
         return cache.GetOrAdd(key, _ => EvaluateCore(request));
     }
 
@@ -434,8 +435,8 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
 
     public void InvalidateProject(string projectId)
     {
-        var prefix = $"{Normalize(projectId)}\n";
-        foreach (var key in cache.Keys.Where(x => x.Request.StartsWith(prefix, StringComparison.Ordinal)))
+        var identity = ProjectContext.IdentityKey(Normalize(projectId));
+        foreach (var key in cache.Keys.Where(x => string.Equals(x.ProjectIdentity, identity, StringComparison.Ordinal)))
         {
             cache.TryRemove(key, out _);
         }
@@ -568,8 +569,8 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
         if (request.Revisions is { Topology: < 0 } or { Policy: < 0 } or { Grant: < 0 } or { Tag: < 0 }) throw new ArgumentException("Security revisions cannot be negative.");
     }
 
-    private static string BuildCacheKey(EffectiveRightsRequest request)
-        => string.Join('\n', Normalize(request.ProjectId), request.PrincipalId.Trim().ToUpperInvariant(), request.ResourceType ?? "", request.ResourceId ?? "",
+    private static string BuildCacheKey(string projectId, EffectiveRightsRequest request)
+        => string.Join('\n', projectId, request.PrincipalId.Trim().ToUpperInvariant(), request.ResourceType ?? "", request.ResourceId ?? "",
             request.Revisions.Topology, request.Revisions.Policy, request.Revisions.Grant, request.Revisions.Tag,
             string.Join('|', request.Rights.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)));
 
