@@ -22,9 +22,96 @@ public sealed class TopologyImpactPreviewEndpointTests
     private const string Path = "/api/projects/hierarchy/impact-preview";
     private const string EdgePath = Path + "/edge";
     private const string EdgesPath = Path + "/edges?childProjectId=Child";
+    private const string CurrentRightsPath = "/api/projects/hierarchy/effective-rights/current";
+    private const string CurrentRights = CurrentRightsPath + "?projectId=%20Team%2FProject%20&rights=read%2C%20download";
     private const string ScopedEdge = EdgePath + "?parentProjectId=Parent&childProjectId=Child&dimension=organization";
     private const string PrivateDetail = "private-version-or-topology-detail";
     private static readonly TopologyImpactPreviewRequest Request = new("Parent", "Child", "organization", 7, ["read", "download"]);
+
+    [Fact]
+    public async Task Current_rights_bind_slash_project_and_active_user_without_resource_overrides()
+    {
+        var store = new PreviewStore();
+        var actor = new FixtureActor(true, false);
+        await using var app = await HostAsync(store, actor: actor);
+        using var caller = CreateClient(app);
+        using var response = await caller.GetAsync(CurrentRights);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        store.Evaluation.Project.Should().Be("Team/Project");
+        store.Evaluation.Principal.Should().Be(actor.Current.UserId!.Value.ToString("D"));
+        store.Evaluation.Rights.Should().Equal("read", "download");
+        store.Evaluation.ResourceType.Should().BeNull();
+        store.Evaluation.ResourceId.Should().BeNull();
+        var result = await response.Content.ReadFromJsonAsync<EffectiveRightsResult>();
+        result!.Decisions.Select(decision => (decision.Right, decision.Allowed, decision.Tier)).Should()
+            .Equal(("read", true, "Project"), ("download", false, "DefaultDeny"));
+
+        using var hidden = await caller.GetAsync(CurrentRightsPath + "?projectId=Another%2FProject&rights=read");
+        hidden.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await hidden.Content.ReadAsStringAsync()).Should().BeEmpty();
+        store.Evaluations.Should().Be(1);
+
+        foreach (var invalid in new[]
+        {
+            CurrentRights + "&projectId=Team%2FProject", CurrentRights + "&rights=read", CurrentRights + "&principalId=other",
+            CurrentRights + "&resourceId=target", CurrentRightsPath + "?projectId=Team%2FProject",
+            CurrentRightsPath + "?projectId=default&rights=read", CurrentRightsPath + "?projectId=SHARED&rights=read",
+            CurrentRightsPath + "?projectId=user&rights=read", CurrentRightsPath + "?projectId=Team%2F%2A&rights=read",
+            CurrentRightsPath + "?projectId=Team%2FProject&rights=read,READ", CurrentRightsPath + "?projectId=Team%2FProject&rights=read,",
+            CurrentRightsPath + "?projectId=Team%2FProject&rights=a,b,c,d,e,f,g,h,i",
+            CurrentRightsPath + "?projectId=Team%2FProject&rights=" + new string('x', 201)
+        })
+        {
+            using var malformed = await caller.GetAsync(invalid);
+            malformed.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            malformed.Headers.CacheControl!.NoStore.Should().BeTrue();
+            (await malformed.Content.ReadAsStringAsync()).Should().Contain("InvalidCurrentEffectiveRights").And.NotContain("decisions");
+        }
+        store.Evaluations.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Current_rights_require_authenticated_tenant_user_and_memory_read()
+    {
+        var store = new PreviewStore();
+        var actor = new FixtureActor(true, false);
+        var valid = actor.Current;
+        await using var app = await HostAsync(store, actor: actor);
+        using var caller = CreateClient(app);
+        using var anonymous = CreateClient(app, authenticated: false);
+        using var challenge = await anonymous.GetAsync(CurrentRights);
+        challenge.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        foreach (var missing in new[]
+        {
+            valid with { IsAuthenticated = false }, valid with { IsServiceActor = true }, valid with { Scopes = [] },
+            valid with { UserId = null }, valid with { TenantId = null },
+            valid with { UserId = Guid.Empty }, valid with { TenantId = Guid.Empty }
+        })
+        {
+            actor.Current = missing;
+            using var forbidden = await caller.GetAsync(CurrentRights);
+            forbidden.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        }
+        store.Evaluations.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("unavailable")]
+    [InlineData("other-project")]
+    [InlineData("other-principal")]
+    [InlineData("other-rights")]
+    public async Task Current_rights_withhold_unavailable_or_mismatched_authority_response(string outcome)
+    {
+        var store = new PreviewStore { Outcome = outcome };
+        await using var app = await HostAsync(store);
+        using var client = CreateClient(app);
+        using var response = await client.GetAsync(CurrentRights);
+        response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        (await response.Content.ReadAsStringAsync()).Should().Contain("CurrentEffectiveRightsUnavailable")
+            .And.NotContain(PrivateDetail).And.NotContain("decisions");
+    }
 
     [Fact]
     public async Task Exact_edge_revision_can_be_used_for_preview_without_exposing_other_topology()
@@ -187,12 +274,12 @@ public sealed class TopologyImpactPreviewEndpointTests
         json.RootElement.GetProperty("code").GetString().Should().Be(code);
     }
 
-    private static async Task<WebApplication> HostAsync(PreviewStore store, bool read = true, bool write = true)
+    private static async Task<WebApplication> HostAsync(PreviewStore store, bool read = true, bool write = true, FixtureActor? actor = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<IPlatformFoundationStore>(store);
-        builder.Services.AddSingleton<IRequestActorAccessor>(new FixtureActor(read, write));
+        builder.Services.AddSingleton<IRequestActorAccessor>(actor ?? new FixtureActor(read, write));
         builder.Services.AddAuthentication("synthetic").AddScheme<AuthenticationSchemeOptions, FixtureAuth>("synthetic", _ => { });
         builder.Services.AddAuthorization();
         var app = builder.Build();
@@ -202,6 +289,7 @@ public sealed class TopologyImpactPreviewEndpointTests
         var hierarchy = app.MapGroup("/api/projects/hierarchy");
         hierarchy.RequireAuthIfEnabled(true);
         hierarchy.MapTopologyImpactPreviewEndpoints(true);
+        hierarchy.MapCurrentProjectEffectiveRightsEndpoint(true);
         await app.StartAsync();
         return app;
     }
@@ -217,7 +305,7 @@ public sealed class TopologyImpactPreviewEndpointTests
     {
         public ContextHubRequestActor Current { get; set; } = new(Guid.NewGuid(), Guid.NewGuid(), "synthetic", TenantUserRole.Member,
             (read ? new[] { SecurityScopes.MemoryRead } : []).Concat(write ? [SecurityScopes.MemoryWrite] : []).ToArray(),
-            [Request.ParentProjectId, Request.ChildProjectId], true);
+            [Request.ParentProjectId, Request.ChildProjectId, "TEAM/PROJECT"], true);
     }
 
     private sealed class FixtureAuth(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
@@ -233,6 +321,8 @@ public sealed class TopologyImpactPreviewEndpointTests
     {
         public string? Outcome { get; set; }
         public int Calls { get; private set; }
+        public int Evaluations { get; private set; }
+        public (string Project, string Principal, string[] Rights, string? ResourceType, string? ResourceId) Evaluation { get; private set; }
         public TopologyImpactPreviewRequest? Received { get; private set; }
         public TopologyEdgeRevisionRequest? EdgeRequest { get; private set; }
         public TopologyPreviewEdgesQuery? EdgesQuery { get; private set; }
@@ -279,7 +369,20 @@ public sealed class TopologyImpactPreviewEndpointTests
             => throw new NotSupportedException();
         public Task<EffectiveRightsResult> EvaluateAsync(string projectId, string principalId, IReadOnlyList<string> rights,
             string? resourceType, string? resourceId, CancellationToken cancellationToken)
-            => throw new NotSupportedException();
+        {
+            Evaluations++;
+            Evaluation = (projectId, principalId, rights.ToArray(), resourceType, resourceId);
+            var result = new EffectiveRightsResult(projectId, principalId, new(0, 0, 1, 0),
+                [new("read", true, "Project", [], "Allowed by fixture"), new("download", false, "DefaultDeny", [], "Denied by fixture")]);
+            return Task.FromResult(Outcome switch
+            {
+                "unavailable" => throw new TimeoutException(PrivateDetail),
+                "other-project" => result with { ProjectId = PrivateDetail },
+                "other-principal" => result with { PrincipalId = PrivateDetail },
+                "other-rights" => result with { Decisions = [result.Decisions[0], result.Decisions[0] with { Right = PrivateDetail }] },
+                _ => result
+            });
+        }
         public Task<CanonicalTagSuggestion> SuggestTagAsync(CanonicalTagSuggestionRequest request, CancellationToken cancellationToken)
             => throw new NotSupportedException();
     }
