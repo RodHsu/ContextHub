@@ -2705,6 +2705,7 @@ public static class DependencyInjection
         services.AddScoped<IProjectArtifactExchangeService, ProjectArtifactExchangeService>();
         services.AddScoped<IDashboardQueryService, DashboardQueryService>();
         services.AddScoped<ManagedFileUsageService>();
+        services.AddScoped<ManagedFileAssessmentMonitorService>();
         services.AddScoped<IDashboardMemoryGraphIndexBuilder, DashboardMemoryGraphIndexBuilder>();
         services.AddScoped<IDashboardMemoryGraphIndexRefreshService, DashboardMemoryGraphIndexRefreshService>();
         services.AddScoped<IMemoryTransferService, MemoryTransferService>();
