@@ -29,6 +29,11 @@
                            SearchPlaceholder="僅篩選本頁：檔名、classification 或 lifecycle"
                            Disabled="_loading" />
 
+        @if (DownloadStatusMessage is { } downloadStatusMessage)
+        {
+            <p role="alert">@downloadStatusMessage</p>
+        }
+
         @if (_loading && _files.Count == 0)
         {
             <DashboardAsyncState State="loading" Title="載入受管檔案" Message="正在讀取檔案 authority 與安全狀態。" />
@@ -152,11 +157,11 @@
                             {
                                 <section class="file-version-panel" aria-label="版本 metadata 與歷史">
                                     <div class="subpanel-title">版本 metadata（唯讀）</div>
-                                    <p>最新版本：v@_selected.VersionNumber · @_selected.FileVersionId</p>
+                                    <p>最新版本：v@(_selected.VersionNumber) · @_selected.FileVersionId</p>
                                     @if (_state.Version is { } shown)
                                     {
                                         <dl class="definition-grid">
-                                            <div><dt>檢視版本</dt><dd>v@shown.VersionNumber @(_state.PinnedVersion ? "（固定版本）" : "（最新）")</dd></div>
+                                            <div><dt>檢視版本</dt><dd>v@(shown.VersionNumber) @(_state.PinnedVersion ? "（固定版本）" : "（最新）")</dd></div>
                                             <div><dt>Version ID</dt><dd>@shown.FileVersionId</dd></div>
                                             <div><dt>Lifecycle</dt><dd>@shown.Lifecycle</dd></div>
                                             <div><dt>Classification</dt><dd>@shown.Classification · revision @shown.ClassificationRevision</dd></div>
@@ -172,7 +177,7 @@
                                         <div class="file-history-list" aria-label="本頁可見版本">
                                             @foreach (var version in history.Items)
                                             {
-                                                <button class="ghost-button" @onclick="@(() => SelectVersionAsync(version.FileVersionId))" @key="version.FileVersionId">檢視 v@version.VersionNumber · @version.FileVersionId · @version.Lifecycle</button>
+                                                <button class="ghost-button" @onclick="@(() => SelectVersionAsync(version.FileVersionId))" @key="version.FileVersionId">檢視 v@(version.VersionNumber) · @version.FileVersionId · @version.Lifecycle</button>
                                             }
                                             @if (history.Items.Count == 0) { <p>本頁沒有可見版本。</p> }
                                         </div>
@@ -236,6 +241,21 @@
                                         </dl>
                                     }
                                 </section>
+                                @if (DownloadSource is { } downloadSource)
+                                {
+                                    <form id="managed-file-download" method="post"
+                                          @key="(_tagAssignmentEpoch, _projectId, downloadSource.FileId, downloadSource.FileVersionId, downloadSource.ClassificationRevision)"
+                                          action="@($"/files/{downloadSource.FileId:D}/versions/{downloadSource.FileVersionId:D}/download")"
+                                          class="file-version-panel" aria-labelledby="managed-file-download-title">
+                                        <AntiforgeryToken />
+                                        <input type="hidden" name="ProjectId" value="@_projectId" />
+                                        <div class="subpanel-title" id="managed-file-download-title">檔案下載</div>
+                                        <label for="managed-file-download-purpose">下載用途（不要輸入秘密）</label>
+                                        <input id="managed-file-download-purpose" name="Purpose" type="text"
+                                               maxlength="200" required autocomplete="off" />
+                                        <button type="submit" class="ghost-button">下載此版本</button>
+                                    </form>
+                                }
                                 @if (_state.Version is { State: FileAssetState.Active, Lifecycle: FileVersionLifecycle.Ready, NeedsRescan: false, ClassificationRevision: > 0 } reuseSource &&
                                      _rights?.Decisions.Any(x => x.Right == "download" && x.Allowed) == true &&
                                      !ProjectContext.Matches(_projectId, ProjectContext.DefaultProjectId) &&
@@ -339,7 +359,28 @@
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId, Guid VersionId, long Revision), ConfirmManagedFileReuseRequest> _reuseRecovery = [];
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId), ManagedFileCanonicalTagAssignmentRequest> _tagAssignmentRecovery = [];
     private int _tagAssignmentEpoch;
+    private int _downloadSelectionEpoch = -1;
     private string _contentPurpose = string.Empty;
+
+    [SupplyParameterFromQuery(Name = "downloadStatus")]
+    private string? DownloadStatus { get; set; }
+
+    private string? DownloadStatusMessage => DownloadStatus switch
+    {
+        "unavailable" => "目前無法下載此版本。請重新選取檔案並確認下載權限與用途。",
+        "retry" => "下載未完成，請重新選取版本後再試。",
+        _ => null
+    };
+
+    private ManagedFileInventoryResult? DownloadSource =>
+        _downloadSelectionEpoch == _tagAssignmentEpoch && !_state.Legacy && !_state.SelectionLoading &&
+        !_state.DetailUnavailable && _state.SelectionError is null && !string.IsNullOrWhiteSpace(_projectId) &&
+        !_projectId.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal) &&
+        _rights?.Decisions.Any(x => x.Right == "download" && x.Allowed) == true &&
+        _state.Version is { State: FileAssetState.Active, Lifecycle: FileVersionLifecycle.Ready, NeedsRescan: false,
+            Classification: not FileClassification.Quarantined, ClassificationRevision: > 0 } version &&
+        ProjectContext.Matches(version.ProjectId, _projectId) ? version : null;
+
     private FileMetadataReadState _state = default!;
     private IReadOnlyList<ManagedFileInventoryResult> _files => _state.Files;
     private IReadOnlyList<string> _projectIds = [];
@@ -403,13 +444,25 @@
     private Task LoadAsync() => WithFreshPurpose(() => _state.LoadAsync(_projectId, _state.Offset, refreshDlpSummary: true));
     private Task PreviousPageAsync() => WithFreshPurpose(() => _state.LoadAsync(_projectId, Math.Max(0, _state.Offset - FileMetadataReadState.PageSize)));
     private Task NextPageAsync() => WithFreshPurpose(() => _state.LoadAsync(_projectId, _state.Offset + FileMetadataReadState.PageSize));
-    private Task SelectAsync(ManagedFileInventoryResult file) { _contentPurpose = string.Empty; return _state.SelectAsync(file); }
-    private Task SelectVersionAsync(Guid versionId) { _contentPurpose = string.Empty; return _selected is null ? Task.CompletedTask : _state.SelectAsync(_selected, versionId, _state.VersionsOffset); }
+    private Task SelectAsync(ManagedFileInventoryResult file) => SelectDetailAsync(file);
+    private Task SelectVersionAsync(Guid versionId) => SelectDetailAsync(_selected, versionId, _state.VersionsOffset);
+
+    private async Task SelectDetailAsync(ManagedFileInventoryResult? file, Guid? versionId = null, int versionsOffset = 0)
+    {
+        _contentPurpose = string.Empty;
+        _downloadSelectionEpoch = -1;
+        if (file is null) return;
+
+        var accountEpoch = _tagAssignmentEpoch;
+        await _state.SelectAsync(file, versionId, versionsOffset);
+        if (accountEpoch == _tagAssignmentEpoch) _downloadSelectionEpoch = accountEpoch;
+    }
+
     private Task ReadContentMetadataAsync() => _state.ReadContentMetadataAsync(_contentPurpose);
     private Task ReadAuditAsync() => _state.ReadAuditAsync();
-    private Task LatestVersionAsync() => WithFreshPurpose(() => _selected is null ? Task.CompletedTask : _state.SelectAsync(_selected, null, _state.VersionsOffset));
-    private Task PreviousVersionsAsync() => WithFreshPurpose(() => _selected is null ? Task.CompletedTask : _state.SelectAsync(_selected, _state.RequestedVersionId, Math.Max(0, _state.VersionsOffset - FileMetadataReadState.PageSize)));
-    private Task NextVersionsAsync() => WithFreshPurpose(() => _selected is null ? Task.CompletedTask : _state.SelectAsync(_selected, _state.RequestedVersionId, _state.VersionsOffset + FileMetadataReadState.PageSize));
+    private Task LatestVersionAsync() => SelectDetailAsync(_selected, versionsOffset: _state.VersionsOffset);
+    private Task PreviousVersionsAsync() => SelectDetailAsync(_selected, _state.RequestedVersionId, Math.Max(0, _state.VersionsOffset - FileMetadataReadState.PageSize));
+    private Task NextVersionsAsync() => SelectDetailAsync(_selected, _state.RequestedVersionId, _state.VersionsOffset + FileMetadataReadState.PageSize);
 
     private Task WithFreshPurpose(Func<Task> read) { _contentPurpose = string.Empty; return read(); }
 

@@ -23,6 +23,8 @@ public static class ManagedFileDownloadEndpoints
                 return Results.BadRequest(new { error = "An explicit project, purpose and request identity are required (purpose/identity at most 200 characters)." });
             }
         }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
+        files.MapPost("/{fileId:guid}/versions/{fileVersionId:guid}/download-content", ManagedFileDownloadContentEndpoint.DownloadAsync)
+            .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
         return files;
     }
 }

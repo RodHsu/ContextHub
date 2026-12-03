@@ -800,6 +800,7 @@ public sealed class ManagedStorageSecurityTests
             var db = DispatchProxy.Create<IApplicationDbContext, RangeDbProxy>();
             Proxy = (RangeDbProxy)(object)db;
             Proxy.ObjectSet = new RangeSet<ManagedObject>([Object]);
+            Proxy.ChunkSet = new RangeSet<ManagedObjectChunk>(Object.Chunks.ToList());
             Proxy.SessionSet = new RangeSet<ManagedTransferSession>([Session]);
             Proxy.OperationSet = new RangeSet<ManagedTransferOperationRecord>(Operations);
             service = new ManagedTransferService(db, actor, Clock, Store, Keys, null!,
@@ -839,6 +840,7 @@ public sealed class ManagedStorageSecurityTests
     public class RangeDbProxy : DispatchProxy
     {
         public DbSet<ManagedObject> ObjectSet { get; set; } = null!;
+        public DbSet<ManagedObjectChunk> ChunkSet { get; set; } = null!;
         public DbSet<ManagedTransferSession> SessionSet { get; set; } = null!;
         public DbSet<ManagedTransferOperationRecord> OperationSet { get; set; } = null!;
         public int OperationReads { get; private set; }
@@ -848,6 +850,7 @@ public sealed class ManagedStorageSecurityTests
             switch (method!.Name)
             {
                 case "get_ManagedObjects": return ObjectSet;
+                case "get_ManagedObjectChunks": return ChunkSet;
                 case "get_ManagedObjectReclaimClaims": return new RangeSet<ManagedObjectReclaimClaim>([]);
                 case "get_FileVersions": return new RangeSet<FileVersion>([]);
                 case "get_ManagedTransferSessions": return SessionSet;

@@ -345,13 +345,147 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
         }
     }
 
+    [DockerRequiredFact]
+    public async Task Logical_attachment_streams_the_exact_version_and_records_each_range_without_disclosing_capability()
+    {
+        const int chunkBytes = 1024 * 1024;
+        const int rangeBytes = 256 * 1024;
+        const string fileName = "版本報告 (驗證).bin";
+        var storage = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "managed-storage-tests", Guid.NewGuid().ToString("N")));
+        try
+        {
+            await using var factory = environment.GetFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            {
+                services.PostConfigure<ManagedObjectStorageOptions>(options =>
+                {
+                    options.Enabled = true;
+                    options.RootPath = storage.FullName;
+                });
+                services.PostConfigure<ManagedFileKeyAuthorityOptions>(options =>
+                {
+                    options.CurrentKeyId = "logical-attachment-fixture";
+                    options.Keys[options.CurrentKeyId] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+                });
+                services.PostConfigure<ManagedTransferOptions>(options =>
+                {
+                    options.ChunkBytes = chunkBytes;
+                    options.MaxRangeBytes = rangeBytes;
+                });
+            }));
+            using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+            using var seed = factory.Services.CreateScope();
+            var db = seed.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var owner = await db.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin");
+            var projectId = $"logical-attachment-{Guid.NewGuid():N}";
+            seed.ServiceProvider.GetRequiredService<IRequestActorAccessor>().Current = new ContextHubRequestActor(
+                owner.TenantId, owner.Id, owner.Username, owner.Role,
+                [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite, SecurityScopes.SecurityManage], [projectId], IsAuthenticated: true);
+            var transfers = seed.ServiceProvider.GetRequiredService<IManagedTransferService>();
+            var files = seed.ServiceProvider.GetRequiredService<IManagedFileService>();
+            var rights = seed.ServiceProvider.GetRequiredService<IPlatformFoundationStore>();
+
+            var historicalBytes = new byte[chunkBytes * 9 + 29];
+            for (var index = 0; index < historicalBytes.Length; index++)
+            {
+                historicalBytes[index] = (byte)(index % 251);
+            }
+            var latestBytes = "latest attachment fixture"u8.ToArray();
+            var historicalObjectId = await Upload(transfers, projectId, historicalBytes, "attachment-old");
+            var historical = await files.CreateAsync(new(historicalObjectId, fileName, "application/octet-stream", "fixture",
+                "attachment-old-file", projectId, ManagedFileCreateIntent.CreateNewFile), default);
+            var fileId = historical.FileId!.Value;
+            var historicalVersionId = historical.FileVersionId!.Value;
+            var latestObjectId = await Upload(transfers, projectId, latestBytes, "attachment-new");
+            var latest = await files.CreateAsync(new(latestObjectId, fileName, "application/octet-stream", "fixture",
+                "attachment-new-file", projectId, ManagedFileCreateIntent.CreateNewVersion, fileId), default);
+            var latestVersionId = latest.FileVersionId!.Value;
+            latestVersionId.Should().NotBe(historicalVersionId);
+            latest.FileId.Should().Be(fileId);
+            latest.VersionNumber.Should().Be(2);
+            var assessment = new FileSecurityAssessment(true, true, "attachment-scanner", "attachment-policy", []);
+            (await files.ApplySecurityAssessmentAsync(historicalVersionId, assessment, default)).Lifecycle.Should().Be(FileVersionLifecycle.Ready);
+            (await files.ApplySecurityAssessmentAsync(latestVersionId, assessment, default)).Lifecycle.Should().Be(FileVersionLifecycle.Ready);
+            var downloadGrant = new AuthorizationRuleUpsertRequest(Guid.NewGuid(), projectId, owner.Id.ToString("D"), "download",
+                AuthorizationEffect.Allow, "attachment-fixture", 0, "File", fileId.ToString("D"));
+            await rights.UpsertExplicitGrantAsync(downloadGrant with { Id = Guid.NewGuid(), Right = "metadata" }, default);
+            await rights.UpsertExplicitGrantAsync(downloadGrant, default);
+
+            var request = new CreateLogicalFileDownloadRequest(projectId, "fixture review", "attachment-historical");
+            var endpoint = $"/api/files/{fileId:D}/versions/{historicalVersionId:D}/download-content";
+            using var post = new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = JsonContent.Create(request) };
+            using var response = await client.SendAsync(post, HttpCompletionOption.ResponseHeadersRead);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            response.Headers.Location.Should().BeNull();
+            response.Headers.GetValues("X-Content-Type-Options").Should().Equal("nosniff");
+            response.Headers.Should().NotContain(header => header.Key == "X-ContextHub-Capability" || header.Key == "X-Transfer-Revision");
+            response.Content.Headers.ContentDisposition!.DispositionType.Should().Be("attachment");
+            response.Content.Headers.ContentDisposition.FileNameStar.Should().Be(fileName);
+            response.Content.Headers.ContentType!.MediaType.Should().Be("application/octet-stream");
+            response.Content.Headers.ContentLength.Should().Be(historicalBytes.LongLength);
+            await using var body = await response.Content.ReadAsStreamAsync();
+            var digest = await SHA256.HashDataAsync(body);
+            Convert.ToHexStringLower(digest).Should().Be(Convert.ToHexStringLower(SHA256.HashData(historicalBytes)));
+
+            using var malformed = await client.PostAsJsonAsync(endpoint, request with { Purpose = " ", IdempotencyKey = "missing-purpose" });
+            malformed.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            using var wrongProject = await client.PostAsJsonAsync(endpoint,
+                request with { ProjectId = projectId + "-other", IdempotencyKey = "wrong-project" });
+            await AssertUnavailableAsync(wrongProject);
+            using var missingPin = await client.PostAsJsonAsync($"/api/files/{fileId:D}/versions/{Guid.NewGuid():D}/download-content",
+                request with { IdempotencyKey = "missing-pin" });
+            await AssertUnavailableAsync(missingPin);
+            await rights.UpsertExplicitGrantAsync(downloadGrant with { Effect = AuthorizationEffect.Deny, ExpectedRevision = 1 }, default);
+            using var forbidden = await client.PostAsJsonAsync(endpoint, request with { IdempotencyKey = "denied-attachment" });
+            await AssertUnavailableAsync(forbidden);
+
+            var sessions = await db.ManagedTransferSessions.AsNoTracking()
+                .Where(session => session.ProjectId == projectId && session.Operation == ManagedTransferOperation.Download)
+                .ToListAsync();
+            var persisted = sessions.Should().ContainSingle().Which;
+            persisted.FileVersionId.Should().Be(historicalVersionId);
+            persisted.ManagedObjectId.Should().Be(historicalObjectId);
+            persisted.UsedBytes.Should().Be(historicalBytes.LongLength);
+            var receipts = await db.ManagedTransferOperationRecords.AsNoTracking()
+                .Where(operation => operation.SessionId == persisted.Id).ToListAsync();
+            receipts.Should().ContainSingle(operation => operation.RequestId == request.IdempotencyKey && operation.BytesTransferred == 0);
+            var ranges = receipts.Where(operation => operation.BytesTransferred > 0).ToArray();
+            ranges.Length.Should().BeGreaterThan(1);
+            ranges.Should().OnlyContain(operation => operation.BytesTransferred <= rangeBytes);
+            ranges.Sum(operation => operation.BytesTransferred).Should().Be(historicalBytes.LongLength);
+            ranges.Select(operation => operation.RequestId).Should().OnlyHaveUniqueItems();
+            persisted.Revision.Should().Be(1 + ranges.LongLength);
+
+            static async Task AssertUnavailableAsync(HttpResponseMessage unavailable)
+            {
+                unavailable.StatusCode.Should().Be(HttpStatusCode.NotFound);
+                unavailable.Headers.CacheControl!.NoStore.Should().BeTrue();
+                unavailable.Headers.Location.Should().BeNull();
+                unavailable.Content.Headers.ContentDisposition.Should().BeNull();
+                (await unavailable.Content.ReadAsByteArrayAsync()).Should().BeEmpty();
+            }
+        }
+        finally
+        {
+            storage.Delete(recursive: true);
+        }
+    }
+
     private static async Task<Guid> Upload(IManagedTransferService transfers, string projectId, byte[] bytes, string key)
     {
         var session = await transfers.CreateUploadAsync(new(projectId, bytes.Length, "test", $"{key}-upload"), CancellationToken.None);
-        var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-        var chunk = await transfers.UploadChunkAsync(new(session.SessionId, session.Capability, session.Revision, $"{key}-chunk", 0,
-            bytes.ToArray(), hash), CancellationToken.None);
-        await transfers.CompleteUploadAsync(session.SessionId, session.Capability, chunk.Revision, $"{key}-complete", CancellationToken.None);
+        var revision = session.Revision;
+        for (var offset = 0; offset < bytes.Length; offset += session.ChunkBytes)
+        {
+            var index = offset / session.ChunkBytes;
+            var part = bytes.AsMemory(offset, Math.Min(session.ChunkBytes, bytes.Length - offset)).ToArray();
+            var hash = Convert.ToHexStringLower(SHA256.HashData(part));
+            var chunk = await transfers.UploadChunkAsync(new(session.SessionId, session.Capability, revision, $"{key}-chunk-{index}", index,
+                part, hash), CancellationToken.None);
+            revision = chunk.Revision;
+        }
+        await transfers.CompleteUploadAsync(session.SessionId, session.Capability, revision, $"{key}-complete", CancellationToken.None);
         return session.Object.ObjectId;
     }
 }

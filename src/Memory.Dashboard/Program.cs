@@ -122,7 +122,9 @@ builder.Services.AddDataProtection()
 if (useBrowserTestDoubles)
 {
     builder.Services.AddScoped<DashboardBrowserTestProfileAccessor>();
-    builder.Services.AddScoped<IContextHubApiClient, BrowserTestContextHubApiClient>();
+    builder.Services.AddScoped<BrowserTestContextHubApiClient>();
+    builder.Services.AddScoped<IContextHubApiClient>(services => services.GetRequiredService<BrowserTestContextHubApiClient>());
+    builder.Services.AddScoped<IDashboardFileDownloadClient>(services => services.GetRequiredService<BrowserTestContextHubApiClient>());
     builder.Services.AddScoped<IDockerMetricsService, BrowserTestDockerMetricsService>();
     builder.Services.AddScoped<IInstanceSettingsService, BrowserTestInstanceSettingsService>();
 }
@@ -157,6 +159,13 @@ else
         var options = sp.GetRequiredService<IOptions<DashboardOptions>>().Value;
         DashboardApiClientHttpClient.Configure(client, options);
     })
+    .AddHttpMessageHandler<DashboardActAsDelegatingHandler>();
+    builder.Services.AddHttpClient<IDashboardFileDownloadClient, DashboardFileDownloadClient>((sp, client) =>
+    {
+        var options = sp.GetRequiredService<IOptions<DashboardOptions>>().Value;
+        DashboardApiClientHttpClient.Configure(client, options);
+    })
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
     .AddHttpMessageHandler<DashboardActAsDelegatingHandler>();
     builder.Services.AddTransient<DashboardActAsDelegatingHandler>();
     builder.Services.AddSingleton<IDockerMetricsService, DockerMetricsService>();
@@ -212,6 +221,7 @@ app.UseAuthorization();
 app.UseAntiforgery();
 
 app.MapStaticAssets();
+app.MapDashboardFileDownload();
 
 app.MapGet("/health/live", (HttpContext context, IOptions<DashboardOptions> options) =>
 {
@@ -308,7 +318,7 @@ var loginEndpoint = app.MapPost("/account/login", async (
         TenantUserRole? testRole = DashboardRouting.NormalizeReturnUrl(form.ReturnUrl) switch
         {
             "/account/authentication" => TenantUserRole.Member,
-            "/files?quarantineReviewFixture=true" or "/skills?skillPublicationFixture=true" => TenantUserRole.Admin,
+            "/files?quarantineReviewFixture=true" or "/files?fileDownloadFixture=true" or "/skills?skillPublicationFixture=true" => TenantUserRole.Admin,
             _ => null
         };
         if (testRole is { } role)
