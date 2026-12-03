@@ -1,0 +1,131 @@
+@using System.Net
+@attribute [StreamRendering]
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
+
+<section class="panel" id="managed-file-usage" aria-labelledby="managed-file-usage-title">
+    <h2 class="panel-title" id="managed-file-usage-title">受管檔案用量</h2>
+    @if (_activeRequest is not null)
+    {
+        <p class="empty-inline">正在載入受管檔案用量。</p>
+    }
+    <div class="@(_status is null ? null : "empty-inline")" role="status">@_status</div>
+
+    @if (_result is { } usage)
+    {
+        <dl class="definition-grid">
+            <div><dt>可用實體物件數（不重複）</dt><dd data-usage-metric="readyObjectCount">@DashboardFormatting.Integer(usage.ReadyObjectCount)</dd></div>
+            <div><dt>可用實體物件明文容量</dt><dd data-usage-metric="readyObjectPlaintextBytes">@DashboardFormatting.Bytes(usage.ReadyObjectPlaintextBytes)</dd></div>
+            <div><dt>現有檔案版本數</dt><dd data-usage-metric="liveVersionCount">@DashboardFormatting.Integer(usage.LiveVersionCount)</dd></div>
+            <div><dt>現有檔案版本邏輯容量</dt><dd data-usage-metric="liveVersionLogicalBytes">@DashboardFormatting.Bytes(usage.LiveVersionLogicalBytes)</dd></div>
+            <div><dt>進行中的上傳數</dt><dd data-usage-metric="activeUploadCount">@DashboardFormatting.Integer(usage.ActiveUploadCount)</dd></div>
+            <div><dt>進行中的上傳宣告容量</dt><dd data-usage-metric="activeUploadDeclaredBytes">@DashboardFormatting.Bytes(usage.ActiveUploadDeclaredBytes)</dd></div>
+            <div><dt>進行中的上傳已接收容量</dt><dd data-usage-metric="activeUploadReceivedBytes">@DashboardFormatting.Bytes(usage.ActiveUploadReceivedBytes)</dd></div>
+            <div><dt>待回收物件數</dt><dd data-usage-metric="pendingPrimaryDeletionObjectCount">@DashboardFormatting.Integer(usage.PendingPrimaryDeletionObjectCount)</dd></div>
+            <div><dt>待回收物件明文容量</dt><dd data-usage-metric="pendingPrimaryDeletionPlaintextBytes">@DashboardFormatting.Bytes(usage.PendingPrimaryDeletionPlaintextBytes)</dd></div>
+            <div><dt>已確認從主要儲存刪除的物件數</dt><dd data-usage-metric="primaryDeletedObjectCount">@DashboardFormatting.Integer(usage.PrimaryDeletedObjectCount)</dd></div>
+            <div><dt>已確認從主要儲存刪除的物件明文容量</dt><dd data-usage-metric="primaryDeletedPlaintextBytes">@DashboardFormatting.Bytes(usage.PrimaryDeletedPlaintextBytes)</dd></div>
+        </dl>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
+    [Parameter] public int RefreshVersion { get; set; }
+
+    private (string ProjectId, int RefreshVersion)? _requestedScope;
+    private Task<AuthenticationState>? _latestAuthentication;
+    private CancellationTokenSource? _activeRequest;
+    private ManagedFileUsageResult? _result;
+    private string? _status;
+    private bool _disposed;
+
+    protected override void OnInitialized()
+        => Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
+
+    protected override Task OnParametersSetAsync()
+    {
+        var scope = (ProjectId: ProjectContext.Normalize(ProjectId, ProjectContext.AllProjectIdsSentinel), RefreshVersion);
+        if (_requestedScope == scope) return Task.CompletedTask;
+
+        _requestedScope = scope;
+        return ReadUsageAsync(scope.ProjectId);
+    }
+
+    private async Task ReadUsageAsync(string projectId)
+    {
+        CancelRequest();
+        _result = null;
+        _status = null;
+
+        using var request = new CancellationTokenSource();
+        var token = request.Token;
+        _activeRequest = request;
+        try
+        {
+            var account = _latestAuthentication is { } authentication
+                ? DashboardExportAccount.Require((await authentication.WaitAsync(token)).User)
+                : await DashboardExportAccount.RequireAsync(Authentication);
+            if (!IsCurrent(request)) return;
+
+            var result = await ApiClient.GetManagedFileUsageAsync(projectId, account, token);
+            if (!IsCurrent(request)) return;
+
+            await account.EnsureCurrentAsync(Authentication);
+            if (!IsCurrent(request)) return;
+
+            _result = result;
+            _status = result is null ? "目前無法取得受管檔案用量。" : null;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            if (IsCurrent(request))
+            {
+                _status = error switch
+                {
+                    UnauthorizedAccessException or HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden }
+                        => "沒有檢視目前範圍檔案用量的權限。",
+                    HttpRequestException { StatusCode: HttpStatusCode.NotFound or HttpStatusCode.NotImplemented }
+                        => "目前無法取得受管檔案用量。",
+                    _ => "無法載入受管檔案用量，請刷新後再試。"
+                };
+            }
+        }
+        finally
+        {
+            if (IsCurrent(request)) _activeRequest = null;
+        }
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> authentication)
+        => _ = InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            _latestAuthentication = authentication;
+            if (_requestedScope is not { } scope) return;
+
+            var read = ReadUsageAsync(scope.ProjectId);
+            StateHasChanged();
+            await read;
+            if (!_disposed) StateHasChanged();
+        });
+
+    private bool IsCurrent(CancellationTokenSource request)
+        => !_disposed && ReferenceEquals(_activeRequest, request) && !request.IsCancellationRequested;
+
+    private void CancelRequest()
+    {
+        var request = _activeRequest;
+        _activeRequest = null;
+        request?.Cancel();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        CancelRequest();
+    }
+}
