@@ -181,16 +181,17 @@ public sealed class SecretReconciliationHostedService(
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var result = await scope.ServiceProvider.GetRequiredService<ISecretReconciliationService>().RunAsync(stoppingToken);
-                logger.LogInformation("Secret reconciliation expired {ExpiredLeaseCount} leases and {ExpiredCertificateCount} certificates, cleared abandoned uses on {ClearedExhaustedLeaseCount} exhausted leases; {StaleRelationCount} stale relations and {PendingKrlCount} KRL entries remain.",
-                    result.ExpiredLeases, result.ExpiredCertificates, result.ClearedExhaustedLeases, result.StaleRelations, result.PendingKrl);
+                logger.LogInformation("Secret reconciliation expired {ExpiredLeaseCount} leases and {ExpiredCertificateCount} certificates, cleared abandoned uses on {ClearedExhaustedLeaseCount} exhausted leases and deferred {DeferredRowCount} expiry rows; {StaleRelationCount} stale relations and {PendingKrlCount} KRL entries remain.",
+                    result.ExpiredLeases, result.ExpiredCertificates, result.ClearedExhaustedLeases, result.DeferredRows,
+                    result.StaleRelations, result.PendingKrl);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 return;
             }
-            catch (Exception exception)
+            catch (Exception)
             {
-                logger.LogError(exception, "Secret reconciliation failed closed.");
+                logger.LogError("Secret reconciliation failed closed.");
             }
         }
     }

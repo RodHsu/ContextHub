@@ -370,21 +370,74 @@ public interface ISecretReconciliationService
 public sealed record SecretReconciliationResult(int ExpiredLeases, int ExpiredCertificates, int StaleRelations, int PendingKrl)
 {
     public int ClearedExhaustedLeases { get; init; }
+    public int DeferredRows { get; init; }
 }
 
 public sealed class SecretReconciliationService(IApplicationDbContext dbContext, IClock clock) : ISecretReconciliationService
 {
+    private const int ExpiryPageSize = 128;
+
     public async Task<SecretReconciliationResult> RunAsync(CancellationToken cancellationToken)
     {
         var now = clock.UtcNow;
-        var expiredLeases = await dbContext.SecretLeases.Where(x => x.State == SecretLeaseState.Active && x.ExpiresAt <= now)
-            .ExecuteUpdateAsync(update => update.SetProperty(x => x.State, SecretLeaseState.Expired).SetProperty(x => x.ActiveUses, 0).SetProperty(x => x.UpdatedAt, now), cancellationToken);
-        var clearedExhaustedLeases = await dbContext.SecretLeases.Where(x => x.State == SecretLeaseState.Exhausted && x.ExpiresAt <= now && x.ActiveUses > 0)
-            .ExecuteUpdateAsync(update => update.SetProperty(x => x.ActiveUses, 0).SetProperty(x => x.UpdatedAt, now), cancellationToken);
-        var expiredCertificates = await dbContext.SshCertificateLeases.Where(x => x.State == SshCertificateState.Active && x.ValidBefore <= now)
-            .ExecuteUpdateAsync(update => update.SetProperty(x => x.State, SshCertificateState.Expired).SetProperty(x => x.UpdatedAt, now), cancellationToken);
+        var active = dbContext.SecretLeases.Where(x => x.State == SecretLeaseState.Active && x.ExpiresAt <= now);
+        var expiredLeases = await ReconcileAsync(active.Select(x => x.Id), dbContext.LockAvailableSecretLeaseRowsAsync,
+            (ids, ct) => active.Where(x => ids.Contains(x.Id)).ExecuteUpdateAsync(update => update
+                .SetProperty(x => x.State, SecretLeaseState.Expired)
+                .SetProperty(x => x.ActiveUses, 0)
+                .SetProperty(x => x.UpdatedAt, now), ct), cancellationToken);
+
+        var exhausted = dbContext.SecretLeases.Where(x => x.State == SecretLeaseState.Exhausted && x.ExpiresAt <= now && x.ActiveUses > 0);
+        var clearedExhaustedLeases = await ReconcileAsync(exhausted.Select(x => x.Id), dbContext.LockAvailableSecretLeaseRowsAsync,
+            (ids, ct) => exhausted.Where(x => ids.Contains(x.Id)).ExecuteUpdateAsync(update => update
+                .SetProperty(x => x.ActiveUses, 0)
+                .SetProperty(x => x.UpdatedAt, now), ct), cancellationToken);
+
+        var certificates = dbContext.SshCertificateLeases.Where(x => x.State == SshCertificateState.Active && x.ValidBefore <= now);
+        var expiredCertificates = await ReconcileAsync(certificates.Select(x => x.Id), dbContext.LockAvailableSshCertificateRowsAsync,
+            (ids, ct) => certificates.Where(x => ids.Contains(x.Id)).ExecuteUpdateAsync(update => update
+                .SetProperty(x => x.State, SshCertificateState.Expired)
+                .SetProperty(x => x.UpdatedAt, now), ct), cancellationToken);
+
         var staleRelations = await dbContext.SecretRelations.CountAsync(x => x.IsStale, cancellationToken);
         var pendingKrl = await dbContext.SshRevocationRecords.CountAsync(x => x.KrlRequired && x.ReconciledAt == null, cancellationToken);
-        return new(expiredLeases, expiredCertificates, staleRelations, pendingKrl) { ClearedExhaustedLeases = clearedExhaustedLeases };
+        return new(expiredLeases.Updated, expiredCertificates.Updated, staleRelations, pendingKrl)
+        {
+            ClearedExhaustedLeases = clearedExhaustedLeases.Updated,
+            DeferredRows = expiredLeases.Deferred + clearedExhaustedLeases.Deferred + expiredCertificates.Deferred
+        };
+    }
+
+    private async Task<(int Updated, int Deferred)> ReconcileAsync(
+        IQueryable<Guid> dueIds,
+        Func<Guid[], CancellationToken, Task<Guid[]>> lockAvailable,
+        Func<Guid[], CancellationToken, Task<int>> update,
+        CancellationToken cancellationToken)
+    {
+        var upper = await dueIds.OrderByDescending(id => id).Select(id => (Guid?)id).FirstOrDefaultAsync(cancellationToken);
+        if (upper is not Guid lastId) return (0, 0);
+
+        var candidates = dueIds.Where(id => id.CompareTo(lastId) <= 0);
+        Guid? cursor = null;
+        var updated = 0;
+        var deferred = 0;
+        while (true)
+        {
+            var remaining = cursor is Guid after ? candidates.Where(id => id.CompareTo(after) > 0) : candidates;
+            var page = await remaining.OrderBy(id => id).Take(ExpiryPageSize).ToArrayAsync(cancellationToken);
+            if (page.Length == 0) return (updated, deferred);
+
+            await using var transaction = await dbContext.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            if (!transaction.OwnsTransaction)
+                throw new InvalidOperationException("Secret expiry reconciliation requires independent batch transactions.");
+
+            var available = await lockAvailable(page, cancellationToken);
+            if (available.Length > 0) updated += await update(available, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            deferred += page.Length - available.Length;
+
+            if (page.Length < ExpiryPageSize) return (updated, deferred);
+            cursor = page[^1];
+        }
     }
 }
