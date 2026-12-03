@@ -31,6 +31,9 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromResult<ManagedFileMetadataPage?>(null);
     Task<ManagedFileInventoryResult?> GetManagedFileVersionAsync(string projectId, Guid fileId, Guid versionId, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileInventoryResult?>(null);
+    Task<ManagedFileQuarantineReviewResult?> GetManagedFileQuarantineReviewAsync(string projectId, Guid fileId, Guid versionId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<ManagedFileQuarantineReviewResult?>(null);
     Task<ManagedFileCanonicalTagPage?> GetManagedFileCanonicalTagsAsync(string projectId, Guid fileId, int limit, int offset,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileCanonicalTagPage?>(null);
@@ -334,6 +337,25 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
     public Task<ManagedFileInventoryResult?> GetManagedFileVersionAsync(string projectId, Guid fileId, Guid versionId, CancellationToken cancellationToken)
         => GetOptionalTelemetryAsync<ManagedFileInventoryResult>(FileMetadataUrl($"/api/files/{fileId:D}/versions/{versionId:D}", projectId), cancellationToken, preserveFailureStatusCode: true);
+
+    public async Task<ManagedFileQuarantineReviewResult?> GetManagedFileQuarantineReviewAsync(string projectId, Guid fileId, Guid versionId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        var payload = await GetAccountBoundTelemetryAsync<QuarantineReviewPayload>(
+            FileMetadataUrl($"/api/files/{fileId:D}/versions/{versionId:D}/quarantine-review", projectId),
+            account, cancellationToken, FailureStatus.Direct);
+        return payload is
+        {
+            ProjectId: { } project, ClassificationRevision: long revision, NeedsRescan: bool needsRescan,
+            ApprovedRescanPending: bool approvedPending
+        } && payload.FileId == fileId && payload.FileVersionId == versionId &&
+            ProjectContext.Matches(project, projectId) && revision > 0 && (!approvedPending || needsRescan)
+            ? new(fileId, versionId, project, revision, needsRescan, approvedPending)
+            : null;
+    }
+
+    private sealed record QuarantineReviewPayload(Guid FileId, Guid FileVersionId, string? ProjectId,
+        long? ClassificationRevision, bool? NeedsRescan, bool? ApprovedRescanPending);
 
     private static string FileMetadataUrl(string path, string projectId, int? limit = null, int? offset = null)
     {

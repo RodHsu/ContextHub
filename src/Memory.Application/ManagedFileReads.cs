@@ -15,6 +15,9 @@ public sealed record ManagedFileCanonicalTag(Guid BindingId, Guid TagId, string 
 public sealed record ManagedFileCanonicalTagPage(
     Guid FileId, string ProjectId, int Offset, bool HasMore, IReadOnlyList<ManagedFileCanonicalTag> Items);
 
+public sealed record ManagedFileQuarantineReviewResult(
+    Guid FileId, Guid FileVersionId, string ProjectId, long ClassificationRevision, bool NeedsRescan, bool ApprovedRescanPending);
+
 /// <summary>
 /// Counts the latest visible version of each active file. The status counts can overlap.
 /// Initial pending means integrity verified with no recorded assessment. A failed assessment contributes to NeedsRescan.
@@ -32,6 +35,8 @@ public interface IManagedFileReadService
     Task<ManagedFileInventoryResult?> GetAsync(string projectId, Guid fileId, CancellationToken cancellationToken);
     Task<ManagedFileMetadataPage?> ListVersionsAsync(string projectId, Guid fileId, int limit, int offset, CancellationToken cancellationToken);
     Task<ManagedFileInventoryResult?> GetVersionAsync(string projectId, Guid fileId, Guid versionId, CancellationToken cancellationToken);
+    Task<ManagedFileQuarantineReviewResult?> GetQuarantineReviewAsync(string? projectId, Guid fileId, Guid versionId, CancellationToken cancellationToken)
+        => throw new NotSupportedException();
     Task<ManagedFileCanonicalTagPage?> ListCanonicalTagsAsync(string? projectId, Guid fileId, int limit, int offset, CancellationToken cancellationToken);
 }
 
@@ -172,6 +177,46 @@ public sealed class ManagedFileReadService(
         return await Versions(actor, project)
             .Where(version => version.FileAssetId == fileId && version.Id == versionId)
             .Select(MetadataProjection).SingleOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task<ManagedFileQuarantineReviewResult?> GetQuarantineReviewAsync(string? projectId, Guid fileId, Guid versionId,
+        CancellationToken cancellationToken)
+    {
+        var actor = actorAccessor.Current;
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.SecurityManage);
+        if (actor.TenantId == Guid.Empty || actor.UserId == Guid.Empty)
+            throw new UnauthorizedAccessException("An active tenant user is required.");
+
+        var project = projectId?.Trim();
+        if (string.IsNullOrWhiteSpace(project) || ProjectContext.Matches(project, ProjectContext.AllProjectIdsSentinel))
+            throw new ArgumentException("An explicit project is required.", nameof(projectId));
+
+        try { ActorAuthorization.EnsureProjectAllowed(actor, project, write: false); }
+        catch (UnauthorizedAccessException) { return null; }
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15), timeProvider ?? TimeProvider.System);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        if (fileId == Guid.Empty || versionId == Guid.Empty || !await IsVisibleAsync(actor, project, fileId, deadline.Token))
+            return null;
+
+        var result = await QuarantineReview(actor, project, fileId, versionId).SingleOrDefaultAsync(deadline.Token);
+        deadline.Token.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    private IQueryable<ManagedFileQuarantineReviewResult> QuarantineReview(ContextHubRequestActor actor, string project, Guid fileId, Guid versionId)
+    {
+        var approvals = ManagedFileQuarantineRescanApproval.Records(dbContext.FileAccessEvents, actor.TenantId, fileId, versionId)
+            .Where(approval => ProjectContext.Matches(approval.ProjectId, project));
+        // Correlate the approval with the classification revision from the same database snapshot.
+        return Versions(actor, project)
+            .Where(version => version.FileAssetId == fileId && version.Id == versionId &&
+                version.Classification == FileClassification.Quarantined && version.Lifecycle == FileVersionLifecycle.Quarantined)
+            .Select(version => new ManagedFileQuarantineReviewResult(
+                version.FileAssetId, version.Id, version.FileAsset!.ProjectId!, version.ClassificationRevision, version.NeedsRescan,
+                version.NeedsRescan && approvals.Any(approval =>
+                    approval.ReasonCode == ManagedFileQuarantineRescanApproval.ReasonPrefix + version.ClassificationRevision.ToString())));
     }
 
     public async Task<ManagedFileCanonicalTagPage?> ListCanonicalTagsAsync(string? projectId, Guid fileId, int limit, int offset,

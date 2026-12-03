@@ -746,20 +746,16 @@ public sealed class ManagedFileService(
             version.UpdatedAt = clock.UtcNow;
             await InvalidateRepresentationsAsync(version, clock.UtcNow, ct);
             await RecordAccessAsync(version, actor, FileOperation.SecurityRelease, reason, true,
-                QuarantineRescanApprovalReason(version.ClassificationRevision), ct);
+                ManagedFileQuarantineRescanApproval.ReasonForRevision(version.ClassificationRevision), ct);
             return new QuarantineReleaseResult(true, false, version.ClassificationRevision, version.Lifecycle);
         }, cancellationToken);
 
     private Task<bool> HasQuarantineRescanApprovalAsync(FileVersion version, ContextHubRequestActor actor, CancellationToken cancellationToken)
     {
-        var approvalReason = QuarantineRescanApprovalReason(version.ClassificationRevision);
-        return dbContext.FileAccessEvents.AsNoTracking().AnyAsync(
-            x => x.FileAssetId == version.FileAssetId && x.FileVersionId == version.Id && x.TenantId == actor.TenantId &&
-                 x.Operation == FileOperation.SecurityRelease && x.Allowed && x.ReasonCode == approvalReason, cancellationToken);
+        var approvalReason = ManagedFileQuarantineRescanApproval.ReasonForRevision(version.ClassificationRevision);
+        return ManagedFileQuarantineRescanApproval.Records(dbContext.FileAccessEvents, actor.TenantId, version.FileAssetId, version.Id)
+            .AnyAsync(approval => approval.ReasonCode == approvalReason, cancellationToken);
     }
-
-    private static string QuarantineRescanApprovalReason(long revision)
-        => $"ExternalApprovalVerifiedRescanRequired:{revision.ToString(CultureInfo.InvariantCulture)}";
 
     private static void EnsureFileSecurityScope(FileVersion version, ContextHubRequestActor actor, bool write = true)
     {
