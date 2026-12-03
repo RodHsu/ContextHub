@@ -28,14 +28,16 @@ public sealed partial class DashboardBrowserUiTests
 
         await QueryTagLifecycleRegistryAsync(registry);
         await TagLifecycleAction(registry, "重新命名", TagLifecycleOriginalName).PressAsync("Enter");
-        await Expect(registry.GetByRole(AriaRole.Heading, new() { Name = "重新命名標籤", Exact = true })).ToBeVisibleAsync();
+        await ExpectTagLifecycleImpactAsync(registry, "重新命名標籤");
         await nameInput.FillAsync(TagLifecycleNewName);
         await cancel.PressAsync("Space");
         await Expect(confirmRename).ToHaveCountAsync(0);
+        await Expect(registry.GetByText("目前有效綁定", new() { Exact = true })).ToHaveCountAsync(0);
         await Expect(registry.GetByText("稽核回執", new() { Exact = true })).ToHaveCountAsync(0);
         await Expect(TagLifecycleRow(registry, TagLifecycleOriginalName)).ToBeVisibleAsync();
 
         await TagLifecycleAction(registry, "重新命名", TagLifecycleOriginalName).ClickAsync();
+        await ExpectTagLifecycleImpactAsync(registry, "重新命名標籤");
         await nameInput.FillAsync(TagLifecycleNewName);
         await confirmRename.PressAsync("Enter");
         await Expect(registry.GetByText("稽核回執", new() { Exact = true })).ToBeVisibleAsync();
@@ -45,7 +47,7 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(renamed.GetByText("使用中", new() { Exact = true })).ToBeVisibleAsync();
 
         await TagLifecycleAction(registry, "停用", TagLifecycleNewName).ClickAsync();
-        await Expect(registry.GetByRole(AriaRole.Heading, new() { Name = "停用標籤", Exact = true })).ToBeVisibleAsync();
+        await ExpectTagLifecycleImpactAsync(registry, "停用標籤");
         await confirmDeprecate.ClickAsync();
         await Expect(registry.GetByText(TagLifecycleDeprecateAuditId, new() { Exact = true })).ToBeVisibleAsync();
         await Expect(renamed).ToContainTextAsync(TagLifecycleOriginalName);
@@ -68,14 +70,17 @@ public sealed partial class DashboardBrowserUiTests
         var name = registry.GetByRole(AriaRole.Textbox, new() { Name = "新標籤名稱", Exact = true });
         await QueryTagLifecycleRegistryAsync(registry);
         await openRename.ClickAsync();
+        await ExpectTagLifecycleImpactAsync(registry, "重新命名標籤");
         await name.FillAsync(TagLifecycleNewName);
         await confirmRename.ClickAsync();
 
         await Expect(registry.GetByRole(AriaRole.Status)).ToContainTextAsync("重新");
         await Expect(registry.GetByText("稽核回執", new() { Exact = true })).ToHaveCountAsync(0);
         await Expect(confirmRename).ToHaveCountAsync(0);
+        await Expect(registry.GetByText("目前有效綁定", new() { Exact = true })).ToHaveCountAsync(0);
         await QueryTagLifecycleRegistryAsync(registry);
         await openRename.ClickAsync();
+        await ExpectTagLifecycleImpactAsync(registry, "重新命名標籤");
         await name.FillAsync(TagLifecycleNewName);
         await confirmRename.ClickAsync();
 
@@ -85,6 +90,7 @@ public sealed partial class DashboardBrowserUiTests
         Assert.True(await page.EvaluateAsync<bool>("document.documentElement.scrollWidth <= window.innerWidth + 1"));
 
         await TagLifecycleAction(registry, "停用", TagLifecycleNewName).ClickAsync();
+        await ExpectTagLifecycleImpactAsync(registry, "停用標籤");
         await page.GetByRole(AriaRole.Combobox, new() { Name = "選擇專案", Exact = true }).SelectOptionAsync("dashboard-test-secondary");
         await page.WaitForURLAsync("**/project-information?projectId=dashboard-test-secondary");
         await Expect(TagLifecycleRegistry(page).GetByRole(AriaRole.Button, new() { Name = "確認停用", Exact = true })).ToHaveCountAsync(0);
@@ -116,4 +122,11 @@ public sealed partial class DashboardBrowserUiTests
 
     private static Task QueryTagLifecycleRegistryAsync(ILocator registry)
         => registry.GetByRole(AriaRole.Button, new() { Name = "查詢標籤", Exact = true }).ClickAsync();
+
+    private static async Task ExpectTagLifecycleImpactAsync(ILocator registry, string title)
+    {
+        var review = registry.GetByRole(AriaRole.Region, new() { Name = title, Exact = true });
+        await Expect(review.GetByText("目前有效綁定", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(review.GetByText("3", new() { Exact = true })).ToBeVisibleAsync();
+    }
 }
