@@ -453,15 +453,54 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
 
     public async Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (FileNameSearchFixtureMode() is not null)
+            return FileNameFixturePage(GetFileNameFixtureFiles(projectId), limit, offset);
+
         if (!UseQuarantineReviewFixture() && !UseFileDownloadFixture() && !UseFileDeleteFixture()) return null;
         var files = await GetManagedFilesAsync(projectId, limit, cancellationToken);
         return new(files.Skip(offset).Take(limit).ToArray(), limit, offset, offset + limit < files.Count);
     }
 
+    public Task<ManagedFileMetadataPage?> SearchFileMetadataPageAsync(string projectId, string name, int limit, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(account);
+        if (FileNameSearchFixtureMode() != "true") return Task.FromResult<ManagedFileMetadataPage?>(null);
+        if (limit != FileMetadataReadState.PageSize || offset < 0)
+            throw new HttpRequestException("Synthetic filename page bounds did not match.", null, HttpStatusCode.BadRequest);
+
+        var matches = GetFileNameFixtureFiles(projectId)
+            .Where(file => file.FileName.Contains(name.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
+        return Task.FromResult<ManagedFileMetadataPage?>(FileNameFixturePage(matches, limit, offset));
+    }
+
     public async Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, CancellationToken cancellationToken)
-        => UseQuarantineReviewFixture() || UseFileDownloadFixture() || UseFileDeleteFixture()
+    {
+        if (FileNameSearchFixtureMode() is not null)
+            return GetFileNameFixtureFiles(projectId).SingleOrDefault(file => file.FileId == fileId);
+        return UseQuarantineReviewFixture() || UseFileDownloadFixture() || UseFileDeleteFixture()
             ? (await GetManagedFilesAsync(projectId, 2, cancellationToken)).SingleOrDefault(file => file.FileId == fileId)
             : null;
+    }
+
+    private static ManagedFileMetadataPage FileNameFixturePage(IReadOnlyList<ManagedFileInventoryResult> files, int limit, int offset)
+        => new(files.Skip(offset).Take(limit).ToArray(), limit, offset, (long)offset + limit < files.Count);
+
+    private static IReadOnlyList<ManagedFileInventoryResult> GetFileNameFixtureFiles(string projectId)
+        => ProjectContext.Matches(projectId, DownloadFixtureProject) ? FileNameFixtureFiles : [];
+
+    private static readonly IReadOnlyList<ManagedFileInventoryResult> FileNameFixtureFiles = Enumerable.Range(1, 51)
+        .Select(index => new ManagedFileInventoryResult(
+            new Guid(FormattableString.Invariant($"aaaaaaaa-1100-0000-0000-{index:D12}")),
+            new Guid(FormattableString.Invariant($"aaaaaaaa-2100-0000-0000-{index:D12}")),
+            index <= 25
+                ? FormattableString.Invariant($"inventory-file-{index:D2}.txt")
+                : FormattableString.Invariant($"project-report-{index - 25:D2}.txt"),
+            DownloadFixtureProject, FileAssetState.Active, 1, FileVersionLifecycle.Ready, FileClassification.Normal,
+            1, false, DateTimeOffset.UnixEpoch, 0, null, 0, DateTimeOffset.UnixEpoch))
+        .ToArray();
 
     public async Task<ManagedFileMetadataPage?> GetManagedFileVersionsAsync(string projectId, Guid fileId, int limit, int offset,
         CancellationToken cancellationToken)
@@ -500,6 +539,13 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
     private bool UseFileDownloadFixture()
         => QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
             .TryGetValue("fileDownloadFixture", out var enabled) && enabled == "true";
+
+    private string? FileNameSearchFixtureMode()
+        => _environment.IsEnvironment("Testing") &&
+            QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+                .TryGetValue("fileNameSearchFixture", out var mode) && mode.ToString() is "true" or "unsupported"
+            ? mode.ToString()
+            : null;
 
     private bool UseFileDeleteFixture()
         => _environment.IsEnvironment("Testing") &&
