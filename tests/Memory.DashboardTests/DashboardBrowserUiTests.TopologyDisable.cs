@@ -52,7 +52,7 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(inspector.GetByText("稽核回執", new() { Exact = true })).ToBeVisibleAsync();
         await Expect(inspector.GetByText(TopologyDisableFixtureAuditId, new() { Exact = true })).ToBeVisibleAsync();
         await Expect(inspector.GetByRole(AriaRole.Status)).ToContainTextAsync("繼承關係清單已更新。");
-        await Expect(inspector.GetByLabel("父專案與維度", new() { Exact = true })).ToHaveCountAsync(0);
+        await Expect(inspector.GetByRole(AriaRole.Combobox, new() { Name = "父專案與維度", Exact = true })).ToHaveCountAsync(0);
         await Expect(confirm).ToHaveCountAsync(0);
     }
 
@@ -80,7 +80,7 @@ public sealed partial class DashboardBrowserUiTests
 
         await Expect(receipt).ToBeVisibleAsync();
         await Expect(inspector.GetByText(TopologyDisableFixtureAuditId, new() { Exact = true })).ToBeVisibleAsync();
-        await Expect(inspector.GetByLabel("父專案與維度", new() { Exact = true })).ToHaveCountAsync(0);
+        await Expect(inspector.GetByRole(AriaRole.Combobox, new() { Name = "父專案與維度", Exact = true })).ToHaveCountAsync(0);
         await Expect(confirm).ToHaveCountAsync(0);
         Assert.True(await page.EvaluateAsync<bool>("document.documentElement.scrollWidth <= window.innerWidth + 1"));
     }
@@ -120,7 +120,7 @@ public sealed partial class DashboardBrowserUiTests
     private static async Task SelectTopologyDisableFixtureEdgeAsync(ILocator inspector)
     {
         await inspector.GetByRole(AriaRole.Button, new() { Name = "讀取可繼承關係", Exact = true }).ClickAsync();
-        var selector = inspector.GetByLabel("父專案與維度", new() { Exact = true });
+        var selector = inspector.GetByRole(AriaRole.Combobox, new() { Name = "父專案與維度", Exact = true });
         await Expect(selector).ToBeVisibleAsync();
         await selector.SelectOptionAsync(new SelectOptionValue { Label = "dashboard-test-secondary · dependency" });
     }
