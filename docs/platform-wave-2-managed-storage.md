@@ -97,3 +97,11 @@ MANAGED_FILE_KEK_V1_BASE64=<32 random bytes encoded as base64 from the secret au
 ```
 
 `v2` is available as a bounded rotation slot. Keep the old version present until every DEK has been rewrapped and recovery rehearsal has passed. Never place real KEKs in `.env.example`, appsettings, Git, PostgreSQL, or the managed-object volume.
+
+## Verify managed-file recovery
+
+A managed-file backup needs the PostgreSQL metadata, the corresponding ciphertext chunks, and the historical KEK versions referenced by that metadata. Keep the keys in the deployment's secret authority. The metadata backup includes the wrapped data keys and the logical FileAsset and FileVersion records needed to authorize a read.
+
+Exercise recovery in isolation. Verify the exact logical version can be downloaded and compare the reconstructed plaintext digest. Check that missing metadata, missing or damaged chunks, and an absent or incorrect KEK prevent a successful read. Restore the valid chunk from the backup before verifying the digest again.
+
+KEK rewrap updates the wrapped data key while preserving the ciphertext. Rehearse both sides of the rotation. A metadata backup from before rewrap still needs its historical KEK. The post-rewrap backup needs the newer KEK. Retain the key required by every recovery point still in the backup retention window.
