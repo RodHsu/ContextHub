@@ -1,0 +1,312 @@
+@using System.Net
+@using System.Text
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
+
+<section id="skill-import-panel" class="panel" aria-labelledby="skill-import-title">
+    <div class="panel-heading-row">
+        <div>
+            <h2 class="panel-title" id="skill-import-title">Portable import</h2>
+            <div class="panel-heading-meta">先預覽 SKILL.md 並核對內容，再建立 Draft。發布須另外確認。</div>
+        </div>
+    </div>
+    <form method="post" aria-labelledby="skill-import-title" @onsubmit="PreviewAsync" @onsubmit:preventDefault="true">
+        <fieldset class="form-grid skill-import-fields" disabled="@(_pending is not null)">
+            <legend class="skill-import-legend">Skills 匯入資料</legend>
+            <div><label for="skill-import-stable-key">Stable key</label><input id="skill-import-stable-key" name="StableKey" required @bind:get="_input.StableKey" @bind:set="value => Edit(_input with { StableKey = value })" @bind:event="oninput" /></div>
+            <div><label for="skill-import-name">Name</label><input id="skill-import-name" name="Name" required @bind:get="_input.Name" @bind:set="value => Edit(_input with { Name = value })" @bind:event="oninput" /></div>
+            <div><label for="skill-import-version">Version</label><input id="skill-import-version" name="Version" required @bind:get="_input.Version" @bind:set="value => Edit(_input with { Version = value })" @bind:event="oninput" /></div>
+            <div><label for="skill-import-license">License</label><input id="skill-import-license" name="License" required @bind:get="_input.License" @bind:set="value => Edit(_input with { License = value })" @bind:event="oninput" /></div>
+            <div class="form-grid-span"><label for="skill-import-description">Description</label><input id="skill-import-description" name="Description" @bind:get="_input.Description" @bind:set="value => Edit(_input with { Description = value })" @bind:event="oninput" /></div>
+            <div class="form-grid-span"><label for="skill-import-when-to-use">When to use</label><input id="skill-import-when-to-use" name="WhenToUse" @bind:get="_input.WhenToUse" @bind:set="value => Edit(_input with { WhenToUse = value })" @bind:event="oninput" /></div>
+            <div class="form-grid-span"><label for="skill-import-source-ref">Source ref</label><input id="skill-import-source-ref" name="SourceRef" required @bind:get="_input.SourceRef" @bind:set="value => Edit(_input with { SourceRef = value })" @bind:event="oninput" /></div>
+            <div class="form-grid-span"><label for="skill-import-markdown">SKILL.md</label><textarea id="skill-import-markdown" name="SkillMarkdown" rows="8" required @bind:get="_input.Markdown" @bind:set="value => Edit(_input with { Markdown = value })" @bind:event="oninput"></textarea></div>
+        </fieldset>
+        <div class="detail-actions">
+            <button type="submit" class="ghost-button" disabled="@(_activeRequest is not null || _pending is not null)">Preview</button>
+            @if (_uncertain)
+            {
+                <button type="button" class="ghost-button" disabled="@(_activeRequest is not null)" @onclick="ConfirmAsync">重試同一筆匯入</button>
+            }
+            else
+            {
+                <button type="button" class="primary-button" disabled="@(!CanConfirm)" @onclick="ConfirmAsync">建立 Draft</button>
+            }
+            @if (_showDismiss)
+            {
+                <button type="button" class="ghost-button" @onclick="DismissNotice">清除通知</button>
+            }
+        </div>
+    </form>
+
+    <p role="status">@_status</p>
+    @if (_prepared is { } prepared)
+    {
+        <div id="skill-import-preview" class="code-block">
+            <dl class="definition-grid">
+                <div><dt>Stable key</dt><dd>@prepared.Preview.StableKey</dd></div>
+                <div><dt>Version</dt><dd>@prepared.Preview.Version</dd></div>
+                <div><dt>Content hash</dt><dd>@prepared.ContentHash</dd></div>
+                <div><dt>內容大小</dt><dd>@DashboardFormatting.Bytes(prepared.Preview.BundleSizeBytes)</dd></div>
+            </dl>
+            @if (prepared.Preview.RequiresPublishApproval)
+            {
+                <p>發布此版本需要核准。</p>
+            }
+            @if (!prepared.Preview.CanImport)
+            {
+                <ul>
+                    @foreach (var hint in ValidationHints(prepared.Preview))
+                    {
+                        <li>@hint</li>
+                    }
+                </ul>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public EventCallback<(DashboardExportAccount Account, SkillImportResult Result)> OnImported { get; set; }
+
+    private static readonly ImportInput InitialInput = new(
+        string.Empty, string.Empty, string.Empty, string.Empty, "1.0.0", "MIT", "repository:skill",
+        "---\nname: Example\ndescription: Example portable skill\n---\n# Instructions\nUse bounded evidence.");
+
+    private ImportInput _input = InitialInput;
+    private PreparedImport? _prepared;
+    private SkillImportRequest? _pending;
+    private CancellationTokenSource? _activeRequest;
+    private string? _status;
+    private bool _uncertain;
+    private bool _showDismiss;
+    private bool _disposed;
+
+    private bool CanConfirm => _activeRequest is null && _pending is null && _prepared is { Preview.CanImport: true };
+
+    protected override void OnInitialized()
+        => Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
+
+    private void Edit(ImportInput input)
+    {
+        if (_disposed || _pending is not null || _input == input) return;
+        _input = input;
+        ClearPreview();
+    }
+
+    private void ClearPreview()
+    {
+        CancelRequest();
+        _prepared = null;
+        DismissNotice();
+    }
+
+    private void DismissNotice()
+    {
+        _status = null;
+        _showDismiss = false;
+    }
+
+    private async Task PreviewAsync()
+    {
+        if (_disposed || _pending is not null || _activeRequest is not null) return;
+        ClearPreview();
+        var input = _input;
+        if (Encoding.UTF8.GetByteCount(input.Markdown) > PortableSkillBundleValidator.MaximumBundleBytes)
+        {
+            _status = "SKILL.md 超過可匯入的容量。";
+            return;
+        }
+
+        var bundle = new PortableSkillBundle(Array.AsReadOnly(new[]
+        {
+            new PortableSkillFile("SKILL.md", Convert.ToBase64String(Encoding.UTF8.GetBytes(input.Markdown)))
+        }));
+        var snapshot = new SkillImportPreviewRequest(input.StableKey, input.Name, input.Description, input.WhenToUse,
+            input.Version, bundle, SkillSourceKind.LocalUpload, input.SourceRef, "manual", input.License);
+        var expectedHash = PortableSkillBundleValidator.ComputeContentHash(bundle);
+        using var active = new CancellationTokenSource();
+        var token = active.Token;
+        _activeRequest = active;
+
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(Authentication);
+            if (!IsCurrent(active)) return;
+            var preview = await ApiClient.PreviewSkillImportAsync(snapshot, account, token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (!IsCurrent(active)) return;
+            if (!string.Equals(preview.StableKey, PortableSkillBundleValidator.NormalizeStableKey(snapshot.StableKey), StringComparison.Ordinal) ||
+                !string.Equals(preview.Version, snapshot.Version.Trim(), StringComparison.Ordinal) ||
+                !SameHash(preview.ContentHash, expectedHash) || !SameHash(preview.Validation?.ContentHash, expectedHash))
+            {
+                _status = "無法核對預覽的版本或內容。請重新預覽。";
+                return;
+            }
+
+            _prepared = new(account, snapshot, preview, expectedHash);
+            _status = preview.CanImport
+                ? "預覽已完成。確認後可建立 Draft。"
+                : "預覽檢查未通過。請修正資料後再次預覽。";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (UnauthorizedAccessException)
+        {
+            if (IsCurrent(active)) ResetAfterAccountChange();
+        }
+        catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            if (IsCurrent(active)) _status = "目前帳號無法匯入 Skills。";
+        }
+        catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Conflict)
+        {
+            if (IsCurrent(active)) _status = "無法接受目前預覽資料。請核對欄位後再次預覽。";
+        }
+        catch (Exception)
+        {
+            if (IsCurrent(active)) _status = "無法完成預覽，請再試一次。";
+        }
+        finally
+        {
+            if (IsCurrent(active)) _activeRequest = null;
+        }
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (_disposed || _activeRequest is not null || _prepared is not { Preview.CanImport: true } prepared) return;
+
+        var request = _pending ?? new SkillImportRequest(prepared.Snapshot, $"dashboard-import-{Guid.NewGuid():N}",
+            prepared.ContentHash);
+        using var active = new CancellationTokenSource();
+        var token = active.Token;
+        _activeRequest = active;
+        DismissNotice();
+
+        try
+        {
+            await prepared.Account.EnsureCurrentAsync(Authentication);
+            if (!IsCurrent(active)) return;
+            _pending = request;
+
+            var result = await ApiClient.ImportSkillAsync(request, prepared.Account, token);
+            await prepared.Account.EnsureCurrentAsync(Authentication);
+            if (!IsCurrent(active)) return;
+            if (!IsVerifiedResult(result, prepared))
+                throw new InvalidDataException("The Skill import receipt did not match the prepared import.");
+
+            _pending = null;
+            _prepared = null;
+            _uncertain = false;
+            _showDismiss = true;
+            _status = result.Created
+                ? $"已建立 Draft 版本 {result.Version.Version}。"
+                : $"相同內容已存在於版本 {result.Version.Version}（{result.Version.Status}）。";
+            await OnImported.InvokeAsync((prepared.Account, result));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (UnauthorizedAccessException)
+        {
+            if (IsCurrent(active)) ResetAfterAccountChange();
+        }
+        catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            if (IsCurrent(active) && _pending is not null) Reject("目前帳號無法匯入 Skills。");
+        }
+        catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Conflict)
+        {
+            if (IsCurrent(active) && _pending is not null)
+                Reject(error.StatusCode == HttpStatusCode.Conflict
+                    ? "版本與預覽結果衝突。請確認版本後重新預覽。"
+                    : "匯入資料未通過驗證。請修正資料後再次預覽。");
+        }
+        catch (Exception)
+        {
+            if (IsCurrent(active) && _pending is not null)
+            {
+                _uncertain = true;
+                _status = "尚未確認匯入結果，可重試同一筆請求。";
+            }
+        }
+        finally
+        {
+            if (IsCurrent(active)) _activeRequest = null;
+        }
+    }
+
+    private void Reject(string message)
+    {
+        _prepared = null;
+        _pending = null;
+        _uncertain = false;
+        _status = message;
+    }
+
+    private static bool IsVerifiedResult(SkillImportResult result, PreparedImport prepared)
+        => result.Skill is { } skill && result.Version is { } version && skill.Id != Guid.Empty &&
+            version.Id != Guid.Empty && version.SkillId == skill.Id &&
+            string.Equals(skill.StableKey, prepared.Preview.StableKey, StringComparison.Ordinal) &&
+            SameHash(version.ContentHash, prepared.ContentHash) &&
+            (result.Created
+                ? !result.Replayed && version.Status == SkillLifecycleStatus.Draft &&
+                    string.Equals(version.Version, prepared.Preview.Version, StringComparison.Ordinal)
+                : result.Replayed && Enum.IsDefined(version.Status) && SemanticVersion.TryParse(version.Version, out _));
+
+    private static bool SameHash(string? left, string right)
+        => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    private static IEnumerable<string> ValidationHints(SkillImportPreviewResult preview)
+        => (preview.Validation.Issues ?? []).Select(issue => issue.Code switch
+        {
+            "InvalidStableKey" => "請確認 Stable key 的長度與格式。",
+            "InvalidName" => "請確認名稱的長度。",
+            "InvalidVersion" => "請使用有效的語意化版本。",
+            "LicenseRequired" => "請填寫授權識別。",
+            "ProvenanceRequired" => "請填寫來源參照。",
+            "FrontmatterRequired" or "FrontmatterUnterminated" or "FrontmatterFieldMissing"
+                => "請確認 SKILL.md 開頭的 YAML 具備 name 與 description。",
+            "SecretPatternDetected" => "SKILL.md 不可包含憑證或私密金鑰。",
+            _ => "請核對 SKILL.md 和匯入欄位。"
+        }).Distinct(StringComparer.Ordinal);
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> authentication)
+        => _ = InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            ResetAfterAccountChange();
+            StateHasChanged();
+        });
+
+    private void ResetAfterAccountChange()
+    {
+        _input = InitialInput;
+        _pending = null;
+        _uncertain = false;
+        ClearPreview();
+        _status = "請使用目前帳號重新預覽要匯入的內容。";
+    }
+
+    private bool IsCurrent(CancellationTokenSource request)
+        => !_disposed && ReferenceEquals(_activeRequest, request) && !request.IsCancellationRequested;
+
+    private void CancelRequest()
+    {
+        var request = _activeRequest;
+        _activeRequest = null;
+        request?.Cancel();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        CancelRequest();
+    }
+
+    private sealed record ImportInput(string StableKey, string Name, string Description, string WhenToUse,
+        string Version, string License, string SourceRef, string Markdown);
+
+    private sealed record PreparedImport(DashboardExportAccount Account, SkillImportPreviewRequest Snapshot,
+        SkillImportPreviewResult Preview, string ContentHash);
+}
