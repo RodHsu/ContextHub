@@ -221,7 +221,13 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<SkillVersionSummaryResult> PublishSkillVersionAsync(SkillPublishRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<SkillVersionSummaryResult>(new NotSupportedException());
     Task<SkillVersionSummaryResult> ChangeSkillVersionLifecycleAsync(SkillLifecycleRequest request, CancellationToken cancellationToken);
+    Task<SkillVersionSummaryResult> ChangeSkillVersionLifecycleAsync(SkillLifecycleRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => Task.FromException<SkillVersionSummaryResult>(new NotSupportedException());
     Task<SkillSummaryResult> SetSkillDefaultVersionAsync(SkillDefaultVersionRequest request, CancellationToken cancellationToken);
+    Task<SkillSummaryResult> SetSkillDefaultVersionAsync(SkillDefaultVersionRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => Task.FromException<SkillSummaryResult>(new NotSupportedException());
+    Task<SkillSummaryResult?> GetBoundSkillAsync(Guid skillId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<SkillSummaryResult?>(new NotSupportedException());
     Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, CancellationToken cancellationToken);
     Task<PortableSkillBundle> ExportSkillVersionAsync(Guid skillVersionId, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId, CancellationToken cancellationToken);
@@ -906,11 +912,36 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<SkillVersionSummaryResult>(response, cancellationToken);
     }
 
+    public Task<SkillVersionSummaryResult> ChangeSkillVersionLifecycleAsync(SkillLifecycleRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request.Target);
+        return PostAccountBoundAsync<SkillLifecycleRequest, SkillVersionSummaryResult>(
+            $"/api/skills/versions/{request.SkillVersionId:D}/lifecycle", request, account, cancellationToken);
+    }
+
     public async Task<SkillSummaryResult> SetSkillDefaultVersionAsync(SkillDefaultVersionRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PutAsJsonAsync($"/api/skills/{request.SkillId:D}/default", request, cancellationToken);
         return await ReadRequiredAsync<SkillSummaryResult>(response, cancellationToken);
     }
+
+    public async Task<SkillSummaryResult> SetSkillDefaultVersionAsync(SkillDefaultVersionRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.ExpectedContentHash);
+        using var message = new HttpRequestMessage(HttpMethod.Put, $"/api/skills/{request.SkillId:D}/default")
+        {
+            Content = JsonContent.Create(request)
+        };
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        return await ReadRequiredAsync<SkillSummaryResult>(response, cancellationToken, FailureStatus.Direct);
+    }
+
+    public Task<SkillSummaryResult?> GetBoundSkillAsync(Guid skillId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<SkillSummaryResult>($"/api/skills/{skillId:D}", account, cancellationToken, FailureStatus.Direct);
 
     public async Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, CancellationToken cancellationToken)
     {
