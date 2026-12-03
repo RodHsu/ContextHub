@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text.Json;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Domain;
@@ -15,6 +16,7 @@ namespace Memory.IntegrationTests;
 
 public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
+    private const string AdmissionPath = "/api/files/uploads/admission";
     private const string ReusePath = "/api/files/uploads/reuse";
 
     [DockerRequiredFact]
@@ -240,6 +242,107 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
     }
 
     [DockerRequiredFact]
+    public async Task Admission_and_reuse_keep_identical_project_names_and_content_isolated_between_tenants()
+    {
+        await using var factory = environment.GetFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            services.PostConfigure<ManagedFileKeyAuthorityOptions>(options =>
+            {
+                options.CurrentKeyId = "cross-tenant-fixture";
+                options.Keys[options.CurrentKeyId] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            })));
+        using var scope = factory.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var template = await ReadActorAsync(db);
+        var project = "admission-cross-tenant-" + NewIdentity();
+        var first = await CreateTenantActorAsync();
+        var second = await CreateTenantActorAsync();
+        using var firstClient = await CreateReuseClientAsync(services, first, project, factory.CreateClient);
+        using var secondClient = await CreateReuseClientAsync(services, second, project, factory.CreateClient);
+
+        var (firstVersion, firstContent) = await SeedFileAsync(db, first, project);
+        await GrantDeduplicationRightsAsync(first, firstVersion);
+        var request = Request(project, firstContent.PlaintextSha256!);
+        (await AdmitAsync(firstClient, request)).Should().Be(new ManagedFileUploadAdmissionResult(
+            ManagedFileUploadAdmissionOutcome.ExactDuplicate, firstVersion.FileAssetId, firstVersion.Id));
+
+        var secondAdmission = await AdmitAsync(secondClient, request);
+        var secondUpload = AssertUpload(secondAdmission);
+        secondUpload.Object.ObjectId.Should().NotBe(firstContent.Id);
+
+        var reuse = ReuseRequest(project, firstVersion, firstContent);
+        using var foreign = await secondClient.PostAsJsonAsync(ReusePath, reuse);
+        using var unknown = await secondClient.PostAsJsonAsync(ReusePath, reuse with
+        {
+            SourceFileId = Guid.NewGuid(),
+            SourceFileVersionId = Guid.NewGuid()
+        });
+        foreign.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        unknown.StatusCode.Should().Be(foreign.StatusCode);
+        foreign.Headers.CacheControl!.NoStore.Should().BeTrue();
+        unknown.Headers.CacheControl!.NoStore.Should().BeTrue();
+        (await foreign.Content.ReadAsStringAsync()).Should().BeEmpty();
+        (await unknown.Content.ReadAsStringAsync()).Should().BeEmpty();
+
+        var firstUpload = AssertUpload(await AdmitAsync(firstClient, request with { PlaintextSha256 = NewDigest() }));
+        firstUpload.SessionId.Should().NotBe(secondUpload.SessionId);
+        firstUpload.Object.ObjectId.Should().NotBe(secondUpload.Object.ObjectId).And.NotBe(firstContent.Id);
+        var uploads = await db.ManagedTransferSessions.AsNoTracking().Where(row => row.ProjectId == project)
+            .Select(row => new { row.TenantId, row.OwnerUserId, row.Id, row.ManagedObjectId }).ToArrayAsync();
+        uploads.Select(upload => (upload.TenantId, upload.OwnerUserId, upload.Id, upload.ManagedObjectId)).Should().BeEquivalentTo(new[]
+        {
+            (first.TenantId, first.UserId, firstUpload.SessionId, firstUpload.Object.ObjectId),
+            (second.TenantId, second.UserId, secondUpload.SessionId, secondUpload.Object.ObjectId)
+        });
+
+        var (secondVersion, secondContent) = await SeedFileAsync(db, second, project, request.PlaintextSha256);
+        await GrantDeduplicationRightsAsync(second, secondVersion);
+        (await AdmitAsync(secondClient, request with { IdempotencyKey = NewIdentity() })).Should().Be(new ManagedFileUploadAdmissionResult(
+            ManagedFileUploadAdmissionOutcome.ExactDuplicate, secondVersion.FileAssetId, secondVersion.Id));
+        secondContent.Id.Should().NotBe(firstContent.Id);
+        (await db.FileVersions.CountAsync(row => row.FileAsset!.ProjectId == project)).Should().Be(2);
+
+        async Task<ContextHubRequestActor> CreateTenantActorAsync()
+        {
+            var now = DateTimeOffset.UtcNow;
+            var tenant = new Tenant { Slug = NewIdentity(), DisplayName = "Fixture", CreatedAt = now, UpdatedAt = now };
+            db.Tenants.Add(tenant);
+            await db.SaveChangesAsync();
+            return (await AddActorAsync(db, template, tenant.Id)) with { AllowedProjectIds = [project] };
+        }
+
+        async Task GrantDeduplicationRightsAsync(ContextHubRequestActor actor, FileVersion version)
+        {
+            services.GetRequiredService<IRequestActorAccessor>().Current = actor;
+            var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+            await foundation.UpsertExplicitGrantAsync(new(Guid.NewGuid(), project, actor.UserId!.Value.ToString("D"),
+                "metadata", AuthorizationEffect.Allow, "fixture", 0), default);
+            await GrantReuseRightAsync(foundation, actor, project, version.FileAssetId, "download", Guid.NewGuid(), AuthorizationEffect.Allow, 0);
+        }
+
+        static async Task<ManagedFileUploadAdmissionResult> AdmitAsync(HttpClient client, AdmitManagedFileUploadRequest command)
+        {
+            using var response = await client.PostAsJsonAsync(AdmissionPath, command);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            using var payload = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+            payload.RootElement.EnumerateObject().Select(property => property.Name).Should()
+                .BeEquivalentTo("outcome", "fileId", "fileVersionId", "upload");
+            return payload.RootElement.Deserialize<ManagedFileUploadAdmissionResult>(JsonSerializerOptions.Web)!;
+        }
+
+        static ManagedTransferSessionResult AssertUpload(ManagedFileUploadAdmissionResult result)
+        {
+            result.Outcome.Should().Be(ManagedFileUploadAdmissionOutcome.UploadRequired);
+            result.FileId.Should().BeNull();
+            result.FileVersionId.Should().BeNull();
+            result.Upload.Should().NotBeNull();
+            result.Upload!.Operation.Should().Be(ManagedTransferOperation.Upload);
+            return result.Upload;
+        }
+    }
+
+    [DockerRequiredFact]
     public async Task Concurrent_scoped_identity_consumes_once_and_never_replays_a_transfer_bearer()
     {
         using var outer = environment.GetFactory().Services.CreateScope();
@@ -310,7 +413,8 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
         return template with { TenantId = tenantId, UserId = user.Id, Username = username, Role = user.Role };
     }
 
-    private static async Task<(FileVersion Version, ManagedObject Content)> SeedFileAsync(MemoryDbContext db, ContextHubRequestActor actor, string project)
+    private static async Task<(FileVersion Version, ManagedObject Content)> SeedFileAsync(MemoryDbContext db, ContextHubRequestActor actor,
+        string project, string? digest = null)
     {
         var now = DateTimeOffset.UtcNow;
         var content = new ManagedObject
@@ -320,7 +424,7 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
             ProjectId = project,
             State = ManagedObjectState.Ready,
             StorageId = NewDigest(),
-            PlaintextSha256 = NewDigest(),
+            PlaintextSha256 = digest ?? NewDigest(),
             PlaintextLength = 16,
             ChunkSize = 65536,
             ChunkCount = 1,
@@ -368,12 +472,13 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
         => new(project, source.FileAssetId, source.Id, source.ClassificationRevision, content.PlaintextSha256!,
             content.PlaintextLength, "second-usage.txt", "secondary purpose", NewIdentity());
 
-    private async Task<HttpClient> CreateReuseClientAsync(IServiceProvider services, ContextHubRequestActor actor, string project)
+    private async Task<HttpClient> CreateReuseClientAsync(IServiceProvider services, ContextHubRequestActor actor, string project,
+        Func<HttpClient>? createClient = null)
     {
         var service = services.GetRequiredService<ITenantSecurityService>();
         var token = await service.CreateTokenAsync(new(actor.TenantId!.Value, actor.UserId!.Value,
             "Synthetic file reuse", Scopes: [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite], AllowedProjectIds: [project]), default);
-        var client = environment.GetFactory().CreateClient();
+        var client = createClient?.Invoke() ?? environment.GetFactory().CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
         return client;
     }
