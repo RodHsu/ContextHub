@@ -337,6 +337,29 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
         ]);
     }
 
+    public async Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, CancellationToken cancellationToken)
+    {
+        if (!UseQuarantineReviewFixture()) return null;
+        var files = await GetManagedFilesAsync(projectId, limit, cancellationToken);
+        return new(files.Skip(offset).Take(limit).ToArray(), limit, offset, offset + limit < files.Count);
+    }
+
+    public async Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, CancellationToken cancellationToken)
+        => UseQuarantineReviewFixture()
+            ? (await GetManagedFilesAsync(projectId, 2, cancellationToken)).SingleOrDefault(file => file.FileId == fileId)
+            : null;
+
+    public async Task<ManagedFileQuarantineReviewResult?> GetManagedFileQuarantineReviewAsync(string projectId, Guid fileId, Guid versionId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => await GetManagedFileMetadataAsync(projectId, fileId, cancellationToken) is
+        { Classification: FileClassification.Quarantined, NeedsRescan: true } file && file.FileVersionId == versionId
+            ? new(fileId, versionId, projectId, file.ClassificationRevision, true, true)
+            : null;
+
+    private bool UseQuarantineReviewFixture()
+        => QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+            .TryGetValue("quarantineReviewFixture", out var enabled) && enabled == "true";
+
     public Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken)
     {
         CheckInventoryPermission(projectId);

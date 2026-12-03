@@ -14,6 +14,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
     private CancellationTokenSource? _selectionRequest;
     private CancellationTokenSource? _contentRequest;
     private CancellationTokenSource? _auditRequest;
+    private CancellationTokenSource? _quarantineReviewRequest;
     private CancellationTokenSource? _tagRequest;
     private bool _disposed;
     public string ProjectId { get; private set; } = string.Empty;
@@ -44,6 +45,11 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
     public bool AuditLoading { get; private set; }
     public string? ContentError { get; private set; }
     public string? AuditError { get; private set; }
+    public string? QuarantineReviewStatus { get; private set; }
+    public bool QuarantineReviewLoading { get; private set; }
+    public bool CanReadQuarantineReview => !Legacy && !SelectionLoading && !DetailUnavailable && SelectionError is null &&
+        Version is { State: FileAssetState.Active, Lifecycle: FileVersionLifecycle.Quarantined, Classification: FileClassification.Quarantined } &&
+        !string.IsNullOrWhiteSpace(ProjectId) && !ProjectId.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal);
     public ManagedFileCanonicalTagPage? CanonicalTags { get; private set; }
     public bool CanonicalTagsLoading { get; private set; }
     public string? CanonicalTagsError { get; private set; }
@@ -146,6 +152,50 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         CancellationTokenSource? selection, string project, ManagedFileInventoryResult version)
         => Current(request, active) && ReferenceEquals(selection, _selectionRequest) && ProjectContext.Matches(project, ProjectId)
             && Version?.FileId == version.FileId && Version.FileVersionId == version.FileVersionId;
+
+    public async Task ReadQuarantineReviewAsync(AuthenticationStateProvider authentication)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!CanReadQuarantineReview || Version is not { } version) return;
+
+        ClearQuarantineReview();
+        var request = _quarantineReviewRequest = new();
+        var token = request.Token;
+        var project = ProjectId;
+        var selection = _selectionRequest;
+        QuarantineReviewLoading = true;
+        bool IsCurrent() => CurrentDisclosure(request, _quarantineReviewRequest, selection, project, version);
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(authentication);
+            if (!IsCurrent()) return;
+            var result = await api.GetManagedFileQuarantineReviewAsync(project, version.FileId, version.FileVersionId, account, token);
+            if (!IsCurrent()) return;
+            await account.EnsureCurrentAsync(authentication);
+            if (!IsCurrent()) return;
+
+            if (result is null || result.FileId != version.FileId || result.FileVersionId != version.FileVersionId ||
+                !ProjectContext.Matches(result.ProjectId, project) || result.ClassificationRevision != version.ClassificationRevision ||
+                (result.ApprovedRescanPending && !result.NeedsRescan))
+                QuarantineReviewStatus = "目前無法核對此版本的隔離覆核狀態，請刷新檔案後再試。";
+            else if (result.ApprovedRescanPending)
+                QuarantineReviewStatus = "已確認有核准的重掃待辦。";
+            else if (result.NeedsRescan)
+                QuarantineReviewStatus = "此版本待重掃，尚無已核准的重掃紀錄。";
+            else
+                QuarantineReviewStatus = "此版本目前沒有待重掃紀錄。";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) when (error is UnauthorizedAccessException || IsAccessDenied(error))
+        {
+            if (IsCurrent()) QuarantineReviewStatus = "沒有讀取此版本隔離覆核狀態的權限。";
+        }
+        catch (Exception)
+        {
+            if (IsCurrent()) QuarantineReviewStatus = "隔離覆核狀態讀取未完成，請重試。";
+        }
+        finally { if (IsCurrent()) QuarantineReviewLoading = false; }
+    }
 
     public async Task LoadAsync(string projectId, int offset = 0, bool refreshDlpSummary = false)
     {
@@ -331,6 +381,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
     private void ClearSelection()
     {
         ClearCanonicalTags();
+        ClearQuarantineReview();
         Cancel(ref _contentRequest);
         Cancel(ref _auditRequest);
         ContentMetadata = null; Audit = null;
@@ -352,6 +403,13 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         CanonicalTags = null;
         CanonicalTagsError = null;
         CanonicalTagsLoading = false;
+    }
+
+    internal void ClearQuarantineReview()
+    {
+        Cancel(ref _quarantineReviewRequest);
+        QuarantineReviewStatus = null;
+        QuarantineReviewLoading = false;
     }
 
     private static void Cancel(ref CancellationTokenSource? request)

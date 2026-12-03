@@ -247,6 +247,19 @@
                                                            FindRecovery="@(account => FindReuseRecovery(account, reuseSource))"
                                                            UpdateRecovery="UpdateReuseRecovery" />
                                 }
+                                @if (_state.CanReadQuarantineReview)
+                                {
+                                    <section class="file-version-panel" id="quarantine-review" aria-labelledby="quarantine-review-title">
+                                        <div class="subpanel-title" id="quarantine-review-title">隔離覆核</div>
+                                        <button type="button" class="ghost-button" disabled="@_state.QuarantineReviewLoading"
+                                                @onclick="() => _state.ReadQuarantineReviewAsync(Authentication)">讀取隔離覆核狀態</button>
+                                        @if (_state.QuarantineReviewLoading)
+                                        {
+                                            <p>正在讀取隔離覆核狀態…</p>
+                                        }
+                                        <p role="status">@_state.QuarantineReviewStatus</p>
+                                    </section>
+                                }
                                 <section class="file-version-panel" aria-label="已遮罩的版本稽核">
                                     <div class="subpanel-title">版本稽核（唯讀）</div>
                                     <p>限既有稽核讀取資格；操作者、用途與拒絕詳細資訊預設遮罩。</p>
@@ -369,6 +382,7 @@
         {
             _tagAssignmentEpoch++;
             _state.ClearCanonicalTags();
+            _state.ClearQuarantineReview();
             StateHasChanged();
         });
 

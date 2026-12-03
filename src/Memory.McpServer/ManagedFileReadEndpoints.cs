@@ -27,6 +27,21 @@ public static class ManagedFileReadEndpoints
         files.MapGet("/{fileId:guid}/versions/{versionId:guid}", (string projectId, Guid fileId, Guid versionId, IManagedFileReadService service, CancellationToken ct)
             => ReadAsync(async () => await service.GetVersionAsync(projectId, fileId, versionId, ct) is { } result ? Results.Ok(result) : Results.NotFound(), ct))
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
+        files.MapGet("/{fileId:guid}/versions/{versionId:guid}/quarantine-review", (string? projectId, Guid fileId, Guid versionId,
+            HttpContext context, IManagedFileReadService service, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return ReadAsync(async () =>
+            {
+                try
+                {
+                    return await service.GetQuarantineReviewAsync(projectId, fileId, versionId, ct) is { } result
+                        ? Results.Ok(result) : Results.NotFound();
+                }
+                catch (ArgumentException ex) when (ex.ParamName == nameof(projectId)) { return Results.BadRequest(); }
+            }, ct);
+        }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead)
+            .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
         files.MapGet("/{fileId:guid}/canonical-tags", (string? projectId, Guid fileId, int? limit, int? offset,
             HttpContext context, IManagedFileReadService service, CancellationToken ct) =>
         {

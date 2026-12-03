@@ -303,16 +303,24 @@ var loginEndpoint = app.MapPost("/account/login", async (
         return await SignInDashboardUserAsync(context, admin, form.ReturnUrl, settings.SessionTimeoutMinutes);
     }
 
-    if (useBrowserTestDoubles && app.Environment.IsEnvironment("Testing") &&
-        DashboardRouting.NormalizeReturnUrl(form.ReturnUrl) == "/account/authentication")
+    if (useBrowserTestDoubles && app.Environment.IsEnvironment("Testing"))
     {
-        var member = new TenantUser
+        TenantUserRole? testRole = DashboardRouting.NormalizeReturnUrl(form.ReturnUrl) switch
         {
-            TenantId = Guid.NewGuid(),
-            Username = settings.AdminUsername,
-            Role = TenantUserRole.Member
+            "/account/authentication" => TenantUserRole.Member,
+            "/files?quarantineReviewFixture=true" => TenantUserRole.Admin,
+            _ => null
         };
-        return await SignInDashboardUserAsync(context, member, form.ReturnUrl, settings.SessionTimeoutMinutes);
+        if (testRole is { } role)
+        {
+            var testUser = new TenantUser
+            {
+                TenantId = Guid.NewGuid(),
+                Username = settings.AdminUsername,
+                Role = role
+            };
+            return await SignInDashboardUserAsync(context, testUser, form.ReturnUrl, settings.SessionTimeoutMinutes);
+        }
     }
 
     return await SignInLegacyAdminAsync(context, settings, form.ReturnUrl);
