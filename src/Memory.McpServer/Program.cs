@@ -2303,6 +2303,18 @@ files.MapPost("/{fileVersionId:guid}/security-assessments", async (Guid fileVers
     {
         return FileClassificationConflict();
     }
+    catch (FileSecurityAssessmentConflictException)
+    {
+        return Results.Problem(title: "File version cannot accept the security assessment.",
+            statusCode: StatusCodes.Status409Conflict,
+            extensions: new Dictionary<string, object?> { ["code"] = "FileSecurityAssessmentConflict" });
+    }
+    catch (InvalidFileSecurityAssessmentException)
+    {
+        return Results.Problem(title: "File security assessment fields are invalid.",
+            statusCode: StatusCodes.Status400BadRequest,
+            extensions: new Dictionary<string, object?> { ["code"] = "InvalidFileSecurityAssessment" });
+    }
 })
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 files.MapPost("/{fileVersionId:guid}/authorize", async (Guid fileVersionId, FileOperationBody request, IManagedFileService service, CancellationToken cancellationToken) =>

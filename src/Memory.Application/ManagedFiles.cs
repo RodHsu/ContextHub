@@ -112,6 +112,11 @@ public sealed class FileClassificationConflictException()
 
 public sealed class FileQuarantineReleaseConflictException(string message) : InvalidOperationException(message);
 
+public sealed class FileSecurityAssessmentConflictException(string message) : InvalidOperationException(message);
+
+public sealed class InvalidFileSecurityAssessmentException(string message, Exception innerException)
+    : InvalidOperationException(message, innerException);
+
 public sealed record FileDeleteRequest(
     Guid FileId,
     string Reason,
@@ -521,10 +526,9 @@ public sealed class ManagedFileService(
                 throw new FileClassificationConflictException();
             }
             if (isQuarantineRescan && !await HasQuarantineRescanApprovalAsync(version, actor, ct))
-                throw new InvalidOperationException("The current quarantine rescan requires recorded approval.");
+                throw new FileSecurityAssessmentConflictException("The current quarantine rescan requires recorded approval.");
             var now = clock.UtcNow;
-            var scannerSetVersion = RequireText(assessment.ScannerSetVersion, nameof(assessment.ScannerSetVersion), 100);
-            var policyVersion = RequireText(assessment.SecurityPolicyVersion, nameof(assessment.SecurityPolicyVersion), 100);
+            var (scannerSetVersion, policyVersion, findings, completedRules) = ReadAssessmentInput(assessment);
             if (isQuarantineRescan && (!assessment.ScannerAvailable || !assessment.ParserSupported ||
                 !string.Equals(version.ScannerSetVersion, scannerSetVersion, StringComparison.Ordinal) ||
                 !string.Equals(version.SecurityPolicyVersion, policyVersion, StringComparison.Ordinal)))
@@ -533,20 +537,26 @@ public sealed class ManagedFileService(
                 return version;
             }
 
-            var drafts = assessment.Findings.Select(ValidateFinding).ToArray();
+            FileSecurityFindingDraft[] drafts;
             if (!assessment.ScannerAvailable)
             {
-                drafts = [new("scanner-unavailable", SecurityFindingCategory.ScanFailure, SecurityFindingSeverity.High, 1m, assessment.ScannerSetVersion, Hash("scanner-unavailable"), "scanner unavailable")];
+                drafts = [new("scanner-unavailable", SecurityFindingCategory.ScanFailure, SecurityFindingSeverity.High, 1m, scannerSetVersion, Hash("scanner-unavailable"), "scanner unavailable")];
             }
-            else if (!assessment.ParserSupported)
+            else
             {
-                drafts = drafts.Append(new("parser-unsupported", SecurityFindingCategory.ScanFailure, SecurityFindingSeverity.High, 1m, assessment.ScannerSetVersion, Hash("parser-unsupported"), "parser unsupported")).ToArray();
+                if (!assessment.ParserSupported)
+                {
+                    var unsupported = new FileSecurityFindingDraft("parser-unsupported", SecurityFindingCategory.ScanFailure, SecurityFindingSeverity.High,
+                        1m, scannerSetVersion, Hash("parser-unsupported"), "parser unsupported");
+                    findings[(unsupported.ScannerRuleId, unsupported.EvidenceHash)] = unsupported;
+                }
+                drafts = findings.Values.ToArray();
             }
 
             var next = FileSecurityPolicy.Classify(drafts, assessment.ScannerAvailable, assessment.ParserSupported);
             if (isQuarantineRescan)
             {
-                var reviewed = await ReviewQuarantineFindingsAsync(version.Id, next, drafts, assessment.CompletedScannerRuleIds, ct);
+                var reviewed = await ReviewQuarantineFindingsAsync(version.Id, next, drafts, completedRules, ct);
                 if (!reviewed.HasValue)
                 {
                     await RecordAccessAsync(version, actor, FileOperation.SecurityRescan, "quarantine-rescan", false, "ScannerRuleCoverageRequired", ct);
@@ -558,7 +568,7 @@ public sealed class ManagedFileService(
             var escalation = next > version.Classification;
             if (next < version.Classification && version.LastScanAt.HasValue && !isQuarantineRescan)
             {
-                throw new InvalidOperationException("Security classification cannot be downgraded automatically.");
+                throw new FileSecurityAssessmentConflictException("Security classification cannot be downgraded automatically.");
             }
             foreach (var draft in drafts)
             {
@@ -620,7 +630,7 @@ public sealed class ManagedFileService(
         }, cancellationToken);
 
     private async Task<FileClassification?> ReviewQuarantineFindingsAsync(Guid versionId, FileClassification proposedClassification,
-        IReadOnlyList<FileSecurityFindingDraft> findings, IReadOnlyList<string>? completedScannerRuleIds, CancellationToken cancellationToken)
+        IReadOnlyList<FileSecurityFindingDraft> findings, IReadOnlySet<string> completedRules, CancellationToken cancellationToken)
     {
         if (findings.Any(finding => finding.Severity >= SecurityFindingSeverity.High))
             return FileClassification.Quarantined;
@@ -634,9 +644,6 @@ public sealed class ManagedFileService(
             reproduced.Contains((finding.ScannerRuleId, finding.EvidenceHash))))
             return FileClassification.Quarantined;
 
-        var completedRules = (completedScannerRuleIds ?? [])
-            .Select(rule => RequireText(rule, nameof(completedScannerRuleIds), 200))
-            .ToHashSet(StringComparer.Ordinal);
         var absentFindings = activeFindings.Where(finding => !reproduced.Contains((finding.ScannerRuleId, finding.EvidenceHash))).ToArray();
         if (completedRules.Count == 0 || absentFindings.Any(finding => !completedRules.Contains(finding.ScannerRuleId)))
             return null;
@@ -1058,15 +1065,55 @@ public sealed class ManagedFileService(
     private static ManagedFileCreateResult Result(ManagedFileCreateOutcome outcome, Guid fileId, FileVersion version, IReadOnlyList<Guid> candidates, bool reused)
         => new(outcome, fileId, version.Id, version.VersionNumber, version.Classification, version.Lifecycle, candidates, reused);
 
-    private static FileSecurityFindingDraft ValidateFinding(FileSecurityFindingDraft finding)
-        => finding with
+    private static (string ScannerSetVersion, string SecurityPolicyVersion,
+        Dictionary<(string RuleId, string EvidenceHash), FileSecurityFindingDraft> Findings, IReadOnlySet<string> CompletedRules)
+        ReadAssessmentInput(FileSecurityAssessment assessment)
+    {
+        try
         {
-            ScannerRuleId = RequireText(finding.ScannerRuleId, nameof(finding.ScannerRuleId), 200),
-            ScannerVersion = RequireText(finding.ScannerVersion, nameof(finding.ScannerVersion), 100),
+            var scanner = RequireAssessmentText(assessment.ScannerSetVersion, nameof(assessment.ScannerSetVersion), 100);
+            var policy = RequireAssessmentText(assessment.SecurityPolicyVersion, nameof(assessment.SecurityPolicyVersion), 100);
+            var findings = new Dictionary<(string RuleId, string EvidenceHash), FileSecurityFindingDraft>();
+            foreach (var finding in assessment.Findings ?? throw new InvalidOperationException("Findings are required."))
+            {
+                var normalized = ValidateFinding(finding);
+                var key = (normalized.ScannerRuleId, normalized.EvidenceHash);
+                if (!findings.TryAdd(key, normalized) && findings[key] != normalized)
+                    throw new InvalidOperationException("Duplicate findings disagree.");
+            }
+            var completedRules = (assessment.CompletedScannerRuleIds ?? [])
+                .Select(rule => RequireAssessmentText(rule, nameof(assessment.CompletedScannerRuleIds), 200))
+                .ToHashSet(StringComparer.Ordinal);
+            return (scanner, policy, findings, completedRules);
+        }
+        catch (InvalidOperationException error)
+        {
+            throw new InvalidFileSecurityAssessmentException(error.Message, error);
+        }
+    }
+
+    private static FileSecurityFindingDraft ValidateFinding(FileSecurityFindingDraft? finding)
+    {
+        if (finding?.RedactedEvidence is null || finding.RedactedEvidence.Contains('\0') ||
+            !Enum.IsDefined(finding.Category) || !Enum.IsDefined(finding.Severity))
+            throw new InvalidOperationException("Finding fields are invalid.");
+
+        return finding with
+        {
+            ScannerRuleId = RequireAssessmentText(finding.ScannerRuleId, nameof(finding.ScannerRuleId), 200),
+            ScannerVersion = RequireAssessmentText(finding.ScannerVersion, nameof(finding.ScannerVersion), 100),
             EvidenceHash = NormalizeHash(finding.EvidenceHash),
             RedactedEvidence = finding.RedactedEvidence.Length > 512 ? finding.RedactedEvidence[..512] : finding.RedactedEvidence,
             Confidence = Math.Clamp(finding.Confidence, 0m, 1m)
         };
+    }
+
+    private static string RequireAssessmentText(string? value, string name, int maxLength)
+    {
+        var text = RequireText(value, name, maxLength);
+        if (text.Contains('\0')) throw new InvalidOperationException("Assessment text contains a null character.");
+        return text;
+    }
 
     internal static string NormalizeFileName(string value)
         => value.Trim().Normalize(NormalizationForm.FormKC).ToLowerInvariant();
