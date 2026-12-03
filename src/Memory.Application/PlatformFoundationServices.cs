@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Data;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using Memory.Domain;
 using Microsoft.EntityFrameworkCore;
 
@@ -48,7 +49,7 @@ public sealed class PlatformFoundationStore(
     IClock clock,
     IEffectiveRightsEvaluator evaluator) : IPlatformFoundationStore
 {
-    private const string AuthorizationTopologyLockKey = "project-authorization-topology";
+    private const string AuthorizationWriteLockKey = "project-authorization-topology";
     private static readonly TimeSpan TopologyReadTimeout = TimeSpan.FromSeconds(3);
 
     public async Task<AuthorizationTopologyEdge> UpsertTopologyEdgeAsync(TopologyEdgeUpsertRequest request, CancellationToken cancellationToken)
@@ -69,13 +70,14 @@ public sealed class PlatformFoundationStore(
             throw new InvalidOperationException("Authorization topology updates require an owned transaction.");
         }
         // Owner and tenant-wide views can overlap, and a cycle can span multiple projects.
-        await dbContext.AcquireTransactionLockAsync(AuthorizationTopologyLockKey, cancellationToken);
+        await dbContext.AcquireTransactionLockAsync(AuthorizationWriteLockKey, cancellationToken);
         var scoped = Scope(dbContext.ProjectHierarchies, actor);
         var current = await scoped.AsNoTracking().Where(x => x.AuthorizationInheritable).Select(MapEdgeExpression).ToArrayAsync(cancellationToken);
         var entity = await scoped.SingleOrDefaultAsync(x => x.Dimension == dimension && Memory.Application.ProjectContext.Matches(x.ParentProjectId, parent) && Memory.Application.ProjectContext.Matches(x.ChildProjectId, child), cancellationToken);
         var currentRevision = entity?.Revision ?? 0;
+        var previousInheritable = entity?.AuthorizationInheritable;
         if (currentRevision != request.ExpectedRevision) throw new DbUpdateConcurrencyException("Topology revision conflict; reload before retrying.");
-        var replacement = new AuthorizationTopologyEdge(parent, child, dimension, request.AuthorizationInheritable, currentRevision + 1);
+        var replacement = new AuthorizationTopologyEdge(parent, child, dimension, request.AuthorizationInheritable, checked(currentRevision + 1));
         AuthorizationTopologyValidator.ValidateMutation(current, replacement, request.ExpectedRevision);
         var now = clock.UtcNow;
         if (entity is null)
@@ -102,6 +104,25 @@ public sealed class PlatformFoundationStore(
         }
 
         await BumpRevisionAsync(child, static revision => revision.TopologyRevision++, cancellationToken);
+        await dbContext.AuthorityOutboxEvents.AddAsync(new AuthorityOutboxEvent
+        {
+            TenantId = entity.TenantId,
+            ProjectId = entity.ChildProjectId,
+            Category = "Authorization",
+            AggregateType = nameof(ProjectHierarchy),
+            AggregateId = entity.Id.ToString("D"),
+            EventType = previousInheritable.HasValue ? "Modified" : "Added",
+            AuthorityRevision = replacement.Revision,
+            SecurityCritical = true,
+            PayloadJson = JsonSerializer.Serialize(new
+            {
+                schemaVersion = "1.0",
+                previousRevision = currentRevision,
+                previousAuthorizationInheritable = previousInheritable,
+                authorizationInheritable = replacement.AuthorizationInheritable
+            }),
+            OccurredAt = now
+        }, cancellationToken);
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         evaluator.InvalidateProjects(FindAuthorizationDescendants(child, current.Append(replacement)));
@@ -255,11 +276,18 @@ public sealed class PlatformFoundationStore(
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryWrite);
         ActorAuthorization.EnsureProjectAllowed(actor, project, write: true);
         ValidateRuleRequest(request);
+        await using var transaction = await dbContext.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        // Rule writers share the topology lock so the new revision and descendant discovery
+        // observe the same committed graph, including the first write to a project's revision row.
+        await dbContext.AcquireTransactionLockAsync(AuthorizationWriteLockKey, cancellationToken);
         var id = request.Id ?? Guid.NewGuid();
         var query = Scope(set, actor);
         var entity = request.Id.HasValue ? await query.SingleOrDefaultAsync(x => EF.Property<Guid>(x, "Id") == id, cancellationToken) : null;
         var currentRevision = entity is null ? 0 : Get<TEntity, long>(entity, "Revision");
-        if (currentRevision != request.ExpectedRevision) throw new DbUpdateConcurrencyException("Authorization rule revision conflict; reload before retrying.");
+        if (currentRevision != request.ExpectedRevision ||
+            entity is not null && !ProjectContext.Matches(Get<TEntity, string>(entity, "ProjectId"), project))
+            throw new DbUpdateConcurrencyException("Authorization rule revision or project conflict; reload before retrying.");
+        var nextRevision = checked(currentRevision + 1);
         var now = clock.UtcNow;
         entity ??= new TEntity();
         Set(entity, "Id", id);
@@ -272,7 +300,7 @@ public sealed class PlatformFoundationStore(
         Set(entity, "ResourceType", request.ResourceType?.Trim());
         Set(entity, "ResourceId", request.ResourceId?.Trim());
         Set(entity, "EvidenceRef", request.EvidenceRef.Trim());
-        Set(entity, "Revision", currentRevision + 1);
+        Set(entity, "Revision", nextRevision);
         Set(entity, "UpdatedAt", now);
         if (currentRevision == 0)
         {
@@ -285,6 +313,7 @@ public sealed class PlatformFoundationStore(
             .ToArrayAsync(cancellationToken);
         await BumpRevisionAsync(project, bump, cancellationToken);
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         evaluator.InvalidateProjects(FindAuthorizationDescendants(project, authorizationEdges));
         return new AuthorizationRule(project, request.PrincipalId.Trim(), request.Right.Trim(), request.Effect, source, request.EvidenceRef.Trim(), request.ResourceType?.Trim(), request.ResourceId?.Trim());
     }
