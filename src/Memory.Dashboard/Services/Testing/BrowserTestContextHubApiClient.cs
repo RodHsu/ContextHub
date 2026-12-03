@@ -529,6 +529,39 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
     private static ManagedFileInventoryResult HistoricalDownloadFixture(ManagedFileInventoryResult latest)
         => latest with { FileVersionId = DownloadFixtureHistoricalVersionId, VersionNumber = 1, ClassificationRevision = 2 };
 
+    public Task<ManagedFileSecurityFindingsPage?> GetManagedFileSecurityFindingsAsync(string projectId, Guid fileId, Guid versionId,
+        long classificationRevision, int limit, int offset, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(account);
+        if (!_environment.IsEnvironment("Testing") || !UseFileDownloadFixture() ||
+            !QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+                .TryGetValue("fileSecurityFindingsFixture", out var mode) || mode != "true")
+        {
+            return Task.FromResult<ManagedFileSecurityFindingsPage?>(null);
+        }
+
+        var latest = versionId == DownloadFixtureLatestVersionId && classificationRevision == 7;
+        var historical = versionId == DownloadFixtureHistoricalVersionId && classificationRevision == 2;
+        const int fixturePageSize = 25;
+        if (projectId != DownloadFixtureProject || fileId != DownloadFixtureFileId || (!latest && !historical) ||
+            limit != fixturePageSize || offset is not (0 or fixturePageSize))
+        {
+            throw new HttpRequestException("Synthetic security finding scope, revision, or page bounds did not match.", null, HttpStatusCode.BadRequest);
+        }
+
+        IReadOnlyList<ManagedFileSecurityFinding> findings = latest
+            ? Enumerable.Range(0, fixturePageSize).Select(index => new ManagedFileSecurityFinding(
+                    SecurityFindingCategory.PolicyViolation, SecurityFindingSeverity.Medium, SecurityFindingDisposition.Open,
+                    DateTimeOffset.UnixEpoch.AddMinutes(fixturePageSize - index)))
+                .Append(new ManagedFileSecurityFinding(SecurityFindingCategory.ContentTypeMismatch, SecurityFindingSeverity.Low,
+                    SecurityFindingDisposition.Resolved, DateTimeOffset.UnixEpoch))
+                .ToArray()
+            : [];
+        return Task.FromResult<ManagedFileSecurityFindingsPage?>(new(fileId, versionId, projectId, classificationRevision,
+            offset, (long)offset + limit < findings.Count, findings.Skip(offset).Take(limit).ToArray()));
+    }
+
     public async Task<ManagedFileQuarantineReviewResult?> GetManagedFileQuarantineReviewAsync(string projectId, Guid fileId, Guid versionId,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => await GetManagedFileMetadataAsync(projectId, fileId, cancellationToken) is

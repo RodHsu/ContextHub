@@ -31,6 +31,14 @@ Audit pages identify the requested file/version and contain only event ID, opera
 
 Both disclosures use no-store responses and cooperative bounded cancellation. The Files workspace requests them only on an explicit action, clears results on scope/pin changes and rejects obsolete replies/errors. Raw audit actor/purpose/reason values are never included in a hidden DOM or response field. Reveal, quarantine release and transfer operations remain unchanged. These checks are per-request and do not introduce an atomic policy-change lock, immediate revocation of already displayed data, new readers, or Production acceptance.
 
+## Version security findings
+
+`GET /api/files/{fileId}/versions/{versionId}/security-findings` takes `projectId`, `classificationRevision`, `limit`, and `offset`. Send the current classification revision of the selected logical version. The caller needs both `memory:read` and `security:manage` plus metadata access to the file in the specified project. The same 404 covers unavailable versions, unauthorized file or project scope, and stale revisions.
+
+The page returns the exact logical file/version and revision, pagination metadata, and each finding's category, severity, disposition, and detection time. This disclosure has no scanner rule IDs, confidence values, provider information, or evidence. The revision pins the version at read time. Findings can include prior assessments of that same version. The response uses `Cache-Control: no-store`.
+
+Choose **讀取安全發現** in the Files workspace after selecting a version. A page that is unavailable has its own status. Changes to the selected version or account clear the displayed findings.
+
 ## Assessment monitoring
 
 `GET /api/dashboard/operations/managed-file-assessments?projectId=...` returns three counts of recorded general security assessments. The Dashboard administrator credential needs MemoryRead and access to the selected project in its tenant. The UTC interval includes its start and excludes its end. It spans 24 hours and ends at the request's evaluation time.

@@ -1,0 +1,4 @@
+.security-findings-panel { min-inline-size: 0; padding-block: .8rem; }
+.security-findings-scroll { max-inline-size: 100%; overflow-x: auto; margin-block: .65rem; }
+.security-findings-scroll th, .security-findings-scroll td { white-space: nowrap; }
+.security-findings-pagination { display: flex; flex-wrap: wrap; gap: .6rem; }
