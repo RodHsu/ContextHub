@@ -3,7 +3,7 @@
 
 @if (_project.Length > 0)
 {
-    <CanonicalTagRegistryPanel @key="_registryRefresh" ProjectId="@_project" OnMergeSelection="UseRegistryEntry" OnLifecycleApplied="ResetPreview" />
+    <CanonicalTagRegistryPanel @key="_registryRefresh" ProjectId="@_project" OnMergeSelection="UseRegistryEntry" OnSplitSelection="UseSplitEntry" OnLifecycleApplied="ResetPreview" />
     <section class="panel merge-preview-panel" aria-label="標籤合併影響預覽">
         <h2 class="panel-title">標籤合併影響預覽</h2>
         <form name="canonicalTagMergePreview" class="detail-actions" @onsubmit="PreviewAsync" @onsubmit:preventDefault="true">
@@ -40,6 +40,7 @@
                 UpdateRecovery="UpdateRecovery" OnConfirmed="RefreshRegistry" />
         }
     </section>
+    <CanonicalTagSplitPanel @ref="_splitPanel" ProjectId="@_project" OnConfirmed="RefreshRegistry" />
 }
 
 @code {
@@ -55,6 +56,7 @@
     private CanonicalTagMergePreview? _result;
     private CancellationTokenSource? _request;
     private int _registryRefresh;
+    private CanonicalTagSplitPanel? _splitPanel;
     private CanonicalTagRegistryEntry? _sourceEntry;
     private CanonicalTagRegistryEntry? _targetEntry;
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid Source, Guid Target), ConfirmCanonicalTagMergeRequest> _recovery = [];
@@ -95,6 +97,9 @@
         if (retain) _recovery[scope] = request;
         else if (_recovery.GetValueOrDefault(scope) == request) _recovery.Remove(scope);
     }
+
+    private void UseSplitEntry((CanonicalTagRegistryEntry Entry, bool IsSource) selection)
+        => _splitPanel?.SelectRegistryEntry(selection.Entry, selection.IsSource);
 
     private void RefreshRegistry() => _registryRefresh++;
 

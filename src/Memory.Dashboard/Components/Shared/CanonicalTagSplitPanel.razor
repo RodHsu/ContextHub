@@ -1,0 +1,323 @@
+@using System.Net
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
+
+@if (_project.Length > 0)
+{
+    <section class="panel" aria-labelledby="@_headingId">
+        <h2 id="@_headingId" class="panel-title">標籤拆分</h2>
+        <form name="canonicalTagSplitPrepare" class="detail-actions" @onsubmit="PrepareAsync" @onsubmit:preventDefault="true">
+            <label class="dashboard-scope-field">
+                <span>來源標籤 ID</span>
+                <input name="splitSourceId" @bind="_source" @bind:event="oninput" @bind:after="InvalidateDraft" required maxlength="36" spellcheck="false" disabled="@Busy" />
+            </label>
+            <label class="dashboard-scope-field">
+                <span>候選資源 ID（每行一個）</span>
+                <textarea name="splitCandidateIds" @bind="_candidates" @bind:event="oninput" @bind:after="InvalidateDraft" required rows="3" spellcheck="false" disabled="@Busy"></textarea>
+            </label>
+            <button type="submit" class="ghost-button" disabled="@Busy" data-testid="prepare-canonical-tag-split">建立拆分提案</button>
+        </form>
+        <form name="canonicalTagSplitReview" class="detail-actions" @onsubmit="ReviewAsync" @onsubmit:preventDefault="true">
+            <label class="dashboard-scope-field">
+                <span>拆分提案 ID</span>
+                <input name="splitProposalId" @bind="_proposal" @bind:event="oninput" @bind:after="ClearReview" required maxlength="36" spellcheck="false" disabled="@Busy" />
+            </label>
+            <label class="dashboard-scope-field">
+                <span>目標標籤 ID</span>
+                <input name="splitTargetId" @bind="_target" @bind:event="oninput" @bind:after="ClearReview" required maxlength="36" spellcheck="false" disabled="@Busy" />
+            </label>
+            <button type="submit" class="ghost-button" disabled="@Busy" data-testid="review-canonical-tag-split">核對拆分影響</button>
+        </form>
+        <p role="status" aria-atomic="true" data-testid="canonical-tag-split-status">@_status</p>
+        @if (_review is { } review)
+        {
+            <dl id="@_reviewId" class="definition-grid" aria-label="拆分影響">
+                <div><dt>來源標籤與修訂</dt><dd><code>@review.SourceId</code> · @review.SourceRevision</dd></div>
+                <div><dt>目標標籤與修訂</dt><dd><code>@review.TargetId</code> · @review.TargetRevision</dd></div>
+                <div><dt>受影響的來源綁定</dt><dd>@DashboardFormatting.Integer(review.AffectedBindings)</dd></div>
+                <div><dt>目標已有綁定</dt><dd>@DashboardFormatting.Integer(review.ExistingTargetBindings)</dd></div>
+                <div><dt>阻擋拆分的歷史綁定</dt><dd>@DashboardFormatting.Integer(review.BlockingHistoricalBindings)</dd></div>
+            </dl>
+            @if (_pending && _receipt is null)
+            {
+                <button type="button" class="ghost-button" @onclick="ConfirmAsync" disabled="@Busy" data-testid="retry-canonical-tag-split">重試同一筆拆分確認</button>
+            }
+            else if (review.BlockingHistoricalBindings == 0 && _receipt is null)
+            {
+                <p>確認後會搬移已審閱的綁定，來源標籤仍可使用。</p>
+                <button type="button" class="primary-button" @onclick="ConfirmAsync" disabled="@Busy" aria-describedby="@_reviewId" data-testid="confirm-canonical-tag-split">確認拆分</button>
+            }
+        }
+        @if (_receipt is { } receipt)
+        {
+            <dl class="definition-grid" aria-label="拆分稽核結果">
+                <div><dt>稽核回執</dt><dd><code>@receipt.ProposalId</code></dd></div>
+                <div><dt>已搬移綁定</dt><dd>@DashboardFormatting.Integer(receipt.MovedBindings)</dd></div>
+            </dl>
+        }
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnConfirmed { get; set; }
+
+    private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid Proposal, Guid Target), CanonicalTagSplitReview> _unsettled = [];
+    private readonly string _headingId = $"canonical-tag-split-heading-{Guid.NewGuid():N}";
+    private readonly string _reviewId = $"canonical-tag-split-review-{Guid.NewGuid():N}";
+    private string _project = string.Empty;
+    private string _source = string.Empty;
+    private string _candidates = string.Empty;
+    private string _proposal = string.Empty;
+    private string _target = string.Empty;
+    private string _status = string.Empty;
+    private CanonicalTagSplitReview? _review;
+    private CanonicalTagSplitConfirmationResult? _receipt;
+    private DashboardExportAccount? _reviewAccount;
+    private CancellationTokenSource? _operation;
+    private bool _pending;
+    private bool _disposed;
+
+    private bool Busy => _operation is not null;
+
+    protected override void OnInitialized() => Authentication.AuthenticationStateChanged += OnAuthenticationChanged;
+
+    protected override void OnParametersSet()
+    {
+        var project = ProjectId.Trim();
+        if (_project == project) return;
+
+        _project = project;
+        ResetScope();
+    }
+
+    internal void SelectRegistryEntry(CanonicalTagRegistryEntry entry, bool isSource)
+    {
+        if (Busy || entry.Status != CanonicalTagStatus.Active) return;
+        if (isSource)
+        {
+            _source = entry.DefinitionId.ToString("D");
+            InvalidateDraft();
+        }
+        else
+        {
+            _target = entry.DefinitionId.ToString("D");
+            ClearReview();
+        }
+        _status = isSource ? $"已帶入拆分來源 {entry.Name}。" : $"已帶入拆分目標 {entry.Name}。";
+        StateHasChanged();
+    }
+
+    private Task PrepareAsync()
+    {
+        if (Busy || _project.Length == 0) return Task.CompletedTask;
+        ClearReview();
+        var candidates = _candidates.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Distinct(StringComparer.Ordinal).ToArray();
+        if (!ReadId(_source, out var sourceId) || candidates.Length is 0 or > 5000 ||
+            candidates.Any(id => id.Length > 512 || id.Any(char.IsControl)))
+        {
+            _status = "請填入有效的來源標籤 ID，並逐行輸入 1 到 5,000 個候選資源 ID。";
+            return Task.CompletedTask;
+        }
+
+        return RunAsync("正在建立拆分提案…", async (account, project, token) =>
+        {
+            var preview = await ApiClient.PreviewCanonicalTagSplitAsync(project, sourceId, candidates, account, token);
+            await EnsureCurrentAsync(account, token);
+            if (preview.SourceId != sourceId || preview.ProposalId == Guid.Empty || preview.SourceRevision <= 0 ||
+                preview.TotalBindings < candidates.Length || preview.CandidateResourceIds is null ||
+                !candidates.ToHashSet(StringComparer.Ordinal).SetEquals(preview.CandidateResourceIds))
+                throw new InvalidDataException("The split proposal differs from the selected candidates.");
+
+            _proposal = preview.ProposalId.ToString("D");
+            _status = $"拆分提案已就緒，候選資源 {DashboardFormatting.Integer(candidates.Length)} 筆。請核對拆分影響。";
+        });
+    }
+
+    private Task ReviewAsync()
+    {
+        if (Busy || _project.Length == 0) return Task.CompletedTask;
+        ClearReview();
+        if (!ReadId(_proposal, out var proposalId) || !ReadId(_target, out var targetId))
+        {
+            _status = "請輸入有效的拆分提案與目標標籤 ID。";
+            return Task.CompletedTask;
+        }
+
+        return RunAsync("正在核對拆分影響…", async (account, project, token) =>
+        {
+            if (_unsettled.TryGetValue(RecoveryKey(account, project, proposalId, targetId), out var unsettled))
+            {
+                _review = unsettled;
+                _reviewAccount = account;
+                _pending = true;
+                _status = "上一筆拆分尚未取得回執，可用原請求重試。";
+                return;
+            }
+
+            var review = await ApiClient.ReviewCanonicalTagSplitAsync(project, proposalId, targetId, account, token);
+            await EnsureCurrentAsync(account, token);
+            if (!ValidReview(review, proposalId, targetId))
+                throw new InvalidDataException("The split review does not match the requested proposal and target.");
+
+            _review = review;
+            _reviewAccount = account;
+            _status = review.BlockingHistoricalBindings > 0 ? "目標有歷史綁定，請選擇其他目標後重新核對。" : "已取得拆分影響，請確認後套用。";
+        });
+    }
+
+    private Task ConfirmAsync()
+    {
+        if (Busy || _review is not { BlockingHistoricalBindings: 0 } review || _receipt is not null) return Task.CompletedTask;
+
+        return RunAsync("正在核對並送出拆分確認…", async (account, project, token) =>
+        {
+            if (account != _reviewAccount) throw new UnauthorizedAccessException();
+            var key = RecoveryKey(account, project, review.ProposalId, review.TargetId);
+            var isRetry = _unsettled.TryGetValue(key, out var stored);
+            if (isRetry && stored != review)
+                throw new InvalidDataException("The pending split review differs.");
+            if (!isRetry)
+            {
+                var current = await ApiClient.ReviewCanonicalTagSplitAsync(project, review.ProposalId, review.TargetId, account, token);
+                await EnsureCurrentAsync(account, token);
+                if (current != review)
+                {
+                    ClearReview();
+                    _status = "拆分影響已變更，請重新核對後再確認。";
+                    return;
+                }
+                _unsettled.Add(key, review);
+            }
+
+            _pending = true;
+            var request = new ConfirmCanonicalTagSplitRequest(review.ProposalId, review.TargetId, review.SourceRevision, review.TargetRevision, review.ImpactSha256);
+            CanonicalTagSplitConfirmationResult receipt;
+            try
+            {
+                receipt = await ApiClient.ConfirmCanonicalTagSplitAsync(project, request, account, token);
+            }
+            catch (HttpRequestException exception) when (!isRetry && IsRejected(exception))
+            {
+                _unsettled.Remove(key);
+                throw;
+            }
+
+            await EnsureCurrentAsync(account, token);
+            if (receipt.ProposalId != review.ProposalId || receipt.SourceId != review.SourceId || receipt.TargetId != review.TargetId ||
+                receipt.SourceRevision != review.SourceRevision + 1 || receipt.TargetRevision != review.TargetRevision + 1 ||
+                receipt.MovedBindings != review.AffectedBindings || receipt.AppliedAt == default)
+                throw new InvalidDataException("The split confirmation receipt differs from the exact request.");
+
+            _unsettled.Remove(key);
+            _pending = false;
+            _receipt = receipt;
+            _status = $"已取得標籤拆分回執 {receipt.ProposalId:D}。";
+            await OnConfirmed.InvokeAsync();
+        });
+    }
+
+    private async Task RunAsync(string status, Func<DashboardExportAccount, string, CancellationToken, Task> action)
+    {
+        using var operation = new CancellationTokenSource();
+        _operation = operation;
+        var project = _project;
+        _status = status;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(Authentication);
+            operation.Token.ThrowIfCancellationRequested();
+            await action(account, project, operation.Token);
+        }
+        catch (UnauthorizedAccessException) when (!operation.IsCancellationRequested)
+        {
+            ClearReview();
+            _status = "登入身分已變更或無法核對，請重新登入後再操作。";
+        }
+        catch (HttpRequestException exception) when (!operation.IsCancellationRequested && IsRejected(exception))
+        {
+            if (_review is { } review && _reviewAccount is { } account &&
+                _unsettled.ContainsKey(RecoveryKey(account, project, review.ProposalId, review.TargetId)))
+            {
+                _status = "尚未取得拆分回執，請確認存取權限後用原請求重試。";
+            }
+            else
+            {
+                ClearReview();
+                _status = "目前無法操作拆分，請核對提案、標籤及存取權限後再試。";
+            }
+        }
+        catch (Exception)
+        {
+            if (!operation.IsCancellationRequested)
+                _status = _pending ? "尚未取得拆分回執，可用同一筆請求重試。" : "無法完成拆分核對，請再試一次。";
+        }
+        finally
+        {
+            if (ReferenceEquals(_operation, operation)) _operation = null;
+        }
+    }
+
+    private async Task EnsureCurrentAsync(DashboardExportAccount account, CancellationToken token)
+    {
+        await account.EnsureCurrentAsync(Authentication);
+        token.ThrowIfCancellationRequested();
+    }
+
+    private static bool IsRejected(HttpRequestException exception) => exception.StatusCode is HttpStatusCode.BadRequest
+        or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Conflict;
+
+    private static bool ValidReview(CanonicalTagSplitReview review, Guid proposal, Guid target)
+        => review.ProposalId == proposal && review.TargetId == target && review.SourceId != Guid.Empty && review.SourceId != target &&
+            review.SourceRevision is > 0 and < long.MaxValue && review.TargetRevision is > 0 and < long.MaxValue &&
+            review.AffectedBindings is > 0 and <= 5000 && review.ExistingTargetBindings >= 0 && review.ExistingTargetBindings <= review.AffectedBindings &&
+            review.BlockingHistoricalBindings >= 0 && review.BlockingHistoricalBindings <= review.AffectedBindings - review.ExistingTargetBindings &&
+            review.ImpactSha256 is { Length: 64 } && review.ImpactSha256.All(character => char.IsAsciiDigit(character) || character is >= 'a' and <= 'f');
+
+    private static bool ReadId(string text, out Guid id) => Guid.TryParseExact(text.Trim(), "D", out id) && id != Guid.Empty;
+
+    private static (DashboardExportAccount, string, Guid, Guid) RecoveryKey(DashboardExportAccount account, string project, Guid proposal, Guid target)
+        => (account, ProjectContext.IdentityKey(project), proposal, target);
+
+    private void InvalidateDraft()
+    {
+        _proposal = string.Empty;
+        ClearReview();
+    }
+
+    private void ClearReview()
+    {
+        _review = null;
+        _reviewAccount = null;
+        _receipt = null;
+        _pending = false;
+        _status = string.Empty;
+    }
+
+    private void ResetScope()
+    {
+        var operation = _operation;
+        _operation = null;
+        operation?.Cancel();
+        _source = _candidates = _proposal = _target = string.Empty;
+        ClearReview();
+    }
+
+    private void OnAuthenticationChanged(Task<AuthenticationState> state)
+        => _ = InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            ResetScope();
+            _status = "登入狀態已變更，請重新核對拆分。";
+            StateHasChanged();
+        });
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationChanged;
+        ResetScope();
+    }
+}
