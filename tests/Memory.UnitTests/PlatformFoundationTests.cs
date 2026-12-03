@@ -62,6 +62,66 @@ public sealed class PlatformFoundationTests
     }
 
     [Fact]
+    public void Equivalent_right_lists_reuse_the_cached_result_after_trimming_and_ordering()
+    {
+        var evaluator = new EffectiveRightsEvaluator();
+        var request = Request([" Metadata ", "download", "metadata"], [],
+            [Rule("target", "metadata", AuthorizationEffect.Allow, "policy")]);
+
+        var result = evaluator.Evaluate(request);
+        var equivalent = request with { Rights = ["download", "Metadata"] };
+
+        result.Decisions.Select(decision => decision.Right).Should().Equal("download", "Metadata");
+        evaluator.Evaluate(equivalent).Should().BeSameAs(result);
+    }
+
+    [Fact]
+    public void Cached_results_preserve_requested_project_principal_and_right_spelling()
+    {
+        var evaluator = new EffectiveRightsEvaluator();
+        var request = Request(["read"], [], [Rule("target", "read", AuthorizationEffect.Allow, "policy")]);
+        var original = evaluator.Evaluate(request);
+        var renamedProject = evaluator.Evaluate(request with { ProjectId = " TARGET " });
+        var renamedPrincipal = evaluator.Evaluate(request with { PrincipalId = " AGENT " });
+        var renamedRight = evaluator.Evaluate(request with { Rights = [" READ "] });
+
+        renamedProject.ProjectId.Should().Be("TARGET");
+        renamedPrincipal.PrincipalId.Should().Be("AGENT");
+        renamedRight.Decisions.Should().ContainSingle().Which.Right.Should().Be("READ");
+        foreach (var result in new[] { original, renamedProject, renamedPrincipal, renamedRight })
+        {
+            result.Decisions.Should().ContainSingle().Which.Allowed.Should().BeTrue();
+        }
+        evaluator.Evaluate(request).Should().BeSameAs(original);
+    }
+
+    [Fact]
+    public void Cached_rights_are_separate_for_each_principal_project_resource_and_revision()
+    {
+        var evaluator = new EffectiveRightsEvaluator();
+        var request = Request(["read"], [],
+            [Rule("target", "read", AuthorizationEffect.Allow, "file-policy", "File", "42")], "File", "42");
+        var original = evaluator.Evaluate(request);
+        var otherRequests = new[]
+        {
+            request with { PrincipalId = "reviewer" },
+            request with { ProjectId = "target-other" },
+            request with { ResourceType = "Report" },
+            request with { ResourceId = "43" },
+            request with { Revisions = request.Revisions with { Policy = 2 }, Rules = [] }
+        };
+
+        foreach (var otherRequest in otherRequests)
+        {
+            var result = evaluator.Evaluate(otherRequest);
+            result.Should().NotBeSameAs(original);
+            result.Decisions.Should().ContainSingle().Which.Allowed.Should().BeFalse();
+        }
+        original.Decisions.Should().ContainSingle().Which.Allowed.Should().BeTrue();
+        evaluator.Evaluate(request).Should().BeSameAs(original);
+    }
+
+    [Fact]
     public void Precise_invalidation_refreshes_only_named_project_cache_keys()
     {
         var evaluator = new EffectiveRightsEvaluator();

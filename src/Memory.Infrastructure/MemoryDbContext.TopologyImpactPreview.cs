@@ -87,11 +87,13 @@ public sealed partial class MemoryDbContext
             }
 
             var projectKeys = keys.ToArray();
-            var rights = request.Rights.ToArray();
+            var principalKey = ProjectContext.IdentityKey(principalId);
+            var rightKeys = ProjectContext.IdentityKeys(request.Rights);
             var policies = await ProjectAuthorizationPolicies.AsNoTracking()
                 .Where(rule => rule.TenantId == tenantId && rule.OwnerUserId == ownerUserId &&
                     rule.ResourceType == null && rule.ResourceId == null &&
-                    (rule.PrincipalId == principalId || rule.PrincipalId == "*") && rights.Contains(rule.Right) &&
+                    (ProjectContext.IdentityKey(rule.PrincipalId) == principalKey || rule.PrincipalId == "*") &&
+                    rightKeys.Contains(ProjectContext.IdentityKey(rule.Right)) &&
                     projectKeys.Contains(ProjectContext.IdentityKey(rule.ProjectId)))
                 .Select(rule => new AuthorizationRule(rule.ProjectId, rule.PrincipalId, rule.Right, rule.Effect,
                     AuthorizationRuleSource.PolicyDerived, string.Empty, null, null))
@@ -101,7 +103,8 @@ public sealed partial class MemoryDbContext
             var grants = await ProjectExplicitGrants.AsNoTracking()
                 .Where(rule => rule.TenantId == tenantId && rule.OwnerUserId == ownerUserId &&
                     rule.ResourceType == null && rule.ResourceId == null &&
-                    (rule.PrincipalId == principalId || rule.PrincipalId == "*") && rights.Contains(rule.Right) &&
+                    (ProjectContext.IdentityKey(rule.PrincipalId) == principalKey || rule.PrincipalId == "*") &&
+                    rightKeys.Contains(ProjectContext.IdentityKey(rule.Right)) &&
                     projectKeys.Contains(ProjectContext.IdentityKey(rule.ProjectId)))
                 .Select(rule => new AuthorizationRule(rule.ProjectId, rule.PrincipalId, rule.Right, rule.Effect,
                     AuthorizationRuleSource.ExplicitGrant, string.Empty, null, null))

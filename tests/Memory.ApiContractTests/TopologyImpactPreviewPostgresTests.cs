@@ -115,6 +115,95 @@ public sealed class TopologyImpactPreviewPostgresTests(ContainerTestEnvironment 
     }
 
     [DockerRequiredFact]
+    public async Task Hosted_preview_and_current_rights_agree_for_case_insensitive_inherited_rules()
+    {
+        var factory = environment.GetFactory();
+        await using var scope = factory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var owner = await db.TenantUsers.SingleAsync(user => user.Username == "contract-test-admin");
+        var suffix = Guid.NewGuid().ToString("N");
+        var parent = $"right-case-parent-{suffix}";
+        var alternate = $"right-case-alternate-{suffix}";
+        var child = $"right-case-child/{suffix}";
+        const string dimension = "organization";
+        string[] projects = [parent, alternate, child];
+        string[] scopes = [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite];
+        string[] rights = ["download", "résumé"];
+        var principal = owner.Id.ToString("D").ToUpperInvariant();
+        var peer = new TenantUser
+        {
+            TenantId = owner.TenantId,
+            Username = $"right-case-peer-{suffix}",
+            DisplayName = "Synthetic case comparison peer",
+            Role = TenantUserRole.Member,
+            Status = TenantUserStatus.Active
+        };
+        db.TenantUsers.Add(peer);
+        await db.SaveChangesAsync();
+
+        var actors = services.GetRequiredService<IRequestActorAccessor>();
+        var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+        actors.Current = new(owner.TenantId, owner.Id, owner.Username, owner.Role, scopes, projects, true);
+        var targetEdge = await foundation.UpsertTopologyEdgeAsync(new(parent, child, dimension, true, 0), default);
+        await foundation.UpsertTopologyEdgeAsync(new(alternate, child, dimension, true, 0), default);
+        await foundation.UpsertPolicyAsync(
+            new(null, parent, principal, "RÉSUMÉ", AuthorizationEffect.Allow, "synthetic-inherited-policy", 0), default);
+        await foundation.UpsertPolicyAsync(
+            new(null, alternate, "*", "DownLoad", AuthorizationEffect.Allow, "synthetic-alternate-policy", 0), default);
+        await foundation.UpsertExplicitGrantAsync(
+            new(null, parent, principal, "DOWNLOAD", AuthorizationEffect.Deny, "synthetic-inherited-denial", 0), default);
+
+        actors.Current = new(peer.TenantId, peer.Id, peer.Username, peer.Role, scopes, projects, true);
+        await foundation.UpsertPolicyAsync(
+            new(null, parent, principal, "Résumé", AuthorizationEffect.Deny, "synthetic-peer-policy", 0), default);
+
+        var before = await ReadAuthorityAsync();
+        var tokens = services.GetRequiredService<ITenantSecurityService>();
+        var token = await tokens.CreateTokenAsync(
+            new(owner.TenantId, owner.Id, "Synthetic case-insensitive topology preview", Scopes: scopes, AllowedProjectIds: projects), default);
+        using var caller = factory.CreateClient();
+        caller.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
+
+        var currentUri = "/api/projects/hierarchy/effective-rights/current" +
+            $"?projectId={Uri.EscapeDataString(child)}&rights={Uri.EscapeDataString(string.Join(',', rights))}";
+        using var currentResponse = await caller.GetAsync(currentUri);
+        currentResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        currentResponse.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var current = (await currentResponse.Content.ReadFromJsonAsync<EffectiveRightsResult>())!;
+        current.PrincipalId.Should().Be(owner.Id.ToString("D"));
+        current.Decisions.Select(decision => (decision.Right, decision.Allowed, decision.Tier)).Should()
+            .Equal(("download", false, "Inherited"), ("résumé", true, "Inherited"));
+        current.Decisions.SelectMany(decision => decision.Evidence).Should().NotContain("synthetic-peer-policy");
+
+        using var previewResponse = await caller.PostAsJsonAsync(Route,
+            new TopologyImpactPreviewRequest(parent, child, dimension, targetEdge.Revision, rights));
+        previewResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        previewResponse.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var previewJson = await previewResponse.Content.ReadAsStringAsync();
+        previewJson.Should().NotContain("synthetic-").And.NotContain(principal).And.NotContain(owner.Id.ToString("D"));
+        var preview = JsonSerializer.Deserialize<TopologyImpactPreviewResult>(previewJson, JsonSerializerOptions.Web)!;
+        preview.Revision.Should().Be(targetEdge.Revision);
+        preview.Decisions.Select(decision => (decision.Right, decision.BeforeAllowed)).Should()
+            .Equal(current.Decisions.Select(decision => (decision.Right, decision.Allowed)));
+        preview.Decisions.Select(decision => (decision.Right, decision.AfterAllowed)).Should()
+            .Equal(("download", true), ("résumé", false));
+
+        (await ReadAuthorityAsync()).Should().BeEquivalentTo(before);
+
+        async Task<object> ReadAuthorityAsync() => new
+        {
+            Edges = await db.ProjectHierarchies.AsNoTracking().Where(row => row.ChildProjectId == child).ToArrayAsync(),
+            Revisions = await db.ProjectSecurityRevisions.AsNoTracking().Where(row => projects.Contains(row.ProjectId)).ToArrayAsync(),
+            Policies = await db.ProjectAuthorizationPolicies.AsNoTracking().Where(row => projects.Contains(row.ProjectId)).ToArrayAsync(),
+            Grants = await db.ProjectExplicitGrants.AsNoTracking().Where(row => projects.Contains(row.ProjectId)).ToArrayAsync(),
+            Audit = await db.AuthorityOutboxEvents.AsNoTracking()
+                .Where(row => projects.Contains(row.ProjectId) && row.Category == "Authorization")
+                .Select(row => row.Id).ToArrayAsync()
+        };
+    }
+
+    [DockerRequiredFact]
     public async Task Hosted_preview_honors_both_token_scopes_exact_revision_and_owner_isolation()
     {
         var factory = environment.GetFactory();
