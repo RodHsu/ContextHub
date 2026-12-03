@@ -22,8 +22,8 @@ public sealed class ManagedFileAndCanonicalTagReconciliationHostedServiceTests
         var tagLog = new CaptureLogger<CanonicalTagReconciliationHostedService>();
         var calls = Channel.CreateUnbounded<Invocation>();
         var disposed = Channel.CreateUnbounded<int>();
-        var blockedFile = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var stoppingFile = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockedFile = new TaskCompletionSource<ManagedFileProjectionReconciliationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stoppingFile = new TaskCompletionSource<ManagedFileProjectionReconciliationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var fileAttempts = 0;
         var tagAttempts = 0;
         var scopeCount = 0;
@@ -36,7 +36,8 @@ public sealed class ManagedFileAndCanonicalTagReconciliationHostedServiceTests
                 return Interlocked.Increment(ref fileAttempts) switch
                 {
                     1 => blockedFile.Task.WaitAsync(cancellationToken),
-                    2 => Task.FromResult(4),
+                    2 => Task.FromResult(new ManagedFileProjectionReconciliationResult(2, 1, 1)),
+                    3 => Task.FromResult(new ManagedFileProjectionReconciliationResult(4, 0, 0)),
                     _ => stoppingFile.Task.WaitAsync(cancellationToken)
                 };
             }));
@@ -85,9 +86,19 @@ public sealed class ManagedFileAndCanonicalTagReconciliationHostedServiceTests
             fileTimer.Tick();
             var secondFile = await ReadCallAsync("projection");
             secondFile.ScopeId.Should().NotBe(firstFile.ScopeId);
-            (await ReadCallAsync("cleanup")).ScopeId.Should().Be(secondFile.ScopeId);
-            (await fileLog.Entries.Reader.ReadAsync(deadline.Token)).Level.Should().Be(LogLevel.Information);
+            var incomplete = await fileLog.Entries.Reader.ReadAsync(deadline.Token);
+            incomplete.Level.Should().Be(LogLevel.Warning);
+            incomplete.Message.Should().Contain("repaired 2").And.Contain("deferred 1").And.Contain("failed 1");
+            incomplete.Exception.Should().BeNull();
             (await disposed.Reader.ReadAsync(deadline.Token)).Should().Be(secondFile.ScopeId);
+            calls.Reader.TryRead(out _).Should().BeFalse("deferred and failed rows must skip legacy cleanup");
+
+            fileTimer.Tick();
+            var thirdFile = await ReadCallAsync("projection");
+            thirdFile.ScopeId.Should().NotBe(secondFile.ScopeId);
+            (await ReadCallAsync("cleanup")).ScopeId.Should().Be(thirdFile.ScopeId);
+            (await fileLog.Entries.Reader.ReadAsync(deadline.Token)).Level.Should().Be(LogLevel.Information);
+            (await disposed.Reader.ReadAsync(deadline.Token)).Should().Be(thirdFile.ScopeId);
 
             tagTimer.Tick();
             var secondTag = await ReadCallAsync("tag");
@@ -147,10 +158,10 @@ public sealed class ManagedFileAndCanonicalTagReconciliationHostedServiceTests
         }
     }
 
-    private sealed class ProjectionProbe(ScopeMarker scope, ChannelWriter<Invocation> calls, Func<CancellationToken, Task<int>> run)
+    private sealed class ProjectionProbe(ScopeMarker scope, ChannelWriter<Invocation> calls, Func<CancellationToken, Task<ManagedFileProjectionReconciliationResult>> run)
         : IManagedFileProjectionReconciler
     {
-        public Task<int> RunAsync(CancellationToken cancellationToken)
+        public Task<ManagedFileProjectionReconciliationResult> RunAsync(CancellationToken cancellationToken)
         {
             calls.TryWrite(new Invocation("projection", scope.Id));
             return run(cancellationToken);

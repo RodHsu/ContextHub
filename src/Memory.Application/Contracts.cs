@@ -2207,6 +2207,8 @@ public interface IApplicationDbContext
     Task<IApplicationTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken = default);
     void ClearTrackedChanges();
     Task AcquireTransactionLockAsync(string lockKey, CancellationToken cancellationToken = default);
+    Task<bool> TryAcquireTransactionLockAsync(string lockKey, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException();
     Task AcquireSharedTransactionLockAsync(string lockKey, CancellationToken cancellationToken = default)
         => AcquireTransactionLockAsync(lockKey, cancellationToken);
     Task<bool> LockOwnedActiveSkillAsync(Guid tenantId, Guid ownerId, Guid skillId, CancellationToken cancellationToken)

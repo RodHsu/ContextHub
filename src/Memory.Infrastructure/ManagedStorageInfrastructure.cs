@@ -411,9 +411,17 @@ public sealed class ManagedFileReconciliationHostedService(
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var projections = await scope.ServiceProvider.GetRequiredService<IManagedFileProjectionReconciler>().RunAsync(stoppingToken);
+            stoppingToken.ThrowIfCancellationRequested();
+            if (!projections.IsComplete)
+            {
+                logger.LogWarning("Managed file reconciliation repaired {ProjectionCount} projections, deferred {DeferredCount} and failed {FailedCount}. Primary deletion deferred.",
+                    projections.Repaired, projections.Deferred, projections.Failed);
+                return;
+            }
+
             var deletions = await scope.ServiceProvider.GetRequiredService<IManagedFileDeletionReconciler>().RunAsync(stoppingToken);
             logger.LogInformation("Managed file reconciliation repaired {ProjectionCount} projections and completed {DeletionCount} primary deletions. Outcome: {Outcome}.",
-                projections, deletions, "Succeeded");
+                projections.Repaired, deletions, "Succeeded");
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
