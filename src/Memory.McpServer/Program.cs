@@ -2628,10 +2628,18 @@ sshCertificates.MapPost("/{certificateLeaseId:guid}/revoke", async (Guid certifi
 
 var canonicalTags = app.MapGroup("/api/canonical-tags");
 canonicalTags.RequireAuthIfEnabled(requireAuthentication);
-canonicalTags.MapGet("/{projectId}/registry", async (string projectId, string? search, CanonicalTagStatus? status,
-    int? offset, int? limit, ICanonicalTagGovernanceService service, HttpContext context) =>
+canonicalTags.MapGet("/{projectId}/registry", ListCanonicalTagsAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
+canonicalTags.MapGet("/registry", ListCanonicalTagsAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
+
+static async Task<IResult> ListCanonicalTagsAsync(string? projectId, string? search, CanonicalTagStatus? status,
+    int? offset, int? limit, ICanonicalTagGovernanceService service, HttpContext context)
 {
     context.Response.Headers.CacheControl = "no-store";
+    if (string.IsNullOrWhiteSpace(projectId))
+        return Results.BadRequest(new { code = "InvalidCanonicalTagRegistryQuery" });
+
     try
     {
         return Results.Ok(await service.ListAsync(projectId, search, status, offset ?? 0, limit ?? 25, context.RequestAborted));
@@ -2644,7 +2652,7 @@ canonicalTags.MapGet("/{projectId}/registry", async (string projectId, string? s
     {
         return Results.BadRequest(new { code = "InvalidCanonicalTagRegistryQuery" });
     }
-}).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
+}
 canonicalTags.MapPost("/telemetry", async (RecordTagTelemetryRequest request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
 {
     await service.RecordAsync(request, cancellationToken);
@@ -2703,13 +2711,19 @@ canonicalTags.MapPost("/{projectId}/merge/confirm", async (string projectId, Con
 canonicalTags.MapPost("/{projectId}/split-preview", async (string projectId, CanonicalTagSplitBody request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.PreviewSplitAsync(projectId, request.SourceId, request.CandidateResourceIds, cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
-canonicalTags.MapPost("/{projectId}/lifecycle", async (string projectId, CanonicalTagLifecycleRequest request,
-    ICanonicalTagGovernanceService service, HttpContext context) =>
+canonicalTags.MapPost("/{projectId}/lifecycle", ApplyCanonicalTagLifecycleAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+canonicalTags.MapPost("/lifecycle", ApplyCanonicalTagLifecycleAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+
+static async Task<IResult> ApplyCanonicalTagLifecycleAsync(string? projectId, CanonicalTagLifecycleRequest request,
+    ICanonicalTagGovernanceService service, HttpContext context)
 {
     context.Response.Headers.CacheControl = "no-store";
     var includeReceipt = false;
     var receiptParameter = context.Request.Query["includeReceipt"];
-    if (receiptParameter.Count > 1 || (receiptParameter.Count == 1 && !bool.TryParse(receiptParameter[0], out includeReceipt)))
+    if (string.IsNullOrWhiteSpace(projectId) || receiptParameter.Count > 1 ||
+        (receiptParameter.Count == 1 && !bool.TryParse(receiptParameter[0], out includeReceipt)))
         return Results.BadRequest(new { code = "InvalidCanonicalTagLifecycle" });
 
     try
@@ -2733,7 +2747,7 @@ canonicalTags.MapPost("/{projectId}/lifecycle", async (string projectId, Canonic
     {
         return Results.Conflict(new { code = conflict.Code });
     }
-}).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+}
 
 var storage = app.MapGroup("/api/storage");
 storage.RequireAuthIfEnabled(requireAuthentication);
