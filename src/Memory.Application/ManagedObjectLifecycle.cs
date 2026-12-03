@@ -25,6 +25,16 @@ internal static class ManagedObjectLifecycle
         => db.ManagedObjects.AsNoTracking()
             .Where(item => !db.ManagedObjectReclaimClaims.Any(claim => claim.ManagedObjectId == item.Id));
 
+    internal static Task<int> UpdateWrappedKeyAsync(
+        IQueryable<ManagedObject> objects, ManagedObject current, WrappedManagedKey wrapped, DateTimeOffset now, CancellationToken ct) =>
+        objects.Where(item => item.EncryptionGeneration == current.EncryptionGeneration && item.KeyId == current.KeyId)
+            .ExecuteUpdateAsync(update => update
+                .SetProperty(item => item.KeyId, wrapped.KeyId)
+                .SetProperty(item => item.WrappedDek, wrapped.Ciphertext)
+                .SetProperty(item => item.WrapNonce, wrapped.Nonce)
+                .SetProperty(item => item.WrapTag, wrapped.Tag)
+                .SetProperty(item => item.UpdatedAt, now), ct);
+
     internal static async Task<bool> HasLiveReferenceAsync(IApplicationDbContext db, Guid objectId, CancellationToken ct)
         => await db.FileVersions.AnyAsync(version =>
                version.ManagedObjectId == objectId && version.Lifecycle != FileVersionLifecycle.LogicalDeleted, ct) ||

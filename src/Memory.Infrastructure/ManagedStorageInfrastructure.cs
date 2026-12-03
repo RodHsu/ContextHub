@@ -83,6 +83,16 @@ public sealed class AesGcmManagedFileKeyAuthority(IOptions<ManagedFileKeyAuthori
         }
     }
 
+    public void EnsureRotationKeys(string sourceKeyId, string targetKeyId)
+    {
+        var settings = options.Value;
+        if (RequireCurrentKeyId(settings) != targetKeyId)
+            throw new CryptographicException("The configured managed file key does not match the rotation target.");
+
+        CryptographicOperations.ZeroMemory(ReadKey(settings, sourceKeyId));
+        CryptographicOperations.ZeroMemory(ReadKey(settings, targetKeyId));
+    }
+
     private static string RequireCurrentKeyId(ManagedFileKeyAuthorityOptions settings)
     {
         var keyId = settings.CurrentKeyId?.Trim() ?? string.Empty;

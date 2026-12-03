@@ -122,6 +122,7 @@ public interface IManagedFileKeyAuthority
     WrappedManagedKey Wrap(Guid objectId, int generation, ReadOnlySpan<byte> plaintextKey);
     byte[] Unwrap(Guid objectId, int generation, WrappedManagedKey wrappedKey);
     WrappedManagedKey Rewrap(Guid objectId, int generation, WrappedManagedKey wrappedKey);
+    void EnsureRotationKeys(string sourceKeyId, string targetKeyId) => throw new NotSupportedException("Managed file key rotation is unavailable.");
 }
 
 public readonly record struct ManagedChunkAddress(string StorageId, int ChunkIndex, Guid? AttemptId = null)
@@ -636,12 +637,7 @@ public sealed class ManagedTransferService(
             var managedObject = await objects.SingleOrDefaultAsync(ct) ?? throw new KeyNotFoundException("Managed object was not found.");
             var rewrapped = keyAuthority.Rewrap(managedObject.Id, managedObject.EncryptionGeneration, Wrapped(managedObject));
             var now = clock.UtcNow;
-            var affected = await objects.Where(x => x.EncryptionGeneration == managedObject.EncryptionGeneration).ExecuteUpdateAsync(update => update
-                .SetProperty(x => x.KeyId, rewrapped.KeyId)
-                .SetProperty(x => x.WrappedDek, rewrapped.Ciphertext)
-                .SetProperty(x => x.WrapNonce, rewrapped.Nonce)
-                .SetProperty(x => x.WrapTag, rewrapped.Tag)
-                .SetProperty(x => x.UpdatedAt, now), ct);
+            var affected = await ManagedObjectLifecycle.UpdateWrappedKeyAsync(objects, managedObject, rewrapped, now, ct);
             if (affected != 1) throw new KeyNotFoundException("Managed object was not found.");
             return true;
         }, cancellationToken);
