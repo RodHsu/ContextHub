@@ -1821,6 +1821,12 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
             BuildPageSnapshotStatus(now)));
     }
 
+    public Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return Task.FromResult(new ManagedFileAssessmentMonitorResult(now.AddHours(-24), now, 0, 0, 0));
+    }
+
     private static DashboardPageSnapshotStatusResult BuildPageSnapshotStatus(DateTimeOffset snapshotAtUtc)
         => new(
             snapshotAtUtc,

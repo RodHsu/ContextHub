@@ -1,0 +1,94 @@
+@using System.Net
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+
+<section class="panel" id="managed-file-assessments" aria-labelledby="managed-file-assessments-title">
+    <div class="panel-title" id="managed-file-assessments-title">檔案安全評估</div>
+    @if (_loading)
+    {
+        <div class="empty-inline">正在載入檔案安全評估。</div>
+    }
+    <div class="@(_status is null ? null : "empty-inline")" role="status">@_status</div>
+    @if (_result is { } result)
+    {
+        <div class="panel-heading-meta">
+            已提交評估：<ClientLocalTime Value="result.FromUtc" /> 至 <ClientLocalTime Value="result.ToUtc" />
+        </div>
+        <div class="metric-strip operations-metric-strip">
+            <div><span>已套用</span><strong>@DashboardFormatting.Integer(result.AppliedCount)</strong></div>
+            <div><span>掃描器不可用</span><strong>@DashboardFormatting.Integer(result.ScannerUnavailableCount)</strong></div>
+            <div><span>解析器不支援</span><strong>@DashboardFormatting.Integer(result.ParserUnsupportedCount)</strong></div>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
+    [Parameter] public int RefreshVersion { get; set; }
+
+    private (string ProjectId, int RefreshVersion)? _requestedScope;
+    private CancellationTokenSource? _activeRequest;
+    private ManagedFileAssessmentMonitorResult? _result;
+    private string? _status;
+    private bool _loading;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var scope = (ProjectId: ProjectContext.Normalize(ProjectId), RefreshVersion);
+        if (_requestedScope == scope)
+            return;
+
+        _requestedScope = scope;
+        CancelRequest();
+        _result = null;
+        _status = null;
+        _loading = false;
+
+        if (ProjectContext.Matches(scope.ProjectId, ProjectContext.AllProjectIdsSentinel) ||
+            ProjectContext.Matches(scope.ProjectId, ProjectContext.DefaultProjectId) ||
+            ProjectContext.IsShared(scope.ProjectId) || ProjectContext.IsUser(scope.ProjectId))
+        {
+            _status = "選擇專案以查看近 24 小時的評估紀錄。";
+            return;
+        }
+
+        using var request = new CancellationTokenSource();
+        _activeRequest = request;
+        _loading = true;
+        try
+        {
+            var result = await ApiClient.GetManagedFileAssessmentMonitorAsync(scope.ProjectId, request.Token);
+            if (_activeRequest == request)
+                _result = result;
+        }
+        catch (Exception error)
+        {
+            if (_activeRequest == request)
+            {
+                _status = error switch
+                {
+                    HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } => "沒有檢視此專案檔案安全評估的權限。",
+                    HttpRequestException { StatusCode: HttpStatusCode.NotFound } => "目前無法取得此專案的檔案安全評估。",
+                    _ => "無法載入檔案安全評估，請刷新後再試。"
+                };
+            }
+        }
+        finally
+        {
+            if (_activeRequest == request)
+            {
+                _activeRequest = null;
+                _loading = false;
+            }
+        }
+    }
+
+    public void Dispose() => CancelRequest();
+
+    private void CancelRequest()
+    {
+        var request = _activeRequest;
+        _activeRequest = null;
+        request?.Cancel();
+    }
+}
