@@ -359,6 +359,8 @@ public sealed class ManagedFileService(
                     : replayVersions.Where(x => Memory.Application.ProjectContext.Matches(x.FileAsset!.ProjectId, projectId));
                 var replayVersion = await replayVersions.SingleOrDefaultAsync(x => x.Id == replayVersionId, ct)
                     ?? throw new UnauthorizedAccessException("File version is not available.");
+                if (!(await ReadRegistrationMetadataAccessAsync(actor, projectId, [replay.FileAssetId], ct)).Contains(replay.FileAssetId))
+                    throw new UnauthorizedAccessException("File version is not available.");
                 return Result(ManagedFileCreateOutcome.Created, replayVersion.FileAssetId, replayVersion, [], true);
             }
 
@@ -373,17 +375,14 @@ public sealed class ManagedFileService(
                     ProjectContext.Matches(asset.ProjectId, projectId) && asset.State != FileAssetState.LogicalDeleted, ct);
                 if (!availableTarget) throw new UnauthorizedAccessException("Existing file is not available.");
                 await dbContext.AcquireTransactionLockAsync($"managed-file-delete:{targetFileId:D}", ct);
+                if (!(await ReadRegistrationMetadataAccessAsync(actor, projectId, [targetFileId], ct)).Contains(targetFileId))
+                    throw new UnauthorizedAccessException("Existing file is not available.");
             }
             var reusable = ReusableFileVersions(uploaded, actor, projectId);
-            var selected = await reusable
-                .OrderByDescending(version => version.FileAsset!.NormalizedFileName == normalizedFileName)
-                .ThenByDescending(version => version.VersionNumber)
-                .ThenBy(version => version.Id)
-                .Select(version => new { version.Id, version.ManagedObjectId, version.ManagedObject!.EncryptionGeneration })
-                .FirstOrDefaultAsync(ct);
+            var selected = await FindRegistrationReuseCandidateAsync(reusable, actor, projectId, normalizedFileName, ct);
             if (selected is not null)
-                await dbContext.AcquireTransactionLockAsync($"file-security:{selected.Id}", ct);
-            await ManagedObjectLifecycle.LockForAttachmentAsync(dbContext, uploaded.Id, selected?.ManagedObjectId, ct);
+                await dbContext.AcquireTransactionLockAsync($"file-security:{selected.VersionId}", ct);
+            await ManagedObjectLifecycle.LockForAttachmentAsync(dbContext, uploaded.Id, selected?.ObjectId, ct);
             var stillAvailable = await ManagedObjectLifecycle.Unclaimed(dbContext).AnyAsync(x =>
                 x.Id == uploaded.Id && x.TenantId == uploaded.TenantId && x.OwnerUserId == uploaded.OwnerUserId &&
                 ProjectContext.Matches(x.ProjectId, uploaded.ProjectId) && x.State == ManagedObjectState.Ready &&
@@ -392,8 +391,11 @@ public sealed class ManagedFileService(
             if (!stillAvailable) throw new InvalidOperationException("Managed file content must be integrity verified and ready before logical file creation.");
 
             var reused = selected is null ? null : await reusable
-                .SingleOrDefaultAsync(version => version.Id == selected.Id && version.ManagedObjectId == selected.ManagedObjectId &&
+                .SingleOrDefaultAsync(version => version.Id == selected.VersionId && version.ManagedObjectId == selected.ObjectId &&
                     version.ManagedObject!.EncryptionGeneration == selected.EncryptionGeneration, ct);
+            if (reused is not null &&
+                !(await ReadRegistrationMetadataAccessAsync(actor, projectId, [reused.FileAssetId], ct)).Contains(reused.FileAssetId))
+                reused = null;
             if (reused is not null && reused.FileAsset!.NormalizedFileName == normalizedFileName)
             {
                 if (uploaded.Id != reused.ManagedObjectId)
@@ -402,19 +404,26 @@ public sealed class ManagedFileService(
                 return Result(ManagedFileCreateOutcome.ExactDuplicate, reused.FileAssetId, reused, [], true);
             }
 
-            var visibleAssets = Scope(dbContext.FileAssets.AsNoTracking(), actor)
-                .Where(x => x.State != FileAssetState.LogicalDeleted && ProjectContext.Matches(x.ProjectId, projectId));
+            var ownedAssets = dbContext.FileAssets.AsNoTracking()
+                .Where(x => x.TenantId == actor.TenantId && x.OwnerUserId == actor.UserId &&
+                    x.State != FileAssetState.LogicalDeleted && ProjectContext.Matches(x.ProjectId, projectId));
             if (request.Intent == ManagedFileCreateIntent.Detect)
             {
-                var sameName = await visibleAssets.Where(x => x.NormalizedFileName == normalizedFileName)
+                var sameName = await ownedAssets.Where(x => x.NormalizedFileName == normalizedFileName)
                     .OrderBy(x => x.Id).Select(x => x.Id).ToArrayAsync(ct);
-                if (sameName.Length > 0)
-                    return new(ManagedFileCreateOutcome.PossibleExistingFile, null, null, null, null, null, sameName, false);
+                var accessible = await ReadRegistrationMetadataAccessAsync(actor, projectId, sameName, ct);
+                if (accessible.Count > 0)
+                    return new(ManagedFileCreateOutcome.PossibleExistingFile, null, null, null, null, null,
+                        sameName.Where(accessible.Contains).ToArray(), false);
             }
             if (reused is not null && !request.SemanticPurposeConfirmed && request.Intent is not ManagedFileCreateIntent.CreateNewVersion)
             {
                 var candidateFiles = await reusable.Select(version => version.FileAssetId).Distinct().ToArrayAsync(ct);
-                return new(ManagedFileCreateOutcome.RequiresSemanticPurposeDecision, null, null, null, null, null, candidateFiles, true);
+                var accessible = await ReadRegistrationMetadataAccessAsync(actor, projectId, candidateFiles, ct);
+                if (accessible.Count > 0)
+                    return new(ManagedFileCreateOutcome.RequiresSemanticPurposeDecision, null, null, null, null, null,
+                        candidateFiles.Where(accessible.Contains).ToArray(), true);
+                reused = null;
             }
 
             FileAsset asset;
@@ -422,9 +431,9 @@ public sealed class ManagedFileService(
             if (request.Intent == ManagedFileCreateIntent.CreateNewVersion)
             {
                 if (!request.ExistingFileId.HasValue) throw new InvalidOperationException("CreateNewVersion requires ExistingFileId.");
-                asset = await visibleAssets.SingleOrDefaultAsync(x => x.Id == request.ExistingFileId.Value, ct)
+                asset = await ownedAssets.SingleOrDefaultAsync(x => x.Id == request.ExistingFileId.Value, ct)
                     ?? throw new UnauthorizedAccessException("Existing file is not available.");
-                if (asset.TenantId != actor.TenantId || asset.OwnerUserId != actor.UserId)
+                if (!(await ReadRegistrationMetadataAccessAsync(actor, projectId, [asset.Id], ct)).Contains(asset.Id))
                     throw new UnauthorizedAccessException("Existing file is not available.");
                 if (!string.Equals(asset.NormalizedFileName, normalizedFileName, StringComparison.Ordinal)) throw new InvalidOperationException("A new version must retain the logical filename.");
                 var lastVersion = await dbContext.FileVersions.Where(x => x.FileAssetId == asset.Id)
@@ -488,6 +497,54 @@ public sealed class ManagedFileService(
             await dbContext.SaveChangesAsync(ct);
             return Result(ManagedFileCreateOutcome.Created, asset.Id, version, [], reused is not null);
         }, cancellationToken);
+
+    private sealed record RegistrationReuseCandidate(Guid VersionId, Guid FileId, Guid ObjectId, int EncryptionGeneration);
+
+    private async Task<RegistrationReuseCandidate?> FindRegistrationReuseCandidateAsync(
+        IQueryable<FileVersion> versions, ContextHubRequestActor actor, string? projectId, string normalizedFileName,
+        CancellationToken cancellationToken)
+    {
+        const int batchSize = 64;
+        var candidates = versions
+            .OrderByDescending(version => version.FileAsset!.NormalizedFileName == normalizedFileName)
+            .ThenByDescending(version => version.VersionNumber)
+            .ThenBy(version => version.Id)
+            .Select(version => new RegistrationReuseCandidate(
+                version.Id, version.FileAssetId, version.ManagedObjectId, version.ManagedObject!.EncryptionGeneration));
+        for (var offset = 0; ; offset = checked(offset + batchSize))
+        {
+            var batch = await candidates.Skip(offset).Take(batchSize).ToArrayAsync(cancellationToken);
+            var fileIds = batch.Select(candidate => candidate.FileId).Distinct().ToArray();
+            var accessible = await ReadRegistrationMetadataAccessAsync(actor, projectId, fileIds, cancellationToken);
+            var selected = batch.FirstOrDefault(candidate => accessible.Contains(candidate.FileId));
+            if (selected is not null || batch.Length < batchSize) return selected;
+        }
+    }
+
+    private async Task<HashSet<Guid>> ReadRegistrationMetadataAccessAsync(
+        ContextHubRequestActor actor, string? projectId, IReadOnlyCollection<Guid> ownedFileIds, CancellationToken cancellationToken)
+    {
+        if (ownedFileIds.Count == 0 || projectId is null) return ownedFileIds.ToHashSet();
+
+        const string metadata = "metadata";
+        string[] rights = [metadata];
+        var principal = ActorId(actor);
+        var scope = EffectiveRightsAuthorityScope.FromActor(actor);
+        var authority = await dbContext.ReadEffectiveRightsAuthorityAsync(
+            projectId, principal, rights, scope.TenantId, scope.OwnerUserId, cancellationToken);
+        var readable = new HashSet<Guid>();
+        foreach (var fileId in ownedFileIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var evaluated = EffectiveRightsEvaluator.EvaluateWithoutCache(new EffectiveRightsRequest(
+                projectId, principal, rights, authority.Edges, authority.Rules, authority.Revisions, "File", fileId.ToString("D")));
+            // Legacy registration permits same-owner deduplication when no ACL applies.
+            // A configured deny must hide the candidate and prevent attaching its object.
+            if (evaluated.Decisions is [{ Right: metadata, Allowed: true } or { Right: metadata, Tier: "DefaultDeny" }])
+                readable.Add(fileId);
+        }
+        return readable;
+    }
 
     private IQueryable<FileVersion> ReusableFileVersions(ManagedObject uploaded, ContextHubRequestActor actor, string? projectId)
     {
