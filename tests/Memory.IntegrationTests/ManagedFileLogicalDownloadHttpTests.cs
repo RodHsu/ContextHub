@@ -472,6 +472,163 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
         }
     }
 
+    [DockerRequiredTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Interrupted_logical_attachment_accounts_only_for_the_committed_first_range(bool cancelRequest)
+    {
+        const int chunkBytes = 64 * 1024;
+        const string requestId = "partial-attachment";
+        var storage = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "managed-storage-tests", Guid.NewGuid().ToString("N")));
+        try
+        {
+            await using var factory = environment.GetFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            {
+                services.PostConfigure<ManagedObjectStorageOptions>(options =>
+                {
+                    options.Enabled = true;
+                    options.RootPath = storage.FullName;
+                });
+                services.PostConfigure<ManagedFileKeyAuthorityOptions>(options =>
+                {
+                    options.CurrentKeyId = "partial-attachment-fixture";
+                    options.Keys[options.CurrentKeyId] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+                });
+                services.PostConfigure<ManagedTransferOptions>(options =>
+                {
+                    options.ChunkBytes = chunkBytes;
+                    options.MaxRangeBytes = chunkBytes;
+                });
+                services.AddSingleton(provider => new InterruptedRangeStore(
+                    ActivatorUtilities.CreateInstance<FileSystemManagedObjectStore>(provider)));
+                services.AddSingleton<IManagedObjectStore>(provider => provider.GetRequiredService<InterruptedRangeStore>());
+            }));
+            using var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+            using var seed = factory.Services.CreateScope();
+            var database = seed.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var owner = await database.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin");
+            var projectId = $"partial-attachment-{Guid.NewGuid():N}";
+            seed.ServiceProvider.GetRequiredService<IRequestActorAccessor>().Current = new ContextHubRequestActor(
+                owner.TenantId, owner.Id, owner.Username, owner.Role,
+                [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite, SecurityScopes.SecurityManage], [projectId], IsAuthenticated: true);
+            var transfers = seed.ServiceProvider.GetRequiredService<IManagedTransferService>();
+            var files = seed.ServiceProvider.GetRequiredService<IManagedFileService>();
+            var rights = seed.ServiceProvider.GetRequiredService<IPlatformFoundationStore>();
+            var bytes = RandomNumberGenerator.GetBytes(chunkBytes + 13);
+            var objectId = await Upload(transfers, projectId, bytes, requestId);
+            var file = await files.CreateAsync(new(objectId, "partial-attachment.bin", "application/octet-stream", "fixture",
+                requestId, projectId, ManagedFileCreateIntent.CreateNewFile), default);
+            var fileId = file.FileId!.Value;
+            var versionId = file.FileVersionId!.Value;
+            var assessment = new FileSecurityAssessment(true, true, "attachment-scanner", "attachment-policy", []);
+            (await files.ApplySecurityAssessmentAsync(versionId, assessment, default)).Lifecycle.Should().Be(FileVersionLifecycle.Ready);
+            var grant = new AuthorizationRuleUpsertRequest(Guid.NewGuid(), projectId, owner.Id.ToString("D"), "download",
+                AuthorizationEffect.Allow, "attachment-fixture", 0, "File", fileId.ToString("D"));
+            await rights.UpsertExplicitGrantAsync(grant with { Id = Guid.NewGuid(), Right = "metadata" }, default);
+            await rights.UpsertExplicitGrantAsync(grant, default);
+
+            var store = factory.Services.GetRequiredService<InterruptedRangeStore>();
+            store.InterruptedStorageId = await database.ManagedObjects.Where(item => item.Id == objectId)
+                .Select(item => item.StorageId).SingleAsync();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var post = new HttpRequestMessage(HttpMethod.Post, $"/api/files/{fileId:D}/versions/{versionId:D}/download-content")
+            {
+                Content = JsonContent.Create(new CreateLogicalFileDownloadRequest(projectId, "fixture review", requestId))
+            };
+            using var response = await client.SendAsync(post, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            response.Content.Headers.ContentLength.Should().Be(bytes.LongLength);
+            await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
+            var firstRange = new byte[chunkBytes];
+            await stream.ReadExactlyAsync(firstRange, deadline.Token);
+            firstRange.Should().Equal(bytes.Take(chunkBytes));
+            await store.SecondReadEntered.Task.WaitAsync(deadline.Token);
+
+            if (cancelRequest)
+            {
+                response.Dispose();
+                await store.SecondReadCancelled.Task.WaitAsync(deadline.Token);
+            }
+            else
+            {
+                store.ReturnMissing.TrySetResult();
+                var interruption = await Record.ExceptionAsync(() => stream.CopyToAsync(Stream.Null, deadline.Token));
+                interruption.Should().Match<Exception>(failure =>
+                    failure is IOException || failure is HttpRequestException || failure is OperationCanceledException);
+                deadline.IsCancellationRequested.Should().BeFalse();
+            }
+
+            var sessionId = await database.ManagedTransferSessions.AsNoTracking()
+                .Where(session => session.ProjectId == projectId && session.Operation == ManagedTransferOperation.Download)
+                .Select(session => session.Id).SingleAsync(deadline.Token);
+            await database.ExecuteInTransactionAsync(async ct =>
+            {
+                // Wait for the interrupted range's transaction to leave the session lock before reading the ledger.
+                await database.AcquireTransactionLockAsync(ManagedTransferService.SessionLockKey(sessionId), ct);
+                var persisted = await database.ManagedTransferSessions.AsNoTracking().SingleAsync(session => session.Id == sessionId, ct);
+                persisted.FileVersionId.Should().Be(versionId);
+                persisted.ManagedObjectId.Should().Be(objectId);
+                persisted.UsedBytes.Should().Be(chunkBytes);
+                persisted.Revision.Should().Be(2);
+                var receipts = await database.ManagedTransferOperationRecords.AsNoTracking()
+                    .Where(operation => operation.SessionId == sessionId).ToListAsync(ct);
+                receipts.Should().HaveCount(2);
+                receipts.Should().ContainSingle(operation => operation.RequestId == requestId && operation.BytesTransferred == 0);
+                receipts.Should().ContainSingle(operation => operation.BytesTransferred == chunkBytes);
+                return true;
+            }, deadline.Token);
+        }
+        finally
+        {
+            storage.Delete(recursive: true);
+        }
+    }
+
+    private sealed class InterruptedRangeStore(IManagedObjectStore inner) : IManagedObjectStore
+    {
+        public string? InterruptedStorageId { get; set; }
+        public TaskCompletionSource SecondReadEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource SecondReadCancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReturnMissing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task PutChunkAsync(string storageId, int chunkIndex, ReadOnlyMemory<byte> content, CancellationToken ct)
+            => inner.PutChunkAsync(storageId, chunkIndex, content, ct);
+
+        public Task PutChunkAsync(ManagedChunkAddress address, ReadOnlyMemory<byte> content, CancellationToken ct)
+            => inner.PutChunkAsync(address, content, ct);
+
+        public Task<int> ReadChunkAsync(string storageId, int chunkIndex, Memory<byte> destination, CancellationToken ct)
+            => ReadChunkAsync(new ManagedChunkAddress(storageId, chunkIndex), destination, ct);
+
+        public async Task<int> ReadChunkAsync(ManagedChunkAddress address, Memory<byte> destination, CancellationToken ct)
+        {
+            if (address.StorageId != InterruptedStorageId || address.ChunkIndex != 1)
+                return await inner.ReadChunkAsync(address, destination, ct);
+
+            SecondReadEntered.TrySetResult();
+            try
+            {
+                await ReturnMissing.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+                throw new FileNotFoundException();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                SecondReadCancelled.TrySetResult();
+                throw;
+            }
+        }
+
+        public Task<bool> ChunkExistsAsync(string storageId, int chunkIndex, CancellationToken ct)
+            => inner.ChunkExistsAsync(storageId, chunkIndex, ct);
+
+        public Task<bool> ChunkExistsAsync(ManagedChunkAddress address, CancellationToken ct)
+            => inner.ChunkExistsAsync(address, ct);
+
+        public Task DeleteObjectAsync(string storageId, CancellationToken ct)
+            => inner.DeleteObjectAsync(storageId, ct);
+    }
+
     private static async Task<Guid> Upload(IManagedTransferService transfers, string projectId, byte[] bytes, string key)
     {
         var session = await transfers.CreateUploadAsync(new(projectId, bytes.Length, "test", $"{key}-upload"), CancellationToken.None);
