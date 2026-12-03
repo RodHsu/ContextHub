@@ -56,7 +56,7 @@ public sealed partial class DashboardBrowserUiTests
         await OpenFileSecurityFindingsFixtureAsync(page, "unavailable");
 
         await page.GetByRole(AriaRole.Button, new() { Name = "讀取安全發現", Exact = true }).ClickAsync();
-        await Expect(page.GetByRole(AriaRole.Alert).GetByText("目前無法讀取安全發現", new() { Exact = false })).ToBeVisibleAsync();
+        await Expect(page.GetByRole(AriaRole.Alert).Filter(new() { HasText = "目前無法讀取安全發現" })).ToBeVisibleAsync();
         await Expect(page.GetByText("這一頁沒有安全發現", new() { Exact = false })).ToHaveCountAsync(0);
         await Expect(page.GetByRole(AriaRole.Table, new() { Name = "安全發現明細", Exact = true })).ToHaveCountAsync(0);
     }
