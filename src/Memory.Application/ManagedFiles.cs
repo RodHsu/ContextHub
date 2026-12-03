@@ -117,12 +117,20 @@ public sealed class FileSecurityAssessmentConflictException(string message) : In
 public sealed class InvalidFileSecurityAssessmentException(string message, Exception innerException)
     : InvalidOperationException(message, innerException);
 
+public sealed record FileDeleteTarget(string ProjectId, Guid LatestVersionId, long ClassificationRevision);
+
 public sealed record FileDeleteRequest(
     Guid FileId,
     string Reason,
-    string RequestId);
+    string RequestId,
+    FileDeleteTarget? Target = null);
 
-public sealed record FileDeleteResult(bool RequiresUserDecision, FileDeletionState State, IReadOnlyList<FileDeletionRecord> Records);
+public sealed record FileDeleteResult(bool RequiresUserDecision, FileDeletionState State, IReadOnlyList<FileDeletionRecord> Records)
+{
+    public string? RequestId { get; init; }
+}
+
+public sealed class FileDeleteConflictException() : DbUpdateConcurrencyException("The file changed before deletion could be recorded.");
 
 public interface IHighAssuranceApprovalVerifier
 {
@@ -846,12 +854,26 @@ public sealed class ManagedFileService(
         {
             var actor = RequireActor(SecurityScopes.MemoryWrite);
             var scopedAsset = Scope(dbContext.FileAssets, actor).Where(x => x.Id == request.FileId);
+            var target = request.Target;
+            string? scopedReason = null;
+            if (target is not null)
+            {
+                target = ValidateDeleteTarget(request);
+                scopedReason = request.Reason.Trim();
+                ActorAuthorization.EnsureProjectAllowed(actor, target.ProjectId, write: true);
+                scopedAsset = scopedAsset.Where(asset => ProjectContext.Matches(asset.ProjectId, target.ProjectId));
+            }
             if (!await scopedAsset.AnyAsync(ct)) throw new UnauthorizedAccessException("File is not available.");
             var requestId = RequireText(request.RequestId, nameof(request.RequestId), 200);
+            var storedRequestId = target is null ? requestId : BuildScopedDeleteRequestId(actor, request.FileId, target, scopedReason!, requestId);
             await dbContext.AcquireTransactionLockAsync($"managed-file-delete:{request.FileId:D}", ct);
             var snapshot = await scopedAsset.AsNoTracking().Include(x => x.Versions).SingleOrDefaultAsync(ct)
                 ?? throw new UnauthorizedAccessException("File is not available.");
-            var replay = await ReadDeleteReplayAsync(snapshot.Id, requestId, ct);
+            if (snapshot.ProjectId is { } assetProject)
+                ActorAuthorization.EnsureProjectAllowed(actor, assetProject, write: true);
+            if (target is not null)
+                await EnsureScopedDeleteAccessAsync(actor, snapshot, target.ProjectId, ct);
+            var replay = await ReadDeleteReplayAsync(snapshot.Id, storedRequestId, target is not null, ct);
             if (replay is not null) return replay;
 
             var versionIds = snapshot.Versions.Select(version => version.Id).Order().ToArray();
@@ -862,7 +884,7 @@ public sealed class ManagedFileService(
             var versionScope = await scopedAsset.AsNoTracking().Include(x => x.Versions).SingleOrDefaultAsync(ct)
                 ?? throw new UnauthorizedAccessException("File is not available.");
             if (!versionScope.Versions.Select(version => version.Id).Order().SequenceEqual(versionIds))
-                throw DeleteAuthorityConflict();
+                throw DeleteAuthorityConflict(target is not null);
             var objectIds = await ReadDeleteObjectIdsAsync(versionScope.Versions, versionIds, ct);
             foreach (var objectId in objectIds)
                 await ManagedObjectLifecycle.LockAsync(dbContext, objectId, ct);
@@ -870,12 +892,25 @@ public sealed class ManagedFileService(
             // Every wait can expose a newer authority snapshot. Decide from persisted rows under all locks.
             var authority = await scopedAsset.AsNoTracking().Include(x => x.Versions).Include(x => x.Relations).SingleOrDefaultAsync(ct)
                 ?? throw new UnauthorizedAccessException("File is not available.");
-            replay = await ReadDeleteReplayAsync(authority.Id, requestId, ct);
+            if (authority.ProjectId is { } authorityProject)
+                ActorAuthorization.EnsureProjectAllowed(actor, authorityProject, write: true);
+            if (target is not null)
+                await EnsureScopedDeleteAccessAsync(actor, authority, target.ProjectId, ct);
+            replay = await ReadDeleteReplayAsync(authority.Id, storedRequestId, target is not null, ct);
             if (replay is not null) return replay;
             if (!authority.Versions.Select(version => version.Id).Order().SequenceEqual(versionIds) ||
                 !(await ReadDeleteObjectIdsAsync(authority.Versions, versionIds, ct)).SequenceEqual(objectIds) ||
                 await dbContext.ManagedObjectReclaimClaims.AnyAsync(claim => objectIds.Contains(claim.ManagedObjectId), ct))
-                throw DeleteAuthorityConflict();
+                throw DeleteAuthorityConflict(target is not null);
+
+            if (target is not null)
+            {
+                var latest = authority.Versions.Where(version => version.Lifecycle != FileVersionLifecycle.LogicalDeleted)
+                    .MaxBy(version => version.VersionNumber);
+                if (authority.State == FileAssetState.LogicalDeleted || latest is null ||
+                    latest.Id != target.LatestVersionId || latest.ClassificationRevision != target.ClassificationRevision)
+                    throw DeleteAuthorityConflict(scoped: true);
+            }
 
             if (authority.Versions.Any(x => x.Classification == FileClassification.Quarantined))
             {
@@ -892,8 +927,8 @@ public sealed class ManagedFileService(
                 State = FileDeletionState.DeleteRequested,
                 LegalHold = legalHold,
                 ReferenceBlocked = referenceBlocked,
-                Reason = RequireText(request.Reason, nameof(request.Reason), 1000),
-                RequestId = requestId,
+                Reason = scopedReason ?? RequireText(request.Reason, nameof(request.Reason), 1000),
+                RequestId = storedRequestId,
                 CreatedAt = now,
                 UpdatedAt = now
             }).ToArray();
@@ -908,7 +943,7 @@ public sealed class ManagedFileService(
                     versions.Any(version => !expected.TryGetValue(version.Id, out var current) ||
                         (version.ClassificationRevision, version.ManagedObjectId) != current))
                 {
-                    throw DeleteAuthorityConflict();
+                    throw DeleteAuthorityConflict(target is not null);
                 }
                 asset.State = FileAssetState.LogicalDeleted;
                 asset.DeletedAt = now;
@@ -926,21 +961,80 @@ public sealed class ManagedFileService(
             }
             await dbContext.FileDeletionRecords.AddRangeAsync(records, ct);
             await dbContext.SaveChangesAsync(ct);
-            return new(blocked, blocked ? FileDeletionState.DeleteRequested : FileDeletionState.PhysicalDeletePending, records);
+            return new(blocked, blocked ? FileDeletionState.DeleteRequested : FileDeletionState.PhysicalDeletePending, records)
+            {
+                RequestId = target is null ? null : ReadScopedDeleteRequestId(records[0].RequestId)
+            };
         }, cancellationToken);
 
-    private async Task<FileDeleteResult?> ReadDeleteReplayAsync(Guid fileId, string requestId, CancellationToken ct)
+    private async Task<FileDeleteResult?> ReadDeleteReplayAsync(Guid fileId, string requestId, bool scoped, CancellationToken ct)
     {
         var records = await dbContext.FileDeletionRecords.AsNoTracking().Where(x => x.FileAssetId == fileId)
             .OrderBy(x => x.CreatedAt).ToArrayAsync(ct);
         if (records.Length == 0) return null;
         if (records.Any(x => x.RequestId != requestId))
+        {
+            if (scoped) throw DeleteAuthorityConflict(scoped: true);
             throw new InvalidOperationException("A governed deletion lifecycle already exists for this file.");
+        }
         var state = records.Any(x => x.State == FileDeletionState.DeleteRequested)
             ? FileDeletionState.DeleteRequested
             : records.OrderByDescending(x => x.State).First().State;
-        return new(state == FileDeletionState.DeleteRequested, state, records);
+        return new(state == FileDeletionState.DeleteRequested, state, records)
+        {
+            RequestId = scoped ? ReadScopedDeleteRequestId(records[0].RequestId) : null
+        };
     }
+
+    private async Task EnsureScopedDeleteAccessAsync(ContextHubRequestActor actor, FileAsset asset, string project, CancellationToken ct)
+    {
+        if (asset.Versions.Any(version => version.Classification == FileClassification.Quarantined))
+            ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.SecurityManage);
+        var rights = await foundation.EvaluateAsync(project, actor.UserId!.Value.ToString("D"),
+            ["metadata", "delete"], "File", asset.Id.ToString("D"), ct);
+        if (rights.Decisions.Count != 2 || !rights.Decisions.Any(item => item is { Right: "metadata", Allowed: true }) ||
+            !rights.Decisions.Any(item => item is { Right: "delete", Allowed: true }))
+            throw new UnauthorizedAccessException("File deletion is not available.");
+    }
+
+    private static FileDeleteTarget ValidateDeleteTarget(FileDeleteRequest request)
+    {
+        var target = request.Target!;
+        var project = target.ProjectId?.Trim();
+        var reason = request.Reason?.Trim();
+        var requestId = request.RequestId?.Trim();
+        if (request.FileId == Guid.Empty || target.LatestVersionId == Guid.Empty || target.ClassificationRevision <= 0 ||
+            string.IsNullOrWhiteSpace(project) || project.Length > 512 || project.Any(char.IsControl) ||
+            project.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(reason) || reason.Length > 1000 ||
+            reason.Any(character => char.IsControl(character) && character is not ('\r' or '\n' or '\t')) ||
+            string.IsNullOrWhiteSpace(requestId) || requestId.Length > 200 || requestId.Any(char.IsControl))
+            throw new ArgumentException("An explicit file deletion target, reason and request identity are required.");
+        return target with { ProjectId = project };
+    }
+
+    private const string ScopedDeleteRequestPrefix = "scoped-file-delete:v1:";
+    private const int ScopedDeleteHashLength = 64;
+
+    private static string BuildScopedDeleteRequestId(ContextHubRequestActor actor, Guid fileId, FileDeleteTarget target, string reason, string requestId)
+    {
+        var hash = Hash(JsonSerializer.Serialize(new
+        {
+            actor.TenantId,
+            actor.UserId,
+            FileId = fileId,
+            Project = ProjectContext.IdentityKey(target.ProjectId),
+            target.LatestVersionId,
+            target.ClassificationRevision,
+            Reason = reason,
+            RequestId = requestId
+        }));
+        // A scoped receipt key is outside the legacy request-id length boundary.
+        return $"{ScopedDeleteRequestPrefix}{hash}:{requestId}".PadRight(201);
+    }
+
+    private static string ReadScopedDeleteRequestId(string storedRequestId)
+        => storedRequestId[(ScopedDeleteRequestPrefix.Length + ScopedDeleteHashLength + 1)..].TrimEnd();
 
     private async Task<Guid[]> ReadDeleteObjectIdsAsync(IEnumerable<FileVersion> versions, Guid[] versionIds, CancellationToken ct)
     {
@@ -950,8 +1044,8 @@ public sealed class ManagedFileService(
         return versions.Select(version => version.ManagedObjectId).Concat(representations).Distinct().Order().ToArray();
     }
 
-    private static DbUpdateConcurrencyException DeleteAuthorityConflict()
-        => new("The file changed before deletion could be recorded.");
+    private static DbUpdateConcurrencyException DeleteAuthorityConflict(bool scoped)
+        => scoped ? new FileDeleteConflictException() : new DbUpdateConcurrencyException("The file changed before deletion could be recorded.");
 
     public async Task<IReadOnlyList<ManagedFileSearchResult>> SearchAsync(string projectId, string query, int limit, CancellationToken cancellationToken)
     {

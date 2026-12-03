@@ -2358,15 +2358,32 @@ files.MapPost("/{fileVersionId:guid}/quarantine-release", async (Guid fileVersio
     }
 })
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
-files.MapPost("/{fileId:guid}/delete", async (Guid fileId, FileDeleteBody request, IManagedFileService service, CancellationToken cancellationToken) =>
+files.MapPost("/{fileId:guid}/delete", async (Guid fileId, FileDeleteBody request, IManagedFileService service, HttpResponse response, CancellationToken cancellationToken) =>
 {
-    var result = await service.RequestDeleteAsync(new FileDeleteRequest(fileId, request.Reason, request.RequestId), cancellationToken);
-    return Results.Ok(new
+    if (request.Target is not null)
+        response.Headers.CacheControl = "no-store";
+    try
     {
-        result.RequiresUserDecision,
-        result.State,
-        records = result.Records.Select(record => new { deletionId = record.Id, record.FileAssetId, record.State, record.LegalHold, record.ReferenceBlocked, record.RetainUntil, record.AttemptCount, record.CreatedAt, record.UpdatedAt, record.PrimaryDeletedAt, record.FullyExpiredAt, record.VerifiedAt })
-    });
+        var result = await service.RequestDeleteAsync(new FileDeleteRequest(fileId, request.Reason, request.RequestId, request.Target), cancellationToken);
+        var records = result.Records.Select(record => new { deletionId = record.Id, record.FileAssetId, record.State, record.LegalHold, record.ReferenceBlocked, record.RetainUntil, record.AttemptCount, record.CreatedAt, record.UpdatedAt, record.PrimaryDeletedAt, record.FullyExpiredAt, record.VerifiedAt });
+        return request.Target is null
+            ? Results.Ok(new { result.RequiresUserDecision, result.State, records })
+            : Results.Ok(new { result.RequiresUserDecision, result.State, result.RequestId, records });
+    }
+    catch (ArgumentException) when (request.Target is not null)
+    {
+        return Results.Problem(title: "The file deletion request is invalid.", statusCode: StatusCodes.Status400BadRequest,
+            extensions: new Dictionary<string, object?> { ["code"] = "InvalidFileDeleteRequest" });
+    }
+    catch (FileDeleteConflictException) when (request.Target is not null)
+    {
+        return Results.Problem(title: "The file could not be deleted for the selected version.", statusCode: StatusCodes.Status409Conflict,
+            extensions: new Dictionary<string, object?> { ["code"] = "FileDeleteConflict" });
+    }
+    catch (UnauthorizedAccessException) when (request.Target is not null)
+    {
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    }
 })
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
 
@@ -3048,7 +3065,7 @@ internal sealed record ProjectHierarchySetChildrenBody(IReadOnlyList<string>? Ch
 internal sealed record FileOperationBody(FileOperation Operation, string Purpose);
 internal sealed record CreateFileRepresentationBody(FileRepresentationKind Kind, string ContentHash, FileClassification Classification);
 internal sealed record QuarantineReleaseBody(string Reason, string ExternalApprovalReference, long ExpectedClassificationRevision);
-internal sealed record FileDeleteBody(string Reason, string RequestId);
+internal sealed record FileDeleteBody(string Reason, string RequestId, FileDeleteTarget? Target = null);
 internal sealed record CanonicalTagMergeBody(Guid SourceId, Guid TargetId, long ExpectedSourceRevision);
 internal sealed record CanonicalTagSplitBody(Guid SourceId, IReadOnlyList<string> CandidateResourceIds);
 internal sealed record PasswordStepUpBody(string Password, string Purpose, string? ResourceType = null, string? ResourceId = null, int MaxUses = 1);
