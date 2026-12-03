@@ -58,6 +58,7 @@ public sealed class TopologyImpactCoveragePostgresTests(ContainerTestEnvironment
         var outbox = db.AuthorityOutboxEvents.AsNoTracking().Where(item => projects.Contains(item.ProjectId))
             .OrderBy(item => item.Sequence).Select(item => item.Id);
         var originalEvents = await outbox.ToArrayAsync();
+        var originalTarget = await db.ProjectHierarchies.AsNoTracking().SingleAsync(edge => edge.Id == target.Id);
         var result = await db.ReadTopologyImpactCoverageAsync(request, owner.TenantId, owner.Id, 5, 5, 3, CancellationToken.None);
 
         result.Should().NotBeNull();
@@ -77,7 +78,7 @@ public sealed class TopologyImpactCoveragePostgresTests(ContainerTestEnvironment
         db.ChangeTracker.Entries().Should().BeEmpty();
         (await outbox.ToArrayAsync()).Should().Equal(originalEvents);
         (await db.ProjectHierarchies.AsNoTracking().SingleAsync(edge => edge.Id == target.Id))
-            .Should().BeEquivalentTo(target);
+            .Should().BeEquivalentTo(originalTarget);
     }
 
     [DockerRequiredFact]
