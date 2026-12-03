@@ -2637,12 +2637,12 @@ static async Task<IResult> ListCanonicalTagsAsync(string? projectId, string? sea
     int? offset, int? limit, ICanonicalTagGovernanceService service, HttpContext context)
 {
     context.Response.Headers.CacheControl = "no-store";
-    if (string.IsNullOrWhiteSpace(projectId))
+    if (!HasExplicitCanonicalTagProject(projectId, context))
         return Results.BadRequest(new { code = "InvalidCanonicalTagRegistryQuery" });
 
     try
     {
-        return Results.Ok(await service.ListAsync(projectId, search, status, offset ?? 0, limit ?? 25, context.RequestAborted));
+        return Results.Ok(await service.ListAsync(projectId!, search, status, offset ?? 0, limit ?? 25, context.RequestAborted));
     }
     catch (UnauthorizedAccessException)
     {
@@ -2653,6 +2653,11 @@ static async Task<IResult> ListCanonicalTagsAsync(string? projectId, string? sea
         return Results.BadRequest(new { code = "InvalidCanonicalTagRegistryQuery" });
     }
 }
+
+static bool HasExplicitCanonicalTagProject(string? projectId, HttpContext context)
+    => !string.IsNullOrWhiteSpace(projectId) &&
+        (context.Request.RouteValues.ContainsKey("projectId") || context.Request.Query["projectId"].Count == 1);
+
 canonicalTags.MapPost("/telemetry", async (RecordTagTelemetryRequest request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
 {
     await service.RecordAsync(request, cancellationToken);
@@ -2722,13 +2727,13 @@ static async Task<IResult> ApplyCanonicalTagLifecycleAsync(string? projectId, Ca
     context.Response.Headers.CacheControl = "no-store";
     var includeReceipt = false;
     var receiptParameter = context.Request.Query["includeReceipt"];
-    if (string.IsNullOrWhiteSpace(projectId) || receiptParameter.Count > 1 ||
+    if (!HasExplicitCanonicalTagProject(projectId, context) || receiptParameter.Count > 1 ||
         (receiptParameter.Count == 1 && !bool.TryParse(receiptParameter[0], out includeReceipt)))
         return Results.BadRequest(new { code = "InvalidCanonicalTagLifecycle" });
 
     try
     {
-        var result = await service.ApplyLifecycleAsync(projectId, request, context.RequestAborted);
+        var result = await service.ApplyLifecycleAsync(projectId!, request, context.RequestAborted);
         return includeReceipt ? Results.Ok(result) : Results.NoContent();
     }
     catch (ArgumentException)
