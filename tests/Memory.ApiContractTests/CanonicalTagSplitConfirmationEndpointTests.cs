@@ -272,15 +272,27 @@ public sealed class CanonicalTagSplitConfirmationEndpointTests(ContainerTestEnvi
 
     private static CanonicalTagDefinition Definition(TenantUser owner, string project, string name, long revision) => new()
     {
-        TenantId = owner.TenantId, OwnerUserId = owner.Id, ProjectId = project, CanonicalName = name,
-        NormalizedName = CanonicalTagResolver.NormalizeTag(name), Status = CanonicalTagStatus.Active, Revision = revision,
-        CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+        TenantId = owner.TenantId,
+        OwnerUserId = owner.Id,
+        ProjectId = project,
+        CanonicalName = name,
+        NormalizedName = CanonicalTagResolver.NormalizeTag(name),
+        Status = CanonicalTagStatus.Active,
+        Revision = revision,
+        CreatedAt = DateTimeOffset.UtcNow,
+        UpdatedAt = DateTimeOffset.UtcNow
     };
 
     private static CanonicalTagBinding Binding(CanonicalTagDefinition definition, string type, string resourceId) => new()
     {
-        TenantId = definition.TenantId, OwnerUserId = definition.OwnerUserId, DefinitionId = definition.Id, ProjectId = definition.ProjectId,
-        ResourceType = type, ResourceId = resourceId, Status = "Active", CreatedAt = DateTimeOffset.UtcNow
+        TenantId = definition.TenantId,
+        OwnerUserId = definition.OwnerUserId,
+        DefinitionId = definition.Id,
+        ProjectId = definition.ProjectId,
+        ResourceType = type,
+        ResourceId = resourceId,
+        Status = "Active",
+        CreatedAt = DateTimeOffset.UtcNow
     };
 
     private sealed record Fixture(string Project, TenantUser Owner, TenantUser Peer, CanonicalTagDefinition Source, CanonicalTagDefinition Target,
