@@ -260,6 +260,72 @@ public sealed class FileMetadataReadTests
     }
 
     [Fact]
+    public async Task Security_findings_client_binds_the_account_and_exact_version_revision()
+    {
+        var file = File();
+        var account = await DashboardExportAccount.RequireAsync(new TestFileAuthenticationState());
+        var page = new ManagedFileSecurityFindingsPage(file.FileId, file.FileVersionId, "team/one", file.ClassificationRevision, 25, false, []);
+        using var handler = new MetadataHandler(request =>
+        {
+            request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var selected).Should().BeTrue();
+            selected.Should().Be(account);
+            return JsonContent.Create(page);
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        var api = new ContextHubApiClient(http);
+
+        var result = await api.GetManagedFileSecurityFindingsAsync("team/one", file.FileId, file.FileVersionId,
+            file.ClassificationRevision, 25, 25, account, default);
+
+        result.Should().BeEquivalentTo(page);
+        var request = handler.Requests.Should().ContainSingle().Subject;
+        request.Method.Should().Be(HttpMethod.Get);
+        request.Uri.AbsolutePath.Should().Be($"/api/files/{file.FileId:D}/versions/{file.FileVersionId:D}/security-findings");
+        request.Uri.Query.Should().Contain("projectId=team%2Fone").And.Contain("limit=25").And.Contain("offset=25")
+            .And.Contain($"classificationRevision={file.ClassificationRevision}");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Security_findings_panel_discards_a_stale_revision_or_a_previous_account(bool switchAccount)
+    {
+        var file = File();
+        var authentication = new TestFileAuthenticationState();
+        var pending = new TaskCompletionSource<ManagedFileSecurityFindingsPage?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = Api((method, _) =>
+        {
+            method.Should().Be(nameof(IContextHubApiClient.GetManagedFileSecurityFindingsAsync));
+            started.TrySetResult();
+            return pending.Task;
+        });
+        using var services = await CreatePageServicesAsync(api, authentication);
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            await renderer.MountAsync<ManagedFileSecurityFindingsPanel>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(ManagedFileSecurityFindingsPanel.Source)] = file,
+                [nameof(ManagedFileSecurityFindingsPanel.IsCurrentSource)] = (Func<bool>)(() => true)
+            }));
+            var button = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "讀取安全發現");
+            var read = renderer.DispatchAsync(button, "onclick", new MouseEventArgs());
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (switchAccount) authentication.UserId = Guid.NewGuid();
+            pending.SetResult(new(file.FileId, file.FileVersionId, file.ProjectId,
+                file.ClassificationRevision + (switchAccount ? 0 : 1), 0, false,
+                [new(SecurityFindingCategory.Malware, SecurityFindingSeverity.High, SecurityFindingDisposition.Open, DateTimeOffset.UtcNow)]));
+            await read;
+
+            renderer.Elements().Should().NotContain(element => element.Tag == "table");
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "alert") &&
+                element.Text.Contains("目前無法讀取安全發現", StringComparison.Ordinal));
+        }
+        finally { await renderer.DisposeRendererAsync(); }
+    }
+
+    [Fact]
     public async Task File_tags_use_the_explicit_circuit_account_and_scope_for_get()
     {
         var file = File();

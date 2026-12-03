@@ -39,6 +39,9 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<ManagedFileQuarantineReviewResult?> GetManagedFileQuarantineReviewAsync(string projectId, Guid fileId, Guid versionId,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileQuarantineReviewResult?>(null);
+    Task<ManagedFileSecurityFindingsPage?> GetManagedFileSecurityFindingsAsync(string projectId, Guid fileId, Guid versionId,
+        long classificationRevision, int limit, int offset, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<ManagedFileSecurityFindingsPage?>(null);
     Task<ManagedFileCanonicalTagPage?> GetManagedFileCanonicalTagsAsync(string projectId, Guid fileId, int limit, int offset,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileCanonicalTagPage?>(null);
@@ -443,6 +446,15 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ProjectContext.Matches(project, projectId) && revision > 0 && (!approvedPending || needsRescan)
             ? new(fileId, versionId, project, revision, needsRescan, approvedPending)
             : null;
+    }
+
+    public Task<ManagedFileSecurityFindingsPage?> GetManagedFileSecurityFindingsAsync(string projectId, Guid fileId, Guid versionId,
+        long classificationRevision, int limit, int offset, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        var path = FileMetadataUrl($"/api/files/{fileId:D}/versions/{versionId:D}/security-findings", projectId, limit, offset);
+        path = QueryHelpers.AddQueryString(path, "classificationRevision",
+            classificationRevision.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return GetAccountBoundTelemetryAsync<ManagedFileSecurityFindingsPage>(path, account, cancellationToken, FailureStatus.Direct);
     }
 
     private sealed record QuarantineReviewPayload(Guid FileId, Guid FileVersionId, string? ProjectId,

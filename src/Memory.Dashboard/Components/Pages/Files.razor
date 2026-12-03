@@ -344,6 +344,14 @@
                                         <p role="status">@_state.QuarantineReviewStatus</p>
                                     </section>
                                 }
+                                @if (FileSecurityFindingsSource is { } findingsSource)
+                                {
+                                    var accountEpoch = _tagAssignmentEpoch;
+                                    <ManagedFileSecurityFindingsPanel
+                                        @key="(accountEpoch, findingsSource.ProjectId, findingsSource.FileId, findingsSource.FileVersionId, findingsSource.ClassificationRevision)"
+                                        Source="findingsSource"
+                                        IsCurrentSource="@(() => IsCurrentFindingsSource(findingsSource, accountEpoch))" />
+                                }
                                 <section class="file-version-panel" aria-label="已遮罩的版本稽核">
                                     <div class="subpanel-title">版本稽核（唯讀）</div>
                                     <p>限既有稽核讀取資格；操作者、用途與拒絕詳細資訊預設遮罩。</p>
@@ -475,6 +483,16 @@
         ProjectContext.Matches(version.ProjectId, _projectId) ? version : null;
 
     private FileMetadataReadState _state = default!;
+    private ManagedFileInventoryResult? FileSecurityFindingsSource =>
+        !_state.Legacy && !_state.SelectionLoading && !_state.DetailUnavailable && _state.SelectionError is null &&
+        _state.Version is { ClassificationRevision: > 0 } version && HasExplicitProject &&
+        ProjectContext.Matches(version.ProjectId, _projectId) ? version : null;
+
+    private bool IsCurrentFindingsSource(ManagedFileInventoryResult source, int accountEpoch)
+        => accountEpoch == _tagAssignmentEpoch && FileSecurityFindingsSource is { } version &&
+           version.FileId == source.FileId && version.FileVersionId == source.FileVersionId &&
+           version.ClassificationRevision == source.ClassificationRevision && ProjectContext.Matches(version.ProjectId, source.ProjectId);
+
     private IReadOnlyList<ManagedFileInventoryResult> _files => _state.Files;
     private IReadOnlyList<string> _projectIds = [];
     private ManagedFileInventoryResult? _selected => _state.Selected;

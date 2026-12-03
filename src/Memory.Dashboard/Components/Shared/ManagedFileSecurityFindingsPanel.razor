@@ -1,0 +1,104 @@
+@implements IDisposable
+@inject IContextHubApiClient Api
+@inject AuthenticationStateProvider Authentication
+
+<section class="security-findings-panel" aria-labelledby="file-security-findings-title">
+    <h3 class="subpanel-title" id="file-security-findings-title">安全發現</h3>
+    <button type="button" class="ghost-button" @onclick="() => LoadAsync(0)" disabled="@_loading">讀取安全發現</button>
+    @if (_loading)
+    {
+        <p role="status">正在讀取安全發現…</p>
+    }
+    else if (_unavailable)
+    {
+        <p role="alert">目前無法讀取安全發現。請確認權限或刷新檔案後重試。</p>
+    }
+    else if (_page is { } page)
+    {
+        @if (page.Items.Count == 0)
+        {
+            <p role="status">這一頁沒有安全發現</p>
+        }
+        else
+        {
+            <div class="table-scroll-shell security-findings-scroll" tabindex="0" role="region" aria-label="安全發現明細表格">
+                <table class="data-table" aria-label="安全發現明細">
+                    <thead>
+                        <tr><th scope="col">類別</th><th scope="col">嚴重度</th><th scope="col">處置狀態</th><th scope="col">偵測時間</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in page.Items)
+                        {
+                            <tr><td>@item.Category</td><td>@item.Severity</td><td>@item.Disposition</td><td><ClientLocalTime Value="item.DetectedAt" /></td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        @if (page.Offset > 0 || page.HasMore)
+        {
+            <nav class="security-findings-pagination" aria-label="安全發現分頁">
+                <button type="button" class="ghost-button" @onclick="() => LoadAsync(page.Offset - PageSize)" disabled="@(page.Offset == 0)">上一頁發現</button>
+                <button type="button" class="ghost-button" @onclick="() => LoadAsync(page.Offset + PageSize)" disabled="@(!page.HasMore || page.Offset > MaxOffset - PageSize)">下一頁發現</button>
+            </nav>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public ManagedFileInventoryResult Source { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<bool> IsCurrentSource { get; set; } = default!;
+
+    private const int PageSize = FileMetadataReadState.PageSize;
+    private const int MaxOffset = 10_000;
+    private readonly CancellationTokenSource _lifetime = new();
+    private ManagedFileSecurityFindingsPage? _page;
+    private bool _loading;
+    private bool _unavailable;
+    private bool _disposed;
+
+    private async Task LoadAsync(int offset)
+    {
+        if (_disposed || _loading || !IsCurrentSource() || offset is < 0 or > MaxOffset) return;
+        var source = Source;
+        var token = _lifetime.Token;
+        _loading = true;
+        _unavailable = false;
+        _page = null;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(Authentication);
+            if (!IsCurrent()) return;
+            var page = await Api.GetManagedFileSecurityFindingsAsync(source.ProjectId, source.FileId, source.FileVersionId,
+                source.ClassificationRevision, PageSize, offset, account, token);
+            if (!IsCurrent()) return;
+            await account.EnsureCurrentAsync(Authentication);
+            if (!IsCurrent()) return;
+            if (page is not null && page.FileId == source.FileId && page.FileVersionId == source.FileVersionId &&
+                page.ClassificationRevision == source.ClassificationRevision && ProjectContext.Matches(page.ProjectId, source.ProjectId) &&
+                page.Offset == offset && page.Items is not null && page.Items.Count <= PageSize)
+                _page = page;
+            else
+                _unavailable = true;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (IsCurrent()) _unavailable = true;
+        }
+        finally
+        {
+            if (IsCurrent()) _loading = false;
+        }
+
+        bool IsCurrent() => !_disposed && IsCurrentSource();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}
