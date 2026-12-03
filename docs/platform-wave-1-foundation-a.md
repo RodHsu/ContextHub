@@ -28,6 +28,10 @@ Use `POST /api/projects/hierarchy/impact-preview/coverage` for a bounded whole-s
 
 For each scope the analysis inspects the child and its inheriting descendants, including alternative ancestor paths. It compares project-level decisions for the applicable rights, named rule principals and the wildcard-only case. Grants and revocations count changed decision classes. An explicit resource rule has the same precedence and effect before and after the edge change. Other resources follow the project-level decision. Missing edges return `404`, stale revisions return `409`, and an incomplete or over-budget analysis returns `503` without counts. The route is read-only and sends `Cache-Control: no-store`.
 
+For a valid interactive session, the coverage response includes `previewToken` and `previewExpiresAt`. Submit the same edge coordinates and `expectedRevision`, together with the token, to `POST /api/projects/hierarchy/impact-preview/apply` to disable that edge. The token is valid for ten minutes and is bound to the tenant, owner, session, edge and authority snapshot. The apply route checks the snapshot under the authority write lock. A stale or expired token, changed authority, or repeat submission after success returns `409`. A successful result contains the new edge revision, its inheritance flag and the committed `auditId`.
+
+Legacy discussion updates manage non-inheritable edges. They preserve authorization-inheritable edges in the discussion dimension.
+
 ## Correctness model
 
 `ProjectSecurityRevision` separates topology, policy, explicit-grant, and tag revisions. Effective-right cache keys contain the complete revision vector. Mutators must perform expected-revision checks, increment only the affected revision, then precisely invalidate affected project keys. Request-time evaluation rejects invalid revision values and cycles. Each API, ChatGPT gateway, and worker replica checks up to 64 local cache entries per minute against the same PostgreSQL revision authority. The check evicts outdated entries within their original authority scope. Request-time reads remain authoritative.
