@@ -213,6 +213,12 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<TopologyImpactPreviewResult> PreviewTopologyImpactAsync(
         TopologyImpactPreviewRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<TopologyImpactPreviewResult>(new NotSupportedException());
+    Task<TopologyImpactCoverageResult> PreviewTopologyImpactCoverageAsync(
+        TopologyImpactCoverageRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<TopologyImpactCoverageResult>(new NotSupportedException());
+    Task<TopologyImpactApplyResult> ApplyTopologyImpactAsync(
+        TopologyImpactApplyRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<TopologyImpactApplyResult>(new NotSupportedException());
     Task<IReadOnlyList<SkillTelemetryAggregateResult>> GetSkillAnalyticsAsync(string? projectId, int windowDays, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, CancellationToken cancellationToken);
     Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(CancellationToken cancellationToken);
@@ -780,6 +786,16 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         => PostAccountBoundAsync<TopologyImpactPreviewRequest, TopologyImpactPreviewResult>(
             "/api/projects/hierarchy/impact-preview", request, account, cancellationToken);
 
+    public Task<TopologyImpactCoverageResult> PreviewTopologyImpactCoverageAsync(
+        TopologyImpactCoverageRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<TopologyImpactCoverageRequest, TopologyImpactCoverageResult>(
+            "/api/projects/hierarchy/impact-preview/coverage", request, account, cancellationToken, requireCookieSession: true);
+
+    public Task<TopologyImpactApplyResult> ApplyTopologyImpactAsync(
+        TopologyImpactApplyRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<TopologyImpactApplyRequest, TopologyImpactApplyResult>(
+            "/api/projects/hierarchy/impact-preview/apply", request, account, cancellationToken, requireCookieSession: true);
+
     public async Task<PersonalMfaStatus?> GetPersonalMfaStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
     {
         var status = await GetAccountBoundTelemetryAsync<PersonalMfaStatusPayload>(
@@ -804,12 +820,16 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
     private async Task<TResult> PostAccountBoundAsync<TRequest, TResult>(
         string path, TRequest request, DashboardExportAccount account, CancellationToken cancellationToken,
-        Func<HttpResponseMessage, CancellationToken, Task<TResult>>? readResponse = null)
+        Func<HttpResponseMessage, CancellationToken, Task<TResult>>? readResponse = null, bool requireCookieSession = false)
     {
         ArgumentNullException.ThrowIfNull(account);
         using var message = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(request) };
         message.Options.Set(DashboardExportAccount.RequestOption, account);
+        if (requireCookieSession)
+            message.Options.Set(DashboardExportAccount.RequireCookieSessionOption, true);
         using var response = await httpClient.SendAsync(message, cancellationToken);
+        if (requireCookieSession && !response.IsSuccessStatusCode)
+            throw new HttpRequestException($"API 回應 {(int)response.StatusCode} {response.StatusCode}。", null, response.StatusCode);
         if (readResponse is not null)
             return await readResponse(response, cancellationToken);
         return await ReadRequiredAsync<TResult>(response, cancellationToken, FailureStatus.Direct);
