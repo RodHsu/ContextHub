@@ -169,3 +169,4 @@ public sealed class CanonicalTagSplitConfirmationAtomicityTests(ContainerTestEnv
 
     private sealed record SplitState(CanonicalTagDefinition Source, CanonicalTagDefinition Target,
         CanonicalTagGovernanceProposal Proposal, CanonicalTagBinding[] Bindings);
+}
