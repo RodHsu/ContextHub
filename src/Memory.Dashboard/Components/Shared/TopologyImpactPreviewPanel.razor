@@ -5,10 +5,36 @@
 
 <details>
     <summary>權限繼承影響預覽</summary>
+    <form method="get" aria-label="查核目前專案權限" @onsubmit="ReadCurrentRightsAsync" @onsubmit:preventDefault="true">
+        <div class="dashboard-scope-field">
+            <label for="project-topology-rights">要查核的權限（逗號分隔，最多 8 個）</label>
+            <input id="project-topology-rights" name="rights" value="@_rightsInput" @oninput="ChangeRights"
+                   maxlength="1607" disabled="@(_busy || _accountInvalidated)" required spellcheck="false"
+                   aria-invalid="@(_rightsInvalid ? "true" : null)" aria-describedby="project-topology-rights-status" />
+        </div>
+        <button class="ghost-button" type="submit" disabled="@(_busy || _accountInvalidated)">讀取目前權限</button>
+    </form>
     <button class="ghost-button" type="button" disabled="@(_busy || _accountInvalidated)" @onclick="() => LoadAsync(0)">
         讀取可繼承關係
     </button>
-    <p role="status">@_notice</p>
+    <p id="project-topology-rights-status" role="status">@_notice</p>
+    @if (_currentRights is { } current)
+    {
+        <section aria-label="目前帳號的專案權限">
+            <h3 class="subpanel-title">目前帳號的專案權限</h3>
+            <p>拓樸修訂 @current.Revisions.Topology · 政策修訂 @current.Revisions.Policy · 授權修訂 @current.Revisions.Grant · 標籤修訂 @current.Revisions.Tag</p>
+            <dl class="definition-grid">
+                @foreach (var decision in current.Decisions)
+                {
+                    <div @key="decision.Right">
+                        <dt>@decision.Right</dt>
+                        <dd><strong>@(decision.Allowed ? "允許" : "拒絕")</strong> · @decision.Tier</dd>
+                        <dd>@decision.Explanation</dd>
+                    </div>
+                }
+            </dl>
+        </section>
+    }
     @if (_page is { } page)
     {
         @if (page.Items.Count > 0)
@@ -23,10 +49,6 @@
                         <option value="@index">@edge.ParentProjectId · @edge.Dimension</option>
                     }
                 </select>
-            </label>
-            <label class="dashboard-scope-field">
-                <span>要預覽的權限（逗號分隔，最多 8 個）</span>
-                <input value="@_rightsInput" @oninput="ChangeRights" maxlength="1607" disabled="@_busy" />
             </label>
             <button class="ghost-button" type="button" disabled="@(_busy || SelectedEdge is null)" @onclick="PreviewAsync">
                 預覽停用影響
@@ -65,10 +87,12 @@
     private DashboardExportAccount? _account;
     private TopologyPreviewEdgesPage? _page;
     private TopologyImpactPreviewResult? _preview;
+    private EffectiveRightsResult? _currentRights;
     private int _edgeIndex = -1;
     private string _rightsInput = "read";
     private string _notice = string.Empty;
     private bool _busy;
+    private bool _rightsInvalid;
     private bool _accountInvalidated;
     private bool _disposed;
 
@@ -100,14 +124,8 @@
     private Task PreviewAsync()
     {
         if (_busy || _disposed || _accountInvalidated || SelectedEdge is not { } edge) return Task.CompletedTask;
-        var rights = _rightsInput.Split(',', StringSplitOptions.TrimEntries);
         _preview = null;
-        if (rights.Length is < 1 or > 8 || rights.Any(right => right.Length is 0 or > 200 || right == "*") ||
-            rights.Distinct(StringComparer.OrdinalIgnoreCase).Count() != rights.Length)
-        {
-            _notice = "請輸入 1 至 8 個不同的明確權限。";
-            return Task.CompletedTask;
-        }
+        if (ReadRequestedRights() is not { } rights) return Task.CompletedTask;
 
         return RunAsync("正在預覽停用影響。", async (account, child, token) =>
         {
@@ -130,7 +148,44 @@
         });
     }
 
-    private async Task RunAsync(string progress, Func<DashboardExportAccount, string, CancellationToken, Task> read)
+    private Task ReadCurrentRightsAsync()
+    {
+        if (_busy || _disposed || _accountInvalidated) return Task.CompletedTask;
+        _currentRights = null;
+        if (ReadRequestedRights() is not { } rights) return Task.CompletedTask;
+        const string unavailable = "目前無法讀取專案權限。";
+        return RunAsync("正在讀取目前權限。", async (account, child, token) =>
+        {
+            var current = await ApiClient.GetCurrentProjectRightsAsync(child, rights, account, token);
+            if (!await IsCurrentAsync(account, child)) return;
+            if (current is { Decisions: { } decisions, Revisions: { Topology: >= 0, Policy: >= 0, Grant: >= 0, Tag: >= 0 } } &&
+                ProjectContext.Matches(current.ProjectId, child) && Guid.TryParse(current.PrincipalId, out var principal) &&
+                principal == account.UserId && decisions.Count == rights.Length &&
+                decisions.Select(decision => decision.Right).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(rights))
+            {
+                _currentRights = current;
+                _notice = "已讀取目前帳號的專案權限。";
+            }
+            else
+            {
+                _notice = unavailable;
+            }
+        }, unavailable);
+    }
+
+    private string[]? ReadRequestedRights()
+    {
+        var rights = _rightsInput.Split(',', StringSplitOptions.TrimEntries);
+        _rightsInvalid = !(rights.Length is >= 1 and <= 8 &&
+            rights.All(right => right.Length is > 0 and <= 200 && right != "*" && !right.Any(char.IsControl)) &&
+            rights.Distinct(StringComparer.OrdinalIgnoreCase).Count() == rights.Length);
+        if (!_rightsInvalid) return rights;
+        _notice = "請輸入 1 至 8 個不同的明確權限。";
+        return null;
+    }
+
+    private async Task RunAsync(string progress, Func<DashboardExportAccount, string, CancellationToken, Task> read,
+        string? unavailable = null)
     {
         if (_busy || _disposed || _accountInvalidated) return;
         var child = ChildProjectId;
@@ -156,15 +211,15 @@
             if (!_disposed && !_accountInvalidated)
             {
                 ClearPage();
-                _notice = error.StatusCode == HttpStatusCode.Conflict
+                _notice = unavailable ?? (error.StatusCode == HttpStatusCode.Conflict
                     ? "關係修訂已變更，請重新讀取並選擇。"
-                    : "目前無法預覽此關係，請重新讀取並選擇。";
+                    : "目前無法預覽此關係，請重新讀取並選擇。");
             }
         }
         catch (Exception)
         {
             if (!_disposed && !_accountInvalidated)
-                _notice = "目前無法完成這筆查詢。";
+                _notice = unavailable ?? "目前無法完成這筆查詢。";
         }
         finally { _busy = false; }
     }
@@ -186,7 +241,10 @@
     {
         if (_busy || _accountInvalidated) return;
         _rightsInput = args.Value?.ToString() ?? string.Empty;
+        if (_rightsInvalid || _currentRights is not null) _notice = string.Empty;
+        _rightsInvalid = false;
         _preview = null;
+        _currentRights = null;
     }
 
     private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
@@ -213,6 +271,7 @@
     private void InvalidateAccount()
     {
         _accountInvalidated = true;
+        _currentRights = null;
         ClearPage();
         _notice = "登入身分已變更，請重新開啟專案檢視。";
         _lifetime.Cancel();
