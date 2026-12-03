@@ -19,6 +19,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<DashboardGraphRefreshStatus?> GetGraphRefreshStatusAsync(CancellationToken cancellationToken)
         => Task.FromResult<DashboardGraphRefreshStatus?>(null);
     Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, CancellationToken cancellationToken);
+    Task<ManagedFileUsageResult?> GetManagedFileUsageAsync(string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<ManagedFileUsageResult?>(null);
     Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, CancellationToken cancellationToken);
     Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, CancellationToken cancellationToken);
     Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, CancellationToken cancellationToken)
@@ -276,6 +278,65 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ? string.Empty
             : $"?projectId={Uri.EscapeDataString(projectId)}";
         return GetRequiredAsync<DashboardOperationsResult>($"/api/dashboard/operations{query}", cancellationToken);
+    }
+
+    public async Task<ManagedFileUsageResult?> GetManagedFileUsageAsync(string projectId, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        var path = QueryHelpers.AddQueryString("/api/dashboard/operations/managed-file-usage", "projectId", projectId.Trim());
+        var payload = await GetAccountBoundTelemetryAsync<ManagedFileUsagePayload>(path, account, cancellationToken, FailureStatus.Direct);
+        return payload?.ToResult();
+    }
+
+    private sealed record ManagedFileUsagePayload(
+        [property: JsonRequired] long ReadyObjectCount,
+        [property: JsonRequired] long ReadyObjectPlaintextBytes,
+        [property: JsonRequired] long LiveVersionCount,
+        [property: JsonRequired] long LiveVersionLogicalBytes,
+        [property: JsonRequired] long ActiveUploadCount,
+        [property: JsonRequired] long ActiveUploadDeclaredBytes,
+        [property: JsonRequired] long ActiveUploadReceivedBytes,
+        [property: JsonRequired] long PendingPrimaryDeletionObjectCount,
+        [property: JsonRequired] long PendingPrimaryDeletionPlaintextBytes,
+        [property: JsonRequired] long PrimaryDeletedObjectCount,
+        [property: JsonRequired] long PrimaryDeletedPlaintextBytes)
+    {
+        public ManagedFileUsageResult ToResult()
+        {
+            if (this is not
+                {
+                    ReadyObjectCount: >= 0,
+                    ReadyObjectPlaintextBytes: >= 0,
+                    LiveVersionCount: >= 0,
+                    LiveVersionLogicalBytes: >= 0,
+                    ActiveUploadCount: >= 0,
+                    ActiveUploadDeclaredBytes: >= 0,
+                    ActiveUploadReceivedBytes: >= 0,
+                    PendingPrimaryDeletionObjectCount: >= 0,
+                    PendingPrimaryDeletionPlaintextBytes: >= 0,
+                    PrimaryDeletedObjectCount: >= 0,
+                    PrimaryDeletedPlaintextBytes: >= 0
+                })
+            {
+                throw new JsonException("ContextHub API returned an incomplete or invalid managed file usage summary.");
+            }
+
+            return new()
+            {
+                ReadyObjectCount = ReadyObjectCount,
+                ReadyObjectPlaintextBytes = ReadyObjectPlaintextBytes,
+                LiveVersionCount = LiveVersionCount,
+                LiveVersionLogicalBytes = LiveVersionLogicalBytes,
+                ActiveUploadCount = ActiveUploadCount,
+                ActiveUploadDeclaredBytes = ActiveUploadDeclaredBytes,
+                ActiveUploadReceivedBytes = ActiveUploadReceivedBytes,
+                PendingPrimaryDeletionObjectCount = PendingPrimaryDeletionObjectCount,
+                PendingPrimaryDeletionPlaintextBytes = PendingPrimaryDeletionPlaintextBytes,
+                PrimaryDeletedObjectCount = PrimaryDeletedObjectCount,
+                PrimaryDeletedPlaintextBytes = PrimaryDeletedPlaintextBytes
+            };
+        }
     }
 
     public async Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, CancellationToken cancellationToken)
