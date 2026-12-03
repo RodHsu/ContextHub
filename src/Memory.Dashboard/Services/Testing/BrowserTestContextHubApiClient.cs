@@ -289,7 +289,9 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
             "2026.09.26-test",
             now.AddHours(-2),
             scope,
-            ["ContextHub", "dashboard-test-secondary"],
+            UseFileUsageFixture()
+                ? ["ContextHub", "dashboard-test", "dashboard-test-secondary", "dashboard-usage-unavailable"]
+                : ["ContextHub", "dashboard-test-secondary"],
             [
                 new DashboardServiceHealthResult("api", "Healthy", "API ready"),
                 new DashboardServiceHealthResult("worker", "Healthy", "Worker ready"),
@@ -312,6 +314,39 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
             new DashboardLogicalStorageHealthResult(42, 8_388_608, 39, 1, 1, 1, 0, 2, 18, 1),
             now,
             new DashboardPageSnapshotStatusResult(now, false, string.Empty, [])));
+    }
+
+    public async Task<ManagedFileUsageResult?> GetManagedFileUsageAsync(string projectId, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!UseFileUsageFixture()) return null;
+
+        if (ProjectContext.Matches(projectId, "dashboard-test-secondary"))
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+            return new ManagedFileUsageResult();
+        }
+        if (ProjectContext.Matches(projectId, "ContextHub"))
+            throw new HttpRequestException("Synthetic usage authorization response.", inner: null, HttpStatusCode.Forbidden);
+        if (ProjectContext.Matches(projectId, "dashboard-usage-unavailable"))
+            throw new HttpRequestException("Synthetic usage upstream diagnostic.", inner: null, HttpStatusCode.ServiceUnavailable);
+        if (!ProjectContext.Matches(projectId, "dashboard-test")) return null;
+
+        return new ManagedFileUsageResult
+        {
+            ReadyObjectCount = 6,
+            ReadyObjectPlaintextBytes = 8 * 1024,
+            LiveVersionCount = 9,
+            LiveVersionLogicalBytes = 12 * 1024,
+            ActiveUploadCount = 2,
+            ActiveUploadDeclaredBytes = 4 * 1024,
+            ActiveUploadReceivedBytes = 2 * 1024,
+            PendingPrimaryDeletionObjectCount = 3,
+            PendingPrimaryDeletionPlaintextBytes = 1536,
+            PrimaryDeletedObjectCount = 4,
+            PrimaryDeletedPlaintextBytes = 3 * 1024
+        };
     }
 
     public Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, CancellationToken cancellationToken)
@@ -463,6 +498,11 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
         => _environment.IsEnvironment("Testing") &&
             QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
                 .TryGetValue("fileDeleteFixture", out var enabled) && enabled == "true";
+
+    private bool UseFileUsageFixture()
+        => _environment.IsEnvironment("Testing") &&
+            QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+                .TryGetValue("fileUsageFixture", out var enabled) && enabled == "true";
 
     private bool UseQuarantineReviewFixture()
         => QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)

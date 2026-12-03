@@ -164,7 +164,13 @@
                 </article>
             </section>
 
-            <ManagedFileAssessmentPanel ProjectId="@_projectId" RefreshVersion="_assessmentRefreshVersion" />
+        }
+
+        <ManagedFileUsagePanel ProjectId="@_projectId" RefreshVersion="_refreshVersion" />
+
+        @if (_operations is not null)
+        {
+            <ManagedFileAssessmentPanel ProjectId="@_projectId" RefreshVersion="_refreshVersion" />
 
             <section class="panel operations-services-panel">
                 <div class="panel-title">服務與執行環境</div>
@@ -206,7 +212,7 @@
     private bool _loading;
     private string? _loadError;
     private DateTimeOffset? _lastUpdatedAt;
-    private int _assessmentRefreshVersion;
+    private int _refreshVersion;
 
     protected override async Task OnInitializedAsync() => await LoadAsync();
 
@@ -224,7 +230,7 @@
 
     private async Task LoadAsync()
     {
-        _assessmentRefreshVersion++;
+        _refreshVersion++;
         _loading = true;
         try
         {

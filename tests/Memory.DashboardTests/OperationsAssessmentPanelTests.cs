@@ -1,5 +1,6 @@
 using System.Net;
 using System.Reflection;
+using System.Security.Claims;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using FluentAssertions;
@@ -7,6 +8,7 @@ using Memory.Application;
 using Memory.Dashboard.Components.Pages;
 using Memory.Dashboard.Services;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -166,10 +168,17 @@ public sealed class OperationsAssessmentPanelTests
 
     private static ServiceProvider Services(IContextHubApiClient api)
         => new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<AuthenticationStateProvider, ReadOnlyFixtureAuthentication>()
             .AddSingleton<NavigationManager>(new TestNavigationManager()).BuildServiceProvider();
 
     private static WorkItemEditorTestRenderer Renderer(ServiceProvider services)
         => new(services, services.GetRequiredService<ILoggerFactory>());
+
+    private sealed class ReadOnlyFixtureAuthentication : AuthenticationStateProvider
+    {
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+            => Task.FromResult(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity())));
+    }
 
     private sealed class AssessmentHandler(HttpStatusCode status, string payload) : HttpMessageHandler
     {
