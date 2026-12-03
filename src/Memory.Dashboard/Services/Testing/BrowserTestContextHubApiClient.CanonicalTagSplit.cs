@@ -33,10 +33,12 @@ internal sealed partial class BrowserTestContextHubApiClient
         IReadOnlyList<string> candidateResourceIds, DashboardExportAccount account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsSplitFixture(projectId) || sourceId != SplitFixtureSource || !candidateResourceIds.SequenceEqual([SplitFixtureResource]))
+        var largeSet = Enumerable.Range(0, 5000).Select(index => $"split-{new string('x', 60)}-{index:D4}");
+        var small = candidateResourceIds.SequenceEqual([SplitFixtureResource]);
+        if (!IsSplitFixture(projectId) || sourceId != SplitFixtureSource || (!small && !candidateResourceIds.SequenceEqual(largeSet)))
             throw new HttpRequestException("Synthetic split proposal differs.", null, HttpStatusCode.BadRequest);
         _splitFixtureAccount = account;
-        return Task.FromResult(new CanonicalTagSplitPreview(sourceId, candidateResourceIds, 2)
+        return Task.FromResult(new CanonicalTagSplitPreview(sourceId, candidateResourceIds, small ? 2 : 5000)
         {
             ProposalId = SplitFixtureProposal,
             SourceRevision = 7

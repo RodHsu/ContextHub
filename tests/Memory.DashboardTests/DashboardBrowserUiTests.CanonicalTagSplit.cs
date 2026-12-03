@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.Playwright;
 using static Microsoft.Playwright.Assertions;
 
@@ -46,5 +47,31 @@ public sealed partial class DashboardBrowserUiTests
         await page.GetByRole(AriaRole.Combobox, new() { Name = "選擇專案", Exact = true }).SelectOptionAsync("dashboard-test-secondary");
         await page.WaitForURLAsync("**/project-information?projectId=dashboard-test-secondary");
         await Expect(split.GetByText("稽核回執", new() { Exact = true })).ToHaveCountAsync(0);
+    }
+
+    [Fact]
+    public async Task Canonical_Tag_Split_Should_Load_The_Maximum_Candidate_Set_Through_A_Background_File_Stream()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new("canonical-tag-split-large", 1366, 768));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/project-information?projectId=dashboard-test&tagSplitFixture=owner");
+
+        var candidateIds = Enumerable.Range(0, 5000).Select(index => $"split-{new string('x', 60)}-{index:D4}");
+        var bytes = Encoding.UTF8.GetBytes(string.Join('\n', candidateIds));
+        Assert.True(bytes.Length > 256 * 1024);
+
+        var registry = TagLifecycleRegistry(page);
+        await QueryTagLifecycleRegistryAsync(registry);
+        await registry.GetByRole(AriaRole.Button, new() { Name = "將 Release documentation 帶入拆分來源", Exact = true }).ClickAsync();
+        var split = page.GetByRole(AriaRole.Region, new() { Name = "標籤拆分", Exact = true });
+        var file = split.GetByTestId("split-candidate-file");
+        var status = split.GetByTestId("canonical-tag-split-status");
+
+        await file.SetInputFilesAsync(new FilePayload { Name = "candidates.txt", MimeType = "text/plain", Buffer = bytes });
+        await Expect(status).ToContainTextAsync("5,000");
+        await split.GetByTestId("prepare-canonical-tag-split").ClickAsync();
+        await Expect(split.GetByRole(AriaRole.Textbox, new() { Name = "拆分提案 ID", Exact = true }))
+            .ToHaveValueAsync("38d962cc-18cc-4f30-a5de-6e07ff7c7510");
     }
 }

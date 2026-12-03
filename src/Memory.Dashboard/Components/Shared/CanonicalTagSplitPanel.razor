@@ -1,4 +1,5 @@
 @using System.Net
+@using System.Text
 @implements IDisposable
 @inject IContextHubApiClient ApiClient
 @inject AuthenticationStateProvider Authentication
@@ -14,7 +15,13 @@
             </label>
             <label class="dashboard-scope-field">
                 <span>候選資源 ID（每行一個）</span>
-                <textarea name="splitCandidateIds" @bind="_candidates" @bind:event="oninput" @bind:after="InvalidateDraft" required rows="3" spellcheck="false" disabled="@Busy"></textarea>
+                <textarea name="splitCandidateIds" @bind="_candidates" @bind:event="oninput" @bind:after="UpdateCandidateText"
+                          required="@(_importedCandidates is null)" maxlength="@MaxInlineCandidateCharacters" rows="3" spellcheck="false" disabled="@Busy"></textarea>
+            </label>
+            <label class="dashboard-scope-field">
+                <span>或匯入 UTF-8 候選清單（.txt，每行一個，最多 8 MiB）</span>
+                <InputFile @key="_fileInputKey" OnChange="LoadCandidateFileAsync" accept=".txt,text/plain"
+                           disabled="@Busy" data-testid="split-candidate-file" />
             </label>
             <button type="submit" class="ghost-button" disabled="@Busy" data-testid="prepare-canonical-tag-split">建立拆分提案</button>
         </form>
@@ -62,6 +69,13 @@
 @code {
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
     [Parameter] public EventCallback OnConfirmed { get; set; }
+
+    private const int MaxCandidates = 5000;
+    private const int MaxCandidateIdCharacters = 512;
+    private const int MaxInlineCandidateCharacters = 32 * 1024;
+    private const long MaxCandidateFileBytes = 8 * 1024 * 1024;
+    private int _fileInputKey;
+    private string[]? _importedCandidates;
 
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid Proposal, Guid Target), CanonicalTagSplitReview> _unsettled = [];
     private readonly string _headingId = $"canonical-tag-split-heading-{Guid.NewGuid():N}";
@@ -117,10 +131,8 @@
     {
         if (Busy || _project.Length == 0) return Task.CompletedTask;
         ClearReview();
-        var candidates = _candidates.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .Distinct(StringComparer.Ordinal).ToArray();
-        if (!ReadId(_source, out var sourceId) || candidates.Length is 0 or > 5000 ||
-            candidates.Any(id => id.Length > 512 || id.Any(char.IsControl)))
+        var candidates = _importedCandidates ?? ParseCandidates(_candidates);
+        if (!ReadId(_source, out var sourceId) || candidates is null)
         {
             _status = "請填入有效的來源標籤 ID，並逐行輸入 1 到 5,000 個候選資源 ID。";
             return Task.CompletedTask;
@@ -138,6 +150,69 @@
             _proposal = preview.ProposalId.ToString("D");
             _status = $"拆分提案已就緒，候選資源 {DashboardFormatting.Integer(candidates.Length)} 筆。請核對拆分影響。";
         });
+    }
+
+    private Task LoadCandidateFileAsync(InputFileChangeEventArgs args)
+    {
+        if (Busy || _project.Length == 0) return Task.CompletedTask;
+
+        InvalidateDraft();
+        _importedCandidates = null;
+        var file = args.File;
+        if (file.Size is <= 0 or > MaxCandidateFileBytes)
+        {
+            _fileInputKey++;
+            _status = "請選擇 8 MiB 以內的 UTF-8 候選清單。";
+            return Task.CompletedTask;
+        }
+
+        return RunAsync("正在讀取候選清單…", async (account, _, token) =>
+        {
+            string text;
+            try
+            {
+                await using var stream = file.OpenReadStream(MaxCandidateFileBytes, token);
+                using var reader = new StreamReader(stream, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: false);
+                text = await reader.ReadToEndAsync(token);
+            }
+            catch (Exception exception) when (!token.IsCancellationRequested && exception is IOException or DecoderFallbackException)
+            {
+                _fileInputKey++;
+                _status = "無法讀取候選清單，請選擇有效的 UTF-8 文字檔。";
+                return;
+            }
+
+            await EnsureCurrentAsync(account, token);
+            var candidates = ParseCandidates(text.TrimStart('\uFEFF'));
+            if (candidates is null)
+            {
+                _fileInputKey++;
+                _status = "候選清單須包含 1 到 5,000 個有效的資源 ID，每行一筆。";
+                return;
+            }
+
+            _candidates = string.Empty;
+            _importedCandidates = candidates;
+            _status = $"已載入 {DashboardFormatting.Integer(candidates.Length)} 筆候選。請建立拆分提案。";
+        });
+    }
+
+    private static string[]? ParseCandidates(string text)
+    {
+        var candidates = text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Distinct(StringComparer.Ordinal).ToArray();
+        return candidates.Length is > 0 and <= MaxCandidates &&
+            candidates.All(id => id.Length <= MaxCandidateIdCharacters && !id.Any(char.IsControl)) ? candidates : null;
+    }
+
+    private void UpdateCandidateText()
+    {
+        if (_importedCandidates is not null)
+        {
+            _fileInputKey++;
+            _importedCandidates = null;
+        }
+        InvalidateDraft();
     }
 
     private Task ReviewAsync()
@@ -276,7 +351,7 @@
     private static bool ValidReview(CanonicalTagSplitReview review, Guid proposal, Guid target)
         => review.ProposalId == proposal && review.TargetId == target && review.SourceId != Guid.Empty && review.SourceId != target &&
             review.SourceRevision is > 0 and < long.MaxValue && review.TargetRevision is > 0 and < long.MaxValue &&
-            review.AffectedBindings is > 0 and <= 5000 && review.ExistingTargetBindings >= 0 && review.ExistingTargetBindings <= review.AffectedBindings &&
+            review.AffectedBindings is > 0 and <= MaxCandidates && review.ExistingTargetBindings >= 0 && review.ExistingTargetBindings <= review.AffectedBindings &&
             review.BlockingHistoricalBindings >= 0 && review.BlockingHistoricalBindings <= review.AffectedBindings - review.ExistingTargetBindings &&
             review.ImpactSha256 is { Length: 64 } && review.ImpactSha256.All(character => char.IsAsciiDigit(character) || character is >= 'a' and <= 'f');
 
@@ -308,6 +383,8 @@
         var operation = _operation;
         _operation = null;
         operation?.Cancel();
+        _fileInputKey++;
+        _importedCandidates = null;
         _sourceEntry = _targetEntry = null;
         _source = _candidates = _proposal = _target = string.Empty;
         ClearReview();
