@@ -17,6 +17,7 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
     private readonly IWebHostEnvironment _environment;
     private ProjectInformationResult? _projectInformation;
     private int _personalMfaStatusReads;
+    private FileDeleteRequest? _deletedFixtureRequest;
     private readonly Dictionary<string, int> _inventoryPermissionReads = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, SkillVersionSummaryResult> _publishedSkillVersions = [];
     private static readonly ConcurrentDictionary<Guid, ConcurrentDictionary<string, UserPreferenceResult>> MetadataPreferenceSessions = new();
@@ -332,20 +333,56 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
             return Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>([]);
         }
         var now = DateTimeOffset.UtcNow;
-        return Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>([
+        ManagedFileInventoryResult[] files = [
             new(Guid.Parse("aaaaaaaa-1000-0000-0000-000000000001"), Guid.Parse("aaaaaaaa-2000-0000-0000-000000000001"),
                 "release-evidence.pdf", projectId, FileAssetState.Active, 3, FileVersionLifecycle.Ready, FileClassification.Sensitive,
                 7, false, now.AddMinutes(-20), 0, null, 2, now.AddMinutes(-18)),
             new(Guid.Parse("aaaaaaaa-1000-0000-0000-000000000002"), Guid.Parse("aaaaaaaa-2000-0000-0000-000000000002"),
                 "security-review.zip", projectId, FileAssetState.Active, 1, FileVersionLifecycle.Quarantined, FileClassification.Quarantined,
                 4, true, now.AddHours(-1), 2, SecurityFindingSeverity.High, 1, now.AddMinutes(-55))
-        ]);
+        ];
+        if (!UseFileDeleteFixture()) return Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>(files);
+
+        files[1] = files[1] with { Lifecycle = FileVersionLifecycle.Ready, Classification = FileClassification.Normal };
+        return Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>(files
+            .Where(file => _deletedFixtureRequest is not { } deleted || deleted.FileId != file.FileId || deleted.Target?.ProjectId != projectId)
+            .Take(limit).ToArray());
     }
 
     private const string DownloadFixtureProject = "dashboard-test";
     private static readonly Guid DownloadFixtureFileId = Guid.Parse("aaaaaaaa-1000-0000-0000-000000000001");
     private static readonly Guid DownloadFixtureLatestVersionId = Guid.Parse("aaaaaaaa-2000-0000-0000-000000000001");
     private static readonly Guid DownloadFixtureHistoricalVersionId = Guid.Parse("aaaaaaaa-2000-0000-0000-000000000011");
+
+    public Task<FileDeleteResult> RequestManagedFileDeleteAsync(FileDeleteRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var held = request.FileId == Guid.Parse("aaaaaaaa-1000-0000-0000-000000000002");
+        var expectedVersion = held ? Guid.Parse("aaaaaaaa-2000-0000-0000-000000000002") : DownloadFixtureLatestVersionId;
+        if (!UseFileDeleteFixture() || (!held && request.FileId != DownloadFixtureFileId) ||
+            request.Target != new FileDeleteTarget(DownloadFixtureProject, expectedVersion, held ? 4 : 7) ||
+            string.IsNullOrWhiteSpace(request.Reason) || string.IsNullOrWhiteSpace(request.RequestId))
+        {
+            throw new HttpRequestException("Synthetic target mismatch.", null, HttpStatusCode.Conflict);
+        }
+
+        if (!held)
+        {
+            if (_deletedFixtureRequest is null)
+            {
+                _deletedFixtureRequest = request;
+                throw new HttpRequestException("Synthetic response lost after commit.");
+            }
+
+            if (request != _deletedFixtureRequest)
+                throw new HttpRequestException("Synthetic request did not match the original.", null, HttpStatusCode.Conflict);
+        }
+
+        var state = held ? FileDeletionState.DeleteRequested : FileDeletionState.PhysicalDeletePending;
+        return Task.FromResult(new FileDeleteResult(held, state,
+            [new() { FileAssetId = request.FileId, RequestId = request.RequestId, State = state, LegalHold = held }]));
+    }
 
     public Task<HttpResponseMessage> OpenManagedFileDownloadAsync(string projectId, Guid fileId, Guid versionId,
         string purpose, DashboardExportAccount account, CancellationToken cancellationToken)
@@ -374,20 +411,20 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
 
     public async Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, CancellationToken cancellationToken)
     {
-        if (!UseQuarantineReviewFixture() && !UseFileDownloadFixture()) return null;
+        if (!UseQuarantineReviewFixture() && !UseFileDownloadFixture() && !UseFileDeleteFixture()) return null;
         var files = await GetManagedFilesAsync(projectId, limit, cancellationToken);
         return new(files.Skip(offset).Take(limit).ToArray(), limit, offset, offset + limit < files.Count);
     }
 
     public async Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, CancellationToken cancellationToken)
-        => UseQuarantineReviewFixture() || UseFileDownloadFixture()
+        => UseQuarantineReviewFixture() || UseFileDownloadFixture() || UseFileDeleteFixture()
             ? (await GetManagedFilesAsync(projectId, 2, cancellationToken)).SingleOrDefault(file => file.FileId == fileId)
             : null;
 
     public async Task<ManagedFileMetadataPage?> GetManagedFileVersionsAsync(string projectId, Guid fileId, int limit, int offset,
         CancellationToken cancellationToken)
     {
-        if (!UseFileDownloadFixture() || fileId != DownloadFixtureFileId) return null;
+        if ((!UseFileDownloadFixture() && !UseFileDeleteFixture()) || fileId != DownloadFixtureFileId) return null;
 
         var file = await GetManagedFileMetadataAsync(projectId, fileId, cancellationToken);
         if (file is null) return null;
@@ -399,7 +436,7 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
     public async Task<ManagedFileInventoryResult?> GetManagedFileVersionAsync(string projectId, Guid fileId, Guid versionId,
         CancellationToken cancellationToken)
     {
-        if (!UseFileDownloadFixture() || fileId != DownloadFixtureFileId) return null;
+        if ((!UseFileDownloadFixture() && !UseFileDeleteFixture()) || fileId != DownloadFixtureFileId) return null;
 
         var file = await GetManagedFileMetadataAsync(projectId, fileId, cancellationToken);
         if (file is null) return null;
@@ -421,6 +458,11 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
     private bool UseFileDownloadFixture()
         => QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
             .TryGetValue("fileDownloadFixture", out var enabled) && enabled == "true";
+
+    private bool UseFileDeleteFixture()
+        => _environment.IsEnvironment("Testing") &&
+            QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+                .TryGetValue("fileDeleteFixture", out var enabled) && enabled == "true";
 
     private bool UseQuarantineReviewFixture()
         => QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
@@ -499,7 +541,8 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
             new SecurityRevisionVector(4, 7, 9, 3),
             rights.Select(right => new EffectiveRightDecision(
                 right,
-                !string.Equals(right, "secret.reveal", StringComparison.OrdinalIgnoreCase),
+                !string.Equals(right, "secret.reveal", StringComparison.OrdinalIgnoreCase) &&
+                    (!UseFileDeleteFixture() || right != "delete" || projectId == DownloadFixtureProject),
                 resourceType is null ? "Project" : "Resource",
                 [$"policy:{projectId}:{right}"],
                 string.Equals(right, "secret.reveal", StringComparison.OrdinalIgnoreCase)

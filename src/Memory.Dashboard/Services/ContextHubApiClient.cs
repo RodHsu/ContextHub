@@ -68,6 +68,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromException<ManagedFileContentMetadata?>(new NotSupportedException());
     Task<ManagedFileReuseReceipt> ConfirmManagedFileReuseAsync(ConfirmManagedFileReuseRequest request, DashboardExportAccount account, CancellationToken ct)
         => Task.FromException<ManagedFileReuseReceipt>(new NotSupportedException());
+    Task<FileDeleteResult> RequestManagedFileDeleteAsync(FileDeleteRequest request, DashboardExportAccount account, CancellationToken ct = default)
+        => Task.FromException<FileDeleteResult>(new NotSupportedException());
     Task<ManagedFileAuditPage?> ReadFileAuditAsync(string projectId, Guid fileId, Guid versionId, int limit, int offset, CancellationToken ct)
         => Task.FromResult<ManagedFileAuditPage?>(null);
     Task<CanonicalTagRegistryPage?> GetCanonicalTagRegistryAsync(string projectId, string search, CanonicalTagStatus? status, int offset, int limit, CancellationToken cancellationToken)
@@ -476,6 +478,48 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await response.Content.ReadFromJsonAsync<ManagedFileReuseReceipt>(cancellationToken: ct)
             ?? throw new InvalidDataException("The file reuse receipt is missing.");
     }
+
+    public async Task<FileDeleteResult> RequestManagedFileDeleteAsync(FileDeleteRequest request, DashboardExportAccount account,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        ArgumentNullException.ThrowIfNull(request.Target);
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"/api/files/{request.FileId:D}/delete")
+        {
+            Content = JsonContent.Create(new { request.Reason, request.RequestId, request.Target })
+        };
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, ct);
+        var receipt = await ReadRequiredAsync<FileDeleteResponse>(response, ct, FailureStatus.Direct);
+        if (!string.Equals(receipt.RequestId, request.RequestId, StringComparison.Ordinal) ||
+            receipt.Records is not { Length: > 0 } || !Enum.IsDefined(receipt.State) ||
+            receipt.Records.Any(record => record is null || record.DeletionId == Guid.Empty ||
+                record.FileAssetId != request.FileId || !Enum.IsDefined(record.State)) ||
+            receipt.Records.Select(record => record.DeletionId).Distinct().Count() != receipt.Records.Length ||
+            (receipt.RequiresUserDecision
+                ? receipt.State != FileDeletionState.DeleteRequested || !receipt.Records.Any(record => record.State == FileDeletionState.DeleteRequested)
+                : receipt.State != receipt.Records.Max(record => record.State) || receipt.Records.Any(record => record.State == FileDeletionState.DeleteRequested)))
+        {
+            throw new InvalidDataException("The deletion receipt does not match the file request.");
+        }
+
+        var records = receipt.Records.Select(record => new FileDeletionRecord
+        {
+            Id = record.DeletionId,
+            FileAssetId = record.FileAssetId,
+            RequestId = receipt.RequestId,
+            State = record.State,
+            LegalHold = record.LegalHold,
+            ReferenceBlocked = record.ReferenceBlocked,
+            RetainUntil = record.RetainUntil
+        }).ToArray();
+        return new(receipt.RequiresUserDecision, receipt.State, records) { RequestId = receipt.RequestId };
+    }
+
+    private sealed record FileDeleteResponse(string RequestId, bool RequiresUserDecision, FileDeletionState State, FileDeleteResponseRecord[] Records);
+
+    private sealed record FileDeleteResponseRecord(Guid DeletionId, Guid FileAssetId, FileDeletionState State, bool LegalHold,
+        bool ReferenceBlocked, DateTimeOffset? RetainUntil);
 
     public Task<ManagedFileAuditPage?> ReadFileAuditAsync(string projectId, Guid fileId, Guid versionId, int limit, int offset, CancellationToken ct)
         => GetOptionalTelemetryAsync<ManagedFileAuditPage>(FileMetadataUrl($"/api/files/{fileId:D}/versions/{versionId:D}/audit", projectId, limit, offset), ct);
