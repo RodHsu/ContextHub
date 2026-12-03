@@ -218,8 +218,9 @@
         _sourceObservations = [];
         _sourceObservationError = string.Empty;
     }
-    private async Task RefreshAfterImportAsync(SkillImportResult imported)
+    private async Task RefreshAfterImportAsync((DashboardExportAccount Account, SkillImportResult Result) receipt)
     {
+        var (account, imported) = receipt;
         CancelImportRegistryRead();
         using var request = new CancellationTokenSource();
         var token = request.Token;
@@ -227,7 +228,7 @@
         var generation = ++_registryReadGeneration;
         try
         {
-            var account = await DashboardExportAccount.RequireAsync(AuthenticationState);
+            await account.EnsureCurrentAsync(AuthenticationState);
             if (token.IsCancellationRequested || generation != _registryReadGeneration) return;
             var skills = await ApiClient.GetSkillsAsync(null, false, token);
             await account.EnsureCurrentAsync(AuthenticationState);

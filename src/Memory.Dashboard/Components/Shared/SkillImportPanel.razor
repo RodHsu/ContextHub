@@ -12,7 +12,8 @@
         </div>
     </div>
     <form method="post" aria-labelledby="skill-import-title" @onsubmit="PreviewAsync" @onsubmit:preventDefault="true">
-        <fieldset class="form-grid" aria-labelledby="skill-import-title" disabled="@(_pending is not null)">
+        <fieldset class="form-grid skill-import-fields" disabled="@(_pending is not null)">
+            <legend class="skill-import-legend">Skills 匯入資料</legend>
             <div><label for="skill-import-stable-key">Stable key</label><input id="skill-import-stable-key" name="StableKey" required @bind:get="_input.StableKey" @bind:set="value => Edit(_input with { StableKey = value })" @bind:event="oninput" /></div>
             <div><label for="skill-import-name">Name</label><input id="skill-import-name" name="Name" required @bind:get="_input.Name" @bind:set="value => Edit(_input with { Name = value })" @bind:event="oninput" /></div>
             <div><label for="skill-import-version">Version</label><input id="skill-import-version" name="Version" required @bind:get="_input.Version" @bind:set="value => Edit(_input with { Version = value })" @bind:event="oninput" /></div>
@@ -67,7 +68,7 @@
 </section>
 
 @code {
-    [Parameter] public EventCallback<SkillImportResult> OnImported { get; set; }
+    [Parameter] public EventCallback<(DashboardExportAccount Account, SkillImportResult Result)> OnImported { get; set; }
 
     private static readonly ImportInput InitialInput = new(
         string.Empty, string.Empty, string.Empty, string.Empty, "1.0.0", "MIT", "repository:skill",
@@ -202,7 +203,7 @@
             _status = result.Created
                 ? $"已建立 Draft 版本 {result.Version.Version}。"
                 : $"相同內容已存在於版本 {result.Version.Version}（{result.Version.Status}）。";
-            await OnImported.InvokeAsync(result);
+            await OnImported.InvokeAsync((prepared.Account, result));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (UnauthorizedAccessException)
