@@ -1312,7 +1312,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new DiscussionMessageResult(Guid.NewGuid(), request.SenderProjectId, request.Content, DateTimeOffset.UtcNow));
 
     public Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(ProjectWorkItemListRequest request, CancellationToken cancellationToken)
-        => !ProjectContext.Matches(request.ProjectId, "dashboard-test") ? Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([])
+        => IsChecklistEditFixture(request.ProjectId) ? Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([WorkItemEditProjection.ToResult(_checklistEditFixture)])
+        : !ProjectContext.Matches(request.ProjectId, "dashboard-test") ? Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([])
         : Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>(
         [new ProjectWorkItemResult(Guid.Parse("88000000-0000-0000-0000-000000000001"), "dashboard-test", "完成 Dashboard 驗證", "測試自訂專案代辦。", ["release", "ui"], [new(Guid.Parse("88000000-0000-0000-0000-000000000011"), "完成 API 測試", true, 0), new(Guid.Parse("88000000-0000-0000-0000-000000000012"), "完成瀏覽器測試", false, 1)], ProjectWorkItemStatus.InProgress, 80, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null)
         {

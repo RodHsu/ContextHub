@@ -1,0 +1,37 @@
+.checklist-items {
+    list-style: none;
+    padding: 0;
+}
+
+.checklist-item {
+    min-inline-size: 0;
+}
+
+.project-work-item-checklist-copy,
+.checklist-draft {
+    overflow-wrap: anywhere;
+}
+
+.checklist-actions {
+    flex-wrap: wrap;
+    margin-block: .35rem .65rem;
+}
+
+.checklist-draft {
+    margin-block: .75rem;
+}
+
+.checklist-draft label {
+    display: grid;
+    gap: .35rem;
+}
+
+.checklist-draft textarea {
+    min-inline-size: 0;
+    inline-size: 100%;
+}
+
+.project-work-item-checklist-copy strong,
+.checklist-draft p {
+    white-space: pre-wrap;
+}
