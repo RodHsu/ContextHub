@@ -89,6 +89,7 @@
     private CancellationTokenSource? _read;
     private readonly CancellationTokenSource _lifetime = new();
     private IReadOnlyList<ProjectWorkItemResult> FilteredItems => _items
+        .Where(item => _includeArchived || !item.IsArchived)
         .Where(item => string.IsNullOrWhiteSpace(_statusFilter) || string.Equals(item.Status.ToString(), _statusFilter, StringComparison.OrdinalIgnoreCase))
         .Where(item => string.IsNullOrWhiteSpace(_definitionStateFilter) || string.Equals(item.DefinitionState.ToString(), _definitionStateFilter, StringComparison.OrdinalIgnoreCase))
         .Where(item => string.IsNullOrWhiteSpace(_query) || item.Title.Contains(_query, StringComparison.OrdinalIgnoreCase) || item.Description.Contains(_query, StringComparison.OrdinalIgnoreCase) || item.Tags.Any(tag => tag.Contains(_query, StringComparison.OrdinalIgnoreCase)))
@@ -133,7 +134,7 @@
     {
         if (_disposed || _subjectKey.Length == 0) return;
         _read?.Cancel(); _read?.Dispose(); var request = _read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-        var generation = ++_generation; var subject = _subjectKey; var selected = Selected;
+        var generation = ++_generation; var subject = _subjectKey;
         var filterProjectId = _projectId;
         var scopeChanged = !string.Equals(_loadedProjectFilter, filterProjectId, StringComparison.Ordinal);
         _loading = true; _error = null;
@@ -150,9 +151,17 @@
             if (!Current(generation, subject, request)) return;
             if (resultSets.Where((items, index) => items.Any(item => !ProjectContext.Matches(item.ProjectId, projectIds[index]))).Any())
                 throw new InvalidDataException("Work item list response scope is inconsistent.");
-            _items = resultSets.SelectMany(items => items).ToArray();
-            if (!scopeChanged && selected is not null)
-                SelectItem(_items.FirstOrDefault(item => item.Id == selected.Id && ProjectContext.Matches(item.ProjectId, selected.ProjectId)) ?? selected);
+            var selected = Selected;
+            var currentItems = (selected is null ? _items : _items.Append(selected)).ToLookup(item => item.Id);
+            _items = resultSets.SelectMany(items => items)
+                .Select(item => currentItems[item.Id].Where(current => ProjectContext.Matches(current.ProjectId, item.ProjectId))
+                    .Aggregate(item, (candidate, current) => KeepNewer(current, candidate)))
+                .ToArray();
+            if (selected is not null)
+            {
+                var listed = _items.FirstOrDefault(item => item.Id == selected.Id && ProjectContext.Matches(item.ProjectId, selected.ProjectId));
+                SelectItem(listed is null ? selected : KeepNewer(selected, listed));
+            }
             else SelectItem(FilteredItems.FirstOrDefault());
         }
         catch (Exception) { if (Current(generation, subject, request)) _error = "無法載入目前範圍的待辦，請重新讀取。"; }
@@ -214,8 +223,8 @@
             await LoadWorkItemCountsAsync(_projectId, _generation, _subjectKey, request);
         }
     }
-    private static ProjectWorkItemResult KeepNewer(ProjectWorkItemResult current, ProjectWorkItemResult receipt)
-        => current.Revision is > 0 && receipt.Revision is > 0 && current.Revision.Value > receipt.Revision.Value ? current : receipt;
+    private static ProjectWorkItemResult KeepNewer(ProjectWorkItemResult current, ProjectWorkItemResult candidate)
+        => current.Revision is > 0 && (candidate.Revision is not > 0 || current.Revision > candidate.Revision) ? current : candidate;
     private static string InputText(ChangeEventArgs args) => args.Value?.ToString() ?? string.Empty;
     private void ChangeCreateDefinition(ChangeEventArgs args)
     {

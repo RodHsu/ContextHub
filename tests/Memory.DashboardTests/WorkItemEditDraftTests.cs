@@ -72,6 +72,51 @@ public sealed class WorkItemEditDraftTests
     }
 
     [Theory]
+    [InlineData(11L, 12L)]
+    [InlineData(6L, null)]
+    [InlineData(7L, null)]
+    [InlineData(null, 12L)]
+    public async Task A_stale_or_missing_comparison_revision_cannot_replace_the_base_or_unlock_submission(
+        long? comparisonRevision, long? serverRevision)
+    {
+        var api = new Api();
+        api.Read = (_, id, _) => Task.FromResult<ProjectWorkItemResult?>(Row(id, revision: api.ReadCalls switch
+        {
+            1 => 7,
+            2 => comparisonRevision,
+            _ => 13
+        }));
+        api.Apply = (command, _) => api.Commands.Count == 1
+            ? Task.FromException<WorkItemEditReceipt>(new SafeEditConflictException(SafeEditConflictCodes.StaleReadVersion, serverRevision))
+            : Task.FromResult(Receipt(command));
+
+        using var state = new WorkItemEditDraftState(api, () => $"request-{api.Commands.Count}");
+        state.Bind("ContextHub", Id, Identity);
+        await state.LoadAsync();
+        state.SetDraft(new(Description: "keep original draft"));
+        await state.ApplyAsync();
+        await state.ReloadForComparisonAsync();
+
+        state.Comparison.Should().BeNull();
+        state.AcceptComparison().Should().BeFalse();
+        state.CanApply.Should().BeFalse();
+        state.ConflictCode.Should().Be(SafeEditConflictCodes.StaleReadVersion);
+        state.Base!.Revision.Should().Be(7);
+        state.ServerRevision.Should().Be(serverRevision);
+        state.Draft.Description.Should().Be("keep original draft");
+        await state.ApplyAsync();
+        api.Commands.Should().ContainSingle();
+
+        await state.ReloadForComparisonAsync();
+        state.AcceptComparison().Should().BeTrue();
+        await state.ApplyAsync();
+        api.Commands.Should().HaveCount(2);
+        api.Commands[1].ExpectedRevision.Should().Be(13);
+        api.Commands[1].Patch.Description.Should().Be("keep original draft");
+        api.Commands[1].RequestId.Should().NotBe(api.Commands[0].RequestId);
+    }
+
+    [Theory]
     [InlineData("transport")]
     [InlineData("cancel")]
     [InlineData("server")]

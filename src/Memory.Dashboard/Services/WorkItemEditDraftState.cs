@@ -211,8 +211,20 @@ public sealed class WorkItemEditDraftState(IWorkItemEditingApi api, Func<string>
             var result = await api.GetWorkItemForEditAsync(ProjectId, WorkItemId, request.Token);
             if (!Current(generation, request, _read)) return;
             if (!ValidRow(result)) { Error = "目前範圍的待辦資料不可用。"; return; }
-            if (comparison) Comparison = result; else Base = result;
-            if (result!.Revision is not > 0) Error = "讀取未提供有效版本；不會以預設版本代填或儲存。";
+            if (!comparison) Base = result;
+            if (result!.Revision is not > 0)
+            {
+                Error = "讀取未提供有效版本；不會以預設版本代填或儲存。";
+                return;
+            }
+            if (!comparison) return;
+            if (result.Revision < Base?.Revision || result.Revision < ServerRevision ||
+                (ConflictCode == SafeEditConflictCodes.StaleReadVersion && result.Revision == Base?.Revision))
+            {
+                Error = "比較版本尚未反映目前已知修訂，草稿已保留。請重新讀取。";
+                return;
+            }
+            Comparison = result;
         }
         catch (Exception)
         {

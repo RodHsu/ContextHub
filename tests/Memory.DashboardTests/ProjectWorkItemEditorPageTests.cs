@@ -138,6 +138,94 @@ public sealed class ProjectWorkItemEditorPageTests
     }
 
     [Fact]
+    public async Task A_delayed_list_cannot_replace_a_newer_edit_receipt()
+    {
+        var api = new Api();
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+
+        var delayed = new TaskCompletionSource<IReadOnlyList<ProjectWorkItemResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.PendingFirstList = delayed;
+        var refresh = renderer.ClickAsync("work-items-refresh");
+        await renderer.FlushAsync();
+        try
+        {
+            await renderer.ChangeAsync("editor-title", "saved-during-refresh");
+            await renderer.ClickAsync("editor-save");
+            renderer.Find($"work-item-select-{api.First.Id:N}").Text.Should().Contain("saved-during-refresh");
+        }
+        finally
+        {
+            delayed.TrySetResult([api.First]);
+            await refresh;
+        }
+
+        renderer.Find($"work-item-select-{api.First.Id:N}").Text.Should().Contain("saved-during-refresh");
+        renderer.Find("editor-title").Attribute("value").Should().Be("saved-during-refresh");
+    }
+
+    [Fact]
+    public async Task A_delayed_active_list_cannot_resurrect_an_archived_item_or_drop_its_detail()
+    {
+        var api = new Api();
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+
+        var delayed = new TaskCompletionSource<IReadOnlyList<ProjectWorkItemResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.PendingFirstList = delayed;
+        var refresh = renderer.ClickAsync("work-items-refresh");
+        await renderer.FlushAsync();
+        var rowId = $"work-item-select-{api.First.Id:N}";
+        try
+        {
+            await renderer.ClickAsync("editor-archive");
+            api.Command!.Operation.Should().Be(WorkItemEditOperation.Archive);
+            renderer.Find("editor-restore").Should().NotBeNull();
+            renderer.Elements().Should().NotContain(element => Equals(element.Attribute("data-testid"), rowId));
+        }
+        finally
+        {
+            delayed.TrySetResult([api.First]);
+            await refresh;
+        }
+
+        renderer.Elements().Should().NotContain(element => Equals(element.Attribute("data-testid"), rowId));
+        renderer.Elements().Should().Contain(element => element.Text.Contains("目前選取未出現在本頁清單"));
+        renderer.Find("editor-restore").Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_delayed_refresh_keeps_the_item_selected_while_the_list_was_loading()
+    {
+        var api = new Api();
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+
+        var delayed = new TaskCompletionSource<IReadOnlyList<ProjectWorkItemResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.PendingFirstList = delayed;
+        var refresh = renderer.ClickAsync("work-items-refresh");
+        await renderer.FlushAsync();
+        try
+        {
+            await renderer.ClickAsync($"work-item-select-{api.Second.Id:N}");
+            await renderer.ChangeAsync("editor-title", "new-selection-draft");
+        }
+        finally
+        {
+            delayed.TrySetResult([api.First]);
+            await refresh;
+        }
+
+        renderer.Find("editor-title").Attribute("value").Should().Be("new-selection-draft");
+        await renderer.ClickAsync("editor-save");
+        api.Command!.WorkItemId.Should().Be(api.Second.Id);
+        api.Command.Patch.Title.Should().Be("new-selection-draft");
+    }
+
+    [Fact]
     public async Task Project_count_distinguishes_loading_unavailable_and_zero_without_interfering_with_the_list()
     {
         var pending = new TaskCompletionSource<ProjectWorkItemCounts?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -322,6 +410,7 @@ public sealed class ProjectWorkItemEditorPageTests
         public WorkItemEditCommand? Command { get; private set; }
         public Exception? ApplyFailure { get; set; }
         public WorkItemEditReceipt? RecoveryReceipt { get; set; }
+        public TaskCompletionSource<IReadOnlyList<ProjectWorkItemResult>>? PendingFirstList { get; set; }
         public Func<string, CancellationToken, Task<ProjectWorkItemCounts?>> ReadCounts { get; set; }
             = (_, _) => Task.FromResult<ProjectWorkItemCounts?>(null);
         public List<string> CountProjects { get; } = [];
@@ -334,6 +423,7 @@ public sealed class ProjectWorkItemEditorPageTests
             {
                 Title = command.Patch.Title ?? current.Title,
                 Status = command.Patch.Status ?? current.Status,
+                ArchivedAt = command.Operation == WorkItemEditOperation.Archive ? DateTimeOffset.UnixEpoch.AddMinutes(1) : current.ArchivedAt,
                 Revision = command.ExpectedRevision!.Value + 1
             };
             return new(Guid.NewGuid(), Guid.NewGuid(), command.ProjectId, command.WorkItemId, command.RequestId, WorkItemEditContract.Hash(command),
@@ -354,6 +444,7 @@ public sealed class ProjectWorkItemEditorPageTests
             if (name == nameof(IContextHubApiClient.GetProjectWorkItemsAsync))
             {
                 Reads++; var request = (ProjectWorkItemListRequest)args[0]!; var row = request.ProjectId == "ContextHub" ? First : Second;
+                if (row.Id == First.Id && PendingFirstList is { } pending) return pending.Task;
                 if (OmitFirstFromLists && row.Id == First.Id) return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([]);
                 return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([row with { Revision = ListRevision, Title = ListRevision > 7 ? "newer-list-title" : row.Title }]);
             }
