@@ -1681,8 +1681,11 @@ skills.MapSkillCanonicalTagAssignment(requireAuthentication);
 skills.MapSkillCanonicalTagBindings(requireAuthentication);
 skills.MapGet(string.Empty, async (string? projectId, bool? includeArchived, ISkillService service, CancellationToken cancellationToken)
     => Results.Ok(await service.ListAsync(projectId, includeArchived ?? false, cancellationToken)));
-skills.MapGet("/{skillId:guid}", async (Guid skillId, ISkillService service, CancellationToken cancellationToken)
-    => await service.GetAsync(skillId, cancellationToken) is { } skill ? Results.Ok(skill) : Results.NotFound());
+skills.MapGet("/{skillId:guid}", async (Guid skillId, ISkillService service, HttpResponse response, CancellationToken cancellationToken) =>
+{
+    response.Headers.CacheControl = "no-store";
+    return await service.GetAsync(skillId, cancellationToken) is { } skill ? Results.Ok(skill) : Results.NotFound();
+});
 skills.MapGet("/{skillId:guid}/canonical-tags", async (Guid skillId, string? projectId, int? offset, int? limit,
     ISkillService service, HttpContext context, CancellationToken cancellationToken) =>
 {
@@ -1748,15 +1751,21 @@ skills.MapPost("/versions/{skillVersionId:guid}/publish", async (Guid skillVersi
             extensions: new Dictionary<string, object?> { ["code"] = SkillPublishApprovalEvidenceInvalidException.Code });
     }
 });
-skills.MapPost("/versions/{skillVersionId:guid}/lifecycle", async (Guid skillVersionId, SkillLifecycleRequest request, ISkillService service, CancellationToken cancellationToken) =>
+skills.MapPost("/versions/{skillVersionId:guid}/lifecycle", (Guid skillVersionId, SkillLifecycleRequest request, ISkillService service, HttpResponse response, CancellationToken cancellationToken) =>
 {
-    if (skillVersionId != request.SkillVersionId) return Results.BadRequest("Route and body SkillVersionId must match.");
-    return Results.Ok(await service.ChangeLifecycleAsync(request, cancellationToken));
+    var scoped = request.Target is not null;
+    if (scoped) response.Headers.CacheControl = "no-store";
+    if (skillVersionId != request.SkillVersionId)
+        return Task.FromResult(scoped ? InvalidSkillVersionChange() : Results.BadRequest("Route and body SkillVersionId must match."));
+    return SkillVersionChangeResultAsync(scoped, () => service.ChangeLifecycleAsync(request, cancellationToken));
 });
-skills.MapPut("/{skillId:guid}/default", async (Guid skillId, SkillDefaultVersionRequest request, ISkillService service, CancellationToken cancellationToken) =>
+skills.MapPut("/{skillId:guid}/default", (Guid skillId, SkillDefaultVersionRequest request, ISkillService service, HttpResponse response, CancellationToken cancellationToken) =>
 {
-    if (skillId != request.SkillId) return Results.BadRequest("Route and body SkillId must match.");
-    return Results.Ok(await service.SetDefaultVersionAsync(request, cancellationToken));
+    var scoped = request.ExpectedContentHash is not null;
+    if (scoped) response.Headers.CacheControl = "no-store";
+    if (skillId != request.SkillId)
+        return Task.FromResult(scoped ? InvalidSkillVersionChange() : Results.BadRequest("Route and body SkillId must match."));
+    return SkillVersionChangeResultAsync(scoped, () => service.SetDefaultVersionAsync(request, cancellationToken));
 });
 skills.MapPut("/{skillId:guid}/bindings", async (Guid skillId, SkillBindingUpsertRequest request, ISkillService service, CancellationToken cancellationToken) =>
 {
@@ -2767,6 +2776,40 @@ static void SetDataSource(HttpContext httpContext, string source)
 static bool RequiresToken(PathString path)
     => path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase) ||
        path.StartsWithSegments("/mcp", StringComparison.OrdinalIgnoreCase);
+
+static async Task<IResult> SkillVersionChangeResultAsync<T>(bool scoped, Func<Task<T>> operation)
+{
+    try
+    {
+        return Results.Ok(await operation());
+    }
+    catch (InvalidSkillVersionChangeRequestException) when (scoped)
+    {
+        return InvalidSkillVersionChange();
+    }
+    catch (SkillVersionChangeAlreadyAchievedException) when (scoped)
+    {
+        return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "The requested skill version state is already current.",
+            extensions: new Dictionary<string, object?> { ["code"] = SkillVersionChangeAlreadyAchievedException.Code });
+    }
+    catch (Exception exception) when (scoped && exception is SkillVersionChangeConflictException or Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+    {
+        return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "The skill version no longer matches the requested change.",
+            extensions: new Dictionary<string, object?> { ["code"] = SkillVersionChangeConflictException.Code });
+    }
+    catch (UnauthorizedAccessException) when (scoped)
+    {
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    }
+    catch (KeyNotFoundException) when (scoped)
+    {
+        return Results.NotFound();
+    }
+}
+
+static IResult InvalidSkillVersionChange()
+    => Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "The skill version change request is invalid.",
+        extensions: new Dictionary<string, object?> { ["code"] = InvalidSkillVersionChangeRequestException.Code });
 
 static IResult FileClassificationConflict()
     => Results.Problem(title: "File classification revision is stale. Reload before retrying.",

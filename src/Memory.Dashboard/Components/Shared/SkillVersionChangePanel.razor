@@ -1,0 +1,345 @@
+@using System.Net
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
+
+<section class="panel skill-version-change" id="skill-version-change-panel" aria-labelledby="skill-version-change-title">
+    <h2 class="panel-title" id="skill-version-change-title">@ActionLabel</h2>
+    <dl class="definition-grid">
+        <div><dt>Skill</dt><dd>@Snapshot.SkillName</dd></div>
+        <div><dt>選取版本</dt><dd>@Snapshot.Version.Version</dd></div>
+        <div><dt>內容雜湊</dt><dd><code>@Snapshot.Version.ContentHash</code></dd></div>
+        <div><dt>原預設版本</dt><dd>@Snapshot.DefaultLabel</dd></div>
+        @if (Snapshot.TargetStatus is null)
+        {
+            <div><dt>新預設版本</dt><dd>@Snapshot.Version.Version</dd></div>
+        }
+        @if (_observed is { } observed)
+        {
+            <div><dt>目前預設版本</dt><dd data-skill-observed-default>@DefaultLabel(observed)</dd></div>
+        }
+    </dl>
+    @if (Snapshot.TargetStatus == SkillLifecycleStatus.Deprecated)
+    {
+        <p>此操作會將版本標記為過時。既有預設版本不會因此變更，此版本仍可能依使用政策被選取。</p>
+    }
+    else if (Snapshot.TargetStatus == SkillLifecycleStatus.Revoked)
+    {
+        <p>此版本的啟用中物化紀錄將標記為已撤銷，後續解析會拒絕此版本。</p>
+        @if (Snapshot.DefaultVersionId == Snapshot.Version.Id)
+        {
+            <p>若此版本仍是預設版本，系統會另選適用版本，或在沒有適用版本時清除預設。</p>
+        }
+    }
+
+    @if (!_finished)
+    {
+        <form method="post" aria-labelledby="skill-version-change-title"
+              @onsubmit="ConfirmAsync" @onsubmit:preventDefault="true">
+            @if (Snapshot.TargetStatus.HasValue)
+            {
+                <fieldset class="skill-version-change-reason" disabled="@(_activeRequest is not null || _pending is not null)">
+                    <legend class="skill-version-change-legend">版本狀態變更資料</legend>
+                    <label for="skill-version-change-reason">變更理由（不要輸入秘密）</label>
+                    <textarea id="skill-version-change-reason" name="Reason" required maxlength="500" rows="2" autocomplete="off"
+                              @bind="_reason" @bind:event="oninput"></textarea>
+                </fieldset>
+            }
+            <div class="detail-actions">
+                @if (_postOutcome == PostOutcome.None)
+                {
+                    <button type="submit" class="@(Snapshot.TargetStatus == SkillLifecycleStatus.Revoked ? "danger-button" : "primary-button")"
+                            disabled="@(_account is null || _activeRequest is not null)">@ConfirmLabel</button>
+                }
+                @if (_postOutcome == PostOutcome.Unknown)
+                {
+                    <button type="button" class="ghost-button" disabled="@(_activeRequest is not null)"
+                            @onclick="ConfirmAsync">重試同一筆變更</button>
+                }
+                @if (_postOutcome != PostOutcome.None)
+                {
+                    <button type="button" class="ghost-button" disabled="@(_activeRequest is not null)"
+                            @onclick="ReadbackAsync">重新核對狀態</button>
+                }
+                <button type="button" class="ghost-button" disabled="@(_activeRequest is not null)" @onclick="OnClose">取消</button>
+            </div>
+        </form>
+    }
+    else
+    {
+        <button type="button" class="ghost-button" @onclick="OnClose">完成</button>
+    }
+    <p role="status">@_status</p>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public ChangeSnapshot Snapshot { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<bool> IsCurrentSelection { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<bool> MatchesCurrentSnapshot { get; set; } = default!;
+    [Parameter] public EventCallback<(DashboardExportAccount Account, SkillSummaryResult Skill)> OnObserved { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    public sealed record ChangeSnapshot(Guid SkillId, string SkillName, SkillVersionSummaryResult Version,
+        SkillLifecycleStatus? TargetStatus, long MetadataVersion, Guid? DefaultVersionId, string DefaultLabel);
+
+    private sealed record PendingChange(SkillLifecycleRequest? Lifecycle, SkillDefaultVersionRequest? Default);
+
+    private enum PostOutcome { None, Accepted, Conflict, Unknown }
+
+    private DashboardExportAccount? _account;
+    private CancellationTokenSource? _activeRequest;
+    private PendingChange? _pending;
+    private SkillSummaryResult? _observed;
+    private PostOutcome _postOutcome;
+    private bool _finished;
+    private bool _disposed;
+    private string _reason = string.Empty;
+    private string? _status;
+
+    private string ActionLabel => Snapshot.TargetStatus switch
+    {
+        SkillLifecycleStatus.Deprecated => "將版本標記為過時",
+        SkillLifecycleStatus.Revoked => "撤銷版本",
+        _ => "變更預設版本"
+    };
+
+    private string ConfirmLabel => Snapshot.TargetStatus switch
+    {
+        SkillLifecycleStatus.Deprecated => "確認標記為過時",
+        SkillLifecycleStatus.Revoked => "確認撤銷",
+        _ => "確認設為預設版本"
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(Authentication);
+            if (!_disposed && !_finished && IsCurrentSelection()) _account = account;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (!_disposed && IsCurrentSelection()) _status = "目前帳號無法變更此 Skill 版本。";
+        }
+    }
+
+    private Task ConfirmAsync() => RunAsync(submit: true);
+    private Task ReadbackAsync() => RunAsync(submit: false);
+
+    private async Task RunAsync(bool submit)
+    {
+        if (_disposed || _finished || _account is not { } account || _activeRequest is not null || !IsCurrentSelection()) return;
+
+        if (submit && _postOutcome is PostOutcome.Accepted or PostOutcome.Conflict) return;
+        if (!submit && _postOutcome == PostOutcome.None) return;
+
+        if (submit && !MatchesCurrentSnapshot())
+        {
+            _postOutcome = PostOutcome.Conflict;
+            submit = false;
+        }
+
+        if (submit && _pending is null)
+        {
+            var reason = _reason.Trim();
+            if (Snapshot.TargetStatus.HasValue && reason.Length is < 1 or > 500)
+            {
+                _status = "請輸入有效的變更理由（最多 500 字）。";
+                return;
+            }
+            _pending = CreateChange(reason);
+        }
+
+        using var active = new CancellationTokenSource();
+        _activeRequest = active;
+        _status = submit ? "正在提交版本變更。" : "正在核對目前版本狀態。";
+        try
+        {
+            await account.EnsureCurrentAsync(Authentication);
+            if (!IsCurrent(active)) return;
+            if (submit && _pending is { } pending)
+            {
+                await SubmitAsync(account, pending, active);
+            }
+            if (!IsCurrent(active) || _finished || _postOutcome == PostOutcome.None) return;
+
+            _status = "正在核對目前版本狀態。";
+            await account.EnsureCurrentAsync(Authentication);
+            if (!IsCurrent(active)) return;
+            var skill = await ApiClient.GetBoundSkillAsync(Snapshot.SkillId, account, active.Token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (!IsCurrent(active)) return;
+            if (skill is null || skill.Id != Snapshot.SkillId ||
+                skill.Versions.SingleOrDefault(IsMatchingVersion) is not { } observedVersion)
+            {
+                SetUnconfirmedStatus();
+                return;
+            }
+
+            _observed = skill;
+            if (IsDesiredState(skill, observedVersion))
+            {
+                _status = ConfirmedStatus(_postOutcome == PostOutcome.Accepted);
+                _finished = true;
+            }
+            else if (_postOutcome is PostOutcome.Conflict or PostOutcome.Accepted ||
+                     skill.MetadataVersion != Snapshot.MetadataVersion || skill.DefaultVersionId != Snapshot.DefaultVersionId ||
+                     observedVersion.Status != Snapshot.Version.Status)
+            {
+                _status = $"正式讀回顯示版本 {observedVersion.Version} 目前為 {observedVersion.Status}。請核對目前狀態後重新準備操作。";
+                _finished = true;
+            }
+            else
+            {
+                SetUnconfirmedStatus();
+            }
+
+            await OnObserved.InvokeAsync((account, skill));
+        }
+        catch (OperationCanceledException) when (active.IsCancellationRequested) { }
+        catch (UnauthorizedAccessException)
+        {
+            if (IsCurrent(active)) ResetAccount();
+        }
+        catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        {
+            if (IsCurrent(active)) ResetAccount();
+        }
+        catch (Exception)
+        {
+            if (IsCurrent(active) && !_finished) SetUnconfirmedStatus();
+        }
+        finally
+        {
+            if (ReferenceEquals(_activeRequest, active)) _activeRequest = null;
+        }
+    }
+
+    private PendingChange CreateChange(string reason)
+    {
+        var requestId = $"dashboard-skill-version-{Guid.NewGuid():N}";
+        if (Snapshot.TargetStatus is { } status)
+        {
+            var target = new SkillVersionChangeTarget(Snapshot.SkillId, Snapshot.Version.ContentHash, Snapshot.Version.Status,
+                Snapshot.MetadataVersion, Snapshot.DefaultVersionId);
+            return new(new SkillLifecycleRequest(Snapshot.Version.Id, status, reason, requestId, target), null);
+        }
+
+        return new(null, new SkillDefaultVersionRequest(Snapshot.SkillId, Snapshot.Version.Id, Snapshot.MetadataVersion,
+            requestId, Snapshot.Version.ContentHash));
+    }
+
+    private async Task SubmitAsync(DashboardExportAccount account, PendingChange pending, CancellationTokenSource active)
+    {
+        var retrying = _postOutcome == PostOutcome.Unknown;
+        try
+        {
+            _postOutcome = PostOutcome.Unknown;
+            bool valid;
+            if (pending.Lifecycle is { } lifecycle)
+            {
+                var receipt = await ApiClient.ChangeSkillVersionLifecycleAsync(lifecycle, account, active.Token);
+                valid = IsMatchingVersion(receipt) && receipt.Status == lifecycle.TargetStatus;
+            }
+            else
+            {
+                var receipt = await ApiClient.SetSkillDefaultVersionAsync(pending.Default!, account, active.Token);
+                valid = receipt.Id == Snapshot.SkillId && receipt.DefaultVersionId == Snapshot.Version.Id &&
+                    receipt.Versions.Any(version => IsMatchingVersion(version) && version.Status == SkillLifecycleStatus.Published);
+            }
+
+            await account.EnsureCurrentAsync(Authentication);
+            if (IsCurrent(active) && valid) _postOutcome = PostOutcome.Accepted;
+        }
+        catch (OperationCanceledException) when (active.IsCancellationRequested) { }
+        catch (UnauthorizedAccessException) { throw; }
+        catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) { throw; }
+        catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound)
+        {
+            if (IsCurrent(active) && _postOutcome != PostOutcome.Accepted) _postOutcome = PostOutcome.Conflict;
+        }
+        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.BadRequest)
+        {
+            if (!IsCurrent(active)) return;
+            if (retrying)
+            {
+                _postOutcome = PostOutcome.Conflict;
+                return;
+            }
+            _status = "變更資料未通過檢查。請核對目前版本及輸入後再試。";
+            _postOutcome = PostOutcome.None;
+            _pending = null;
+        }
+        catch (Exception)
+        {
+            // The write may already have committed. Read back without sending a second mutation.
+        }
+    }
+
+    private bool IsMatchingVersion(SkillVersionSummaryResult version)
+        => version.SkillId == Snapshot.SkillId && version.Id == Snapshot.Version.Id &&
+            string.Equals(version.Version, Snapshot.Version.Version, StringComparison.Ordinal) &&
+            string.Equals(version.ContentHash, Snapshot.Version.ContentHash, StringComparison.OrdinalIgnoreCase);
+
+    private bool IsDesiredState(SkillSummaryResult skill, SkillVersionSummaryResult version)
+        => Snapshot.TargetStatus switch
+        {
+            SkillLifecycleStatus.Revoked => version.Status == SkillLifecycleStatus.Revoked && skill.DefaultVersionId != version.Id,
+            SkillLifecycleStatus.Deprecated => version.Status == SkillLifecycleStatus.Deprecated,
+            _ => version.Status == SkillLifecycleStatus.Published && skill.DefaultVersionId == version.Id
+        };
+
+    private string ConfirmedStatus(bool verifiedReceipt)
+    {
+        var prefix = verifiedReceipt ? "已確認" : "正式讀回顯示";
+        return Snapshot.TargetStatus switch
+        {
+            SkillLifecycleStatus.Deprecated => $"{prefix}版本 {Snapshot.Version.Version} 已標記為過時。",
+            SkillLifecycleStatus.Revoked => $"{prefix}版本 {Snapshot.Version.Version} 已撤銷。",
+            _ => $"{prefix}版本 {Snapshot.Version.Version} 為預設版本。"
+        };
+    }
+
+    private void SetUnconfirmedStatus()
+    {
+        _status = _postOutcome switch
+        {
+            PostOutcome.Accepted => "已收到變更回執，尚未核對目前版本。請重新核對狀態。",
+            PostOutcome.Conflict => "版本或預設設定已變更。請重新核對狀態。",
+            _ => "尚未確認結果。可重新核對狀態或重試同一筆變更。"
+        };
+    }
+
+    public static string DefaultLabel(SkillSummaryResult skill)
+        => skill.DefaultVersionId is not { } id ? "未設定" : skill.Versions.FirstOrDefault(version => version.Id == id)?.Version ?? id.ToString("D");
+
+    private bool IsCurrent(CancellationTokenSource active)
+        => !_disposed && !active.IsCancellationRequested && ReferenceEquals(_activeRequest, active) && IsCurrentSelection();
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> authentication)
+        => _ = InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            ResetAccount();
+            StateHasChanged();
+        });
+
+    private void ResetAccount()
+    {
+        _activeRequest?.Cancel();
+        _account = null;
+        _pending = null;
+        _observed = null;
+        _reason = string.Empty;
+        _finished = true;
+        _status = "目前帳號無法變更此 Skill 版本。";
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        _activeRequest?.Cancel();
+    }
+}
