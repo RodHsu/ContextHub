@@ -1,5 +1,8 @@
+using System.Text.Json.Serialization;
+
 namespace Memory.Application;
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record TopologyImpactCoverageRequest(
     string ParentProjectId, string ChildProjectId, string Dimension, long ExpectedRevision);
 

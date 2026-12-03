@@ -40,6 +40,8 @@ public interface IPlatformFoundationStore
         => throw new NotSupportedException();
     Task<TopologyImpactPreviewResult?> PreviewDisablingEdgeAsync(TopologyImpactPreviewRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
+    Task<TopologyImpactCoverageResult?> PreviewTopologyImpactCoverageAsync(TopologyImpactCoverageRequest request, CancellationToken cancellationToken)
+        => throw new NotSupportedException();
     Task<CanonicalTagSuggestion> SuggestTagAsync(CanonicalTagSuggestionRequest request, CancellationToken cancellationToken);
 }
 
@@ -211,6 +213,35 @@ public sealed class PlatformFoundationStore(
                 ProjectContext.IdentityKeys(actor.AllowedProjectIds), deadline.Token);
             return new(normalized.ChildProjectId, items.Take(normalized.Limit).ToArray(), normalized.Limit,
                 normalized.Offset, items.Count > normalized.Limit);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TopologyImpactPreviewUnavailableException();
+        }
+    }
+
+    public async Task<TopologyImpactCoverageResult?> PreviewTopologyImpactCoverageAsync(
+        TopologyImpactCoverageRequest request, CancellationToken cancellationToken)
+    {
+        var edge = TopologyImpactPreview.NormalizeEdge(new(request.ParentProjectId, request.ChildProjectId, request.Dimension));
+        if (request.ExpectedRevision <= 0)
+            throw new ArgumentException("An exact topology revision is required.");
+
+        var actor = AuthorizeTopologyRead(edge.ParentProjectId, edge.ChildProjectId);
+        if (!actor.IsInteractiveUser || actor.Role is not (TenantUserRole.Owner or TenantUserRole.Admin) ||
+            actor.AllowedProjectIds.Count != 0 || actor.TenantId == Guid.Empty || actor.UserId == Guid.Empty)
+            throw new UnauthorizedAccessException("Topology coverage requires an unrestricted interactive administrator.");
+
+        var normalized = new TopologyImpactCoverageRequest(
+            edge.ParentProjectId, edge.ChildProjectId, edge.Dimension, request.ExpectedRevision);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TopologyReadTimeout);
+        try
+        {
+            var snapshot = await dbContext.ReadTopologyImpactCoverageAsync(normalized,
+                actor.TenantId!.Value, actor.UserId!.Value, TopologyImpactCoverageLimits.MaxProjects,
+                TopologyImpactCoverageLimits.MaxEdges, TopologyImpactCoverageLimits.MaxRules, deadline.Token);
+            return snapshot is null ? null : TopologyImpactCoverageAnalysis.Compare(normalized, actor.UserId.Value, snapshot, deadline.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
         {

@@ -24,6 +24,10 @@ Pass those identifiers, the returned revision as `expectedRevision`, and up to e
 
 Both endpoints require `memory:read` and `memory:write`, parent read access, and child write access. They read the caller's tenant and owner scope, return the same empty `404` for missing and inaccessible edges, and send `Cache-Control: no-store`.
 
+Use `POST /api/projects/hierarchy/impact-preview/coverage` for a bounded whole-scope analysis of disabling a caller-owned edge. Supply `parentProjectId`, `childProjectId`, `dimension`, and the exact `expectedRevision`. The route requires an interactive Owner or Admin, an unrestricted project scope, and both memory scopes. It returns the edge revision and two sets of counts, one for owner-scoped evaluation and one for tenant-wide evaluation. No project or principal inventory appears in the response.
+
+For each scope the analysis inspects the child and its inheriting descendants, including alternative ancestor paths. It compares project-level decisions for the applicable rights, named rule principals and the wildcard-only case. Grants and revocations count changed decision classes. An explicit resource rule has the same precedence and effect before and after the edge change. Other resources follow the project-level decision. Missing edges return `404`, stale revisions return `409`, and an incomplete or over-budget analysis returns `503` without counts. The route is read-only and sends `Cache-Control: no-store`.
+
 ## Correctness model
 
 `ProjectSecurityRevision` separates topology, policy, explicit-grant, and tag revisions. Effective-right cache keys contain the complete revision vector. Mutators must perform expected-revision checks, increment only the affected revision, then precisely invalidate affected project keys. Request-time evaluation rejects invalid revision values and cycles. Each API, ChatGPT gateway, and worker replica checks up to 64 local cache entries per minute against the same PostgreSQL revision authority. The check evicts outdated entries within their original authority scope. Request-time reads remain authoritative.
