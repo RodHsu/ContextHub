@@ -1701,10 +1701,35 @@ skills.MapGet("/{skillId:guid}/canonical-tags", async (Guid skillId, string? pro
         return Results.BadRequest(error.Message);
     }
 });
-skills.MapPost("/import/preview", async (SkillImportPreviewRequest request, ISkillService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.PreviewImportAsync(request, cancellationToken)));
-skills.MapPost("/import", async (SkillImportRequest request, ISkillService service, CancellationToken cancellationToken)
-    => Results.Created("/api/skills", await service.ImportAsync(request, cancellationToken)));
+skills.MapPost("/import/preview", async (SkillImportPreviewRequest request, ISkillService service, HttpResponse response, CancellationToken cancellationToken) =>
+{
+    response.Headers.CacheControl = "no-store";
+    return Results.Ok(await service.PreviewImportAsync(request, cancellationToken));
+});
+skills.MapPost("/import", async (SkillImportRequest request, ISkillService service, HttpResponse response, CancellationToken cancellationToken) =>
+{
+    if (request.ExpectedContentHash is not null)
+        response.Headers.CacheControl = "no-store";
+    try
+    {
+        return Results.Created("/api/skills", await service.ImportAsync(request, cancellationToken));
+    }
+    catch (InvalidSkillImportRequestException)
+    {
+        return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "The skill import request is invalid.",
+            extensions: new Dictionary<string, object?> { ["code"] = InvalidSkillImportRequestException.Code });
+    }
+    catch (SkillImportPreviewChangedException)
+    {
+        return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "The skill import preview no longer matches.",
+            extensions: new Dictionary<string, object?> { ["code"] = SkillImportPreviewChangedException.Code });
+    }
+    catch (SkillImportVersionConflictException)
+    {
+        return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "The skill version could not be imported.",
+            extensions: new Dictionary<string, object?> { ["code"] = SkillImportVersionConflictException.Code });
+    }
+});
 skills.MapPost("/versions/{skillVersionId:guid}/publish", async (Guid skillVersionId, SkillPublishRequest request, ISkillService service, CancellationToken cancellationToken) =>
 {
     if (skillVersionId != request.SkillVersionId) return Results.BadRequest("Route and body SkillVersionId must match.");

@@ -110,7 +110,25 @@ public sealed record SkillImportPreviewResult(
 
 public sealed record SkillImportRequest(
     SkillImportPreviewRequest Skill,
-    string IdempotencyKey);
+    string IdempotencyKey,
+    string? ExpectedContentHash = null);
+
+public sealed class InvalidSkillImportRequestException(string message) : InvalidOperationException(message)
+{
+    public const string Code = "InvalidSkillImportRequest";
+}
+
+public sealed class SkillImportPreviewChangedException()
+    : InvalidOperationException("The skill bundle no longer matches the reviewed content hash.")
+{
+    public const string Code = "SkillImportPreviewChanged";
+}
+
+public sealed class SkillImportVersionConflictException()
+    : InvalidOperationException("The semantic version already exists with different content; Published versions are immutable.")
+{
+    public const string Code = "SkillImportVersionConflict";
+}
 
 public sealed record SkillVersionSummaryResult(
     Guid Id,
