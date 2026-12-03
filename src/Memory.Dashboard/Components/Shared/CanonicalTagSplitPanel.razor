@@ -33,8 +33,8 @@
         @if (_review is { } review)
         {
             <dl id="@_reviewId" class="definition-grid" aria-label="拆分影響">
-                <div><dt>來源標籤與修訂</dt><dd>@TagName(_sourceEntry, review.SourceId) · @review.SourceRevision</dd></div>
-                <div><dt>目標標籤與修訂</dt><dd>@TagName(_targetEntry, review.TargetId) · @review.TargetRevision</dd></div>
+                <div><dt>來源標籤與修訂</dt><dd>@TagName(_sourceEntry, review.SourceId, review.SourceRevision) · @review.SourceRevision</dd></div>
+                <div><dt>目標標籤與修訂</dt><dd>@TagName(_targetEntry, review.TargetId, review.TargetRevision) · @review.TargetRevision</dd></div>
                 <div><dt>受影響的來源綁定</dt><dd>@DashboardFormatting.Integer(review.AffectedBindings)</dd></div>
                 <div><dt>目標已有綁定</dt><dd>@DashboardFormatting.Integer(review.ExistingTargetBindings)</dd></div>
                 <div><dt>阻擋拆分的歷史綁定</dt><dd>@DashboardFormatting.Integer(review.BlockingHistoricalBindings)</dd></div>
@@ -280,8 +280,8 @@
             review.BlockingHistoricalBindings >= 0 && review.BlockingHistoricalBindings <= review.AffectedBindings - review.ExistingTargetBindings &&
             review.ImpactSha256 is { Length: 64 } && review.ImpactSha256.All(character => char.IsAsciiDigit(character) || character is >= 'a' and <= 'f');
 
-    private static string TagName(CanonicalTagRegistryEntry? entry, Guid id)
-        => entry?.DefinitionId == id ? entry.Name : id.ToString("D");
+    private static string TagName(CanonicalTagRegistryEntry? entry, Guid id, long revision)
+        => entry?.DefinitionId == id && entry.Revision == revision ? entry.Name : id.ToString("D");
 
     private static bool ReadId(string text, out Guid id) => Guid.TryParseExact(text.Trim(), "D", out id) && id != Guid.Empty;
 
