@@ -2647,6 +2647,7 @@ public static class DependencyInjection
         services.AddSingleton<ICanonicalTagResolver, CanonicalTagResolver>();
         services.AddScoped<IPlatformFoundationStore, PlatformFoundationStore>();
         services.AddScoped<IManagedTransferService, ManagedTransferService>();
+        services.AddScoped<IManagedFileKeyRotationService, ManagedFileKeyRotationService>();
         services.AddScoped<IManagedFileDownloadService, ManagedFileDownloadService>();
         services.AddScoped<IManagedFileUploadAdmissionService, ManagedFileUploadAdmissionService>();
         services.AddScoped<IManagedObjectReconciliationService, ManagedObjectReconciliationService>();

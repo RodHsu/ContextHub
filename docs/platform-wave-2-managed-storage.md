@@ -98,6 +98,10 @@ MANAGED_FILE_KEK_V1_BASE64=<32 random bytes encoded as base64 from the secret au
 
 `v2` is available as a bounded rotation slot. Keep the old version present until every DEK has been rewrapped and recovery rehearsal has passed. Never place real KEKs in `.env.example`, appsettings, Git, PostgreSQL, or the managed-object volume.
 
+To rewrap an authorized project's existing file data keys, configure the new current KEK and keep the source KEK available. A client with `security:manage` can call `POST /api/files/key-rotation/preview` with `projectId`, `sourceKeyId`, and `targetKeyId`. The response counts objects that still depend on the source key and objects that can be processed. Objects claimed for reclamation remain in the dependency count while they are eligible for recovery.
+
+Send the same fields to `POST /api/files/key-rotation` with a new UUID `requestId` and a batch `limit` between 1 and 32. The server verifies that the target matches its configured current KEK, rewraps the batch, and commits the audit receipt with the wrapped keys. On an uncertain result, retry the same request ID and fields to retrieve that original receipt. Use a new request ID to process the next batch. A batch conflict leaves its metadata unchanged. Use a fresh preview to check current dependencies. Check other projects and all retained recovery points before retiring a historical key.
+
 ## Verify managed-file recovery
 
 A managed-file backup needs the PostgreSQL metadata, the corresponding ciphertext chunks, and the historical KEK versions referenced by that metadata. Keep the keys in the deployment's secret authority. The metadata backup includes the wrapped data keys and the logical FileAsset and FileVersion records needed to authorize a read.
