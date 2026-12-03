@@ -343,9 +343,13 @@
         await LoadAsync();
         if (_selectedSkillId == published.SkillId)
         {
-            _notice = published.PublishEvidence?.PublishApprovalGranted == true
-                ? $"已確認發布版本 {published.Version}，並取得核准紀錄。"
-                : $"已確認發布版本 {published.Version}。";
+            _notice = published.PublishEvidence switch
+            {
+                { PublishApprovalGranted: true, SelfTestWaiverGranted: true } =>
+                    $"已確認發布版本 {published.Version}，回執載有沙箱自我測試豁免。",
+                { PublishApprovalGranted: true } => $"已確認發布版本 {published.Version}，並取得核准紀錄。",
+                _ => $"已確認發布版本 {published.Version}。"
+            };
         }
     }
     private void PrepareVersionChange(SkillSummaryResult skill, SkillVersionSummaryResult version, SkillLifecycleStatus? target)

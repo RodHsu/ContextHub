@@ -2658,7 +2658,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             PublishedAt = BrowserAuditTime.AddMinutes(1),
             PublishEvidence = new("browser-fixture", version.ContentHash, true, false, false, false, [], [],
                 PublishApprovalGranted: requiresApproval, ApprovalActor: requiresApproval ? "browser-fixture-admin" : "",
-                ApprovalReference: requiresApproval ? reference : "", ApprovalReason: requiresApproval ? reason : "")
+                ApprovalReference: requiresApproval ? reference : "", ApprovalReason: requiresApproval ? reason : "",
+                SelfTestWaiverGranted: requiresApproval && request.ApprovalEvidence?.SelfTestWaiverGranted == true)
         };
         _publishedSkillVersions.Add(published.Id, published);
         return Task.FromResult(published);
