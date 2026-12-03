@@ -18,9 +18,11 @@ public static class TopologyImpactPreviewEndpoints
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead)
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
         hierarchy.MapPost("/impact-preview/coverage", PreviewCoverageAsync)
+            .WithMetadata(new DashboardCookieSessionBinding(Required: false))
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead)
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
         hierarchy.MapPost("/impact-preview/apply", ApplyCoverageAsync)
+            .WithMetadata(new DashboardCookieSessionBinding(Required: true))
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead)
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
         return hierarchy;

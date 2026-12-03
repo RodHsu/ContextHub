@@ -10,7 +10,10 @@ internal static class ContextHubActAsHeaders
     public const string TenantId = "X-ContextHub-Act-As-TenantId";
     public const string UserId = "X-ContextHub-Act-As-UserId";
     public const string Username = "X-ContextHub-Act-As-Username";
+    public const string DashboardSessionId = "X-ContextHub-Act-As-Dashboard-Session-Id";
 }
+
+internal sealed record DashboardCookieSessionBinding(bool Required);
 
 internal sealed class RequestActorMiddleware(RequestDelegate next)
 {
@@ -61,6 +64,28 @@ internal sealed class RequestActorMiddleware(RequestDelegate next)
             return tokenActor;
         }
 
+        var sessionId = tokenActor.AuthenticationSessionId;
+        if (context.GetEndpoint()?.Metadata.GetMetadata<DashboardCookieSessionBinding>() is { } binding)
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            var claimedSession = context.Request.Headers[ContextHubActAsHeaders.DashboardSessionId];
+            if (claimedSession.Count == 0 && !binding.Required)
+            {
+                sessionId = string.Empty;
+            }
+            else if (!context.User.HasClaim(ContextHubAuthentication.DashboardServiceClaim, "true") ||
+                claimedSession.Count != 1 || !Guid.TryParseExact(claimedSession[0], "D", out var cookieSession) ||
+                cookieSession == Guid.Empty)
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return tokenActor;
+            }
+            else
+            {
+                sessionId = $"dashboard:{cookieSession:D}";
+            }
+        }
+
         var user = await dbContext.TenantUsers
             .AsNoTracking()
             .Include(x => x.Tenant)
@@ -87,7 +112,7 @@ internal sealed class RequestActorMiddleware(RequestDelegate next)
             true,
             IsServiceActor: false,
             IsInteractiveUser: true,
-            AuthenticationSessionId: tokenActor.AuthenticationSessionId);
+            AuthenticationSessionId: sessionId);
     }
 
     private static ContextHubRequestActor BuildTokenActor(ClaimsPrincipal user)
@@ -110,7 +135,8 @@ internal sealed class RequestActorMiddleware(RequestDelegate next)
     private static bool HasActAsHeaders(HttpContext context)
         => context.Request.Headers.ContainsKey(ContextHubActAsHeaders.TenantId) ||
            context.Request.Headers.ContainsKey(ContextHubActAsHeaders.UserId) ||
-           context.Request.Headers.ContainsKey(ContextHubActAsHeaders.Username);
+           context.Request.Headers.ContainsKey(ContextHubActAsHeaders.Username) ||
+           context.Request.Headers.ContainsKey(ContextHubActAsHeaders.DashboardSessionId);
 
     private static bool IsHealthCheck(PathString path)
         => path.StartsWithSegments("/health/live", StringComparison.OrdinalIgnoreCase) ||

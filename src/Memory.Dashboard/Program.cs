@@ -159,6 +159,7 @@ else
         var options = sp.GetRequiredService<IOptions<DashboardOptions>>().Value;
         DashboardApiClientHttpClient.Configure(client, options);
     })
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
     .AddHttpMessageHandler<DashboardActAsDelegatingHandler>();
     builder.Services.AddHttpClient<IDashboardFileDownloadClient, DashboardFileDownloadClient>((sp, client) =>
     {
@@ -327,6 +328,7 @@ var loginEndpoint = app.MapPost("/account/login", async (
         TenantUserRole? testRole = DashboardRouting.NormalizeReturnUrl(form.ReturnUrl) switch
         {
             "/account/authentication" => TenantUserRole.Member,
+            "/project-tree?topologyDisableFixture=owner" or "/project-tree?topologyDisableFixture=conflict" => TenantUserRole.Owner,
             "/files?quarantineReviewFixture=true" or "/files?fileDownloadFixture=true" or "/files?fileUploadFixture=true" or
                 "/files?fileDeleteFixture=true" or "/skills?skillPublicationFixture=true" or "/operations?fileUsageFixture=true" or
                 "/skills?skillImportFixture=true" or "/skills?skillLifecycleFixture=true" or "/skills?skillsObservationFixture=success" or
@@ -432,7 +434,8 @@ async Task<IResult> SignInDashboardUserAsync(
         new Claim(ClaimTypes.Name, user.Username),
         new Claim(ClaimTypes.Role, user.Role.ToString()),
         new Claim("contexthub:tenant_id", user.TenantId.ToString()),
-        new Claim("contexthub:user_id", user.Id.ToString())
+        new Claim("contexthub:user_id", user.Id.ToString()),
+        new Claim(DashboardExportAccount.SessionIdClaim, Guid.NewGuid().ToString("D"))
     };
     var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
     var principal = new ClaimsPrincipal(identity);
