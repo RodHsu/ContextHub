@@ -2713,8 +2713,9 @@ canonicalTags.MapPost("/{projectId}/merge/confirm", async (string projectId, Con
     }
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead)
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
-canonicalTags.MapPost("/{projectId}/split-preview", async (string projectId, CanonicalTagSplitBody request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
-    Results.Ok(await service.PreviewSplitAsync(projectId, request.SourceId, request.CandidateResourceIds, cancellationToken)))
+canonicalTags.MapPost("/{projectId}/split-preview", PreviewCanonicalTagSplitAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+canonicalTags.MapPost("/split-preview", PreviewCanonicalTagSplitAsync)
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 canonicalTags.MapGet("/lifecycle-preview", PreviewCanonicalTagLifecycleAsync)
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
@@ -2722,6 +2723,31 @@ canonicalTags.MapPost("/{projectId}/lifecycle", ApplyCanonicalTagLifecycleAsync)
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 canonicalTags.MapPost("/lifecycle", ApplyCanonicalTagLifecycleAsync)
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+
+static async Task<IResult> PreviewCanonicalTagSplitAsync(string? projectId, CanonicalTagSplitBody request,
+    ICanonicalTagGovernanceService service, HttpContext context)
+{
+    context.Response.Headers.CacheControl = "no-store";
+    if (!HasExplicitCanonicalTagProject(projectId, context) || request.CandidateResourceIds is null)
+        return Results.BadRequest(new { code = "InvalidCanonicalTagSplitPreview" });
+
+    try
+    {
+        return Results.Ok(await service.PreviewSplitAsync(projectId!, request.SourceId, request.CandidateResourceIds, context.RequestAborted));
+    }
+    catch (ArgumentException)
+    {
+        return Results.BadRequest(new { code = "InvalidCanonicalTagSplitPreview" });
+    }
+    catch (UnauthorizedAccessException)
+    {
+        return Results.NotFound();
+    }
+    catch (CanonicalTagSplitPreviewConflictException conflict)
+    {
+        return Results.Conflict(new { code = conflict.Code });
+    }
+}
 
 static Task<IResult> PreviewCanonicalTagLifecycleAsync(string? projectId, ICanonicalTagGovernanceService service, HttpContext context)
 {
