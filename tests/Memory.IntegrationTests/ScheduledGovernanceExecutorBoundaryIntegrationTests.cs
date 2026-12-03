@@ -1054,6 +1054,9 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
         var holderDb = holderScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
         var waiterDb = waiterScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
         var user = await holderDb.TenantUsers.AsNoTracking().SingleAsync(row => row.Username == "contract-test-admin");
+        var projectId = $"scheduled-admission-{Guid.NewGuid():N}";
+        holderDb.MemoryItems.Add(CreateRetentionCandidate(user, projectId));
+        await holderDb.SaveChangesAsync();
         var actor = ScheduledActor(user);
         holderScope.ServiceProvider.GetRequiredService<IRequestActorAccessor>().Current = actor;
         waiterScope.ServiceProvider.GetRequiredService<IRequestActorAccessor>().Current = actor;
@@ -1076,6 +1079,7 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
         {
             await barrier.WaitForWriterBlockedAsync(deadline.Token);
             var independent = await other.ReviewAsync(new(otherRunId), deadline.Token);
+            independent.ResolvedProjectIds.Should().Contain(projectId);
             var independentReceipt = await other.GetReceiptAsync(otherRunId, deadline.Token, includeReliabilityHistory: false);
             independentReceipt.GovernanceRunId.Should().Be(otherRunId);
             independentReceipt.Status.Should().Be("Completed");
@@ -1093,6 +1097,7 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             .Should().Be(1, "the cancelled waiter must not append a receipt");
         await barrier.ReleaseHolderAsync(deadline.Token);
         var resumed = await waiter.ReviewAsync(new(heldRunId), deadline.Token);
+        resumed.ResolvedProjectIds.Should().Contain(projectId);
         var resumedReceipt = await waiter.GetReceiptAsync(heldRunId, deadline.Token, includeReliabilityHistory: false);
         resumedReceipt.GovernanceRunId.Should().Be(heldRunId);
         resumedReceipt.Terminal.Should().BeTrue();
