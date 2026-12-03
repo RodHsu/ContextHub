@@ -68,13 +68,52 @@
             @if (SelectedSkill is { } selected) {
                 <div class="subpanel"><div class="subpanel-title">@selected.Name details</div><div class="stack-item-copy">Owner: @(selected.OwnerUserId?.ToString("D") ?? "system") · Maintainers: @string.Join(", ", selected.Maintainers) · Risk: @selected.RiskLevel<br/>WhenToUse: @selected.WhenToUse</div>
                     <div class="table-scroll"><table class="data-table"><thead><tr><th>Version</th><th>Status</th><th>Hash / provenance</th><th>Trust</th><th>Actions</th></tr></thead><tbody>
-                    @foreach (var version in selected.Versions) { <tr><td>@version.Version @if (selected.DefaultVersionId == version.Id) { <span class="status-badge ok">Default</span> }</td><td><span class="status-badge @StatusClass(version.Status)">@version.Status</span></td><td><span class="code-inline">@ShortHash(version.ContentHash)</span><br/>@version.SourceKind · @version.SourceRevision</td><td>@version.TrustLevel @(version.SignatureVerified ? "✓" : "")</td><td><button class="ghost-button" @onclick="() => ExportAsync(version.Id)">Export</button>@if (selected.Versions.Count > 1) { <button class="ghost-button" @onclick="() => CompareWithPreviousAsync(selected, version)">Diff previous</button> } @if (version.Status == SkillLifecycleStatus.Draft) { <button type="button" class="primary-button" @onclick="() => PreparePublish(version.Id)">準備發布</button> } @if (version.Status == SkillLifecycleStatus.Published && selected.DefaultVersionId != version.Id) { <button class="ghost-button" @onclick="() => SetDefaultAsync(selected, version.Id)">Set default</button> } @if (version.Status == SkillLifecycleStatus.Published) { <button class="ghost-button" @onclick="() => ChangeLifecycleAsync(version.Id, SkillLifecycleStatus.Deprecated)">Deprecate</button><button class="danger-button" @onclick="() => ChangeLifecycleAsync(version.Id, SkillLifecycleStatus.Revoked)">Revoke</button> }</td></tr> }
+                    @foreach (var version in selected.Versions)
+                    {
+                        <tr>
+                            <td>@version.Version @if (selected.DefaultVersionId == version.Id) { <span class="status-badge ok">Default</span> }</td>
+                            <td><span class="status-badge @StatusClass(version.Status)">@version.Status</span></td>
+                            <td><span class="code-inline">@ShortHash(version.ContentHash)</span><br/>@version.SourceKind · @version.SourceRevision</td>
+                            <td>@version.TrustLevel @(version.SignatureVerified ? "✓" : "")</td>
+                            <td>
+                                <button type="button" class="ghost-button" @onclick="() => ExportAsync(version.Id)">Export</button>
+                                @if (selected.Versions.Count > 1)
+                                {
+                                    <button type="button" class="ghost-button" @onclick="() => CompareWithPreviousAsync(selected, version)">Diff previous</button>
+                                }
+                                @if (version.Status == SkillLifecycleStatus.Draft)
+                                {
+                                    <button type="button" class="primary-button" @onclick="() => PreparePublish(version.Id)">準備發布</button>
+                                }
+                                @if (version.Status == SkillLifecycleStatus.Published && selected.DefaultVersionId != version.Id)
+                                {
+                                    <button type="button" class="ghost-button" @onclick="() => PrepareVersionChange(selected, version, null)">Set default</button>
+                                }
+                                @if (version.Status == SkillLifecycleStatus.Published)
+                                {
+                                    <button type="button" class="ghost-button" @onclick="() => PrepareVersionChange(selected, version, SkillLifecycleStatus.Deprecated)">Deprecate</button>
+                                }
+                                @if (version.Status is SkillLifecycleStatus.Published or SkillLifecycleStatus.Deprecated)
+                                {
+                                    <button type="button" class="danger-button" @onclick="() => PrepareVersionChange(selected, version, SkillLifecycleStatus.Revoked)">Revoke</button>
+                                }
+                            </td>
+                        </tr>
+                    }
                     </tbody></table></div>
                     @if (PublishTarget is { } draft)
                     {
                         <SkillPublishPanel @key="(draft.Id, draft.ContentHash)" SkillName="@selected.Name" Version="draft"
                                            IsCurrentSource="@(() => IsCurrentPublishTarget(draft))" OnPublished="RefreshAfterPublishAsync"
                                            OnClose="ClosePublish" />
+                    }
+                    @if (_versionChange is { } change)
+                    {
+                        <SkillVersionChangePanel @key="change" Snapshot="change"
+                                                 IsCurrentSelection="@(() => IsCurrentVersionChange(change))"
+                                                 MatchesCurrentSnapshot="@(() => MatchesVersionChangeSnapshot(change))"
+                                                 OnObserved="@(receipt => ApplyVersionReadbackAsync(change, receipt))"
+                                                 OnClose="CloseVersionChange" />
                     }
                     @if (_versionDiff is not null) { <div class="code-block">Version diff @_versionDiff.Left.Version → @_versionDiff.Right.Version<br/>added: @string.Join(", ", _versionDiff.AddedPaths)<br/>removed: @string.Join(", ", _versionDiff.RemovedPaths)<br/>changed: @string.Join(", ", _versionDiff.ChangedPaths)<br/>discovery contract changed: @_versionDiff.DiscoveryContractChanged · provenance changed: @_versionDiff.ProvenanceChanged</div> }
                     @foreach (var version in selected.Versions) { <div class="code-block">@version.Version dependencies: @string.Join(", ", (version.Dependencies ?? []).Select(item => $"{item.Kind}:{item.TargetSkillId:D}@{item.VersionConstraint}"))<br/>publish checks: @string.Join(", ", version.PublishEvidence?.Checks ?? []) · self-test @(version.PublishEvidence?.SandboxSelfTestExecuted == true ? (version.PublishEvidence.SandboxSelfTestPassed ? "sandbox PASS" : $"sandbox FAIL ({version.PublishEvidence.SandboxFailureCode})") : version.PublishEvidence?.SelfTestExecuted == true ? (version.PublishEvidence.SelfTestPassed ? "declarative PASS" : "declarative FAIL") : "not executed") @if (!string.IsNullOrWhiteSpace(version.PublishEvidence?.SandboxReceiptId)) { <span> · receipt @version.PublishEvidence.SandboxReceiptId · @version.PublishEvidence.SandboxDurationMilliseconds ms</span> }</div> }
@@ -110,6 +149,7 @@
     private SkillVersionDiffResult? _versionDiff;
     private Guid? _selectedSkillId;
     private Guid? _publishVersionId;
+    private SkillVersionChangePanel.ChangeSnapshot? _versionChange;
     private long _sourceObservationGeneration;
     private long _registryReadGeneration;
     private Guid? _importedSelection;
@@ -178,6 +218,7 @@
         _selectedSkillId = id;
         _importedSelection = imported ? id : null;
         ClosePublish();
+        CloseVersionChange();
         _exportJson = string.Empty;
         _versionDiff = null;
         return LoadSourceObservationsAsync(id);
@@ -260,6 +301,7 @@
             if (_disposed) return;
             _registryReadGeneration++;
             CancelImportRegistryRead();
+            CloseVersionChange();
             if (_importedSelection is { } skillId && _selectedSkillId == skillId)
             {
                 _selectedSkillId = null;
@@ -283,7 +325,11 @@
         CancelImportRegistryRead();
     }
 
-    private void PreparePublish(Guid versionId) => _publishVersionId = versionId;
+    private void PreparePublish(Guid versionId)
+    {
+        CloseVersionChange();
+        _publishVersionId = versionId;
+    }
     private void ClosePublish() => _publishVersionId = null;
 
     private bool IsCurrentPublishTarget(SkillVersionSummaryResult version)
@@ -302,8 +348,37 @@
                 : $"已確認發布版本 {published.Version}。";
         }
     }
-    private async Task ChangeLifecycleAsync(Guid versionId, SkillLifecycleStatus status) => await RunAsync(async () => { await ApiClient.ChangeSkillVersionLifecycleAsync(new(versionId, status, $"Dashboard {status}", $"dashboard-lifecycle-{Guid.NewGuid():N}"), CancellationToken.None); await LoadAsync(); });
-    private async Task SetDefaultAsync(SkillSummaryResult skill, Guid versionId) => await RunAsync(async () => { await ApiClient.SetSkillDefaultVersionAsync(new(skill.Id, versionId, skill.MetadataVersion, $"dashboard-default-{Guid.NewGuid():N}"), CancellationToken.None); await LoadAsync(); });
+    private void PrepareVersionChange(SkillSummaryResult skill, SkillVersionSummaryResult version, SkillLifecycleStatus? target)
+    {
+        if (_selectedSkillId != skill.Id || version.SkillId != skill.Id) return;
+        ClosePublish();
+        _versionChange = new(skill.Id, skill.Name, version, target, skill.MetadataVersion, skill.DefaultVersionId,
+            SkillVersionChangePanel.DefaultLabel(skill));
+    }
+
+    private void CloseVersionChange() => _versionChange = null;
+
+    private bool IsCurrentVersionChange(SkillVersionChangePanel.ChangeSnapshot change)
+        => !_disposed && ReferenceEquals(_versionChange, change) && _selectedSkillId == change.SkillId;
+
+    private bool MatchesVersionChangeSnapshot(SkillVersionChangePanel.ChangeSnapshot change)
+        => IsCurrentVersionChange(change) && SelectedSkill is { } skill && skill.MetadataVersion == change.MetadataVersion &&
+            skill.DefaultVersionId == change.DefaultVersionId &&
+            skill.Versions.Any(version => version.Id == change.Version.Id && version.Status == change.Version.Status &&
+                string.Equals(version.Version, change.Version.Version, StringComparison.Ordinal) &&
+                string.Equals(version.ContentHash, change.Version.ContentHash, StringComparison.OrdinalIgnoreCase));
+
+    private async Task ApplyVersionReadbackAsync(SkillVersionChangePanel.ChangeSnapshot change,
+        (DashboardExportAccount Account, SkillSummaryResult Skill) receipt)
+    {
+        if (!IsCurrentVersionChange(change) || receipt.Skill.Id != change.SkillId) return;
+        try { await receipt.Account.EnsureCurrentAsync(AuthenticationState); }
+        catch (UnauthorizedAccessException) { return; }
+        if (!IsCurrentVersionChange(change)) return;
+
+        _registryReadGeneration++;
+        _skills = _skills.Select(item => item.Id == receipt.Skill.Id ? receipt.Skill : item).ToArray();
+    }
     private async Task UpsertBindingAsync(SkillSummaryResult skill) => await RunAsync(async () => { var existing = skill.Bindings.FirstOrDefault(x => x.Scope == _bindingScope && string.Equals(x.ScopeValue, _bindingScopeValue, StringComparison.OrdinalIgnoreCase)); await ApiClient.UpsertSkillBindingAsync(new(skill.Id, _bindingScope, _bindingScopeValue, _bindingMode, _bindingVersionConstraint, existing?.Revision, $"dashboard-binding-{Guid.NewGuid():N}"), CancellationToken.None); await LoadAsync(); });
     private Task ExportAsync(Guid versionId) => RunAsync(async () =>
     {
