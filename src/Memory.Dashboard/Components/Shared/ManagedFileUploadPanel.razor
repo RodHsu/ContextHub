@@ -1,0 +1,73 @@
+@implements IAsyncDisposable
+@inject IJSRuntime JsRuntime
+
+<form id="managed-file-upload" @ref="_form" method="post" action="/files/uploads/admit"
+      class="file-version-panel managed-file-upload" aria-labelledby="managed-file-upload-title"
+      data-project-id="@ProjectId" data-append-file-id="@AppendFileId" data-append-file-name="@AppendFileName">
+    <AntiforgeryToken />
+    <div class="subpanel-title" id="managed-file-upload-title">上傳檔案</div>
+    <fieldset data-upload-fields aria-labelledby="managed-file-upload-title">
+        <label for="managed-file-upload-intent">上傳方式</label>
+        <select id="managed-file-upload-intent" name="Intent">
+            <option value="CreateNewFile">建立新檔案</option>
+            @if (AppendFileId.HasValue)
+            {
+                <option value="CreateNewVersion">新增版本至 @AppendFileName</option>
+            }
+        </select>
+        <label for="managed-file-upload-file">選擇檔案</label>
+        <input id="managed-file-upload-file" type="file" name="UploadFile" required />
+        <label for="managed-file-upload-purpose">上傳用途（不要輸入秘密）</label>
+        <input id="managed-file-upload-purpose" name="Purpose" type="text" required maxlength="200" autocomplete="off" />
+    </fieldset>
+    <div class="detail-actions">
+        <button type="submit" class="primary-button" data-upload-start disabled>開始上傳</button>
+        <button type="button" class="ghost-button" data-upload-pause hidden>暫停上傳</button>
+        <button type="button" class="ghost-button" data-upload-recover hidden>繼續上傳</button>
+        <button type="button" class="ghost-button" data-upload-reset hidden>清除本次上傳</button>
+    </div>
+    <div class="managed-file-upload-progress" data-upload-progress hidden>
+        <label for="managed-file-upload-progress">上傳進度</label>
+        <progress id="managed-file-upload-progress" value="0" max="1"></progress>
+    </div>
+    <p role="status" data-upload-status></p>
+    @if (_unavailable)
+    {
+        <p role="alert">目前無法啟動檔案上傳，請重新整理後再試。</p>
+    }
+</form>
+
+@code {
+    [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
+    [Parameter] public Guid? AppendFileId { get; set; }
+    [Parameter] public string? AppendFileName { get; set; }
+
+    private ElementReference _form;
+    private IJSObjectReference? _module;
+    private bool _unavailable;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        try
+        {
+            _module = await JsRuntime.InvokeAsync<IJSObjectReference>("import", "./managed-file-upload.js");
+            await _module.InvokeVoidAsync("attach", _form);
+        }
+        catch (JSDisconnectedException) { }
+        catch (JSException)
+        {
+            _unavailable = true;
+            StateHasChanged();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_module is null) return;
+
+        try { await _module.DisposeAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+}

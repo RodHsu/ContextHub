@@ -1,0 +1,24 @@
+.managed-file-upload fieldset {
+    display: grid;
+    gap: 0.35rem;
+    margin: 0 0 0.75rem;
+    padding: 0;
+    border: 0;
+    min-inline-size: 0;
+    max-inline-size: 32rem;
+}
+
+.managed-file-upload fieldset input,
+.managed-file-upload fieldset select {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+}
+
+.managed-file-upload-progress {
+    margin-block-start: 0.75rem;
+}
+
+.managed-file-upload progress {
+    display: block;
+    inline-size: min(100%, 32rem);
+}

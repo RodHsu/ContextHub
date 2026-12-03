@@ -160,12 +160,17 @@ public sealed class ManagedTransferUploadEndpointTests(ContainerTestEnvironment 
     {
         const int chunkSize = 64 * 1024;
         const int totalBytes = 2 * chunkSize + 17;
+        const long configuredRate = 3L * 1024 * 1024;
         var storage = Directory.CreateTempSubdirectory("contexthub-upload-status-");
         try
         {
             await using var factory = environment.GetFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
             {
-                services.PostConfigure<ManagedTransferOptions>(options => options.ChunkBytes = chunkSize);
+                services.PostConfigure<ManagedTransferOptions>(options =>
+                {
+                    options.ChunkBytes = chunkSize;
+                    options.MaxBytesPerSecond = configuredRate;
+                });
                 services.PostConfigure<ManagedObjectStorageOptions>(options =>
                 {
                     options.Enabled = true;
@@ -185,6 +190,7 @@ public sealed class ManagedTransferUploadEndpointTests(ContainerTestEnvironment 
                 new CreateManagedUploadRequest(project, payload.Length, "test", "create"));
             created.StatusCode.Should().Be(HttpStatusCode.OK);
             var session = (await created.Content.ReadFromJsonAsync<ManagedTransferSessionResult>())!;
+            session.MaxBytesPerSecond.Should().Be(configuredRate);
             using var invalid = await GetStatusAsync(client, session, "?limit=129");
             invalid.StatusCode.Should().Be(HttpStatusCode.BadRequest);
             using var missingRevision = await GetStatusAsync(client, session, "?afterChunkIndex=0");

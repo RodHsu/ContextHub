@@ -1,0 +1,5 @@
+js-sha256 0.11.1
+Source: https://github.com/emn178/js-sha256
+Package: https://registry.npmjs.org/js-sha256/-/js-sha256-0.11.1.tgz
+Integrity: sha512-o6WSo/LUvY2uC4j7mO50a2ms7E/EAdbP0swigLV+nzHKTTaYnaLIWJ02VdXrsJX0vGedDESQnLsOekr94ryfjg==
+Files: package/src/sha256.js, package/LICENSE.txt
