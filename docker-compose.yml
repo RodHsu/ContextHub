@@ -72,6 +72,9 @@ x-chatgpt-gateway-config: &chatgpt-gateway-config
 x-managed-storage-config: &managed-storage-config
   ManagedStorage__Enabled: ${MANAGED_STORAGE_ENABLED:-false}
   ManagedStorage__RootPath: /var/lib/contexthub-managed-objects
+  ManagedFileScanPolicy__Enabled: ${MANAGED_FILE_SCAN_POLICY_ENABLED:-false}
+  ManagedFileScanPolicy__ScannerSetVersion: ${MANAGED_FILE_SCAN_POLICY_SCANNER_SET_VERSION:-}
+  ManagedFileScanPolicy__SecurityPolicyVersion: ${MANAGED_FILE_SCAN_POLICY_VERSION:-}
   ManagedFileKeyAuthority__CurrentKeyId: ${MANAGED_FILE_KEK_CURRENT_ID:-}
   ManagedFileKeyAuthority__Keys__v1: ${MANAGED_FILE_KEK_V1_BASE64:-}
   ManagedFileKeyAuthority__Keys__v2: ${MANAGED_FILE_KEK_V2_BASE64:-}

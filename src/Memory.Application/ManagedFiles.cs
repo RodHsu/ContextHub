@@ -164,7 +164,8 @@ public sealed class ManagedFileService(
     IRequestActorAccessor actorAccessor,
     IClock clock,
     IPlatformFoundationStore foundation,
-    IHighAssuranceApprovalVerifier approvalVerifier) : IManagedFileService
+    IHighAssuranceApprovalVerifier approvalVerifier,
+    IOptions<ManagedFileScanPolicyOptions>? scanPolicyOptions = null) : IManagedFileService
 {
     public Task<ManagedFileReuseReceipt> ConfirmReuseAsync(ConfirmManagedFileReuseRequest request, CancellationToken cancellationToken)
     {
@@ -583,10 +584,16 @@ public sealed class ManagedFileService(
             await dbContext.AcquireTransactionLockAsync($"file-security:{fileVersionId}", ct);
             var version = await LoadVersionAsync(fileVersionId, actor, ct);
             EnsureFileSecurityScope(version, actor);
+            var configuredPolicy = scanPolicyOptions?.Value;
+            var currentPolicy = configuredPolicy is { Enabled: true } ? configuredPolicy : null;
+            if (currentPolicy is not null && !currentPolicy.IsValid())
+                throw new FileSecurityAssessmentConflictException("The managed file scan policy is incomplete.");
+
             var isQuarantineRescan = version.Classification == FileClassification.Quarantined &&
                                      version.Lifecycle == FileVersionLifecycle.Quarantined && version.NeedsRescan;
             if ((assessment.ExpectedClassificationRevision is long expectedRevision && expectedRevision != version.ClassificationRevision) ||
-                (isQuarantineRescan && !assessment.ExpectedClassificationRevision.HasValue))
+                ((isQuarantineRescan || (currentPolicy is not null && version.Lifecycle == FileVersionLifecycle.NeedsRescan)) &&
+                    !assessment.ExpectedClassificationRevision.HasValue))
             {
                 throw new FileClassificationConflictException();
             }
@@ -594,9 +601,13 @@ public sealed class ManagedFileService(
                 throw new FileSecurityAssessmentConflictException("The current quarantine rescan requires recorded approval.");
             var now = clock.UtcNow;
             var (scannerSetVersion, policyVersion, findings, completedRules) = ReadAssessmentInput(assessment);
+            if (!isQuarantineRescan && currentPolicy is not null &&
+                (scannerSetVersion != currentPolicy.ScannerSetVersion || policyVersion != currentPolicy.SecurityPolicyVersion))
+                throw new FileSecurityAssessmentConflictException("The assessment must match the current scanner and security policy.");
+
             if (isQuarantineRescan && (!assessment.ScannerAvailable || !assessment.ParserSupported ||
-                !string.Equals(version.ScannerSetVersion, scannerSetVersion, StringComparison.Ordinal) ||
-                !string.Equals(version.SecurityPolicyVersion, policyVersion, StringComparison.Ordinal)))
+                scannerSetVersion != (currentPolicy?.ScannerSetVersion ?? version.ScannerSetVersion) ||
+                policyVersion != (currentPolicy?.SecurityPolicyVersion ?? version.SecurityPolicyVersion)))
             {
                 await RecordAccessAsync(version, actor, FileOperation.SecurityRescan, "quarantine-rescan", false, "CurrentCompleteScanRequired", ct);
                 return version;

@@ -55,6 +55,10 @@ public static class DependencyInjection
         services.Configure<ManagedObjectStorageOptions>(configuration.GetSection(ManagedObjectStorageOptions.SectionName));
         services.Configure<ManagedFileKeyAuthorityOptions>(configuration.GetSection(ManagedFileKeyAuthorityOptions.SectionName));
         services.Configure<ManagedTransferOptions>(configuration.GetSection(ManagedTransferOptions.SectionName));
+        services.AddOptions<ManagedFileScanPolicyOptions>()
+            .Bind(configuration.GetSection(ManagedFileScanPolicyOptions.SectionName))
+            .Validate(options => options.IsValid(), "An enabled file scan policy requires both version identifiers and a batch size of 1–256.")
+            .ValidateOnStart();
         services.Configure<SecretManagementOptions>(configuration.GetSection(SecretManagementOptions.SectionName));
         services.Configure<StepUpAuthenticationOptions>(configuration.GetSection(StepUpAuthenticationOptions.SectionName));
         services.Configure<SecretKeyAuthorityOptions>(configuration.GetSection(SecretKeyAuthorityOptions.SectionName));
@@ -124,6 +128,7 @@ public static class DependencyInjection
             services.AddSingleton<IManagedCiphertextAuditStateStore, ManagedCiphertextAuditStateStore>();
             services.AddHostedService<ManagedCiphertextAuditHostedService>();
             services.AddHostedService<ManagedFileReconciliationHostedService>();
+            services.AddHostedService<ManagedFileScanPolicyHostedService>();
             services.AddHostedService<CanonicalTagReconciliationHostedService>();
             services.AddHostedService<SecretReconciliationHostedService>();
         }

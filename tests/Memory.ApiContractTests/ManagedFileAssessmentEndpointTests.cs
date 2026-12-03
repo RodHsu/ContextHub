@@ -8,8 +8,10 @@ using Memory.Application;
 using Memory.Domain;
 using Memory.Infrastructure;
 using Memory.Tests.Shared;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Memory.ApiContractTests;
 
@@ -53,16 +55,16 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
                 CreatedAt = now,
                 UpdatedAt = now
             });
-            allowed = await SeedVersionAsync(project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
-            scannerUnavailable = await SeedVersionAsync(project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
-            parserUnsupported = await SeedVersionAsync(project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
-            forbidden = await SeedVersionAsync(otherProject, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
-            deletedAsset = await SeedVersionAsync(project, FileAssetState.LogicalDeleted, FileVersionLifecycle.IntegrityVerified);
-            deletedVersion = await SeedVersionAsync(project, FileAssetState.Active, FileVersionLifecycle.LogicalDeleted);
+            allowed = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
+            scannerUnavailable = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
+            parserUnsupported = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
+            forbidden = await SeedVersionAsync(db, actor, now, otherProject, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
+            deletedAsset = await SeedVersionAsync(db, actor, now, project, FileAssetState.LogicalDeleted, FileVersionLifecycle.IntegrityVerified);
+            deletedVersion = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.LogicalDeleted);
 
-            quarantineWithoutApproval = await SeedVersionAsync(project, FileAssetState.Active, FileVersionLifecycle.Quarantined);
-            approvedQuarantine = await SeedVersionAsync(project, FileAssetState.Active, FileVersionLifecycle.Quarantined);
-            previouslyAssessedVersion = await SeedVersionAsync(project, FileAssetState.Active, FileVersionLifecycle.Ready, previouslyAssessed: true);
+            quarantineWithoutApproval = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.Quarantined);
+            approvedQuarantine = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.Quarantined);
+            previouslyAssessedVersion = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.Ready, previouslyAssessed: true);
             var approved = await db.FileVersions.AsNoTracking().SingleAsync(row => row.Id == approvedQuarantine);
             db.FileAccessEvents.Add(new FileAccessEvent
             {
@@ -82,65 +84,6 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
             var security = seed.ServiceProvider.GetRequiredService<ITenantSecurityService>();
             memoryOnlyToken = (await security.CreateTokenAsync(new(actor.TenantId, actor.Id, "Synthetic metadata-only token",
                 Scopes: [SecurityScopes.MemoryRead], AllowedProjectIds: [project]), default)).PlainToken;
-
-            async Task<Guid> SeedVersionAsync(string projectId, FileAssetState assetState, FileVersionLifecycle lifecycle, bool previouslyAssessed = false)
-            {
-                var file = new FileAsset
-                {
-                    TenantId = actor.TenantId,
-                    OwnerUserId = actor.Id,
-                    ProjectId = projectId,
-                    LogicalFileName = "fixture.txt",
-                    NormalizedFileName = "fixture.txt",
-                    State = assetState,
-                    CreatedByActorId = actor.Id.ToString("D"),
-                    CreatedAt = now,
-                    UpdatedAt = now,
-                    DeletedAt = assetState == FileAssetState.LogicalDeleted ? now : null
-                };
-                var managedObject = new ManagedObject
-                {
-                    TenantId = actor.TenantId,
-                    OwnerUserId = actor.Id,
-                    ProjectId = projectId,
-                    State = ManagedObjectState.Ready,
-                    StorageId = RandomNumberGenerator.GetHexString(64, lowercase: true),
-                    PlaintextLength = 10,
-                    ChunkSize = 65536,
-                    ChunkCount = 1,
-                    KeyId = "test-key",
-                    WrappedDek = new byte[32],
-                    WrapNonce = new byte[12],
-                    WrapTag = new byte[16],
-                    PlaintextSha256 = new string('b', 64),
-                    StagedUntil = now.AddHours(1),
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
-                db.FileAssets.Add(file);
-                db.ManagedObjects.Add(managedObject);
-                await db.SaveChangesAsync();
-                var version = new FileVersion
-                {
-                    FileAssetId = file.Id,
-                    ManagedObjectId = managedObject.Id,
-                    VersionNumber = 1,
-                    ContentSha256 = managedObject.PlaintextSha256,
-                    ContentType = "text/plain",
-                    DeduplicationScopeKey = RandomNumberGenerator.GetHexString(64, lowercase: true),
-                    Lifecycle = lifecycle,
-                    Classification = lifecycle == FileVersionLifecycle.Quarantined ? FileClassification.Quarantined : FileClassification.Restricted,
-                    NeedsRescan = !previouslyAssessed,
-                    LastScanAt = previouslyAssessed ? now : null,
-                    ScannerSetVersion = "fixture-scanner",
-                    SecurityPolicyVersion = "fixture-policy",
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
-                db.FileVersions.Add(version);
-                await db.SaveChangesAsync();
-                return version.Id;
-            }
         }
 
         using var client = factory.CreateClient();
@@ -307,6 +250,189 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
             problem.GetProperty("code").GetString().Should().Be(expectedCode);
             problem.GetRawText().Should().NotContain(versionId.ToString("D")).And.NotContain("synthetic-private-assessment");
         }
+    }
+
+    [DockerRequiredFact]
+    public async Task Approved_quarantine_rescan_requires_current_policy_and_complete_rule_coverage()
+    {
+        const string oldScanner = "fixture-scanner";
+        const string oldPolicy = "fixture-policy";
+        const string activeScanner = "active-fixture-scanner";
+        const string activePolicy = "active-fixture-policy";
+        const string oldRule = "synthetic-prior-rule";
+        const string approval = "synthetic-quarantine-approval";
+        const long initialRevision = 1;
+        const long approvedRevision = initialRevision + 1;
+        var project = $"quarantine-policy-{Guid.NewGuid():N}";
+        var fixture = environment.GetFactory();
+        await using var seed = fixture.Services.CreateAsyncScope();
+        var db = seed.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var owner = await db.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin");
+        var token = await seed.ServiceProvider.GetRequiredService<ITenantSecurityService>().CreateTokenAsync(
+            new(owner.TenantId, owner.Id, "Synthetic quarantine policy test",
+                Scopes: [SecurityScopes.SecurityManage], AllowedProjectIds: [project]), default);
+        var now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var id = await SeedVersionAsync(db, owner, now, project, FileAssetState.Active,
+            FileVersionLifecycle.Quarantined, previouslyAssessed: true);
+        db.FileSecurityFindings.Add(new FileSecurityFinding
+        {
+            FileVersionId = id,
+            ScannerRuleId = oldRule,
+            Category = SecurityFindingCategory.PolicyViolation,
+            Severity = SecurityFindingSeverity.High,
+            Confidence = 1m,
+            ScannerVersion = oldScanner,
+            DetectedAt = now,
+            Disposition = SecurityFindingDisposition.Confirmed,
+            EvidenceHash = new string('e', 64),
+            RedactedEvidence = "Synthetic historical policy finding"
+        });
+        await db.SaveChangesAsync();
+
+        using var enabled = fixture.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.PostConfigure<ManagedFileScanPolicyOptions>(options =>
+            {
+                options.Enabled = true;
+                options.ScannerSetVersion = activeScanner;
+                options.SecurityPolicyVersion = activePolicy;
+                options.BatchSize = 10;
+            });
+            services.RemoveAll<IHighAssuranceApprovalVerifier>();
+            services.AddSingleton<IHighAssuranceApprovalVerifier>(new FixtureQuarantineApproval(
+                owner.Id.ToString("D"), approval, $"quarantine-release:{id:D}:1"));
+        }));
+        using var client = enabled.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
+        using var release = await client.PostAsJsonAsync($"/api/files/{id:D}/quarantine-release", new
+        {
+            reason = "Synthetic policy refresh review",
+            externalApprovalReference = approval,
+            expectedClassificationRevision = initialRevision
+        });
+        release.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await release.Content.ReadFromJsonAsync<QuarantineReleaseResult>()).Should()
+            .Be(new QuarantineReleaseResult(true, false, approvedRevision, FileVersionLifecycle.Quarantined));
+
+        var current = new FileSecurityAssessment(true, true, activeScanner, activePolicy, [],
+            ExpectedClassificationRevision: approvedRevision, CompletedScannerRuleIds: [oldRule]);
+        using var staleRevision = await client.PostAsJsonAsync(AssessmentPath(id),
+            current with { ExpectedClassificationRevision = initialRevision });
+        staleRevision.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        var conflict = await staleRevision.Content.ReadFromJsonAsync<JsonElement>();
+        conflict.GetProperty("code").GetString().Should().Be("FileClassificationConflict");
+
+        await AssertHeldAsync(current with { ScannerSetVersion = oldScanner, SecurityPolicyVersion = oldPolicy });
+        await AssertHeldAsync(current with { CompletedScannerRuleIds = ["synthetic-unrelated-rule"] });
+
+        using var success = await client.PostAsJsonAsync(AssessmentPath(id), current);
+        success.StatusCode.Should().Be(HttpStatusCode.OK);
+        var accepted = await db.FileVersions.AsNoTracking().SingleAsync(row => row.Id == id);
+        accepted.Lifecycle.Should().Be(FileVersionLifecycle.Ready);
+        accepted.Classification.Should().Be(FileClassification.Normal);
+        accepted.ClassificationRevision.Should().Be(approvedRevision + 1);
+        accepted.NeedsRescan.Should().BeFalse();
+        accepted.ScannerSetVersion.Should().Be(activeScanner);
+        accepted.SecurityPolicyVersion.Should().Be(activePolicy);
+        (await db.FileSecurityFindings.AsNoTracking().SingleAsync(row => row.FileVersionId == id))
+            .Disposition.Should().Be(SecurityFindingDisposition.Resolved);
+
+        var events = await db.FileAccessEvents.AsNoTracking().Where(row => row.FileVersionId == id).ToArrayAsync();
+        events.Should().HaveCount(4);
+        events.Should().ContainSingle(row => row.Operation == FileOperation.SecurityRelease && row.Allowed &&
+            row.ReasonCode == "ExternalApprovalVerifiedRescanRequired:2");
+        events.Should().ContainSingle(row => row.Operation == FileOperation.SecurityRescan && !row.Allowed &&
+            row.ReasonCode == "CurrentCompleteScanRequired");
+        events.Should().ContainSingle(row => row.Operation == FileOperation.SecurityRescan && !row.Allowed &&
+            row.ReasonCode == "ScannerRuleCoverageRequired");
+        events.Should().ContainSingle(row => row.Operation == FileOperation.SecurityRescan && row.Allowed &&
+            row.ReasonCode == "QuarantineClearedAfterVerifiedRescan");
+
+        async Task AssertHeldAsync(FileSecurityAssessment report)
+        {
+            using var response = await client.PostAsJsonAsync(AssessmentPath(id), report);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            var held = await db.FileVersions.AsNoTracking().SingleAsync(row => row.Id == id);
+            held.Lifecycle.Should().Be(FileVersionLifecycle.Quarantined);
+            held.Classification.Should().Be(FileClassification.Quarantined);
+            held.ClassificationRevision.Should().Be(approvedRevision);
+            held.NeedsRescan.Should().BeTrue();
+            held.LastScanAt.Should().Be(now);
+            held.ScannerSetVersion.Should().Be(oldScanner);
+            held.SecurityPolicyVersion.Should().Be(oldPolicy);
+            (await db.FileSecurityFindings.AsNoTracking().SingleAsync(row => row.FileVersionId == id))
+                .Disposition.Should().Be(SecurityFindingDisposition.Confirmed);
+        }
+    }
+
+    private sealed class FixtureQuarantineApproval(string actor, string reference, string expectedPurpose)
+        : IHighAssuranceApprovalVerifier
+    {
+        public Task<bool> VerifyAsync(string callerActorId, string approvalReference, string purpose, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(callerActorId == actor && approvalReference == reference && purpose == expectedPurpose);
+        }
+    }
+
+    private static async Task<Guid> SeedVersionAsync(MemoryDbContext db, TenantUser actor, DateTimeOffset now,
+        string projectId, FileAssetState assetState, FileVersionLifecycle lifecycle, bool previouslyAssessed = false)
+    {
+        var file = new FileAsset
+        {
+            TenantId = actor.TenantId,
+            OwnerUserId = actor.Id,
+            ProjectId = projectId,
+            LogicalFileName = "fixture.txt",
+            NormalizedFileName = "fixture.txt",
+            State = assetState,
+            CreatedByActorId = actor.Id.ToString("D"),
+            CreatedAt = now,
+            UpdatedAt = now,
+            DeletedAt = assetState == FileAssetState.LogicalDeleted ? now : null
+        };
+        var managedObject = new ManagedObject
+        {
+            TenantId = actor.TenantId,
+            OwnerUserId = actor.Id,
+            ProjectId = projectId,
+            State = ManagedObjectState.Ready,
+            StorageId = RandomNumberGenerator.GetHexString(64, lowercase: true),
+            PlaintextLength = 10,
+            ChunkSize = 65536,
+            ChunkCount = 1,
+            KeyId = "test-key",
+            WrappedDek = new byte[32],
+            WrapNonce = new byte[12],
+            WrapTag = new byte[16],
+            PlaintextSha256 = new string('b', 64),
+            StagedUntil = now.AddHours(1),
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.FileAssets.Add(file);
+        db.ManagedObjects.Add(managedObject);
+        await db.SaveChangesAsync();
+        var version = new FileVersion
+        {
+            FileAssetId = file.Id,
+            ManagedObjectId = managedObject.Id,
+            VersionNumber = 1,
+            ContentSha256 = managedObject.PlaintextSha256,
+            ContentType = "text/plain",
+            DeduplicationScopeKey = RandomNumberGenerator.GetHexString(64, lowercase: true),
+            Lifecycle = lifecycle,
+            Classification = lifecycle == FileVersionLifecycle.Quarantined ? FileClassification.Quarantined : FileClassification.Restricted,
+            NeedsRescan = !previouslyAssessed,
+            LastScanAt = previouslyAssessed ? now : null,
+            ScannerSetVersion = "fixture-scanner",
+            SecurityPolicyVersion = "fixture-policy",
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.FileVersions.Add(version);
+        await db.SaveChangesAsync();
+        return version.Id;
     }
 
     private static string AssessmentPath(Guid versionId) => $"/api/files/{versionId:D}/security-assessments";
