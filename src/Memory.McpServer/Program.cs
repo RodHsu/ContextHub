@@ -294,6 +294,13 @@ dashboard.MapGet("/operations", async (string? projectId, IDashboardQueryService
     SetDataSource(httpContext, "authority+projection");
     return Results.Ok(result);
 });
+dashboard.MapGet("/operations/managed-file-usage", async (string? projectId, ManagedFileUsageService service, HttpContext httpContext, CancellationToken cancellationToken) =>
+{
+    var result = await service.GetAsync(projectId, cancellationToken);
+    httpContext.Response.Headers.CacheControl = "no-store";
+    SetDataSource(httpContext, "postgresql");
+    return Results.Ok(result);
+});
 
 var memories = app.MapGroup("/api/memories");
 memories.RequireAuthIfEnabled(requireAuthentication);
