@@ -44,7 +44,8 @@ public sealed class CacheMetricsBuffer : ICacheMetricsRecorder
             "search-final" or "working-context-final" or "semantic-hits" or "embedding-query" or "final-result"
                 or "query-compute" or "telemetry-write" or "server-request"
                 or CacheMetricKinds.OriginSearch or CacheMetricKinds.OriginContext
-                or CacheMetricKinds.OriginSemantic or CacheMetricKinds.OriginEmbedding => kind,
+                or CacheMetricKinds.OriginSemantic or CacheMetricKinds.OriginEmbedding
+                or CacheMetricKinds.EffectiveRightsReconciliation => kind,
             _ => "other"
         };
         trafficClass ??= CacheMetricsTrafficScope.Current;

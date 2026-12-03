@@ -11,6 +11,8 @@
 .cache-summary-grid, .cache-series-grid, .cache-graph-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .75rem; }
 .cache-summary-card, .cache-series-card, .cache-graph-grid > div { min-width: 0; display: flex; flex-direction: column; gap: .4rem; padding: .85rem; border: 1px solid var(--border, #727b8c50); border-radius: .65rem; overflow-wrap: anywhere; }
 .cache-summary-card > strong { font-size: 1.65rem; }
+.cache-reconciliation-grid { margin: 0; }
+.cache-reconciliation-grid dd { margin: 0; font-size: 1.65rem; font-weight: 650; }
 .cache-summary-card small, .cache-series-detail, .cache-series-heading span, .cache-graph-grid small { font-size: .8rem; color: var(--text-muted); line-height: 1.5; }
 .cache-series-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem; }
 .cache-series-rate { font-size: 1.3rem; font-weight: 650; }
@@ -22,6 +24,6 @@
 .cache-instance-table { width: 100%; font-size: .8rem; border-collapse: collapse; }
 .cache-instance-table th, .cache-instance-table td { white-space: nowrap; padding: .7rem; text-align: left; border-bottom: 1px solid var(--border, #727b8c50); }
 .cache-instance-table th:first-child { position: sticky; left: 0; background: var(--surface, #172131); z-index: 1; }
-.cache-graph-section { margin-top: 1rem; border-top: 1px solid var(--border, #727b8c50); padding-top: .65rem; }
-.cache-graph-section h3 { margin: 0 0 .65rem; font-size: 1rem; }
+.cache-refresh-section { margin-top: 1rem; border-top: 1px solid var(--border, #727b8c50); padding-top: .65rem; }
+.cache-refresh-section h3 { margin: 0 0 .65rem; font-size: 1rem; }
 @media (max-width: 600px) { .cache-telemetry-heading { gap: .4rem; } .cache-periods { width: 100%; } }

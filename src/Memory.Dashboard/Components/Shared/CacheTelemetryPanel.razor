@@ -55,7 +55,7 @@
             <p class="cache-telemetry-note">可用觀測起點 <ClientLocalTime Value="coverageStart" />；所選期間超出觀測歷史時，只顯示已有資料。</p>
         }
         <div class="cache-series-grid">
-            @foreach (var series in _metrics.Series.Where(x => !IsLatency(x.Kind) && !CacheMetricKinds.IsOrigin(x.Kind)).OrderBy(x => x.TrafficClass).ThenBy(x => x.Kind))
+            @foreach (var series in _metrics.Series.Where(x => !IsLatency(x.Kind) && !CacheMetricKinds.IsOrigin(x.Kind) && x.Kind != CacheMetricKinds.EffectiveRightsReconciliation).OrderBy(x => x.TrafficClass).ThenBy(x => x.Kind))
             {
                 <article class="cache-series-card">
                     <div class="cache-series-heading"><strong>@CacheTelemetryPresentation.Kind(series.Kind)</strong><span>@CacheTelemetryPresentation.Traffic(series.TrafficClass)</span></div>
@@ -116,7 +116,33 @@
             </div>
         </details>
     }
-    <div class="cache-graph-section">
+    <section class="cache-refresh-section" data-testid="rights-reconciliation">
+        <h3>有效權限快取對帳</h3>
+        @if (_metrics is { Supported: true } metrics &&
+            metrics.Series.FirstOrDefault(x => x.Kind == CacheMetricKinds.EffectiveRightsReconciliation && x.TrafficClass == "application") is { } reconciliation)
+        {
+            <dl class="cache-summary-grid cache-reconciliation-grid">
+                <div class="cache-summary-card">
+                    <dt>權威查詢成功</dt>
+                    <dd>@DashboardFormatting.Integer(reconciliation.Observations)</dd>
+                </div>
+                <div class="cache-summary-card">
+                    <dt>對帳查詢失敗</dt>
+                    <dd>@DashboardFormatting.Integer(reconciliation.Errors)</dd>
+                </div>
+                <div class="cache-summary-card">
+                    <dt>空快取略過</dt>
+                    <dd>@DashboardFormatting.Integer(reconciliation.Bypasses)</dd>
+                </div>
+            </dl>
+            <p class="cache-telemetry-note">以批次計數，包含所選期間已落盤的完整分鐘，覆蓋範圍限於已觀測副本。</p>
+        }
+        else
+        {
+            <p class="cache-telemetry-note">@(_loading ? "正在載入對帳統計…" : "對帳狀態未知，目前期間沒有可用樣本。")</p>
+        }
+    </section>
+    <div class="cache-graph-section cache-refresh-section">
         <h3>圖譜刷新</h3>
         @if (_graphError is not null)
         {
@@ -204,6 +230,13 @@
             {
                 var metrics = await ApiClient.GetCacheMetricsAsync(period, token);
                 if (generation != _generation) return;
+                if (metrics is not null && metrics.Period != period)
+                {
+                    _metrics = null;
+                    _metricsError = "期間統計的回應期間不符，請稍後刷新。";
+                    return;
+                }
+
                 _metrics = metrics;
                 _metricsError = null;
             }

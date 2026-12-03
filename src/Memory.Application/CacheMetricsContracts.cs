@@ -8,6 +8,7 @@ public static class CacheMetricKinds
     public const string OriginContext = "origin-context";
     public const string OriginSemantic = "origin-semantic";
     public const string OriginEmbedding = "origin-embedding";
+    public const string EffectiveRightsReconciliation = "effective-rights-reconciliation";
 
     public static bool IsOrigin(string kind)
         => kind is OriginSearch or OriginContext or OriginSemantic or OriginEmbedding;

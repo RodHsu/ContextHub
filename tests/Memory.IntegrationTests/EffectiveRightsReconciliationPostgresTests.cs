@@ -5,6 +5,7 @@ using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Memory.IntegrationTests;
 
@@ -55,6 +56,22 @@ public sealed class EffectiveRightsReconciliationPostgresTests(ContainerTestEnvi
         results[differentOwner].Should().Be(new SecurityRevisionVector(0, 0, 0, 0));
         results[differentTenant].Should().Be(new SecurityRevisionVector(0, 0, 0, 0));
         results[missing].Should().Be(new SecurityRevisionVector(0, 0, 0, 0));
+
+        var evaluator = new EffectiveRightsEvaluator();
+        var cached = new EffectiveRightsRequest(child, principal, ["metadata"], [], [], new(0, 0, 0, 0))
+        {
+            AuthorityScope = new(owner.TenantId, owner.Id)
+        };
+        var stale = evaluator.Evaluate(cached);
+        var metrics = new CacheMetricsBuffer(TimeProvider.System);
+        using var reconciler = new EffectiveRightsReconciliationHostedService(evaluator,
+            environment.GetFactory().Services.GetRequiredService<IServiceScopeFactory>(),
+            TimeProvider.System, metrics, NullLogger<EffectiveRightsReconciliationHostedService>.Instance);
+        await reconciler.ReconcileAsync(default);
+        evaluator.Evaluate(cached).Should().NotBeSameAs(stale);
+        metrics.Snapshot().Should().ContainSingle().Which.Should().Match<CacheMetricBucket>(row =>
+            row.Kind == CacheMetricKinds.EffectiveRightsReconciliation && row.TrafficClass == "application" &&
+            row.Observations == 1 && row.Errors == 0 && row.Bypasses == 0);
 
         ProjectHierarchy Edge(string parent, string project, bool inheritable) => new()
         {

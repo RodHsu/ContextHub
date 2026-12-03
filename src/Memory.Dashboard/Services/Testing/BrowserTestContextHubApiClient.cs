@@ -51,6 +51,9 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
 
     public Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken)
     {
+        if (period == "30D" && QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query).ContainsKey("cachePeriodMismatchFixture"))
+            period = "24H";
+
         var now = DateTimeOffset.UtcNow;
         var days = period switch { "3D" => 3, "7D" => 7, "14D" => 14, "30D" => 30, _ => 1 };
         IReadOnlyList<CacheMetricsSeriesResult> series = Profile == DashboardBrowserTestProfile.Empty ? [] :
@@ -61,6 +64,7 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
             new("working-context-final", "application", 3, 197, 197, 0, 0, 1, 0),
             new("semantic-hits", "application", 180, 20, 20, 0, 0, 0, 0),
             new("embedding-query", "application", 198, 2, 2, 0, 0, 0, 0),
+            new(CacheMetricKinds.EffectiveRightsReconciliation, "application", 0, 0, 0, 4 * days, 2 * days, 0, 0, 12 * days),
             new(CacheMetricKinds.OriginSearch, "interactive", 0, 0, 0, 0, 0, 0, 0, 42),
             new("query-compute", "interactive", 0, 0, 0, 0, 0, 0, 4000, 200),
             new("telemetry-write", "interactive", 0, 0, 0, 0, 0, 0, 1600, 200),

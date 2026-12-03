@@ -10,6 +10,7 @@ internal sealed class EffectiveRightsReconciliationHostedService(
     IEffectiveRightsEvaluator evaluator,
     IServiceScopeFactory scopeFactory,
     TimeProvider timeProvider,
+    ICacheMetricsRecorder metrics,
     ILogger<EffectiveRightsReconciliationHostedService> logger) : BackgroundService
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
@@ -37,21 +38,35 @@ internal sealed class EffectiveRightsReconciliationHostedService(
         }
     }
 
-    private Task ReconcileAsync(CancellationToken stoppingToken)
+    internal async Task ReconcileAsync(CancellationToken stoppingToken)
     {
         if (evaluator is not EffectiveRightsEvaluator cache)
-            return Task.CompletedTask;
+            return;
 
-        return cache.ReconcileCacheBatchAsync(async (scopes, cancellationToken) =>
+        var queried = false;
+        try
         {
-            using var timeout = new CancellationTokenSource(BatchTimeout, timeProvider);
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-            await using var scope = scopeFactory.CreateAsyncScope();
-            var context = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
-            context.Database.SetCommandTimeout(QueryTimeout);
-            var revisions = await context.ReadEffectiveRightsRevisionsAsync(scopes, deadline.Token);
-            deadline.Token.ThrowIfCancellationRequested();
-            return revisions;
-        }, stoppingToken);
+            await cache.ReconcileCacheBatchAsync(async (scopes, cancellationToken) =>
+            {
+                using var timeout = new CancellationTokenSource(BatchTimeout, timeProvider);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+                await using var scope = scopeFactory.CreateAsyncScope();
+                var context = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+                context.Database.SetCommandTimeout(QueryTimeout);
+                var revisions = await context.ReadEffectiveRightsRevisionsAsync(scopes, deadline.Token);
+                deadline.Token.ThrowIfCancellationRequested();
+                queried = true;
+                return revisions;
+            }, stoppingToken);
+        }
+        catch (Exception) when (!stoppingToken.IsCancellationRequested)
+        {
+            metrics.Record(CacheMetricKinds.EffectiveRightsReconciliation, CacheMetricOutcome.Error, "application");
+            throw;
+        }
+
+        stoppingToken.ThrowIfCancellationRequested();
+        metrics.Record(CacheMetricKinds.EffectiveRightsReconciliation,
+            queried ? CacheMetricOutcome.Observation : CacheMetricOutcome.Bypass, "application");
     }
 }

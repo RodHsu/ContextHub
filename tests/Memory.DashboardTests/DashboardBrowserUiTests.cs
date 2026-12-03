@@ -9,6 +9,7 @@ using System.Text.Json;
 using FluentAssertions;
 using Microsoft.Playwright;
 using Xunit.Abstractions;
+using static Microsoft.Playwright.Assertions;
 
 namespace Memory.DashboardTests;
 
@@ -177,6 +178,11 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
             (await panel.InnerTextAsync()).Should().Contain("圖譜");
             var originLoad = panel.Locator("[data-testid='cache-origin-load']");
             (await originLoad.InnerTextAsync()).Should().Contain("搜尋回源").And.Contain("42");
+            var reconciliation = panel.GetByTestId("rights-reconciliation");
+            await Expect(reconciliation.GetByRole(AriaRole.Heading, new() { Name = "有效權限快取對帳" })).ToBeVisibleAsync();
+            await ExpectReconciliationAsync("12", "2", "4");
+            (await reconciliation.InnerTextAsync()).Should().Contain("已落盤的完整分鐘").And.Contain("已觀測副本");
+            (await panel.Locator(".cache-series-card").AllInnerTextsAsync()).Should().NotContain(x => x.Contains("effective-rights-reconciliation"));
             await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, $"{viewport.Name}-summary-150percent.png"), FullPage = true });
             foreach (var period in new[] { "24H", "3D", "7D", "14D", "30D" })
             {
@@ -188,6 +194,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
                 bounds!.Width.Should().BeGreaterThanOrEqualTo(44);
                 bounds.Height.Should().BeGreaterThanOrEqualTo(44);
             }
+            await ExpectReconciliationAsync("360", "60", "120");
             (await panel.InnerTextAsync()).Should().Contain("部分資料");
             await panel.Locator("summary").FocusAsync();
             await page.Keyboard.PressAsync("Enter");
@@ -201,7 +208,51 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
             await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, $"{viewport.Name}-graph-150percent.png"), FullPage = true });
             await originLoad.ScrollIntoViewIfNeededAsync();
             await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, $"{viewport.Name}-origin-150percent.png"), FullPage = true });
+
+            async Task ExpectReconciliationAsync(string succeeded, string failed, string idle)
+            {
+                await Expect(Count("權威查詢成功")).ToHaveTextAsync(succeeded);
+                await Expect(Count("對帳查詢失敗")).ToHaveTextAsync(failed);
+                await Expect(Count("空快取略過")).ToHaveTextAsync(idle);
+            }
+
+            ILocator Count(string label) => reconciliation.Locator(".cache-summary-card")
+                .Filter(new() { Has = page.GetByText(label, new() { Exact = true }) })
+                .Locator("dd");
         }
+    }
+
+    [Fact]
+    public async Task Cache_Telemetry_Should_Report_Unobserved_Rights_Reconciliation_As_Unknown()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new("cache-without-reconciliation", 390, 844));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/monitoring?uiProfile=empty");
+
+        var reconciliation = page.GetByTestId("rights-reconciliation");
+        await Expect(reconciliation.GetByText("對帳狀態未知，目前期間沒有可用樣本。")).ToBeVisibleAsync();
+        await Expect(reconciliation.Locator("dd")).ToHaveCountAsync(0);
+    }
+
+    [Fact]
+    public async Task Cache_Telemetry_Should_Not_Reuse_Rights_Reconciliation_From_A_Mismatched_Period()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new("cache-reconciliation-mismatched-period", 1366, 768));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/monitoring?cachePeriodMismatchFixture=true");
+
+        var panel = page.Locator(".cache-telemetry-panel");
+        var reconciliation = panel.GetByTestId("rights-reconciliation");
+        await Expect(reconciliation.Locator("dd")).ToHaveCountAsync(3);
+
+        var newPeriod = panel.GetByRole(AriaRole.Button, new() { Name = "30D", Exact = true });
+        await newPeriod.PressAsync("Enter");
+        await Expect(newPeriod).ToHaveAttributeAsync("aria-pressed", "true");
+        await Expect(panel.GetByRole(AriaRole.Status).GetByText("期間統計的回應期間不符，請稍後刷新。")).ToBeVisibleAsync();
+        await Expect(reconciliation.GetByText("對帳狀態未知，目前期間沒有可用樣本。")).ToBeVisibleAsync();
+        await Expect(reconciliation.Locator("dd")).ToHaveCountAsync(0);
     }
 
     [Fact]
