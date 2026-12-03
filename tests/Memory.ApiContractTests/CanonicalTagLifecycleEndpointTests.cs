@@ -24,7 +24,18 @@ public sealed class CanonicalTagLifecycleEndpointTests(ContainerTestEnvironment 
         var projectSpelling = seed.Project.ToUpperInvariant();
         var route = $"/api/canonical-tags/lifecycle?projectId={Uri.EscapeDataString(projectSpelling)}&includeReceipt=true";
         const string newName = "Verified release records";
-        var request = Rename(seed.Source, newName);
+        var review = await ReadPreviewAsync(first, projectSpelling, seed.Source);
+        review.Should().Be(new LifecyclePreview(seed.Source.Id, projectSpelling, seed.Source.CanonicalName, seed.Source.Revision, 1));
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var observed = await db.CanonicalTagDefinitions.AsNoTracking().SingleAsync(tag => tag.Id == seed.Source.Id);
+        observed.Revision.Should().Be(seed.Source.Revision);
+        observed.CanonicalName.Should().Be(seed.Source.CanonicalName);
+        (await db.CanonicalTagAliases.AnyAsync(row => row.DefinitionId == seed.Source.Id)).Should().BeFalse();
+        (await db.CanonicalTagGovernanceProposals.AnyAsync(row => row.SourceDefinitionId == seed.Source.Id)).Should().BeFalse();
+        await AssertBindingUnchangedAsync(db, seed.Binding);
+
+        var request = Confirm(Rename(seed.Source, newName), review.ActiveBindingCount);
 
         var responses = await Task.WhenAll(
             first.PostAsJsonAsync(route, request),
@@ -37,8 +48,6 @@ public sealed class CanonicalTagLifecycleEndpointTests(ContainerTestEnvironment 
         receipt.Should().Be(new LifecycleReceipt(receipt.AuditId, seed.Source.Id, projectSpelling, newName,
             CanonicalTagStatus.Active, seed.Source.Revision + 1));
 
-        using var scope = environment.GetFactory().Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
         var definition = await db.CanonicalTagDefinitions.AsNoTracking().SingleAsync(tag => tag.Id == seed.Source.Id);
         definition.CanonicalName.Should().Be(newName);
         definition.NormalizedName.Should().Be(CanonicalTagResolver.NormalizeTag(newName));
@@ -87,6 +96,8 @@ public sealed class CanonicalTagLifecycleEndpointTests(ContainerTestEnvironment 
         await AssertFailureAsync(inaccessibleTenant, HttpStatusCode.NotFound);
         using var forbidden = await readOnly.PostAsJsonAsync(Route(seed.Project), request);
         forbidden.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        using var forbiddenPreview = await readOnly.GetAsync(PreviewRoute(seed.Project, seed.Source));
+        forbiddenPreview.StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         using var canonicalCollision = await client.PostAsJsonAsync(Route(seed.Project), request with { Value = "EXISTING__topic" });
         await AssertFailureAsync(canonicalCollision, HttpStatusCode.Conflict, "CanonicalTagNameConflict");
@@ -95,6 +106,25 @@ public sealed class CanonicalTagLifecycleEndpointTests(ContainerTestEnvironment 
 
         using var scope = environment.GetFactory().Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var originalImpact = await ReadPreviewAsync(client, seed.Project, seed.Source);
+        originalImpact.ActiveBindingCount.Should().Be(1);
+        var concurrentBinding = new CanonicalTagBinding
+        {
+            TenantId = seed.ResourceOwner.TenantId,
+            OwnerUserId = seed.ResourceOwner.Id,
+            DefinitionId = seed.Source.Id,
+            ProjectId = seed.Project,
+            ResourceType = "File",
+            ResourceId = Guid.NewGuid().ToString("D"),
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        db.CanonicalTagBindings.Add(concurrentBinding);
+        await db.SaveChangesAsync();
+        using var changedImpact = await client.PostAsJsonAsync(Route(seed.Project), Confirm(request, originalImpact.ActiveBindingCount));
+        await AssertFailureAsync(changedImpact, HttpStatusCode.Conflict, "CanonicalTagImpactChanged");
+        var currentImpact = await ReadPreviewAsync(client, seed.Project, seed.Source);
+        currentImpact.Should().Be(originalImpact with { ActiveBindingCount = 2 });
+
         Guid[] definitionIds = [seed.Source.Id, seed.Collision.Id, seed.Outside.Id];
         var actual = await db.CanonicalTagDefinitions.AsNoTracking().Where(row => definitionIds.Contains(row.Id))
             .ToDictionaryAsync(row => row.Id);
@@ -118,7 +148,9 @@ public sealed class CanonicalTagLifecycleEndpointTests(ContainerTestEnvironment 
         var seed = await SeedAsync();
         using var client = await CreateClientAsync(seed.Admin, seed.Project, SecurityScopes.SecurityManage);
         var request = new CanonicalTagLifecycleRequest(seed.Source.Id, CanonicalTagGovernanceProposalKind.Deprecate, string.Empty, seed.Source.Revision);
-        using var applied = await client.PostAsJsonAsync(Route(seed.Project), request);
+        var review = await ReadPreviewAsync(client, seed.Project, seed.Source);
+        review.ActiveBindingCount.Should().Be(1);
+        using var applied = await client.PostAsJsonAsync(Route(seed.Project), Confirm(request, review.ActiveBindingCount));
         applied.StatusCode.Should().Be(HttpStatusCode.OK);
         AssertNoStore(applied);
         var receipt = await ReadReceiptAsync(applied);
@@ -154,6 +186,22 @@ public sealed class CanonicalTagLifecycleEndpointTests(ContainerTestEnvironment 
 
     private static string Route(string project, bool includeReceipt = true)
         => $"/api/canonical-tags/{Uri.EscapeDataString(project)}/lifecycle{(includeReceipt ? "?includeReceipt=true" : string.Empty)}";
+
+    private static string PreviewRoute(string project, CanonicalTagDefinition definition)
+        => $"/api/canonical-tags/lifecycle-preview?projectId={Uri.EscapeDataString(project)}&definitionId={definition.Id:D}&expectedRevision={definition.Revision}";
+
+    private static object Confirm(CanonicalTagLifecycleRequest request, int activeBindingCount)
+        => new { request.DefinitionId, request.Kind, request.Value, request.ExpectedRevision, ExpectedActiveBindings = activeBindingCount };
+
+    private static async Task<LifecyclePreview> ReadPreviewAsync(HttpClient client, string project, CanonicalTagDefinition definition)
+    {
+        using var response = await client.GetAsync(PreviewRoute(project, definition));
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        AssertNoStore(response);
+        var preview = await response.Content.ReadFromJsonAsync<LifecyclePreview>();
+        Assert.NotNull(preview);
+        return preview;
+    }
 
     private static async Task<LifecycleReceipt> ReadReceiptAsync(HttpResponseMessage response)
     {
@@ -283,6 +331,8 @@ public sealed class CanonicalTagLifecycleEndpointTests(ContainerTestEnvironment 
         CanonicalTagBinding Binding);
 
     private sealed record LifecycleReceipt(Guid AuditId, Guid DefinitionId, string ProjectId, string Name, CanonicalTagStatus Status, long Revision);
+
+    private sealed record LifecyclePreview(Guid DefinitionId, string ProjectId, string Name, long Revision, int ActiveBindingCount);
 
     private sealed class DockerRequiredFactAttribute : FactAttribute
     {
