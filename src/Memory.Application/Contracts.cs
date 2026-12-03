@@ -108,7 +108,8 @@ public sealed record MemorySearchRequest(
     IReadOnlyList<string>? IncludedProjectIds = null,
     MemoryQueryMode QueryMode = MemoryQueryMode.CurrentOnly,
     bool UseSummaryLayer = false,
-    RetrievalTelemetryContext? Telemetry = null);
+    RetrievalTelemetryContext? Telemetry = null,
+    string? CanonicalTag = null);
 
 public sealed record MemorySearchHit(
     Guid MemoryId,
@@ -748,7 +749,7 @@ public sealed record ChunkDraft(ChunkKind Kind, int Index, string Text, string M
 
 public sealed record ChunkSearchHit(Guid MemoryId, Guid ChunkId, decimal Score, string Excerpt);
 
-public sealed record MemorySearchScope(IReadOnlyList<string>? ProjectIds = null)
+public sealed record MemorySearchScope(IReadOnlyList<string>? ProjectIds = null, string? CanonicalTag = null)
 {
     public static MemorySearchScope Unscoped { get; } = new();
 

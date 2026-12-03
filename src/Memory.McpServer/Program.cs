@@ -456,6 +456,7 @@ memories.MapGet("/search", async (
     string? includedProjectIds,
     string? queryMode,
     bool? useSummaryLayer,
+    string? canonicalTag,
     IMemoryService service,
     CancellationToken cancellationToken) =>
 {
@@ -467,18 +468,29 @@ memories.MapGet("/search", async (
         });
     }
 
-    var result = await service.SearchAsync(
-        new MemorySearchRequest(
-            query,
-            limit ?? 10,
-            includeArchived ?? false,
-            ProjectContext.Normalize(projectId),
-            QueryParser.ParseProjectIds(includedProjectIds),
-            parsedQueryMode ?? MemoryQueryMode.CurrentOnly,
-            useSummaryLayer ?? false,
-            new RetrievalTelemetryContext("/api/memories/search", "rest", "dashboard memory search")),
-        cancellationToken);
-    return Results.Ok(result);
+    try
+    {
+        var result = await service.SearchAsync(
+            new MemorySearchRequest(
+                query,
+                limit ?? 10,
+                includeArchived ?? false,
+                ProjectContext.Normalize(projectId),
+                QueryParser.ParseProjectIds(includedProjectIds),
+                parsedQueryMode ?? MemoryQueryMode.CurrentOnly,
+                useSummaryLayer ?? false,
+                new RetrievalTelemetryContext("/api/memories/search", "rest", "dashboard memory search"),
+                canonicalTag),
+            cancellationToken);
+        return Results.Ok(result);
+    }
+    catch (ArgumentException ex) when (ex.ParamName == nameof(MemorySearchRequest.CanonicalTag))
+    {
+        return Results.ValidationProblem(new Dictionary<string, string[]>
+        {
+            ["canonicalTag"] = ["Provide one valid canonical tag name or alias."]
+        });
+    }
 });
 
 memories.MapGet("/{id:guid}", async (Guid id, IMemoryService service, CancellationToken cancellationToken) =>

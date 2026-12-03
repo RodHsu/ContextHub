@@ -759,48 +759,81 @@ public sealed class MemoryService(
         var stopwatch = Stopwatch.StartNew();
         var actor = actorAccessor.Current;
         EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+        var canonicalTag = NormalizeSearchCanonicalTag(request.CanonicalTag);
+        if (canonicalTag is not null) ActorAuthorization.EnsureAuthenticatedUser(actor);
         var allowedProjects = ProjectContext.ResolveSearchProjects(request.ProjectId, request.IncludedProjectIds, request.QueryMode, request.UseSummaryLayer);
         EnsureProjectsAllowed(actor, allowedProjects, write: false);
         using var cacheOperation = RedisCacheOperationScope.BeginOrJoin();
-        IReadOnlyList<string> archivedProjects = request.IncludeArchived
+        var includeArchived = canonicalTag is null && request.IncludeArchived;
+        IReadOnlyList<string> archivedProjects = includeArchived
             ? []
             : await projectInformationService.GetArchivedProjectIdsAsync(allowedProjects, cancellationToken);
-        var version = await cacheStore.GetVersionStampAsync(allowedProjects, actor, request.UseSummaryLayer, cancellationToken);
-        var cacheKey = RedisCacheKeyBuilder.Search(version, request, actor, allowedProjects, embeddingProvider.ModelKey);
-        var cached = await objectCache.GetAsync<IReadOnlyList<MemorySearchHit>>(cacheKey, "search-final", cancellationToken);
-        var cacheHit = cached.Hit;
-        if (cached.Hit && cached.Value is not null)
+        var retrievalProjects = canonicalTag is null
+            ? allowedProjects
+            : allowedProjects.Except(archivedProjects, ProjectContext.IdentityComparer).ToArray();
+        if (canonicalTag is not null && retrievalProjects.Count == 0) return [];
+
+        // Current tag bindings and redirects are consulted on each tagged search.
+        // Query embeddings are independent of both the selected tag and its lifecycle.
+        var version = canonicalTag is null
+            ? await cacheStore.GetVersionStampAsync(allowedProjects, actor, request.UseSummaryLayer, cancellationToken)
+            : null;
+        var cacheKey = version is null ? null : RedisCacheKeyBuilder.Search(version, request, actor, allowedProjects, embeddingProvider.ModelKey);
+        var versionStamp = version?.Value ?? string.Empty;
+        var cacheHit = false;
+        if (cacheKey is not null)
         {
-            await TryRecordSearchTelemetryAsync(request, cached.Value, cacheHit, stopwatch.Elapsed.TotalMilliseconds, true, string.Empty, "final", "search", version.Value, null, cancellationToken);
-            return cached.Value;
+            var cached = await objectCache.GetAsync<IReadOnlyList<MemorySearchHit>>(cacheKey, "search-final", cancellationToken);
+            cacheHit = cached.Hit;
+            if (cached.Hit && cached.Value is not null)
+            {
+                await TryRecordSearchTelemetryAsync(request, cached.Value, cacheHit, stopwatch.Elapsed.TotalMilliseconds, true, string.Empty, "final", "search", versionStamp, null, cancellationToken);
+                return cached.Value;
+            }
         }
 
         try
         {
             cacheMetrics?.Record(CacheMetricKinds.OriginSearch, CacheMetricOutcome.Observation);
-            var searchScope = new MemorySearchScope(allowedProjects);
+            var searchScope = new MemorySearchScope(retrievalProjects, canonicalTag);
             var keywordHits = await searchStore.SearchKeywordChunksAsync(request.Query, request.Limit * 4, searchScope, cancellationToken);
-            var semanticHits = await SearchSemanticHitsAsync(request.Query, request.Limit * 4, version, actor, allowedProjects, searchScope, cancellationToken);
+            var semanticHits = await SearchSemanticHitsAsync(request.Query, request.Limit * 4, version, actor, retrievalProjects, searchScope, cancellationToken);
 
             var itemIds = keywordHits.Select(x => x.MemoryId).Concat(semanticHits.Select(x => x.MemoryId)).Distinct().ToArray();
-            var items = await dbContext.MemoryItems
+            var candidates = dbContext.MemoryItems
                 .Where(x => itemIds.Contains(x.Id))
-                .Where(x => Memory.Application.ProjectContext.IdentityKeys(allowedProjects).Contains(Memory.Application.ProjectContext.IdentityKey(x.ProjectId)))
+                .Where(x => Memory.Application.ProjectContext.IdentityKeys(retrievalProjects).Contains(Memory.Application.ProjectContext.IdentityKey(x.ProjectId)))
                 .Where(x => archivedProjects.Count == 0 || !Memory.Application.ProjectContext.IdentityKeys(archivedProjects).Contains(Memory.Application.ProjectContext.IdentityKey(x.ProjectId)))
-                .Where(x => !actor.HasUser || (x.TenantId == actor.TenantId && (actor.IsServiceActor || x.OwnerUserId == actor.UserId)))
-                .ToDictionaryAsync(x => x.Id, cancellationToken);
-            var merged = HybridSearchComposer.Compose(keywordHits, semanticHits, items, request.Limit, request.IncludeArchived);
+                .Where(x => !actor.HasUser || (x.TenantId == actor.TenantId && (actor.IsServiceActor || x.OwnerUserId == actor.UserId)));
+            if (canonicalTag is not null)
+                candidates = candidates.Where(x => x.Status == MemoryStatus.Active && x.AuthorityState == MemoryAuthorityState.Current &&
+                    !x.IsReadOnly && x.Scope != MemoryScope.User && x.MemoryType != MemoryType.Preference &&
+                    x.ExternalKey != DurableMemoryGovernancePolicy.ProjectInformationExternalKey);
+            var items = await candidates.ToDictionaryAsync(x => x.Id, cancellationToken);
+            var merged = HybridSearchComposer.Compose(keywordHits, semanticHits, items, request.Limit, includeArchived);
             var diagnostics = SearchDiagnostics.From(keywordHits, semanticHits, itemIds.Length, items.Count);
 
-            await objectCache.SetAsync(cacheKey, "search-final", merged, cachePolicy.SearchTtl, cancellationToken);
-            await TryRecordSearchTelemetryAsync(request, merged, cacheHit, stopwatch.Elapsed.TotalMilliseconds, true, string.Empty, "origin", "search", version.Value, diagnostics, cancellationToken);
+            if (cacheKey is not null)
+                await objectCache.SetAsync(cacheKey, "search-final", merged, cachePolicy.SearchTtl, cancellationToken);
+            await TryRecordSearchTelemetryAsync(request, merged, cacheHit, stopwatch.Elapsed.TotalMilliseconds, true, string.Empty, "origin", "search", versionStamp, diagnostics, cancellationToken);
             return merged;
         }
         catch (Exception ex)
         {
-            await TryRecordSearchTelemetryAsync(request, [], cacheHit, stopwatch.Elapsed.TotalMilliseconds, false, ex.Message, "origin", "search", version.Value, null, cancellationToken);
+            await TryRecordSearchTelemetryAsync(request, [], cacheHit, stopwatch.Elapsed.TotalMilliseconds, false, ex.Message, "origin", "search", versionStamp, null, cancellationToken);
             throw;
         }
+    }
+
+    private static string? NormalizeSearchCanonicalTag(string? canonicalTag)
+    {
+        if (canonicalTag is null) return null;
+        if (canonicalTag.Length is 0 or > 100 || canonicalTag.Any(char.IsControl))
+            throw new ArgumentException("Provide one valid canonical tag name or alias.", nameof(MemorySearchRequest.CanonicalTag));
+        var term = CanonicalTagResolver.NormalizeTag(canonicalTag);
+        if (term.Length is 0 or > 100)
+            throw new ArgumentException("Provide one valid canonical tag name or alias.", nameof(MemorySearchRequest.CanonicalTag));
+        return term;
     }
 
     public async Task<WorkingContextResult> BuildWorkingContextAsync(WorkingContextRequest request, CancellationToken cancellationToken)
@@ -1090,23 +1123,25 @@ public sealed class MemoryService(
     private async Task<IReadOnlyList<ChunkSearchHit>> SearchSemanticHitsAsync(
         string query,
         int limit,
-        CacheVersionStamp version,
+        CacheVersionStamp? version,
         ContextHubRequestActor actor,
         IReadOnlyList<string> allowedProjects,
         MemorySearchScope searchScope,
         CancellationToken cancellationToken)
     {
-        var cacheKey = RedisCacheKeyBuilder.SemanticHits(version, embeddingProvider.ModelKey, query, limit, actor, allowedProjects);
-        var cached = await objectCache.GetAsync<IReadOnlyList<CachedChunkSearchHit>>(cacheKey, "semantic-hits", cancellationToken);
-        if (cached.Hit && cached.Value is not null)
+        var cacheKey = version is null ? null : RedisCacheKeyBuilder.SemanticHits(version, embeddingProvider.ModelKey, query, limit, actor, allowedProjects);
+        if (cacheKey is not null)
         {
-            return cached.Value.Select(x => x.ToSearchHit()).ToArray();
+            var cached = await objectCache.GetAsync<IReadOnlyList<CachedChunkSearchHit>>(cacheKey, "semantic-hits", cancellationToken);
+            if (cached.Hit && cached.Value is not null)
+                return cached.Value.Select(x => x.ToSearchHit()).ToArray();
         }
 
         var queryVector = await EmbedQueryAsync(query, cancellationToken);
         cacheMetrics?.Record(CacheMetricKinds.OriginSemantic, CacheMetricOutcome.Observation);
         var semanticHits = await searchStore.SearchVectorChunksAsync(queryVector, limit, searchScope, cancellationToken);
-        await objectCache.SetAsync(cacheKey, "semantic-hits", semanticHits.Select(x => x.ToCached()).ToArray(), cachePolicy.SemanticHitTtl, cancellationToken);
+        if (cacheKey is not null)
+            await objectCache.SetAsync(cacheKey, "semantic-hits", semanticHits.Select(x => x.ToCached()).ToArray(), cachePolicy.SemanticHitTtl, cancellationToken);
         return semanticHits;
     }
 

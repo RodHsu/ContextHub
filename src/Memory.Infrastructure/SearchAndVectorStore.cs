@@ -9,9 +9,66 @@ namespace Memory.Infrastructure;
 
 public sealed class NpgsqlSearchStore(NpgsqlDataSource dataSource, ILogger<NpgsqlSearchStore> logger, IRequestActorAccessor actorAccessor) : IHybridSearchStore, IVectorStore
 {
+    // UNION deduplicates definition identities, so redirect cycles terminate without producing an active target.
+    private const string CanonicalTagDefinitionsSql = """
+        WITH RECURSIVE matching_canonical_tags AS (
+            SELECT d.id, d.tenant_id, d.owner_user_id, public.project_identity_key(d.project_id) AS project_key,
+                   d.status, d.redirect_to_id
+            FROM canonical_tag_definitions d
+            WHERE d.status IN ('Active', 'Superseded')
+              AND (cardinality(@project_ids) = 0 OR public.project_identity_key(d.project_id) = ANY(@project_ids))
+              AND (@unscoped_actor OR (d.tenant_id = @tenant_id AND (@service_actor OR d.owner_user_id = @owner_user_id)))
+              AND (d.normalized_name = @canonical_tag OR EXISTS (
+                  SELECT 1
+                  FROM canonical_tag_aliases a
+                  WHERE a.definition_id = d.id
+                    AND a.normalized_alias = @canonical_tag
+                    AND a.tenant_id = d.tenant_id
+                    AND a.owner_user_id = d.owner_user_id
+                    AND public.project_identity_key(a.project_id) = public.project_identity_key(d.project_id)
+              ))
+            UNION
+            SELECT d.id, d.tenant_id, d.owner_user_id, previous.project_key, d.status, d.redirect_to_id
+            FROM matching_canonical_tags previous
+            JOIN canonical_tag_definitions d ON d.id = previous.redirect_to_id
+                AND d.tenant_id = previous.tenant_id
+                AND d.owner_user_id = previous.owner_user_id
+                AND public.project_identity_key(d.project_id) = previous.project_key
+            WHERE previous.status = 'Superseded'
+              AND d.status IN ('Active', 'Superseded')
+        )
+        """;
+
+    private const string CanonicalTagMemoryPredicateSql = """
+        AND i.status = 'Active'
+        AND i.version > 0
+        AND i.authority_state = 'Current'
+        AND NOT i.is_read_only
+        AND i.scope <> 'User'
+        AND i.memory_type <> 'Preference'
+        AND i.external_key <> 'system:project-information'
+        AND EXISTS (
+            SELECT 1
+            FROM matching_canonical_tags d
+            JOIN canonical_tag_bindings b ON b.definition_id = d.id
+                AND b.tenant_id = d.tenant_id
+                AND b.owner_user_id = d.owner_user_id
+                AND public.project_identity_key(b.project_id) = d.project_key
+            WHERE d.status = 'Active'
+              AND d.tenant_id = i.tenant_id
+              AND d.owner_user_id = i.owner_user_id
+              AND d.project_key = public.project_identity_key(i.project_id)
+              AND b.resource_type = 'Memory'
+              AND b.resource_id = i.id::text
+              AND b.status = 'Active'
+        )
+        """;
+
     public async Task<IReadOnlyList<ChunkSearchHit>> SearchKeywordChunksAsync(string query, int limit, MemorySearchScope scope, CancellationToken cancellationToken)
     {
-        const string sql = """
+        var tagged = scope.CanonicalTag is not null;
+        var sql = $"""
+            {(tagged ? CanonicalTagDefinitionsSql : string.Empty)}
             SELECT c.memory_item_id,
                    c.id,
                    ts_rank_cd(c.content_tsv, websearch_to_tsquery('simple', @query))::numeric AS score,
@@ -21,6 +78,7 @@ public sealed class NpgsqlSearchStore(NpgsqlDataSource dataSource, ILogger<Npgsq
             WHERE c.content_tsv @@ websearch_to_tsquery('simple', @query)
               AND (cardinality(@project_ids) = 0 OR public.project_identity_key(i.project_id) = ANY(@project_ids))
               AND (@unscoped_actor OR (i.tenant_id = @tenant_id AND (@service_actor OR i.owner_user_id = @owner_user_id)))
+            {(tagged ? CanonicalTagMemoryPredicateSql : string.Empty)}
             ORDER BY score DESC
             LIMIT @limit;
             """;
@@ -31,6 +89,7 @@ public sealed class NpgsqlSearchStore(NpgsqlDataSource dataSource, ILogger<Npgsq
         command.Parameters.Add(new NpgsqlParameter<int>("limit", limit));
         command.Parameters.Add(new NpgsqlParameter<string[]>("project_ids", ProjectContext.IdentityKeys(scope.NormalizedProjectIds)));
         AddActorScope(command, actorAccessor.Current);
+        AddCanonicalTag(command, scope.CanonicalTag);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -47,7 +106,11 @@ public sealed class NpgsqlSearchStore(NpgsqlDataSource dataSource, ILogger<Npgsq
 
     public async Task<IReadOnlyList<ChunkSearchHit>> SearchVectorChunksAsync(EmbeddingVector vector, int limit, MemorySearchScope scope, CancellationToken cancellationToken)
     {
-        const string sql = """
+        var tagged = scope.CanonicalTag is not null;
+        // The arithmetic expression forces an exact distance sort over eligible rows instead of an HNSW shortlist.
+        var distanceOrder = tagged ? "(v.embedding <=> @embedding) + 0.0, c.id" : "v.embedding <=> @embedding";
+        var sql = $"""
+            {(tagged ? CanonicalTagDefinitionsSql : string.Empty)}
             SELECT c.memory_item_id,
                    c.id,
                    (1 - (v.embedding <=> @embedding))::numeric AS score,
@@ -59,7 +122,8 @@ public sealed class NpgsqlSearchStore(NpgsqlDataSource dataSource, ILogger<Npgsq
               AND v.status = 'Active'
               AND (cardinality(@project_ids) = 0 OR public.project_identity_key(i.project_id) = ANY(@project_ids))
               AND (@unscoped_actor OR (i.tenant_id = @tenant_id AND (@service_actor OR i.owner_user_id = @owner_user_id)))
-            ORDER BY v.embedding <=> @embedding
+            {(tagged ? CanonicalTagMemoryPredicateSql : string.Empty)}
+            ORDER BY {distanceOrder}
             LIMIT @limit;
             """;
 
@@ -73,6 +137,7 @@ public sealed class NpgsqlSearchStore(NpgsqlDataSource dataSource, ILogger<Npgsq
         command.Parameters.Add(new NpgsqlParameter<int>("limit", limit));
         command.Parameters.Add(new NpgsqlParameter<string[]>("project_ids", ProjectContext.IdentityKeys(scope.NormalizedProjectIds)));
         AddActorScope(command, actorAccessor.Current);
+        AddCanonicalTag(command, scope.CanonicalTag);
 
         try
         {
@@ -92,6 +157,14 @@ public sealed class NpgsqlSearchStore(NpgsqlDataSource dataSource, ILogger<Npgsq
         }
 
         return results;
+    }
+
+    private static void AddCanonicalTag(NpgsqlCommand command, string? canonicalTag)
+    {
+        if (canonicalTag is not null)
+        {
+            command.Parameters.Add(new NpgsqlParameter<string>("canonical_tag", canonicalTag));
+        }
     }
 
     private static void AddActorScope(NpgsqlCommand command, ContextHubRequestActor actor)

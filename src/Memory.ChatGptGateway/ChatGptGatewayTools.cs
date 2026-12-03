@@ -190,6 +190,7 @@ public sealed class ChatGptGatewayTools(
         IReadOnlyList<string>? includedProjectIds = null,
         MemoryQueryMode queryMode = MemoryQueryMode.CurrentOnly,
         bool useSummaryLayer = false,
+        [Description("Optional exact canonical tag name or alias for current knowledge items.")] string? canonicalTag = null,
         CancellationToken cancellationToken = default)
         => memoryService.SearchAsync(
             new MemorySearchRequest(
@@ -200,7 +201,8 @@ public sealed class ChatGptGatewayTools(
                 includedProjectIds,
                 queryMode,
                 useSummaryLayer,
-                new RetrievalTelemetryContext("memory_search", "chatgpt-mcp-gateway", "ChatGPT memory search")),
+                new RetrievalTelemetryContext("memory_search", "chatgpt-mcp-gateway", "ChatGPT memory search"),
+                canonicalTag),
             cancellationToken);
 
     [McpServerTool(UseStructuredContent = true), Description("Get a single ContextHub memory item by id.")]
