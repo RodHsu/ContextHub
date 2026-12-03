@@ -46,7 +46,10 @@ public sealed record ManagedTransferSessionResult(
     int ChunkBytes,
     long MaxBytes,
     DateTimeOffset ExpiresAt,
-    string ResourcePath);
+    string ResourcePath)
+{
+    public long MaxBytesPerSecond { get; init; }
+}
 
 public sealed record CreateManagedUploadRequest(
     string ProjectId,
@@ -722,7 +725,10 @@ public sealed class ManagedTransferService(
     }
 
     private static ManagedTransferSessionResult Result(ManagedTransferSession session, ManagedObject managedObject, string token, int chunkBytes)
-        => new(session.Id, session.CapabilityId, token, new ManagedObjectRef(managedObject.Id, managedObject.EncryptionGeneration), session.Operation, session.Revision, chunkBytes, session.MaxBytes, session.ExpiresAt, $"/api/transfers/{session.Id:D}");
+        => new(session.Id, session.CapabilityId, token, new ManagedObjectRef(managedObject.Id, managedObject.EncryptionGeneration), session.Operation, session.Revision, chunkBytes, session.MaxBytes, session.ExpiresAt, $"/api/transfers/{session.Id:D}")
+        {
+            MaxBytesPerSecond = session.MaxBytesPerSecond
+        };
 
     private async Task<ManagedTransferOperationRecord?> FindUploadOperationAsync(
         ManagedTransferSession session, string requestId, long expectedRevision, CancellationToken cancellationToken)

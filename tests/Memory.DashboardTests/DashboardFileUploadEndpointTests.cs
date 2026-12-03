@@ -1,0 +1,255 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text.Json;
+using FluentAssertions;
+using Memory.Application;
+using Memory.Dashboard.Services;
+using Memory.Domain;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Memory.DashboardTests;
+
+public sealed class DashboardFileUploadEndpointTests
+{
+    private static readonly Guid TenantId = Guid.Parse("10000000-0000-0000-0000-000000000001");
+    private static readonly Guid UserId = Guid.Parse("10000000-0000-0000-0000-000000000005");
+    private static readonly byte[] FixtureBytes = [3, 7, 9, 100];
+    private static readonly string FixtureHash = Convert.ToHexStringLower(SHA256.HashData(FixtureBytes));
+    private const string Project = "review-files";
+    private const string FileName = "經辦報告.bin";
+
+    [Fact]
+    public async Task An_upload_keeps_its_provider_capability_server_side_and_registers_a_verified_object()
+    {
+        var upstream = new FixtureUploadClient();
+        await using var app = await CreateAppAsync(upstream);
+        using var client = app.GetTestClient();
+        var auth = await ReadTokenAsync(client, UserId);
+        var ticket = await AdmitAsync(client, auth);
+
+        using var chunk = await WriteChunkAsync(client, auth, ticket);
+        chunk.StatusCode.Should().Be(HttpStatusCode.OK);
+        using var complete = await CompleteAsync(client, auth, ticket);
+        complete.StatusCode.Should().Be(HttpStatusCode.OK);
+        var payload = await complete.Content.ReadFromJsonAsync<JsonElement>();
+
+        payload.GetProperty("outcome").GetString().Should().Be("Created");
+        payload.GetProperty("fileId").GetGuid().Should().Be(upstream.FileId);
+        AssertNoProviderData(payload.GetRawText());
+        upstream.Registered.Should().ContainSingle().Which.Should().BeEquivalentTo(new
+        {
+            ProjectId = Project,
+            FileName,
+            Purpose = "核對報表",
+            ManagedObjectId = upstream.ObjectId,
+            Intent = ManagedFileCreateIntent.CreateNewFile
+        });
+
+        using var replay = await CompleteAsync(client, auth, ticket);
+        replay.StatusCode.Should().Be(HttpStatusCode.OK);
+        upstream.CompletedCount.Should().Be(1);
+        upstream.Registered.Should().HaveCount(2);
+        upstream.Registered.Select(request => request.IdempotencyKey).Distinct().Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task A_different_authenticated_account_cannot_use_an_existing_upload_ticket()
+    {
+        var upstream = new FixtureUploadClient();
+        await using var app = await CreateAppAsync(upstream);
+        using var client = app.GetTestClient();
+        var ticket = await AdmitAsync(client, await ReadTokenAsync(client, UserId));
+        var other = await ReadTokenAsync(client, Guid.NewGuid());
+
+        using var response = await WriteChunkAsync(client, other, ticket);
+
+        ((int)response.StatusCode).Should().BeOneOf(400, 403, 404);
+        upstream.ChunksWritten.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task The_authoritative_completed_digest_must_match_the_admitted_identity()
+    {
+        var upstream = new FixtureUploadClient { CompletedDigest = new string('a', 64) };
+        await using var app = await CreateAppAsync(upstream);
+        using var client = app.GetTestClient();
+        var auth = await ReadTokenAsync(client, UserId);
+        var ticket = await AdmitAsync(client, auth);
+        using var chunk = await WriteChunkAsync(client, auth, ticket);
+        chunk.EnsureSuccessStatusCode();
+
+        using var completed = await CompleteAsync(client, auth, ticket);
+
+        completed.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        upstream.Registered.Should().BeEmpty();
+    }
+
+    private static async Task<WebApplication> CreateAppAsync(FixtureUploadClient upstream)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddAuthorization();
+        builder.Services.AddAntiforgery();
+        builder.Services.AddSingleton<IDashboardFileUploadClient>(upstream);
+        var app = builder.Build();
+        app.UseRouting();
+        app.Use(async (context, next) =>
+        {
+            var user = context.Request.Headers["X-Fixture-User"].FirstOrDefault() ?? UserId.ToString("D");
+            context.User = new ClaimsPrincipal(new ClaimsIdentity(
+                [new(ClaimTypes.Name, "fixture-admin"), new("contexthub:tenant_id", TenantId.ToString("D")), new("contexthub:user_id", user)],
+                "fixture"));
+            await next();
+        });
+        app.UseAuthorization();
+        app.UseAntiforgery();
+        app.MapGet("/fixture-token", (HttpContext context, IAntiforgery antiforgery) =>
+            Results.Text(antiforgery.GetAndStoreTokens(context).RequestToken!));
+        app.MapDashboardFileUploads();
+        await app.StartAsync();
+        return app;
+    }
+
+    private static async Task<UploadActor> ReadTokenAsync(HttpClient client, Guid user)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/fixture-token");
+        request.Headers.Add("X-Fixture-User", user.ToString("D"));
+        using var response = await client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        return new(user, await response.Content.ReadAsStringAsync(), response.Headers.GetValues("Set-Cookie").Single().Split(';', 2)[0]);
+    }
+
+    private static async Task<string> AdmitAsync(HttpClient client, UploadActor actor)
+    {
+        using var request = CreateRequest(HttpMethod.Post, "/files/uploads/admit", actor);
+        request.Content = JsonContent.Create(new
+        {
+            projectId = Project,
+            fileName = FileName,
+            contentType = "application/octet-stream",
+            purpose = "核對報表",
+            plaintextSha256 = FixtureHash,
+            plaintextLength = FixtureBytes.Length,
+            requestId = Guid.NewGuid().ToString("N"),
+            intent = "CreateNewFile"
+        });
+        using var response = await client.SendAsync(request);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        result.GetProperty("outcome").GetString().Should().Be("UploadRequired");
+        AssertNoProviderData(result.GetRawText());
+        return result.GetProperty("ticket").GetString()!;
+    }
+
+    private static void AssertNoProviderData(string response)
+        => response.Should().NotContain("fixture-transfer-bearer").And.NotContain("fixture-storage-locator");
+
+    private static async Task<HttpResponseMessage> WriteChunkAsync(HttpClient client, UploadActor actor, string ticket)
+    {
+        using var request = CreateRequest(HttpMethod.Put, "/files/uploads/chunks/0", actor, ticket, revision: 1);
+        request.Headers.Add("X-Content-SHA256", FixtureHash);
+        request.Content = new ByteArrayContent(FixtureBytes);
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        request.Content.Headers.ContentLength = FixtureBytes.Length;
+        return await client.SendAsync(request);
+    }
+
+    private static async Task<HttpResponseMessage> CompleteAsync(HttpClient client, UploadActor actor, string ticket)
+    {
+        using var request = CreateRequest(HttpMethod.Post, "/files/uploads/complete", actor, ticket, revision: 2);
+        return await client.SendAsync(request);
+    }
+
+    private static HttpRequestMessage CreateRequest(HttpMethod method, string path, UploadActor actor, string? ticket = null, long? revision = null)
+    {
+        var request = new HttpRequestMessage(method, path);
+        request.Headers.Add("X-Fixture-User", actor.UserId.ToString("D"));
+        request.Headers.Add("RequestVerificationToken", actor.Token);
+        request.Headers.Add("Cookie", actor.Cookie);
+        if (ticket is not null) request.Headers.Add("X-Upload-Ticket", ticket);
+        if (revision.HasValue) request.Headers.Add("X-Upload-Revision", revision.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return request;
+    }
+
+    private sealed record UploadActor(Guid UserId, string Token, string Cookie);
+
+    private sealed class FixtureUploadClient : IDashboardFileUploadClient
+    {
+        private readonly Guid _sessionId = Guid.NewGuid();
+        private readonly DateTimeOffset _expiresAt = DateTimeOffset.UtcNow.AddMinutes(15);
+        private long _revision = 1;
+        private const string Bearer = "fixture-transfer-bearer";
+        public Guid FileId { get; } = Guid.NewGuid();
+        public Guid ObjectId { get; } = Guid.NewGuid();
+        public int ChunksWritten { get; private set; }
+        public int CompletedCount { get; private set; }
+        public string CompletedDigest { get; init; } = FixtureHash;
+        public List<CreateManagedFileRequest> Registered { get; } = [];
+
+        public Task<ManagedFileUploadAdmissionResult> AdmitAsync(AdmitManagedFileUploadRequest request, DashboardExportAccount account,
+            CancellationToken ct)
+        {
+            account.TenantId.Should().Be(TenantId);
+            account.UserId.Should().Be(UserId);
+            request.ProjectId.Should().Be(Project);
+            request.PlaintextSha256.Should().Be(FixtureHash);
+            var session = new ManagedTransferSessionResult(_sessionId, Guid.NewGuid(), Bearer, new(ObjectId, 1),
+                ManagedTransferOperation.Upload, _revision, 64 * 1024, FixtureBytes.Length, _expiresAt, "/fixture-storage-locator")
+            {
+                MaxBytesPerSecond = 32L * 1024 * 1024
+            };
+            return Task.FromResult(new ManagedFileUploadAdmissionResult(ManagedFileUploadAdmissionOutcome.UploadRequired, Upload: session));
+        }
+
+        public async Task<ManagedTransferMutationResult> WriteChunkAsync(Guid sessionId, string capability, long revision, string requestId,
+            int index, string sha256, Stream content, int length, DashboardExportAccount account, CancellationToken ct)
+        {
+            sessionId.Should().Be(_sessionId);
+            capability.Should().Be(Bearer);
+            revision.Should().Be(_revision);
+            index.Should().Be(0);
+            sha256.Should().Be(FixtureHash);
+            length.Should().Be(FixtureBytes.Length);
+            var bytes = new byte[length];
+            await content.ReadExactlyAsync(bytes, ct);
+            bytes.Should().Equal(FixtureBytes);
+            ChunksWritten++;
+            return new(sessionId, ++_revision, length, false);
+        }
+
+        public Task<ManagedUploadStatusResult> ReadStatusAsync(Guid sessionId, string capability, DashboardExportAccount account, CancellationToken ct)
+        {
+            capability.Should().Be(Bearer);
+            var result = new ManagedUploadStatusResult(_sessionId, CompletedCount == 0 ? "Active" : "Completed", _revision,
+                ChunksWritten == 0 ? 0 : FixtureBytes.Length, FixtureBytes.Length, _expiresAt, ChunksWritten == 0 ? [] : [0], null,
+                CompletedCount == 0 ? null : CompletedDigest);
+            return Task.FromResult(result);
+        }
+
+        public Task<ManagedTransferMutationResult> CompleteAsync(Guid sessionId, string capability, long revision, string requestId,
+            DashboardExportAccount account, CancellationToken ct)
+        {
+            capability.Should().Be(Bearer);
+            revision.Should().Be(_revision);
+            CompletedCount++;
+            return Task.FromResult(new ManagedTransferMutationResult(sessionId, ++_revision, 0, false));
+        }
+
+        public Task<ManagedFileCreateResult> RegisterAsync(CreateManagedFileRequest request, DashboardExportAccount account, CancellationToken ct)
+        {
+            Registered.Add(request);
+            return Task.FromResult(new ManagedFileCreateResult(ManagedFileCreateOutcome.Created, FileId, VersionId,
+                1, FileClassification.Restricted, FileVersionLifecycle.IntegrityVerified, [], false));
+        }
+
+        private Guid VersionId { get; } = Guid.NewGuid();
+    }
+}

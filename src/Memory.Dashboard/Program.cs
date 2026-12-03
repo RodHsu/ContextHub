@@ -167,9 +167,17 @@ else
     })
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
     .AddHttpMessageHandler<DashboardActAsDelegatingHandler>();
-    builder.Services.AddTransient<DashboardActAsDelegatingHandler>();
     builder.Services.AddSingleton<IDockerMetricsService, DockerMetricsService>();
 }
+builder.Services.AddHttpClient<IDashboardFileUploadClient, DashboardFileUploadClient>((sp, client) =>
+{
+    var options = sp.GetRequiredService<IOptions<DashboardOptions>>().Value;
+    DashboardApiClientHttpClient.Configure(client, options);
+    client.Timeout = TimeSpan.FromMinutes(15);
+})
+.ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+.AddHttpMessageHandler<DashboardActAsDelegatingHandler>();
+builder.Services.AddTransient<DashboardActAsDelegatingHandler>();
 builder.Services.AddScoped<IDashboardRuntimeSettingsAccessor, DashboardRuntimeSettingsAccessor>();
 builder.Services.AddScoped<IInstanceTransferService, InstanceTransferService>();
 
@@ -222,6 +230,7 @@ app.UseAntiforgery();
 
 app.MapStaticAssets();
 app.MapDashboardFileDownload();
+app.MapDashboardFileUploads();
 
 app.MapGet("/health/live", (HttpContext context, IOptions<DashboardOptions> options) =>
 {
@@ -318,7 +327,7 @@ var loginEndpoint = app.MapPost("/account/login", async (
         TenantUserRole? testRole = DashboardRouting.NormalizeReturnUrl(form.ReturnUrl) switch
         {
             "/account/authentication" => TenantUserRole.Member,
-            "/files?quarantineReviewFixture=true" or "/files?fileDownloadFixture=true" or "/skills?skillPublicationFixture=true" => TenantUserRole.Admin,
+            "/files?quarantineReviewFixture=true" or "/files?fileDownloadFixture=true" or "/files?fileUploadFixture=true" or "/skills?skillPublicationFixture=true" => TenantUserRole.Admin,
             _ => null
         };
         if (testRole is { } role)

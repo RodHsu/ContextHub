@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.JSInterop;
 
 namespace Memory.DashboardTests;
 
@@ -679,7 +680,7 @@ public sealed class FileMetadataReadTests
         {
             await renderer.MountAsync<Files>();
             renderer.Elements().Should().Contain(element => element.Tag == "strong" && element.Text.Trim() == "121");
-            var select = renderer.Elements().Single(element => element.Tag == "select");
+            var select = renderer.Elements().Single(element => element.Tag == "select" && (string?)element.Attribute("value") == "p");
             await renderer.DispatchAsync(select, "onchange", new ChangeEventArgs { Value = "other" });
 
             var elements = renderer.Elements();
@@ -953,7 +954,20 @@ public sealed class FileMetadataReadTests
         return new ServiceCollection().AddLogging().AddSingleton(api)
             .AddSingleton<AuthenticationStateProvider>(authentication ?? new TestFileAuthenticationState())
             .AddSingleton<NavigationManager>(new TestNavigationManager())
+            .AddSingleton<IJSRuntime, TestFilePageJavaScript>()
             .AddSingleton<IDashboardRuntimeSettingsAccessor>(new TestRuntimeSettings(snapshot)).BuildServiceProvider();
+    }
+
+    private sealed class TestFilePageJavaScript : IJSRuntime, IJSObjectReference, IDisposable
+    {
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args)
+            => InvokeAsync<TValue>(identifier, CancellationToken.None, args);
+
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args)
+            => ValueTask.FromResult(identifier == "import" ? (TValue)(object)this : default!);
+
+        public void Dispose() { }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class TestFileAuthenticationState : AuthenticationStateProvider

@@ -29,6 +29,13 @@
                            SearchPlaceholder="僅篩選本頁：檔名、classification 或 lifecycle"
                            Disabled="_loading" />
 
+        @if (CanUploadToProject)
+        {
+            var target = UploadAppendSource;
+            <ManagedFileUploadPanel @key="(_tagAssignmentEpoch, _projectId, _state.Version?.FileVersionId)"
+                                    ProjectId="@_projectId" AppendFileId="target?.FileId" AppendFileName="@(target?.FileName)" />
+        }
+
         @if (DownloadStatusMessage is { } downloadStatusMessage)
         {
             <p role="alert">@downloadStatusMessage</p>
@@ -359,7 +366,7 @@
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId, Guid VersionId, long Revision), ConfirmManagedFileReuseRequest> _reuseRecovery = [];
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId), ManagedFileCanonicalTagAssignmentRequest> _tagAssignmentRecovery = [];
     private int _tagAssignmentEpoch;
-    private int _downloadSelectionEpoch = -1;
+    private int _fileSelectionAccountEpoch = -1;
     private string _contentPurpose = string.Empty;
 
     [SupplyParameterFromQuery(Name = "downloadStatus")]
@@ -372,8 +379,19 @@
         _ => null
     };
 
+    private bool CanUploadToProject => !_state.PermissionDenied && !_state.Loading && _state.Error is null &&
+        !string.IsNullOrWhiteSpace(_projectId) && ProjectContext.Matches(_state.ProjectId, _projectId) &&
+        !ProjectContext.Matches(_projectId, ProjectContext.DefaultProjectId) &&
+        !_projectId.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal);
+
+    private ManagedFileInventoryResult? UploadAppendSource =>
+        _fileSelectionAccountEpoch == _tagAssignmentEpoch && !_state.Legacy && !_state.SelectionLoading &&
+        !_state.DetailUnavailable && _state.SelectionError is null &&
+        _state.Version is { State: FileAssetState.Active } version &&
+        ProjectContext.Matches(version.ProjectId, _projectId) ? version : null;
+
     private ManagedFileInventoryResult? DownloadSource =>
-        _downloadSelectionEpoch == _tagAssignmentEpoch && !_state.Legacy && !_state.SelectionLoading &&
+        _fileSelectionAccountEpoch == _tagAssignmentEpoch && !_state.Legacy && !_state.SelectionLoading &&
         !_state.DetailUnavailable && _state.SelectionError is null && !string.IsNullOrWhiteSpace(_projectId) &&
         !_projectId.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal) &&
         _rights?.Decisions.Any(x => x.Right == "download" && x.Allowed) == true &&
@@ -450,12 +468,12 @@
     private async Task SelectDetailAsync(ManagedFileInventoryResult? file, Guid? versionId = null, int versionsOffset = 0)
     {
         _contentPurpose = string.Empty;
-        _downloadSelectionEpoch = -1;
+        _fileSelectionAccountEpoch = -1;
         if (file is null) return;
 
         var accountEpoch = _tagAssignmentEpoch;
         await _state.SelectAsync(file, versionId, versionsOffset);
-        if (accountEpoch == _tagAssignmentEpoch) _downloadSelectionEpoch = accountEpoch;
+        if (accountEpoch == _tagAssignmentEpoch) _fileSelectionAccountEpoch = accountEpoch;
     }
 
     private Task ReadContentMetadataAsync() => _state.ReadContentMetadataAsync(_contentPurpose);
