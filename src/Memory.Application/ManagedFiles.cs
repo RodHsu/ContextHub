@@ -110,6 +110,8 @@ public sealed record QuarantineReleaseResult(bool StartedRescan, bool RequiresEx
 public sealed class FileClassificationConflictException()
     : DbUpdateConcurrencyException("Classification revision conflict; reload before retrying.");
 
+public sealed class FileQuarantineReleaseConflictException(string message) : InvalidOperationException(message);
+
 public sealed record FileDeleteRequest(
     Guid FileId,
     string Reason,
@@ -727,9 +729,9 @@ public sealed class ManagedFileService(
             var version = await LoadVersionAsync(request.FileVersionId, actor, ct);
             EnsureFileSecurityScope(version, actor);
             if (version.ClassificationRevision != request.ExpectedClassificationRevision) throw new FileClassificationConflictException();
-            if (version.Classification != FileClassification.Quarantined || version.Lifecycle != FileVersionLifecycle.Quarantined) throw new InvalidOperationException("Only quarantined files can enter release review.");
+            if (version.Classification != FileClassification.Quarantined || version.Lifecycle != FileVersionLifecycle.Quarantined) throw new FileQuarantineReleaseConflictException("Only quarantined files can enter release review.");
             if (version.NeedsRescan && await HasQuarantineRescanApprovalAsync(version, actor, ct))
-                throw new InvalidOperationException("This version already has a quarantine rescan pending.");
+                throw new FileQuarantineReleaseConflictException("This version already has a quarantine rescan pending.");
             var reason = RequireText(request.Reason, nameof(request.Reason), 1000);
             var approval = request.ExternalApprovalReference?.Trim() ?? string.Empty;
             var approvalPurpose = $"quarantine-release:{version.Id:D}:{version.ClassificationRevision.ToString(CultureInfo.InvariantCulture)}";
