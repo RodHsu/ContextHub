@@ -58,29 +58,33 @@ internal static class TopologyImpactCoverageAnalysis
         {
             TopologyImpactPreview.EnsureGraphBudget(project, beforeEdges, cancellationToken);
             var relevant = ReachableFrom(project, parents, cancellationToken);
-            var applicable = rules.Where(rule => relevant.Contains(rule.ProjectId)).ToArray();
-            var comparisons = DecisionsByPrincipal(applicable, fallbackPrincipal);
-            foreach (var (principal, rights) in comparisons)
+            var applicable = rules.Where(rule => relevant.Contains(rule.ProjectId))
+                .GroupBy(rule => rule.Right, StringComparer.OrdinalIgnoreCase);
+            foreach (var right in applicable)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                remaining -= rights.Count;
-                if (remaining < 0)
-                    throw new TopologyImpactPreviewUnavailableException();
-
-                var principalRules = applicable.Where(rule => rule.PrincipalId == "*" ||
-                    string.Equals(rule.PrincipalId, principal, StringComparison.OrdinalIgnoreCase)).ToArray();
-                var request = new EffectiveRightsRequest(project, principal, rights,
-                    beforeEdges, principalRules, new(0, 0, 0, 0));
-                var before = EffectiveRightsEvaluator.EvaluateWithoutCache(request).Decisions;
-                cancellationToken.ThrowIfCancellationRequested();
-                var after = EffectiveRightsEvaluator.EvaluateWithoutCache(request with { Edges = afterEdges }).Decisions;
-                cancellationToken.ThrowIfCancellationRequested();
-                evaluated += rights.Count;
-                for (var index = 0; index < before.Count; index++)
+                var rightRules = right.ToArray();
+                // Unnamed principals share one class for this right. Without a wildcard
+                // rule that entire class remains denied, so there is no comparison to run.
+                var principals = rightRules.Select(rule => rule.PrincipalId == "*" ? fallbackPrincipal : rule.PrincipalId)
+                    .Distinct(StringComparer.OrdinalIgnoreCase);
+                foreach (var principal in principals)
                 {
-                    if (before[index].Allowed == after[index].Allowed)
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (--remaining < 0)
+                        throw new TopologyImpactPreviewUnavailableException();
+
+                    var principalRules = rightRules.Where(rule => rule.PrincipalId == "*" ||
+                        string.Equals(rule.PrincipalId, principal, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    var request = new EffectiveRightsRequest(project, principal, [right.Key],
+                        beforeEdges, principalRules, new(0, 0, 0, 0));
+                    var before = EffectiveRightsEvaluator.EvaluateWithoutCache(request).Decisions[0].Allowed;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var after = EffectiveRightsEvaluator.EvaluateWithoutCache(request with { Edges = afterEdges }).Decisions[0].Allowed;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    evaluated++;
+                    if (before == after)
                         continue;
-                    if (after[index].Allowed)
+                    if (after)
                         granted++;
                     else
                         revoked++;
@@ -89,27 +93,6 @@ internal static class TopologyImpactCoverageAnalysis
         }
 
         return new(projects.Count, evaluated, granted, revoked);
-    }
-
-    private static Dictionary<string, List<string>> DecisionsByPrincipal(
-        IReadOnlyList<AuthorizationRule> rules, string fallbackPrincipal)
-    {
-        var comparisons = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var right in rules.GroupBy(rule => rule.Right, StringComparer.OrdinalIgnoreCase))
-        {
-            // Unnamed principals share one class for this right. Without a wildcard
-            // rule that entire class remains denied, so there is no comparison to run.
-            var principals = right.Select(rule => rule.PrincipalId == "*" ? fallbackPrincipal : rule.PrincipalId)
-                .Distinct(StringComparer.OrdinalIgnoreCase);
-            foreach (var principal in principals)
-            {
-                if (!comparisons.TryGetValue(principal, out var rights))
-                    comparisons.Add(principal, rights = []);
-                rights.Add(right.Key);
-            }
-        }
-
-        return comparisons;
     }
 
     private static string FindWildcardRepresentative(IReadOnlyList<AuthorizationRule> rules)
