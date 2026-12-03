@@ -26,6 +26,9 @@ internal sealed partial class BrowserTestContextHubApiClient
         DashboardExportAccount account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (IsSplitFixture(projectId))
+            return Task.FromResult<CanonicalTagRegistryPage?>(GetSplitFixtureRegistry(projectId, offset));
+
         if (GetCanonicalTagLifecycleFixtureMode() is null)
             return Task.FromResult<CanonicalTagRegistryPage?>(null);
 

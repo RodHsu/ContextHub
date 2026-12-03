@@ -83,6 +83,13 @@
                                         @onclick="() => SelectAsync(entry, true)">帶入合併來源</button>
                                 <button type="button" class="ghost-button" aria-label="@($"將 {entry.Name} 帶入合併目標")"
                                         @onclick="() => SelectAsync(entry, false)">帶入合併目標</button>
+                                @if (_pageAccount is not null && OnSplitSelection.HasDelegate)
+                                {
+                                    <button type="button" class="ghost-button" aria-label="@($"將 {entry.Name} 帶入拆分來源")"
+                                            @onclick="() => OnSplitSelection.InvokeAsync((entry, true))">帶入拆分來源</button>
+                                    <button type="button" class="ghost-button" aria-label="@($"將 {entry.Name} 帶入拆分目標")"
+                                            @onclick="() => OnSplitSelection.InvokeAsync((entry, false))">帶入拆分目標</button>
+                                }
                                 @if (_pageAccount is not null)
                                 {
                                     <button type="button" class="ghost-button" aria-label="@($"重新命名 {entry.Name}")"
@@ -108,6 +115,7 @@
 @code {
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
     [Parameter] public EventCallback<(CanonicalTagRegistryEntry Entry, bool IsSource)> OnMergeSelection { get; set; }
+    [Parameter] public EventCallback<(CanonicalTagRegistryEntry Entry, bool IsSource)> OnSplitSelection { get; set; }
     [Parameter] public EventCallback OnLifecycleApplied { get; set; }
 
     private const int PageSize = 25;
