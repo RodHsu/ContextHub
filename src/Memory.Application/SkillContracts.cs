@@ -556,6 +556,12 @@ public sealed record SkillMaterializationCleanupResult(
     IReadOnlyList<Guid> MaterializationIds,
     bool Replayed);
 
+public sealed class SkillMaterializationCleanupConflictException()
+    : InvalidOperationException("The cleanup key is already bound to a different request.")
+{
+    public const string Code = "SkillMaterializationCleanupConflict";
+}
+
 public sealed record SkillInvocationRecordRequest(
     Guid ExecutionId,
     Guid? WorkItemId,

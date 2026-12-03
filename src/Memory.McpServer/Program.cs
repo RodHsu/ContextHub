@@ -1827,8 +1827,14 @@ skills.MapPost("/version-get", async (SkillVersionGetRequest request, ISkillServ
     => Results.Ok(await service.GetPinnedVersionAsync(request, cancellationToken)));
 skills.MapPost("/materialize", async (SkillMaterializeRequest request, ISkillService service, CancellationToken cancellationToken)
     => Results.Ok(await service.MaterializeAsync(request, cancellationToken)));
-skills.MapPost("/materializations/cleanup", async (SkillMaterializationCleanupRequest request, ISkillService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.CleanupMaterializationsAsync(request, cancellationToken)));
+skills.MapPost("/materializations/cleanup", async (SkillMaterializationCleanupRequest request, ISkillService service, CancellationToken cancellationToken) =>
+{
+    try { return Results.Ok(await service.CleanupMaterializationsAsync(request, cancellationToken)); }
+    catch (SkillMaterializationCleanupConflictException exception)
+    {
+        return Results.Conflict(new { code = SkillMaterializationCleanupConflictException.Code, detail = exception.Message });
+    }
+});
 skills.MapPost("/invocations", async (SkillInvocationRecordRequest request, ISkillService service, CancellationToken cancellationToken)
     => Results.Ok(await service.RecordInvocationAsync(request, cancellationToken)));
 

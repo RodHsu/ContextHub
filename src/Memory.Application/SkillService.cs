@@ -1343,22 +1343,44 @@ public sealed class SkillService(
         return new(materialization.Id, materialization.SkillVersionId, materialization.ContentHash, materialization.RelativePath, materialization.Status, false);
     }
 
-    public async Task<SkillMaterializationCleanupResult> CleanupMaterializationsAsync(SkillMaterializationCleanupRequest request, CancellationToken cancellationToken)
+    public Task<SkillMaterializationCleanupResult> CleanupMaterializationsAsync(SkillMaterializationCleanupRequest request, CancellationToken cancellationToken)
     {
         EnsureExecutionAccess();
         ValidateIdempotencyKey(request.IdempotencyKey);
         var actor = actorAccessor.Current;
         var cleanupEventKey = $"cleanup:{request.IdempotencyKey}";
+        return dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await dbContext.AcquireTransactionLockAsync($"skills:cleanup:{actor.TenantId}:{actor.UserId}:{request.IdempotencyKey}", ct);
+            await dbContext.AcquireTransactionLockAsync($"skills:cleanup-execution:{actor.TenantId}:{actor.UserId}:{request.ExecutionId:D}", ct);
+            return await CleanupMaterializationsCoreAsync(request, actor, cleanupEventKey, ct);
+        }, cancellationToken);
+    }
+
+    private async Task<SkillMaterializationCleanupResult> CleanupMaterializationsCoreAsync(
+        SkillMaterializationCleanupRequest request,
+        ContextHubRequestActor actor,
+        string cleanupEventKey,
+        CancellationToken cancellationToken)
+    {
         var replay = await dbContext.SkillTelemetryEvents.AsNoTracking().SingleOrDefaultAsync(item =>
             item.TenantId == actor.TenantId && item.OwnerUserId == actor.UserId && item.IdempotencyKey == cleanupEventKey,
             cancellationToken);
         if (replay is not null)
         {
+            if (replay.ExecutionId != request.ExecutionId ||
+                replay.EventType != SkillTelemetryEventType.Cancellation ||
+                replay.RejectionStage != SkillRejectionStage.InvocationAborted)
+                throw new SkillMaterializationCleanupConflictException();
+
             using var evidence = JsonDocument.Parse(replay.EvidenceJson);
-            var ids = evidence.RootElement.TryGetProperty("materializationIds", out var values)
-                ? values.EnumerateArray().Select(value => value.GetGuid()).ToArray()
-                : [];
-            return new(request.ExecutionId, ids.Length, ids, true);
+            if (evidence.RootElement.ValueKind != JsonValueKind.Object ||
+                !evidence.RootElement.TryGetProperty("materializationIds", out var values) ||
+                values.ValueKind != JsonValueKind.Array)
+                throw new SkillMaterializationCleanupConflictException();
+
+            var ids = values.EnumerateArray().Select(value => value.GetGuid()).ToArray();
+            return new(replay.ExecutionId, ids.Length, ids, true);
         }
         var materializations = await dbContext.SkillMaterializations
             .Where(item => item.TenantId == actor.TenantId && item.OwnerUserId == actor.UserId && item.ExecutionId == request.ExecutionId && item.Status != SkillMaterializationStatus.Cleaned)

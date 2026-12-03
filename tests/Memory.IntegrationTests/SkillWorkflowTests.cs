@@ -1,4 +1,7 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Text;
+using System.Text.Json;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Domain;
@@ -135,11 +138,44 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
         var getPinned = () => service.GetPinnedVersionAsync(new(executionId, alternative.ResolutionId, secondary.Version.Id, secondary.Version.ContentHash), CancellationToken.None);
         await getPinned.Should().ThrowAsync<UnauthorizedAccessException>();
         var cleanupKey = $"cleanup-{Guid.NewGuid():N}";
-        var cleanup = await service.CleanupMaterializationsAsync(new(executionId, "execution completed", cleanupKey), CancellationToken.None);
-        cleanup.CleanedCount.Should().Be(1);
-        var cleanupReplay = await service.CleanupMaterializationsAsync(new(executionId, "execution completed", cleanupKey), CancellationToken.None);
-        cleanupReplay.Replayed.Should().BeTrue();
-        cleanupReplay.MaterializationIds.Should().BeEquivalentTo(cleanup.MaterializationIds);
+        var cleanupRequest = new SkillMaterializationCleanupRequest(executionId, "execution completed", cleanupKey);
+        using var concurrentScope = environment.GetFactory().Services.CreateScope();
+        UseBootstrapActor(concurrentScope.ServiceProvider);
+        var concurrentService = concurrentScope.ServiceProvider.GetRequiredService<ISkillService>();
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        var cancelledCleanup = () => concurrentService.CleanupMaterializationsAsync(cleanupRequest, cancelled.Token);
+        await cancelledCleanup.Should().ThrowAsync<OperationCanceledException>();
+
+        var receipts = await Task.WhenAll(
+            service.CleanupMaterializationsAsync(cleanupRequest, CancellationToken.None),
+            concurrentService.CleanupMaterializationsAsync(cleanupRequest, CancellationToken.None));
+        receipts.Should().ContainSingle(receipt => receipt.Replayed);
+        foreach (var receipt in receipts)
+        {
+            receipt.ExecutionId.Should().Be(executionId);
+            receipt.CleanedCount.Should().Be(1);
+            receipt.MaterializationIds.Should().Equal(materialized.MaterializationId);
+        }
+
+        using var readBackScope = environment.GetFactory().Services.CreateScope();
+        UseBootstrapActor(readBackScope.ServiceProvider);
+        var readBackService = readBackScope.ServiceProvider.GetRequiredService<ISkillService>();
+        var cleanupReplay = await readBackService.CleanupMaterializationsAsync(cleanupRequest, CancellationToken.None);
+        cleanupReplay.Should().BeEquivalentTo(receipts.Single(receipt => receipt.Replayed));
+        var otherExecution = cleanupRequest with { ExecutionId = Guid.NewGuid() };
+        var conflictingCleanup = () => readBackService.CleanupMaterializationsAsync(otherExecution, CancellationToken.None);
+        await conflictingCleanup.Should().ThrowAsync<InvalidOperationException>();
+
+        using var http = environment.GetFactory().CreateClient();
+        using var conflict = await http.PostAsJsonAsync("/api/skills/materializations/cleanup", otherExecution);
+        conflict.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        var problem = await conflict.Content.ReadFromJsonAsync<JsonElement>();
+        problem.GetProperty("code").GetString().Should().Be("SkillMaterializationCleanupConflict");
+
+        var readBackDb = readBackScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var eventKey = $"cleanup:{cleanupKey}";
+        (await readBackDb.SkillTelemetryEvents.CountAsync(item => item.IdempotencyKey == eventKey)).Should().Be(1);
     }
 
     [DockerRequiredFact]
