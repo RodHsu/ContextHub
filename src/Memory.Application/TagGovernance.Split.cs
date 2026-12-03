@@ -233,16 +233,17 @@ public sealed partial class CanonicalTagGovernanceService
         if (snapshot.Fingerprint != proposal.ProposedValue)
             throw SplitConflict(CanonicalTagSplitPreviewConflictException.CandidatesChanged);
 
-        var sourceKeys = snapshot.Bindings.Select(binding => (binding.ResourceType, binding.ResourceId)).ToHashSet();
-        var resourceTypes = sourceKeys.Select(key => key.ResourceType).Distinct(StringComparer.Ordinal).ToArray();
-        var targetRows = await SplitBindings(project, target).AsNoTracking()
-            .Where(binding => candidates.Contains(binding.ResourceId) && resourceTypes.Contains(binding.ResourceType))
+        // Candidate IDs cannot contain control characters, so the last separator unambiguously divides type and ID.
+        const string resourceKeySeparator = "\u001f";
+        var sourceKeys = snapshot.Bindings.Select(binding => binding.ResourceType + resourceKeySeparator + binding.ResourceId).ToArray();
+        var relevantTargets = await SplitBindings(project, target).AsNoTracking()
+            .Where(binding => candidates.Contains(binding.ResourceId) &&
+                sourceKeys.Contains(binding.ResourceType + resourceKeySeparator + binding.ResourceId))
             .Select(binding => new { binding.Id, binding.ResourceType, binding.ResourceId, binding.Status })
             .Take(MaxSplitCandidates + 1).ToArrayAsync(cancellationToken);
-        if (targetRows.Length > MaxSplitCandidates)
+        if (relevantTargets.Length > MaxSplitCandidates)
             throw SplitConflict(CanonicalTagSplitPreviewConflictException.TargetHistorical);
 
-        var relevantTargets = targetRows.Where(binding => sourceKeys.Contains((binding.ResourceType, binding.ResourceId))).ToArray();
         var relevantGroups = relevantTargets.GroupBy(binding => (binding.ResourceType, binding.ResourceId)).ToArray();
         var existing = relevantGroups.Where(group => group.Count() == 1 && group.First().Status == "Active").Select(group => group.Key).ToHashSet();
         var impact = HashSplit(new
