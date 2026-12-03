@@ -113,7 +113,7 @@ public sealed class ManagedFileDeletionEndpointTests(ContainerTestEnvironment en
                 OwnerUserId = owner.Id,
                 ProjectId = project,
                 State = ManagedObjectState.Ready,
-                StorageId = Guid.NewGuid().ToString("N"),
+                StorageId = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N"),
                 PlaintextLength = 1,
                 PlaintextSha256 = new string('a', 64),
                 ChunkSize = 65536,

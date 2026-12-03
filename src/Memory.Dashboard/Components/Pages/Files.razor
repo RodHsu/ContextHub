@@ -292,7 +292,7 @@
                                 @if (DeleteSource is { } deleteSource && !VisibleDeleteRecoveries.Any(entry =>
                                          entry.Source.FileId == deleteSource.FileId && !IsCurrentDeleteSource(entry.Source)))
                                 {
-                                    <ManagedFileDeletePanel @key="(_tagAssignmentEpoch, _projectId, deleteSource.FileId, deleteSource.FileVersionId, deleteSource.ClassificationRevision)"
+                                    <ManagedFileDeletePanel @key="(typeof(ManagedFileDeletePanel), _tagAssignmentEpoch, _projectId, deleteSource.FileId, deleteSource.FileVersionId, deleteSource.ClassificationRevision)"
                                                             Source="deleteSource" IsCurrentSource="@(() => IsCurrentDeleteSource(deleteSource))"
                                                             FindRecovery="@(account => FindDeleteRecovery(account, deleteSource))"
                                                             UpdateRecovery="@((account, request, retain) => UpdateDeleteRecovery(account, deleteSource, request, retain))"
