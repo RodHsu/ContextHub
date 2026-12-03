@@ -308,7 +308,7 @@ var loginEndpoint = app.MapPost("/account/login", async (
         TenantUserRole? testRole = DashboardRouting.NormalizeReturnUrl(form.ReturnUrl) switch
         {
             "/account/authentication" => TenantUserRole.Member,
-            "/files?quarantineReviewFixture=true" => TenantUserRole.Admin,
+            "/files?quarantineReviewFixture=true" or "/skills?skillPublicationFixture=true" => TenantUserRole.Admin,
             _ => null
         };
         if (testRole is { } role)

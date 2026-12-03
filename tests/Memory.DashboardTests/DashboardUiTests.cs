@@ -2473,6 +2473,9 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     public Task<SkillVersionSummaryResult> PublishSkillVersionAsync(SkillPublishRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
 
+    public Task<SkillVersionSummaryResult> PublishSkillVersionAsync(SkillPublishRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PublishSkillVersionAsync(request, cancellationToken);
+
     public Task<SkillVersionSummaryResult> ChangeSkillVersionLifecycleAsync(SkillLifecycleRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
 

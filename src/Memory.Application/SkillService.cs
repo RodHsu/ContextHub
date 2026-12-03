@@ -171,7 +171,7 @@ public sealed class SkillService(
 
         if (validation.RequiresPublishApproval && !request.ApprovalGranted)
         {
-            throw new InvalidOperationException("High-risk, executable, network, or secret-dependent skills require explicit publish approval.");
+            throw new SkillPublishApprovalRequiredException();
         }
 
         var publishEvidence = validation.Validation;
@@ -179,13 +179,13 @@ public sealed class SkillService(
         {
             EnsureRiskApprovalAccess();
             var approval = request.ApprovalEvidence
-                ?? throw new InvalidOperationException("Risk-based publish approval requires structured approval evidence.");
+                ?? throw new SkillPublishApprovalEvidenceInvalidException("Risk-based publish approval requires structured approval evidence.");
             var approvalReference = PortableSkillBundleValidator.BoundAndRedact(approval.ApprovalReference, 300);
             var approvalReason = PortableSkillBundleValidator.BoundAndRedact(approval.Reason, 500);
             var canaryReference = PortableSkillBundleValidator.BoundAndRedact(approval.CanaryReference, 300);
             if (string.IsNullOrWhiteSpace(approvalReference) || string.IsNullOrWhiteSpace(approvalReason))
             {
-                throw new InvalidOperationException("Risk-based publish approval requires a bounded approval reference and reason.");
+                throw new SkillPublishApprovalEvidenceInvalidException("Risk-based publish approval requires a bounded approval reference and reason.");
             }
 
             var sandboxDefinition = PortableSkillBundleValidator.GetSandboxSelfTestDefinition(bundle);

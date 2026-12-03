@@ -210,6 +210,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<SkillImportPreviewResult> PreviewSkillImportAsync(SkillImportPreviewRequest request, CancellationToken cancellationToken);
     Task<SkillImportResult> ImportSkillAsync(SkillImportRequest request, CancellationToken cancellationToken);
     Task<SkillVersionSummaryResult> PublishSkillVersionAsync(SkillPublishRequest request, CancellationToken cancellationToken);
+    Task<SkillVersionSummaryResult> PublishSkillVersionAsync(SkillPublishRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<SkillVersionSummaryResult>(new NotSupportedException());
     Task<SkillVersionSummaryResult> ChangeSkillVersionLifecycleAsync(SkillLifecycleRequest request, CancellationToken cancellationToken);
     Task<SkillSummaryResult> SetSkillDefaultVersionAsync(SkillDefaultVersionRequest request, CancellationToken cancellationToken);
     Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, CancellationToken cancellationToken);
@@ -218,6 +220,11 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, CancellationToken cancellationToken);
     Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, CancellationToken cancellationToken);
+}
+
+public sealed class SkillPublishApiException(HttpStatusCode statusCode, string code) : HttpRequestException(code, null, statusCode)
+{
+    public string Code { get; } = code;
 }
 
 public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiClient
@@ -648,12 +655,15 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     private async Task<TResult> PostAccountBoundAsync<TRequest, TResult>(
-        string path, TRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        string path, TRequest request, DashboardExportAccount account, CancellationToken cancellationToken,
+        Func<HttpResponseMessage, CancellationToken, Task<TResult>>? readResponse = null)
     {
         ArgumentNullException.ThrowIfNull(account);
         using var message = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(request) };
         message.Options.Set(DashboardExportAccount.RequestOption, account);
         using var response = await httpClient.SendAsync(message, cancellationToken);
+        if (readResponse is not null)
+            return await readResponse(response, cancellationToken);
         return await ReadRequiredAsync<TResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
@@ -735,6 +745,38 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     {
         using var response = await httpClient.PostAsJsonAsync($"/api/skills/versions/{request.SkillVersionId:D}/publish", request, cancellationToken);
         return await ReadRequiredAsync<SkillVersionSummaryResult>(response, cancellationToken);
+    }
+
+    public Task<SkillVersionSummaryResult> PublishSkillVersionAsync(SkillPublishRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<SkillPublishRequest, SkillVersionSummaryResult>(
+            $"/api/skills/versions/{request.SkillVersionId:D}/publish", request, account, cancellationToken, ReadSkillPublicationAsync);
+
+    private static async Task<SkillVersionSummaryResult> ReadSkillPublicationAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var expectedCode = response.StatusCode switch
+        {
+            HttpStatusCode.Conflict => SkillPublishApprovalRequiredException.Code,
+            HttpStatusCode.BadRequest => SkillPublishApprovalEvidenceInvalidException.Code,
+            _ => null
+        };
+        if (expectedCode is not null)
+        {
+            var payload = await response.Content.ReadAsStringAsync(cancellationToken);
+            try
+            {
+                using var problem = JsonDocument.Parse(payload);
+                if (problem.RootElement.ValueKind == JsonValueKind.Object &&
+                    problem.RootElement.TryGetProperty("code", out var code) &&
+                    code.ValueKind == JsonValueKind.String && code.GetString() == expectedCode)
+                    throw new SkillPublishApiException(response.StatusCode, expectedCode);
+            }
+            catch (JsonException)
+            {
+                // Unrecognized responses keep their original HTTP failure status.
+            }
+        }
+
+        return await ReadRequiredAsync<SkillVersionSummaryResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public async Task<SkillVersionSummaryResult> ChangeSkillVersionLifecycleAsync(SkillLifecycleRequest request, CancellationToken cancellationToken)

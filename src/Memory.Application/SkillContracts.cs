@@ -185,6 +185,17 @@ public sealed record SkillPublishRequest(
     string IdempotencyKey,
     SkillPublishApprovalEvidence? ApprovalEvidence = null);
 
+public sealed class SkillPublishApprovalRequiredException()
+    : InvalidOperationException("High-risk, executable, network, or secret-dependent skills require explicit publish approval.")
+{
+    public const string Code = "SkillPublishApprovalRequired";
+}
+
+public sealed class SkillPublishApprovalEvidenceInvalidException(string message) : InvalidOperationException(message)
+{
+    public const string Code = "SkillPublishApprovalEvidenceInvalid";
+}
+
 public sealed record SkillLifecycleRequest(
     Guid SkillVersionId,
     SkillLifecycleStatus TargetStatus,

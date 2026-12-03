@@ -1708,7 +1708,20 @@ skills.MapPost("/import", async (SkillImportRequest request, ISkillService servi
 skills.MapPost("/versions/{skillVersionId:guid}/publish", async (Guid skillVersionId, SkillPublishRequest request, ISkillService service, CancellationToken cancellationToken) =>
 {
     if (skillVersionId != request.SkillVersionId) return Results.BadRequest("Route and body SkillVersionId must match.");
-    return Results.Ok(await service.PublishAsync(request, cancellationToken));
+    try
+    {
+        return Results.Ok(await service.PublishAsync(request, cancellationToken));
+    }
+    catch (SkillPublishApprovalRequiredException)
+    {
+        return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Skill publish approval required.",
+            extensions: new Dictionary<string, object?> { ["code"] = SkillPublishApprovalRequiredException.Code });
+    }
+    catch (SkillPublishApprovalEvidenceInvalidException)
+    {
+        return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Skill publish approval evidence is invalid.",
+            extensions: new Dictionary<string, object?> { ["code"] = SkillPublishApprovalEvidenceInvalidException.Code });
+    }
 });
 skills.MapPost("/versions/{skillVersionId:guid}/lifecycle", async (Guid skillVersionId, SkillLifecycleRequest request, ISkillService service, CancellationToken cancellationToken) =>
 {

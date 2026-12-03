@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Text.Json;
 using Memory.Application;
 using Memory.Domain;
@@ -15,6 +16,7 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
     private ProjectInformationResult? _projectInformation;
     private int _personalMfaStatusReads;
     private readonly Dictionary<string, int> _inventoryPermissionReads = new(StringComparer.Ordinal);
+    private readonly Dictionary<Guid, SkillVersionSummaryResult> _publishedSkillVersions = [];
     private static readonly ConcurrentDictionary<Guid, ConcurrentDictionary<string, UserPreferenceResult>> MetadataPreferenceSessions = new();
     private ConcurrentDictionary<string, UserPreferenceResult> MetadataPreferences
         => MetadataPreferenceSessions.GetOrAdd(_profileAccessor.PreferenceMetadataSessionId, _ => new(
@@ -2248,9 +2250,16 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
         => RevokeApiTokenAsync(tokenId, cancellationToken);
 
     public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SkillSummaryResult>>(SkillsObservationFixtureOutcome() is not null
-            ? [BrowserSkill, BrowserOtherSkill]
-            : UseSkillsExecutionFixture(projectId) ? [BrowserSkill] : []);
+        => Task.FromResult<IReadOnlyList<SkillSummaryResult>>(UseSkillPublicationFixture()
+            ? [ReadSkillPublicationFixture(BrowserOrdinaryPublicationSkill), ReadSkillPublicationFixture(BrowserRiskyPublicationSkill)]
+            : SkillsObservationFixtureOutcome() is not null
+                ? [BrowserSkill, BrowserOtherSkill]
+                : UseSkillsExecutionFixture(projectId) ? [BrowserSkill] : []);
+
+    private SkillSummaryResult ReadSkillPublicationFixture(SkillSummaryResult skill)
+        => _publishedSkillVersions.TryGetValue(skill.Versions[0].Id, out var published)
+            ? skill with { Versions = [published], DefaultVersionId = published.Id, MetadataVersion = 2, UpdatedAt = BrowserAuditTime.AddMinutes(1) }
+            : skill;
 
     public Task<AgentExecutionDashboardResult> GetAgentExecutionDashboardAsync(string projectId, CancellationToken cancellationToken)
     {
@@ -2316,6 +2325,42 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
 
     public Task<SkillVersionSummaryResult> PublishSkillVersionAsync(SkillPublishRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
+
+    public Task<SkillVersionSummaryResult> PublishSkillVersionAsync(SkillPublishRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        if (!UseSkillPublicationFixture()) throw new NotSupportedException();
+        ArgumentNullException.ThrowIfNull(account);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var ordinary = BrowserOrdinaryPublicationSkill.Versions[0];
+        var risky = BrowserRiskyPublicationSkill.Versions[0];
+        var version = request.SkillVersionId == ordinary.Id ? ordinary : request.SkillVersionId == risky.Id ? risky : null;
+        if (version is null)
+            throw new HttpRequestException("SkillVersion was not found.", null, HttpStatusCode.NotFound);
+        if (!string.Equals(version.ContentHash, request.ExpectedContentHash, StringComparison.Ordinal))
+            throw new HttpRequestException("Skill version hash has changed.", null, HttpStatusCode.Conflict);
+        if (_publishedSkillVersions.TryGetValue(version.Id, out var alreadyPublished))
+            return Task.FromResult(alreadyPublished);
+
+        var requiresApproval = version.Id == risky.Id;
+        if (requiresApproval && !request.ApprovalGranted)
+            throw new SkillPublishApiException(HttpStatusCode.Conflict, SkillPublishApprovalRequiredException.Code);
+        var reference = PortableSkillBundleValidator.BoundAndRedact(request.ApprovalEvidence?.ApprovalReference, 300);
+        var reason = PortableSkillBundleValidator.BoundAndRedact(request.ApprovalEvidence?.Reason, 500);
+        if (requiresApproval && (string.IsNullOrWhiteSpace(reference) || string.IsNullOrWhiteSpace(reason)))
+            throw new SkillPublishApiException(HttpStatusCode.BadRequest, SkillPublishApprovalEvidenceInvalidException.Code);
+
+        var published = version with
+        {
+            Status = SkillLifecycleStatus.Published,
+            PublishedAt = BrowserAuditTime.AddMinutes(1),
+            PublishEvidence = new("browser-fixture", version.ContentHash, true, false, false, false, [], [],
+                PublishApprovalGranted: requiresApproval, ApprovalActor: requiresApproval ? "browser-fixture-admin" : "",
+                ApprovalReference: requiresApproval ? reference : "", ApprovalReason: requiresApproval ? reason : "")
+        };
+        _publishedSkillVersions.Add(published.Id, published);
+        return Task.FromResult(published);
+    }
 
     public Task<SkillVersionSummaryResult> ChangeSkillVersionLifecycleAsync(SkillLifecycleRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
@@ -2387,6 +2432,11 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
                 .TryGetValue("skillsExecutionFixture", out var enabled)
             && enabled == "true";
 
+    private bool UseSkillPublicationFixture()
+        => _environment.IsEnvironment("Testing") &&
+            QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+                .TryGetValue("skillPublicationFixture", out var enabled) && enabled == "true";
+
     private readonly TaskCompletionSource _releaseFirstSkillObservation = new();
     private readonly TaskCompletionSource<bool> _firstSkillObservationReleased = new();
     private int _firstSkillObservationReadCount;
@@ -2448,6 +2498,26 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
         DefaultVersionId = null,
         Versions = []
     };
+
+    private static readonly SkillSummaryResult BrowserOrdinaryPublicationSkill = CreateBrowserPublicationSkill(
+        new Guid("0fe647f5-6926-4e71-9f36-cd818d84cc84"), new Guid("3fe4b045-19fd-4c48-a571-39665085a219"),
+        "publication-fixture-ordinary", "Publication fixture ordinary", "1.0.0", '1', SkillRiskLevel.Low);
+
+    private static readonly SkillSummaryResult BrowserRiskyPublicationSkill = CreateBrowserPublicationSkill(
+        new Guid("9a3cc41f-c29d-4965-a65a-a8dd98b0635a"), new Guid("2ac78714-1e28-4a23-8d99-15d20a652c57"),
+        "publication-fixture-risky", "Publication fixture risky", "2.0.0", '2', SkillRiskLevel.High);
+
+    private static SkillSummaryResult CreateBrowserPublicationSkill(Guid skillId, Guid versionId, string stableKey, string name,
+        string version, char hashCharacter, SkillRiskLevel riskLevel)
+        => new(skillId, stableKey, name, "Synthetic draft for Skill publication", "Use when checking Skill publication",
+            [], [], "MIT", [], riskLevel, MetadataVersion: 1, MetadataHash: new string('c', 64), DefaultVersionId: null, Bindings: [],
+            Versions:
+            [
+                new(versionId, skillId, version, SkillLifecycleStatus.Draft, new string(hashCharacter, 64), [], [], [],
+                    SkillSourceKind.LocalUpload, "browser-fixture", "fixture-1", SkillTrustLevel.Unverified, SignatureVerified: false,
+                    CreatedAt: BrowserAuditTime, PublishedAt: null, DeprecatedAt: null, RevokedAt: null, ArchivedAt: null)
+            ],
+            CreatedAt: BrowserAuditTime, UpdatedAt: BrowserAuditTime, ArchivedAt: null);
 
     private static readonly SkillResolutionDetailResult BrowserSkillResolution = new(
         Guid.Parse("244dcee5-f60c-4dd6-8f43-b9ee37eb125f"), BrowserExecution.Id, BrowserExecution.WorkItemId,
