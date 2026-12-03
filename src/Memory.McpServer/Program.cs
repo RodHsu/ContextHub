@@ -301,6 +301,24 @@ dashboard.MapGet("/operations/managed-file-usage", async (string? projectId, Man
     SetDataSource(httpContext, "postgresql");
     return Results.Ok(result);
 });
+dashboard.MapGet("/operations/managed-file-assessments", async (string? projectId, ManagedFileAssessmentMonitorService service,
+    HttpContext httpContext, CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var result = await service.GetAsync(projectId, cancellationToken);
+        SetDataSource(httpContext, "postgresql");
+        return Results.Ok(result);
+    }
+    catch (ArgumentException exception) when (exception.ParamName == nameof(projectId))
+    {
+        return Results.BadRequest(new { error = "An explicit project is required." });
+    }
+    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+});
 
 var memories = app.MapGroup("/api/memories");
 memories.RequireAuthIfEnabled(requireAuthentication);

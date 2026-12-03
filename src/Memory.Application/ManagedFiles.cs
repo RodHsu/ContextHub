@@ -608,11 +608,11 @@ public sealed class ManagedFileService(
             {
                 var reason = (assessment.ScannerAvailable, assessment.ParserSupported) switch
                 {
-                    (false, _) => "AssessmentScannerUnavailable",
-                    (_, false) => "AssessmentParserUnsupported",
-                    _ => "SecurityAssessmentApplied"
+                    (false, _) => ManagedFileAssessmentEventCodes.ScannerUnavailable,
+                    (_, false) => ManagedFileAssessmentEventCodes.ParserUnsupported,
+                    _ => ManagedFileAssessmentEventCodes.Applied
                 };
-                await RecordAccessAsync(version, actor, FileOperation.SecurityRescan, "security-assessment", true, reason, ct);
+                await RecordAccessAsync(version, actor, FileOperation.SecurityRescan, ManagedFileAssessmentEventCodes.Purpose, true, reason, ct);
             }
             return version;
         }, cancellationToken);
