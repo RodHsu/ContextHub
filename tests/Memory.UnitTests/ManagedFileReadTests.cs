@@ -152,8 +152,10 @@ public sealed class ManagedFileReadTests
         }
     }
 
-    [Fact]
-    public void Latest_scalar_projection_translates_without_opening_a_database()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("REPORT%_")]
+    public void Latest_scalar_projection_translates_without_opening_a_database(string? nameKey)
     {
         var setup = new Fixture();
         using var db = new MemoryDbContext(new DbContextOptionsBuilder<MemoryDbContext>()
@@ -161,7 +163,7 @@ public sealed class ManagedFileReadTests
         var service = new ManagedFileReadService(db, setup.Accessor, setup.Foundation);
         var query = (IQueryable<ManagedFileInventoryResult>)typeof(ManagedFileReadService)
             .GetMethod("LatestMetadata", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(service, [setup.Accessor.Current, "ContextHub", new[] { Guid.NewGuid() }])!;
+            .Invoke(service, [setup.Accessor.Current, "ContextHub", new[] { Guid.NewGuid() }, nameKey])!;
         var sql = query.ToQueryString();
         sql.ToUpperInvariant().Should().Contain("MAX").And.Contain("COUNT");
         sql.Should().NotContain("content_sha256").And.NotContain("managed_object_id").And.NotContain("redacted_evidence");

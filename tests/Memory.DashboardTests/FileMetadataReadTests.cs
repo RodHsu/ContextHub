@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Claims;
+using System.Text.Json;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Services;
@@ -198,6 +199,64 @@ public sealed class FileMetadataReadTests
         handler.Requests[0].Uri.Query.Should().Contain("limit=25").And.Contain("offset=25");
         handler.Requests[2].Uri.Query.Should().Contain("offset=50");
         handler.Requests[3].Uri.AbsolutePath.Should().EndWith($"/versions/{file.FileVersionId:D}");
+    }
+
+    [Fact]
+    public async Task File_name_search_sends_the_term_in_the_body_for_the_bound_account()
+    {
+        var account = await DashboardExportAccount.RequireAsync(new TestFileAuthenticationState());
+        var page = new ManagedFileMetadataPage([], 25, 25, false);
+        using var handler = new MetadataHandler(request =>
+        {
+            request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var selected).Should().BeTrue();
+            selected.Should().Be(account);
+            using var body = JsonDocument.Parse(request.Content!.ReadAsStream());
+            body.RootElement.GetProperty("projectId").GetString().Should().Be("team/one");
+            body.RootElement.GetProperty("name").GetString().Should().Be("檔名 100%_");
+            body.RootElement.GetProperty("offset").GetInt32().Should().Be(25);
+            return JsonContent.Create(page);
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        var api = new ContextHubApiClient(http);
+
+        (await api.SearchFileMetadataPageAsync("team/one", "檔名 100%_", 25, 25, account)).Should().BeEquivalentTo(page);
+        var request = handler.Requests.Should().ContainSingle().Subject;
+        request.Method.Should().Be(HttpMethod.Post);
+        request.Uri.AbsolutePath.Should().Be("/api/files/inventory/search");
+        request.Uri.Query.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("account")]
+    [InlineData("project")]
+    public async Task Pending_file_name_search_cannot_display_results_after_scope_changes(string change)
+    {
+        var response = new TaskCompletionSource<ManagedFileMetadataPage?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = Api((method, _) => method switch
+        {
+            nameof(IContextHubApiClient.SearchFileMetadataPageAsync) => Search(),
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([], 25, 0, false)),
+            _ => throw new InvalidOperationException("Unexpected request while changing search scope.")
+        });
+        var authentication = new TestFileAuthenticationState();
+        using var state = new FileMetadataReadState(api);
+        var pending = state.SearchAsync("p", "file", authentication);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (change == "account") authentication.UserId = Guid.NewGuid();
+        else await state.LoadAsync("other");
+        response.SetResult(new([File()], 25, 0, false));
+        await pending;
+
+        state.Files.Should().BeEmpty();
+        state.Selected.Should().BeNull();
+        state.Loading.Should().BeFalse();
+
+        Task<ManagedFileMetadataPage?> Search()
+        {
+            started.SetResult();
+            return response.Task;
+        }
     }
 
     [Fact]
@@ -627,7 +686,8 @@ public sealed class FileMetadataReadTests
             await renderer.MountAsync<Files>();
             Counts().Should().Equal("120", "9", "13", "7", "2", "1", "1", "3");
 
-            var search = renderer.Elements().Single(element => element.Attribute("type") as string == "search");
+            var search = renderer.Elements().Single(element =>
+                element.Attribute("placeholder") is string placeholder && placeholder.StartsWith("僅篩選本頁", StringComparison.Ordinal));
             await renderer.DispatchAsync(search, "oninput", new ChangeEventArgs { Value = clean.FileName });
             Counts().Should().Equal("120", "9", "13", "7", "1", "0", "0", "0");
             renderer.Elements().Where(element => element.Tag == "button")

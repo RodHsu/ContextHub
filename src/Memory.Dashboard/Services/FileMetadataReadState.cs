@@ -18,6 +18,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
     private CancellationTokenSource? _tagRequest;
     private bool _disposed;
     public string ProjectId { get; private set; } = string.Empty;
+    public string? SearchName { get; private set; }
     public IReadOnlyList<ManagedFileInventoryResult> Files { get; private set; } = [];
     public ManagedFileDlpSummary? DlpSummary { get; private set; }
     public bool DlpSummaryLoading { get; private set; }
@@ -197,7 +198,15 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         finally { if (IsCurrent()) QuarantineReviewLoading = false; }
     }
 
-    public async Task LoadAsync(string projectId, int offset = 0, bool refreshDlpSummary = false, CancellationToken cancellationToken = default)
+    public Task LoadAsync(string projectId, int offset = 0, bool refreshDlpSummary = false, CancellationToken cancellationToken = default)
+        => LoadPageAsync(projectId, offset, refreshDlpSummary, cancellationToken);
+
+    public Task SearchAsync(string projectId, string name, AuthenticationStateProvider authentication, int offset = 0,
+        bool refreshDlpSummary = false, CancellationToken cancellationToken = default)
+        => LoadPageAsync(projectId, offset, refreshDlpSummary, cancellationToken, name, authentication);
+
+    private async Task LoadPageAsync(string projectId, int offset, bool refreshDlpSummary, CancellationToken cancellationToken,
+        string? name = null, AuthenticationStateProvider? authentication = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (offset < 0) throw new ArgumentOutOfRangeException(nameof(offset));
@@ -207,13 +216,14 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         var token = request.Token;
         var project = projectId.Trim();
         if (refreshDlpSummary || !ProjectContext.Matches(ProjectId, project)) ClearDlpSummary();
-        var samePage = string.Equals(ProjectId, project, StringComparison.Ordinal) && Offset == offset;
+        var samePage = name is null && SearchName is null && string.Equals(ProjectId, project, StringComparison.Ordinal) && Offset == offset;
         var cachedFiles = samePage ? Files : [];
         var cachedAt = samePage ? LastUpdatedAt : null;
         var cachedHasMore = HasMore;
         var cachedLegacy = Legacy;
         var selectedId = samePage ? Selected?.FileId : null;
         ProjectId = project;
+        SearchName = name;
         ClearInventory();
         Offset = offset;
         PermissionDenied = Loading = false;
@@ -222,7 +232,28 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         Loading = true;
         try
         {
-            var page = await api.GetManagedFilePageAsync(project, PageSize, offset, token);
+            ManagedFileMetadataPage? page;
+            if (name is null)
+            {
+                page = await api.GetManagedFilePageAsync(project, PageSize, offset, token);
+            }
+            else
+            {
+                var account = await DashboardExportAccount.RequireAsync(authentication!);
+                if (!Current(request, _pageRequest)) return;
+                page = await api.SearchFileMetadataPageAsync(project, name, PageSize, offset, account, token);
+                if (!Current(request, _pageRequest)) return;
+                await account.EnsureCurrentAsync(authentication!);
+                if (!Current(request, _pageRequest)) return;
+                if (page is null)
+                {
+                    Error = "目前服務未提供專案檔名搜尋。可清除搜尋，返回檔案清單。";
+                    return;
+                }
+                if (page.Offset != offset || page.Limit != PageSize || page.Items is null || page.Items.Count > PageSize ||
+                    page.Items.Any(item => !ProjectContext.Matches(item.ProjectId, project)))
+                    throw new InvalidOperationException("Unexpected managed file search page.");
+            }
             if (!Current(request, _pageRequest)) return;
             var files = page?.Items ?? await api.GetManagedFilesAsync(project, PageSize, token);
             if (!Current(request, _pageRequest)) return;
@@ -237,7 +268,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
             await dlpRead;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception exception) when (IsAccessDenied(exception))
+        catch (Exception exception) when (IsAccessDenied(exception) || (name is not null && exception is UnauthorizedAccessException))
         {
             if (Current(request, _pageRequest)) DenyInventory();
         }
@@ -253,9 +284,10 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
                 Legacy = cachedLegacy;
                 HasMore = cachedHasMore;
             }
+            var subject = name is null ? "受管檔案" : "專案檔名搜尋";
             Error = httpFailure is not null
-                ? DashboardUiErrorFormatter.BuildLoadError("受管檔案", httpFailure, Files.Count > 0)
-                : "無法載入受管檔案，請確認權限或稍後重試。";
+                ? DashboardUiErrorFormatter.BuildLoadError(subject, httpFailure, Files.Count > 0)
+                : $"{subject}讀取未完成，請確認權限或稍後重試。";
         }
         finally { if (ReferenceEquals(request, _pageRequest)) Loading = false; }
     }
@@ -374,6 +406,18 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         ClearDlpSummary();
         ClearInventory();
         PermissionDenied = true;
+        Error = null;
+    }
+
+    internal void ResetAccount()
+    {
+        Cancel(ref _pageRequest);
+        Cancel(ref _selectionRequest);
+        ClearDlpSummary();
+        ClearInventory();
+        SearchName = null;
+        Offset = 0;
+        PermissionDenied = Loading = false;
         Error = null;
     }
 

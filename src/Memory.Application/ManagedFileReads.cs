@@ -10,6 +10,11 @@ public sealed record ManagedFileMetadataPage(
     int Offset,
     bool HasMore);
 
+public sealed record ManagedFileNameSearchRequest(string ProjectId, string Name, int Limit = 25, int Offset = 0)
+{
+    public const int MaxNameLength = 250;
+}
+
 public sealed record ManagedFileCanonicalTag(Guid BindingId, Guid TagId, string Name, long TagRevision);
 
 public sealed record ManagedFileCanonicalTagPage(
@@ -31,6 +36,7 @@ public sealed record ManagedFileDlpSummary(
 public interface IManagedFileReadService
 {
     Task<ManagedFileMetadataPage> ListAsync(string projectId, int limit, int offset, CancellationToken cancellationToken);
+    Task<ManagedFileMetadataPage> SearchByNameAsync(ManagedFileNameSearchRequest request, CancellationToken cancellationToken);
     Task<ManagedFileDlpSummary> GetDlpSummaryAsync(string? projectId, CancellationToken cancellationToken);
     Task<ManagedFileInventoryResult?> GetAsync(string projectId, Guid fileId, CancellationToken cancellationToken);
     Task<ManagedFileMetadataPage?> ListVersionsAsync(string projectId, Guid fileId, int limit, int offset, CancellationToken cancellationToken);
@@ -89,7 +95,29 @@ public sealed class ManagedFileReadService(
         return new(visible, quarantined, needsRescan, initialPending);
     }
 
-    public async Task<ManagedFileMetadataPage> ListAsync(string projectId, int limit, int offset, CancellationToken cancellationToken)
+    public Task<ManagedFileMetadataPage> ListAsync(string projectId, int limit, int offset, CancellationToken cancellationToken)
+        => ReadInventoryPageAsync(projectId, limit, offset, nameKey: null, cancellationToken);
+
+    public Task<ManagedFileMetadataPage> SearchByNameAsync(ManagedFileNameSearchRequest request, CancellationToken cancellationToken)
+    {
+        var project = request.ProjectId?.Trim();
+        if (string.IsNullOrEmpty(project) || ProjectContext.Matches(project, ProjectContext.DefaultProjectId) ||
+            project.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal) || project.Contains('\0'))
+        {
+            throw new ArgumentException("An explicit project is required.", nameof(request.ProjectId));
+        }
+
+        var name = request.Name?.Trim();
+        if (string.IsNullOrEmpty(name) || name.Length > ManagedFileNameSearchRequest.MaxNameLength || name.Contains('\0'))
+        {
+            throw new ArgumentException("A file name search term between 1 and 250 characters is required.", nameof(request.Name));
+        }
+
+        return ReadInventoryPageAsync(project, request.Limit, request.Offset, ProjectContext.IdentityKey(name), cancellationToken);
+    }
+
+    private async Task<ManagedFileMetadataPage> ReadInventoryPageAsync(string projectId, int limit, int offset, string? nameKey,
+        CancellationToken cancellationToken)
     {
         // Match the existing Dashboard client window; cancellation never becomes a partial/empty page.
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15), timeProvider ?? TimeProvider.System);
@@ -101,17 +129,23 @@ public sealed class ManagedFileReadService(
         var results = new List<ManagedFileInventoryResult>(pageLimit + 1);
         var visible = 0;
         var candidateOffset = 0;
+        var candidates = Assets(actor, project);
+        if (nameKey is not null)
+        {
+            // Apply the same database-mapped Unicode case fold to the literal term and display name.
+            candidates = candidates.Where(asset => ProjectContext.IdentityKey(asset.LogicalFileName).Contains(nameKey));
+        }
         while (results.Count <= pageLimit)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var ids = await Assets(actor, project)
+            var ids = await candidates
                 .Where(asset => asset.Versions.Any(version => version.Lifecycle != FileVersionLifecycle.LogicalDeleted))
                 .OrderByDescending(asset => asset.UpdatedAt).ThenBy(asset => asset.Id)
                 .Skip(candidateOffset).Take(CandidateBatchSize)
                 .Select(asset => asset.Id).ToArrayAsync(cancellationToken);
             if (ids.Length == 0) break;
             // Project scalar counts rather than loading all versions, relations or findings.
-            var latest = await LatestMetadata(actor, project, ids).ToArrayAsync(cancellationToken);
+            var latest = await LatestMetadata(actor, project, ids, nameKey).ToArrayAsync(cancellationToken);
             var byAsset = latest.ToDictionary(row => row.FileId);
             foreach (var id in ids)
             {
@@ -304,9 +338,13 @@ public sealed class ManagedFileReadService(
     private sealed record DlpSummaryCandidate(Guid FileAssetId, FileVersionLifecycle Lifecycle, FileClassification Classification,
         bool NeedsRescan, DateTimeOffset? LastScanAt);
 
-    private IQueryable<ManagedFileInventoryResult> LatestMetadata(ContextHubRequestActor actor, string project, Guid[] ids)
-        => LatestVersions(actor, project).Where(version => ids.Contains(version.FileAssetId))
-            .Select(MetadataProjection);
+    private IQueryable<ManagedFileInventoryResult> LatestMetadata(ContextHubRequestActor actor, string project, Guid[] ids, string? nameKey)
+    {
+        var versions = LatestVersions(actor, project).Where(version => ids.Contains(version.FileAssetId));
+        if (nameKey is not null)
+            versions = versions.Where(version => ProjectContext.IdentityKey(version.FileAsset!.LogicalFileName).Contains(nameKey));
+        return versions.Select(MetadataProjection);
+    }
 
     private async Task<bool> IsVisibleAsync(ContextHubRequestActor actor, string project, Guid fileId, CancellationToken cancellationToken)
         => await Assets(actor, project).AnyAsync(asset => asset.Id == fileId && asset.Versions.Any(version => version.Lifecycle != FileVersionLifecycle.LogicalDeleted), cancellationToken) &&

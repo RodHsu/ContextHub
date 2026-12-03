@@ -1,5 +1,12 @@
 .file-pagination { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .6rem; margin: .75rem 0; }
 .file-pagination span, .file-read-note { color: var(--text-muted); font-size: .8rem; }
+.file-name-search { display: flex; align-items: end; flex-wrap: wrap; gap: .65rem; }
+.file-name-search > div { display: grid; flex: 1 1 18rem; gap: .25rem; min-width: 0; max-width: 28rem; }
+.file-name-search input { width: 100%; font: inherit; min-height: 2.5rem; }
+.file-name-search button { min-height: 2.5rem; }
+@media (pointer: coarse) {
+    .file-name-search input, .file-name-search button { min-height: 3rem; }
+}
 .file-version-panel { min-width: 0; padding: .8rem 0; }
 .file-version-panel p, .file-version-panel dd { overflow-wrap: anywhere; }
 .file-history-list { display: grid; gap: .4rem; margin-top: .75rem; }
