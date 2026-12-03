@@ -101,6 +101,15 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<CanonicalTagMergeConfirmationResult> ConfirmCanonicalTagMergeAsync(string projectId, ConfirmCanonicalTagMergeRequest request,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<CanonicalTagMergeConfirmationResult>(new NotSupportedException());
+    Task<CanonicalTagSplitPreview> PreviewCanonicalTagSplitAsync(string projectId, Guid sourceId, IReadOnlyList<string> candidateResourceIds,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<CanonicalTagSplitPreview>(new NotSupportedException());
+    Task<CanonicalTagSplitReview> ReviewCanonicalTagSplitAsync(string projectId, Guid proposalId, Guid targetId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<CanonicalTagSplitReview>(new NotSupportedException());
+    Task<CanonicalTagSplitConfirmationResult> ConfirmCanonicalTagSplitAsync(string projectId, ConfirmCanonicalTagSplitRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<CanonicalTagSplitConfirmationResult>(new NotSupportedException());
     Task<EffectiveRightsResult> GetEffectiveRightsAsync(string projectId, IReadOnlyList<string> rights, string? resourceType, string? resourceId, CancellationToken cancellationToken);
     Task<EffectiveRightsResult?> GetCurrentProjectRightsAsync(string projectId, IReadOnlyList<string> rights,
         DashboardExportAccount account, CancellationToken cancellationToken)
@@ -727,6 +736,36 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             $"/api/canonical-tags/{Uri.EscapeDataString(projectId.Trim())}/merge-preview",
             new Dictionary<string, string?> { ["sourceId"] = sourceId.ToString("D"), ["targetId"] = targetId.ToString("D") });
     }
+
+    public Task<CanonicalTagSplitPreview> PreviewCanonicalTagSplitAsync(string projectId, Guid sourceId, IReadOnlyList<string> candidateResourceIds,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<CanonicalTagSplitPreviewBody, CanonicalTagSplitPreview>(
+            CanonicalTagSplitUrl("split-preview", projectId), new(sourceId, candidateResourceIds), account, cancellationToken);
+
+    public async Task<CanonicalTagSplitReview> ReviewCanonicalTagSplitAsync(string projectId, Guid proposalId, Guid targetId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        var path = QueryHelpers.AddQueryString(CanonicalTagSplitUrl("split-review", projectId),
+            new Dictionary<string, string?> { ["proposalId"] = proposalId.ToString("D"), ["targetId"] = targetId.ToString("D") });
+        using var message = new HttpRequestMessage(HttpMethod.Get, path);
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        return await ReadRequiredAsync<CanonicalTagSplitReview>(response, cancellationToken, FailureStatus.Direct);
+    }
+
+    public Task<CanonicalTagSplitConfirmationResult> ConfirmCanonicalTagSplitAsync(string projectId, ConfirmCanonicalTagSplitRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<ConfirmCanonicalTagSplitRequest, CanonicalTagSplitConfirmationResult>(
+            CanonicalTagSplitUrl("split/confirm", projectId), request, account, cancellationToken);
+
+    private static string CanonicalTagSplitUrl(string action, string projectId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        return QueryHelpers.AddQueryString($"/api/canonical-tags/{action}", "projectId", projectId.Trim());
+    }
+
+    private sealed record CanonicalTagSplitPreviewBody(Guid SourceId, IReadOnlyList<string> CandidateResourceIds);
 
     public Task<EffectiveRightsResult> GetEffectiveRightsAsync(
         string projectId,
