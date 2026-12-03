@@ -348,7 +348,7 @@
                                 {
                                     var accountEpoch = _tagAssignmentEpoch;
                                     <ManagedFileSecurityFindingsPanel
-                                        @key="(accountEpoch, findingsSource.ProjectId, findingsSource.FileId, findingsSource.FileVersionId, findingsSource.ClassificationRevision)"
+                                        @key="(typeof(ManagedFileSecurityFindingsPanel), accountEpoch, findingsSource.ProjectId, findingsSource.FileId, findingsSource.FileVersionId, findingsSource.ClassificationRevision)"
                                         Source="findingsSource"
                                         IsCurrentSource="@(() => IsCurrentFindingsSource(findingsSource, accountEpoch))" />
                                 }
