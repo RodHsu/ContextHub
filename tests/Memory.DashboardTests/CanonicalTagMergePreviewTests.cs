@@ -136,6 +136,36 @@ public sealed class CanonicalTagMergePreviewTests
     }
 
     [Fact]
+    public async Task Tag_lifecycle_drops_the_selected_change_when_the_same_user_signs_in_again()
+    {
+        var authentication = new LifecycleAuthenticationState();
+        var account = await DashboardExportAccount.RequireAsync(authentication);
+        var requests = new List<HttpMethod>();
+        using var handler = new PreviewHandler((message, _) =>
+        {
+            requests.Add(message.Method);
+            message.Options.TryGetValue(DashboardExportAccount.RequestOption, out var bound).Should().BeTrue();
+            bound.Should().Be(account);
+            message.RequestUri!.PathAndQuery.Should().Be("/api/canonical-tags/registry?projectId=Team%2FOne&search=&offset=0&limit=25");
+            return Task.FromResult(RegistryReply("Team/One"));
+        });
+        using var http = CreateHttp(handler);
+        using var services = CreateServices(http, authentication);
+        await using var renderer = CreateRenderer(services);
+        await renderer.MountAsync<CanonicalTagMergePreviewPanel>(Project("Team/One"));
+        await SubmitRegistryAsync(renderer);
+        await renderer.DispatchAsync(renderer.Elements().Single(element => Equals(element.Attribute("aria-label"), "重新命名 Alpha")),
+            "onclick", new MouseEventArgs());
+        renderer.Elements().Should().Contain(element => Equals(element.Attribute("name"), "canonicalTagLifecycle"));
+
+        await renderer.Dispatcher.InvokeAsync(authentication.SignInAgain);
+
+        renderer.Elements().Should().NotContain(element => Equals(element.Attribute("name"), "canonicalTagLifecycle"));
+        renderer.Elements().Should().NotContain(element => Equals(element.Attribute("aria-label"), "重新命名 Alpha"));
+        requests.Should().Equal(HttpMethod.Get);
+    }
+
+    [Fact]
     public async Task Confirmation_rechecks_the_signed_in_account_and_recovers_the_same_request_after_scope_changes()
     {
         var proof = new CanonicalTagMergeObservation(1, 2, new string('a', 64));
@@ -284,5 +314,24 @@ public sealed class CanonicalTagMergePreviewTests
             [new("contexthub:tenant_id", Guid.NewGuid().ToString("D")), new("contexthub:user_id", Guid.NewGuid().ToString("D"))], "Test"));
 
         public override Task<AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(new AuthenticationState(_user));
+    }
+
+    private sealed class LifecycleAuthenticationState : AuthenticationStateProvider
+    {
+        private readonly Guid _tenant = Guid.NewGuid();
+        private readonly Guid _user = Guid.NewGuid();
+        private Guid _session = Guid.NewGuid();
+
+        public override Task<AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new("contexthub:tenant_id", _tenant.ToString("D")), new("contexthub:user_id", _user.ToString("D")),
+            new(DashboardExportAccount.SessionIdClaim, _session.ToString("D")), new(ClaimTypes.Role, nameof(TenantUserRole.Owner))
+        ], "Test"))));
+
+        public void SignInAgain()
+        {
+            _session = Guid.NewGuid();
+            NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+        }
     }
 }

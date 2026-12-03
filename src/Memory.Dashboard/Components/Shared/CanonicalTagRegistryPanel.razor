@@ -1,5 +1,8 @@
 @implements IDisposable
 @inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
+@using System.Net
+@using System.Security.Claims
 
 @if (_project.Length > 0)
 {
@@ -19,9 +22,41 @@
                     <option value="@nameof(CanonicalTagStatus.Superseded)">已取代</option>
                 </select>
             </label>
-            <button type="submit" class="ghost-button">查詢標籤</button>
+            <button type="submit" class="ghost-button" disabled="@_writing">查詢標籤</button>
         </form>
         <p role="status">@_message</p>
+        @if (_edit is { } edit)
+        {
+            var rename = edit.Kind == CanonicalTagGovernanceProposalKind.Rename;
+            <section class="panel" aria-labelledby="@_editHeadingId">
+                <h3 class="subpanel-title" id="@_editHeadingId">@(rename ? "重新命名標籤" : "停用標籤")</h3>
+                <p id="@_editTargetId">@edit.Entry.Name · 修訂 @edit.Entry.Revision</p>
+                <p>@(rename ? "原名稱將保留為別名。" : "停用後無法指派到新項目，既有綁定會保留。")</p>
+                <form name="canonicalTagLifecycle" method="post" @onsubmit="ApplyLifecycleAsync" @onsubmit:preventDefault="true">
+                    @if (rename)
+                    {
+                        <div class="dashboard-scope-field">
+                            <label for="@_renameId">新標籤名稱</label>
+                            <input id="@_renameId" name="canonicalTagNewName" maxlength="200" required @bind="_rename" @bind:event="oninput" />
+                        </div>
+                    }
+                    <div class="detail-actions">
+                        <button type="button" class="ghost-button" @onclick="CancelLifecycle">取消變更</button>
+                        <button type="submit" class="@(rename ? "primary-button" : "danger-button")" aria-describedby="@_editTargetId">
+                            @(rename ? "確認重新命名" : "確認停用")
+                        </button>
+                    </div>
+                </form>
+            </section>
+        }
+        @if (_receipt is { } receipt)
+        {
+            <dl class="definition-grid" aria-label="標籤變更結果">
+                <div><dt>標籤</dt><dd>@receipt.Name</dd></div>
+                <div><dt>狀態與修訂</dt><dd>@StatusLabel(receipt.Status) · @receipt.Revision</dd></div>
+                <div><dt>稽核回執</dt><dd><code>@receipt.AuditId</code></dd></div>
+            </dl>
+        }
         @if (_page is { } page)
         {
             <ul>
@@ -45,6 +80,13 @@
                                         @onclick="() => SelectAsync(entry, true)">帶入合併來源</button>
                                 <button type="button" class="ghost-button" aria-label="@($"將 {entry.Name} 帶入合併目標")"
                                         @onclick="() => SelectAsync(entry, false)">帶入合併目標</button>
+                                @if (_pageAccount is not null)
+                                {
+                                    <button type="button" class="ghost-button" aria-label="@($"重新命名 {entry.Name}")"
+                                            @onclick="() => BeginLifecycle(entry, CanonicalTagGovernanceProposalKind.Rename)">重新命名</button>
+                                    <button type="button" class="ghost-button danger-button" aria-label="@($"停用 {entry.Name}")"
+                                            @onclick="() => BeginLifecycle(entry, CanonicalTagGovernanceProposalKind.Deprecate)">停用</button>
+                                }
                             </div>
                         }
                     </li>
@@ -63,8 +105,12 @@
 @code {
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
     [Parameter] public EventCallback<(CanonicalTagRegistryEntry Entry, bool IsSource)> OnMergeSelection { get; set; }
+    [Parameter] public EventCallback OnLifecycleApplied { get; set; }
 
     private const int PageSize = 25;
+    private readonly string _renameId = $"canonical-tag-rename-{Guid.NewGuid():N}";
+    private readonly string _editHeadingId = $"canonical-tag-lifecycle-heading-{Guid.NewGuid():N}";
+    private readonly string _editTargetId = $"canonical-tag-lifecycle-target-{Guid.NewGuid():N}";
     private string _project = string.Empty;
     private string _searchInput = string.Empty;
     private CanonicalTagStatus? _statusInput;
@@ -72,7 +118,15 @@
     private CanonicalTagStatus? _status;
     private string _message = string.Empty;
     private CanonicalTagRegistryPage? _page;
+    private DashboardExportAccount? _pageAccount;
+    private (CanonicalTagRegistryEntry Entry, CanonicalTagGovernanceProposalKind Kind)? _edit;
+    private string _rename = string.Empty;
+    private CanonicalTagLifecycleResult? _receipt;
     private CancellationTokenSource? _pending;
+    private bool _writing;
+    private bool _disposed;
+
+    protected override void OnInitialized() => Authentication.AuthenticationStateChanged += OnAuthenticationChanged;
 
     protected override void OnParametersSet()
     {
@@ -82,6 +136,9 @@
         CancelPending();
         _project = nextProject;
         _page = null;
+        _pageAccount = null;
+        _edit = null;
+        _receipt = null;
         _searchInput = _search = string.Empty;
         _statusInput = _status = null;
         _message = string.Empty;
@@ -89,41 +146,51 @@
 
     private Task SearchAsync()
     {
+        if (_writing) return Task.CompletedTask;
         _search = _searchInput.Trim();
         _status = _statusInput;
         return LoadAsync(0);
     }
 
-    private async Task LoadAsync(int offset)
+    private async Task LoadAsync(int offset, bool refreshAfterWrite = false)
     {
-        if (_project.Length == 0) return;
+        if (_project.Length == 0 || _writing || _disposed) return;
 
         CancelPending();
         var project = _project;
         using var pending = new CancellationTokenSource();
         _pending = pending;
         _page = null;
-        _message = "正在查詢專案標籤…";
+        _edit = null;
+        if (!refreshAfterWrite) _message = "正在查詢專案標籤…";
         try
         {
-            var result = await ApiClient.GetCanonicalTagRegistryAsync(project, _search, _status, offset, PageSize, pending.Token);
+            var account = ReadManager((await Authentication.GetAuthenticationStateAsync()).User);
+            if (!ReferenceEquals(_pending, pending)) return;
+            if (_pageAccount != account) _receipt = null;
+            _pageAccount = account;
+            var result = account is null
+                ? await ApiClient.GetCanonicalTagRegistryAsync(project, _search, _status, offset, PageSize, pending.Token)
+                : await ApiClient.GetBoundCanonicalTagRegistryAsync(project, _search, _status, offset, PageSize, account, pending.Token);
+            if (account is not null) await account.EnsureCurrentAsync(Authentication);
             if (!ReferenceEquals(_pending, pending)) return;
 
             if (result is null || !string.Equals(result.ProjectId, project, StringComparison.Ordinal) ||
                 result.Offset != offset || result.Items.Count > PageSize)
             {
-                _message = "無法取得這個專案的標籤清單。";
+                _message = RegistryUnavailable(refreshAfterWrite);
                 return;
             }
 
             _page = result;
-            _message = result.Items.Count == 0 ? "找不到符合條件的標籤。" : $"已顯示本頁 {result.Items.Count} 筆標籤。";
+            _message = refreshAfterWrite ? "已取得稽核回執並更新標籤清單。"
+                : result.Items.Count == 0 ? "找不到符合條件的標籤。" : $"已顯示本頁 {result.Items.Count} 筆標籤。";
         }
         catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
         catch (Exception)
         {
             if (ReferenceEquals(_pending, pending))
-                _message = "無法取得這個專案的標籤清單。";
+                _message = RegistryUnavailable(refreshAfterWrite);
         }
         finally
         {
@@ -131,6 +198,118 @@
                 _pending = null;
         }
     }
+
+    private static string RegistryUnavailable(bool refreshAfterWrite)
+        => refreshAfterWrite ? "已取得稽核回執，目前無法更新標籤清單。" : "無法取得這個專案的標籤清單。";
+
+    private void BeginLifecycle(CanonicalTagRegistryEntry entry, CanonicalTagGovernanceProposalKind kind)
+    {
+        if (_pending is not null || _pageAccount is null || _page?.Items.Contains(entry) != true ||
+            entry.Status != CanonicalTagStatus.Active || entry.DefinitionId == Guid.Empty || entry.Revision is <= 0 or long.MaxValue) return;
+
+        _edit = (entry, kind);
+        _rename = entry.Name;
+        _receipt = null;
+        _message = string.Empty;
+    }
+
+    private void CancelLifecycle()
+    {
+        _edit = null;
+        _message = "已取消標籤變更。";
+    }
+
+    private async Task ApplyLifecycleAsync()
+    {
+        if (_pending is not null || _edit is not { } edit || _pageAccount is not { } account ||
+            _page?.Items.Contains(edit.Entry) != true || _disposed) return;
+
+        var rename = edit.Kind == CanonicalTagGovernanceProposalKind.Rename;
+        var name = rename ? _rename.Trim() : edit.Entry.Name;
+        if (rename && (name.Length is 0 or > 200 || name == edit.Entry.Name || name.Any(char.IsControl) ||
+            CanonicalTagResolver.NormalizeTag(name).Length == 0))
+        {
+            _message = "請輸入不同且有效的新標籤名稱。";
+            return;
+        }
+
+        using var pending = new CancellationTokenSource();
+        _pending = pending;
+        _writing = true;
+        var project = _project;
+        _edit = null;
+        _page = null;
+        _message = string.Empty;
+        try
+        {
+            if (ReadManager((await Authentication.GetAuthenticationStateAsync()).User) != account || !ReferenceEquals(_pending, pending))
+                throw new UnauthorizedAccessException();
+
+            var request = new CanonicalTagLifecycleRequest(edit.Entry.DefinitionId, edit.Kind, rename ? name : string.Empty, edit.Entry.Revision);
+            var result = await ApiClient.ApplyCanonicalTagLifecycleAsync(project, request, account, pending.Token);
+            if (ReadManager((await Authentication.GetAuthenticationStateAsync()).User) != account || !ReferenceEquals(_pending, pending)) return;
+
+            var status = rename ? CanonicalTagStatus.Active : CanonicalTagStatus.Deprecated;
+            if (result.AuditId == Guid.Empty || result.DefinitionId != request.DefinitionId ||
+                result.Revision != request.ExpectedRevision + 1 || result.Status != status ||
+                !ProjectContext.Matches(result.ProjectId, project) || result.Name != name)
+            {
+                _message = "無法確認標籤變更，請重新查詢清單。";
+                return;
+            }
+
+            _receipt = result;
+            _message = "已取得標籤變更稽核回執。";
+        }
+        catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
+        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Conflict)
+        {
+            if (ReferenceEquals(_pending, pending))
+                _message = "標籤修訂、狀態或名稱已發生衝突，請重新查詢清單。";
+        }
+        catch (Exception)
+        {
+            if (ReferenceEquals(_pending, pending))
+                _message = "無法確認標籤變更，請重新查詢清單。";
+        }
+        finally
+        {
+            if (ReferenceEquals(_pending, pending))
+            {
+                _pending = null;
+                _writing = false;
+            }
+        }
+
+        if (_receipt is not null)
+        {
+            await OnLifecycleApplied.InvokeAsync();
+            await LoadAsync(0, refreshAfterWrite: true);
+        }
+    }
+
+    private static DashboardExportAccount? ReadManager(ClaimsPrincipal user)
+    {
+        if (!user.IsInRole(TenantUserRole.Owner.ToString()) && !user.IsInRole(TenantUserRole.Admin.ToString())) return null;
+        try { return DashboardExportAccount.Require(user); }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    private void OnAuthenticationChanged(Task<AuthenticationState> state)
+        => _ = InvokeAsync(async () =>
+        {
+            DashboardExportAccount? next = null;
+            try { next = ReadManager((await state).User); }
+            catch (Exception) { }
+            if (_disposed || _pageAccount is not { } account || next == account) return;
+            CancelPending();
+            _page = null;
+            _pageAccount = null;
+            _edit = null;
+            _receipt = null;
+            _message = "登入身分已變更，請重新查詢標籤。";
+            StateHasChanged();
+        });
 
     private async Task SelectAsync(CanonicalTagRegistryEntry entry, bool isSource)
     {
@@ -144,6 +323,7 @@
     {
         var pending = _pending;
         _pending = null;
+        _writing = false;
         pending?.Cancel();
     }
 
@@ -155,5 +335,10 @@
         _ => "未知狀態"
     };
 
-    public void Dispose() => CancelPending();
+    public void Dispose()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationChanged;
+        CancelPending();
+    }
 }

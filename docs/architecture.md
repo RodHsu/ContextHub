@@ -933,6 +933,10 @@ Logical deletion is archive-first and preserves legal holds and references. Prim
 
 Canonical tag telemetry stores a normalized query hash, result count, selected tag, locale, and source but not the raw query. Daily aggregates feed deterministic 7/30/90-day quality windows. Merge preview and apply preserve bindings and a redirect from the superseded tag; split preview never guesses membership and requires an explicit candidate set. Rename and deprecation are lifecycle operations, while background reconciliation rebuilds aggregates and expires stale suggestions without silently deleting canonical history.
 
+In the Dashboard project’s tag registry, eligible owners and administrators can review and confirm renaming or deprecating an active tag. Rename preserves the previous canonical name as an alias in the original owner’s scope. Deprecation prevents new use of the tag in assignment while preserving existing bindings. Both actions require the inspected revision. The Dashboard checks the new status, revision, and committed governance audit ID before refreshing the registry. A conflicting or uncertain response requires a fresh registry read before another action.
+
+The account-bound registry and lifecycle routes accept a query parameter `projectId` so a project ID can include a literal slash. `GET /api/canonical-tags/registry` reads the registry and `POST /api/canonical-tags/lifecycle` accepts the selected definition, change and expected revision. Pass `includeReceipt=true` to request a result with the audit ID, definition ID, name, status, and revision. The existing project-in-path lifecycle route also supports this opt-in and continues returning `204` by default.
+
 ### Memory revision reads
 
 The Dashboard Memory detail API includes the newest 20 revision summaries and

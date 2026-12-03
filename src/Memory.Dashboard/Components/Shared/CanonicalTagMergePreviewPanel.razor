@@ -3,7 +3,7 @@
 
 @if (_project.Length > 0)
 {
-    <CanonicalTagRegistryPanel @key="_registryRefresh" ProjectId="@_project" OnMergeSelection="UseRegistryEntry" />
+    <CanonicalTagRegistryPanel @key="_registryRefresh" ProjectId="@_project" OnMergeSelection="UseRegistryEntry" OnLifecycleApplied="ResetPreview" />
     <section class="panel merge-preview-panel" aria-label="標籤合併影響預覽">
         <h2 class="panel-title">標籤合併影響預覽</h2>
         <form name="canonicalTagMergePreview" class="detail-actions" @onsubmit="PreviewAsync" @onsubmit:preventDefault="true">
