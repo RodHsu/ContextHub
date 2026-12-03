@@ -116,6 +116,130 @@ public sealed class WorkItemEditorPanelTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Checklist_text_conflict_keeps_draft_and_rechecks_the_target_after_adopting(bool targetExists)
+    {
+        await using var fixture = new Fixture();
+        await fixture.MountAsync();
+        fixture.Api.Apply = (command, _) =>
+        {
+            if (fixture.Api.Commands.Count != 1) return Task.FromResult(fixture.Api.CreateReceipt(command));
+            var current = Row(revision: 12);
+            fixture.Api.Rows[(Project, ItemId)] = current with
+            {
+                ChecklistItems = targetExists ? [current.ChecklistItems[0] with { Content = "server checklist text" }] : []
+            };
+            return Task.FromException<WorkItemEditReceipt>(new SafeEditConflictException(SafeEditConflictCodes.StaleReadVersion, 12));
+        };
+
+        await fixture.Renderer.ClickAsync($"editor-checklist-edit-{LeafId:N}");
+        fixture.Renderer.Find("editor-checklist-submit").Disabled.Should().BeTrue();
+        await InputChecklistTextAsync(fixture, "kept checklist draft");
+        await fixture.Renderer.ClickAsync("editor-checklist-submit");
+        var original = fixture.Api.Commands.Should().ContainSingle().Which;
+        original.Operation.Should().Be(WorkItemEditOperation.ChecklistText);
+        original.ExpectedRevision.Should().Be(7);
+        original.Patch.ChecklistItemId.Should().Be(LeafId);
+        original.Patch.ChecklistContent.Should().Be("kept checklist draft");
+        fixture.Renderer.Find("editor-original-revision").Text.Should().Contain("7");
+        fixture.Renderer.Find("editor-checklist-input").Attribute("value").Should().Be("kept checklist draft");
+        fixture.Renderer.Find("editor-checklist-submit").Disabled.Should().BeTrue();
+        fixture.Committed.Should().BeEmpty();
+
+        await fixture.Renderer.ClickAsync("editor-compare");
+        fixture.Renderer.Find("editor-original-revision").Text.Should().Contain("7");
+        fixture.Renderer.Find("editor-checklist-submit").Disabled.Should().BeTrue();
+        await fixture.Renderer.ClickAsync("editor-adopt");
+        fixture.Renderer.Find("editor-original-revision").Text.Should().Contain("12");
+        fixture.Renderer.Find("editor-checklist-input").Attribute("value").Should().Be("kept checklist draft");
+        fixture.Api.Commands.Should().ContainSingle();
+
+        if (!targetExists)
+        {
+            fixture.Renderer.Find("editor-checklist-submit").Disabled.Should().BeTrue();
+            await fixture.Renderer.ClickAsync("editor-checklist-cancel");
+            fixture.Renderer.Elements().Should().NotContain(element => Equals(element.Attribute("data-testid"), "editor-checklist-input"));
+            fixture.Api.Commands.Should().ContainSingle();
+            return;
+        }
+
+        await fixture.Renderer.ClickAsync("editor-checklist-submit");
+        fixture.Api.Commands.Should().HaveCount(2);
+        var retried = fixture.Api.Commands[1];
+        retried.ExpectedRevision.Should().Be(12);
+        retried.RequestId.Should().NotBe(original.RequestId);
+        retried.Patch.ChecklistItemId.Should().Be(LeafId);
+        retried.Patch.ChecklistContent.Should().Be("kept checklist draft");
+        fixture.Committed.Should().ContainSingle().Which.ChecklistItems.Should()
+            .ContainSingle(row => row.Id == LeafId && row.Content == "kept checklist draft");
+    }
+
+    [Fact]
+    public async Task Checklist_text_unknown_outcome_recovers_the_exact_receipt_without_resubmitting()
+    {
+        await using var fixture = new Fixture();
+        await fixture.MountAsync();
+        WorkItemEditReceipt? committed = null;
+        fixture.Api.Apply = (command, _) =>
+        {
+            committed = fixture.Api.CreateReceipt(command);
+            return Task.FromException<WorkItemEditReceipt>(new HttpRequestException(
+                "synthetic-private-503", null, HttpStatusCode.ServiceUnavailable));
+        };
+        fixture.Api.Recover = (_, _) => Task.FromResult(fixture.Api.Recoveries.Count == 1 ? null : committed);
+
+        await fixture.Renderer.ClickAsync($"editor-checklist-edit-{LeafId:N}");
+        await InputChecklistTextAsync(fixture, "possibly committed checklist draft");
+        await fixture.Renderer.ClickAsync("editor-checklist-submit");
+        fixture.Text.Should().Contain("結果未知").And.NotContain("synthetic-private-503");
+        fixture.Renderer.Find("editor-checklist-submit").Disabled.Should().BeTrue();
+        fixture.Renderer.Find("editor-checklist-input").Disabled.Should().BeTrue();
+        fixture.Renderer.Find("editor-checklist-input").Attribute("value").Should().Be("possibly committed checklist draft");
+        fixture.Renderer.Find("editor-compare").Disabled.Should().BeTrue();
+        fixture.Committed.Should().BeEmpty();
+
+        await fixture.Renderer.ClickAsync("editor-recover");
+        fixture.Renderer.Find("editor-checklist-submit").Disabled.Should().BeTrue();
+        fixture.Committed.Should().BeEmpty();
+        await fixture.Renderer.ClickAsync("editor-recover");
+
+        var original = fixture.Api.Commands.Should().ContainSingle().Which;
+        fixture.Api.Recoveries.Should().HaveCount(2).And.OnlyContain(request => request.ProjectId == Project &&
+            request.WorkItemId == ItemId && request.RequestId == original.RequestId &&
+            request.ExpectedRequestHash == WorkItemEditContract.Hash(original));
+        fixture.Committed.Should().ContainSingle().Which.ChecklistItems.Should()
+            .ContainSingle(row => row.Id == LeafId && row.Content == "possibly committed checklist draft");
+        fixture.Renderer.Find("editor-original-revision").Text.Should().Contain("8");
+    }
+
+    [Fact]
+    public async Task Old_checkbox_callback_cannot_reuse_a_newly_adopted_checklist_revision()
+    {
+        await using var fixture = new Fixture();
+        await fixture.MountAsync();
+        var checkboxId = $"editor-leaf-{LeafId:N}";
+        var oldCheckbox = fixture.Renderer.Find(checkboxId);
+        fixture.Api.Rows[(Project, ItemId)] = Row(revision: 12);
+        await fixture.Renderer.ClickAsync("editor-compare");
+        await fixture.Renderer.ClickAsync("editor-adopt");
+        fixture.Renderer.Find("editor-original-revision").Text.Should().Contain("12");
+
+        var staleEvent = await Record.ExceptionAsync(() => fixture.Renderer.DispatchAsync(
+            oldCheckbox, "onchange", new ChangeEventArgs { Value = true }));
+        if (staleEvent is not null)
+            staleEvent.Should().BeOfType<ArgumentException>("the framework may already have retired an old handler");
+        fixture.Api.Commands.Should().BeEmpty();
+
+        await fixture.Renderer.ChangeAsync(checkboxId, true);
+        var command = fixture.Api.Commands.Should().ContainSingle().Which;
+        command.ExpectedRevision.Should().Be(12);
+        command.Operation.Should().Be(WorkItemEditOperation.ChecklistComplete);
+        command.Patch.ChecklistItemId.Should().Be(LeafId);
+        command.Patch.IsCompleted.Should().BeTrue();
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Archived_comparison_can_be_explicitly_restored_without_sending_or_losing_metadata_draft(bool invalidPriority)
@@ -282,6 +406,10 @@ public sealed class WorkItemEditorPanelTests
         if (saveError is not null) saveError.Should().BeOfType<ArgumentException>();
         fixture.Api.Commands.Should().BeEmpty();
     }
+
+    private static Task InputChecklistTextAsync(Fixture fixture, string value)
+        => fixture.Renderer.DispatchAsync(fixture.Renderer.Find("editor-checklist-input"),
+            "oninput", new ChangeEventArgs { Value = value });
 
     private static ProjectWorkItemResult Row(Guid? id = null, string project = Project, string title = "original", long? revision = 7,
         ProjectWorkItemStatus status = ProjectWorkItemStatus.InProgress, bool completedLeaf = false)

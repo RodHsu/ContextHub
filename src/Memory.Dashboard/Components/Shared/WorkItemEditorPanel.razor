@@ -34,6 +34,8 @@
         }
         else
         {
+            var renderedRevision = item.Revision;
+            var checklist = item.ChecklistItems.OrderBy(row => row.SortOrder).ToArray();
             <header class="panel-heading-row">
                 <div><h2 class="panel-title">@item.Title</h2><div class="panel-heading-meta">@item.ProjectId · @StatusLabel(item.Status)</div></div>
                 <span data-testid="editor-original-revision">原讀取版本：@(item.Revision?.ToString() ?? "未知")</span>
@@ -83,16 +85,68 @@
             <section class="project-work-item-checklist-panel" aria-label="檢核清單執行面板">
                 <h3>檢核清單執行面板</h3>
                 <div>完成進度：@item.ChecklistItems.Count(row => row.IsCompleted) / @item.ChecklistItems.Count</div>
-                @if (item.Status == ProjectWorkItemStatus.Completed) { <p>已完成待辦須先明確重新開啟，才可取消完成勾選。</p> }
-                <div class="project-work-item-checklist">
-                    @foreach (var leaf in item.ChecklistItems.OrderBy(row => row.SortOrder))
+                @if (item.Status == ProjectWorkItemStatus.Completed) { <p>重新開啟後可新增項目或取消完成勾選。</p> }
+                <button class="ghost-button" type="button" data-testid="editor-checklist-add" disabled="@(!CanAddChecklistItem)"
+                        @onclick="@(() => InScope(renderedGeneration, () => StartChecklistAdd(renderedRevision)))">新增檢核項目</button>
+                @if (_checklistDraft is { } pending)
+                {
+                    var target = CurrentChecklistItem(pending.Id);
+                    var removing = pending.Operation == WorkItemEditOperation.ChecklistRemove;
+                    var adding = pending.Operation == WorkItemEditOperation.ChecklistAdd;
+                    <section class="authority-callout checklist-draft" aria-label="檢核項目草稿" data-testid="editor-checklist-draft">
+                        @if (!adding && target is null)
+                        {
+                            <p role="status">目前版本已找不到這個項目。請取消草稿後選取其他項目。</p>
+                        }
+                        @if (target is not null && target.Content != pending.OriginalText)
+                        {
+                            <p>原項目：@pending.OriginalText</p>
+                            <p>目前項目：@target.Content</p>
+                        }
+                        @if (removing)
+                        {
+                            <p>移除檢核項目「@(target?.Content ?? pending.OriginalText)」？</p>
+                        }
+                        else
+                        {
+                            <label>
+                                @(adding ? "新增項目內容" : "修改項目內容")
+                                <textarea data-testid="editor-checklist-input" rows="3" maxlength="500" value="@pending.Text" disabled="@ChecklistDraftReadOnly"
+                                          @oninput="@((ChangeEventArgs args) => InScope(renderedGeneration, () => ChecklistTextChanged(pending, args)))"></textarea>
+                            </label>
+                        }
+                        <div class="button-row">
+                            <button class="primary-button" type="button" data-testid="editor-checklist-submit" disabled="@(!CanSubmitChecklistDraft)"
+                                    @onclick="@(() => InScopeAsync(renderedGeneration, () => SubmitChecklistDraftAsync(renderedRevision, pending)))">@(removing ? "確認移除" : "儲存檢核項目")</button>
+                            <button class="ghost-button" type="button" data-testid="editor-checklist-cancel" disabled="@ChecklistDraftReadOnly"
+                                    @onclick="@(() => InScope(renderedGeneration, () => CancelChecklistDraft(pending)))">取消</button>
+                        </div>
+                    </section>
+                }
+                <ol class="project-work-item-checklist checklist-items" role="list">
+                    @for (var index = 0; index < checklist.Length; index++)
                     {
-                        <label class="project-work-item-checklist-row @(leaf.IsCompleted ? "completed" : string.Empty)">
-                            <input type="checkbox" data-testid="@($"editor-leaf-{leaf.Id:N}")" checked="@leaf.IsCompleted" disabled="@(StructuralDisabled || item.Status == ProjectWorkItemStatus.Completed && leaf.IsCompleted)" @onchange="@((ChangeEventArgs args) => InScopeAsync(renderedGeneration, () => ChecklistChangedAsync(leaf, args)))" />
-                            <span class="project-work-item-checklist-copy"><strong>@leaf.Content</strong><small>@(leaf.IsCompleted ? "已完成" : "待完成")</small></span>
-                        </label>
+                        var leaf = checklist[index];
+                        var labelId = $"editor-checklist-label-{leaf.Id:N}";
+                        <li @key="leaf.Id" data-testid="@($"editor-checklist-item-{leaf.Id:N}")" class="checklist-item">
+                            <label class="project-work-item-checklist-row @(leaf.IsCompleted ? "completed" : string.Empty)">
+                                <input type="checkbox" data-testid="@($"editor-leaf-{leaf.Id:N}")" checked="@leaf.IsCompleted" disabled="@(StructuralDisabled || item.Status == ProjectWorkItemStatus.Completed && leaf.IsCompleted)"
+                                       @onchange="@((ChangeEventArgs args) => InScopeAsync(renderedGeneration, () => ChecklistChangedAsync(renderedRevision, leaf, args)))" />
+                                <span id="@labelId" class="project-work-item-checklist-copy"><strong>@leaf.Content</strong><small>@(leaf.IsCompleted ? "已完成" : "待完成")</small></span>
+                            </label>
+                            <div class="button-row checklist-actions">
+                                <button class="ghost-button" type="button" data-testid="@($"editor-checklist-edit-{leaf.Id:N}")" aria-describedby="@labelId" disabled="@StructuralDisabled"
+                                        @onclick="@(() => InScope(renderedGeneration, () => StartChecklistChange(renderedRevision, leaf.Id, WorkItemEditOperation.ChecklistText)))">修改</button>
+                                <button class="ghost-button" type="button" data-testid="@($"editor-checklist-up-{leaf.Id:N}")" aria-describedby="@labelId" disabled="@(StructuralDisabled || index == 0)"
+                                        @onclick="@(() => InScopeAsync(renderedGeneration, () => MoveChecklistItemAsync(renderedRevision, leaf.Id, -1)))">上移</button>
+                                <button class="ghost-button" type="button" data-testid="@($"editor-checklist-down-{leaf.Id:N}")" aria-describedby="@labelId" disabled="@(StructuralDisabled || index == checklist.Length - 1)"
+                                        @onclick="@(() => InScopeAsync(renderedGeneration, () => MoveChecklistItemAsync(renderedRevision, leaf.Id, 1)))">下移</button>
+                                <button class="ghost-button" type="button" data-testid="@($"editor-checklist-remove-{leaf.Id:N}")" aria-describedby="@labelId" disabled="@StructuralDisabled"
+                                        @onclick="@(() => InScope(renderedGeneration, () => StartChecklistChange(renderedRevision, leaf.Id, WorkItemEditOperation.ChecklistRemove)))">移除</button>
+                            </div>
+                        </li>
                     }
-                </div>
+                </ol>
                 <div class="button-row">
                     @if (item.Status == ProjectWorkItemStatus.Completed)
                     {

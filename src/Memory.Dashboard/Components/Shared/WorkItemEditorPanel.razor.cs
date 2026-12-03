@@ -19,14 +19,29 @@ public partial class WorkItemEditorPanel
     private string _boundProject = string.Empty, _boundIdentity = string.Empty, _priorityInput = string.Empty, _dueInput = string.Empty;
     private Guid _boundId;
     private Guid? _lastNotifiedReceipt;
+    private ChecklistDraft? _checklistDraft;
     private long _generation;
     private bool ValidSelection => _boundId != Guid.Empty && _boundProject.Length > 0 && _boundIdentity.Length > 0;
     private bool Busy => State.Loading || State.Saving || State.Recovering;
-    private bool FieldsDisabled => _disposed || Busy || State.OutcomeUnknown || State.Base is null || State.Base.IsArchived || State.Base.Revision is not > 0;
+    private bool FieldsDisabled => _disposed || Busy || State.OutcomeUnknown || _checklistDraft is not null ||
+        State.Base is null || State.Base.IsArchived || State.Base.Revision is not > 0;
     private bool CanSave => !FieldsDisabled && State.CanApply && State.HasDraft && _priorityValid && _dueValid;
-    private bool LifecycleDisabled => _disposed || !State.CanApply || State.HasDraft || !_priorityValid || !_dueValid;
+    private bool LifecycleDisabled => EditActionDisabled || _checklistDraft is not null;
+    private bool EditActionDisabled => _disposed || !State.CanApply || State.HasDraft || !_priorityValid || !_dueValid;
     private bool RestoreDisabled => _disposed || !State.CanApply || State.Base?.IsArchived != true;
     private bool StructuralDisabled => LifecycleDisabled || State.Base?.IsArchived != false;
+    private bool CanAddChecklistItem => !StructuralDisabled && State.Base is { Status: not ProjectWorkItemStatus.Completed } item && item.ChecklistItems.Count < 100;
+    private bool ChecklistDraftReadOnly => Busy || State.OutcomeUnknown;
+    private bool CanSubmitChecklistDraft => _checklistDraft is { } draft && !EditActionDisabled &&
+        State.Base is { IsArchived: false } item && (draft.Operation switch
+        {
+            WorkItemEditOperation.ChecklistAdd => item.Status != ProjectWorkItemStatus.Completed &&
+                item.ChecklistItems.Count < 100 && CurrentChecklistItem(draft.Id) is null && ValidChecklistText(draft.Text),
+            WorkItemEditOperation.ChecklistText => CurrentChecklistItem(draft.Id) is { } leaf &&
+                ValidChecklistText(draft.Text) && draft.Text.Trim() != leaf.Content,
+            WorkItemEditOperation.ChecklistRemove => CurrentChecklistItem(draft.Id) is not null,
+            _ => false
+        });
     private string TitleValue => State.Draft.Title ?? State.Base?.Title ?? string.Empty;
     private string DescriptionValue => State.Draft.Description ?? State.Base?.Description ?? string.Empty;
     private string TagsValue => string.Join(", ", State.Draft.Tags ?? State.Base?.Tags ?? []);
@@ -42,7 +57,7 @@ public partial class WorkItemEditorPanel
         var project = ProjectId?.Trim() ?? string.Empty; var identity = IdentityKey?.Trim() ?? string.Empty;
         if (_boundId == WorkItemId && _boundIdentity == identity && ProjectContext.Matches(_boundProject, project)) return;
         _generation++; _boundProject = project; _boundId = WorkItemId; _boundIdentity = identity; _lastNotifiedReceipt = null;
-        ResetValidation(); State.Bind(project, WorkItemId, identity);
+        ResetValidation(); _checklistDraft = null; State.Bind(project, WorkItemId, identity);
         if (ValidSelection) await State.LoadAsync();
     }
 
@@ -101,11 +116,59 @@ public partial class WorkItemEditorPanel
         ? Task.CompletedTask : RunAsync(() => State.ApplyAsync(WorkItemEditOperation.Archive));
     private Task RestoreAsync() => RestoreDisabled
         ? Task.CompletedTask : RunAsync(() => State.ApplyAsync(WorkItemEditOperation.Restore));
-    private Task ChecklistChangedAsync(ProjectWorkItemChecklistItemResult leaf, ChangeEventArgs args)
+    private Task ChecklistChangedAsync(long? revision, ProjectWorkItemChecklistItemResult leaf, ChangeEventArgs args)
     {
-        if (StructuralDisabled || State.Base?.Status == ProjectWorkItemStatus.Completed && leaf.IsCompleted) return Task.CompletedTask;
+        if (StructuralDisabled || State.Base?.Revision != revision ||
+            State.Base?.Status == ProjectWorkItemStatus.Completed && leaf.IsCompleted) return Task.CompletedTask;
         var completed = args.Value is bool value ? value : bool.TryParse(args.Value?.ToString(), out var parsed) && parsed;
         return RunAsync(() => State.ApplyAsync(WorkItemEditOperation.ChecklistComplete, new(ChecklistItemId: leaf.Id, IsCompleted: completed)));
+    }
+
+    private ProjectWorkItemChecklistItemResult? CurrentChecklistItem(Guid id)
+        => State.Base?.ChecklistItems.FirstOrDefault(leaf => leaf.Id == id);
+
+    private static bool ValidChecklistText(string text) => text.Trim().Length is > 0 and <= 500;
+
+    private void StartChecklistAdd(long? revision)
+    {
+        if (CanAddChecklistItem && State.Base?.Revision == revision)
+            _checklistDraft = new(WorkItemEditOperation.ChecklistAdd, Guid.NewGuid(), string.Empty, string.Empty);
+    }
+
+    private void StartChecklistChange(long? revision, Guid id, WorkItemEditOperation operation)
+    {
+        if (!StructuralDisabled && State.Base?.Revision == revision && CurrentChecklistItem(id) is { } leaf)
+            _checklistDraft = new(operation, id, leaf.Content, leaf.Content);
+    }
+
+    private void ChecklistTextChanged(ChecklistDraft draft, ChangeEventArgs args)
+    {
+        if (!ChecklistDraftReadOnly && _checklistDraft is { } current && current.Id == draft.Id && current.Operation == draft.Operation)
+            _checklistDraft = current with { Text = args.Value?.ToString() ?? string.Empty };
+    }
+
+    private void CancelChecklistDraft(ChecklistDraft draft)
+    {
+        if (!ChecklistDraftReadOnly && _checklistDraft is { } current && current.Id == draft.Id && current.Operation == draft.Operation)
+            _checklistDraft = null;
+    }
+
+    private Task SubmitChecklistDraftAsync(long? revision, ChecklistDraft draft)
+    {
+        if (!CanSubmitChecklistDraft || State.Base?.Revision != revision || _checklistDraft != draft) return Task.CompletedTask;
+        var content = draft.Operation == WorkItemEditOperation.ChecklistRemove ? null : draft.Text.Trim();
+        return RunAsync(() => State.ApplyAsync(draft.Operation, new(ChecklistItemId: draft.Id, ChecklistContent: content)));
+    }
+
+    private Task MoveChecklistItemAsync(long? revision, Guid id, int offset)
+    {
+        if (StructuralDisabled || State.Base is not { } item || item.Revision != revision) return Task.CompletedTask;
+        var order = item.ChecklistItems.OrderBy(leaf => leaf.SortOrder).Select(leaf => leaf.Id).ToArray();
+        var index = Array.IndexOf(order, id);
+        var destination = index + offset;
+        if (index < 0 || destination < 0 || destination >= order.Length) return Task.CompletedTask;
+        (order[index], order[destination]) = (order[destination], order[index]);
+        return RunAsync(() => State.ApplyAsync(WorkItemEditOperation.ChecklistReorder, new(ChecklistOrder: order)));
     }
     private Task CompareAsync() => Busy || State.OutcomeUnknown ? Task.CompletedTask : RunAsync(State.ReloadForComparisonAsync, notify: false);
     private void AdoptComparison() { if (!_disposed) State.AcceptComparison(); }
@@ -133,6 +196,7 @@ public partial class WorkItemEditorPanel
             receipt.WorkItemId == _boundId && ProjectContext.Matches(receipt.ProjectId, _boundProject))
         {
             _lastNotifiedReceipt = receipt.ReceiptId;
+            if (_checklistDraft?.Operation == receipt.Operation) _checklistDraft = null;
             if (!State.HasDraft) ResetValidation();
             await Committed.InvokeAsync(receipt.Result);
         }
@@ -162,5 +226,8 @@ public partial class WorkItemEditorPanel
         if (_disposed) return;
         _disposed = true; _generation++; _state?.Dispose();
         ResetValidation(); _boundProject = _boundIdentity = string.Empty; _boundId = Guid.Empty;
+        _checklistDraft = null;
     }
+
+    private sealed record ChecklistDraft(WorkItemEditOperation Operation, Guid Id, string OriginalText, string Text);
 }
