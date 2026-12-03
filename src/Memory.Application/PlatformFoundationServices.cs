@@ -415,16 +415,34 @@ public interface IEffectiveRightsEvaluator
     void InvalidateProjects(IEnumerable<string> projectIds);
 }
 
+public readonly record struct EffectiveRightsRevisionScope(string ProjectKey, Guid? TenantId, Guid? OwnerUserId);
+
 public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
 {
-    private readonly ConcurrentDictionary<(EffectiveRightsAuthorityScope Authority, string ProjectIdentity, string Request), EffectiveRightsResult> cache = new();
+    private const int ReconciliationBatchSize = 64;
+    private readonly object cacheLock = new();
+    private readonly ConcurrentDictionary<CacheKey, CacheEntry> cache = new();
+    private readonly LinkedList<CacheKey> reconciliationOrder = new();
 
     public EffectiveRightsResult Evaluate(EffectiveRightsRequest request)
     {
         Validate(request);
         var projectId = Normalize(request.ProjectId);
-        var key = (request.AuthorityScope, ProjectContext.IdentityKey(projectId), BuildCacheKey(projectId, request));
-        return cache.GetOrAdd(key, _ => EvaluateCore(request));
+        var scope = new EffectiveRightsRevisionScope(ProjectContext.IdentityKey(projectId),
+            request.AuthorityScope.TenantId, request.AuthorityScope.OwnerUserId);
+        var key = new CacheKey(scope, BuildCacheKey(projectId, request));
+        if (cache.TryGetValue(key, out var hit))
+            return hit.Result;
+
+        var result = EvaluateCore(request);
+        lock (cacheLock)
+        {
+            if (cache.TryGetValue(key, out hit))
+                return hit.Result;
+
+            cache[key] = new(result, reconciliationOrder.AddLast(key));
+            return result;
+        }
     }
 
     internal static EffectiveRightsResult EvaluateWithoutCache(EffectiveRightsRequest request)
@@ -436,9 +454,13 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
     public void InvalidateProject(string projectId)
     {
         var identity = ProjectContext.IdentityKey(Normalize(projectId));
-        foreach (var key in cache.Keys.Where(x => string.Equals(x.ProjectIdentity, identity, StringComparison.Ordinal)))
+        foreach (var key in cache.Keys.Where(key => key.Scope.ProjectKey == identity))
         {
-            cache.TryRemove(key, out _);
+            lock (cacheLock)
+            {
+                if (cache.TryGetValue(key, out var entry))
+                    Remove(key, entry);
+            }
         }
     }
 
@@ -449,6 +471,60 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
             InvalidateProject(projectId);
         }
     }
+
+    public async Task<int> ReconcileCacheBatchAsync(
+        Func<IReadOnlyList<EffectiveRightsRevisionScope>, CancellationToken,
+            Task<IReadOnlyDictionary<EffectiveRightsRevisionScope, SecurityRevisionVector>>> readRevisions,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        List<CacheEntry> batch;
+        lock (cacheLock)
+        {
+            var count = Math.Min(reconciliationOrder.Count, ReconciliationBatchSize);
+            batch = new(count);
+            // Rotate live entries without enumerating the entire cache or retaining removed keys.
+            for (var index = 0; index < count; index++)
+            {
+                var node = reconciliationOrder.First!;
+                batch.Add(cache[node.Value]);
+                reconciliationOrder.RemoveFirst();
+                reconciliationOrder.AddLast(node);
+            }
+        }
+
+        if (batch.Count == 0)
+            return 0;
+
+        var scopes = batch.Select(entry => entry.Node.Value.Scope).Distinct().ToArray();
+        var revisions = await readRevisions(scopes, cancellationToken);
+        lock (cacheLock)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var removed = 0;
+            foreach (var entry in batch)
+            {
+                var key = entry.Node.Value;
+                if (revisions.TryGetValue(key.Scope, out var revision) && entry.Result.Revisions != revision &&
+                    cache.TryGetValue(key, out var current) && ReferenceEquals(current, entry))
+                {
+                    Remove(key, entry);
+                    removed++;
+                }
+            }
+
+            return removed;
+        }
+    }
+
+    private void Remove(CacheKey key, CacheEntry entry)
+    {
+        cache.TryRemove(key, out _);
+        reconciliationOrder.Remove(entry.Node);
+    }
+
+    private readonly record struct CacheKey(EffectiveRightsRevisionScope Scope, string Request);
+    private sealed record CacheEntry(EffectiveRightsResult Result, LinkedListNode<CacheKey> Node);
 
     private static EffectiveRightsResult EvaluateCore(EffectiveRightsRequest request)
     {

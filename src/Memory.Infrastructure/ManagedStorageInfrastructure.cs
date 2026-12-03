@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using Memory.Application;
@@ -337,6 +338,7 @@ public sealed class ManagedObjectReconciliationHostedService(
 
     internal async Task ReconcileOnceAsync(CancellationToken stoppingToken)
     {
+        var startedAt = Stopwatch.GetTimestamp();
         ManagedObjectReconciliationResult result;
         try
         {
@@ -350,12 +352,26 @@ public sealed class ManagedObjectReconciliationHostedService(
         catch (Exception)
         {
             // Provider exceptions can contain private paths and provider connection details.
+            ReportMetrics(null, startedAt);
             logger.LogError("Managed object reconciliation failed closed. Outcome: {Outcome}.", "Failed");
             return;
         }
 
+        ReportMetrics(result, startedAt);
         logger.LogInformation("Managed object reconciliation checked {Checked}; orphaned {Orphaned}; missing {Missing}. Outcome: {Outcome}.",
             result.Checked, result.Orphaned, result.Missing, "Succeeded");
+    }
+
+    private static void ReportMetrics(ManagedObjectReconciliationResult? result, long startedAt)
+    {
+        try
+        {
+            ManagedStorageReconciliationMetrics.RecordPresence(result, Stopwatch.GetElapsedTime(startedAt));
+        }
+        catch (Exception)
+        {
+            // A metrics observer must not prevent the original reconciliation result from being reported.
+        }
     }
 }
 

@@ -26,7 +26,7 @@ Both endpoints require `memory:read` and `memory:write`, parent read access, and
 
 ## Correctness model
 
-`ProjectSecurityRevision` separates topology, policy, explicit-grant, and tag revisions. Effective-right cache keys contain the complete revision vector. Mutators must perform expected-revision checks, increment only the affected revision, then precisely invalidate affected project keys. Request-time evaluation rejects invalid revision values and cycles. A full reconciliation may detect drift, repair projections, or prewarm caches; it is never an authorization source.
+`ProjectSecurityRevision` separates topology, policy, explicit-grant, and tag revisions. Effective-right cache keys contain the complete revision vector. Mutators must perform expected-revision checks, increment only the affected revision, then precisely invalidate affected project keys. Request-time evaluation rejects invalid revision values and cycles. Each API, ChatGPT gateway, and worker replica checks up to 64 local cache entries per minute against the same PostgreSQL revision authority. The check evicts outdated entries within their original authority scope. Request-time reads remain authoritative.
 
 ## Canonical tag base
 
