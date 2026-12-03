@@ -161,6 +161,69 @@ public sealed class CanonicalTagSplitConfirmationEndpointTests(ContainerTestEnvi
         targetAfter.Revision.Should().Be(seed.Target.Revision + 1);
     }
 
+    [DockerRequiredFact]
+    public async Task Maximum_candidate_split_ignores_target_bindings_of_a_different_resource_type()
+    {
+        const int candidateLimit = 5_000;
+        var seed = await SeedAsync();
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var additionalCandidates = Enumerable.Range(0, candidateLimit - 2)
+            .Select(index => Binding(seed.Source, index % 2 == 0 ? "File" : "Knowledge", $"split-candidate-{index:D4}"))
+            .ToArray();
+        var crossTypeHistory = Binding(seed.Target, "Knowledge", "file-one");
+        crossTypeHistory.Status = "Removed";
+        var crossTypeActive = Binding(seed.Target, "File", "memory-two");
+        db.CanonicalTagBindings.AddRange(additionalCandidates);
+        db.CanonicalTagBindings.AddRange(additionalCandidates.Select(row => Binding(seed.Target, row.ResourceType, row.ResourceId)));
+        db.CanonicalTagBindings.AddRange(crossTypeHistory, crossTypeActive);
+        await db.SaveChangesAsync();
+
+        var existingTargets = await db.CanonicalTagBindings.AsNoTracking().Where(row => row.DefinitionId == seed.Target.Id)
+            .ToArrayAsync();
+        var candidateIds = new[] { "file-one", "memory-two" }.Concat(additionalCandidates.Select(row => row.ResourceId)).ToArray();
+        using var owner = await CreateClientAsync(seed.Owner, seed.Project);
+        var pending = await StageAsync(owner, seed, candidateIds);
+        var reviewed = await ReviewAsync(owner, seed, pending);
+
+        reviewed.AffectedBindings.Should().Be(candidateLimit);
+        reviewed.ExistingTargetBindings.Should().Be(candidateLimit - 1);
+        reviewed.BlockingHistoricalBindings.Should().Be(0);
+        reviewed.ImpactSha256.Should().HaveLength(64);
+
+        var request = Confirmation(reviewed);
+        using var confirmResponse = await owner.PostAsJsonAsync(ConfirmRoute(seed.Project), request);
+        var applied = await ReadSuccessAsync<SplitReceipt>(confirmResponse);
+        applied.Should().Be(new SplitReceipt(pending.Id, seed.Source.Id, seed.Target.Id,
+            seed.Source.Revision + 1, seed.Target.Revision + 1, candidateLimit, applied.AppliedAt, false));
+        applied.AppliedAt.Should().BeAfter(DateTimeOffset.UnixEpoch);
+
+        using var replayResponse = await owner.PostAsJsonAsync(ConfirmRoute(seed.Project), request);
+        var replay = await ReadSuccessAsync<SplitReceipt>(replayResponse);
+        replay.Should().Be(applied with { Replayed = true });
+
+        var sourceRows = await db.CanonicalTagBindings.AsNoTracking().Where(row => row.DefinitionId == seed.Source.Id).ToArrayAsync();
+        sourceRows.Should().HaveCount(candidateLimit + 1);
+        sourceRows.Where(row => row.Status == "Superseded").Select(row => row.ResourceId).Order()
+            .Should().Equal(candidateIds.Order());
+        var untouched = seed.Bindings.Single(row => row.DefinitionId == seed.Source.Id && row.ResourceId == "untouched");
+        sourceRows.Single(row => row.Id == untouched.Id).Should().BeEquivalentTo(untouched);
+
+        var targetRows = await db.CanonicalTagBindings.AsNoTracking().Where(row => row.DefinitionId == seed.Target.Id).ToArrayAsync();
+        targetRows.Should().HaveCount(existingTargets.Length + 1);
+        var existingTargetIds = existingTargets.Select(row => row.Id).ToHashSet();
+        targetRows.Where(row => existingTargetIds.Contains(row.Id)).OrderBy(row => row.Id)
+            .Should().BeEquivalentTo(existingTargets.OrderBy(row => row.Id), options => options.WithStrictOrdering());
+        var moved = targetRows.Single(row => !existingTargetIds.Contains(row.Id));
+        (moved.ResourceType, moved.ResourceId, moved.Status, moved.Source).Should().Be(("File", "file-one", "Active", "GovernanceSplit"));
+
+        var proposal = await db.CanonicalTagGovernanceProposals.AsNoTracking().SingleAsync(row => row.SourceDefinitionId == seed.Source.Id);
+        proposal.Id.Should().Be(pending.Id);
+        proposal.Status.Should().Be(CanonicalTagGovernanceProposalStatus.Applied);
+        proposal.TargetDefinitionId.Should().Be(seed.Target.Id);
+        proposal.AppliedAt.Should().Be(applied.AppliedAt);
+    }
+
     private async Task<Fixture> SeedAsync(bool historicalTarget = false)
     {
         using var scope = environment.GetFactory().Services.CreateScope();
@@ -216,10 +279,10 @@ public sealed class CanonicalTagSplitConfirmationEndpointTests(ContainerTestEnvi
         definitions[seed.Target.Id].Revision.Should().Be(seed.Target.Revision);
     }
 
-    private static async Task<PendingProposal> StageAsync(HttpClient client, Fixture seed)
+    private static async Task<PendingProposal> StageAsync(HttpClient client, Fixture seed, string[]? candidateIds = null)
     {
         using var response = await client.PostAsJsonAsync($"/api/canonical-tags/split-preview?projectId={Uri.EscapeDataString(seed.Project)}",
-            new { SourceId = seed.Source.Id, CandidateResourceIds = new[] { "file-one", "memory-two" } });
+            new { SourceId = seed.Source.Id, CandidateResourceIds = candidateIds ?? ["file-one", "memory-two"] });
         return new((await ReadSuccessAsync<StagedSplit>(response)).ProposalId);
     }
 
