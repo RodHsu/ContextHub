@@ -29,6 +29,32 @@
                            SearchPlaceholder="僅篩選本頁：檔名、classification 或 lifecycle"
                            Disabled="_loading" />
 
+        @if (HasExplicitProject)
+        {
+            <search>
+                <form method="post" class="file-name-search" aria-label="專案檔名搜尋"
+                      @onsubmit="SearchFileNamesAsync" @onsubmit:preventDefault="true">
+                    <div>
+                        <label for="managed-file-search-name">專案檔名</label>
+                        <input id="managed-file-search-name" name="fileName" type="search" maxlength="250"
+                               required pattern=".*\S.*" title="請輸入要找的檔名" autocomplete="off" enterkeyhint="search" spellcheck="false"
+                               @bind="_fileNameSearch" @bind:event="oninput" />
+                    </div>
+                    <button type="submit" class="primary-button" disabled="@(_loading || _state.PermissionDenied)">搜尋專案檔案</button>
+                    @if (_state.SearchName is not null)
+                    {
+                        <button type="button" class="ghost-button" @onclick="ClearFileNameSearchAsync">清除專案搜尋</button>
+                    }
+                </form>
+                <p class="file-read-note" role="status">
+                    @if (_state.SearchName is { } activeName)
+                    {
+                        <span>@(_loading ? "正在搜尋檔名" : "目前搜尋的檔名") <strong>@activeName</strong></span>
+                    }
+                </p>
+            </search>
+        }
+
         @if (CanUploadToProject)
         {
             var target = UploadAppendSource;
@@ -114,7 +140,14 @@
             }
             @if (_files.Count == 0)
             {
-                <DashboardAsyncState State="empty" Title="本頁沒有可見檔案" Message="這只說明目前頁的可見資料，不代表整個專案或未授權檔案不存在。" />
+                @if (_state.SearchName is not null)
+                {
+                    <DashboardAsyncState State="empty" Title="這一頁沒有符合的檔案" Message="檔名搜尋只顯示目前帳號有權檢視的檔案。" />
+                }
+                else
+                {
+                    <DashboardAsyncState State="empty" Title="本頁沒有可見檔案" Message="這只說明目前頁的可見資料，不代表整個專案或未授權檔案不存在。" />
+                }
             }
             else
             {
@@ -411,7 +444,9 @@
     };
 
     private bool CanUploadToProject => !_state.PermissionDenied && !_state.Loading && _state.Error is null &&
-        !string.IsNullOrWhiteSpace(_projectId) && ProjectContext.Matches(_state.ProjectId, _projectId) &&
+        HasExplicitProject && ProjectContext.Matches(_state.ProjectId, _projectId);
+
+    private bool HasExplicitProject => !string.IsNullOrWhiteSpace(_projectId) &&
         !ProjectContext.Matches(_projectId, ProjectContext.DefaultProjectId) &&
         !_projectId.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal);
 
@@ -447,6 +482,7 @@
     private StepUpAuthorizationResult? _releaseRequirement => _state.ReleaseRequirement;
     private string _projectId = ProjectContext.DefaultProjectId;
     private string _searchText = string.Empty;
+    private string _fileNameSearch = string.Empty;
     private bool _loading => _state.Loading;
     private string? _loadError => _state.Error;
     private DateTimeOffset? _lastUpdatedAt => _state.LastUpdatedAt;
@@ -477,14 +513,22 @@
     }
 
     private void OnAuthenticationStateChanged(Task<AuthenticationState> authenticationState)
-        => _ = InvokeAsync(() =>
+        => _ = InvokeAsync(async () =>
         {
             _tagAssignmentEpoch++;
+            var epoch = _tagAssignmentEpoch;
+            _deleteSelectionEpoch++;
             _deleteRefresh?.Cancel();
             ClearDeleteStatus();
-            _state.ClearCanonicalTags();
-            _state.ClearQuarantineReview();
+            _fileNameSearch = _searchText = _contentPurpose = string.Empty;
+            _state.ResetAccount();
             StateHasChanged();
+            var next = await authenticationState;
+            if (epoch == _tagAssignmentEpoch && !_cts.IsCancellationRequested && next.User.Identity?.IsAuthenticated == true)
+            {
+                await LoadAsync();
+                StateHasChanged();
+            }
         });
 
     private async Task ChangeProjectAsync(string projectId)
@@ -498,6 +542,7 @@
         }
         _projectId = projectId;
         _searchText = string.Empty;
+        _fileNameSearch = string.Empty;
         await _state.LoadAsync(_projectId, refreshDlpSummary: true);
     }
 
@@ -507,9 +552,26 @@
         return InvokeAsync(StateHasChanged);
     }
 
-    private Task LoadAsync() => WithFreshPurpose(() => _state.LoadAsync(_projectId, _state.Offset, refreshDlpSummary: true));
-    private Task PreviousPageAsync() => WithFreshPurpose(() => _state.LoadAsync(_projectId, Math.Max(0, _state.Offset - FileMetadataReadState.PageSize)));
-    private Task NextPageAsync() => WithFreshPurpose(() => _state.LoadAsync(_projectId, _state.Offset + FileMetadataReadState.PageSize));
+    private Task SearchFileNamesAsync()
+    {
+        var name = _fileNameSearch.Trim();
+        if (!HasExplicitProject || _loading || _state.PermissionDenied || name.Length is 0 or > 250) return Task.CompletedTask;
+        return WithFreshPurpose(() => _state.SearchAsync(_projectId, name, Authentication));
+    }
+
+    private Task ClearFileNameSearchAsync()
+    {
+        _fileNameSearch = string.Empty;
+        return WithFreshPurpose(() => _state.LoadAsync(_projectId));
+    }
+
+    private Task LoadAsync() => WithFreshPurpose(() => LoadInventoryAsync(_state.Offset, refreshDlpSummary: true));
+    private Task PreviousPageAsync() => WithFreshPurpose(() => LoadInventoryAsync(Math.Max(0, _state.Offset - FileMetadataReadState.PageSize)));
+    private Task NextPageAsync() => WithFreshPurpose(() => LoadInventoryAsync(_state.Offset + FileMetadataReadState.PageSize));
+    private Task LoadInventoryAsync(int offset, bool refreshDlpSummary = false, CancellationToken cancellationToken = default)
+        => _state.SearchName is { } name
+            ? _state.SearchAsync(_projectId, name, Authentication, offset, refreshDlpSummary, cancellationToken)
+            : _state.LoadAsync(_projectId, offset, refreshDlpSummary, cancellationToken);
     private Task SelectAsync(ManagedFileInventoryResult file) => SelectDetailAsync(file);
     private Task SelectVersionAsync(Guid versionId) => SelectDetailAsync(_selected, versionId, _state.VersionsOffset);
 
@@ -616,7 +678,7 @@
         _deleteRefresh = refresh;
         try
         {
-            await _state.LoadAsync(source.ProjectId, _state.Offset, refreshDlpSummary: true, cancellationToken: refresh.Token);
+            await LoadInventoryAsync(_state.Offset, refreshDlpSummary: true, cancellationToken: refresh.Token);
         }
         finally
         {

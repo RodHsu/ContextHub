@@ -25,6 +25,9 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, CancellationToken cancellationToken);
     Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileMetadataPage?>(null);
+    Task<ManagedFileMetadataPage?> SearchFileMetadataPageAsync(string projectId, string name, int limit, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken = default)
+        => Task.FromResult<ManagedFileMetadataPage?>(null);
     Task<ManagedFileDlpSummary?> GetManagedFileDlpSummaryAsync(string projectId, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileDlpSummary?>(null);
     Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, CancellationToken cancellationToken)
@@ -374,6 +377,20 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
     public Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, CancellationToken cancellationToken)
         => GetOptionalTelemetryAsync<ManagedFileMetadataPage>(FileMetadataUrl("/api/files/inventory", projectId, limit, offset), cancellationToken, preserveFailureStatusCode: true);
+
+    public async Task<ManagedFileMetadataPage?> SearchFileMetadataPageAsync(string projectId, string name, int limit, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        using var message = new HttpRequestMessage(HttpMethod.Post, "/api/files/inventory/search")
+        {
+            Content = JsonContent.Create(new { projectId, name, limit, offset })
+        };
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.NotImplemented) return null;
+        return await ReadRequiredAsync<ManagedFileMetadataPage>(response, cancellationToken, FailureStatus.Direct);
+    }
 
     public async Task<ManagedFileDlpSummary?> GetManagedFileDlpSummaryAsync(string projectId, CancellationToken cancellationToken)
     {
