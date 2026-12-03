@@ -64,7 +64,7 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
             new("working-context-final", "application", 3, 197, 197, 0, 0, 1, 0),
             new("semantic-hits", "application", 180, 20, 20, 0, 0, 0, 0),
             new("embedding-query", "application", 198, 2, 2, 0, 0, 0, 0),
-            new("effective-rights-reconciliation", "application", 0, 0, 0, 4 * days, 2 * days, 0, 0, 12 * days),
+            new(CacheMetricKinds.EffectiveRightsReconciliation, "application", 0, 0, 0, 4 * days, 2 * days, 0, 0, 12 * days),
             new(CacheMetricKinds.OriginSearch, "interactive", 0, 0, 0, 0, 0, 0, 0, 42),
             new("query-compute", "interactive", 0, 0, 0, 0, 0, 0, 4000, 200),
             new("telemetry-write", "interactive", 0, 0, 0, 0, 0, 0, 1600, 200),

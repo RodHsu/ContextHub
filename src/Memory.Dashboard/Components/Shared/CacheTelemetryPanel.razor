@@ -55,7 +55,7 @@
             <p class="cache-telemetry-note">可用觀測起點 <ClientLocalTime Value="coverageStart" />；所選期間超出觀測歷史時，只顯示已有資料。</p>
         }
         <div class="cache-series-grid">
-            @foreach (var series in _metrics.Series.Where(x => !IsLatency(x.Kind) && !CacheMetricKinds.IsOrigin(x.Kind) && x.Kind != RightsReconciliationMetric).OrderBy(x => x.TrafficClass).ThenBy(x => x.Kind))
+            @foreach (var series in _metrics.Series.Where(x => !IsLatency(x.Kind) && !CacheMetricKinds.IsOrigin(x.Kind) && x.Kind != CacheMetricKinds.EffectiveRightsReconciliation).OrderBy(x => x.TrafficClass).ThenBy(x => x.Kind))
             {
                 <article class="cache-series-card">
                     <div class="cache-series-heading"><strong>@CacheTelemetryPresentation.Kind(series.Kind)</strong><span>@CacheTelemetryPresentation.Traffic(series.TrafficClass)</span></div>
@@ -119,7 +119,7 @@
     <section class="cache-refresh-section" data-testid="rights-reconciliation">
         <h3>有效權限快取對帳</h3>
         @if (_metrics is { Supported: true } metrics &&
-            metrics.Series.FirstOrDefault(x => x.Kind == RightsReconciliationMetric && x.TrafficClass == "application") is { } reconciliation)
+            metrics.Series.FirstOrDefault(x => x.Kind == CacheMetricKinds.EffectiveRightsReconciliation && x.TrafficClass == "application") is { } reconciliation)
         {
             <dl class="cache-summary-grid cache-reconciliation-grid">
                 <div class="cache-summary-card">
@@ -174,7 +174,6 @@
 
 @code {
     [Parameter] public DateTimeOffset? RefreshAt { get; set; }
-    private const string RightsReconciliationMetric = "effective-rights-reconciliation";
     private static readonly string[] Periods = ["24H", "3D", "7D", "14D", "30D"];
     private string _period = "24H";
     private bool _loading;
