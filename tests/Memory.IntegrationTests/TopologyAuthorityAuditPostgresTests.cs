@@ -20,7 +20,8 @@ public sealed class TopologyAuthorityAuditPostgresTests(ContainerTestEnvironment
         var request = new TopologyEdgeUpsertRequest(parent, child, "synthetic-organization", true, 0);
         using var scope = environment.GetFactory().Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
-        var owner = await SetOwnerAsync(scope.ServiceProvider, parent, child);
+        var owner = await LoadFixtureOwnerAsync(db);
+        SetOwner(scope.ServiceProvider, owner, parent, child);
         var store = scope.ServiceProvider.GetRequiredService<IPlatformFoundationStore>();
 
         var added = await store.UpsertTopologyEdgeAsync(request, default);
@@ -64,7 +65,8 @@ public sealed class TopologyAuthorityAuditPostgresTests(ContainerTestEnvironment
         var services = environment.GetFactory().Services;
         using var fixtureScope = services.CreateScope();
         var db = fixtureScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
-        var owner = await SetOwnerAsync(fixtureScope.ServiceProvider, parent, child);
+        var owner = await LoadFixtureOwnerAsync(db);
+        SetOwner(fixtureScope.ServiceProvider, owner, parent, child);
         var store = fixtureScope.ServiceProvider.GetRequiredService<IPlatformFoundationStore>();
         var added = await store.UpsertTopologyEdgeAsync(request, default);
         var edgeId = await db.ProjectHierarchies.AsNoTracking().Where(row => row.ChildProjectId == child)
@@ -88,7 +90,7 @@ public sealed class TopologyAuthorityAuditPostgresTests(ContainerTestEnvironment
         try
         {
             using var rejectedScope = services.CreateScope();
-            await SetOwnerAsync(rejectedScope.ServiceProvider, parent, child);
+            SetOwner(rejectedScope.ServiceProvider, owner, parent, child);
             var rejectedWriter = rejectedScope.ServiceProvider.GetRequiredService<IPlatformFoundationStore>();
             var error = await Assert.ThrowsAsync<DbUpdateException>(() => rejectedWriter.UpsertTopologyEdgeAsync(disable, default));
             Assert.Equal(failure, Assert.IsType<PostgresException>(error.InnerException).MessageText);
@@ -118,14 +120,14 @@ public sealed class TopologyAuthorityAuditPostgresTests(ContainerTestEnvironment
             .Where(row => row.AggregateType == nameof(ProjectHierarchy) && (row.ProjectId == parent || row.ProjectId == child))
             .OrderBy(row => row.Sequence);
 
-    private static async Task<TenantUser> SetOwnerAsync(IServiceProvider services, params string[] projects)
+    private static Task<TenantUser> LoadFixtureOwnerAsync(MemoryDbContext db)
+        => db.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin");
+
+    private static void SetOwner(IServiceProvider services, TenantUser owner, params string[] projects)
     {
-        var db = services.GetRequiredService<MemoryDbContext>();
-        var owner = await db.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin");
         services.GetRequiredService<IRequestActorAccessor>().Current = new ContextHubRequestActor(
             owner.TenantId, owner.Id, owner.Username, owner.Role, [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite],
             projects, IsAuthenticated: true);
-        return owner;
     }
 
     private static void AssertEvent(AuthorityOutboxEvent audit, TenantUser owner, Guid edgeId, string child,
