@@ -92,6 +92,7 @@ public static class DependencyInjection
         });
 
         services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<MemoryDbContext>());
+        services.AddScoped<IManagedFileUsageStore>(sp => sp.GetRequiredService<MemoryDbContext>());
         services.AddScoped<MemoryEditStore>();
         services.AddScoped<IMemoryEditStore>(sp => sp.GetRequiredService<MemoryEditStore>());
         services.AddScoped<IMemoryEditProposalWorkflow, MemoryEditProposalWorkflow>();

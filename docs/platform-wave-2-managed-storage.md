@@ -69,6 +69,23 @@ The worker can also verify stored ciphertext against each chunk's recorded lengt
 
 Migration `046_managed_storage_encryption_gateway.sql` creates only additive Wave 2 tables. It does not rewrite artifacts or expose provider mappings. Wave 7A later replaced the legacy Artifact/ObjectRef surface with logical Managed File contracts; see [Platform Wave 7A breaking cutover](platform-wave-7a-breaking-cutover.md).
 
+## Managed File usage
+
+Dashboard administrators can read `GET /api/dashboard/operations/managed-file-usage`. An optional
+`projectId` selects one project. An omitted selection covers the projects visible to the credential
+in its tenant. The response is a point-in-time aggregate from the PostgreSQL ledger.
+
+| Bucket | Count and bytes |
+| --- | --- |
+| Ready objects | One plaintext length for each ready Managed File object. |
+| Live versions | One plaintext length for each uploaded, non-deleted version of a project-assigned file. Shared objects count once per version. |
+| Active uploads | Declared and received bytes from unexpired upload sessions on staged objects in the current encryption generation. |
+| Primary deletion | One plaintext length per object with a pending or confirmed deletion receipt. A failed attempt can leave an object in the Ready and pending buckets. |
+
+These buckets report distinct ledger states and can overlap. A confirmed primary deletion uses the
+object tombstone and a matching file deletion receipt. Backup expiry and provider-reported capacity
+have separate sources of evidence.
+
 ## Deployment configuration
 
 Managed storage is disabled by default. Enabling it requires the managed-object volume and a deployment-secret KEK:
