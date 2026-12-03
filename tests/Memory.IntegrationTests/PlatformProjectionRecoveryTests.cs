@@ -1,9 +1,11 @@
+using System.Data.Common;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Domain;
 using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -168,6 +170,88 @@ public sealed class PlatformProjectionRecoveryTests(ContainerTestEnvironment env
     }
 
     [DockerRequiredFact]
+    public async Task Failure_recording_must_not_release_a_replacement_workers_checkpoint()
+    {
+        await VerifyReplacementAsync(existingCheckpoint: false, completeReplacement: false);
+    }
+
+    [DockerRequiredFact]
+    public async Task Failure_recording_must_not_release_a_reclaimed_checkpoint()
+    {
+        await VerifyReplacementAsync(existingCheckpoint: true, completeReplacement: false);
+    }
+
+    [DockerRequiredFact]
+    public async Task Failure_recording_must_not_recreate_a_run_after_a_replacement_completes()
+    {
+        await VerifyReplacementAsync(existingCheckpoint: false, completeReplacement: true);
+    }
+
+    private async Task VerifyReplacementAsync(bool existingCheckpoint, bool completeReplacement)
+    {
+        const string originalOwner = "failed-projection-worker";
+        const string replacementOwner = "replacement-projection-worker";
+        const PlatformBackgroundMode mode = PlatformBackgroundMode.Incremental;
+        var project = Project();
+        var clock = new TestClock();
+        var eventCount = completeReplacement ? 2 : 5;
+        await SeedAsync(project, eventCount);
+        if (existingCheckpoint)
+        {
+            var first = await RunAsync(project, mode, clock, originalOwner);
+            first.Status.Should().Be(PlatformBackgroundRunStatus.Running);
+        }
+
+        await using var fault = await MonitoringWriteFailure.CreateAsync(environment, project);
+        var gate = new FailureTransactionGate();
+        var source = environment.GetFactory().Services.GetRequiredService<NpgsqlDataSource>();
+        await using var failedDb = new MemoryDbContext(new DbContextOptionsBuilder<MemoryDbContext>()
+            .UseNpgsql(source, options => options.UseVector()).AddInterceptors(gate).Options);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var failed = new PlatformProjectionService(failedDb, clock)
+            .RunAsync(new(null, project, mode, originalOwner, BatchSize: 2), timeout.Token);
+
+        await using var scope = environment.GetFactory().Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var checkpoint = db.PlatformBackgroundRuns.AsNoTracking().Where(item => item.ProjectId == project);
+        PlatformProjectionRunResult replacement;
+        PlatformBackgroundRun committed;
+        Guid[] auditIds;
+        try
+        {
+            await gate.Entered.Task.WaitAsync(timeout.Token);
+            await fault.RemoveAsync();
+            clock.UtcNow = clock.UtcNow.AddSeconds(121);
+            replacement = await RunAsync(project, mode, clock, replacementOwner);
+            committed = await checkpoint.SingleAsync(timeout.Token);
+            auditIds = await AuditIdsAsync(committed.Id, db, timeout.Token);
+        }
+        finally
+        {
+            gate.Release.TrySetResult();
+            await Assert.ThrowsAsync<DbUpdateException>(async () => await failed);
+        }
+
+        var after = await checkpoint.SingleAsync(timeout.Token);
+        after.Should().BeEquivalentTo(committed, options => options.Excluding(item => item.Events));
+        (await AuditIdsAsync(committed.Id, db, timeout.Token)).Should().Equal(auditIds);
+        (await CountsAsync(project)).Should().Be((eventCount, replacement.Scanned, replacement.Scanned));
+        if (!completeReplacement)
+        {
+            await new PlatformProjectionService(db, clock)
+                .ValidateLeaseAsync(replacement.RunId, replacementOwner, replacement.LeaseToken, replacement.LeaseVersion, timeout.Token);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => RunAsync(project, mode, clock, originalOwner));
+            var resumed = await RunAsync(project, mode, clock, replacementOwner);
+            resumed.RunId.Should().Be(replacement.RunId);
+            resumed.AuthoritySequenceBoundary.Should().Be(replacement.AuthoritySequenceBoundary);
+        }
+    }
+
+    private static Task<Guid[]> AuditIdsAsync(Guid runId, MemoryDbContext db, CancellationToken cancellationToken) =>
+        db.PlatformBackgroundEvents.Where(item => item.RunId == runId).OrderBy(item => item.Sequence)
+            .Select(item => item.Id).ToArrayAsync(cancellationToken);
+
+    [DockerRequiredFact]
     public async Task Repeated_first_run_failures_should_retain_boundary_until_dead_letter_without_losing_authority()
     {
         var project = Project();
@@ -244,6 +328,25 @@ public sealed class PlatformProjectionRecoveryTests(ContainerTestEnvironment env
     private sealed class TestClock : IClock
     {
         public DateTimeOffset UtcNow { get; set; } = DateTimeOffset.UtcNow;
+    }
+
+    private sealed class FailureTransactionGate : DbTransactionInterceptor
+    {
+        private int transactionCount;
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref transactionCount) == 2)
+            {
+                Entered.TrySetResult();
+                await Release.Task.WaitAsync(cancellationToken);
+            }
+            return result;
+        }
     }
 
     private sealed class DockerRequiredTheoryAttribute : TheoryAttribute

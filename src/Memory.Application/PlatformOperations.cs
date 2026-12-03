@@ -60,6 +60,8 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    private sealed record AttemptedLease(Guid RunId, long LeaseVersion, int Attempt);
+
     public async Task<PlatformProjectionRunResult> RunAsync(PlatformProjectionRunRequest request, CancellationToken cancellationToken)
     {
         var projectId = ProjectContext.Normalize(request.ProjectId);
@@ -67,6 +69,8 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
         var ownerId = Require(request.OwnerId, nameof(request.OwnerId), 200);
         var batchSize = Math.Clamp(request.BatchSize, 1, PlatformProjectionContract.MaximumBatchSize);
         var leaseSeconds = Math.Clamp(request.LeaseSeconds, 30, 900);
+        AttemptedLease? attemptedLease = null;
+        long? previousRunCount = null;
         try
         {
             return await dbContext.ExecuteInTransactionAsync(async ct =>
@@ -88,9 +92,9 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
                     await dbContext.MonitoringProjectionStates.AddAsync(state, ct);
                 }
 
-                var run = await dbContext.PlatformBackgroundRuns
-                    .Where(x => x.TenantId == request.TenantId && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId) && x.JobType == PlatformProjectionContract.ProjectionName && x.Mode == request.Mode &&
-                                (x.Status == PlatformBackgroundRunStatus.Running || x.Status == PlatformBackgroundRunStatus.RetryScheduled))
+                var scopeRuns = ScopeRuns(request.TenantId, projectId, request.Mode);
+                var run = await scopeRuns
+                    .Where(x => x.Status == PlatformBackgroundRunStatus.Running || x.Status == PlatformBackgroundRunStatus.RetryScheduled)
                     .OrderByDescending(x => x.CreatedAt)
                     .FirstOrDefaultAsync(ct);
 
@@ -102,6 +106,7 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
                 string leaseToken;
                 if (run is null)
                 {
+                    previousRunCount = await scopeRuns.LongCountAsync(ct);
                     var boundary = await dbContext.AuthorityOutboxEvents
                         .Where(x => x.TenantId == request.TenantId && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId))
                         .Select(x => (long?)x.Sequence).MaxAsync(ct) ?? 0;
@@ -135,6 +140,7 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
                 }
                 else
                 {
+                    attemptedLease = new(run.Id, run.LeaseVersion, run.Attempt);
                     leaseToken = NewToken();
                     run.Status = PlatformBackgroundRunStatus.Running;
                     run.OwnerId = ownerId;
@@ -263,7 +269,9 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
         }
         catch (Exception exception)
         {
-            await RecordFailureAsync(request.TenantId, projectId, request.Mode, ownerId, exception, cancellationToken);
+            dbContext.ClearTrackedChanges();
+            if (attemptedLease is not null || previousRunCount.HasValue)
+                await RecordFailureAsync(request.TenantId, projectId, request.Mode, attemptedLease, previousRunCount, exception, cancellationToken);
             throw;
         }
     }
@@ -272,24 +280,27 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
         Guid? tenantId,
         string projectId,
         PlatformBackgroundMode mode,
-        string ownerId,
+        AttemptedLease? attemptedLease,
+        long? previousRunCount,
         Exception exception,
         CancellationToken cancellationToken)
     {
-        dbContext.ClearTrackedChanges();
         await dbContext.ExecuteInTransactionAsync(async ct =>
         {
             var tenantScopeKey = TenantScopeKey(tenantId);
             await dbContext.AcquireTransactionLockAsync($"platform-projection:{tenantScopeKey}:{ProjectContext.IdentityKey(projectId)}:{PlatformProjectionContract.ProjectionName}", ct);
             var now = clock.UtcNow;
-            var run = await dbContext.PlatformBackgroundRuns.Include(x => x.Events)
-                .Where(x => x.TenantId == tenantId && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId) && x.JobType == PlatformProjectionContract.ProjectionName && x.Mode == mode &&
-                            (x.Status == PlatformBackgroundRunStatus.Running || x.Status == PlatformBackgroundRunStatus.RetryScheduled))
-                .OrderByDescending(x => x.CreatedAt).FirstOrDefaultAsync(ct);
-            if (run is null)
+            var scopeRuns = ScopeRuns(tenantId, projectId, mode);
+            PlatformBackgroundRun run;
+            if (attemptedLease is null)
             {
-                // The failed first transaction rolled back its new run. Reconstruct a durable
-                // boundary before retrying so a default zero boundary cannot report false coverage.
+                // Run history is retained. Any new row means a worker moved this scope forward
+                // after the failed transaction released its lock, even if that worker finished.
+                if (await scopeRuns.LongCountAsync(ct) != previousRunCount)
+                    return 0;
+
+                // Reconstruct a durable boundary before retrying so a default zero boundary
+                // cannot report false coverage.
                 var state = await dbContext.MonitoringProjectionStates.AsNoTracking().SingleOrDefaultAsync(
                     x => x.ProjectionName == PlatformProjectionContract.ProjectionName && x.TenantScopeKey == tenantScopeKey && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId), ct);
                 var boundary = await dbContext.AuthorityOutboxEvents
@@ -322,6 +333,14 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
             }
             else
             {
+                // Match the durable lease observed before the rolled-back claim.
+                var current = await scopeRuns.SingleOrDefaultAsync(x => x.Id == attemptedLease.RunId &&
+                    x.LeaseVersion == attemptedLease.LeaseVersion && x.Attempt == attemptedLease.Attempt &&
+                    (x.Status == PlatformBackgroundRunStatus.Running || x.Status == PlatformBackgroundRunStatus.RetryScheduled), ct);
+                if (current is null)
+                    return 0;
+
+                run = current;
                 run.Attempt++;
             }
 
@@ -350,6 +369,11 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
             return 0;
         }, cancellationToken);
     }
+
+    private IQueryable<PlatformBackgroundRun> ScopeRuns(Guid? tenantId, string projectId, PlatformBackgroundMode mode) =>
+        dbContext.PlatformBackgroundRuns.Where(x => x.TenantId == tenantId &&
+            Memory.Application.ProjectContext.Matches(x.ProjectId, projectId) &&
+            x.JobType == PlatformProjectionContract.ProjectionName && x.Mode == mode);
 
     public async Task ValidateLeaseAsync(Guid runId, string ownerId, string leaseToken, long leaseVersion, CancellationToken cancellationToken)
     {
