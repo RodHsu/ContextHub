@@ -2703,10 +2703,36 @@ canonicalTags.MapPost("/{projectId}/merge/confirm", async (string projectId, Con
 canonicalTags.MapPost("/{projectId}/split-preview", async (string projectId, CanonicalTagSplitBody request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.PreviewSplitAsync(projectId, request.SourceId, request.CandidateResourceIds, cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
-canonicalTags.MapPost("/{projectId}/lifecycle", async (string projectId, CanonicalTagLifecycleRequest request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
+canonicalTags.MapPost("/{projectId}/lifecycle", async (string projectId, CanonicalTagLifecycleRequest request,
+    ICanonicalTagGovernanceService service, HttpContext context) =>
 {
-    await service.ApplyLifecycleAsync(projectId, request, cancellationToken);
-    return Results.NoContent();
+    context.Response.Headers.CacheControl = "no-store";
+    var includeReceipt = false;
+    var receiptParameter = context.Request.Query["includeReceipt"];
+    if (receiptParameter.Count > 1 || (receiptParameter.Count == 1 && !bool.TryParse(receiptParameter[0], out includeReceipt)))
+        return Results.BadRequest(new { code = "InvalidCanonicalTagLifecycle" });
+
+    try
+    {
+        var result = await service.ApplyLifecycleAsync(projectId, request, context.RequestAborted);
+        return includeReceipt ? Results.Ok(result) : Results.NoContent();
+    }
+    catch (ArgumentException)
+    {
+        return Results.BadRequest(new { code = "InvalidCanonicalTagLifecycle" });
+    }
+    catch (UnauthorizedAccessException)
+    {
+        return Results.NotFound();
+    }
+    catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+    {
+        return Results.Conflict(new { code = SafeEditConflictCodes.StaleReadVersion });
+    }
+    catch (CanonicalTagLifecycleConflictException conflict)
+    {
+        return Results.Conflict(new { code = conflict.Code });
+    }
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 
 var storage = app.MapGroup("/api/storage");
