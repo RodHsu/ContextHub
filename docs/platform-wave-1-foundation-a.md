@@ -30,6 +30,8 @@ For each scope the analysis inspects the child and its inheriting descendants, i
 
 For a valid interactive session, the coverage response includes `previewToken` and `previewExpiresAt`. Submit the same edge coordinates and `expectedRevision`, together with the token, to `POST /api/projects/hierarchy/impact-preview/apply` to disable that edge. The token is valid for ten minutes and is bound to the tenant, owner, session, edge and authority snapshot. The apply route checks the snapshot under the authority write lock. A stale or expired token, changed authority, or repeat submission after success returns `409`. A successful result contains the new edge revision, its inheritance flag and the committed `auditId`.
 
+In Dashboard Project Tree, eligible owners and administrators can select an inheritable relationship and open its full impact review. The confirmation identifies the parent and child, dimension, reviewed revision, owner and tenant decision counts, and preview expiry. Confirming sends one apply request from the same Dashboard sign-in session. Older Dashboard sessions can establish that binding by signing in again. After a verified result, the panel shows the committed audit ID and refreshes the relationship list. If apply cannot be confirmed, reload the list and obtain a new preview before attempting another change.
+
 Legacy discussion updates manage non-inheritable edges. They preserve authorization-inheritable edges in the discussion dimension.
 
 ## Correctness model

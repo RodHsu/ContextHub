@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Encodings.Web;
 using Memory.Application;
 using Microsoft.AspNetCore.Authentication;
@@ -16,13 +18,15 @@ public static class ContextHubAuthentication
     public const string ScopeClaim = "scope";
     public const string ProjectClaim = "contexthub:project_id";
     public const string UsernameClaim = "contexthub:username";
+    internal const string DashboardServiceClaim = "contexthub:dashboard_service";
 }
 
 public sealed class ApiTokenAuthenticationHandler(
     IOptionsMonitor<AuthenticationSchemeOptions> options,
     ILoggerFactory logger,
     UrlEncoder encoder,
-    ITenantSecurityService securityService)
+    ITenantSecurityService securityService,
+    IConfiguration configuration)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
@@ -47,6 +51,11 @@ public sealed class ApiTokenAuthenticationHandler(
             new(ContextHubAuthentication.UserIdClaim, result.OwnerUserId!.Value.ToString()),
             new(ContextHubAuthentication.TokenIdClaim, result.ApiTokenId!.Value.ToString())
         };
+
+        if (Request.Headers.ContainsKey(ContextHubActAsHeaders.DashboardSessionId) && IsDashboardServiceToken(token))
+        {
+            claims.Add(new Claim(ContextHubAuthentication.DashboardServiceClaim, "true"));
+        }
 
         if (!string.IsNullOrWhiteSpace(result.Username))
         {
@@ -75,6 +84,15 @@ public sealed class ApiTokenAuthenticationHandler(
 
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, ContextHubAuthentication.Scheme));
         return AuthenticateResult.Success(new AuthenticationTicket(principal, ContextHubAuthentication.Scheme));
+    }
+
+    private bool IsDashboardServiceToken(string token)
+    {
+        var dashboardToken = configuration["Dashboard:ApiToken"]?.Trim();
+        return !string.IsNullOrEmpty(dashboardToken) &&
+            CryptographicOperations.FixedTimeEquals(
+                SHA256.HashData(Encoding.UTF8.GetBytes(token)),
+                SHA256.HashData(Encoding.UTF8.GetBytes(dashboardToken)));
     }
 
     private string? ReadToken()

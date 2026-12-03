@@ -261,6 +261,7 @@ services:
       Memory__Namespace: contexthub
       Memory__RedisCache__Enabled: ${REDIS_CACHE_ENABLED:-true}
       DatabaseLogging__MinimumLevel: Warning
+      Dashboard__ApiToken: ${DASHBOARD_API_TOKEN:-}
       ContextHub__Skills__Sandbox__Enabled: "true"
       ContextHub__Skills__Sandbox__QueueRoot: /var/lib/contexthub-skill-sandbox
       ContextHub__Skills__Sandbox__ReceiptKey: ${CONTEXTHUB_SKILL_SANDBOX_RECEIPT_KEY:-${CONTEXTHUB_SECRET_KEY:-}}
