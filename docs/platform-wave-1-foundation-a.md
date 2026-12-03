@@ -30,6 +30,10 @@ Both endpoints require `memory:read` and `memory:write`, parent read access, and
 
 The administrator cache monitoring panel reports successful authority reads, failed batches, and skips for empty local caches. These counters use the existing complete-minute monitoring window and process boot records. A skip performs no database query, and host shutdown cancellation does not count as a failure. The series contains no project or principal identifiers. Missing samples leave reconciliation activity unknown for that interval.
 
+Topology, sharing policy, and explicit grant writes use the same transaction lock to order authority changes and revision updates. A rule ID belongs to its original project. A change to the project uses a separate rule identity.
+
+The existing authority outbox holds the committed change for each topology edge, sharing policy, and explicit grant. An edge event uses the persisted edge ID, the child project, the new edge revision, and the previous and current authorization-inheritable flags. Its payload omits the parent project, the raw dimension, and identity or policy evidence. A failed revision check or rolled-back write leaves no committed outbox event.
+
 ## Canonical tag base
 
 The persisted base consists of `CanonicalTagDefinition`, `CanonicalTagAlias`, `CanonicalTagRelation`, `CanonicalTagBinding`, and `CanonicalTagSuggestion`.
