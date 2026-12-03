@@ -328,7 +328,9 @@ var loginEndpoint = app.MapPost("/account/login", async (
         {
             "/account/authentication" => TenantUserRole.Member,
             "/files?quarantineReviewFixture=true" or "/files?fileDownloadFixture=true" or "/files?fileUploadFixture=true" or
-                "/files?fileDeleteFixture=true" or "/skills?skillPublicationFixture=true" or "/operations?fileUsageFixture=true" => TenantUserRole.Admin,
+                "/files?fileDeleteFixture=true" or "/skills?skillPublicationFixture=true" or "/operations?fileUsageFixture=true" or
+                "/skills?skillImportFixture=true" or "/skills?skillsObservationFixture=success" or
+                "/skills?skillsObservationFixture=error" or "/skills?skillsObservationFixture=empty" => TenantUserRole.Admin,
             _ => null
         };
         if (testRole is { } role)

@@ -20,6 +20,7 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
     private FileDeleteRequest? _deletedFixtureRequest;
     private readonly Dictionary<string, int> _inventoryPermissionReads = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, SkillVersionSummaryResult> _publishedSkillVersions = [];
+    private (SkillImportRequest Request, SkillImportResult Result)? _importedSkillFixture;
     private static readonly ConcurrentDictionary<Guid, ConcurrentDictionary<string, UserPreferenceResult>> MetadataPreferenceSessions = new();
     private ConcurrentDictionary<string, UserPreferenceResult> MetadataPreferences
         => MetadataPreferenceSessions.GetOrAdd(_profileAccessor.PreferenceMetadataSessionId, _ => new(
@@ -2397,7 +2398,9 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
         => RevokeApiTokenAsync(tokenId, cancellationToken);
 
     public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SkillSummaryResult>>(UseSkillPublicationFixture()
+        => Task.FromResult<IReadOnlyList<SkillSummaryResult>>(UseSkillImportFixture()
+            ? _importedSkillFixture is { } imported ? [imported.Result.Skill] : []
+            : UseSkillPublicationFixture()
             ? [ReadSkillPublicationFixture(BrowserOrdinaryPublicationSkill), ReadSkillPublicationFixture(BrowserRiskyPublicationSkill)]
             : SkillsObservationFixtureOutcome() is not null
                 ? [BrowserSkill, BrowserOtherSkill]
@@ -2463,12 +2466,49 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
         }
 
         await Task.Yield();
-        return new(request.StableKey, request.Version, BrowserSkillContentHash, 0, string.Empty, [], [],
-            new("browser-fixture", BrowserSkillContentHash, true, false, false, false, [], []), false, false);
+        return PortableSkillBundleValidator.Validate(request);
     }
 
     public Task<SkillImportResult> ImportSkillAsync(SkillImportRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
+
+    public Task<SkillImportPreviewResult> PreviewSkillImportAsync(SkillImportPreviewRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return UseSkillImportFixture()
+            ? Task.FromResult(PortableSkillBundleValidator.Validate(request))
+            : PreviewSkillImportAsync(request, cancellationToken);
+    }
+
+    public Task<SkillImportResult> ImportSkillAsync(SkillImportRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!UseSkillImportFixture()) throw new NotSupportedException();
+        var preview = PortableSkillBundleValidator.Validate(request.Skill);
+        if (!preview.CanImport || request.ExpectedContentHash != preview.ContentHash)
+            throw new HttpRequestException("Synthetic import digest mismatch.", null, HttpStatusCode.Conflict);
+
+        if (_importedSkillFixture is { } earlier)
+        {
+            if (JsonSerializer.Serialize(earlier.Request) != JsonSerializer.Serialize(request))
+                throw new HttpRequestException("Synthetic import replay must match the original intent.", null, HttpStatusCode.Conflict);
+            return Task.FromResult(earlier.Result with { Created = false, Replayed = true });
+        }
+
+        var input = request.Skill;
+        var skillId = Guid.NewGuid();
+        var time = BrowserAuditTime;
+        var draft = new SkillVersionSummaryResult(Guid.NewGuid(), skillId, input.Version, SkillLifecycleStatus.Draft,
+            preview.ContentHash, [], [], [], input.SourceKind, input.SourceRef, input.SourceRevision,
+            SkillTrustLevel.Unverified, false, time, null, null, null, null);
+        var skill = new SkillSummaryResult(skillId, preview.StableKey, input.Name, input.Description, input.WhenToUse,
+            [], [], input.License, [], SkillRiskLevel.Low, 1, preview.ContentHash, null, [], [draft], time, time,
+            ArchivedAt: null, OwnerUserId: account.UserId);
+        _importedSkillFixture = (request, new(skill, draft, true, false, preview.Validation));
+        throw new HttpRequestException("Synthetic import committed before losing its response.");
+    }
 
     public Task<SkillVersionSummaryResult> PublishSkillVersionAsync(SkillPublishRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
@@ -2583,6 +2623,11 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
         => _environment.IsEnvironment("Testing") &&
             QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
                 .TryGetValue("skillPublicationFixture", out var enabled) && enabled == "true";
+
+    private bool UseSkillImportFixture()
+        => _environment.IsEnvironment("Testing") &&
+            QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+                .TryGetValue("skillImportFixture", out var enabled) && enabled == "true";
 
     private readonly TaskCompletionSource _releaseFirstSkillObservation = new();
     private readonly TaskCompletionSource<bool> _firstSkillObservationReleased = new();
