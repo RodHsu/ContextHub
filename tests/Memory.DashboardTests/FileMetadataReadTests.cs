@@ -686,7 +686,8 @@ public sealed class FileMetadataReadTests
             await renderer.MountAsync<Files>();
             Counts().Should().Equal("120", "9", "13", "7", "2", "1", "1", "3");
 
-            var search = renderer.Elements().Single(element => element.Attribute("type") as string == "search");
+            var search = renderer.Elements().Single(element =>
+                element.Attribute("placeholder") is string placeholder && placeholder.StartsWith("僅篩選本頁", StringComparison.Ordinal));
             await renderer.DispatchAsync(search, "oninput", new ChangeEventArgs { Value = clean.FileName });
             Counts().Should().Equal("120", "9", "13", "7", "1", "0", "0", "0");
             renderer.Elements().Where(element => element.Tag == "button")
