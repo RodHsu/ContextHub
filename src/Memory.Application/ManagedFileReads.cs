@@ -10,7 +10,10 @@ public sealed record ManagedFileMetadataPage(
     int Offset,
     bool HasMore);
 
-public sealed record ManagedFileNameSearchRequest(string ProjectId, string Name, int Limit = 25, int Offset = 0);
+public sealed record ManagedFileNameSearchRequest(string ProjectId, string Name, int Limit = 25, int Offset = 0)
+{
+    public const int MaxNameLength = 250;
+}
 
 public sealed record ManagedFileCanonicalTag(Guid BindingId, Guid TagId, string Name, long TagRevision);
 
@@ -105,7 +108,7 @@ public sealed class ManagedFileReadService(
         }
 
         var name = request.Name?.Trim();
-        if (string.IsNullOrEmpty(name) || name.Length > 250 || name.Contains('\0'))
+        if (string.IsNullOrEmpty(name) || name.Length > ManagedFileNameSearchRequest.MaxNameLength || name.Contains('\0'))
         {
             throw new ArgumentException("A file name search term between 1 and 250 characters is required.", nameof(request.Name));
         }

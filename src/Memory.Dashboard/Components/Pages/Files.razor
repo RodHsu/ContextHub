@@ -36,7 +36,7 @@
                       @onsubmit="SearchFileNamesAsync" @onsubmit:preventDefault="true">
                     <div>
                         <label for="managed-file-search-name">專案檔名</label>
-                        <input id="managed-file-search-name" name="fileName" type="search" maxlength="250"
+                        <input id="managed-file-search-name" name="fileName" type="search" maxlength="@ManagedFileNameSearchRequest.MaxNameLength"
                                required pattern=".*\S.*" title="請輸入要找的檔名" autocomplete="off" enterkeyhint="search" spellcheck="false"
                                @bind="_fileNameSearch" @bind:event="oninput" />
                     </div>
@@ -555,7 +555,8 @@
     private Task SearchFileNamesAsync()
     {
         var name = _fileNameSearch.Trim();
-        if (!HasExplicitProject || _loading || _state.PermissionDenied || name.Length is 0 or > 250) return Task.CompletedTask;
+        if (!HasExplicitProject || _loading || _state.PermissionDenied || name.Length is 0 or > ManagedFileNameSearchRequest.MaxNameLength)
+            return Task.CompletedTask;
         return WithFreshPurpose(() => _state.SearchAsync(_projectId, name, Authentication));
     }
 
