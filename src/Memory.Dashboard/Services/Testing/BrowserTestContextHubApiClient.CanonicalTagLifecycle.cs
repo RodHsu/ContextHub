@@ -13,31 +13,31 @@ internal sealed partial class BrowserTestContextHubApiClient
     private static readonly Guid LifecycleFixtureTagId = Guid.Parse("6276943c-6be0-4f37-9dce-d6d176d51f37");
     private static readonly Guid LifecycleFixtureRenameAuditId = Guid.Parse("86efab4f-09e8-4de4-bbd2-82bf5f8118b0");
     private static readonly Guid LifecycleFixtureDeprecateAuditId = Guid.Parse("a8c790cf-53bc-42d8-998b-1dca570f4a65");
-    private CanonicalTagRegistryEntry _lifecycleFixtureTag = new(
+    private CanonicalTagRegistryEntry _canonicalTagLifecycleFixtureTag = new(
         LifecycleFixtureTagId, LifecycleFixtureOriginalName, CanonicalTagStatus.Active, 7, null, [], false, [], false);
-    private DashboardExportAccount? _lifecycleFixtureAccount;
-    private long? _lifecycleFixtureLastReadRevision;
-    private int _lifecycleFixtureAttempts;
+    private DashboardExportAccount? _canonicalTagLifecycleFixtureAccount;
+    private long? _canonicalTagLifecycleFixtureLastReadRevision;
+    private int _canonicalTagLifecycleFixtureAttempts;
 
     public Task<CanonicalTagRegistryPage?> GetBoundCanonicalTagRegistryAsync(
         string projectId, string search, CanonicalTagStatus? status, int offset, int limit,
         DashboardExportAccount account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (GetLifecycleFixtureMode() is null)
+        if (GetCanonicalTagLifecycleFixtureMode() is null)
             return Task.FromResult<CanonicalTagRegistryPage?>(null);
 
         var matches = projectId == LifecycleFixtureProject && offset == 0 &&
-            (!status.HasValue || status == _lifecycleFixtureTag.Status) &&
-            (_lifecycleFixtureTag.Name.StartsWith(search, StringComparison.OrdinalIgnoreCase) ||
-             _lifecycleFixtureTag.Aliases.Any(alias => alias.StartsWith(search, StringComparison.OrdinalIgnoreCase)));
+            (!status.HasValue || status == _canonicalTagLifecycleFixtureTag.Status) &&
+            (_canonicalTagLifecycleFixtureTag.Name.StartsWith(search, StringComparison.OrdinalIgnoreCase) ||
+             _canonicalTagLifecycleFixtureTag.Aliases.Any(alias => alias.StartsWith(search, StringComparison.OrdinalIgnoreCase)));
         if (matches)
         {
-            _lifecycleFixtureAccount = account;
-            _lifecycleFixtureLastReadRevision = _lifecycleFixtureTag.Revision;
+            _canonicalTagLifecycleFixtureAccount = account;
+            _canonicalTagLifecycleFixtureLastReadRevision = _canonicalTagLifecycleFixtureTag.Revision;
         }
 
-        IReadOnlyList<CanonicalTagRegistryEntry> entries = matches ? [_lifecycleFixtureTag] : [];
+        IReadOnlyList<CanonicalTagRegistryEntry> entries = matches ? [_canonicalTagLifecycleFixtureTag] : [];
         return Task.FromResult<CanonicalTagRegistryPage?>(new(projectId, offset, false, entries));
     }
 
@@ -45,36 +45,36 @@ internal sealed partial class BrowserTestContextHubApiClient
         string projectId, CanonicalTagLifecycleRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var mode = GetLifecycleFixtureMode();
-        if (mode is null || projectId != LifecycleFixtureProject || _lifecycleFixtureAccount != account)
+        var mode = GetCanonicalTagLifecycleFixtureMode();
+        if (mode is null || projectId != LifecycleFixtureProject || _canonicalTagLifecycleFixtureAccount != account)
             throw new HttpRequestException("Synthetic lifecycle scope mismatch.", null, HttpStatusCode.Forbidden);
 
-        if (request.DefinitionId != _lifecycleFixtureTag.DefinitionId || request.ExpectedRevision != _lifecycleFixtureTag.Revision ||
-            _lifecycleFixtureLastReadRevision != _lifecycleFixtureTag.Revision || _lifecycleFixtureTag.Status != CanonicalTagStatus.Active)
+        if (request.DefinitionId != _canonicalTagLifecycleFixtureTag.DefinitionId || request.ExpectedRevision != _canonicalTagLifecycleFixtureTag.Revision ||
+            _canonicalTagLifecycleFixtureLastReadRevision != _canonicalTagLifecycleFixtureTag.Revision || _canonicalTagLifecycleFixtureTag.Status != CanonicalTagStatus.Active)
         {
             throw new HttpRequestException("Synthetic stale lifecycle revision.", null, HttpStatusCode.Conflict);
         }
 
-        var attempts = ++_lifecycleFixtureAttempts;
-        _lifecycleFixtureLastReadRevision = null;
+        var attempts = ++_canonicalTagLifecycleFixtureAttempts;
+        _canonicalTagLifecycleFixtureLastReadRevision = null;
         if (mode == "conflict" && attempts == 1)
         {
-            _lifecycleFixtureTag = _lifecycleFixtureTag with { Revision = _lifecycleFixtureTag.Revision + 1 };
+            _canonicalTagLifecycleFixtureTag = _canonicalTagLifecycleFixtureTag with { Revision = _canonicalTagLifecycleFixtureTag.Revision + 1 };
             throw new HttpRequestException("Synthetic concurrent lifecycle mutation.", null, HttpStatusCode.Conflict);
         }
 
-        var tag = _lifecycleFixtureTag;
+        var tag = _canonicalTagLifecycleFixtureTag;
         var revision = tag.Revision + 1;
         Guid auditId;
         if (request.Kind == CanonicalTagGovernanceProposalKind.Rename && request.Value == LifecycleFixtureNewName &&
             tag.Name == LifecycleFixtureOriginalName && attempts == (mode == "conflict" ? 2 : 1))
         {
-            _lifecycleFixtureTag = tag with { Name = request.Value, Revision = revision, Aliases = [tag.Name] };
+            _canonicalTagLifecycleFixtureTag = tag with { Name = request.Value, Revision = revision, Aliases = [tag.Name] };
             auditId = LifecycleFixtureRenameAuditId;
         }
         else if (request.Kind == CanonicalTagGovernanceProposalKind.Deprecate && tag.Name == LifecycleFixtureNewName && attempts == 2)
         {
-            _lifecycleFixtureTag = tag with { Status = CanonicalTagStatus.Deprecated, Revision = revision };
+            _canonicalTagLifecycleFixtureTag = tag with { Status = CanonicalTagStatus.Deprecated, Revision = revision };
             auditId = LifecycleFixtureDeprecateAuditId;
         }
         else
@@ -83,10 +83,10 @@ internal sealed partial class BrowserTestContextHubApiClient
         }
 
         return Task.FromResult(new CanonicalTagLifecycleResult(auditId, tag.DefinitionId, projectId,
-            _lifecycleFixtureTag.Name, _lifecycleFixtureTag.Status, revision));
+            _canonicalTagLifecycleFixtureTag.Name, _canonicalTagLifecycleFixtureTag.Status, revision));
     }
 
-    private string? GetLifecycleFixtureMode()
+    private string? GetCanonicalTagLifecycleFixtureMode()
     {
         if (!_environment.IsEnvironment("Testing") ||
             !QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query).TryGetValue("tagLifecycleFixture", out var value))
