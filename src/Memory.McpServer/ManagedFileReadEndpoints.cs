@@ -18,6 +18,16 @@ public static class ManagedFileReadEndpoints
         files.MapGet("/inventory", (string projectId, int? limit, int? offset, IManagedFileReadService service, CancellationToken ct)
             => ReadAsync(async () => Results.Ok(await service.ListAsync(projectId, limit ?? 50, offset ?? 0, ct)), ct))
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
+        files.MapPost("/inventory/search", (ManagedFileNameSearchRequest request, HttpContext context, IManagedFileReadService service, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return ReadAsync(async () =>
+            {
+                try { return Results.Ok(await service.SearchByNameAsync(request, ct)); }
+                catch (ArgumentException) { return Results.BadRequest(); }
+                catch (UnauthorizedAccessException) { return Results.StatusCode(StatusCodes.Status403Forbidden); }
+            }, ct);
+        }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
         files.MapGet("/{fileId:guid}", (string projectId, Guid fileId, IManagedFileReadService service, CancellationToken ct)
             => ReadAsync(async () => await service.GetAsync(projectId, fileId, ct) is { } result ? Results.Ok(result) : Results.NotFound(), ct))
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
