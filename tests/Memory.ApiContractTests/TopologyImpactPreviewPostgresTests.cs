@@ -18,6 +18,103 @@ public sealed class TopologyImpactPreviewPostgresTests(ContainerTestEnvironment 
     private const string Route = "/api/projects/hierarchy/impact-preview";
 
     [DockerRequiredFact]
+    public async Task Hosted_current_rights_binds_account_and_slash_project_to_read_only_authority()
+    {
+        var factory = environment.GetFactory();
+        await using var scope = factory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var owner = await db.TenantUsers.SingleAsync(user => user.Username == "contract-test-admin");
+        var suffix = Guid.NewGuid().ToString("N");
+        var project = $"rights-fixture/{suffix}";
+        var otherProject = $"rights-unavailable/{suffix}";
+        var peer = new TenantUser
+        {
+            TenantId = owner.TenantId,
+            Username = $"rights-peer-{suffix}",
+            DisplayName = "Synthetic effective rights peer",
+            Role = TenantUserRole.Member
+        };
+        db.TenantUsers.Add(peer);
+        await db.SaveChangesAsync();
+
+        var actors = services.GetRequiredService<IRequestActorAccessor>();
+        var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+        actors.Current = Writer(owner);
+        await foundation.UpsertExplicitGrantAsync(
+            new(null, project, owner.Id.ToString("D"), "read", AuthorizationEffect.Allow, "owner project grant", 0), default);
+        await foundation.UpsertExplicitGrantAsync(
+            new(null, project, peer.Id.ToString("D"), "download", AuthorizationEffect.Allow, "other principal grant", 0), default);
+        await foundation.UpsertExplicitGrantAsync(
+            new(null, project, owner.Id.ToString("D"), "export", AuthorizationEffect.Deny, "owner project denial", 0), default);
+        await foundation.UpsertExplicitGrantAsync(
+            new(null, project, owner.Id.ToString("D"), "download", AuthorizationEffect.Allow, "resource-only grant", 0, "File", "synthetic"), default);
+        actors.Current = Writer(peer);
+        await foundation.UpsertPolicyAsync(
+            new(null, project, peer.Id.ToString("D"), "read", AuthorizationEffect.Deny, "peer policy denial", 0), default);
+
+        var before = await ReadAuthorityAsync();
+        using var caller = await ClientAsync(owner, [SecurityScopes.MemoryRead], [project]);
+        using var peerClient = await ClientAsync(peer, [SecurityScopes.MemoryRead], [project]);
+        using var writeOnly = await ClientAsync(owner, [SecurityScopes.MemoryWrite], [project]);
+        var path = "/api/projects/hierarchy/effective-rights/current";
+        var request = $"{path}?projectId={Uri.EscapeDataString(project.ToUpperInvariant())}&rights=read,download,export";
+
+        var ownerResult = await ReadAsync(caller);
+        ownerResult.PrincipalId.Should().Be(owner.Id.ToString("D"));
+        ownerResult.Decisions.Select(decision => (decision.Right, decision.Allowed, decision.Tier)).Should()
+            .Equal(("download", false, "DefaultDeny"), ("export", false, "Project"), ("read", true, "Project"));
+        ownerResult.Decisions.Single(decision => decision.Right == "export").Explanation.Should().Contain("Denied at Project tier");
+        ownerResult.Revisions.Should().Be(new SecurityRevisionVector(0, 0, 4, 0));
+
+        var peerResult = await ReadAsync(peerClient);
+        peerResult.PrincipalId.Should().Be(peer.Id.ToString("D"));
+        peerResult.Decisions.Select(decision => (decision.Right, decision.Allowed, decision.Tier)).Should()
+            .Equal(("download", false, "DefaultDeny"), ("export", false, "DefaultDeny"), ("read", false, "Project"));
+        peerResult.Revisions.Should().Be(new SecurityRevisionVector(0, 1, 0, 0));
+
+        using var hidden = await caller.GetAsync($"{path}?projectId={Uri.EscapeDataString(otherProject)}&rights=read");
+        hidden.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await hidden.Content.ReadAsStringAsync()).Should().BeEmpty();
+        using var spoofed = await caller.GetAsync($"{request}&principalId={peer.Id:D}");
+        spoofed.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await spoofed.Content.ReadAsStringAsync()).Should().Contain("InvalidCurrentEffectiveRights").And.NotContain(peer.Id.ToString("D"));
+        using var forbidden = await writeOnly.GetAsync(request);
+        forbidden.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await ReadAuthorityAsync()).Should().BeEquivalentTo(before);
+
+        ContextHubRequestActor Writer(TenantUser user) =>
+            new(user.TenantId, user.Id, user.Username, user.Role, [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite], [project], true);
+
+        async Task<HttpClient> ClientAsync(TenantUser user, string[] scopes, string[] projects)
+        {
+            var token = await services.GetRequiredService<ITenantSecurityService>().CreateTokenAsync(
+                new(user.TenantId, user.Id, "Synthetic direct project effective rights", Scopes: scopes, AllowedProjectIds: projects), default);
+            var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
+            return client;
+        }
+
+        async Task<EffectiveRightsResult> ReadAsync(HttpClient client)
+        {
+            using var response = await client.GetAsync(request);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            var result = (await response.Content.ReadFromJsonAsync<EffectiveRightsResult>())!;
+            ProjectContext.Matches(result.ProjectId, project).Should().BeTrue();
+            return result;
+        }
+
+        async Task<object> ReadAuthorityAsync() => new
+        {
+            Rules = await db.ProjectAuthorizationPolicies.AsNoTracking().Where(row => row.ProjectId == project).ToArrayAsync(),
+            Grants = await db.ProjectExplicitGrants.AsNoTracking().Where(row => row.ProjectId == project).ToArrayAsync(),
+            Revisions = await db.ProjectSecurityRevisions.AsNoTracking().Where(row => row.ProjectId == project).ToArrayAsync(),
+            Edges = await db.ProjectHierarchies.AsNoTracking().Where(row => row.ChildProjectId == project || row.ParentProjectId == project).ToArrayAsync()
+        };
+    }
+
+    [DockerRequiredFact]
     public async Task Hosted_preview_honors_both_token_scopes_exact_revision_and_owner_isolation()
     {
         var factory = environment.GetFactory();
