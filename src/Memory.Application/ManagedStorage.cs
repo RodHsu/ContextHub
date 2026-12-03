@@ -496,7 +496,7 @@ public sealed class ManagedTransferService(
             await ManagedObjectLifecycle.LockSharedAsync(dbContext, provisional.ManagedObjectId, transactionToken);
 
             var session = await LoadSessionAsync(request.SessionId, request.Capability, ManagedTransferOperation.Download,
-                request.ExpectedRevision, transactionToken, track: false);
+                request.ExpectedRevision, transactionToken, track: false, includeChunks: false);
             if (session.ManagedObjectId != provisional.ManagedObjectId || session.FileVersionId != provisional.FileVersionId ||
                 session.EncryptionGeneration != provisional.EncryptionGeneration)
                 throw new UnauthorizedAccessException("Transfer capability revision is stale.");
@@ -529,6 +529,13 @@ public sealed class ManagedTransferService(
                 writable.EncryptionGeneration != session.EncryptionGeneration)
                 throw new UnauthorizedAccessException("Transfer capability revision is stale.");
 
+            var end = request.Offset + request.Length;
+            var firstChunk = checked((int)(request.Offset / managedObject.ChunkSize));
+            var lastChunk = checked((int)((end - 1) / managedObject.ChunkSize));
+            var chunks = await dbContext.ManagedObjectChunks.AsNoTracking()
+                .Where(chunk => chunk.ManagedObjectId == managedObject.Id && chunk.ChunkIndex >= firstChunk && chunk.ChunkIndex <= lastChunk)
+                .ToDictionaryAsync(chunk => chunk.ChunkIndex, transactionToken);
+
             // Existing streams continue under the request's cancellation token once admitted.
             var dek = Unwrap(managedObject);
             var buffer = ArrayPool<byte>.Shared.Rent(managedObject.ChunkSize);
@@ -536,13 +543,10 @@ public sealed class ManagedTransferService(
             long copied = 0;
             try
             {
-                var end = request.Offset + request.Length;
-                var firstChunk = checked((int)(request.Offset / managedObject.ChunkSize));
-                var lastChunk = checked((int)((end - 1) / managedObject.ChunkSize));
                 for (var index = firstChunk; index <= lastChunk; index++)
                 {
-                    var chunk = managedObject.Chunks.SingleOrDefault(x => x.ChunkIndex == index)
-                        ?? throw new CryptographicException("Managed object chunk metadata is incomplete.");
+                    if (!chunks.TryGetValue(index, out var chunk))
+                        throw new CryptographicException("Managed object chunk metadata is incomplete.");
                     var read = await ReadStoredChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk),
                         buffer.AsMemory(0, chunk.CiphertextLength), transactionToken);
                     if (read != chunk.CiphertextLength || !FixedEquals(chunk.CiphertextSha256, Convert.ToHexString(SHA256.HashData(buffer.AsSpan(0, read))).ToLowerInvariant()))

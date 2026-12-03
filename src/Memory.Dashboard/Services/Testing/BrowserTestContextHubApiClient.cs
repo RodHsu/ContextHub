@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using Memory.Application;
 using Memory.Domain;
@@ -8,7 +10,7 @@ using Microsoft.AspNetCore.WebUtilities;
 
 namespace Memory.Dashboard.Services.Testing;
 
-internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
+internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDashboardFileDownloadClient
 {
     private readonly DashboardBrowserTestProfileAccessor _profileAccessor;
     private readonly NavigationManager _navigation;
@@ -324,7 +326,8 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
     public Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, CancellationToken cancellationToken)
     {
         CheckInventoryPermission(projectId);
-        if (Profile == DashboardBrowserTestProfile.Empty)
+        if (Profile == DashboardBrowserTestProfile.Empty ||
+            (UseFileDownloadFixture() && !ProjectContext.Matches(projectId, DownloadFixtureProject)))
         {
             return Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>([]);
         }
@@ -339,17 +342,74 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
         ]);
     }
 
+    private const string DownloadFixtureProject = "dashboard-test";
+    private static readonly Guid DownloadFixtureFileId = Guid.Parse("aaaaaaaa-1000-0000-0000-000000000001");
+    private static readonly Guid DownloadFixtureLatestVersionId = Guid.Parse("aaaaaaaa-2000-0000-0000-000000000001");
+    private static readonly Guid DownloadFixtureHistoricalVersionId = Guid.Parse("aaaaaaaa-2000-0000-0000-000000000011");
+
+    public Task<HttpResponseMessage> OpenManagedFileDownloadAsync(string projectId, Guid fileId, Guid versionId,
+        string purpose, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_environment.IsEnvironment("Testing") || !ProjectContext.Matches(projectId, DownloadFixtureProject) ||
+            fileId != DownloadFixtureFileId || string.IsNullOrWhiteSpace(purpose) ||
+            (versionId != DownloadFixtureLatestVersionId && versionId != DownloadFixtureHistoricalVersionId))
+        {
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
+
+        var historical = versionId == DownloadFixtureHistoricalVersionId;
+        var bytes = Encoding.UTF8.GetBytes(historical ? "Synthetic historical file version." : "Synthetic latest file version.");
+        var fileName = historical ? "release-evidence-v1.txt" : "release-evidence-v3.txt";
+        var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        content.Headers.ContentLength = bytes.Length;
+        content.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment")
+        {
+            FileName = fileName,
+            FileNameStar = fileName
+        };
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+    }
+
     public async Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, CancellationToken cancellationToken)
     {
-        if (!UseQuarantineReviewFixture()) return null;
+        if (!UseQuarantineReviewFixture() && !UseFileDownloadFixture()) return null;
         var files = await GetManagedFilesAsync(projectId, limit, cancellationToken);
         return new(files.Skip(offset).Take(limit).ToArray(), limit, offset, offset + limit < files.Count);
     }
 
     public async Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, CancellationToken cancellationToken)
-        => UseQuarantineReviewFixture()
+        => UseQuarantineReviewFixture() || UseFileDownloadFixture()
             ? (await GetManagedFilesAsync(projectId, 2, cancellationToken)).SingleOrDefault(file => file.FileId == fileId)
             : null;
+
+    public async Task<ManagedFileMetadataPage?> GetManagedFileVersionsAsync(string projectId, Guid fileId, int limit, int offset,
+        CancellationToken cancellationToken)
+    {
+        if (!UseFileDownloadFixture() || fileId != DownloadFixtureFileId) return null;
+
+        var file = await GetManagedFileMetadataAsync(projectId, fileId, cancellationToken);
+        if (file is null) return null;
+
+        ManagedFileInventoryResult[] versions = [file, HistoricalDownloadFixture(file)];
+        return new(versions.Skip(offset).Take(limit).ToArray(), limit, offset, offset + limit < versions.Length);
+    }
+
+    public async Task<ManagedFileInventoryResult?> GetManagedFileVersionAsync(string projectId, Guid fileId, Guid versionId,
+        CancellationToken cancellationToken)
+    {
+        if (!UseFileDownloadFixture() || fileId != DownloadFixtureFileId) return null;
+
+        var file = await GetManagedFileMetadataAsync(projectId, fileId, cancellationToken);
+        if (file is null) return null;
+
+        if (versionId == DownloadFixtureHistoricalVersionId) return HistoricalDownloadFixture(file);
+        return versionId == file.FileVersionId ? file : null;
+    }
+
+    private static ManagedFileInventoryResult HistoricalDownloadFixture(ManagedFileInventoryResult latest)
+        => latest with { FileVersionId = DownloadFixtureHistoricalVersionId, VersionNumber = 1, ClassificationRevision = 2 };
 
     public async Task<ManagedFileQuarantineReviewResult?> GetManagedFileQuarantineReviewAsync(string projectId, Guid fileId, Guid versionId,
         DashboardExportAccount account, CancellationToken cancellationToken)
@@ -357,6 +417,10 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
         { Classification: FileClassification.Quarantined, NeedsRescan: true } file && file.FileVersionId == versionId
             ? new(fileId, versionId, projectId, file.ClassificationRevision, true, true)
             : null;
+
+    private bool UseFileDownloadFixture()
+        => QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+            .TryGetValue("fileDownloadFixture", out var enabled) && enabled == "true";
 
     private bool UseQuarantineReviewFixture()
         => QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
