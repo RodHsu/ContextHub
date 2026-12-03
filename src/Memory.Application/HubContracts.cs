@@ -265,4 +265,6 @@ public interface ISecretProtector
 {
     string Protect(string plaintext);
     string Unprotect(string protectedText);
+    string ProtectForPurpose(string plaintext, string purpose) => throw new NotSupportedException();
+    string UnprotectForPurpose(string protectedText, string purpose) => throw new NotSupportedException();
 }

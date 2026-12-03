@@ -8,6 +8,12 @@ namespace Memory.Infrastructure;
 
 public sealed class AesSecretProtector(IConfiguration configuration, IHostEnvironment environment) : ISecretProtector
 {
+    private const string LegacyPrefix = "v1:";
+    private const string PurposePrefix = "v2:";
+    private const int NonceSize = 12;
+    private const int TagSize = 16;
+    private const int HeaderSize = NonceSize + TagSize;
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly byte[] _key = DeriveKey(configuration, environment);
 
     public string Protect(string plaintext)
@@ -17,18 +23,7 @@ public sealed class AesSecretProtector(IConfiguration configuration, IHostEnviro
             return string.Empty;
         }
 
-        var nonce = RandomNumberGenerator.GetBytes(12);
-        var plaintextBytes = Encoding.UTF8.GetBytes(plaintext);
-        var ciphertext = new byte[plaintextBytes.Length];
-        var tag = new byte[16];
-        using var aes = new AesGcm(_key, 16);
-        aes.Encrypt(nonce, plaintextBytes, ciphertext, tag);
-
-        var payload = new byte[nonce.Length + tag.Length + ciphertext.Length];
-        Buffer.BlockCopy(nonce, 0, payload, 0, nonce.Length);
-        Buffer.BlockCopy(tag, 0, payload, nonce.Length, tag.Length);
-        Buffer.BlockCopy(ciphertext, 0, payload, nonce.Length + tag.Length, ciphertext.Length);
-        return $"v1:{Convert.ToBase64String(payload)}";
+        return Encrypt(plaintext, LegacyPrefix, default);
     }
 
     public string Unprotect(string protectedText)
@@ -38,19 +33,68 @@ public sealed class AesSecretProtector(IConfiguration configuration, IHostEnviro
             return string.Empty;
         }
 
-        if (!protectedText.StartsWith("v1:", StringComparison.Ordinal))
+        if (!protectedText.StartsWith(LegacyPrefix, StringComparison.Ordinal))
         {
             return protectedText;
         }
 
-        var payload = Convert.FromBase64String(protectedText["v1:".Length..]);
-        var nonce = payload[..12];
-        var tag = payload[12..28];
-        var ciphertext = payload[28..];
+        return Decrypt(Convert.FromBase64String(protectedText[LegacyPrefix.Length..]), default);
+    }
+
+    public string ProtectForPurpose(string plaintext, string purpose)
+    {
+        ArgumentNullException.ThrowIfNull(plaintext);
+        return Encrypt(plaintext, PurposePrefix, EncodePurpose(purpose));
+    }
+
+    public string UnprotectForPurpose(string protectedText, string purpose)
+    {
+        var associatedData = EncodePurpose(purpose);
+        if (protectedText?.StartsWith(PurposePrefix, StringComparison.Ordinal) != true)
+        {
+            throw new CryptographicException("A purpose-bound envelope is required.");
+        }
+
+        var payload = Convert.FromBase64String(protectedText[PurposePrefix.Length..]);
+        if (payload.Length < HeaderSize)
+        {
+            throw new CryptographicException("The purpose-bound envelope is incomplete.");
+        }
+
+        return Decrypt(payload, associatedData);
+    }
+
+    private string Encrypt(string plaintext, string prefix, ReadOnlySpan<byte> associatedData)
+    {
+        var plaintextBytes = Encoding.UTF8.GetBytes(plaintext);
+        var payload = new byte[HeaderSize + plaintextBytes.Length];
+        var nonce = payload.AsSpan(0, NonceSize);
+        RandomNumberGenerator.Fill(nonce);
+        using var aes = new AesGcm(_key, TagSize);
+        aes.Encrypt(nonce, plaintextBytes, payload.AsSpan(HeaderSize), payload.AsSpan(NonceSize, TagSize), associatedData);
+        return prefix + Convert.ToBase64String(payload);
+    }
+
+    private string Decrypt(ReadOnlySpan<byte> payload, ReadOnlySpan<byte> associatedData)
+    {
+        var nonce = payload[..NonceSize];
+        var tag = payload[NonceSize..HeaderSize];
+        var ciphertext = payload[HeaderSize..];
         var plaintext = new byte[ciphertext.Length];
-        using var aes = new AesGcm(_key, 16);
-        aes.Decrypt(nonce, ciphertext, tag, plaintext);
+        using var aes = new AesGcm(_key, TagSize);
+        aes.Decrypt(nonce, ciphertext, tag, plaintext, associatedData);
         return Encoding.UTF8.GetString(plaintext);
+    }
+
+    private static byte[] EncodePurpose(string purpose)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(purpose);
+        if (purpose != purpose.Trim() || purpose.Any(char.IsControl))
+        {
+            throw new ArgumentException("The purpose must be a valid identifier.", nameof(purpose));
+        }
+
+        return StrictUtf8.GetBytes(purpose);
     }
 
     private static byte[] DeriveKey(IConfiguration configuration, IHostEnvironment environment)
