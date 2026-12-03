@@ -87,10 +87,14 @@ public sealed class SkillPublicationPanelTests
         await using var fixture = new Fixture();
         fixture.Reply = (_, _) => Task.FromResult(Problem(status, "SyntheticDenied"));
         await fixture.MountAsync();
+        await fixture.ChangeAsync("skill-publish-approved", true);
+        await fixture.ChangeAsync("skill-publish-reference", "synthetic-reference");
+        await fixture.ChangeAsync("skill-publish-reason", "synthetic review");
+        await fixture.ChangeAsync("skill-publish-self-test-waiver", true);
 
         await fixture.ClickAsync("發布版本");
 
-        fixture.Requests.Should().ContainSingle();
+        fixture.Requests.Should().ContainSingle().Which.Body.ApprovalEvidence!.SelfTestWaiverGranted.Should().BeTrue();
         fixture.PageText.Should().Contain(Denied).And.NotContain("synthetic private problem detail").And.NotContain(Unconfirmed);
         fixture.Published.Should().BeEmpty();
     }
@@ -108,10 +112,11 @@ public sealed class SkillPublicationPanelTests
         await fixture.ChangeAsync("skill-publish-approved", true);
         await fixture.ChangeAsync("skill-publish-reference", "synthetic-original-reference");
         await fixture.ChangeAsync("skill-publish-reason", "synthetic original reason");
+        await fixture.ChangeAsync("skill-publish-self-test-waiver", true);
         await fixture.ClickAsync("發布版本");
 
         fixture.PageText.Should().Contain(Unconfirmed).And.NotContain("synthetic private lost response");
-        fixture.Requests.Should().ContainSingle();
+        fixture.Requests.Should().ContainSingle().Which.Body.ApprovalEvidence!.SelfTestWaiverGranted.Should().BeTrue();
         fixture.Published.Should().BeEmpty();
 
         if (switchAccount)

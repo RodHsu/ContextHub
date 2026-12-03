@@ -13,7 +13,7 @@ Lifecycle is `Draft -> Published -> Deprecated/Revoked -> Archived`. Default-ver
 ### Dashboard version changes
 
 1. On `/skills`, preview the bundle before creating a Draft. The Dashboard ties import to the current account, previewed input, content hash, and request key. Preview again after editing the input. Import can return an existing identical version.
-2. Select the Draft and publish it as a separate action. When the server requires risk approval, submit the approval reference and reason for that version. The existing publisher, risk approval, and sandbox checks apply.
+2. Select the Draft and publish it as a separate action. When the server requires risk approval, submit the approval reference and reason for that version. If an authorized reviewer approved a sandbox self-test waiver, select **核准沙箱自我測試豁免** before submitting. The confirmation reports a waiver only when the published version's evidence records it. The publisher, risk approval, and sandbox checks still apply.
 3. To deprecate, revoke, or change the default, review the selected version, content hash, and default shown in the confirmation. Enter a reason for deprecation or revocation. Deprecation leaves the current default in place. Revoking the default selects an eligible fallback or clears the default when none is eligible.
 
 When a response is lost or the version has changed, the Dashboard reads the current Skill and default under the same account. Check that result before retrying. The read establishes the state at the time of the check.

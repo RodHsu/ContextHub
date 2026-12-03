@@ -10,7 +10,7 @@
     <form method="post" aria-labelledby="skill-publish-title" @onsubmit="PublishAsync" @onsubmit:preventDefault="true">
         <fieldset disabled="@(_busy || _pending is not null || _accountChanged)">
             <legend>發布核准</legend>
-            <input id="skill-publish-approved" name="approved" type="checkbox" @bind="_useKnownApproval"
+            <input id="skill-publish-approved" name="approved" type="checkbox" @bind="_useKnownApproval" @bind:after="ClearWaiverWhenApprovalDisabled"
                    disabled="@_approvalRequired" aria-controls="skill-publish-evidence" />
             <label for="skill-publish-approved">使用既有核准證據</label>
             @if (_useKnownApproval)
@@ -27,6 +27,10 @@
                         <input id="skill-publish-canary" name="canaryReference" maxlength="300" autocomplete="off"
                                spellcheck="false" @bind="_canary" />
                     </label>
+                </div>
+                <div>
+                    <input id="skill-publish-self-test-waiver" name="selfTestWaiverGranted" type="checkbox" @bind="_selfTestWaiverGranted" />
+                    <label for="skill-publish-self-test-waiver">核准沙箱自我測試豁免</label>
                 </div>
             }
         </fieldset>
@@ -55,6 +59,7 @@
     private string _canary = string.Empty;
     private string? _status;
     private bool _useKnownApproval;
+    private bool _selfTestWaiverGranted;
     private bool _approvalRequired;
     private bool _accountChanged;
     private bool _busy;
@@ -81,7 +86,7 @@
                     _status = "請填寫核准參照與理由，並確認欄位長度。";
                     return;
                 }
-                evidence = new(reference, reason, CanaryReference: canary.Length == 0 ? null : canary);
+                evidence = new(reference, reason, _selfTestWaiverGranted, CanaryReference: canary.Length == 0 ? null : canary);
             }
             request = new(Version.Id, Version.ContentHash, evidence is not null, $"dashboard-publish-{Guid.NewGuid():N}", evidence);
         }
@@ -162,7 +167,17 @@
         _status = "目前帳號無法發布此版本。";
     }
 
-    private void ClearEvidence() => _reference = _reason = _canary = string.Empty;
+    private void ClearWaiverWhenApprovalDisabled()
+    {
+        if (!_useKnownApproval)
+            _selfTestWaiverGranted = false;
+    }
+
+    private void ClearEvidence()
+    {
+        _reference = _reason = _canary = string.Empty;
+        _selfTestWaiverGranted = false;
+    }
 
     public void Dispose()
     {

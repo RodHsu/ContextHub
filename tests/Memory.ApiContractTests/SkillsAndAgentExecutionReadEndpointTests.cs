@@ -247,16 +247,21 @@ public sealed class SkillsAndAgentExecutionReadEndpointTests(ContainerTestEnviro
         }
     }
 
-    [DockerRequiredFact]
-    public async Task Risky_skill_publication_requires_valid_explicit_evidence_and_reads_back_the_same_version()
+    [DockerRequiredTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Risky_skill_publication_requires_valid_explicit_evidence_and_reads_back_the_same_version(bool approveWaiver)
     {
         using var client = environment.GetFactory().CreateClient();
         var fixtureId = Guid.NewGuid().ToString("N");
         var stableKey = $"reviewed-http-{fixtureId}"[..30];
         var name = $"Reviewed HTTP test skill {fixtureId}";
         const string description = "Verify published approval evidence on the same synthetic version.";
-        var markdown = $"---\nname: {name}\ndescription: {description}\n---\n# Documentation-only risk approval fixture\n";
-        var bundle = new PortableSkillBundle([new PortableSkillFile("SKILL.md", Convert.ToBase64String(Encoding.UTF8.GetBytes(markdown)))]);
+        var markdown = $"---\nname: {name}\ndescription: {description}\n---\n# Risk approval fixture\n";
+        var files = new List<PortableSkillFile> { new("SKILL.md", Convert.ToBase64String(Encoding.UTF8.GetBytes(markdown))) };
+        if (approveWaiver)
+            files.Add(new("scripts/check.ps1", Convert.ToBase64String(Encoding.UTF8.GetBytes("Write-Output 'fixture'")), Executable: true));
+        var bundle = new PortableSkillBundle(files);
         var draft = new SkillImportPreviewRequest(stableKey, name, description, "Use when checking HTTP publication approval.", "1.0.0",
             bundle, SkillSourceKind.Repository, $"https://example.test/{stableKey}", "test-revision", "MIT",
             RiskLevel: SkillRiskLevel.High, TrustLevel: SkillTrustLevel.SourceVerified);
@@ -290,7 +295,7 @@ public sealed class SkillsAndAgentExecutionReadEndpointTests(ContainerTestEnviro
         using var publishResponse = await client.PostAsJsonAsync(path, request with
         {
             ApprovalGranted = true,
-            ApprovalEvidence = new(approvalReference, approvalReason)
+            ApprovalEvidence = new(approvalReference, approvalReason, SelfTestWaiverGranted: approveWaiver)
         });
         publishResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var published = (await publishResponse.Content.ReadFromJsonAsync<SkillVersionSummaryResult>())!;
@@ -303,8 +308,9 @@ public sealed class SkillsAndAgentExecutionReadEndpointTests(ContainerTestEnviro
         published.PublishEvidence!.PublishApprovalGranted.Should().BeTrue();
         published.PublishEvidence.ApprovalReference.Should().Be(approvalReference);
         published.PublishEvidence.ApprovalReason.Should().Be(approvalReason);
-        published.PublishEvidence.SelfTestWaiverGranted.Should().BeFalse();
+        published.PublishEvidence.SelfTestWaiverGranted.Should().Be(approveWaiver);
         published.PublishEvidence.SandboxSelfTestExecuted.Should().BeFalse();
+        published.PublishEvidence.SandboxSelfTestPassed.Should().BeFalse();
 
         var readback = await client.GetFromJsonAsync<SkillSummaryResult>($"/api/skills/{imported.Skill.Id:D}");
         readback!.DefaultVersionId.Should().Be(versionId);
