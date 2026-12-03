@@ -36,6 +36,21 @@
                                     ProjectId="@_projectId" AppendFileId="target?.FileId" AppendFileName="@(target?.FileName)" />
         }
 
+        @if (_deleteStatus is { } deleteStatus)
+        {
+            <p id="managed-file-delete-status" role="status"><strong>@_deleteStatusFileName</strong> <span>@deleteStatus</span></p>
+        }
+
+        @foreach (var recovery in VisibleDeleteRecoveries.Where(entry => !IsCurrentDeleteSource(entry.Source)))
+        {
+            var selectionEpoch = _deleteSelectionEpoch;
+            <ManagedFileDeletePanel @key="(recovery, selectionEpoch)" Source="recovery.Source" RecoveryOnly="true"
+                                    IsCurrentSource="@(() => selectionEpoch == _deleteSelectionEpoch && IsVisibleDeleteRecovery(recovery))"
+                                    FindRecovery="@(account => FindDeleteRecovery(account, recovery.Source))"
+                                    UpdateRecovery="@((account, request, retain) => UpdateDeleteRecovery(account, recovery.Source, request, retain))"
+                                    OnConfirmed="@(receipt => PublishDeleteResultAsync(recovery.Source, receipt, recovery.Epoch, selectionEpoch))" />
+        }
+
         @if (DownloadStatusMessage is { } downloadStatusMessage)
         {
             <p role="alert">@downloadStatusMessage</p>
@@ -274,6 +289,15 @@
                                                            FindRecovery="@(account => FindReuseRecovery(account, reuseSource))"
                                                            UpdateRecovery="UpdateReuseRecovery" />
                                 }
+                                @if (DeleteSource is { } deleteSource && !VisibleDeleteRecoveries.Any(entry =>
+                                         entry.Source.FileId == deleteSource.FileId && !IsCurrentDeleteSource(entry.Source)))
+                                {
+                                    <ManagedFileDeletePanel @key="(typeof(ManagedFileDeletePanel), _tagAssignmentEpoch, _projectId, deleteSource.FileId, deleteSource.FileVersionId, deleteSource.ClassificationRevision)"
+                                                            Source="deleteSource" IsCurrentSource="@(() => IsCurrentDeleteSource(deleteSource))"
+                                                            FindRecovery="@(account => FindDeleteRecovery(account, deleteSource))"
+                                                            UpdateRecovery="@((account, request, retain) => UpdateDeleteRecovery(account, deleteSource, request, retain))"
+                                                            OnConfirmed="@(receipt => PublishDeleteResultAsync(deleteSource, receipt))" />
+                                }
                                 @if (_state.CanReadQuarantineReview)
                                 {
                                     <section class="file-version-panel" id="quarantine-review" aria-labelledby="quarantine-review-title">
@@ -365,7 +389,14 @@
     private readonly CancellationTokenSource _cts = new();
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId, Guid VersionId, long Revision), ConfirmManagedFileReuseRequest> _reuseRecovery = [];
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId), ManagedFileCanonicalTagAssignmentRequest> _tagAssignmentRecovery = [];
+    private sealed record FileDeleteRecovery(ManagedFileInventoryResult Source, FileDeleteRequest Request, int Epoch);
+    private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId, Guid VersionId, long Revision), FileDeleteRecovery> _deleteRecovery = [];
+    private readonly HashSet<Guid> _deleteBlockedFileIds = [];
     private int _tagAssignmentEpoch;
+    private int _deleteSelectionEpoch;
+    private CancellationTokenSource? _deleteRefresh;
+    private string? _deleteStatus;
+    private string? _deleteStatusFileName;
     private int _fileSelectionAccountEpoch = -1;
     private string _contentPurpose = string.Empty;
 
@@ -389,6 +420,15 @@
         !_state.DetailUnavailable && _state.SelectionError is null &&
         _state.Version is { State: FileAssetState.Active } version &&
         ProjectContext.Matches(version.ProjectId, _projectId) ? version : null;
+
+    private ManagedFileInventoryResult? DeleteSource =>
+        _fileSelectionAccountEpoch == _tagAssignmentEpoch && !_state.Legacy && !_state.PinnedVersion && !_state.SelectionLoading &&
+        !_state.DetailUnavailable && _state.SelectionError is null && _state.Error is null &&
+        _state.Version is { State: FileAssetState.Active } version &&
+        _selected?.FileId == version.FileId && _selected.FileVersionId == version.FileVersionId &&
+        !_deleteBlockedFileIds.Contains(version.FileId) && ProjectContext.Matches(version.ProjectId, _projectId) &&
+        _rights is { } rights && ProjectContext.Matches(rights.ProjectId, _projectId) &&
+        rights.Decisions.Any(decision => decision.Right == "delete" && decision.Allowed) ? version : null;
 
     private ManagedFileInventoryResult? DownloadSource =>
         _fileSelectionAccountEpoch == _tagAssignmentEpoch && !_state.Legacy && !_state.SelectionLoading &&
@@ -440,6 +480,8 @@
         => _ = InvokeAsync(() =>
         {
             _tagAssignmentEpoch++;
+            _deleteRefresh?.Cancel();
+            ClearDeleteStatus();
             _state.ClearCanonicalTags();
             _state.ClearQuarantineReview();
             StateHasChanged();
@@ -448,6 +490,12 @@
     private async Task ChangeProjectAsync(string projectId)
     {
         _contentPurpose = string.Empty;
+        if (!ProjectContext.Matches(projectId, _projectId))
+        {
+            _deleteSelectionEpoch++;
+            _deleteRefresh?.Cancel();
+            ClearDeleteStatus();
+        }
         _projectId = projectId;
         _searchText = string.Empty;
         await _state.LoadAsync(_projectId, refreshDlpSummary: true);
@@ -468,6 +516,8 @@
     private async Task SelectDetailAsync(ManagedFileInventoryResult? file, Guid? versionId = null, int versionsOffset = 0)
     {
         _contentPurpose = string.Empty;
+        _deleteSelectionEpoch++;
+        _deleteRefresh?.Cancel();
         _fileSelectionAccountEpoch = -1;
         if (file is null) return;
 
@@ -492,6 +542,86 @@
         var key = (account, ProjectContext.IdentityKey(request.ProjectId), request.SourceFileId, request.SourceFileVersionId, request.ExpectedClassificationRevision);
         if (retain) _reuseRecovery[key] = request;
         else if (_reuseRecovery.GetValueOrDefault(key) == request) _reuseRecovery.Remove(key);
+    }
+
+    private void ClearDeleteStatus()
+    {
+        _deleteStatus = _deleteStatusFileName = null;
+        _deleteBlockedFileIds.Clear();
+    }
+
+    private bool IsCurrentDeleteSource(ManagedFileInventoryResult source)
+        => DeleteSource is { } current && current.FileId == source.FileId && current.FileVersionId == source.FileVersionId &&
+           current.ClassificationRevision == source.ClassificationRevision && ProjectContext.Matches(current.ProjectId, source.ProjectId);
+
+    private IEnumerable<FileDeleteRecovery> VisibleDeleteRecoveries => _deleteRecovery.Values.Where(IsVisibleDeleteRecovery);
+
+    private bool IsVisibleDeleteRecovery(FileDeleteRecovery recovery)
+        => recovery.Epoch == _tagAssignmentEpoch && ProjectContext.Matches(recovery.Source.ProjectId, _projectId);
+
+    private FileDeleteRequest? FindDeleteRecovery(DashboardExportAccount account, ManagedFileInventoryResult source)
+        => _deleteRecovery.GetValueOrDefault((account, ProjectContext.IdentityKey(source.ProjectId), source.FileId,
+            source.FileVersionId, source.ClassificationRevision))?.Request;
+
+    private void UpdateDeleteRecovery(DashboardExportAccount account, ManagedFileInventoryResult source, FileDeleteRequest request, bool retain)
+    {
+        if (request.Target is not { } target) return;
+
+        var key = (account, ProjectContext.IdentityKey(target.ProjectId), request.FileId,
+            target.LatestVersionId, target.ClassificationRevision);
+        if (retain) _deleteRecovery[key] = new(source, request, _tagAssignmentEpoch);
+        else if (_deleteRecovery.TryGetValue(key, out var recovery) && recovery.Request == request) _deleteRecovery.Remove(key);
+    }
+
+    private async Task PublishDeleteResultAsync(ManagedFileInventoryResult source,
+        (DashboardExportAccount Account, FileDeleteRequest Request, FileDeleteResult Result) receipt,
+        int? recoveryEpoch = null, int? recoverySelectionEpoch = null)
+    {
+        var epoch = recoveryEpoch ?? _tagAssignmentEpoch;
+        var selectionEpoch = recoverySelectionEpoch ?? _deleteSelectionEpoch;
+        bool IsCurrent() => !_cts.IsCancellationRequested && epoch == _tagAssignmentEpoch && selectionEpoch == _deleteSelectionEpoch &&
+            ProjectContext.Matches(source.ProjectId, _projectId) && (recoveryEpoch.HasValue || IsCurrentDeleteSource(source));
+
+        var (account, request, result) = receipt;
+        if (!IsCurrent() || request.FileId != source.FileId || request.Target is not { } target ||
+            target.LatestVersionId != source.FileVersionId || target.ClassificationRevision != source.ClassificationRevision ||
+            !ProjectContext.Matches(target.ProjectId, source.ProjectId))
+        {
+            return;
+        }
+
+        try { await account.EnsureCurrentAsync(Authentication); }
+        catch (UnauthorizedAccessException) { return; }
+        if (!IsCurrent()) return;
+
+        _deleteStatusFileName = source.FileName;
+        if (result.RequiresUserDecision)
+        {
+            _deleteBlockedFileIds.Add(source.FileId);
+            var legalHold = result.Records.Any(record => record.LegalHold);
+            var referenced = result.Records.Any(record => record.ReferenceBlocked);
+            _deleteStatus = (legalHold, referenced) switch
+            {
+                (true, true) => "刪除請求已記錄。檔案受保留措施限制且仍被其他項目引用，目前仍保留。",
+                (true, false) => "刪除請求已記錄。檔案受保留措施限制，目前仍保留。",
+                _ => "刪除請求已記錄。檔案仍被其他項目引用，目前仍保留。"
+            };
+            return;
+        }
+
+        _deleteStatus = "已確認檔案及其所有版本已邏輯刪除。";
+        _state.InvalidateDeletedFile(source.FileId);
+        _deleteRefresh?.Cancel();
+        using var refresh = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        _deleteRefresh = refresh;
+        try
+        {
+            await _state.LoadAsync(source.ProjectId, _state.Offset, refreshDlpSummary: true, cancellationToken: refresh.Token);
+        }
+        finally
+        {
+            if (ReferenceEquals(_deleteRefresh, refresh)) _deleteRefresh = null;
+        }
     }
 
     private bool IsCurrentTagAssignmentSource(ManagedFileInventoryResult source)

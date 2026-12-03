@@ -197,13 +197,13 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         finally { if (IsCurrent()) QuarantineReviewLoading = false; }
     }
 
-    public async Task LoadAsync(string projectId, int offset = 0, bool refreshDlpSummary = false)
+    public async Task LoadAsync(string projectId, int offset = 0, bool refreshDlpSummary = false, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (offset < 0) throw new ArgumentOutOfRangeException(nameof(offset));
         Cancel(ref _pageRequest);
         Cancel(ref _selectionRequest);
-        var request = _pageRequest = new();
+        var request = _pageRequest = CreateRequest(cancellationToken);
         var token = request.Token;
         var project = projectId.Trim();
         if (refreshDlpSummary || !ProjectContext.Matches(ProjectId, project)) ClearDlpSummary();
@@ -231,9 +231,9 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
             HasMore = page?.HasMore ?? false;
             Files = files;
             LastUpdatedAt = DateTimeOffset.UtcNow;
-            var dlpRead = refreshDlpSummary ? ReadDlpSummaryAsync(project) : Task.CompletedTask;
+            var dlpRead = refreshDlpSummary ? ReadDlpSummaryAsync(project, cancellationToken) : Task.CompletedTask;
             var selected = Files.FirstOrDefault(file => file.FileId == selectedId) ?? Files.FirstOrDefault();
-            if (selected is not null) await SelectAsync(selected);
+            if (selected is not null) await SelectAsync(selected, cancellationToken: cancellationToken);
             await dlpRead;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -257,12 +257,12 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
                 ? DashboardUiErrorFormatter.BuildLoadError("受管檔案", httpFailure, Files.Count > 0)
                 : "無法載入受管檔案，請確認權限或稍後重試。";
         }
-        finally { if (Current(request, _pageRequest)) Loading = false; }
+        finally { if (ReferenceEquals(request, _pageRequest)) Loading = false; }
     }
 
-    private async Task ReadDlpSummaryAsync(string project)
+    private async Task ReadDlpSummaryAsync(string project, CancellationToken cancellationToken)
     {
-        var request = _dlpSummaryRequest = new();
+        var request = _dlpSummaryRequest = CreateRequest(cancellationToken);
         var token = request.Token;
         DlpSummaryLoading = true;
         try
@@ -277,20 +277,21 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         }
         finally
         {
-            if (CurrentDlpSummary(request, project)) DlpSummaryLoading = false;
+            if (ReferenceEquals(request, _dlpSummaryRequest) && ProjectContext.Matches(ProjectId, project)) DlpSummaryLoading = false;
         }
     }
 
     private bool CurrentDlpSummary(CancellationTokenSource request, string project)
         => Current(request, _dlpSummaryRequest) && ProjectContext.Matches(ProjectId, project);
 
-    public async Task SelectAsync(ManagedFileInventoryResult file, Guid? versionId = null, int versionsOffset = 0)
+    public async Task SelectAsync(ManagedFileInventoryResult file, Guid? versionId = null, int versionsOffset = 0,
+        CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (versionsOffset < 0) throw new ArgumentOutOfRangeException(nameof(versionsOffset));
         if (PermissionDenied || Error is not null || !Files.Any(x => x.FileId == file.FileId)) return;
         Cancel(ref _selectionRequest);
-        var request = _selectionRequest = new();
+        var request = _selectionRequest = CreateRequest(cancellationToken);
         var token = request.Token;
         var project = ProjectId;
         ClearSelection();
@@ -342,7 +343,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         {
             if (Current(request, _selectionRequest)) SelectionError = "無法載入檔案詳情或權限；請重新選取以重試。";
         }
-        finally { if (Current(request, _selectionRequest)) SelectionLoading = false; }
+        finally { if (ReferenceEquals(request, _selectionRequest)) SelectionLoading = false; }
     }
 
     private static bool MatchesFile(ManagedFileInventoryResult result, string projectId, Guid fileId)
@@ -353,6 +354,19 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
 
     private static bool IsAccessDenied(Exception exception)
         => ContextHubApiClient.GetInventoryHttpFailure(exception)?.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
+
+    private static CancellationTokenSource CreateRequest(CancellationToken cancellationToken)
+        => cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : new();
+
+    internal void InvalidateDeletedFile(Guid fileId)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        Files = Files.Where(file => file.FileId != fileId).ToArray();
+        if (Selected?.FileId != fileId) return;
+
+        Cancel(ref _selectionRequest);
+        ClearSelection();
+    }
 
     private void DenyInventory()
     {
