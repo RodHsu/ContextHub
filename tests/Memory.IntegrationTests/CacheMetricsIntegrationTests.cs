@@ -162,6 +162,65 @@ public sealed class CacheMetricsIntegrationTests(ContainerTestEnvironment enviro
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => query.GetAsync("24H", CancellationToken.None));
     }
 
+    [DockerRequiredFact]
+    public async Task Effective_rights_reconciliation_should_preserve_batch_outcomes_in_closed_minutes_for_admins_only()
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var source = scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
+        var store = new DatabaseCacheMetricsStore(source);
+        var closedMinute = CacheMetricsBuffer.TruncateMinute(DateTimeOffset.UtcNow).AddHours(-2);
+        var clock = new TestClock(closedMinute.AddSeconds(30));
+        const string kind = "effective-rights-reconciliation";
+        const string trafficClass = "application";
+        var first = new CacheMetricsBuffer(clock, instanceId: $"rights-fixture-a-{Guid.NewGuid():N}");
+        var second = new CacheMetricsBuffer(clock, instanceId: $"rights-fixture-b-{Guid.NewGuid():N}");
+
+        first.Record(kind, CacheMetricOutcome.Observation, trafficClass);
+        first.Record(kind, CacheMetricOutcome.Error, trafficClass);
+        second.Record(kind, CacheMetricOutcome.Observation, trafficClass);
+        second.Record(kind, CacheMetricOutcome.Bypass, trafficClass);
+        second.Record(kind, CacheMetricOutcome.Bypass, trafficClass);
+        var stoppedAt = clock.Now;
+        await store.WriteAsync(first, first.Snapshot(), clock.Now, false, CancellationToken.None);
+        await store.WriteAsync(second, second.Snapshot(), stoppedAt, true, CancellationToken.None);
+
+        clock.Now = closedMinute.AddMinutes(1).AddSeconds(15);
+        first.Record(kind, CacheMetricOutcome.Error, trafficClass);
+        await store.WriteAsync(first, first.Snapshot(), clock.Now, false, CancellationToken.None);
+
+        var actor = new RequestActorAccessor
+        {
+            Current = new(Guid.NewGuid(), Guid.NewGuid(), "cache-metrics-admin", TenantUserRole.Admin, [], [], true)
+        };
+        var query = new DatabaseCacheMetricsQueryService(source, actor, clock);
+        var result = await query.GetAsync("24H", CancellationToken.None);
+        result.Supported.Should().BeTrue();
+        result.EndedAtUtc.Should().Be(closedMinute.AddMinutes(1));
+        var aggregate = result.Series.Should().ContainSingle(x => x.Kind == kind).Subject;
+        aggregate.TrafficClass.Should().Be(trafficClass);
+        aggregate.Observations.Should().Be(2);
+        aggregate.Errors.Should().Be(1);
+        aggregate.Bypasses.Should().Be(2);
+        aggregate.Hits.Should().Be(0);
+        aggregate.Misses.Should().Be(0);
+        aggregate.HitRate.Should().BeNull();
+
+        var live = result.Instances.Should().ContainSingle(x => x.InstanceId == first.InstanceId && x.BootId == first.BootId).Subject;
+        live.ObservedMinutes.Should().Be(1);
+        live.StoppedAtUtc.Should().BeNull();
+        result.Instances.Should().ContainSingle(x => x.InstanceId == second.InstanceId && x.BootId == second.BootId)
+            .Subject.StoppedAtUtc.Should().Be(stoppedAt);
+
+        clock.Now = clock.Now.AddMinutes(1);
+        var next = await query.GetAsync("24H", CancellationToken.None);
+        next.Series.Single(x => x.Kind == kind).Errors.Should().Be(2);
+
+        actor.Current = actor.Current with { Role = TenantUserRole.Member };
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => query.GetAsync("24H", CancellationToken.None));
+        actor.Current = actor.Current with { IsAuthenticated = false };
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => query.GetAsync("24H", CancellationToken.None));
+    }
+
     private sealed class TestClock(DateTimeOffset now) : TimeProvider
     {
         public DateTimeOffset Now { get; set; } = now;
