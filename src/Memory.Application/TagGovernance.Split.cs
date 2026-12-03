@@ -38,7 +38,9 @@ public sealed partial class CanonicalTagGovernanceService
             await transaction.CommitAsync(cancellationToken);
             return new(sourceId, storedCandidates, snapshot.TotalBindings)
             {
-                ProposalId = existing.Id, SourceRevision = definition.Revision, Replayed = true
+                ProposalId = existing.Id,
+                SourceRevision = definition.Revision,
+                Replayed = true
             };
         }
 
