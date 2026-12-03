@@ -2231,6 +2231,10 @@ public interface IApplicationDbContext
         TopologyImpactCoverageRequest request, Guid tenantId, Guid ownerUserId,
         int maxProjects, int maxEdges, int maxRules, CancellationToken cancellationToken)
         => throw new NotSupportedException("A bounded topology impact coverage read is required.");
+    Task<TopologyImpactCoverageSnapshot?> ReadTopologyImpactCoverageForApplyAsync(
+        TopologyImpactCoverageRequest request, Guid tenantId, Guid ownerUserId,
+        int maxProjects, int maxEdges, int maxRules, CancellationToken cancellationToken)
+        => throw new NotSupportedException("A guarded topology impact coverage read is required.");
     Task<bool> LockMemoryEvidenceAsync(Guid memoryId, Guid tenantId, Guid ownerUserId, string projectId,
         CancellationToken cancellationToken) => throw new NotSupportedException("Transactional memory evidence locking is required.");
     Task<bool> LockAdjudicationInsightEvidenceAsync(Guid insightId, Guid linkedInsightId, Guid tenantId, Guid ownerUserId,

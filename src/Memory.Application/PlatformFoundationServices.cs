@@ -42,6 +42,8 @@ public interface IPlatformFoundationStore
         => throw new NotSupportedException();
     Task<TopologyImpactCoverageResult?> PreviewTopologyImpactCoverageAsync(TopologyImpactCoverageRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
+    Task<TopologyImpactApplyResult> ApplyTopologyEdgeDisableAsync(TopologyImpactApplyRequest request, CancellationToken cancellationToken)
+        => throw new NotSupportedException();
     Task<CanonicalTagSuggestion> SuggestTagAsync(CanonicalTagSuggestionRequest request, CancellationToken cancellationToken);
 }
 
@@ -49,9 +51,10 @@ public sealed class PlatformFoundationStore(
     IApplicationDbContext dbContext,
     IRequestActorAccessor actorAccessor,
     IClock clock,
-    IEffectiveRightsEvaluator evaluator) : IPlatformFoundationStore
+    IEffectiveRightsEvaluator evaluator,
+    ISecretProtector? topologyProofProtector = null) : IPlatformFoundationStore
 {
-    private const string AuthorizationWriteLockKey = "project-authorization-topology";
+    public const string AuthorizationWriteLockKey = "project-authorization-topology";
     private static readonly TimeSpan TopologyReadTimeout = TimeSpan.FromSeconds(3);
 
     public async Task<AuthorizationTopologyEdge> UpsertTopologyEdgeAsync(TopologyEdgeUpsertRequest request, CancellationToken cancellationToken)
@@ -105,8 +108,18 @@ public sealed class PlatformFoundationStore(
             entity.UpdatedAt = now;
         }
 
-        await BumpRevisionAsync(child, static revision => revision.TopologyRevision++, cancellationToken);
-        await dbContext.AuthorityOutboxEvents.AddAsync(new AuthorityOutboxEvent
+        await StageTopologyMutationAsync(entity, currentRevision, previousInheritable, now, cancellationToken);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        evaluator.InvalidateProjects(FindAuthorizationDescendants(child, current.Append(replacement)));
+        return replacement;
+    }
+
+    private async Task<Guid> StageTopologyMutationAsync(
+        ProjectHierarchy entity, long previousRevision, bool? previousInheritable, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        await BumpRevisionAsync(entity.ChildProjectId, static revision => revision.TopologyRevision++, cancellationToken);
+        var audit = new AuthorityOutboxEvent
         {
             TenantId = entity.TenantId,
             ProjectId = entity.ChildProjectId,
@@ -114,21 +127,19 @@ public sealed class PlatformFoundationStore(
             AggregateType = nameof(ProjectHierarchy),
             AggregateId = entity.Id.ToString("D"),
             EventType = previousInheritable.HasValue ? "Modified" : "Added",
-            AuthorityRevision = replacement.Revision,
+            AuthorityRevision = entity.Revision,
             SecurityCritical = true,
             PayloadJson = JsonSerializer.Serialize(new
             {
                 schemaVersion = "1.0",
-                previousRevision = currentRevision,
+                previousRevision,
                 previousAuthorizationInheritable = previousInheritable,
-                authorizationInheritable = replacement.AuthorizationInheritable
+                authorizationInheritable = entity.AuthorizationInheritable
             }),
             OccurredAt = now
-        }, cancellationToken);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        evaluator.InvalidateProjects(FindAuthorizationDescendants(child, current.Append(replacement)));
-        return replacement;
+        };
+        await dbContext.AuthorityOutboxEvents.AddAsync(audit, cancellationToken);
+        return audit.Id;
     }
 
     public Task<AuthorizationRule> UpsertPolicyAsync(AuthorizationRuleUpsertRequest request, CancellationToken cancellationToken)
@@ -223,6 +234,87 @@ public sealed class PlatformFoundationStore(
     public async Task<TopologyImpactCoverageResult?> PreviewTopologyImpactCoverageAsync(
         TopologyImpactCoverageRequest request, CancellationToken cancellationToken)
     {
+        var (normalized, actor) = AuthorizeTopologyCoverage(request);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TopologyReadTimeout);
+        try
+        {
+            var snapshot = await dbContext.ReadTopologyImpactCoverageAsync(normalized,
+                actor.TenantId!.Value, actor.UserId!.Value, TopologyImpactCoverageLimits.MaxProjects,
+                TopologyImpactCoverageLimits.MaxEdges, TopologyImpactCoverageLimits.MaxRules, deadline.Token);
+            if (snapshot is null)
+                return null;
+
+            var result = TopologyImpactCoverageAnalysis.Compare(normalized, actor.UserId.Value, snapshot, deadline.Token);
+            if (string.IsNullOrWhiteSpace(actor.AuthenticationSessionId))
+                return result;
+
+            var protector = topologyProofProtector ?? throw new TopologyImpactPreviewUnavailableException();
+            var proof = TopologyImpactApprovalProof.Create(normalized, actor, snapshot, clock.UtcNow);
+            return result with { PreviewToken = proof.Protect(protector), PreviewExpiresAt = proof.ExpiresAt };
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TopologyImpactPreviewUnavailableException();
+        }
+    }
+
+    public async Task<TopologyImpactApplyResult> ApplyTopologyEdgeDisableAsync(
+        TopologyImpactApplyRequest request, CancellationToken cancellationToken)
+    {
+        var (normalized, actor) = AuthorizeTopologyCoverage(
+            new(request.ParentProjectId, request.ChildProjectId, request.Dimension, request.ExpectedRevision));
+        if (string.IsNullOrWhiteSpace(actor.AuthenticationSessionId))
+            throw new UnauthorizedAccessException("Topology apply requires an interactive session.");
+        if (normalized.ExpectedRevision == long.MaxValue)
+            throw new ArgumentException("The topology revision cannot be advanced.");
+
+        var protector = topologyProofProtector ?? throw new TopologyImpactPreviewUnavailableException();
+        var proof = TopologyImpactApprovalProof.Read(request.PreviewToken, protector, normalized, actor, clock.UtcNow);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TopologyReadTimeout);
+        var token = deadline.Token;
+        try
+        {
+            await using var transaction = await dbContext.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
+            if (!transaction.OwnsTransaction)
+                throw new TopologyImpactPreviewUnavailableException();
+
+            // The storage read acquires the shared authority write lock and keeps it for this transaction.
+            var snapshot = await dbContext.ReadTopologyImpactCoverageForApplyAsync(normalized,
+                actor.TenantId!.Value, actor.UserId!.Value, TopologyImpactCoverageLimits.MaxProjects,
+                TopologyImpactCoverageLimits.MaxEdges, TopologyImpactCoverageLimits.MaxRules, token)
+                ?? throw new SafeEditConflictException(SafeEditConflictCodes.StaleReadVersion);
+            proof.RequireCurrent(snapshot, clock.UtcNow);
+
+            var entity = await dbContext.ProjectHierarchies.SingleOrDefaultAsync(row =>
+                row.Id == snapshot.TargetEdgeId && row.TenantId == actor.TenantId && row.OwnerUserId == actor.UserId &&
+                row.Revision == normalized.ExpectedRevision && row.AuthorizationInheritable, token)
+                ?? throw new SafeEditConflictException(SafeEditConflictCodes.StaleReadVersion);
+            var now = clock.UtcNow;
+            entity.AuthorizationInheritable = false;
+            entity.Revision++;
+            entity.UpdatedAt = now;
+            var auditId = await StageTopologyMutationAsync(entity, normalized.ExpectedRevision, true, now, token);
+            await dbContext.SaveChangesAsync(token);
+            await transaction.CommitAsync(token);
+
+            evaluator.InvalidateProjects(FindAuthorizationDescendants(
+                normalized.ChildProjectId, snapshot.Edges.Select(row => row.Edge)));
+            return new(entity.Revision, entity.AuthorizationInheritable, auditId);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new SafeEditConflictException(SafeEditConflictCodes.StaleReadVersion);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TopologyImpactPreviewUnavailableException();
+        }
+    }
+
+    private (TopologyImpactCoverageRequest Request, ContextHubRequestActor Actor) AuthorizeTopologyCoverage(TopologyImpactCoverageRequest request)
+    {
         var edge = TopologyImpactPreview.NormalizeEdge(new(request.ParentProjectId, request.ChildProjectId, request.Dimension));
         if (request.ExpectedRevision <= 0)
             throw new ArgumentException("An exact topology revision is required.");
@@ -232,21 +324,7 @@ public sealed class PlatformFoundationStore(
             actor.AllowedProjectIds.Count != 0 || actor.TenantId == Guid.Empty || actor.UserId == Guid.Empty)
             throw new UnauthorizedAccessException("Topology coverage requires an unrestricted interactive administrator.");
 
-        var normalized = new TopologyImpactCoverageRequest(
-            edge.ParentProjectId, edge.ChildProjectId, edge.Dimension, request.ExpectedRevision);
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TopologyReadTimeout);
-        try
-        {
-            var snapshot = await dbContext.ReadTopologyImpactCoverageAsync(normalized,
-                actor.TenantId!.Value, actor.UserId!.Value, TopologyImpactCoverageLimits.MaxProjects,
-                TopologyImpactCoverageLimits.MaxEdges, TopologyImpactCoverageLimits.MaxRules, deadline.Token);
-            return snapshot is null ? null : TopologyImpactCoverageAnalysis.Compare(normalized, actor.UserId.Value, snapshot, deadline.Token);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
-        {
-            throw new TopologyImpactPreviewUnavailableException();
-        }
+        return (new(edge.ParentProjectId, edge.ChildProjectId, edge.Dimension, request.ExpectedRevision), actor);
     }
 
     private ContextHubRequestActor AuthorizeTopologyRead(string parentProjectId, string childProjectId)

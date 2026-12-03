@@ -16,6 +16,7 @@ public sealed class TopologyImpactCoverageEndpointTests(ContainerTestEnvironment
     : IClassFixture<ContainerTestEnvironment>
 {
     private const string Route = "/api/projects/hierarchy/impact-preview/coverage";
+    private const string ApplyRoute = "/api/projects/hierarchy/impact-preview/apply";
 
     [DockerRequiredFact]
     public async Task Coverage_reports_owner_and_tenant_impact_without_exposing_authority_rows()
@@ -46,26 +47,31 @@ public sealed class TopologyImpactCoverageEndpointTests(ContainerTestEnvironment
         var actors = services.GetRequiredService<IRequestActorAccessor>();
         var store = services.GetRequiredService<IPlatformFoundationStore>();
         actors.Current = new(owner.TenantId, owner.Id, owner.Username, owner.Role, capabilities, [], IsAuthenticated: true);
-        var target = await store.UpsertTopologyEdgeAsync(new(parent, child, "organization", true, 0), default);
+        var target = await store.UpsertTopologyEdgeAsync(new(parent, child, "discussion", true, 0), default);
         await store.UpsertTopologyEdgeAsync(new(child, leaf, "repository", true, 0), default);
-        await store.UpsertPolicyAsync(new(null, parent, "*", "download", AuthorizationEffect.Allow, "fixture-owner-rule", 0), default);
+        var rule = new AuthorizationRuleUpsertRequest(Guid.NewGuid(), parent, "*", "download", AuthorizationEffect.Allow, "fixture-owner-rule", 0);
+        await store.UpsertPolicyAsync(rule, default);
+        await services.GetRequiredService<IProjectDiscussionService>().SetChildrenAsync(new(parent, []), default);
 
         actors.Current = new(peer.TenantId, peer.Id, peer.Username, peer.Role, capabilities, [], IsAuthenticated: true);
-        await store.UpsertTopologyEdgeAsync(new(parent, child, "organization", true, 0), default);
+        await store.UpsertTopologyEdgeAsync(new(parent, child, "discussion", true, 0), default);
         var expectedEdges = await ReadEdgesAsync();
         var expectedAudit = await ReadAuditAsync();
-        var request = new TopologyImpactCoverageRequest(parent, child, "organization", target.Revision);
+        var request = new TopologyImpactCoverageRequest(parent, child, "discussion", target.Revision);
 
         using var dashboard = await CreateClientAsync(owner, allProjects, interactive: true);
         using var response = await dashboard.PostAsJsonAsync(Route, request);
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         response.Headers.CacheControl!.NoStore.Should().BeTrue();
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        json.RootElement.EnumerateObject().Select(property => property.Name).Should().BeEquivalentTo(["revision", "owner", "tenant"]);
+        json.RootElement.EnumerateObject().Select(property => property.Name).Should()
+            .BeEquivalentTo(["revision", "owner", "tenant", "previewToken", "previewExpiresAt"]);
         var result = json.RootElement.Deserialize<TopologyImpactCoverageResult>(JsonSerializerOptions.Web);
         result!.Revision.Should().Be(target.Revision);
         result.Owner.Should().Be(new TopologyImpactCoverageScope(2, 2, 0, 2));
         result.Tenant.Should().Be(new TopologyImpactCoverageScope(2, 2, 0, 0));
+        result.PreviewToken.Should().NotBeNullOrWhiteSpace();
+        result.PreviewExpiresAt.Should().BeAfter(DateTimeOffset.UtcNow);
 
         using var stale = await dashboard.PostAsJsonAsync(Route, request with { ExpectedRevision = target.Revision + 1 });
         stale.StatusCode.Should().Be(HttpStatusCode.Conflict);
@@ -91,6 +97,49 @@ public sealed class TopologyImpactCoverageEndpointTests(ContainerTestEnvironment
         challenge.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         (await ReadEdgesAsync()).Should().BeEquivalentTo(expectedEdges);
         (await ReadAuditAsync()).Should().BeEquivalentTo(expectedAudit);
+
+        var apply = new TopologyImpactApplyRequest(parent, child, "discussion", target.Revision, result.PreviewToken!);
+        using var secondSession = await CreateClientAsync(owner, allProjects, interactive: true);
+        using var otherSession = await secondSession.PostAsJsonAsync(ApplyRoute, apply);
+        otherSession.StatusCode.Should().Be(HttpStatusCode.Conflict);
+
+        actors.Current = new(owner.TenantId, owner.Id, owner.Username, owner.Role, capabilities, [], IsAuthenticated: true);
+        await store.UpsertPolicyAsync(rule with { ExpectedRevision = 1, EvidenceRef = "fixture-revised-owner-rule" }, default);
+        var auditBeforeApply = await ReadAuditAsync();
+        using var expiredSnapshot = await dashboard.PostAsJsonAsync(ApplyRoute, apply);
+        expiredSnapshot.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await ReadEdgesAsync()).Should().BeEquivalentTo(expectedEdges);
+        (await ReadAuditAsync()).Should().BeEquivalentTo(auditBeforeApply);
+
+        using var renewed = await dashboard.PostAsJsonAsync(Route, request);
+        renewed.StatusCode.Should().Be(HttpStatusCode.OK);
+        var renewedPreview = await renewed.Content.ReadFromJsonAsync<TopologyImpactCoverageResult>();
+        renewedPreview!.Owner.Should().Be(result.Owner);
+        renewedPreview.Tenant.Should().Be(result.Tenant);
+        var approved = apply with { PreviewToken = renewedPreview.PreviewToken! };
+        var submissions = await Task.WhenAll(dashboard.PostAsJsonAsync(ApplyRoute, approved), dashboard.PostAsJsonAsync(ApplyRoute, approved));
+        using var first = submissions[0];
+        using var second = submissions[1];
+        submissions.Select(item => item.StatusCode).Should().BeEquivalentTo([HttpStatusCode.OK, HttpStatusCode.Conflict]);
+        var appliedResponse = submissions.Single(item => item.StatusCode == HttpStatusCode.OK);
+        appliedResponse.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var applied = await appliedResponse.Content.ReadFromJsonAsync<TopologyImpactApplyResult>();
+        applied!.Revision.Should().Be(target.Revision + 1);
+        applied.AuthorizationInheritable.Should().BeFalse();
+
+        var afterApply = await ReadEdgesAsync();
+        afterApply.Should().HaveCount(expectedEdges.Length);
+        afterApply.Should().ContainSingle(edge => edge.Id == expectedEdges.Single(row =>
+            row.ChildProjectId == child && row.OwnerUserId == owner.Id).Id && !edge.AuthorizationInheritable && edge.Revision == applied.Revision);
+        afterApply.Should().ContainSingle(edge => edge.ChildProjectId == child && edge.OwnerUserId == peer.Id && edge.AuthorizationInheritable);
+        var newAuditIds = (await ReadAuditAsync()).Except(auditBeforeApply).ToArray();
+        var edgeAuditIds = await db.AuthorityOutboxEvents.AsNoTracking()
+            .Where(row => newAuditIds.Contains(row.Id) && row.AggregateType == nameof(ProjectHierarchy))
+            .Select(row => row.Id).ToArrayAsync();
+        edgeAuditIds.Should().ContainSingle().Which.Should().Be(applied.AuditId);
+        var audit = await db.AuthorityOutboxEvents.AsNoTracking().SingleAsync(row => row.Id == applied.AuditId);
+        audit.AuthorityRevision.Should().Be(applied.Revision);
+        audit.EventType.Should().Be("Modified");
 
         async Task<HttpClient> CreateClientAsync(TenantUser user, string[] projects, bool interactive)
         {

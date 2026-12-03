@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Memory.Domain;
 
@@ -17,14 +18,21 @@ public sealed class ProjectDiscussionService(
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryWrite);
         ActorAuthorization.EnsureProjectAllowed(actor, parent, write: true);
         ActorAuthorization.EnsureProjectsAllowed(actor, children, write: false);
-        var existing = ApplyActorScope(dbContext.ProjectHierarchies.Where(x => x.Dimension == "discussion" && Memory.Application.ProjectContext.Matches(x.ParentProjectId, parent)), actor);
-        dbContext.ProjectHierarchies.RemoveRange(existing);
+        await using var transaction = await dbContext.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await dbContext.AcquireTransactionLockAsync(PlatformFoundationStore.AuthorizationWriteLockKey, cancellationToken);
+        var existing = await ApplyActorScope(dbContext.ProjectHierarchies.Where(x =>
+                x.Dimension == "discussion" && Memory.Application.ProjectContext.Matches(x.ParentProjectId, parent)), actor)
+            .ToArrayAsync(cancellationToken);
+        var inheritableChildren = existing.Where(edge => edge.AuthorizationInheritable)
+            .Select(edge => edge.ChildProjectId).ToHashSet(ProjectContext.IdentityComparer);
+        dbContext.ProjectHierarchies.RemoveRange(existing.Where(edge => !edge.AuthorizationInheritable));
         var now = clock.UtcNow;
-        foreach (var child in children)
+        foreach (var child in children.Where(child => !inheritableChildren.Contains(child)))
         {
             await dbContext.ProjectHierarchies.AddAsync(new ProjectHierarchy { TenantId = actor.TenantId, OwnerUserId = actor.UserId, ParentProjectId = parent, ChildProjectId = child, Dimension = "discussion", AuthorizationInheritable = false, Revision = 1, CreatedAt = now, UpdatedAt = now }, cancellationToken);
         }
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return new ProjectHierarchyResult(parent, children, now);
     }
 
