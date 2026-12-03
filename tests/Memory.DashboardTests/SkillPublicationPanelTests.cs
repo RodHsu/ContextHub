@@ -1,0 +1,286 @@
+using System.Net;
+using System.Net.Http.Json;
+using FluentAssertions;
+using Memory.Application;
+using Memory.Dashboard.Components.Shared;
+using Memory.Dashboard.Services;
+using Memory.Domain;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace Memory.DashboardTests;
+
+public sealed class SkillPublicationPanelTests
+{
+    private const string ApprovalNeeded = "此版本需要核准證據。";
+    private const string Denied = "目前帳號無法發布此版本。";
+    private const string Unconfirmed = "尚未確認發布結果，可重試同一筆請求。";
+
+    [Fact]
+    public async Task Ordinary_publish_sends_no_approval_and_pins_the_current_version_hash_and_account()
+    {
+        await using var fixture = new Fixture();
+        await fixture.MountAsync();
+
+        await fixture.ClickAsync("發布版本");
+
+        var sent = fixture.Requests.Should().ContainSingle().Subject;
+        sent.Account.Should().Be(fixture.Authentication.Account);
+        sent.Path.Should().Be($"/api/skills/versions/{fixture.Version.Id:D}/publish");
+        sent.Body.SkillVersionId.Should().Be(fixture.Version.Id);
+        sent.Body.ExpectedContentHash.Should().Be(fixture.Version.ContentHash);
+        sent.Body.IdempotencyKey.Should().NotBeNullOrWhiteSpace();
+        sent.Body.ApprovalGranted.Should().BeFalse();
+        sent.Body.ApprovalEvidence.Should().BeNull();
+        fixture.Published.Should().BeEquivalentTo(new[] { fixture.ConfirmedVersion });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Evidence_is_sent_only_after_current_version_review_is_explicitly_selected(bool proactivelySelect)
+    {
+        await using var fixture = new Fixture();
+        fixture.Reply = (sent, _) => Task.FromResult(sent.Body.ApprovalEvidence is null
+            ? Problem(HttpStatusCode.Conflict, "SkillPublishApprovalRequired")
+            : Ok(fixture.ConfirmedVersion));
+        await fixture.MountAsync();
+
+        if (proactivelySelect)
+        {
+            await fixture.ChangeAsync("skill-publish-approved", true);
+            fixture.Requests.Should().BeEmpty();
+        }
+        else
+        {
+            await fixture.ClickAsync("發布版本");
+            fixture.PageText.Should().Contain(ApprovalNeeded);
+            fixture.Requests.Should().ContainSingle().Which.Body.ApprovalGranted.Should().BeFalse();
+            fixture.Published.Should().BeEmpty();
+        }
+
+        await fixture.ChangeAsync("skill-publish-reference", "  synthetic-review-reference  ");
+        await fixture.ChangeAsync("skill-publish-reason", "  synthetic review reason  ");
+        await fixture.ChangeAsync("skill-publish-canary", "  synthetic-canary  ");
+        await fixture.ClickAsync("發布版本");
+
+        var reviewed = fixture.Requests.Last();
+        fixture.Requests.Should().HaveCount(proactivelySelect ? 1 : 2);
+        reviewed.Account.Should().Be(fixture.Authentication.Account);
+        reviewed.Body.ApprovalGranted.Should().BeTrue();
+        reviewed.Body.ApprovalEvidence.Should().Be(new SkillPublishApprovalEvidence(
+            "synthetic-review-reference", "synthetic review reason", SelfTestWaiverGranted: false, CanaryReference: "synthetic-canary"));
+        reviewed.Body.SkillVersionId.Should().Be(fixture.Version.Id);
+        reviewed.Body.ExpectedContentHash.Should().Be(fixture.Version.ContentHash);
+        if (!proactivelySelect)
+            reviewed.Body.IdempotencyKey.Should().NotBe(fixture.Requests[0].Body.IdempotencyKey);
+        fixture.Published.Should().BeEquivalentTo(new[] { fixture.ConfirmedVersion });
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task A_known_permission_denial_hides_raw_error_detail_and_never_confirms_publication(HttpStatusCode status)
+    {
+        await using var fixture = new Fixture();
+        fixture.Reply = (_, _) => Task.FromResult(Problem(status, "SyntheticDenied"));
+        await fixture.MountAsync();
+
+        await fixture.ClickAsync("發布版本");
+
+        fixture.Requests.Should().ContainSingle();
+        fixture.PageText.Should().Contain(Denied).And.NotContain("synthetic private problem detail").And.NotContain(Unconfirmed);
+        fixture.Published.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Unknown_result_retries_the_identical_request_only_for_the_current_account(bool switchAccount)
+    {
+        await using var fixture = new Fixture();
+        fixture.Reply = (_, _) => fixture.Requests.Count == 1
+            ? Task.FromException<HttpResponseMessage>(new HttpRequestException("synthetic private lost response"))
+            : Task.FromResult(Ok(fixture.ConfirmedVersion));
+        await fixture.MountAsync();
+        await fixture.ChangeAsync("skill-publish-approved", true);
+        await fixture.ChangeAsync("skill-publish-reference", "synthetic-original-reference");
+        await fixture.ChangeAsync("skill-publish-reason", "synthetic original reason");
+        await fixture.ClickAsync("發布版本");
+
+        fixture.PageText.Should().Contain(Unconfirmed).And.NotContain("synthetic private lost response");
+        fixture.Requests.Should().ContainSingle();
+        fixture.Published.Should().BeEmpty();
+
+        if (switchAccount)
+            fixture.Authentication.ChangeAccount(notify: false);
+        await fixture.ClickAsync("重試發布");
+
+        if (switchAccount)
+        {
+            fixture.Requests.Should().ContainSingle();
+            fixture.Published.Should().BeEmpty();
+        }
+        else
+        {
+            fixture.Requests.Should().HaveCount(2);
+            fixture.Requests[1].Should().Be(fixture.Requests[0]);
+            fixture.Published.Should().BeEquivalentTo(new[] { fixture.ConfirmedVersion });
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_inflight_success_is_not_applied_after_the_selected_version_or_account_changes(bool switchAccount)
+    {
+        await using var fixture = new Fixture();
+        var reply = new TaskCompletionSource<HttpResponseMessage>();
+        fixture.Reply = (_, _) => reply.Task;
+        await fixture.MountAsync();
+
+        var submit = fixture.ClickAsync("發布版本");
+        try
+        {
+            await fixture.Renderer.FlushAsync();
+            fixture.Requests.Should().ContainSingle();
+            if (switchAccount)
+                fixture.Authentication.ChangeAccount(notify: false);
+            else
+                fixture.IsCurrentSource = false;
+
+            await fixture.Renderer.Dispatcher.InvokeAsync(() => reply.SetResult(Ok(fixture.ConfirmedVersion)));
+            await submit;
+            await fixture.Renderer.FlushAsync();
+
+            fixture.Published.Should().BeEmpty();
+            fixture.PageText.Should().NotContain("已確認發布版本");
+        }
+        finally
+        {
+            if (!reply.Task.IsCompleted)
+                reply.TrySetResult(Ok(fixture.ConfirmedVersion));
+            await submit;
+        }
+    }
+
+    [Fact]
+    public async Task Blank_evidence_is_not_submitted()
+    {
+        await using var fixture = new Fixture();
+        await fixture.MountAsync();
+        await fixture.ChangeAsync("skill-publish-approved", true);
+        await fixture.ChangeAsync("skill-publish-reference", "synthetic-reference");
+        await fixture.ChangeAsync("skill-publish-reason", "   ");
+
+        await fixture.ClickAsync("發布版本");
+
+        fixture.PageText.Should().Contain("請填寫核准參照與理由，並確認欄位長度。");
+        fixture.Requests.Should().BeEmpty();
+        fixture.Published.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task A_success_response_for_a_different_hash_never_confirms_publication()
+    {
+        await using var fixture = new Fixture();
+        fixture.Reply = (_, _) => Task.FromResult(Ok(fixture.ConfirmedVersion with { ContentHash = new string('b', 64) }));
+        await fixture.MountAsync();
+
+        await fixture.ClickAsync("發布版本");
+
+        fixture.Published.Should().BeEmpty();
+        fixture.PageText.Should().Contain(Unconfirmed).And.NotContain("已確認發布版本");
+    }
+
+    private static HttpResponseMessage Problem(HttpStatusCode status, string code)
+        => new(status) { Content = JsonContent.Create(new { code, title = "synthetic private problem detail" }) };
+
+    private static HttpResponseMessage Ok(SkillVersionSummaryResult result)
+        => new(HttpStatusCode.OK) { Content = JsonContent.Create(result) };
+
+    private sealed record Submission(string Path, DashboardExportAccount? Account, SkillPublishRequest Body);
+
+    private sealed class PublishHandler(Func<Submission, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            request.Method.Should().Be(HttpMethod.Post);
+            request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var account);
+            var body = await request.Content!.ReadFromJsonAsync<SkillPublishRequest>(cancellationToken);
+            return await send(new(request.RequestUri!.AbsolutePath, account, body!), cancellationToken);
+        }
+    }
+
+    private sealed class Fixture : IAsyncDisposable
+    {
+        private readonly ServiceProvider _services;
+        private readonly HttpClient _http;
+        public WorkItemEditorTestRenderer Renderer { get; }
+        public SkillCanonicalTagPanelTests.TagAuthenticationState Authentication { get; } = new();
+        public List<Submission> Requests { get; } = [];
+        public List<SkillVersionSummaryResult> Published { get; } = [];
+        public Func<Submission, CancellationToken, Task<HttpResponseMessage>> Reply { get; set; }
+        public bool IsCurrentSource { get; set; } = true;
+        public SkillVersionSummaryResult Version { get; } = new(
+            Guid.NewGuid(), Guid.NewGuid(), "1.0.0", SkillLifecycleStatus.Draft, new string('a', 64),
+            [], [], [], SkillSourceKind.LocalUpload, "synthetic-skill", "fixture", SkillTrustLevel.Unverified,
+            false, DateTimeOffset.UnixEpoch, null, null, null, null);
+        public SkillVersionSummaryResult ConfirmedVersion => Version with
+        {
+            Status = SkillLifecycleStatus.Published,
+            PublishedAt = DateTimeOffset.UnixEpoch.AddMinutes(1)
+        };
+        public string PageText => string.Join(" ", Renderer.Elements().Select(element => element.Text));
+
+        public Fixture()
+        {
+            Reply = (_, _) => Task.FromResult(Ok(ConfirmedVersion));
+            _http = new HttpClient(new PublishHandler((submission, token) =>
+            {
+                Requests.Add(submission);
+                return Reply(submission, token);
+            }))
+            { BaseAddress = new("https://context-hub.example.test/") };
+            _services = new ServiceCollection().AddLogging()
+                .AddSingleton<AuthenticationStateProvider>(Authentication)
+                .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(_http))
+                .BuildServiceProvider();
+            Renderer = new WorkItemEditorTestRenderer(_services, _services.GetRequiredService<ILoggerFactory>());
+        }
+
+        public Task MountAsync()
+            => Renderer.MountAsync<SkillPublishPanel>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(SkillPublishPanel.SkillName)] = "Synthetic release",
+                [nameof(SkillPublishPanel.Version)] = Version,
+                [nameof(SkillPublishPanel.IsCurrentSource)] = (Func<bool>)(() => IsCurrentSource),
+                [nameof(SkillPublishPanel.OnPublished)] = EventCallback.Factory.Create<SkillVersionSummaryResult>(
+                    this, (Action<SkillVersionSummaryResult>)Published.Add)
+            }));
+
+        public Task ClickAsync(string text)
+        {
+            var button = Renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text);
+            button.Disabled.Should().BeFalse();
+            var form = Renderer.Elements().Single(element => element.Tag == "form" && element.Events.ContainsKey("onsubmit"));
+            return Renderer.DispatchAsync(form, "onsubmit", EventArgs.Empty);
+        }
+
+        public Task ChangeAsync(string fieldId, object value)
+        {
+            var field = Renderer.Elements().Single(element => Equals(element.Attribute("id"), fieldId));
+            var eventName = field.Events.ContainsKey("onchange") ? "onchange" : "oninput";
+            return Renderer.DispatchAsync(field, eventName, new ChangeEventArgs { Value = value });
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Renderer.DisposeRendererAsync();
+            await _services.DisposeAsync();
+            _http.Dispose();
+        }
+    }
+}

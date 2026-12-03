@@ -139,6 +139,84 @@ public sealed class SkillsAndAgentExecutionReadEndpointTests(ContainerTestEnviro
         version.Status.Should().Be(SkillLifecycleStatus.Published);
         version.ContentHash.Should().Be(imported.Version.ContentHash);
         version.PublishedAt.Should().NotBeNull();
+        version.PublishEvidence.Should().NotBeNull();
+        version.PublishEvidence!.PublishApprovalGranted.Should().BeFalse();
+    }
+
+    [DockerRequiredFact]
+    public async Task Risky_skill_publication_requires_valid_explicit_evidence_and_reads_back_the_same_version()
+    {
+        using var client = environment.GetFactory().CreateClient();
+        var fixtureId = Guid.NewGuid().ToString("N");
+        var stableKey = $"reviewed-http-{fixtureId}"[..30];
+        var name = $"Reviewed HTTP test skill {fixtureId}";
+        const string description = "Verify published approval evidence on the same synthetic version.";
+        var markdown = $"---\nname: {name}\ndescription: {description}\n---\n# Documentation-only risk approval fixture\n";
+        var bundle = new PortableSkillBundle([new PortableSkillFile("SKILL.md", Convert.ToBase64String(Encoding.UTF8.GetBytes(markdown)))]);
+        var draft = new SkillImportPreviewRequest(stableKey, name, description, "Use when checking HTTP publication approval.", "1.0.0",
+            bundle, SkillSourceKind.Repository, $"https://example.test/{stableKey}", "test-revision", "MIT",
+            RiskLevel: SkillRiskLevel.High, TrustLevel: SkillTrustLevel.SourceVerified);
+        using var importResponse = await client.PostAsJsonAsync("/api/skills/import", new SkillImportRequest(draft, $"import-{fixtureId}"));
+        importResponse.StatusCode.Should().Be(HttpStatusCode.Created);
+        var imported = (await importResponse.Content.ReadFromJsonAsync<SkillImportResult>())!;
+        imported.Version.Status.Should().Be(SkillLifecycleStatus.Draft);
+
+        var versionId = imported.Version.Id;
+        var path = $"/api/skills/versions/{versionId:D}/publish";
+        var request = new SkillPublishRequest(versionId, imported.Version.ContentHash, ApprovalGranted: false, IdempotencyKey: $"publish-{fixtureId}");
+        const string approvalReference = "synthetic-private-approval-reference";
+        const string approvalReason = "Synthetic fixture reviewed the declared risk.";
+        await AssertFailureAsync(request with { IdempotencyKey = $"unapproved-{fixtureId}" }, HttpStatusCode.Conflict, "SkillPublishApprovalRequired");
+        await AssertFailureAsync(request with { ApprovalGranted = true, IdempotencyKey = $"missing-evidence-{fixtureId}" }, HttpStatusCode.BadRequest, "SkillPublishApprovalEvidenceInvalid");
+        await AssertFailureAsync(request with
+        {
+            ApprovalGranted = true,
+            ApprovalEvidence = new(approvalReference, "   "),
+            IdempotencyKey = $"blank-reason-{fixtureId}"
+        }, HttpStatusCode.BadRequest, "SkillPublishApprovalEvidenceInvalid");
+
+        var skillBefore = await client.GetFromJsonAsync<SkillSummaryResult>($"/api/skills/{imported.Skill.Id:D}");
+        skillBefore!.DefaultVersionId.Should().BeNull();
+        var versionBefore = skillBefore.Versions.Should().ContainSingle().Subject;
+        versionBefore.Status.Should().Be(SkillLifecycleStatus.Draft);
+        versionBefore.PublishedAt.Should().BeNull();
+        versionBefore.ContentHash.Should().Be(imported.Version.ContentHash);
+        versionBefore.PublishEvidence!.PublishApprovalGranted.Should().BeFalse();
+
+        using var publishResponse = await client.PostAsJsonAsync(path, request with
+        {
+            ApprovalGranted = true,
+            ApprovalEvidence = new(approvalReference, approvalReason)
+        });
+        publishResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var published = (await publishResponse.Content.ReadFromJsonAsync<SkillVersionSummaryResult>())!;
+        published.Id.Should().Be(versionId);
+        published.SkillId.Should().Be(imported.Skill.Id);
+        published.ContentHash.Should().Be(imported.Version.ContentHash);
+        published.Status.Should().Be(SkillLifecycleStatus.Published);
+        published.PublishedAt.Should().NotBeNull();
+        published.PublishEvidence.Should().NotBeNull();
+        published.PublishEvidence!.PublishApprovalGranted.Should().BeTrue();
+        published.PublishEvidence.ApprovalReference.Should().Be(approvalReference);
+        published.PublishEvidence.ApprovalReason.Should().Be(approvalReason);
+        published.PublishEvidence.SelfTestWaiverGranted.Should().BeFalse();
+        published.PublishEvidence.SandboxSelfTestExecuted.Should().BeFalse();
+
+        var readback = await client.GetFromJsonAsync<SkillSummaryResult>($"/api/skills/{imported.Skill.Id:D}");
+        readback!.DefaultVersionId.Should().Be(versionId);
+        var persisted = readback.Versions.Should().ContainSingle().Subject;
+        persisted.PublishedAt.Should().BeCloseTo(published.PublishedAt!.Value, TimeSpan.FromMicroseconds(1));
+        persisted.Should().BeEquivalentTo(published, options => options.Excluding(version => version.PublishedAt));
+
+        async Task AssertFailureAsync(SkillPublishRequest attempted, HttpStatusCode status, string code)
+        {
+            using var failure = await client.PostAsJsonAsync(path, attempted);
+            failure.StatusCode.Should().Be(status);
+            var problem = await failure.Content.ReadFromJsonAsync<JsonElement>();
+            problem.GetProperty("code").GetString().Should().Be(code);
+            problem.GetRawText().Should().NotContain(approvalReference).And.NotContain(approvalReason)
+                .And.NotContain(versionId.ToString("D")).And.NotContain(imported.Version.ContentHash);
+        }
     }
 
     [DockerRequiredFact]
