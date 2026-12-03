@@ -2325,6 +2325,12 @@ files.MapPost("/{fileVersionId:guid}/quarantine-release", async (Guid fileVersio
     {
         return FileClassificationConflict();
     }
+    catch (FileQuarantineReleaseConflictException)
+    {
+        return Results.Problem(title: "File version cannot enter quarantine release review.",
+            statusCode: StatusCodes.Status409Conflict,
+            extensions: new Dictionary<string, object?> { ["code"] = "FileQuarantineReleaseConflict" });
+    }
 })
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 files.MapPost("/{fileId:guid}/delete", async (Guid fileId, FileDeleteBody request, IManagedFileService service, CancellationToken cancellationToken) =>

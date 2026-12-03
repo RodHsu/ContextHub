@@ -767,6 +767,8 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
                 problem.GetRawText().Should().NotContain(versionId.ToString("D")).And.NotContain(approval.Reference);
             }
 
+            await AssertReleaseLifecycleConflictAsync(client, db, versionId, reviewRevision, approval.Reference);
+
             var complete = report with
             {
                 ExpectedClassificationRevision = reviewRevision,
@@ -801,6 +803,7 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
             cleared.Lifecycle.Should().Be(FileVersionLifecycle.Ready);
             cleared.ClassificationRevision.Should().Be(reviewRevision + 1);
             cleared.NeedsRescan.Should().BeFalse();
+            await AssertReleaseLifecycleConflictAsync(client, db, versionId, cleared.ClassificationRevision, approval.Reference);
             var historical = await db.FileSecurityFindings.AsNoTracking().SingleAsync(x => x.FileVersionId == versionId);
             historical.Should().BeEquivalentTo(priorFinding, options => options.Excluding(x => x.Disposition));
             historical.Disposition.Should().Be(SecurityFindingDisposition.Resolved);
@@ -823,6 +826,28 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static async Task AssertReleaseLifecycleConflictAsync(HttpClient client, MemoryDbContext db, Guid versionId,
+        long currentRevision, string externalApprovalReference)
+    {
+        const string reason = "synthetic release request evidence";
+        var versionBefore = await db.FileVersions.AsNoTracking().SingleAsync(item => item.Id == versionId);
+        var auditBefore = await db.FileAccessEvents.CountAsync(item => item.FileVersionId == versionId);
+
+        using var response = await client.PostAsJsonAsync($"/api/files/{versionId:D}/quarantine-release", new
+        {
+            reason,
+            externalApprovalReference,
+            expectedClassificationRevision = currentRevision
+        });
+
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        problem.GetProperty("code").GetString().Should().Be("FileQuarantineReleaseConflict");
+        problem.GetRawText().Should().NotContain(reason).And.NotContain(externalApprovalReference).And.NotContain(versionId.ToString("D"));
+        (await db.FileVersions.AsNoTracking().SingleAsync(item => item.Id == versionId)).Should().BeEquivalentTo(versionBefore);
+        (await db.FileAccessEvents.CountAsync(item => item.FileVersionId == versionId)).Should().Be(auditBefore);
     }
 
     [DockerRequiredFact]
