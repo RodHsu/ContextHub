@@ -21,6 +21,12 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
     private readonly Dictionary<string, int> _inventoryPermissionReads = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, SkillVersionSummaryResult> _publishedSkillVersions = [];
     private (SkillImportRequest Request, SkillImportResult Result)? _importedSkillFixture;
+    private DashboardExportAccount? _lifecycleFixtureAccount;
+    private readonly Dictionary<Guid, SkillSummaryResult> _lifecycleFixtureSkills = new()
+    {
+        [BrowserLifecycleAlpha.Id] = BrowserLifecycleAlpha,
+        [BrowserLifecycleBeta.Id] = BrowserLifecycleBeta
+    };
     private static readonly ConcurrentDictionary<Guid, ConcurrentDictionary<string, UserPreferenceResult>> MetadataPreferenceSessions = new();
     private ConcurrentDictionary<string, UserPreferenceResult> MetadataPreferences
         => MetadataPreferenceSessions.GetOrAdd(_profileAccessor.PreferenceMetadataSessionId, _ => new(
@@ -2398,7 +2404,9 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
         => RevokeApiTokenAsync(tokenId, cancellationToken);
 
     public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SkillSummaryResult>>(UseSkillImportFixture()
+        => Task.FromResult<IReadOnlyList<SkillSummaryResult>>(UseSkillLifecycleFixture()
+            ? _lifecycleFixtureSkills.Values.ToArray()
+            : UseSkillImportFixture()
             ? _importedSkillFixture is { } imported ? [imported.Result.Skill] : []
             : UseSkillPublicationFixture()
             ? [ReadSkillPublicationFixture(BrowserOrdinaryPublicationSkill), ReadSkillPublicationFixture(BrowserRiskyPublicationSkill)]
@@ -2552,8 +2560,68 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
     public Task<SkillVersionSummaryResult> ChangeSkillVersionLifecycleAsync(SkillLifecycleRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
 
+    public Task<SkillVersionSummaryResult> ChangeSkillVersionLifecycleAsync(SkillLifecycleRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        RequireLifecycleFixtureAccount(account, cancellationToken);
+        if (request.Target is not { } target || !_lifecycleFixtureSkills.TryGetValue(target.SkillId, out var skill) ||
+            skill.Versions.SingleOrDefault(version => version.Id == request.SkillVersionId) is not { } source ||
+            target != new SkillVersionChangeTarget(skill.Id, source.ContentHash, source.Status, skill.MetadataVersion, skill.DefaultVersionId) ||
+            source.Id != BrowserLifecycleAlpha.Versions[0].Id || source.Status != SkillLifecycleStatus.Published ||
+            skill.DefaultVersionId != BrowserLifecycleAlpha.Versions[1].Id || request.TargetStatus != SkillLifecycleStatus.Deprecated ||
+            request.Reason != "Synthetic deprecation evidence" || string.IsNullOrWhiteSpace(request.IdempotencyKey))
+        {
+            throw new HttpRequestException("Synthetic fixture lifecycle target does not match.", null, HttpStatusCode.Conflict);
+        }
+
+        var deprecated = source with { Status = SkillLifecycleStatus.Deprecated, DeprecatedAt = BrowserAuditTime.AddMinutes(5) };
+        _lifecycleFixtureSkills[skill.Id] = skill with
+        {
+            Versions = skill.Versions.Select(version => version.Id == deprecated.Id ? deprecated : version).ToArray()
+        };
+        return Task.FromResult(deprecated);
+    }
+
     public Task<SkillSummaryResult> SetSkillDefaultVersionAsync(SkillDefaultVersionRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
+
+    public Task<SkillSummaryResult> SetSkillDefaultVersionAsync(SkillDefaultVersionRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        RequireLifecycleFixtureAccount(account, cancellationToken);
+        if (request.SkillId != BrowserLifecycleAlpha.Id || !_lifecycleFixtureSkills.TryGetValue(request.SkillId, out var skill) ||
+            skill.DefaultVersionId != BrowserLifecycleAlpha.Versions[0].Id || skill.MetadataVersion != request.ExpectedMetadataVersion ||
+            request.SkillVersionId != BrowserLifecycleAlpha.Versions[1].Id ||
+            request.ExpectedContentHash != BrowserLifecycleAlpha.Versions[1].ContentHash || string.IsNullOrWhiteSpace(request.IdempotencyKey))
+        {
+            throw new HttpRequestException("Synthetic fixture default target does not match.", null, HttpStatusCode.Conflict);
+        }
+
+        _lifecycleFixtureSkills[skill.Id] = skill with
+        {
+            DefaultVersionId = request.SkillVersionId,
+            MetadataVersion = skill.MetadataVersion + 1,
+            UpdatedAt = BrowserAuditTime.AddMinutes(2)
+        };
+        // The mutation committed, but only the scoped readback can establish the resulting pin.
+        throw new HttpRequestException("Synthetic default change committed before losing its response.");
+    }
+
+    public Task<SkillSummaryResult?> GetBoundSkillAsync(Guid skillId, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        RequireLifecycleFixtureAccount(account, cancellationToken);
+        return Task.FromResult(_lifecycleFixtureSkills.TryGetValue(skillId, out var skill) ? skill : null);
+    }
+
+    private void RequireLifecycleFixtureAccount(DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        if (!UseSkillLifecycleFixture()) throw new NotSupportedException();
+        ArgumentNullException.ThrowIfNull(account);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_lifecycleFixtureAccount is not null && _lifecycleFixtureAccount != account)
+            throw new UnauthorizedAccessException("Synthetic lifecycle authentication changed.");
+        _lifecycleFixtureAccount = account;
+    }
 
     public Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
@@ -2629,6 +2697,11 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
             QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
                 .TryGetValue("skillImportFixture", out var enabled) && enabled == "true";
 
+    private bool UseSkillLifecycleFixture()
+        => _environment.IsEnvironment("Testing") &&
+            QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+                .TryGetValue("skillLifecycleFixture", out var enabled) && enabled == "true";
+
     private readonly TaskCompletionSource _releaseFirstSkillObservation = new();
     private readonly TaskCompletionSource<bool> _firstSkillObservationReleased = new();
     private int _firstSkillObservationReadCount;
@@ -2698,6 +2771,32 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
     private static readonly SkillSummaryResult BrowserRiskyPublicationSkill = CreateBrowserPublicationSkill(
         new Guid("9a3cc41f-c29d-4965-a65a-a8dd98b0635a"), new Guid("2ac78714-1e28-4a23-8d99-15d20a652c57"),
         "publication-fixture-risky", "Publication fixture risky", "2.0.0", '2', SkillRiskLevel.High);
+
+    private static readonly SkillSummaryResult BrowserLifecycleAlpha = CreateLifecycleSkill(
+        new Guid("d430b32e-1e84-4c39-ac86-6019ac265afb"), new Guid("0ec9ad72-1d34-4bc0-b751-d13bbbf258b2"),
+        "lifecycle-fixture-alpha", "Lifecycle fixture alpha", "1.0.0", '3',
+        new Guid("3bd7a522-adc3-4bfb-8ec6-3868bb347cb2"));
+
+    private static readonly SkillSummaryResult BrowserLifecycleBeta = CreateLifecycleSkill(
+        new Guid("0565b018-86b1-4d77-b6cc-30da4342278e"), new Guid("fa87bb3d-8c7b-4adb-926a-0ef178f8f183"),
+        "lifecycle-fixture-beta", "Lifecycle fixture beta", "3.0.0", '5');
+
+    private static SkillSummaryResult CreateLifecycleSkill(Guid skillId, Guid versionId, string stableKey, string name,
+        string version, char hashCharacter, Guid? otherVersionId = null)
+    {
+        var skill = CreateBrowserPublicationSkill(skillId, versionId, stableKey, name, version, hashCharacter, SkillRiskLevel.Low);
+        var first = skill.Versions[0] with { Status = SkillLifecycleStatus.Published, PublishedAt = BrowserAuditTime };
+        return skill with
+        {
+            Description = "Synthetic published skill for lifecycle checks",
+            WhenToUse = "Use when checking lifecycle and default-version controls",
+            DefaultVersionId = first.Id,
+            MetadataVersion = 7,
+            Versions = otherVersionId is { } other
+                ? [first, first with { Id = other, Version = "2.0.0", ContentHash = new string('4', 64) }]
+                : [first]
+        };
+    }
 
     private static SkillSummaryResult CreateBrowserPublicationSkill(Guid skillId, Guid versionId, string stableKey, string name,
         string version, char hashCharacter, SkillRiskLevel riskLevel)
