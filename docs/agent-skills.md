@@ -10,6 +10,16 @@ A bundle contains a root `SKILL.md` plus optional `scripts/`, `references/`, `as
 
 Lifecycle is `Draft -> Published -> Deprecated/Revoked -> Archived`. Default-version updates are optimistic-concurrency checked and support rollback to another Published version. Revocation removes the version at the service hard-filter even if an older index generation still contains a document, marks active materializations revoked, and prevents subsequent exact-version reads or materialization.
 
+### Dashboard version changes
+
+1. On `/skills`, preview the bundle before creating a Draft. The Dashboard ties import to the current account, previewed input, content hash, and request key. Preview again after editing the input. Import can return an existing identical version.
+2. Select the Draft and publish it as a separate action. When the server requires risk approval, submit the approval reference and reason for that version. The existing publisher, risk approval, and sandbox checks apply.
+3. To deprecate, revoke, or change the default, review the selected version, content hash, and default shown in the confirmation. Enter a reason for deprecation or revocation. Deprecation leaves the current default in place. Revoking the default selects an eligible fallback or clears the default when none is eligible.
+
+When a response is lost or the version has changed, the Dashboard reads the current Skill and default under the same account. Check that result before retrying. The read establishes the state at the time of the check.
+
+REST clients can use the same checks. Send `target` with the Skill ID, content hash, current version status, metadata version, and current default version ID to `POST /api/skills/versions/{skillVersionId}/lifecycle`. Send `expectedContentHash` with the target version ID and `expectedMetadataVersion` to `PUT /api/skills/{skillId}/default`. If the server returns HTTP 409 with `SkillVersionChangeConflict` or `SkillVersionChangeAlreadyAchieved`, read `GET /api/skills/{skillId}` and verify the exact version and default.
+
 ## Discovery and execution
 
 At execution startup call `skills_search_for_execution`. Supply project, repository, agent type, objective, capabilities, tools, allowed actions, policy, and an idempotency key. Explicit Skill requests still pass ACL, lifecycle, capability, compatibility, and policy filters.
