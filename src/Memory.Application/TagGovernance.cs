@@ -1,7 +1,7 @@
-using System.Data;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Memory.Domain;
 using Microsoft.EntityFrameworkCore;
 
@@ -83,11 +83,24 @@ public sealed record CanonicalTagSplitPreview(Guid SourceId, IReadOnlyList<strin
     public bool Replayed { get; init; }
 }
 
+public sealed record CanonicalTagSplitReview(Guid ProposalId, Guid SourceId, Guid TargetId, long SourceRevision, long TargetRevision,
+    int AffectedBindings, int ExistingTargetBindings, int BlockingHistoricalBindings, string ImpactSha256);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ConfirmCanonicalTagSplitRequest(Guid ProposalId, Guid TargetId, long SourceRevision, long TargetRevision, string ImpactSha256);
+
+public sealed record CanonicalTagSplitConfirmationResult(Guid ProposalId, Guid SourceId, Guid TargetId, long SourceRevision, long TargetRevision,
+    int MovedBindings, DateTimeOffset AppliedAt, bool Replayed);
+
 public sealed class CanonicalTagSplitPreviewConflictException(string code)
     : InvalidOperationException("The canonical tag split preview could not be prepared.")
 {
     public const string InactiveDefinition = "CanonicalTagSplitInactive";
     public const string CandidatesChanged = "CanonicalTagSplitCandidatesChanged";
+    public const string ProposalChanged = "CanonicalTagSplitProposalChanged";
+    public const string ObservationChanged = "CanonicalTagSplitObservationChanged";
+    public const string TargetHistorical = "CanonicalTagSplitTargetHistorical";
+    public const string ConfirmationMismatch = "CanonicalTagSplitConfirmationMismatch";
 
     public string Code { get; } = code;
 }
@@ -129,11 +142,13 @@ public interface ICanonicalTagGovernanceService
     Task ApplyMergeAsync(string projectId, Guid sourceId, Guid targetId, long expectedSourceRevision, CancellationToken cancellationToken);
     Task<CanonicalTagMergeConfirmationResult> ConfirmMergeAsync(string projectId, ConfirmCanonicalTagMergeRequest request, CancellationToken cancellationToken);
     Task<CanonicalTagSplitPreview> PreviewSplitAsync(string projectId, Guid sourceId, IReadOnlyList<string> candidateResourceIds, CancellationToken cancellationToken);
+    Task<CanonicalTagSplitReview> ReviewSplitAsync(string projectId, Guid proposalId, Guid targetId, CancellationToken cancellationToken);
+    Task<CanonicalTagSplitConfirmationResult> ConfirmSplitAsync(string projectId, ConfirmCanonicalTagSplitRequest request, CancellationToken cancellationToken);
     Task<CanonicalTagLifecyclePreviewResult> PreviewLifecycleAsync(string projectId, Guid definitionId, long expectedRevision, CancellationToken cancellationToken);
     Task<CanonicalTagLifecycleResult> ApplyLifecycleAsync(string projectId, CanonicalTagLifecycleRequest request, CancellationToken cancellationToken);
 }
 
-public sealed class CanonicalTagGovernanceService(
+public sealed partial class CanonicalTagGovernanceService(
     IApplicationDbContext dbContext,
     IRequestActorAccessor actorAccessor,
     IClock clock) : ICanonicalTagGovernanceService
@@ -503,90 +518,6 @@ public sealed class CanonicalTagGovernanceService(
     private static CanonicalTagMergeConfirmationResult ToConfirmationResult(CanonicalTagMergeReceipt receipt, bool replayed)
         => new(receipt.Id, receipt.SourceId, receipt.TargetId, receipt.SourceRevision, receipt.TargetRevision, receipt.ImpactSha256,
             receipt.AffectedBindings, receipt.ConflictingBindings, receipt.AppliedAt, replayed);
-
-    public async Task<CanonicalTagSplitPreview> PreviewSplitAsync(string projectId, Guid sourceId, IReadOnlyList<string> candidateResourceIds, CancellationToken cancellationToken)
-    {
-        var actor = RequireActor(SecurityScopes.SecurityManage);
-        ActorAuthorization.EnsureAuthenticatedUser(actor);
-        if (!IsExplicitTagProject(projectId) || sourceId == Guid.Empty || candidateResourceIds is not { Count: > 0 and <= 5000 } ||
-            candidateResourceIds.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 512 || id.Any(char.IsControl)))
-        {
-            throw new ArgumentException("An explicit project, source tag, and bounded candidate list are required.");
-        }
-
-        var project = ProjectContext.Normalize(projectId);
-        ActorAuthorization.EnsureProjectAllowed(actor, project, write: true);
-        var candidates = candidateResourceIds.Select(id => id.Trim()).Distinct(StringComparer.Ordinal).ToArray();
-
-        await using var transaction = await dbContext.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        if (!transaction.OwnsTransaction)
-            throw new InvalidOperationException("A split preview requires its own transaction.");
-
-        await CanonicalTagMutationAuthority.LockAsync(dbContext, actor.TenantId!.Value, project, cancellationToken);
-        var definition = await dbContext.CanonicalTagDefinitions.AsNoTracking().SingleOrDefaultAsync(tag =>
-            tag.Id == sourceId && tag.TenantId == actor.TenantId && tag.OwnerUserId == actor.UserId &&
-            ProjectContext.Matches(tag.ProjectId, project), cancellationToken)
-            ?? throw new UnauthorizedAccessException("Canonical tag is not available.");
-        if (definition.Status != CanonicalTagStatus.Active || definition.Revision <= 0)
-            throw new CanonicalTagSplitPreviewConflictException(CanonicalTagSplitPreviewConflictException.InactiveDefinition);
-
-        var active = dbContext.CanonicalTagBindings.AsNoTracking().Where(binding =>
-            binding.DefinitionId == definition.Id && binding.TenantId == definition.TenantId && binding.OwnerUserId == definition.OwnerUserId &&
-            ProjectContext.Matches(binding.ProjectId, project) && binding.Status == "Active");
-        var selected = await active.Where(binding => candidates.Contains(binding.ResourceId))
-            .Select(binding => new { binding.Id, binding.ResourceType, binding.ResourceId })
-            .Take(candidates.Length + 1).ToArrayAsync(cancellationToken);
-        if (selected.Length != candidates.Length || !selected.Select(binding => binding.ResourceId)
-            .ToHashSet(StringComparer.Ordinal).SetEquals(candidates))
-            throw new CanonicalTagSplitPreviewConflictException(CanonicalTagSplitPreviewConflictException.CandidatesChanged);
-
-        var total = await active.CountAsync(cancellationToken);
-        var snapshot = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            definition.Id,
-            definition.Revision,
-            TotalBindings = total,
-            Bindings = selected.OrderBy(binding => binding.Id)
-        });
-        // Split proposals have no proposed target value yet. Store a versioned observation for exact pending replay.
-        var observation = "split-preview-v1:" + Convert.ToHexStringLower(SHA256.HashData(snapshot));
-        var existing = await dbContext.CanonicalTagGovernanceProposals.AsNoTracking().Where(proposal =>
-            proposal.TenantId == actor.TenantId && proposal.OwnerUserId == actor.UserId && ProjectContext.Matches(proposal.ProjectId, project) &&
-            proposal.SourceDefinitionId == definition.Id && proposal.Kind == CanonicalTagGovernanceProposalKind.Split &&
-            proposal.Status == CanonicalTagGovernanceProposalStatus.Pending && proposal.ProposedValue == observation)
-            .OrderBy(proposal => proposal.CreatedAt).ThenBy(proposal => proposal.Id).FirstOrDefaultAsync(cancellationToken);
-
-        var now = clock.UtcNow;
-        var proposal = existing ?? new CanonicalTagGovernanceProposal
-        {
-            TenantId = actor.TenantId,
-            OwnerUserId = actor.UserId,
-            ProjectId = definition.ProjectId,
-            Kind = CanonicalTagGovernanceProposalKind.Split,
-            Status = CanonicalTagGovernanceProposalStatus.Pending,
-            SourceDefinitionId = sourceId,
-            ProposedValue = observation,
-            ReasonCode = CanonicalTagReasonCodes.TooSpecific,
-            CandidateResourceIdsJson = JsonSerializer.Serialize(candidates),
-            AffectedBindingCount = candidates.Length,
-            Confidence = 0m,
-            CreatedAt = now,
-            UpdatedAt = now
-        };
-        if (existing is null)
-        {
-            await dbContext.CanonicalTagGovernanceProposals.AddAsync(proposal, cancellationToken);
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
-
-        var storedCandidates = existing is null ? candidates : JsonSerializer.Deserialize<string[]>(proposal.CandidateResourceIdsJson);
-        if (storedCandidates is null || proposal.AffectedBindingCount != candidates.Length || storedCandidates.Length != candidates.Length ||
-            !storedCandidates.ToHashSet(StringComparer.Ordinal).SetEquals(candidates))
-            throw new CanonicalTagSplitPreviewConflictException(CanonicalTagSplitPreviewConflictException.CandidatesChanged);
-
-        await transaction.CommitAsync(cancellationToken);
-        return new(sourceId, storedCandidates, total) { ProposalId = proposal.Id, SourceRevision = definition.Revision, Replayed = existing is not null };
-    }
 
     public Task<CanonicalTagLifecyclePreviewResult> PreviewLifecycleAsync(string projectId, Guid definitionId, long expectedRevision,
         CancellationToken cancellationToken)
