@@ -11,6 +11,8 @@ using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
+using Microsoft.JSInterop;
+
 namespace Memory.DashboardTests;
 
 public sealed class CanonicalTagSplitPanelTests
@@ -192,7 +194,7 @@ public sealed class CanonicalTagSplitPanelTests
             }))
             { BaseAddress = new Uri("https://context-hub.example.test") };
             _services = new ServiceCollection().AddLogging().AddSingleton<IContextHubApiClient>(new ContextHubApiClient(_http))
-                .AddSingleton<AuthenticationStateProvider>(Authentication).BuildServiceProvider();
+                .AddSingleton<IJSRuntime, TagSplitInputFileJavaScript>().AddSingleton<AuthenticationStateProvider>(Authentication).BuildServiceProvider();
             Renderer = new WorkItemEditorTestRenderer(_services, _services.GetRequiredService<ILoggerFactory>());
         }
 
@@ -267,4 +269,15 @@ public sealed class CanonicalTagSplitPanelTests
             NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
         }
     }
+}
+
+internal sealed class TagSplitInputFileJavaScript : IJSRuntime
+{
+    public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args)
+        => InvokeAsync<TValue>(identifier, CancellationToken.None, args);
+
+    public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args)
+        => identifier == "Blazor._internal.InputFile.init"
+            ? ValueTask.FromResult(default(TValue)!)
+            : ValueTask.FromException<TValue>(new InvalidOperationException($"Unexpected JavaScript call: {identifier}"));
 }

@@ -12,6 +12,8 @@ using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
+using Microsoft.JSInterop;
+
 namespace Memory.DashboardTests;
 
 public sealed class CanonicalTagMergePreviewTests
@@ -291,7 +293,7 @@ public sealed class CanonicalTagMergePreviewTests
 
     private static ServiceProvider CreateServices(HttpClient http, AuthenticationStateProvider? authentication = null)
         => new ServiceCollection().AddLogging().AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
-            .AddSingleton<AuthenticationStateProvider>(authentication ?? new ConfirmationAuthenticationState()).BuildServiceProvider();
+            .AddSingleton<IJSRuntime, TagSplitInputFileJavaScript>().AddSingleton<AuthenticationStateProvider>(authentication ?? new ConfirmationAuthenticationState()).BuildServiceProvider();
 
     private static WorkItemEditorTestRenderer CreateRenderer(ServiceProvider services)
         => new(services, services.GetRequiredService<ILoggerFactory>());
