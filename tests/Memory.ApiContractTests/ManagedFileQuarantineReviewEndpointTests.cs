@@ -59,6 +59,13 @@ public sealed class ManagedFileQuarantineReviewEndpointTests(ContainerTestEnviro
         AddMarker(denied, 2);
         AddMarker(outside, 3);
         AddMarker(foreign, 6, actor: foreignOwner);
+        var detectedAt = DateTimeOffset.FromUnixTimeSeconds(now.ToUnixTimeSeconds());
+        AddFinding(approved, SecurityFindingCategory.Malware, SecurityFindingSeverity.Critical, SecurityFindingDisposition.Confirmed, detectedAt);
+        AddFinding(approved, SecurityFindingCategory.Pii, SecurityFindingSeverity.Medium, SecurityFindingDisposition.FalsePositive, detectedAt.AddSeconds(-1));
+        AddFinding(approved, SecurityFindingCategory.PolicyViolation, SecurityFindingSeverity.Low, SecurityFindingDisposition.Open, detectedAt.AddSeconds(-1));
+        AddFinding(readySibling, SecurityFindingCategory.Macro, SecurityFindingSeverity.High, SecurityFindingDisposition.Resolved, detectedAt);
+        AddFinding(denied, SecurityFindingCategory.ScanFailure, SecurityFindingSeverity.High, SecurityFindingDisposition.Open, detectedAt);
+        AddFinding(foreign, SecurityFindingCategory.EmbeddedPayload, SecurityFindingSeverity.High, SecurityFindingDisposition.Open, detectedAt);
         await db.SaveChangesAsync();
 
         await using (var grantScope = factory.Services.CreateAsyncScope())
@@ -80,7 +87,7 @@ public sealed class ManagedFileQuarantineReviewEndpointTests(ContainerTestEnviro
         var versionIds = new[] { approved.Id, readySibling.Id, plain.Id, idle.Id, denied.Id, outside.Id, foreign.Id, deletedAsset.Id };
         var priorEvents = await ReadEventsAsync();
         var priorVersions = await ReadVersionsAsync();
-        var priorFindings = await db.FileSecurityFindings.CountAsync(finding => versionIds.Contains(finding.FileVersionId));
+        var priorFindings = await ReadFindingsAsync();
         using var reviewer = await ClientAsync([SecurityScopes.MemoryRead, SecurityScopes.SecurityManage], [project, other]);
         using var restrictedReviewer = await ClientAsync([SecurityScopes.MemoryRead, SecurityScopes.SecurityManage], [project]);
         using var metadataReader = await ClientAsync([SecurityScopes.MemoryRead], [project]);
@@ -105,9 +112,35 @@ public sealed class ManagedFileQuarantineReviewEndpointTests(ContainerTestEnviro
         foreach (var invalidProject in new[] { null, "  ", "*" })
             await AssertStatusAsync(reviewer, approved, invalidProject, HttpStatusCode.BadRequest);
 
+        var expectedFindings = priorFindings.Where(finding => finding.FileVersionId == approved.Id).ToArray();
+        await AssertFindingsPageAsync(approved, expectedFindings[..2], hasMore: true, limit: 2);
+        await AssertFindingsPageAsync(approved, expectedFindings[2..], hasMore: false, limit: 2, offset: 2);
+        await AssertFindingsPageAsync(approved, [], hasMore: false, limit: 100, offset: 10_000);
+        await AssertFindingsPageAsync(readySibling, priorFindings.Where(finding => finding.FileVersionId == readySibling.Id).ToArray(), hasMore: false);
+        await AssertFindingsPageAsync(plain, [], hasMore: false);
+
+        await AssertFindingsStatusAsync(metadataReader, approved, project, HttpStatusCode.Forbidden);
+        await AssertFindingsStatusAsync(securityOnly, approved, project, HttpStatusCode.Forbidden);
+        await AssertFindingsStatusAsync(anonymous, approved, project, HttpStatusCode.Unauthorized);
+        await AssertFindingsStatusAsync(reviewer, approved, other, HttpStatusCode.NotFound);
+        await AssertFindingsStatusAsync(reviewer, approved, project, HttpStatusCode.NotFound, fileId: plain.FileAssetId);
+        await AssertFindingsStatusAsync(reviewer, denied, project, HttpStatusCode.NotFound);
+        await AssertFindingsStatusAsync(reviewer, foreign, project, HttpStatusCode.NotFound);
+        await AssertFindingsStatusAsync(reviewer, deletedAsset, project, HttpStatusCode.NotFound);
+        await AssertFindingsStatusAsync(restrictedReviewer, outside, other, HttpStatusCode.NotFound);
+        await AssertFindingsStatusAsync(reviewer, approved, project, HttpStatusCode.NotFound, query: "&classificationRevision=6");
+        foreach (var invalidProject in new[] { null, "  ", "DeFaUlT", "*", "project*" })
+            await AssertFindingsStatusAsync(reviewer, approved, invalidProject, HttpStatusCode.BadRequest);
+        foreach (var invalid in new[]
+        {
+            "", "&classificationRevision=0", "&classificationRevision=7&limit=0", "&classificationRevision=7&limit=101",
+            "&classificationRevision=7&offset=-1", "&classificationRevision=7&offset=10001"
+        })
+            await AssertFindingsStatusAsync(reviewer, approved, project, HttpStatusCode.BadRequest, query: invalid);
+
         (await ReadEventsAsync()).Should().BeEquivalentTo(priorEvents);
         (await ReadVersionsAsync()).Should().BeEquivalentTo(priorVersions);
-        (await db.FileSecurityFindings.CountAsync(finding => versionIds.Contains(finding.FileVersionId))).Should().Be(priorFindings);
+        (await ReadFindingsAsync()).Should().BeEquivalentTo(priorFindings);
 
         FileVersion AddVersion(TenantUser user, string projectId, int revision, bool needsRescan, FileAsset? file = null,
             bool quarantined = true, int number = 1)
@@ -181,6 +214,58 @@ public sealed class ManagedFileQuarantineReviewEndpointTests(ContainerTestEnviro
             });
         }
 
+        void AddFinding(FileVersion version, SecurityFindingCategory category, SecurityFindingSeverity severity,
+            SecurityFindingDisposition disposition, DateTimeOffset detected)
+        {
+            db.FileSecurityFindings.Add(new FileSecurityFinding
+            {
+                FileVersionId = version.Id,
+                Category = category,
+                Severity = severity,
+                Disposition = disposition,
+                DetectedAt = detected,
+                ScannerRuleId = $"synthetic-private-rule-{category}",
+                ScannerVersion = "synthetic-private-scanner",
+                Confidence = 0.75m,
+                EvidenceHash = new string('e', 64),
+                RedactedEvidence = "synthetic-private-finding-evidence"
+            });
+        }
+
+        async Task AssertFindingsPageAsync(FileVersion version, FileSecurityFinding[] expected, bool hasMore, int limit = 25, int offset = 0)
+        {
+            using var response = await reviewer.GetAsync(FindingsPath(version, $"  {project.ToUpperInvariant()}  ",
+                query: $"&classificationRevision={version.ClassificationRevision}&limit={limit}&offset={offset}"));
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var page = document.RootElement;
+            page.EnumerateObject().Select(property => property.Name).Should().BeEquivalentTo(new[]
+            {
+                "fileId", "fileVersionId", "projectId", "classificationRevision", "offset", "hasMore", "items"
+            });
+            page.GetProperty("fileId").GetGuid().Should().Be(version.FileAssetId);
+            page.GetProperty("fileVersionId").GetGuid().Should().Be(version.Id);
+            page.GetProperty("projectId").GetString().Should().Be(project);
+            page.GetProperty("classificationRevision").GetInt64().Should().Be(version.ClassificationRevision);
+            page.GetProperty("offset").GetInt32().Should().Be(offset);
+            page.GetProperty("hasMore").GetBoolean().Should().Be(hasMore);
+            var items = page.GetProperty("items").EnumerateArray().ToArray();
+            items.Should().HaveCount(expected.Length);
+            for (var index = 0; index < items.Length; index++)
+            {
+                var item = items[index];
+                item.EnumerateObject().Select(property => property.Name).Should().BeEquivalentTo(new[]
+                {
+                    "category", "severity", "disposition", "detectedAt"
+                });
+                item.GetProperty("category").GetInt32().Should().Be((int)expected[index].Category);
+                item.GetProperty("severity").GetInt32().Should().Be((int)expected[index].Severity);
+                item.GetProperty("disposition").GetInt32().Should().Be((int)expected[index].Disposition);
+                item.GetProperty("detectedAt").GetDateTimeOffset().Should().Be(expected[index].DetectedAt);
+            }
+        }
+
         async Task<HttpClient> ClientAsync(string[] scopes, string[] projects)
         {
             var token = await security.CreateTokenAsync(new(owner.TenantId, owner.Id, "Synthetic quarantine reviewer",
@@ -193,10 +278,30 @@ public sealed class ManagedFileQuarantineReviewEndpointTests(ContainerTestEnviro
         Task<FileAccessEvent[]> ReadEventsAsync()
             => db.FileAccessEvents.AsNoTracking().Where(item => item.FileVersionId.HasValue && versionIds.Contains(item.FileVersionId.Value)).ToArrayAsync();
 
+        Task<FileSecurityFinding[]> ReadFindingsAsync()
+            => db.FileSecurityFindings.AsNoTracking().Where(finding => versionIds.Contains(finding.FileVersionId))
+                .OrderByDescending(finding => finding.DetectedAt).ThenBy(finding => finding.Id).ToArrayAsync();
+
         async Task<VersionSnapshot[]> ReadVersionsAsync()
             => await db.FileVersions.AsNoTracking().Where(item => versionIds.Contains(item.Id))
                 .Select(item => new VersionSnapshot(item.Id, item.ClassificationRevision, item.Classification, item.Lifecycle, item.NeedsRescan, item.UpdatedAt))
                 .ToArrayAsync();
+    }
+
+    private static async Task AssertFindingsStatusAsync(HttpClient client, FileVersion version, string? project, HttpStatusCode status,
+        Guid? fileId = null, string? query = null)
+    {
+        using var response = await client.GetAsync(FindingsPath(version, project, fileId, query));
+        response.StatusCode.Should().Be(status);
+        var payload = await response.Content.ReadAsStringAsync();
+        payload.Should().NotContain("synthetic-private-");
+    }
+
+    private static string FindingsPath(FileVersion version, string? project, Guid? fileId = null, string? query = null)
+    {
+        var projectQuery = project is null ? string.Empty : Uri.EscapeDataString(project);
+        query ??= $"&classificationRevision={version.ClassificationRevision}";
+        return $"/api/files/{fileId ?? version.FileAssetId}/versions/{version.Id}/security-findings?projectId={projectQuery}{query}";
     }
 
     private static async Task AssertReviewAsync(HttpClient client, FileVersion version, string requestedProject,

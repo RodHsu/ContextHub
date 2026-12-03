@@ -23,6 +23,12 @@ public sealed record ManagedFileCanonicalTagPage(
 public sealed record ManagedFileQuarantineReviewResult(
     Guid FileId, Guid FileVersionId, string ProjectId, long ClassificationRevision, bool NeedsRescan, bool ApprovedRescanPending);
 
+public sealed record ManagedFileSecurityFinding(SecurityFindingCategory Category, SecurityFindingSeverity Severity,
+    SecurityFindingDisposition Disposition, DateTimeOffset DetectedAt);
+
+public sealed record ManagedFileSecurityFindingsPage(Guid FileId, Guid FileVersionId, string ProjectId,
+    long ClassificationRevision, int Offset, bool HasMore, IReadOnlyList<ManagedFileSecurityFinding> Items);
+
 /// <summary>
 /// Counts the latest visible version of each active file. The status counts can overlap.
 /// Initial pending means integrity verified with no recorded assessment. A failed assessment contributes to NeedsRescan.
@@ -43,6 +49,8 @@ public interface IManagedFileReadService
     Task<ManagedFileInventoryResult?> GetVersionAsync(string projectId, Guid fileId, Guid versionId, CancellationToken cancellationToken);
     Task<ManagedFileQuarantineReviewResult?> GetQuarantineReviewAsync(string? projectId, Guid fileId, Guid versionId, CancellationToken cancellationToken)
         => throw new NotSupportedException();
+    Task<ManagedFileSecurityFindingsPage?> GetSecurityFindingsAsync(string? projectId, Guid fileId, Guid versionId, long? classificationRevision,
+        int limit, int offset, CancellationToken cancellationToken);
     Task<ManagedFileCanonicalTagPage?> ListCanonicalTagsAsync(string? projectId, Guid fileId, int limit, int offset, CancellationToken cancellationToken);
 }
 
@@ -252,6 +260,51 @@ public sealed class ManagedFileReadService(
                 version.NeedsRescan && approvals.Any(approval =>
                     approval.ReasonCode == ManagedFileQuarantineRescanApproval.ReasonPrefix + version.ClassificationRevision.ToString())));
     }
+
+    public async Task<ManagedFileSecurityFindingsPage?> GetSecurityFindingsAsync(string? projectId, Guid fileId, Guid versionId,
+        long? classificationRevision, int limit, int offset, CancellationToken cancellationToken)
+    {
+        var actor = actorAccessor.Current;
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.SecurityManage);
+        if (actor.TenantId == Guid.Empty || actor.UserId == Guid.Empty)
+            throw new UnauthorizedAccessException("An active tenant user is required.");
+
+        var project = projectId?.Trim();
+        if (string.IsNullOrWhiteSpace(project) || project.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal) ||
+            ProjectContext.Matches(project, ProjectContext.DefaultProjectId) || project.Contains('\0') ||
+            classificationRevision is null or < 1 || limit is < 1 or > 100 || offset is < 0 or > 10_000)
+            throw new ArgumentException("An explicit project, current classification revision and valid page are required.");
+
+        try { ActorAuthorization.EnsureProjectAllowed(actor, project, write: false); }
+        catch (UnauthorizedAccessException) { return null; }
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15), timeProvider ?? TimeProvider.System);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        if (fileId == Guid.Empty || versionId == Guid.Empty || !await IsVisibleAsync(actor, project, fileId, deadline.Token))
+            return null;
+
+        var result = await SecurityFindingsSnapshotQuery(actor, project, fileId, versionId, classificationRevision.Value, limit, offset)
+            .SingleOrDefaultAsync(deadline.Token);
+        deadline.Token.ThrowIfCancellationRequested();
+        return result is null ? null : new(fileId, versionId, result.ProjectId, result.ClassificationRevision, offset,
+            result.Items.Length > limit, result.Items.Take(limit).ToArray());
+    }
+
+    private sealed record SecurityFindingsSnapshot(string ProjectId, long ClassificationRevision, ManagedFileSecurityFinding[] Items);
+
+    private IQueryable<SecurityFindingsSnapshot> SecurityFindingsSnapshotQuery(ContextHubRequestActor actor, string project,
+        Guid fileId, Guid versionId, long classificationRevision, int limit, int offset)
+        // A single statement reads the version fence and the bounded page from the same snapshot.
+        => Versions(actor, project)
+            .Where(version => version.FileAssetId == fileId && version.Id == versionId &&
+                version.ClassificationRevision == classificationRevision)
+            .Select(version => new SecurityFindingsSnapshot(version.FileAsset!.ProjectId!, version.ClassificationRevision,
+                version.Findings.Where(finding => finding.FileVersionId == versionId)
+                    .OrderByDescending(finding => finding.DetectedAt).ThenBy(finding => finding.Id)
+                    .Skip(offset).Take(limit + 1)
+                    .Select(finding => new ManagedFileSecurityFinding(finding.Category, finding.Severity, finding.Disposition, finding.DetectedAt))
+                    .ToArray()));
 
     public async Task<ManagedFileCanonicalTagPage?> ListCanonicalTagsAsync(string? projectId, Guid fileId, int limit, int offset,
         CancellationToken cancellationToken)
