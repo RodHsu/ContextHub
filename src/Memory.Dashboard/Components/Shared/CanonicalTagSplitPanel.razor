@@ -33,8 +33,8 @@
         @if (_review is { } review)
         {
             <dl id="@_reviewId" class="definition-grid" aria-label="拆分影響">
-                <div><dt>來源標籤與修訂</dt><dd><code>@review.SourceId</code> · @review.SourceRevision</dd></div>
-                <div><dt>目標標籤與修訂</dt><dd><code>@review.TargetId</code> · @review.TargetRevision</dd></div>
+                <div><dt>來源標籤與修訂</dt><dd>@TagName(_sourceEntry, review.SourceId) · @review.SourceRevision</dd></div>
+                <div><dt>目標標籤與修訂</dt><dd>@TagName(_targetEntry, review.TargetId) · @review.TargetRevision</dd></div>
                 <div><dt>受影響的來源綁定</dt><dd>@DashboardFormatting.Integer(review.AffectedBindings)</dd></div>
                 <div><dt>目標已有綁定</dt><dd>@DashboardFormatting.Integer(review.ExistingTargetBindings)</dd></div>
                 <div><dt>阻擋拆分的歷史綁定</dt><dd>@DashboardFormatting.Integer(review.BlockingHistoricalBindings)</dd></div>
@@ -72,6 +72,8 @@
     private string _proposal = string.Empty;
     private string _target = string.Empty;
     private string _status = string.Empty;
+    private CanonicalTagRegistryEntry? _sourceEntry;
+    private CanonicalTagRegistryEntry? _targetEntry;
     private CanonicalTagSplitReview? _review;
     private CanonicalTagSplitConfirmationResult? _receipt;
     private DashboardExportAccount? _reviewAccount;
@@ -97,11 +99,13 @@
         if (Busy || entry.Status != CanonicalTagStatus.Active) return;
         if (isSource)
         {
+            _sourceEntry = entry;
             _source = entry.DefinitionId.ToString("D");
             InvalidateDraft();
         }
         else
         {
+            _targetEntry = entry;
             _target = entry.DefinitionId.ToString("D");
             ClearReview();
         }
@@ -276,6 +280,9 @@
             review.BlockingHistoricalBindings >= 0 && review.BlockingHistoricalBindings <= review.AffectedBindings - review.ExistingTargetBindings &&
             review.ImpactSha256 is { Length: 64 } && review.ImpactSha256.All(character => char.IsAsciiDigit(character) || character is >= 'a' and <= 'f');
 
+    private static string TagName(CanonicalTagRegistryEntry? entry, Guid id)
+        => entry?.DefinitionId == id ? entry.Name : id.ToString("D");
+
     private static bool ReadId(string text, out Guid id) => Guid.TryParseExact(text.Trim(), "D", out id) && id != Guid.Empty;
 
     private static (DashboardExportAccount, string, Guid, Guid) RecoveryKey(DashboardExportAccount account, string project, Guid proposal, Guid target)
@@ -301,6 +308,7 @@
         var operation = _operation;
         _operation = null;
         operation?.Cancel();
+        _sourceEntry = _targetEntry = null;
         _source = _candidates = _proposal = _target = string.Empty;
         ClearReview();
     }

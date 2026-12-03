@@ -30,6 +30,8 @@ public sealed partial class DashboardBrowserUiTests
 
         await split.GetByTestId("review-canonical-tag-split").PressAsync("Enter");
         await Expect(split.GetByText("受影響的來源綁定", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(split.GetByText("Release documentation · 7", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(split.GetByText("Release evidence · 4", new() { Exact = true })).ToBeVisibleAsync();
         await Expect(split.GetByText("稽核回執", new() { Exact = true })).ToHaveCountAsync(0);
         await confirm.PressAsync("Enter");
         await Expect(status).ToContainTextAsync("尚未取得拆分回執");
