@@ -52,6 +52,22 @@ public static class ManagedFileReadEndpoints
             }, ct);
         }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead)
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+        files.MapGet("/{fileId:guid}/versions/{versionId:guid}/security-findings", (string? projectId, Guid fileId, Guid versionId,
+            long? classificationRevision, int? limit, int? offset, HttpContext context, IManagedFileReadService service, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return ReadAsync(async () =>
+            {
+                try
+                {
+                    return await service.GetSecurityFindingsAsync(projectId, fileId, versionId, classificationRevision, limit ?? 25, offset ?? 0, ct)
+                        is { } page ? Results.Ok(page) : Results.NotFound();
+                }
+                catch (ArgumentException) { return Results.BadRequest(); }
+                catch (UnauthorizedAccessException) { return Results.StatusCode(StatusCodes.Status403Forbidden); }
+            }, ct);
+        }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead)
+            .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
         files.MapGet("/{fileId:guid}/canonical-tags", (string? projectId, Guid fileId, int? limit, int? offset,
             HttpContext context, IManagedFileReadService service, CancellationToken ct) =>
         {

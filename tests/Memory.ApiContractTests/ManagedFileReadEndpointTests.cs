@@ -55,6 +55,61 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task Security_findings_bind_version_revision_and_default_page()
+    {
+        var file = Guid.NewGuid();
+        var version = Guid.NewGuid();
+        var actor = new Actor(true);
+        actor.Current = actor.Current with { Scopes = [SecurityScopes.MemoryRead, SecurityScopes.SecurityManage] };
+        var reads = new Reads();
+        await using var app = await Host(reads, actor: actor);
+        using var client = app.GetTestClient();
+        using var response = await client.GetAsync($"/api/files/{file}/versions/{version}/security-findings?projectId=ContextHub&classificationRevision=9");
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        reads.FindingsRequest.Should().Be(("ContextHub", file, version, 9L, 25, 0));
+    }
+
+    [Fact]
+    public async Task Security_findings_require_active_tenant_user_even_when_scopes_are_present()
+    {
+        var actor = new Actor(true);
+        var authenticated = actor.Current with { Scopes = [SecurityScopes.MemoryRead, SecurityScopes.SecurityManage] };
+        foreach (var invalid in new[]
+        {
+            authenticated with { IsAuthenticated = false },
+            authenticated with { TenantId = null },
+            authenticated with { UserId = null },
+            authenticated with { TenantId = Guid.Empty },
+            authenticated with { UserId = Guid.Empty }
+        })
+        {
+            actor.Current = invalid;
+            var service = new ManagedFileReadService(null!, actor, null!);
+            var read = () => service.GetSecurityFindingsAsync("ContextHub", Guid.NewGuid(), Guid.NewGuid(), 1, 25, 0, default);
+            await read.Should().ThrowAsync<UnauthorizedAccessException>();
+        }
+    }
+
+    [Fact]
+    public void Security_findings_translate_version_fence_and_bounded_summary_to_one_postgres_query()
+    {
+        using var db = new MemoryDbContext(new DbContextOptionsBuilder<MemoryDbContext>()
+            .UseNpgsql("Host=127.0.0.1;Database=dlp_translation_fixture", options => options.UseVector()).Options);
+        var actor = new Actor(true);
+        var service = new ManagedFileReadService(db, actor, null!);
+        var queryMethod = typeof(ManagedFileReadService).GetMethod("SecurityFindingsSnapshotQuery", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var query = (IQueryable)queryMethod.Invoke(service, [actor.Current, "ContextHub", Guid.NewGuid(), Guid.NewGuid(), 9L, 2, 1])!;
+        var sql = query.ToQueryString();
+        sql.Should().Contain("classification_revision = @classificationRevision").And.Contain("tenant_id")
+            .And.Contain("file_version_id = @versionId").And.Contain("ROW_NUMBER()").And.Contain("@offset + @p")
+            .And.Contain("detected_at").And.Contain("ORDER BY")
+            .And.NotContain("scanner_rule_id").And.NotContain("scanner_version").And.NotContain("confidence")
+            .And.NotContain("evidence_hash").And.NotContain("redacted_evidence");
+        db.Database.GetDbConnection().State.Should().Be(System.Data.ConnectionState.Closed);
+    }
+
+    [Fact]
     public async Task Missing_detail_history_and_foreign_version_pair_share_404_without_response_reason()
     {
         var reads = new Reads();
@@ -210,6 +265,7 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
         public (string, int, int) PageRequest { get; private set; }
         public ManagedFileNameSearchRequest? NameRequest { get; private set; }
         public (string, Guid, Guid) VersionRequest { get; private set; }
+        public (string?, Guid, Guid, long?, int, int) FindingsRequest { get; private set; }
         public string? SummaryProject { get; private set; }
         public ManagedFileDlpSummary Summary { get; set; } = new(0, 0, 0, 0);
         public ManagedFileInventoryResult? Result { get; set; }
@@ -232,6 +288,13 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
         { Calls++; return Task.FromResult<ManagedFileMetadataPage?>(null); }
         public Task<ManagedFileInventoryResult?> GetVersionAsync(string projectId, Guid fileId, Guid versionId, CancellationToken ct)
         { Calls++; VersionRequest = (projectId, fileId, versionId); return Task.FromResult(Result); }
+        public Task<ManagedFileSecurityFindingsPage?> GetSecurityFindingsAsync(string? projectId, Guid fileId, Guid versionId,
+            long? classificationRevision, int limit, int offset, CancellationToken ct)
+        {
+            Calls++;
+            FindingsRequest = (projectId, fileId, versionId, classificationRevision, limit, offset);
+            return Task.FromResult<ManagedFileSecurityFindingsPage?>(null);
+        }
         public Task<ManagedFileCanonicalTagPage?> ListCanonicalTagsAsync(string? projectId, Guid fileId, int limit, int offset, CancellationToken ct)
         { Calls++; if (CancelRead) throw new OperationCanceledException(); CanonicalRequest = (projectId, fileId, limit, offset); return Task.FromResult(CanonicalTags); }
     }
