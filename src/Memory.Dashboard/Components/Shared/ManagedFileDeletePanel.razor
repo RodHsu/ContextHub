@@ -1,0 +1,190 @@
+@using System.Net
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
+
+<section id="@PanelId" class="file-version-panel" aria-labelledby="@TitleId" data-managed-file-delete-recovery="@(RecoveryOnly ? "true" : null)">
+    <div class="subpanel-title" id="@TitleId">檔案刪除</div>
+    @if (RecoveryOnly)
+    {
+        <p>尚未取得「@Source.FileName」及其所有版本的刪除回執。</p>
+    }
+
+    @if (_account is not null && !_confirmed)
+    {
+        @if (_uncertain && _pending is not null)
+        {
+            <button type="button" class="ghost-button" @onclick="SubmitAsync" disabled="@_busy">重試同一筆刪除</button>
+        }
+        else if (!RecoveryOnly && _showForm)
+        {
+            <p>此操作會邏輯刪除「@Source.FileName」及其所有版本。</p>
+            <form method="post" aria-labelledby="managed-file-delete-title"
+                  @onsubmit="SubmitAsync" @onsubmit:preventDefault="true">
+                <fieldset disabled="@_busy" aria-labelledby="managed-file-delete-title">
+                    <label for="managed-file-delete-reason">刪除原因（不要輸入秘密）</label>
+                    <textarea id="managed-file-delete-reason" name="Reason" required maxlength="1000"
+                              autocomplete="off" @bind="_reason" @bind:event="oninput"></textarea>
+                    <div class="detail-actions">
+                        <button type="submit" class="primary-button">確認邏輯刪除</button>
+                        <button type="button" class="ghost-button" @onclick="Cancel">取消</button>
+                    </div>
+                </fieldset>
+            </form>
+        }
+        else if (!RecoveryOnly)
+        {
+            <button type="button" class="ghost-button" @onclick="Open">準備刪除</button>
+        }
+    }
+
+    @if (_busy)
+    {
+        <p role="status">正在確認刪除回執。</p>
+    }
+    @if (_error is { } error)
+    {
+        <p role="alert">@error</p>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public ManagedFileInventoryResult Source { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<bool> IsCurrentSource { get; set; } = default!;
+    [Parameter] public bool RecoveryOnly { get; set; }
+    [Parameter] public Func<DashboardExportAccount, FileDeleteRequest?>? FindRecovery { get; set; }
+    [Parameter] public Action<DashboardExportAccount, FileDeleteRequest, bool>? UpdateRecovery { get; set; }
+    [Parameter] public EventCallback<(DashboardExportAccount Account, FileDeleteRequest Request, FileDeleteResult Result)> OnConfirmed { get; set; }
+
+    private readonly CancellationTokenSource _lifetime = new();
+    private DashboardExportAccount? _account;
+    private FileDeleteRequest? _pending;
+    private string _reason = string.Empty;
+    private string? _error;
+    private bool _showForm;
+    private bool _busy;
+    private bool _uncertain;
+    private bool _confirmed;
+    private string PanelId => RecoveryOnly ? $"managed-file-delete-recovery-{Source.FileId:N}" : "managed-file-delete";
+    private string TitleId => $"{PanelId}-title";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var token = _lifetime.Token;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(Authentication);
+            if (!IsCurrent(token)) return;
+            _account = account;
+            _pending = FindRecovery?.Invoke(account);
+            _uncertain = _pending is not null;
+            if (_uncertain) _error = "尚未取得刪除回執，可重試同一筆請求。";
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (IsCurrent(token)) _error = "目前帳號無法提出刪除請求。";
+        }
+    }
+
+    private void Open()
+    {
+        _error = null;
+        _showForm = true;
+    }
+
+    private void Cancel()
+    {
+        _error = null;
+        _reason = string.Empty;
+        _showForm = false;
+    }
+
+    private async Task SubmitAsync()
+    {
+        if (_account is not { } account || _busy || _confirmed || !_showForm && _pending is null) return;
+
+        if (_pending is null)
+        {
+            var reason = _reason.Trim();
+            if (reason.Length is < 1 or > 1000)
+            {
+                _error = "請輸入有效的刪除原因（最多 1000 字）。";
+                return;
+            }
+
+            _pending = new FileDeleteRequest(Source.FileId, reason, Guid.NewGuid().ToString("N"),
+                new FileDeleteTarget(Source.ProjectId, Source.FileVersionId, Source.ClassificationRevision));
+        }
+
+        var request = _pending;
+        var token = _lifetime.Token;
+        _error = null;
+        _busy = true;
+        try
+        {
+            if (!await IsCurrentAccountAsync(account, token)) return;
+
+            UpdateRecovery?.Invoke(account, request, true);
+            var receipt = await ApiClient.RequestManagedFileDeleteAsync(request, account, token);
+            if (!await IsCurrentAccountAsync(account, token)) return;
+            if (!IsMatchingReceipt(request.FileId, receipt))
+                throw new InvalidDataException("The receipt does not confirm the requested logical deletion.");
+
+            _confirmed = true;
+            _pending = null;
+            UpdateRecovery?.Invoke(account, request, false);
+            await OnConfirmed.InvokeAsync((account, request, receipt));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (HttpRequestException exception) when (!_uncertain && exception.StatusCode is HttpStatusCode.BadRequest
+            or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Conflict)
+        {
+            if (!IsCurrent(token)) return;
+            _error = "目前無法刪除這個檔案。請刷新後確認檔案狀態及權限。";
+            _pending = null;
+            _showForm = false;
+            UpdateRecovery?.Invoke(account, request, false);
+        }
+        catch (Exception)
+        {
+            if (!IsCurrent(token) || _confirmed) return;
+            _uncertain = true;
+            _error = "尚未取得刪除回執，可重試同一筆請求。";
+        }
+        finally { _busy = false; }
+    }
+
+    private bool IsCurrent(CancellationToken token) => !token.IsCancellationRequested && IsCurrentSource();
+
+    private async Task<bool> IsCurrentAccountAsync(DashboardExportAccount account, CancellationToken token)
+    {
+        if (!IsCurrent(token)) return false;
+        try
+        {
+            await account.EnsureCurrentAsync(Authentication);
+            return IsCurrent(token);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (!IsCurrent(token)) return false;
+            _account = null;
+            _pending = null;
+            _reason = string.Empty;
+            _error = "登入帳號已變更。請重新選取檔案後再操作。";
+            return false;
+        }
+    }
+
+    private static bool IsMatchingReceipt(Guid fileId, FileDeleteResult result)
+        => result.Records is { Count: > 0 } && result.Records.All(item => item.Id != Guid.Empty && item.FileAssetId == fileId) &&
+            (result.RequiresUserDecision
+                ? result.State == FileDeletionState.DeleteRequested && result.Records.Any(item => item.LegalHold || item.ReferenceBlocked)
+                : result.State is FileDeletionState.LogicalDeleted or FileDeletionState.PhysicalDeletePending or FileDeletionState.PrimaryDeleted
+                    or FileDeletionState.BackupRetentionPending or FileDeletionState.FullyExpired or FileDeletionState.Verified);
+
+    public void Dispose()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}
