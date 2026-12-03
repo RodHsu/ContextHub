@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using FluentAssertions;
 using Memory.Application;
@@ -51,6 +52,11 @@ public sealed class TopologyImpactCoveragePostgresTests(ContainerTestEnvironment
         db.ProjectAuthorizationPolicies.AddRange(policy, peerPolicy, resourcePolicy,
             Policy(foreign, request.ParentProjectId, now), Policy(owner, discussionLeaf, now));
         db.ProjectExplicitGrants.Add(grant);
+        var ownerVersion = Version(owner, request.ParentProjectId.ToUpperInvariant(), now);
+        var peerVersion = Version(peer, alternate, now);
+        var sameProjectPeerVersion = Version(peer, request.ParentProjectId, now);
+        db.ProjectSecurityRevisions.AddRange(ownerVersion, peerVersion, sameProjectPeerVersion,
+            Version(foreign, request.ParentProjectId, now), Version(owner, discussionLeaf, now));
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 
@@ -74,8 +80,17 @@ public sealed class TopologyImpactCoveragePostgresTests(ContainerTestEnvironment
             new(owner.Id, new(grant.ProjectId, grant.PrincipalId, grant.Right, grant.Effect,
                 AuthorizationRuleSource.ExplicitGrant, string.Empty))
         });
+        result.Versions.Should().BeEquivalentTo(new[] { ownerVersion, peerVersion, sameProjectPeerVersion }.Select(
+            row => new TopologyImpactCoverageVersion(row.Id, row.OwnerUserId, row.ProjectId,
+                row.TopologyRevision, row.PolicyRevision, row.GrantRevision)));
         db.Database.CurrentTransaction.Should().BeNull();
         db.ChangeTracker.Entries().Should().BeEmpty();
+        await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            var locked = await db.ReadTopologyImpactCoverageForApplyAsync(request, owner.TenantId, owner.Id, 5, 5, 3, CancellationToken.None);
+            locked.Should().BeEquivalentTo(result);
+            db.Database.CurrentTransaction.Should().BeSameAs(transaction);
+        }
         (await outbox.ToArrayAsync()).Should().Equal(originalEvents);
         (await db.ProjectHierarchies.AsNoTracking().SingleAsync(edge => edge.Id == target.Id))
             .Should().BeEquivalentTo(originalTarget);
@@ -96,6 +111,7 @@ public sealed class TopologyImpactCoveragePostgresTests(ContainerTestEnvironment
             Edge(owner, request.ChildProjectId, leaf, now), Edge(owner, alternate, leaf, now));
         db.ProjectAuthorizationPolicies.Add(Policy(owner, request.ParentProjectId, now));
         db.ProjectExplicitGrants.Add(Grant(owner, leaf, now));
+        db.ProjectSecurityRevisions.AddRange(Version(owner, request.ParentProjectId, now), Version(owner, leaf, now));
         await db.SaveChangesAsync();
 
         (await db.ReadTopologyImpactCoverageAsync(request, owner.TenantId, Guid.NewGuid(), 4, 3, 2, CancellationToken.None))
@@ -112,13 +128,30 @@ public sealed class TopologyImpactCoveragePostgresTests(ContainerTestEnvironment
         db.Database.CurrentTransaction.Should().BeNull();
         (await ReadAsync(request))!.TargetEdgeId.Should().Be(target.Id);
 
-        await using var existing = await db.Database.BeginTransactionAsync();
+        await Assert.ThrowsAsync<TopologyImpactPreviewUnavailableException>(() => ReadForApplyAsync(request));
+        await using (var existing = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead))
+        {
+            await Assert.ThrowsAsync<TopologyImpactPreviewUnavailableException>(() => ReadAsync(request));
+            await Assert.ThrowsAsync<TopologyImpactPreviewUnavailableException>(() => ReadForApplyAsync(request));
+            db.Database.CurrentTransaction.Should().BeSameAs(existing);
+        }
+        await using (var existing = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            using var ambient = new System.Transactions.TransactionScope(System.Transactions.TransactionScopeAsyncFlowOption.Enabled);
+            await Assert.ThrowsAsync<TopologyImpactPreviewUnavailableException>(() => ReadForApplyAsync(request));
+            db.Database.CurrentTransaction.Should().BeSameAs(existing);
+        }
+
+        db.ProjectSecurityRevisions.Add(Version(owner, alternate, now));
+        await db.SaveChangesAsync();
         await Assert.ThrowsAsync<TopologyImpactPreviewUnavailableException>(() => ReadAsync(request));
-        db.Database.CurrentTransaction.Should().BeSameAs(existing);
 
         Task<TopologyImpactCoverageSnapshot?> ReadAsync(TopologyImpactCoverageRequest input,
             int projects = 4, int edges = 3, int rules = 2)
             => db.ReadTopologyImpactCoverageAsync(input, owner.TenantId, owner.Id, projects, edges, rules, CancellationToken.None);
+
+        Task<TopologyImpactCoverageSnapshot?> ReadForApplyAsync(TopologyImpactCoverageRequest input)
+            => db.ReadTopologyImpactCoverageForApplyAsync(input, owner.TenantId, owner.Id, 4, 3, 2, CancellationToken.None);
     }
 
     [DockerRequiredFact]
@@ -149,6 +182,48 @@ public sealed class TopologyImpactCoveragePostgresTests(ContainerTestEnvironment
         interceptor.Committed.Should().BeTrue();
         before!.Rules.Should().ContainSingle().Which.Rule.Effect.Should().Be(AuthorizationEffect.Allow);
         after!.Rules.Should().ContainSingle().Which.Rule.Effect.Should().Be(AuthorizationEffect.Deny);
+    }
+
+    [DockerRequiredFact]
+    public async Task Apply_coverage_waits_for_the_authority_writer_before_reading_versions()
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var owner = await LoadOwnerAsync(db);
+        var request = NewRequest();
+        var now = DateTimeOffset.UtcNow;
+        var policy = Policy(owner, request.ParentProjectId, now);
+        var version = Version(owner, request.ParentProjectId, now);
+        db.ProjectHierarchies.Add(Edge(owner, request.ParentProjectId, request.ChildProjectId, now));
+        db.ProjectAuthorizationPolicies.Add(policy);
+        db.ProjectSecurityRevisions.Add(version);
+        await db.SaveChangesAsync();
+
+        var interceptor = new ObserveCoverageLock();
+        var options = new DbContextOptionsBuilder<MemoryDbContext>(services.GetRequiredService<DbContextOptions<MemoryDbContext>>())
+            .AddInterceptors(interceptor).Options;
+        await using var reader = new MemoryDbContext(options);
+        await using var readTransaction = await reader.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+        Task<TopologyImpactCoverageSnapshot?> pending;
+        await using (var writeTransaction = await db.BeginTransactionAsync(IsolationLevel.ReadCommitted))
+        {
+            await db.AcquireTransactionLockAsync(PlatformFoundationStore.AuthorizationWriteLockKey);
+            policy.Effect = AuthorizationEffect.Deny;
+            version.PolicyRevision++;
+            await db.SaveChangesAsync();
+
+            pending = reader.ReadTopologyImpactCoverageForApplyAsync(request, owner.TenantId, owner.Id, 2, 1, 1, CancellationToken.None);
+            await interceptor.Attempted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            interceptor.ReadBeforeLock.Should().BeFalse();
+            pending.IsCompleted.Should().BeFalse();
+            await writeTransaction.CommitAsync();
+        }
+
+        var result = await pending;
+        result!.Rules.Should().ContainSingle().Which.Rule.Effect.Should().Be(AuthorizationEffect.Deny);
+        result.Versions.Should().ContainSingle().Which.Policy.Should().Be(version.PolicyRevision);
+        reader.Database.CurrentTransaction.Should().BeSameAs(readTransaction);
     }
 
     private static TopologyImpactCoverageRequest NewRequest()
@@ -207,6 +282,39 @@ public sealed class TopologyImpactCoveragePostgresTests(ContainerTestEnvironment
         CreatedAt = now,
         UpdatedAt = now
     };
+
+    private static ProjectSecurityRevision Version(TenantUser owner, string project, DateTimeOffset now) => new()
+    {
+        TenantId = owner.TenantId,
+        OwnerUserId = owner.Id,
+        ProjectId = project,
+        TopologyRevision = 2,
+        PolicyRevision = 3,
+        GrantRevision = 4,
+        UpdatedAt = now
+    };
+
+    private sealed class ObserveCoverageLock : DbCommandInterceptor
+    {
+        public TaskCompletionSource Attempted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool ReadBeforeLock { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (!Attempted.Task.IsCompleted)
+                ReadBeforeLock = true;
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command, CommandEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("pg_advisory_xact_lock", StringComparison.Ordinal))
+                Attempted.TrySetResult();
+            return ValueTask.FromResult(result);
+        }
+    }
 
     private sealed class CommitAfterTargetRead(Func<CancellationToken, Task> commit) : DbCommandInterceptor
     {
