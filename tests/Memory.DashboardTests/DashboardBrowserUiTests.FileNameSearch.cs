@@ -68,7 +68,7 @@ public sealed partial class DashboardBrowserUiTests
         await page.GetByLabel("專案檔名", new() { Exact = true }).FillAsync("PROJECT-REPORT");
         await page.GetByRole(AriaRole.Button, new() { Name = "搜尋專案檔案", Exact = true }).ClickAsync();
 
-        await Expect(page.GetByText("目前服務未提供專案檔名搜尋", new() { Exact = false })).ToBeVisibleAsync();
+        await Expect(page.GetByRole(AriaRole.Alert).GetByText("目前服務未提供專案檔名搜尋", new() { Exact = false })).ToBeVisibleAsync();
         await Expect(firstInventoryFile).ToHaveCountAsync(0);
 
         await page.GetByRole(AriaRole.Button, new() { Name = "清除專案搜尋", Exact = true }).ClickAsync();
