@@ -10,6 +10,7 @@ internal sealed partial class BrowserTestContextHubApiClient
     private const string LifecycleFixtureProject = "dashboard-test";
     private const string LifecycleFixtureOriginalName = "Release checklist";
     private const string LifecycleFixtureNewName = "Release readiness";
+    private const int LifecycleFixtureActiveBindings = 3;
     private static readonly Guid LifecycleFixtureTagId = Guid.Parse("6276943c-6be0-4f37-9dce-d6d176d51f37");
     private static readonly Guid LifecycleFixtureRenameAuditId = Guid.Parse("86efab4f-09e8-4de4-bbd2-82bf5f8118b0");
     private static readonly Guid LifecycleFixtureDeprecateAuditId = Guid.Parse("a8c790cf-53bc-42d8-998b-1dca570f4a65");
@@ -17,6 +18,7 @@ internal sealed partial class BrowserTestContextHubApiClient
         LifecycleFixtureTagId, LifecycleFixtureOriginalName, CanonicalTagStatus.Active, 7, null, [], false, [], false);
     private DashboardExportAccount? _canonicalTagLifecycleFixtureAccount;
     private long? _canonicalTagLifecycleFixtureLastReadRevision;
+    private long? _canonicalTagLifecycleFixturePreviewRevision;
     private int _canonicalTagLifecycleFixtureAttempts;
 
     public Task<CanonicalTagRegistryPage?> GetBoundCanonicalTagRegistryAsync(
@@ -35,10 +37,29 @@ internal sealed partial class BrowserTestContextHubApiClient
         {
             _canonicalTagLifecycleFixtureAccount = account;
             _canonicalTagLifecycleFixtureLastReadRevision = _canonicalTagLifecycleFixtureTag.Revision;
+            _canonicalTagLifecycleFixturePreviewRevision = null;
         }
 
         IReadOnlyList<CanonicalTagRegistryEntry> entries = matches ? [_canonicalTagLifecycleFixtureTag] : [];
         return Task.FromResult<CanonicalTagRegistryPage?>(new(projectId, offset, false, entries));
+    }
+
+    public Task<CanonicalTagLifecyclePreviewResult> PreviewCanonicalTagLifecycleAsync(
+        string projectId, Guid definitionId, long expectedRevision, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (GetCanonicalTagLifecycleFixtureMode() is null || projectId != LifecycleFixtureProject || _canonicalTagLifecycleFixtureAccount != account)
+            throw new HttpRequestException("Synthetic lifecycle scope mismatch.", null, HttpStatusCode.Forbidden);
+
+        var tag = _canonicalTagLifecycleFixtureTag;
+        if (definitionId != tag.DefinitionId || tag.Status != CanonicalTagStatus.Active ||
+            expectedRevision != tag.Revision || _canonicalTagLifecycleFixtureLastReadRevision != tag.Revision)
+        {
+            throw new HttpRequestException("Synthetic stale lifecycle preview.", null, HttpStatusCode.Conflict);
+        }
+
+        _canonicalTagLifecycleFixturePreviewRevision = tag.Revision;
+        return Task.FromResult(new CanonicalTagLifecyclePreviewResult(definitionId, projectId, tag.Name, tag.Revision, LifecycleFixtureActiveBindings));
     }
 
     public Task<CanonicalTagLifecycleResult> ApplyCanonicalTagLifecycleAsync(
@@ -49,8 +70,11 @@ internal sealed partial class BrowserTestContextHubApiClient
         if (mode is null || projectId != LifecycleFixtureProject || _canonicalTagLifecycleFixtureAccount != account)
             throw new HttpRequestException("Synthetic lifecycle scope mismatch.", null, HttpStatusCode.Forbidden);
 
+        var previewRevision = _canonicalTagLifecycleFixturePreviewRevision;
+        _canonicalTagLifecycleFixturePreviewRevision = null;
         if (request.DefinitionId != _canonicalTagLifecycleFixtureTag.DefinitionId || request.ExpectedRevision != _canonicalTagLifecycleFixtureTag.Revision ||
-            _canonicalTagLifecycleFixtureLastReadRevision != _canonicalTagLifecycleFixtureTag.Revision || _canonicalTagLifecycleFixtureTag.Status != CanonicalTagStatus.Active)
+            previewRevision != request.ExpectedRevision || request.ExpectedActiveBindings != LifecycleFixtureActiveBindings ||
+            _canonicalTagLifecycleFixtureTag.Status != CanonicalTagStatus.Active)
         {
             throw new HttpRequestException("Synthetic stale lifecycle revision.", null, HttpStatusCode.Conflict);
         }
