@@ -8,6 +8,7 @@ using Memory.Domain;
 using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Memory.ApiContractTests;
@@ -17,11 +18,14 @@ public sealed class TopologyImpactCoverageEndpointTests(ContainerTestEnvironment
 {
     private const string Route = "/api/projects/hierarchy/impact-preview/coverage";
     private const string ApplyRoute = "/api/projects/hierarchy/impact-preview/apply";
+    private const string DashboardSessionHeader = "X-ContextHub-Act-As-Dashboard-Session-Id";
 
     [DockerRequiredFact]
     public async Task Coverage_reports_owner_and_tenant_impact_without_exposing_authority_rows()
     {
-        var factory = environment.GetFactory();
+        using var factory = environment.GetFactory().WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Dashboard:ApiToken"] = MemoryApplicationFactory.TestBootstrapToken })));
         await using var scope = factory.Services.CreateAsyncScope();
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<MemoryDbContext>();
@@ -59,7 +63,7 @@ public sealed class TopologyImpactCoverageEndpointTests(ContainerTestEnvironment
         var expectedAudit = await ReadAuditAsync();
         var request = new TopologyImpactCoverageRequest(parent, child, "discussion", target.Revision);
 
-        using var dashboard = await CreateClientAsync(owner, allProjects, interactive: true);
+        using var dashboard = CreateDashboardClient(owner, Guid.NewGuid());
         using var response = await dashboard.PostAsJsonAsync(Route, request);
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         response.Headers.CacheControl!.NoStore.Should().BeTrue();
@@ -83,7 +87,7 @@ public sealed class TopologyImpactCoverageEndpointTests(ContainerTestEnvironment
 
         using var direct = await CreateClientAsync(owner, allProjects, interactive: false);
         using var limited = await CreateClientAsync(owner, fixtureProjects, interactive: true);
-        using var member = await CreateClientAsync(peer, allProjects, interactive: true);
+        using var member = CreateDashboardClient(peer, Guid.NewGuid());
         foreach (var caller in new[] { direct, limited, member })
         {
             using var forbidden = await caller.PostAsJsonAsync(Route, request);
@@ -99,9 +103,34 @@ public sealed class TopologyImpactCoverageEndpointTests(ContainerTestEnvironment
         (await ReadAuditAsync()).Should().BeEquivalentTo(expectedAudit);
 
         var apply = new TopologyImpactApplyRequest(parent, child, "discussion", target.Revision, result.PreviewToken!);
-        using var secondSession = await CreateClientAsync(owner, allProjects, interactive: true);
+        using var secondSession = CreateDashboardClient(owner, Guid.NewGuid());
+        secondSession.DefaultRequestHeaders.Authorization.Should().Be(dashboard.DefaultRequestHeaders.Authorization);
         using var otherSession = await secondSession.PostAsJsonAsync(ApplyRoute, apply);
         otherSession.StatusCode.Should().Be(HttpStatusCode.Conflict);
+
+        using var oldCookie = CreateDashboardClient(owner, null);
+        using var aggregateOnly = await oldCookie.PostAsJsonAsync(Route, request);
+        aggregateOnly.StatusCode.Should().Be(HttpStatusCode.OK);
+        var aggregate = await aggregateOnly.Content.ReadFromJsonAsync<TopologyImpactCoverageResult>();
+        aggregate!.Owner.Should().Be(result.Owner);
+        aggregate.Tenant.Should().Be(result.Tenant);
+        aggregate.PreviewToken.Should().BeNull();
+        aggregate.PreviewExpiresAt.Should().BeNull();
+        using var unboundApply = await oldCookie.PostAsJsonAsync(ApplyRoute, apply);
+        unboundApply.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        unboundApply.Headers.CacheControl!.NoStore.Should().BeTrue();
+
+        using var unrelatedBearer = await CreateClientAsync(owner, allProjects, interactive: true);
+        unrelatedBearer.DefaultRequestHeaders.Add(DashboardSessionHeader, dashboard.DefaultRequestHeaders.GetValues(DashboardSessionHeader));
+        using var spoofedPreview = await unrelatedBearer.PostAsJsonAsync(Route, request);
+        spoofedPreview.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        using var spoofedApply = await unrelatedBearer.PostAsJsonAsync(ApplyRoute, apply);
+        spoofedApply.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        using var malformedSession = CreateDashboardClient(owner, null);
+        malformedSession.DefaultRequestHeaders.Add(DashboardSessionHeader, [Guid.NewGuid().ToString("D"), Guid.NewGuid().ToString("D")]);
+        using var ambiguousSession = await malformedSession.PostAsJsonAsync(Route, request);
+        ambiguousSession.StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         actors.Current = new(owner.TenantId, owner.Id, owner.Username, owner.Role, capabilities, [], IsAuthenticated: true);
         await store.UpsertPolicyAsync(rule with { ExpectedRevision = 1, EvidenceRef = "fixture-revised-owner-rule" }, default);
@@ -150,10 +179,24 @@ public sealed class TopologyImpactCoverageEndpointTests(ContainerTestEnvironment
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
             if (interactive)
             {
-                client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-TenantId", user.TenantId.ToString("D"));
-                client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-UserId", user.Id.ToString("D"));
+                AddActAsHeaders(client, user);
             }
             return client;
+        }
+
+        HttpClient CreateDashboardClient(TenantUser user, Guid? sessionId)
+        {
+            var client = factory.CreateClient();
+            AddActAsHeaders(client, user);
+            if (sessionId.HasValue)
+                client.DefaultRequestHeaders.Add(DashboardSessionHeader, sessionId.Value.ToString("D"));
+            return client;
+        }
+
+        static void AddActAsHeaders(HttpClient client, TenantUser user)
+        {
+            client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-TenantId", user.TenantId.ToString("D"));
+            client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-UserId", user.Id.ToString("D"));
         }
 
         Task<ProjectHierarchy[]> ReadEdgesAsync()
