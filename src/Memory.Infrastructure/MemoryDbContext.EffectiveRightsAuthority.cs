@@ -37,6 +37,51 @@ public sealed partial class MemoryDbContext
         return new EffectiveRightsAuthoritySnapshot(edges, rules, revisions);
     }
 
+    internal async Task<IReadOnlyDictionary<EffectiveRightsRevisionScope, SecurityRevisionVector>> ReadEffectiveRightsRevisionsAsync(
+        IReadOnlyList<EffectiveRightsRevisionScope> scopes, CancellationToken cancellationToken)
+    {
+        var rows = await Database.SqlQueryRaw<EffectiveRightsRevisionRow>(
+            EffectiveRightsRevisionSql,
+            new NpgsqlParameter<string[]>("projects", scopes.Select(scope => scope.ProjectKey).ToArray()),
+            new NpgsqlParameter<Guid?[]>("tenants", scopes.Select(scope => scope.TenantId).ToArray()) { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid },
+            new NpgsqlParameter<Guid?[]>("owners", scopes.Select(scope => scope.OwnerUserId).ToArray()) { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid })
+            .ToArrayAsync(cancellationToken);
+
+        return rows.ToDictionary(row => scopes[checked((int)row.BatchIndex - 1)], row =>
+            new SecurityRevisionVector(row.TopologyRevision, row.PolicyRevision, row.GrantRevision, row.TagRevision));
+    }
+
+    // Match the request-time scope, inheritable ancestors and revision aggregation in one read.
+    // UNION keeps a shared ancestor or cyclic edge from counting the same project twice.
+    private const string EffectiveRightsRevisionSql = """
+        WITH RECURSIVE requested AS (
+            SELECT *
+            FROM unnest(@projects, @tenants, @owners) WITH ORDINALITY AS input(project_key, tenant_id, owner_user_id, batch_index)
+        ),
+        ancestors(batch_index, tenant_id, owner_user_id, project_key) AS (
+            SELECT batch_index, tenant_id, owner_user_id, project_key
+            FROM requested
+            UNION
+            SELECT ancestor.batch_index, ancestor.tenant_id, ancestor.owner_user_id,
+                   public.project_identity_key(edge.parent_project_id)
+            FROM ancestors ancestor
+            JOIN project_hierarchies edge ON public.project_identity_key(edge.child_project_id) = ancestor.project_key
+              AND edge.authorization_inheritable
+              AND (ancestor.tenant_id IS NULL OR (edge.tenant_id = ancestor.tenant_id AND
+                  (ancestor.owner_user_id IS NULL OR edge.owner_user_id = ancestor.owner_user_id)))
+        )
+        SELECT ancestor.batch_index AS "BatchIndex",
+               COALESCE(SUM(revision.topology_revision), 0)::bigint AS "TopologyRevision",
+               COALESCE(SUM(revision.policy_revision), 0)::bigint AS "PolicyRevision",
+               COALESCE(SUM(revision.grant_revision), 0)::bigint AS "GrantRevision",
+               COALESCE(SUM(revision.tag_revision), 0)::bigint AS "TagRevision"
+        FROM ancestors ancestor
+        LEFT JOIN project_security_revisions revision ON public.project_identity_key(revision.project_id) = ancestor.project_key
+          AND (ancestor.tenant_id IS NULL OR (revision.tenant_id = ancestor.tenant_id AND
+              (ancestor.owner_user_id IS NULL OR revision.owner_user_id = ancestor.owner_user_id)))
+        GROUP BY ancestor.batch_index
+        """;
+
     // UNION deduplicates ancestor keys so traversal terminates on a cycle. Return all reachable
     // inheritable edges, including closing edges, for the evaluator's existing fail-closed check.
     private const string EffectiveRightsAuthoritySql = """
@@ -101,6 +146,15 @@ public sealed partial class MemoryDbContext
         public string? EvidenceRef { get; set; }
         public string? ResourceType { get; set; }
         public string? ResourceId { get; set; }
+        public long TopologyRevision { get; set; }
+        public long PolicyRevision { get; set; }
+        public long GrantRevision { get; set; }
+        public long TagRevision { get; set; }
+    }
+
+    private sealed class EffectiveRightsRevisionRow
+    {
+        public long BatchIndex { get; set; }
         public long TopologyRevision { get; set; }
         public long PolicyRevision { get; set; }
         public long GrantRevision { get; set; }

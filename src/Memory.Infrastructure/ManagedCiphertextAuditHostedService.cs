@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Memory.Application;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -26,25 +27,70 @@ internal sealed class ManagedCiphertextAuditHostedService(
         {
             try
             {
-                await using var scope = scopeFactory.CreateAsyncScope();
-                var audit = scope.ServiceProvider.GetRequiredService<IManagedCiphertextAuditService>();
-                var result = await audit.RunAsync(stoppingToken);
-                if (result is { Status: ManagedCiphertextAuditTickStatus.PassFinished, Totals: { } totals })
-                    logger.LogInformation("Managed ciphertext audit pass finished. Verified={Verified} Missing={Missing} IntegrityFailures={IntegrityFailures} InvalidManifests={InvalidManifests} DeferredObjects={DeferredObjects} ObservedBytes={ObservedBytes}.",
-                        totals.VerifiedChunks, totals.MissingChunks, totals.IntegrityFailures, totals.InvalidManifests,
-                        totals.DeferredObjects, totals.ObservedBytes);
-                else if (result.Status == ManagedCiphertextAuditTickStatus.StorageUnavailable)
-                    logger.LogWarning("Managed ciphertext audit will retry after a storage read was unavailable.");
+                await AuditOnceAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
                 return;
             }
-            catch (Exception)
-            {
-                // Provider and database messages can include private identifiers or locations.
-                logger.LogWarning("Managed ciphertext audit could not record progress.");
-            }
+        }
+    }
+
+    internal async Task AuditOnceAsync(CancellationToken stoppingToken)
+    {
+        var startedAt = Stopwatch.GetTimestamp();
+        try
+        {
+            var result = await RunAuditAsync(stoppingToken);
+            ManagedStorageReconciliationMetrics.RecordCiphertext(result, Stopwatch.GetElapsedTime(startedAt));
+            if (result is { Status: ManagedCiphertextAuditTickStatus.PassFinished, Totals: { } totals })
+                logger.LogInformation("Managed ciphertext audit pass finished. Verified={Verified} Missing={Missing} IntegrityFailures={IntegrityFailures} InvalidManifests={InvalidManifests} DeferredObjects={DeferredObjects} ObservedBytes={ObservedBytes}.",
+                    totals.VerifiedChunks, totals.MissingChunks, totals.IntegrityFailures, totals.InvalidManifests,
+                    totals.DeferredObjects, totals.ObservedBytes);
+            else if (result?.Status == ManagedCiphertextAuditTickStatus.StorageUnavailable)
+                logger.LogWarning("Managed ciphertext audit will retry after a storage read was unavailable.");
+            else if (result is null)
+                ReportFailure();
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            // Reporting failures must not end the scheduler or be recorded as additional audit attempts.
+            ReportFailure();
+        }
+    }
+
+    private async Task<ManagedCiphertextAuditTickResult?> RunAuditAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var audit = scope.ServiceProvider.GetRequiredService<IManagedCiphertextAuditService>();
+            return await audit.RunAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private void ReportFailure()
+    {
+        // Provider and database messages can include private identifiers or locations.
+        try
+        {
+            logger.LogWarning("Managed ciphertext audit could not record progress.");
+        }
+        catch (Exception)
+        {
+            // A failed logging provider must not stop subsequent audit ticks.
         }
     }
 }

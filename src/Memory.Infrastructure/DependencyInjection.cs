@@ -164,6 +164,8 @@ public static class DependencyInjection
         services.AddSingleton<DatabaseLogQueue>();
         services.AddSingleton<ILoggerProvider, DatabaseLoggerProvider>();
         services.AddHostedService<DatabaseMigrationHostedService>();
+        if (serviceName is "mcp-server" or "chatgpt-gateway" or "worker")
+            services.AddHostedService<EffectiveRightsReconciliationHostedService>();
         if (string.Equals(serviceName, "mcp-server", StringComparison.Ordinal) ||
             string.Equals(serviceName, "chatgpt-gateway", StringComparison.Ordinal))
             services.AddHostedService<RequestArrivalObservationFlushService>();
