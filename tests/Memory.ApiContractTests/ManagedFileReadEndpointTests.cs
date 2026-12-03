@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Claims;
@@ -41,6 +42,19 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task Name_search_binds_post_body_with_inventory_defaults_and_no_store()
+    {
+        var reads = new Reads();
+        await using var app = await Host(reads);
+        using var client = app.GetTestClient();
+        using var response = await client.PostAsJsonAsync("/api/files/inventory/search", new { projectId = "ContextHub", name = "fixture%_name" });
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        reads.NameRequest.Should().Be(new ManagedFileNameSearchRequest("ContextHub", "fixture%_name"));
+        (await response.Content.ReadFromJsonAsync<ManagedFileMetadataPage>()).Should().BeEquivalentTo(new ManagedFileMetadataPage([], 25, 0, false));
+    }
+
+    [Fact]
     public async Task Missing_detail_history_and_foreign_version_pair_share_404_without_response_reason()
     {
         var reads = new Reads();
@@ -72,6 +86,8 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
         var file = Guid.NewGuid(); var version = Guid.NewGuid();
         foreach (var path in new[] { "/inventory", "/dlp-summary", $"/{file}", $"/{file}/versions", $"/{file}/versions/{version}", $"/{file}/canonical-tags" })
             (await client.GetAsync("/api/files" + path + "?projectId=ContextHub")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        using var search = await client.PostAsJsonAsync("/api/files/inventory/search", new ManagedFileNameSearchRequest("ContextHub", "fixture"));
+        search.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         reads.Calls.Should().Be(0);
     }
 
@@ -192,6 +208,7 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
         public bool CancelRead { get; set; }
         public int Calls { get; private set; }
         public (string, int, int) PageRequest { get; private set; }
+        public ManagedFileNameSearchRequest? NameRequest { get; private set; }
         public (string, Guid, Guid) VersionRequest { get; private set; }
         public string? SummaryProject { get; private set; }
         public ManagedFileDlpSummary Summary { get; set; } = new(0, 0, 0, 0);
@@ -200,6 +217,13 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
         public ManagedFileCanonicalTagPage? CanonicalTags { get; set; }
         public Task<ManagedFileMetadataPage> ListAsync(string projectId, int limit, int offset, CancellationToken ct)
         { Calls++; if (CancelRead) throw new OperationCanceledException(); PageRequest = (projectId, limit, offset); return Task.FromResult(new ManagedFileMetadataPage([], limit, offset, false)); }
+        public Task<ManagedFileMetadataPage> SearchByNameAsync(ManagedFileNameSearchRequest request, CancellationToken ct)
+        {
+            Calls++;
+            if (CancelRead) throw new OperationCanceledException();
+            NameRequest = request;
+            return Task.FromResult(new ManagedFileMetadataPage([], request.Limit, request.Offset, false));
+        }
         public Task<ManagedFileDlpSummary> GetDlpSummaryAsync(string? projectId, CancellationToken ct)
         { Calls++; if (CancelRead) throw new OperationCanceledException(); SummaryProject = projectId; return Task.FromResult(Summary); }
         public Task<ManagedFileInventoryResult?> GetAsync(string projectId, Guid fileId, CancellationToken ct)
@@ -216,6 +240,172 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
 public sealed class ManagedFileDlpSummaryPostgresTests(ContainerTestEnvironment environment)
     : IClassFixture<ContainerTestEnvironment>
 {
+    [DockerRequiredFact]
+    public async Task Name_inventory_search_matches_literal_names_before_authorized_visible_paging()
+    {
+        var factory = environment.GetFactory();
+        await using var scope = factory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var security = services.GetRequiredService<ITenantSecurityService>();
+        var suffix = Guid.NewGuid().ToString("N");
+        var project = $"name-search-{suffix}";
+        var otherProject = $"name-other-{suffix}";
+        var tenant = new Tenant { Slug = project, DisplayName = "Name search fixture" };
+        var foreignTenant = new Tenant { Slug = $"name-foreign-{suffix}", DisplayName = "Name search foreign fixture" };
+        var owner = new TenantUser { TenantId = tenant.Id, Username = "name-search-owner", Role = TenantUserRole.Member };
+        var otherOwner = new TenantUser { TenantId = tenant.Id, Username = "name-search-other", Role = TenantUserRole.Member };
+        var foreignOwner = new TenantUser { TenantId = foreignTenant.Id, Username = "name-search-foreign", Role = TenantUserRole.Member };
+        db.Tenants.AddRange(tenant, foreignTenant);
+        await db.SaveChangesAsync();
+        db.TenantUsers.AddRange(owner, otherOwner, foreignOwner);
+        await db.SaveChangesAsync();
+
+        var now = DateTimeOffset.UtcNow;
+        var storageByScope = new Dictionary<(Guid? OwnerId, string Project), ManagedObject>();
+        FileAsset AddFile(TenantUser fileOwner, string fileProject, string name, int seconds, bool deleted = false)
+        {
+            var asset = new FileAsset
+            {
+                TenantId = fileOwner.TenantId,
+                OwnerUserId = fileOwner.Id,
+                ProjectId = fileProject,
+                LogicalFileName = name,
+                NormalizedFileName = name.ToLowerInvariant(),
+                State = deleted ? FileAssetState.LogicalDeleted : FileAssetState.Active,
+                DeletedAt = deleted ? now : null,
+                CreatedByActorId = "name-search-fixture",
+                CreatedAt = now.AddMinutes(-10),
+                UpdatedAt = now.AddSeconds(seconds)
+            };
+            db.FileAssets.Add(asset);
+            return asset;
+        }
+
+        FileVersion AddVersion(FileAsset asset, int number = 1, FileVersionLifecycle lifecycle = FileVersionLifecycle.Ready)
+        {
+            var key = (OwnerId: asset.OwnerUserId, Project: asset.ProjectId!);
+            if (!storageByScope.TryGetValue(key, out var storage))
+            {
+                storage = new ManagedObject
+                {
+                    TenantId = asset.TenantId,
+                    OwnerUserId = asset.OwnerUserId,
+                    ProjectId = key.Project,
+                    StorageId = suffix + Guid.NewGuid().ToString("N"),
+                    State = ManagedObjectState.Ready,
+                    PlaintextLength = 1,
+                    ChunkSize = 65536,
+                    ChunkCount = 1,
+                    KeyId = "fixture-metadata-only",
+                    WrappedDek = new byte[32],
+                    WrapNonce = new byte[12],
+                    WrapTag = new byte[16],
+                    CreatedAt = now,
+                    UpdatedAt = now,
+                    StagedUntil = now
+                };
+                storageByScope.Add(key, storage);
+                db.ManagedObjects.Add(storage);
+            }
+            var version = new FileVersion
+            {
+                FileAsset = asset,
+                ManagedObject = storage,
+                VersionNumber = number,
+                ContentSha256 = new string('a', 64),
+                DeduplicationScopeKey = $"{asset.Id:D}:{number}",
+                Lifecycle = lifecycle,
+                Classification = lifecycle == FileVersionLifecycle.Quarantined ? FileClassification.Quarantined : FileClassification.Restricted,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.FileVersions.Add(version);
+            return version;
+        }
+
+        var newest = AddVersion(AddFile(owner, project, @"ReportX_Y\Quarter.txt", 0));
+        for (var index = 1; index <= 102; index++)
+            AddVersion(AddFile(owner, project, $"unrelated-{index}.txt", -index));
+        AddVersion(AddFile(owner, project, @"Report%XX\Quarter.txt", -103));
+        AddVersion(AddFile(owner, project, @"Report%_Quarter.txt", -104));
+        var hiddenFirst = AddFile(owner, project, @"Hidden REPORT%_\Quarter.txt", -110);
+        AddVersion(hiddenFirst);
+        var first = AddFile(owner, project, @"First REPORT%_\Quarter.txt", -111);
+        AddVersion(first);
+        var latest = AddVersion(first, 2, FileVersionLifecycle.Quarantined);
+        AddVersion(first, 3, FileVersionLifecycle.LogicalDeleted);
+        var second = AddVersion(AddFile(owner, project, @"Second report%_\quarter.txt", -112));
+        var third = AddVersion(AddFile(owner, project, @"Third report%_\quarter.txt", -113));
+        var hiddenLast = AddFile(owner, project, @"Hidden tail report%_\quarter.txt", -114);
+        AddVersion(hiddenLast);
+        AddVersion(AddFile(owner, project, @"Deleted report%_\quarter.txt", -105, deleted: true));
+        AddVersion(AddFile(owner, otherProject, @"Other project report%_\quarter.txt", -106));
+        AddVersion(AddFile(otherOwner, project, @"Other owner report%_\quarter.txt", -107));
+        AddVersion(AddFile(foreignOwner, project, @"Foreign tenant report%_\quarter.txt", -108));
+        await db.SaveChangesAsync();
+
+        services.GetRequiredService<IRequestActorAccessor>().Current =
+            new(tenant.Id, owner.Id, owner.Username, TenantUserRole.Member,
+                [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite], [project], true);
+        var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+        var principal = owner.Id.ToString("D");
+        await foundation.UpsertExplicitGrantAsync(
+            new(null, project, principal, "metadata", AuthorizationEffect.Allow, "synthetic project metadata grant", 0), default);
+        foreach (var denied in new[] { hiddenFirst, hiddenLast })
+            await foundation.UpsertExplicitGrantAsync(new(null, project, principal, "metadata", AuthorizationEffect.Deny,
+                "synthetic file metadata denial", 0, "File", denied.Id.ToString("D")), default);
+
+        var token = await security.CreateTokenAsync(
+            new(owner.TenantId, owner.Id, "synthetic file-name search", Scopes: [SecurityScopes.MemoryRead], AllowedProjectIds: [project]), default);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
+        const string term = @"  rEpOrT%_\qUaRtEr  ";
+        var firstPage = await ReadPageAsync(term, offset: 0, limit: 2);
+        firstPage.Items.Select(file => file.FileVersionId).Should().Equal(latest.Id, second.Id);
+        firstPage.Items[0].Classification.Should().Be(FileClassification.Quarantined);
+        firstPage.HasMore.Should().BeTrue();
+
+        var lastPage = await ReadPageAsync(term, offset: 2, limit: 2);
+        lastPage.Items.Select(file => file.FileVersionId).Should().Equal(third.Id);
+        lastPage.Offset.Should().Be(2);
+        lastPage.HasMore.Should().BeFalse();
+        (await ReadPageAsync(term, offset: 3, limit: 2)).Items.Should().BeEmpty();
+        (await ReadPageAsync("no-synthetic-result", offset: 0, limit: 2)).HasMore.Should().BeFalse();
+
+        foreach (var invalid in new[]
+        {
+            new ManagedFileNameSearchRequest(project, "  "),
+            new ManagedFileNameSearchRequest(project, new string('x', 251)),
+            new ManagedFileNameSearchRequest(project, "invalid\0name"),
+            new ManagedFileNameSearchRequest("DeFaUlT", term),
+            new ManagedFileNameSearchRequest("*", term),
+            new ManagedFileNameSearchRequest(" ", term)
+        })
+        {
+            using var response = await client.PostAsJsonAsync("/api/files/inventory/search", invalid);
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        }
+
+        using var forbidden = await client.PostAsJsonAsync("/api/files/inventory/search", new ManagedFileNameSearchRequest(otherProject, term));
+        forbidden.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        using var legacy = await client.GetAsync($"/api/files/inventory?projectId={project}&limit=1");
+        legacy.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await legacy.Content.ReadFromJsonAsync<ManagedFileMetadataPage>())!.Items.Select(file => file.FileVersionId).Should().Equal(newest.Id);
+
+        async Task<ManagedFileMetadataPage> ReadPageAsync(string name, int offset, int limit)
+        {
+            using var response = await client.PostAsJsonAsync("/api/files/inventory/search",
+                new ManagedFileNameSearchRequest(project.ToUpperInvariant(), name, limit, offset));
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            var json = await response.Content.ReadAsStringAsync();
+            json.Should().NotContain("contentSha256").And.NotContain("storageId");
+            return (await response.Content.ReadFromJsonAsync<ManagedFileMetadataPage>())!;
+        }
+    }
+
     [DockerRequiredFact]
     public async Task Dlp_summary_counts_only_authorized_latest_versions_across_postgres_batches()
     {
