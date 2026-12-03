@@ -44,7 +44,7 @@ internal sealed partial class BrowserTestContextHubApiClient
         return Task.FromResult<CanonicalTagRegistryPage?>(new(projectId, offset, false, entries));
     }
 
-    public Task<CanonicalTagLifecyclePreviewResult> PreviewCanonicalTagLifecycleAsync(
+    public Task<CanonicalTagLifecyclePreviewResult?> PreviewCanonicalTagLifecycleAsync(
         string projectId, Guid definitionId, long expectedRevision, DashboardExportAccount account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -59,7 +59,7 @@ internal sealed partial class BrowserTestContextHubApiClient
         }
 
         _canonicalTagLifecycleFixturePreviewRevision = tag.Revision;
-        return Task.FromResult(new CanonicalTagLifecyclePreviewResult(definitionId, projectId, tag.Name, tag.Revision, LifecycleFixtureActiveBindings));
+        return Task.FromResult<CanonicalTagLifecyclePreviewResult?>(new(definitionId, projectId, tag.Name, tag.Revision, LifecycleFixtureActiveBindings));
     }
 
     public Task<CanonicalTagLifecycleResult> ApplyCanonicalTagLifecycleAsync(
