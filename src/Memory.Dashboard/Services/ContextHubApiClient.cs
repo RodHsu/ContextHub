@@ -212,7 +212,11 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<SkillReindexResult> ActivateSkillSearchGenerationAsync(SkillSearchGenerationActivateRequest request, CancellationToken cancellationToken);
     Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request, CancellationToken cancellationToken);
     Task<SkillImportPreviewResult> PreviewSkillImportAsync(SkillImportPreviewRequest request, CancellationToken cancellationToken);
+    Task<SkillImportPreviewResult> PreviewSkillImportAsync(SkillImportPreviewRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => Task.FromException<SkillImportPreviewResult>(new NotSupportedException());
     Task<SkillImportResult> ImportSkillAsync(SkillImportRequest request, CancellationToken cancellationToken);
+    Task<SkillImportResult> ImportSkillAsync(SkillImportRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<SkillImportResult>(new NotSupportedException());
     Task<SkillVersionSummaryResult> PublishSkillVersionAsync(SkillPublishRequest request, CancellationToken cancellationToken);
     Task<SkillVersionSummaryResult> PublishSkillVersionAsync(SkillPublishRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<SkillVersionSummaryResult>(new NotSupportedException());
@@ -840,10 +844,22 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<SkillImportPreviewResult>(response, cancellationToken);
     }
 
+    public Task<SkillImportPreviewResult> PreviewSkillImportAsync(SkillImportPreviewRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => PostAccountBoundAsync<SkillImportPreviewRequest, SkillImportPreviewResult>(
+            "/api/skills/import/preview", request, account, cancellationToken);
+
     public async Task<SkillImportResult> ImportSkillAsync(SkillImportRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/skills/import", request, cancellationToken);
         return await ReadRequiredAsync<SkillImportResult>(response, cancellationToken);
+    }
+
+    public Task<SkillImportResult> ImportSkillAsync(SkillImportRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.ExpectedContentHash);
+        return PostAccountBoundAsync<SkillImportRequest, SkillImportResult>("/api/skills/import", request, account, cancellationToken);
     }
 
     public async Task<SkillVersionSummaryResult> PublishSkillVersionAsync(SkillPublishRequest request, CancellationToken cancellationToken)

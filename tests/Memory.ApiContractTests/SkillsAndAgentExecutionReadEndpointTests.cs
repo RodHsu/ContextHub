@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
@@ -141,6 +142,109 @@ public sealed class SkillsAndAgentExecutionReadEndpointTests(ContainerTestEnviro
         version.PublishedAt.Should().NotBeNull();
         version.PublishEvidence.Should().NotBeNull();
         version.PublishEvidence!.PublishApprovalGranted.Should().BeFalse();
+    }
+
+    [DockerRequiredFact]
+    public async Task Skill_import_revalidates_a_fixed_preview_and_replays_concurrent_draft_requests()
+    {
+        var factory = environment.GetFactory();
+        using var client = factory.CreateClient();
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var security = scope.ServiceProvider.GetRequiredService<ITenantSecurityService>();
+        var owner = await db.TenantUsers.SingleAsync(candidate => candidate.Username == "contract-test-admin");
+        var fixture = Guid.NewGuid().ToString("N");
+        var member = new TenantUser
+        {
+            TenantId = owner.TenantId,
+            Username = $"import-reader-{fixture}",
+            DisplayName = "Synthetic Skill reader",
+            Email = $"{fixture}@example.test",
+            PasswordHash = "synthetic-only",
+            Status = TenantUserStatus.Active,
+            Role = TenantUserRole.Member
+        };
+        db.TenantUsers.Add(member);
+        await db.SaveChangesAsync();
+        var token = await security.CreateTokenAsync(new(member.TenantId, member.Id, "Synthetic Skill read token",
+            Scopes: [SecurityScopes.SkillsRead]), default);
+        using var reader = factory.CreateClient();
+        reader.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
+
+        var stableKey = $"digest-import-{fixture}";
+        var name = $"Preview-bound Skill {fixture}";
+        const string description = "Synthetic Skill draft for exact preview verification.";
+        const string documentText = "Preview-bound synthetic documentation";
+        const string changedDocumentText = "Changed synthetic documentation";
+        var original = new SkillImportPreviewRequest(stableKey, name, description, "Exercise preview validation before writing.", "1.0.0",
+            Bundle(documentText), SkillSourceKind.Repository, $"https://example.test/{stableKey}", "fixture-revision", "MIT",
+            TrustLevel: SkillTrustLevel.SourceVerified);
+        var changed = original with { Bundle = Bundle(changedDocumentText) };
+        var preview = await PreviewAsync(original);
+        var changedPreview = await PreviewAsync(changed);
+        preview.ContentHash.Should().NotBe(changedPreview.ContentHash);
+
+        var submit = new SkillImportRequest(original, $"preview-import-{fixture}", preview.ContentHash);
+        await AssertFailureAsync(submit with { ExpectedContentHash = "invalid-preview-digest" },
+            HttpStatusCode.BadRequest, "InvalidSkillImportRequest");
+        await AssertFailureAsync(submit with { Skill = changed }, HttpStatusCode.Conflict, "SkillImportPreviewChanged");
+        using var denied = await reader.PostAsJsonAsync("/api/skills/import", submit);
+        denied.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await db.Skills.AsNoTracking().CountAsync(skill => skill.StableKey == stableKey)).Should().Be(0);
+
+        var concurrent = await Task.WhenAll(ImportAsync(submit), ImportAsync(submit));
+        concurrent.Count(result => result.Created).Should().Be(1);
+        concurrent.Count(result => result.Replayed).Should().Be(1);
+        var imported = concurrent.Single(result => result.Created);
+        concurrent.Select(result => result.Version.Id).Should().OnlyContain(id => id == imported.Version.Id);
+        imported.Version.Status.Should().Be(SkillLifecycleStatus.Draft);
+        imported.Version.ContentHash.Should().Be(preview.ContentHash);
+        imported.Version.PublishedAt.Should().BeNull();
+
+        await AssertFailureAsync(submit with { Skill = changed, ExpectedContentHash = changedPreview.ContentHash },
+            HttpStatusCode.Conflict, "SkillImportVersionConflict");
+        var replay = await ImportAsync(submit with { ExpectedContentHash = preview.ContentHash.ToUpperInvariant() });
+        replay.Replayed.Should().BeTrue();
+        replay.Version.Id.Should().Be(imported.Version.Id);
+        var persisted = await db.SkillVersions.AsNoTracking().SingleAsync(version => version.SkillId == imported.Skill.Id);
+        persisted.Id.Should().Be(imported.Version.Id);
+        persisted.Status.Should().Be(SkillLifecycleStatus.Draft);
+        persisted.ContentHash.Should().Be(preview.ContentHash);
+
+        PortableSkillBundle Bundle(string text)
+        {
+            var markdown = $"---\nname: {name}\ndescription: {description}\n---\n# {text}\n";
+            return new([new("SKILL.md", Convert.ToBase64String(Encoding.UTF8.GetBytes(markdown)))]);
+        }
+
+        async Task<SkillImportPreviewResult> PreviewAsync(SkillImportPreviewRequest request)
+        {
+            using var response = await client.PostAsJsonAsync("/api/skills/import/preview", request);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            var result = (await response.Content.ReadFromJsonAsync<SkillImportPreviewResult>())!;
+            result.CanImport.Should().BeTrue();
+            return result;
+        }
+
+        async Task<SkillImportResult> ImportAsync(SkillImportRequest request)
+        {
+            using var response = await client.PostAsJsonAsync("/api/skills/import", request);
+            response.StatusCode.Should().Be(HttpStatusCode.Created);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            return (await response.Content.ReadFromJsonAsync<SkillImportResult>())!;
+        }
+
+        async Task AssertFailureAsync(SkillImportRequest request, HttpStatusCode expected, string code)
+        {
+            using var response = await client.PostAsJsonAsync("/api/skills/import", request);
+            response.StatusCode.Should().Be(expected);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+            problem.GetProperty("code").GetString().Should().Be(code);
+            problem.GetRawText().Should().NotContain(documentText).And.NotContain(changedDocumentText)
+                .And.NotContain(preview.ContentHash).And.NotContain(changedPreview.ContentHash);
+        }
     }
 
     [DockerRequiredFact]

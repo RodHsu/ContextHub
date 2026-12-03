@@ -46,8 +46,10 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(details).ToContainTextAsync(expectedRevision);
 
         // Preview releases the fixture's blocked first read and renders after its continuation.
-        await page.GetByRole(AriaRole.Button, new() { Name = "Preview", Exact = true }).PressAsync("Enter");
-        await Expect(page.GetByText("Import preview 已完成。", new() { Exact = true })).ToBeVisibleAsync();
+        var import = page.Locator("#skill-import-panel");
+        await FillSkillImportFixtureAsync(import);
+        await import.GetByRole(AriaRole.Button, new() { Name = "Preview", Exact = true }).PressAsync("Enter");
+        await Expect(import.GetByRole(AriaRole.Status)).ToContainTextAsync("預覽已完成");
         await Expect(details).ToContainTextAsync(expectedRevision);
         await Expect(details).Not.ToContainTextAsync("stale-alpha-revision");
         await Expect(page.Locator(".inline-error")).ToHaveCountAsync(0);

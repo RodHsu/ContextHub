@@ -38,14 +38,35 @@ public sealed class SkillService(
     public async Task<SkillImportResult> ImportAsync(SkillImportRequest request, CancellationToken cancellationToken)
     {
         EnsureManagementAccess(SecurityScopes.SkillsManage);
+        var expectedHash = request.ExpectedContentHash;
+        if (expectedHash is not null && (expectedHash.Length != 64 || !expectedHash.All(Uri.IsHexDigit)))
+            throw new InvalidSkillImportRequestException("A canonical SHA-256 preview digest is required.");
+
         ValidateIdempotencyKey(request.IdempotencyKey);
         var preview = PortableSkillBundleValidator.Validate(request.Skill);
         if (!preview.CanImport)
         {
-            throw new InvalidOperationException("Skill bundle validation failed: " + string.Join("; ", preview.Validation.Issues.Select(issue => issue.Code)));
+            var message = "Skill bundle validation failed: " + string.Join("; ", preview.Validation.Issues.Select(issue => issue.Code));
+            if (expectedHash is not null) throw new InvalidSkillImportRequestException(message);
+            throw new InvalidOperationException(message);
         }
 
+        if (expectedHash is not null && !string.Equals(expectedHash, preview.ContentHash, StringComparison.OrdinalIgnoreCase))
+            throw new SkillImportPreviewChangedException();
+
         var actor = actorAccessor.Current;
+        return await dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            // The persisted stable-key uniqueness is tenant-wide. Serialize the read and insert,
+            // while retaining owner-scoped replay and the existing immutable version checks.
+            await dbContext.AcquireTransactionLockAsync($"skills:import:{actor.TenantId.GetValueOrDefault():D}:{preview.StableKey}", ct);
+            return await ImportValidatedAsync(request, preview, actor, ct);
+        }, cancellationToken);
+    }
+
+    private async Task<SkillImportResult> ImportValidatedAsync(SkillImportRequest request, SkillImportPreviewResult preview,
+        ContextHubRequestActor actor, CancellationToken cancellationToken)
+    {
         var stableKey = preview.StableKey;
         var existing = await ScopedSkills(includeArchived: true)
             .Include(skill => skill.Versions)
@@ -62,6 +83,7 @@ public sealed class SkillService(
 
             if (existing.Versions.Any(version => version.Version == request.Skill.Version.Trim()))
             {
+                if (request.ExpectedContentHash is not null) throw new SkillImportVersionConflictException();
                 throw new InvalidOperationException("The semantic version already exists with different content; Published versions are immutable.");
             }
         }
