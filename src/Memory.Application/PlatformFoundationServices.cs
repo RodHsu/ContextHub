@@ -459,11 +459,13 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
         var projectId = Normalize(request.ProjectId);
         var scope = new EffectiveRightsRevisionScope(ProjectContext.IdentityKey(projectId),
             request.AuthorityScope.TenantId, request.AuthorityScope.OwnerUserId);
-        var key = new CacheKey(scope, BuildCacheKey(projectId, request));
+        var rights = NormalizeRights(request.Rights);
+        var key = new CacheKey(scope, projectId, request.PrincipalId.Trim(), request.ResourceType, request.ResourceId,
+            request.Revisions, BuildRightsKey(rights));
         if (cache.TryGetValue(key, out var hit))
             return hit.Result;
 
-        var result = EvaluateCore(request);
+        var result = EvaluateCore(request, rights);
         lock (cacheLock)
         {
             if (cache.TryGetValue(key, out hit))
@@ -477,7 +479,7 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
     internal static EffectiveRightsResult EvaluateWithoutCache(EffectiveRightsRequest request)
     {
         Validate(request);
-        return EvaluateCore(request);
+        return EvaluateCore(request, NormalizeRights(request.Rights));
     }
 
     public void InvalidateProject(string projectId)
@@ -552,10 +554,12 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
         reconciliationOrder.Remove(entry.Node);
     }
 
-    private readonly record struct CacheKey(EffectiveRightsRevisionScope Scope, string Request);
+    private readonly record struct CacheKey(
+        EffectiveRightsRevisionScope Scope, string ProjectId, string PrincipalId, string? ResourceType,
+        string? ResourceId, SecurityRevisionVector Revisions, string Rights);
     private sealed record CacheEntry(EffectiveRightsResult Result, LinkedListNode<CacheKey> Node);
 
-    private static EffectiveRightsResult EvaluateCore(EffectiveRightsRequest request)
+    private static EffectiveRightsResult EvaluateCore(EffectiveRightsRequest request, IReadOnlyList<string> rights)
     {
         var projectId = Normalize(request.ProjectId);
         var principal = request.PrincipalId.Trim();
@@ -563,11 +567,7 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
             .Where(x => PrincipalMatches(x.PrincipalId, principal))
             .ToArray();
         var paths = BuildAncestorPaths(projectId, request.Edges);
-        var decisions = request.Rights
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Select(x => x.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+        var decisions = rights
             .Select(right => EvaluateRight(projectId, right, request.ResourceType, request.ResourceId, paths, rules))
             .ToArray();
         return new EffectiveRightsResult(projectId, principal, request.Revisions, decisions);
@@ -674,10 +674,17 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
         if (request.Revisions is { Topology: < 0 } or { Policy: < 0 } or { Grant: < 0 } or { Tag: < 0 }) throw new ArgumentException("Security revisions cannot be negative.");
     }
 
-    private static string BuildCacheKey(string projectId, EffectiveRightsRequest request)
-        => string.Join('\n', projectId, request.PrincipalId.Trim().ToUpperInvariant(), request.ResourceType ?? "", request.ResourceId ?? "",
-            request.Revisions.Topology, request.Revisions.Policy, request.Revisions.Grant, request.Revisions.Tag,
-            string.Join('|', request.Rights.OrderBy(x => x, StringComparer.OrdinalIgnoreCase)));
+    private static string[] NormalizeRights(IReadOnlyList<string> rights)
+        => rights.Where(right => !string.IsNullOrWhiteSpace(right)).Select(right => right.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(right => right, StringComparer.OrdinalIgnoreCase).ToArray();
+
+    private static string BuildRightsKey(IReadOnlyList<string> rights)
+    {
+        var key = new StringBuilder();
+        foreach (var right in rights)
+            key.Append(right.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(right);
+        return key.ToString();
+    }
 
     private static string Normalize(string projectId)
         => ProjectContext.Normalize(projectId);

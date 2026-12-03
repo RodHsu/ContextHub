@@ -15,8 +15,8 @@ public sealed partial class MemoryDbContext
         var rows = await Database.SqlQueryRaw<EffectiveRightsAuthorityRow>(
             EffectiveRightsAuthoritySql,
             new NpgsqlParameter<string>("project", projectId),
-            new NpgsqlParameter<string>("principal", principalId),
-            new NpgsqlParameter<string[]>("rights", rights.ToArray()),
+            new NpgsqlParameter<string>("principalKey", ProjectContext.IdentityKey(principalId)),
+            new NpgsqlParameter<string[]>("rightKeys", ProjectContext.IdentityKeys(rights.Where(right => !string.IsNullOrWhiteSpace(right)))),
             new NpgsqlParameter("tenant", NpgsqlDbType.Uuid) { Value = (object?)tenantId ?? DBNull.Value },
             new NpgsqlParameter("owner", NpgsqlDbType.Uuid) { Value = (object?)ownerUserId ?? DBNull.Value })
             .ToArrayAsync(cancellationToken);
@@ -84,6 +84,8 @@ public sealed partial class MemoryDbContext
 
     // UNION deduplicates ancestor keys so traversal terminates on a cycle. Return all reachable
     // inheritable edges, including closing edges, for the evaluator's existing fail-closed check.
+    // Folded principal/right values only select candidates. The evaluator compares the original
+    // identifiers before applying an authorization rule.
     private const string EffectiveRightsAuthoritySql = """
         WITH RECURSIVE scoped_edges AS (
             SELECT parent_project_id, child_project_id, dimension, revision,
@@ -123,8 +125,8 @@ public sealed partial class MemoryDbContext
         FROM rules rule
         JOIN ancestors ancestor ON public.project_identity_key(rule.project_id) = ancestor.project_key
         WHERE (@tenant IS NULL OR (rule.tenant_id = @tenant AND (@owner IS NULL OR rule.owner_user_id = @owner)))
-          AND (rule.principal_id = @principal OR rule.principal_id = '*')
-          AND rule.right_key = ANY (@rights)
+          AND (public.project_identity_key(rule.principal_id) = @principalKey OR rule.principal_id = '*')
+          AND public.project_identity_key(rule.right_key) = ANY (@rightKeys)
         UNION ALL
         SELECT 'Revision', revision.project_id, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL,
                revision.topology_revision, revision.policy_revision, revision.grant_revision, revision.tag_revision
