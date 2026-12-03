@@ -339,6 +339,11 @@
 }
 
 @media (max-width: 1180px) {
+    .project-tree-page-body,
+    .project-tree-workspace {
+        grid-auto-rows: max-content;
+    }
+
     .project-tree-workspace {
         grid-template-columns: minmax(0, 1fr);
     }
