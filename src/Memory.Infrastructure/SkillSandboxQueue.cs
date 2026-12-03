@@ -80,7 +80,17 @@ public sealed class FileQueueSkillSandboxSelfTestRunner(IOptions<SkillSandboxOpt
                 await Task.Delay(Math.Clamp(options.PollIntervalMilliseconds, 25, 1000), timeout.Token);
             }
 
-            var receipt = JsonSerializer.Deserialize<SkillSandboxQueueReceipt>(await File.ReadAllTextAsync(resultPath, timeout.Token), JsonOptions)
+            timeout.Token.ThrowIfCancellationRequested();
+            // The new name may be visible on Windows while the publisher still holds DELETE access.
+            using var resultStream = File.Open(resultPath, new FileStreamOptions
+            {
+                Mode = FileMode.Open,
+                Access = FileAccess.Read,
+                Share = FileShare.Read | FileShare.Delete,
+                Options = FileOptions.Asynchronous | FileOptions.SequentialScan
+            });
+            using var resultReader = new StreamReader(resultStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            var receipt = JsonSerializer.Deserialize<SkillSandboxQueueReceipt>(await resultReader.ReadToEndAsync(timeout.Token), JsonOptions)
                 ?? throw new InvalidOperationException("Sandbox returned an empty receipt.");
             if (!SkillSandboxQueueProtocol.Verify(receipt, options.ReceiptKey) ||
                 !string.Equals(receipt.ContractVersion, SkillSandboxContract.Version, StringComparison.Ordinal) ||
