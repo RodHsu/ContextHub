@@ -67,9 +67,11 @@ public sealed class ManagedFileDisasterRecoveryTests
             const string v1Archive = "/tmp/contexthub-dr-v1.dump";
             const string v2Archive = "/tmp/contexthub-dr-v2.dump";
             await BackupAsync(postgres, v1Archive);
+            var v1ArchiveDigest = await ArchiveDigestAsync(postgres, v1Archive);
 
             var ciphertext = CaptureCiphertext(sourceStorage);
             ciphertext.Should().HaveCount(3);
+            var backedUpDigests = ciphertext.Select(chunk => chunk.Digest).ToArray();
             RestoreCiphertext(ciphertextFirstStorage, ciphertext);
             await using (var emptyMetadata = OpenDatabase(recoveryConnection))
             {
@@ -109,15 +111,33 @@ public sealed class ManagedFileDisasterRecoveryTests
                 await rotator.RewrapObjectKeyAsync(file.ObjectId, CancellationToken.None);
             }
             await AssertMetadataAsync(sourceConnection, file, RotatedKey);
-            CaptureCiphertext(sourceStorage).Select(chunk => chunk.Digest).Should().Equal(ciphertext.Select(chunk => chunk.Digest));
+            CaptureCiphertext(sourceStorage).Select(chunk => chunk.Digest).Should().Equal(backedUpDigests);
             await BackupAsync(postgres, v2Archive);
+            var v2ArchiveDigest = await ArchiveDigestAsync(postgres, v2Archive);
 
             await RestoreMetadataAsync(postgres, v2Archive);
             await AssertMetadataAsync(recoveryConnection, file, RotatedKey);
             var rotatedRequest = await OpenReadAsync(recoveryConnection, metadataFirstStorage, file, v1Only);
             await AssertRejectedReadAsync<CryptographicException>(recoveryConnection, metadataFirstStorage, file, v1Only,
                 rotatedRequest, "*does not contain the required key version*");
+
+            // Change the first restored chunk only, so a full read must fail before writing any plaintext.
+            var originalChunk = ciphertext[0];
+            var damagedBytes = originalChunk.Contents.ToArray();
+            damagedBytes[0] ^= 0x01;
+            RestoreCiphertext(metadataFirstStorage, [originalChunk with { Contents = damagedBytes }]);
+            CaptureCiphertext(metadataFirstStorage).Select(chunk => chunk.Digest)
+                .Should().Equal([Digest(damagedBytes), .. backedUpDigests.Skip(1)]);
+            var priorDownloadSuccesses = await CountSuccessfulDownloadEventsAsync(recoveryConnection, file);
+            await AssertRejectedReadAsync<ManagedObjectContentIntegrityException>(recoveryConnection, metadataFirstStorage, file, v2Only,
+                rotatedRequest, "*content failed integrity validation*");
+            (await CountSuccessfulDownloadEventsAsync(recoveryConnection, file)).Should().Be(priorDownloadSuccesses);
+
+            RestoreCiphertext(metadataFirstStorage, [originalChunk]);
+            CaptureCiphertext(metadataFirstStorage).Select(chunk => chunk.Digest).Should().Equal(backedUpDigests);
             await AssertReadAsync(recoveryConnection, metadataFirstStorage, file, v2Only, rotatedRequest, originalDigest);
+            CaptureCiphertext(sourceStorage).Select(chunk => chunk.Digest).Should().Equal(backedUpDigests);
+            ciphertext.Select(chunk => chunk.Digest).Should().Equal(backedUpDigests);
 
             // Restore the earlier metadata into the same recovery database without rewriting the recovered ciphertext.
             await RestoreMetadataAsync(postgres, v1Archive);
@@ -126,7 +146,9 @@ public sealed class ManagedFileDisasterRecoveryTests
             await AssertRejectedReadAsync<CryptographicException>(recoveryConnection, metadataFirstStorage, file, v2Only,
                 rolledBackRequest, "*does not contain the required key version*");
             await AssertReadAsync(recoveryConnection, metadataFirstStorage, file, v1Only, rolledBackRequest, originalDigest);
-            CaptureCiphertext(metadataFirstStorage).Select(chunk => chunk.Digest).Should().Equal(ciphertext.Select(chunk => chunk.Digest));
+            CaptureCiphertext(metadataFirstStorage).Select(chunk => chunk.Digest).Should().Equal(backedUpDigests);
+            (await ArchiveDigestAsync(postgres, v1Archive)).Should().Be(v1ArchiveDigest);
+            (await ArchiveDigestAsync(postgres, v2Archive)).Should().Be(v2ArchiveDigest);
         }
         finally
         {
@@ -239,9 +261,25 @@ public sealed class ManagedFileDisasterRecoveryTests
         var session = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(item => item.Id == request.SessionId);
         session.Revision.Should().Be(request.ExpectedRevision + (transferred ? 1 : 0));
         session.UsedBytes.Should().Be(transferred ? request.Length : 0);
-        var receipted = await db.ManagedTransferOperationRecords.AnyAsync(item =>
-            item.SessionId == request.SessionId && item.RequestId == request.RequestId);
-        receipted.Should().Be(transferred);
+        var receipts = await db.ManagedTransferOperationRecords.AsNoTracking()
+            .Where(item => item.SessionId == request.SessionId).ToArrayAsync();
+        if (transferred)
+        {
+            var receipt = receipts.Should().ContainSingle().Subject;
+            receipt.RequestId.Should().Be(request.RequestId);
+            receipt.BytesTransferred.Should().Be(request.Length);
+        }
+        else
+        {
+            receipts.Should().BeEmpty();
+        }
+    }
+
+    private static async Task<int> CountSuccessfulDownloadEventsAsync(string connection, RestorableFile file)
+    {
+        await using var db = OpenDatabase(connection);
+        return await db.FileAccessEvents.CountAsync(item => item.FileVersionId == file.VersionId &&
+            item.Operation == FileOperation.Download && item.Allowed);
     }
 
     private static async Task AssertMetadataAsync(string connection, RestorableFile file, string keyId)
@@ -287,6 +325,15 @@ public sealed class ManagedFileDisasterRecoveryTests
 
     private static Task BackupAsync(PostgreSqlContainer postgres, string archive)
         => RunPostgresToolAsync(postgres, "pg_dump", "--no-password", "--username", PostgresUser, "--format=custom", "--file", archive, SourceDatabase);
+
+    private static async Task<string> ArchiveDigestAsync(PostgreSqlContainer postgres, string archive)
+    {
+        var result = await postgres.ExecAsync(["sha256sum", archive]);
+        result.ExitCode.Should().Be(0);
+        var digest = result.Stdout.Split(' ', 2)[0];
+        digest.Should().HaveLength(64).And.MatchRegex("^[0-9a-f]+$");
+        return digest;
+    }
 
     private static Task RestoreMetadataAsync(PostgreSqlContainer postgres, string archive)
         => RunPostgresToolAsync(postgres, "pg_restore", "--no-password", "--username", PostgresUser, "--clean", "--if-exists",
