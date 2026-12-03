@@ -2661,6 +2661,7 @@ public static class DependencyInjection
         services.AddScoped<IManagedFileInlineReadService, ManagedFileInlineReadService>();
         services.AddScoped<IManagedFileDeletionReconciler, ManagedFileDeletionReconciler>();
         services.AddScoped<IManagedFileProjectionReconciler, ManagedFileProjectionReconciler>();
+        services.AddScoped<ManagedFileScanPolicyReconciler>();
         services.AddScoped<ICanonicalTagGovernanceService, CanonicalTagGovernanceService>();
         services.AddScoped<ICanonicalTagBackgroundReconciler, CanonicalTagBackgroundReconciler>();
         services.AddSingleton<IHighAssuranceApprovalVerifier, DenyHighAssuranceApprovalVerifier>();
