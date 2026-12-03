@@ -82,6 +82,15 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromResult<ManagedFileAuditPage?>(null);
     Task<CanonicalTagRegistryPage?> GetCanonicalTagRegistryAsync(string projectId, string search, CanonicalTagStatus? status, int offset, int limit, CancellationToken cancellationToken)
         => Task.FromResult<CanonicalTagRegistryPage?>(null);
+    Task<CanonicalTagRegistryPage?> GetBoundCanonicalTagRegistryAsync(string projectId, string search, CanonicalTagStatus? status,
+        int offset, int limit, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<CanonicalTagRegistryPage?>(new NotSupportedException());
+    Task<CanonicalTagLifecyclePreviewResult?> PreviewCanonicalTagLifecycleAsync(string projectId, Guid definitionId, long expectedRevision,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<CanonicalTagLifecyclePreviewResult?>(new NotSupportedException());
+    Task<CanonicalTagLifecycleResult> ApplyCanonicalTagLifecycleAsync(string projectId, CanonicalTagLifecycleRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<CanonicalTagLifecycleResult>(new NotSupportedException());
     Task<IReadOnlyList<CanonicalTagQualityWindow>?> GetCanonicalTagQualityAsync(string projectId, int days, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<CanonicalTagQualityWindow>?>(null);
     Task<CanonicalTagMergePreview?> GetCanonicalTagMergePreviewAsync(string projectId, Guid sourceId, Guid targetId, CancellationToken cancellationToken)
@@ -629,15 +638,45 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
     public Task<CanonicalTagRegistryPage?> GetCanonicalTagRegistryAsync(
         string projectId, string search, CanonicalTagStatus? status, int offset, int limit, CancellationToken cancellationToken)
-        => GetOptionalTelemetryAsync<CanonicalTagRegistryPage>(QueryHelpers.AddQueryString(
-            $"/api/canonical-tags/{Uri.EscapeDataString(projectId.Trim())}/registry",
+        => GetOptionalTelemetryAsync<CanonicalTagRegistryPage>(CanonicalTagRegistryUrl(
+            $"/api/canonical-tags/{Uri.EscapeDataString(projectId.Trim())}/registry", null, search, status, offset, limit), cancellationToken);
+
+    public Task<CanonicalTagRegistryPage?> GetBoundCanonicalTagRegistryAsync(string projectId, string search, CanonicalTagStatus? status,
+        int offset, int limit, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<CanonicalTagRegistryPage>(CanonicalTagRegistryUrl(
+            "/api/canonical-tags/registry", projectId.Trim(), search, status, offset, limit),
+            account, cancellationToken, FailureStatus.Direct);
+
+    public Task<CanonicalTagLifecyclePreviewResult?> PreviewCanonicalTagLifecycleAsync(string projectId, Guid definitionId, long expectedRevision,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<CanonicalTagLifecyclePreviewResult>(QueryHelpers.AddQueryString(
+            "/api/canonical-tags/lifecycle-preview", new Dictionary<string, string?>
+            {
+                ["projectId"] = projectId.Trim(),
+                ["definitionId"] = definitionId.ToString("D"),
+                ["expectedRevision"] = expectedRevision.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            }), account, cancellationToken, FailureStatus.Direct);
+
+    public Task<CanonicalTagLifecycleResult> ApplyCanonicalTagLifecycleAsync(string projectId, CanonicalTagLifecycleRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<CanonicalTagLifecycleRequest, CanonicalTagLifecycleResult>(
+            QueryHelpers.AddQueryString("/api/canonical-tags/lifecycle", new Dictionary<string, string?>
+            {
+                ["projectId"] = projectId.Trim(),
+                ["includeReceipt"] = "true"
+            }), request, account, cancellationToken);
+
+    private static string CanonicalTagRegistryUrl(string path, string? projectId, string search, CanonicalTagStatus? status, int offset, int limit)
+        => QueryHelpers.AddQueryString(
+            path,
             new Dictionary<string, string?>
             {
+                ["projectId"] = projectId,
                 ["search"] = search,
                 ["status"] = status?.ToString(),
                 ["offset"] = offset.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ["limit"] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture)
-            }), cancellationToken);
+            });
 
     public Task<IReadOnlyList<CanonicalTagQualityWindow>?> GetCanonicalTagQualityAsync(string projectId, int days, CancellationToken cancellationToken)
     {

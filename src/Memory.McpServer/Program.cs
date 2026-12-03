@@ -2628,13 +2628,21 @@ sshCertificates.MapPost("/{certificateLeaseId:guid}/revoke", async (Guid certifi
 
 var canonicalTags = app.MapGroup("/api/canonical-tags");
 canonicalTags.RequireAuthIfEnabled(requireAuthentication);
-canonicalTags.MapGet("/{projectId}/registry", async (string projectId, string? search, CanonicalTagStatus? status,
-    int? offset, int? limit, ICanonicalTagGovernanceService service, HttpContext context) =>
+canonicalTags.MapGet("/{projectId}/registry", ListCanonicalTagsAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
+canonicalTags.MapGet("/registry", ListCanonicalTagsAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
+
+static async Task<IResult> ListCanonicalTagsAsync(string? projectId, string? search, CanonicalTagStatus? status,
+    int? offset, int? limit, ICanonicalTagGovernanceService service, HttpContext context)
 {
     context.Response.Headers.CacheControl = "no-store";
+    if (!HasExplicitCanonicalTagProject(projectId, context))
+        return Results.BadRequest(new { code = "InvalidCanonicalTagRegistryQuery" });
+
     try
     {
-        return Results.Ok(await service.ListAsync(projectId, search, status, offset ?? 0, limit ?? 25, context.RequestAborted));
+        return Results.Ok(await service.ListAsync(projectId!, search, status, offset ?? 0, limit ?? 25, context.RequestAborted));
     }
     catch (UnauthorizedAccessException)
     {
@@ -2644,7 +2652,12 @@ canonicalTags.MapGet("/{projectId}/registry", async (string projectId, string? s
     {
         return Results.BadRequest(new { code = "InvalidCanonicalTagRegistryQuery" });
     }
-}).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
+}
+
+static bool HasExplicitCanonicalTagProject(string? projectId, HttpContext context)
+    => !string.IsNullOrWhiteSpace(projectId) &&
+        (context.Request.RouteValues.ContainsKey("projectId") || context.Request.Query["projectId"].Count == 1);
+
 canonicalTags.MapPost("/telemetry", async (RecordTagTelemetryRequest request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
 {
     await service.RecordAsync(request, cancellationToken);
@@ -2703,11 +2716,67 @@ canonicalTags.MapPost("/{projectId}/merge/confirm", async (string projectId, Con
 canonicalTags.MapPost("/{projectId}/split-preview", async (string projectId, CanonicalTagSplitBody request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.PreviewSplitAsync(projectId, request.SourceId, request.CandidateResourceIds, cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
-canonicalTags.MapPost("/{projectId}/lifecycle", async (string projectId, CanonicalTagLifecycleRequest request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
+canonicalTags.MapGet("/lifecycle-preview", PreviewCanonicalTagLifecycleAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+canonicalTags.MapPost("/{projectId}/lifecycle", ApplyCanonicalTagLifecycleAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+canonicalTags.MapPost("/lifecycle", ApplyCanonicalTagLifecycleAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+
+static Task<IResult> PreviewCanonicalTagLifecycleAsync(string? projectId, ICanonicalTagGovernanceService service, HttpContext context)
 {
-    await service.ApplyLifecycleAsync(projectId, request, cancellationToken);
-    return Results.NoContent();
-}).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+    context.Response.Headers.CacheControl = "no-store";
+    var definitionParameter = context.Request.Query["definitionId"];
+    var revisionParameter = context.Request.Query["expectedRevision"];
+    if (!HasExplicitCanonicalTagProject(projectId, context) ||
+        definitionParameter.Count != 1 || !Guid.TryParse(definitionParameter[0], out var definitionId) ||
+        revisionParameter.Count != 1 || !long.TryParse(revisionParameter[0], System.Globalization.CultureInfo.InvariantCulture, out var expectedRevision))
+        return Task.FromResult(Results.BadRequest(new { code = "InvalidCanonicalTagLifecycle" }));
+
+    return ExecuteCanonicalTagLifecycleAsync(async () =>
+        Results.Ok(await service.PreviewLifecycleAsync(projectId!, definitionId, expectedRevision, context.RequestAborted)));
+}
+
+static Task<IResult> ApplyCanonicalTagLifecycleAsync(string? projectId, CanonicalTagLifecycleRequest request,
+    ICanonicalTagGovernanceService service, HttpContext context)
+{
+    context.Response.Headers.CacheControl = "no-store";
+    var includeReceipt = false;
+    var receiptParameter = context.Request.Query["includeReceipt"];
+    if (!HasExplicitCanonicalTagProject(projectId, context) || receiptParameter.Count > 1 ||
+        (receiptParameter.Count == 1 && !bool.TryParse(receiptParameter[0], out includeReceipt)))
+        return Task.FromResult(Results.BadRequest(new { code = "InvalidCanonicalTagLifecycle" }));
+
+    return ExecuteCanonicalTagLifecycleAsync(async () =>
+    {
+        var result = await service.ApplyLifecycleAsync(projectId!, request, context.RequestAborted);
+        return includeReceipt ? Results.Ok(result) : Results.NoContent();
+    });
+}
+
+static async Task<IResult> ExecuteCanonicalTagLifecycleAsync(Func<Task<IResult>> operation)
+{
+    try
+    {
+        return await operation();
+    }
+    catch (ArgumentException)
+    {
+        return Results.BadRequest(new { code = "InvalidCanonicalTagLifecycle" });
+    }
+    catch (UnauthorizedAccessException)
+    {
+        return Results.NotFound();
+    }
+    catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+    {
+        return Results.Conflict(new { code = SafeEditConflictCodes.StaleReadVersion });
+    }
+    catch (CanonicalTagLifecycleConflictException conflict)
+    {
+        return Results.Conflict(new { code = conflict.Code });
+    }
+}
 
 var storage = app.MapGroup("/api/storage");
 storage.RequireAuthIfEnabled(requireAuthentication);
