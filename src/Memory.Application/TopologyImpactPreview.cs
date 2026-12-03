@@ -100,7 +100,7 @@ internal static class TopologyImpactPreview
         return new(request.ParentProjectId, request.ChildProjectId, request.Dimension, request.ExpectedRevision, decisions);
     }
 
-    private static void EnsureGraphBudget(string root, IReadOnlyList<AuthorizationTopologyEdge> edges, CancellationToken cancellationToken)
+    internal static void EnsureGraphBudget(string root, IReadOnlyList<AuthorizationTopologyEdge> edges, CancellationToken cancellationToken)
     {
         var parents = edges.Where(edge => edge.AuthorizationInheritable)
             .ToLookup(edge => edge.ChildProjectId, edge => edge.ParentProjectId, ProjectContext.IdentityComparer);
