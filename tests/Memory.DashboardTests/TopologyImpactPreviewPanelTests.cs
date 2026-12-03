@@ -8,6 +8,7 @@ using Memory.Dashboard.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -168,7 +169,10 @@ public sealed class TopologyImpactPreviewPanelTests
         var effective = await client.GetCurrentProjectRightsAsync("Project/Child", ["read", "write"], account, default);
         handler.LastAccount.Should().Be(account);
         handler.LastUri!.AbsolutePath.Should().Be("/api/projects/hierarchy/effective-rights/current");
-        handler.LastUri.Query.Should().Contain("projectId=Project%2FChild").And.Contain("rights=read%2Cwrite").And.NotContain("principalId");
+        handler.LastUri.Query.Should().Contain("projectId=Project%2FChild");
+        var query = QueryHelpers.ParseQuery(handler.LastUri.Query);
+        query.Keys.Should().BeEquivalentTo("projectId", "rights");
+        query["rights"].ToString().Should().Be("read,write");
         effective!.PrincipalId.Should().Be(account.UserId.ToString("D"));
     }
 
