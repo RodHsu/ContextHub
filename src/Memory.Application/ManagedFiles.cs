@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -1375,12 +1376,19 @@ public interface IManagedFileDeletionReconciler
 
 public interface IManagedFileProjectionReconciler
 {
-    Task<int> RunAsync(CancellationToken cancellationToken);
+    Task<ManagedFileProjectionReconciliationResult> RunAsync(CancellationToken cancellationToken);
+}
+
+public sealed record ManagedFileProjectionReconciliationResult(int Repaired, int Deferred, int Failed)
+{
+    public bool IsComplete => Deferred == 0 && Failed == 0;
 }
 
 public sealed class ManagedFileProjectionReconciler(IApplicationDbContext dbContext, IClock clock) : IManagedFileProjectionReconciler
 {
-    public async Task<int> RunAsync(CancellationToken cancellationToken)
+    private const int ProjectionPageSize = 64;
+
+    public async Task<ManagedFileProjectionReconciliationResult> RunAsync(CancellationToken cancellationToken)
     {
         var stale = from projection in dbContext.FileSearchProjections.AsNoTracking()
                     join version in dbContext.FileVersions.AsNoTracking() on projection.FileVersionId equals version.Id
@@ -1393,34 +1401,68 @@ public sealed class ManagedFileProjectionReconciler(IApplicationDbContext dbCont
                           (projection.InvalidatedAt == null) != searchEnabled || (!searchEnabled && projection.RedactedText != string.Empty)
                     select new { Projection = projection, version.Classification, version.ClassificationRevision, SearchEnabled = searchEnabled, EmbeddingEnabled = embeddingEnabled };
 
-        var candidates = await stale.Select(row => row.Projection.FileVersionId).ToArrayAsync(cancellationToken);
-        var repaired = 0;
-        foreach (var versionId in candidates)
-        {
-            repaired += await dbContext.ExecuteInTransactionAsync(async ct =>
-            {
-                await dbContext.AcquireTransactionLockAsync($"file-security:{versionId}", ct);
-                var row = await stale.SingleOrDefaultAsync(value => value.Projection.FileVersionId == versionId, ct);
-                if (row is null) return 0;
+        var staleIds = stale.Select(row => row.Projection.FileVersionId);
+        var upper = await staleIds.OrderByDescending(id => id).Select(id => (Guid?)id).FirstOrDefaultAsync(cancellationToken);
+        if (upper is not Guid lastId) return new(0, 0, 0);
 
-                var projection = row.Projection;
-                var now = clock.UtcNow;
-                var text = row.SearchEnabled && projection.ContentSearchEnabled && projection.InvalidatedAt is null &&
-                    projection.Classification == row.Classification &&
-                    projection.ClassificationRevision == row.ClassificationRevision ? projection.RedactedText : string.Empty;
-                DateTimeOffset? invalidatedAt = row.SearchEnabled ? null : projection.InvalidatedAt ?? now;
-                return await dbContext.FileSearchProjections.Where(value => value.FileVersionId == versionId)
-                    .ExecuteUpdateAsync(update => update
-                        .SetProperty(value => value.Classification, row.Classification)
-                        .SetProperty(value => value.ClassificationRevision, row.ClassificationRevision)
-                        .SetProperty(value => value.ContentSearchEnabled, row.SearchEnabled)
-                        .SetProperty(value => value.EmbeddingEnabled, row.EmbeddingEnabled)
-                        .SetProperty(value => value.RedactedText, text)
-                        .SetProperty(value => value.InvalidatedAt, invalidatedAt)
-                        .SetProperty(value => value.UpdatedAt, now), ct);
-            }, cancellationToken);
+        var candidates = staleIds.Where(id => id.CompareTo(lastId) <= 0);
+        Guid? cursor = null;
+        var repaired = 0;
+        var deferred = 0;
+        var failed = 0;
+        while (true)
+        {
+            var remaining = cursor is Guid after ? candidates.Where(id => id.CompareTo(after) > 0) : candidates;
+            var page = await remaining.OrderBy(id => id).Take(ProjectionPageSize).ToArrayAsync(cancellationToken);
+            foreach (var versionId in page)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    var outcome = await RepairAsync(versionId);
+                    if (outcome.HasValue) repaired += outcome.Value;
+                    else deferred++;
+                }
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
+                    exception is DbException or DbUpdateException or TimeoutException)
+                {
+                    // A failed repair has no confirmed commit; the next sweep checks the persisted state.
+                    failed++;
+                }
+            }
+
+            if (page.Length < ProjectionPageSize) return new(repaired, deferred, failed);
+            cursor = page[^1];
         }
-        return repaired;
+
+        async Task<int?> RepairAsync(Guid versionId)
+        {
+            await using var transaction = await dbContext.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            if (!transaction.OwnsTransaction)
+                throw new InvalidOperationException("File projection repair requires an independent transaction.");
+
+            if (!await dbContext.TryAcquireTransactionLockAsync($"file-security:{versionId}", cancellationToken)) return null;
+            var row = await stale.SingleOrDefaultAsync(value => value.Projection.FileVersionId == versionId, cancellationToken);
+            if (row is null) return 0;
+
+            var projection = row.Projection;
+            var now = clock.UtcNow;
+            var text = row.SearchEnabled && projection.ContentSearchEnabled && projection.InvalidatedAt is null &&
+                projection.Classification == row.Classification &&
+                projection.ClassificationRevision == row.ClassificationRevision ? projection.RedactedText : string.Empty;
+            DateTimeOffset? invalidatedAt = row.SearchEnabled ? null : projection.InvalidatedAt ?? now;
+            var updated = await dbContext.FileSearchProjections.Where(value => value.FileVersionId == versionId)
+                .ExecuteUpdateAsync(update => update
+                    .SetProperty(value => value.Classification, row.Classification)
+                    .SetProperty(value => value.ClassificationRevision, row.ClassificationRevision)
+                    .SetProperty(value => value.ContentSearchEnabled, row.SearchEnabled)
+                    .SetProperty(value => value.EmbeddingEnabled, row.EmbeddingEnabled)
+                    .SetProperty(value => value.RedactedText, text)
+                    .SetProperty(value => value.InvalidatedAt, invalidatedAt)
+                    .SetProperty(value => value.UpdatedAt, now), cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return updated;
+        }
     }
 }
 

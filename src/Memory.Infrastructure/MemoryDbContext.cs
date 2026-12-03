@@ -330,6 +330,16 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
         }
     }
 
+    public Task<bool> TryAcquireTransactionLockAsync(string lockKey, CancellationToken cancellationToken = default)
+    {
+        if (!Database.IsNpgsql() || Database.CurrentTransaction?.GetDbTransaction().IsolationLevel != IsolationLevel.ReadCommitted)
+            throw new InvalidOperationException("A PostgreSQL read committed transaction is required for a non-blocking transaction lock.");
+
+        return Database.SqlQuery<bool>($"""
+            SELECT pg_try_advisory_xact_lock(hashtextextended({lockKey}, 0)) AS "Value"
+            """).SingleAsync(cancellationToken);
+    }
+
     public async Task AcquireSharedTransactionLockAsync(string lockKey, CancellationToken cancellationToken = default)
     {
         if (!Database.IsNpgsql() || Database.CurrentTransaction?.GetDbTransaction().IsolationLevel != IsolationLevel.ReadCommitted)

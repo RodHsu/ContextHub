@@ -14,6 +14,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Npgsql;
 
 namespace Memory.IntegrationTests;
 
@@ -583,7 +584,7 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
             projection.ContentSearchEnabled.Should().BeFalse();
             projection.EmbeddingEnabled.Should().BeFalse();
             projection.InvalidatedAt.Should().NotBeNull();
-            (await reconciler.RunAsync(CancellationToken.None)).Should().Be(0);
+            (await reconciler.RunAsync(CancellationToken.None)).Should().Be(new ManagedFileProjectionReconciliationResult(0, 0, 0));
             foreach (var operation in operations)
             {
                 var stale = await DecideAsync(operation, "rescan-required");
@@ -611,7 +612,7 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
                 .ExecuteUpdateAsync(update => update.SetProperty(row => row.RedactedText, "untrusted-invalidated-text"));
             await db.FileVersions.Where(version => version.Id == versionId)
                 .ExecuteUpdateAsync(update => update.SetProperty(version => version.NeedsRescan, false));
-            (await reconciler.RunAsync(CancellationToken.None)).Should().Be(1);
+            (await reconciler.RunAsync(CancellationToken.None)).Should().Be(new ManagedFileProjectionReconciliationResult(1, 0, 0));
             var rebuilt = await db.FileSearchProjections.AsNoTracking().SingleAsync(row => row.FileVersionId == versionId);
             rebuilt.ContentSearchEnabled.Should().BeTrue();
             rebuilt.EmbeddingEnabled.Should().BeTrue();
@@ -635,7 +636,7 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
     }
 
     [DockerRequiredFact]
-    public async Task Projection_reconciliation_rechecks_authority_after_waiting_for_file_retirement()
+    public async Task Projection_reconciliation_defers_locked_file_and_rechecks_retirement_on_next_run()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = timeout.Token;
@@ -664,43 +665,169 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
                     .SetProperty(row => row.ClassificationRevision, ready.ClassificationRevision - 1)
                     .SetProperty(row => row.ContentSearchEnabled, false)
                     .SetProperty(row => row.EmbeddingEnabled, false)
+                    .SetProperty(row => row.RedactedText, "synthetic pre-retirement text")
                     .SetProperty(row => row.InvalidatedAt, now), ct);
             holderDb.ChangeTracker.Clear();
 
-            await workerDb.Database.OpenConnectionAsync(ct);
-            await holderDb.Database.OpenConnectionAsync(ct);
-            await using var transaction = await holderDb.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-            await holderDb.AcquireTransactionLockAsync($"file-security:{versionId}", ct);
-            await using var barrier = await PostgresAdvisoryLockBarrier.CreateAsync(transaction, holderDb.Database.GetDbConnection(),
-                workerDb.Database.GetDbConnection(), environment.PostgresConnectionString!, ct);
-            var repair = reconciler.RunAsync(ct);
-            try
+            await using (var transaction = await holderDb.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct))
             {
-                await barrier.WaitForWriterBlockedAsync(ct);
+                await holderDb.AcquireTransactionLockAsync($"file-security:{versionId}", ct);
+                (await reconciler.RunAsync(ct)).Should().Be(new ManagedFileProjectionReconciliationResult(0, 1, 0));
+                var deferred = await workerDb.FileSearchProjections.AsNoTracking().SingleAsync(row => row.FileVersionId == versionId, ct);
+                deferred.ClassificationRevision.Should().Be(ready.ClassificationRevision - 1);
+                deferred.RedactedText.Should().Be("synthetic pre-retirement text");
+
                 var deletion = await files.RequestDeleteAsync(new(created.FileId!.Value, "synthetic retirement", "projection-race"), ct);
                 deletion.State.Should().Be(FileDeletionState.PhysicalDeletePending);
                 await transaction.CommitAsync(ct);
-                await barrier.ReleaseHolderAsync(ct);
-                (await repair).Should().BeGreaterThanOrEqualTo(1);
-            }
-            finally
-            {
-                await barrier.ReleaseHolderAsync();
-                if (!repair.IsCompleted) await repair.WaitAsync(ct);
             }
 
+            (await reconciler.RunAsync(ct)).Should().Be(new ManagedFileProjectionReconciliationResult(1, 0, 0));
             var repaired = await workerDb.FileSearchProjections.AsNoTracking().SingleAsync(row => row.FileVersionId == versionId, ct);
             repaired.ClassificationRevision.Should().Be(ready.ClassificationRevision);
             repaired.ContentSearchEnabled.Should().BeFalse();
             repaired.EmbeddingEnabled.Should().BeFalse();
             repaired.RedactedText.Should().BeEmpty();
             repaired.InvalidatedAt.Should().NotBeNull();
-            (await reconciler.RunAsync(ct)).Should().Be(0);
+            (await reconciler.RunAsync(ct)).Should().Be(new ManagedFileProjectionReconciliationResult(0, 0, 0));
         }
         finally
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    [DockerRequiredFact]
+    public async Task Projection_reconciliation_repairs_later_pages_despite_a_lock_and_one_failed_write()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = timeout.Token;
+        const int versionCount = 67;
+        var factory = environment.GetFactory();
+        using var holder = factory.Services.CreateScope();
+        using var worker = factory.Services.CreateScope();
+        var services = holder.ServiceProvider;
+        var actor = UseBootstrapActor(services);
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var source = services.GetRequiredService<NpgsqlDataSource>();
+        var reconciler = worker.ServiceProvider.GetRequiredService<IManagedFileProjectionReconciler>();
+        var now = DateTimeOffset.UtcNow;
+        var prefix = Guid.NewGuid().ToString("N");
+        var project = $"projection-backlog-{prefix}";
+        var contentHash = Hash(project);
+        var asset = new FileAsset
+        {
+            TenantId = actor.TenantId,
+            OwnerUserId = actor.UserId,
+            ProjectId = project,
+            LogicalFileName = "backlog.txt",
+            NormalizedFileName = "backlog.txt",
+            State = FileAssetState.Active,
+            CreatedByActorId = actor.UserId!.Value.ToString("D"),
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        var managedObject = new ManagedObject
+        {
+            TenantId = actor.TenantId,
+            OwnerUserId = actor.UserId,
+            ProjectId = project,
+            StorageId = contentHash,
+            State = ManagedObjectState.Ready,
+            PlaintextSha256 = contentHash,
+            PlaintextLength = 1,
+            ChunkSize = 64 * 1024,
+            ChunkCount = 1,
+            KeyId = "projection-backlog-fixture",
+            WrappedDek = new byte[32],
+            WrapNonce = new byte[12],
+            WrapTag = new byte[16],
+            StagedUntil = now.AddHours(1),
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.FileAssets.Add(asset);
+        db.ManagedObjects.Add(managedObject);
+        var versionIds = Enumerable.Range(1, versionCount)
+            .Select(index => Guid.ParseExact($"{prefix[..20]}{index:x12}", "N")).ToArray();
+        db.FileVersions.AddRange(versionIds.Select((id, index) => new FileVersion
+        {
+            Id = id,
+            FileAssetId = asset.Id,
+            ManagedObjectId = managedObject.Id,
+            VersionNumber = index + 1,
+            ContentSha256 = contentHash,
+            ContentType = "text/plain",
+            DeduplicationScopeKey = Hash(id.ToString("N")),
+            Lifecycle = FileVersionLifecycle.Ready,
+            Classification = FileClassification.Normal,
+            ClassificationRevision = 2,
+            SearchProjectionAllowed = true,
+            EmbeddingAllowed = true,
+            NeedsRescan = true,
+            CreatedAt = now,
+            UpdatedAt = now
+        }));
+        await db.SaveChangesAsync(ct);
+        db.FileSearchProjections.AddRange(versionIds.Select(id => new FileSearchProjection
+        {
+            FileVersionId = id,
+            ProjectId = project,
+            Classification = FileClassification.Normal,
+            ClassificationRevision = 1,
+            ContentSearchEnabled = true,
+            EmbeddingEnabled = true,
+            RedactedText = "synthetic outdated search text",
+            UpdatedAt = now
+        }));
+        await db.SaveChangesAsync(ct);
+
+        var lockedId = versionIds[0];
+        var faultedId = versionIds[1];
+        var name = $"test_file_projection_failure_{Guid.NewGuid():N}";
+        await using (var setup = source.CreateCommand($$"""
+            CREATE FUNCTION public.{{name}}() RETURNS trigger LANGUAGE plpgsql AS $body$
+            BEGIN
+                RAISE EXCEPTION 'Synthetic file projection write failure';
+            END;
+            $body$;
+            CREATE TRIGGER {{name}} BEFORE UPDATE ON public.file_search_projections
+            FOR EACH ROW WHEN (NEW.file_version_id = '{{faultedId:D}}'::uuid) EXECUTE FUNCTION public.{{name}}();
+            """))
+        {
+            await setup.ExecuteNonQueryAsync(ct);
+        }
+
+        try
+        {
+            await using var heldLock = await db.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await db.AcquireTransactionLockAsync($"file-security:{lockedId}", ct);
+
+            var result = await reconciler.RunAsync(ct);
+            result.Should().Be(new ManagedFileProjectionReconciliationResult(versionCount - 2, 1, 1));
+            var projections = await db.FileSearchProjections.AsNoTracking().Where(row => row.ProjectId == project).ToArrayAsync(ct);
+            projections.Should().HaveCount(versionCount);
+            projections.Where(row => row.ClassificationRevision == 1).Select(row => row.FileVersionId)
+                .Should().BeEquivalentTo([lockedId, faultedId]);
+            projections.Where(row => row.FileVersionId != lockedId && row.FileVersionId != faultedId)
+                .Should().OnlyContain(row => row.ClassificationRevision == 2 && !row.ContentSearchEnabled &&
+                    !row.EmbeddingEnabled && row.InvalidatedAt.HasValue && row.RedactedText == string.Empty);
+            await heldLock.CommitAsync(ct);
+        }
+        finally
+        {
+            await using var cleanup = source.CreateCommand(
+                $"DROP TRIGGER IF EXISTS {name} ON public.file_search_projections; DROP FUNCTION IF EXISTS public.{name}();");
+            await cleanup.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+
+        using var recovery = factory.Services.CreateScope();
+        var resumed = recovery.ServiceProvider.GetRequiredService<IManagedFileProjectionReconciler>();
+        (await resumed.RunAsync(ct)).Should().Be(new ManagedFileProjectionReconciliationResult(2, 0, 0));
+        (await resumed.RunAsync(ct)).Should().Be(new ManagedFileProjectionReconciliationResult(0, 0, 0));
+        var recovered = await db.FileSearchProjections.AsNoTracking().Where(row => row.ProjectId == project).ToArrayAsync(ct);
+        recovered.Should().HaveCount(versionCount).And.OnlyContain(row => row.ClassificationRevision == 2 &&
+            !row.ContentSearchEnabled && !row.EmbeddingEnabled && row.InvalidatedAt.HasValue && row.RedactedText == string.Empty);
     }
 
     [DockerRequiredFact]
