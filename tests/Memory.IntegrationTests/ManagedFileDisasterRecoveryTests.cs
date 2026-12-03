@@ -263,15 +263,16 @@ public sealed class ManagedFileDisasterRecoveryTests
         session.UsedBytes.Should().Be(transferred ? request.Length : 0);
         var receipts = await db.ManagedTransferOperationRecords.AsNoTracking()
             .Where(item => item.SessionId == request.SessionId).ToArrayAsync();
+        receipts.Where(item => item.RequestId != request.RequestId).Should().ContainSingle()
+            .Which.BytesTransferred.Should().Be(0, "opening the session records an initialization receipt");
+        var rangeReceipts = receipts.Where(item => item.RequestId == request.RequestId);
         if (transferred)
         {
-            var receipt = receipts.Should().ContainSingle().Subject;
-            receipt.RequestId.Should().Be(request.RequestId);
-            receipt.BytesTransferred.Should().Be(request.Length);
+            rangeReceipts.Should().ContainSingle().Which.BytesTransferred.Should().Be(request.Length);
         }
         else
         {
-            receipts.Should().BeEmpty();
+            rangeReceipts.Should().BeEmpty();
         }
     }
 
