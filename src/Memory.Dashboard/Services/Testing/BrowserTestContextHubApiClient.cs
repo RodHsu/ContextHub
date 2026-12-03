@@ -10,7 +10,7 @@ using Microsoft.AspNetCore.WebUtilities;
 
 namespace Memory.Dashboard.Services.Testing;
 
-internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDashboardFileDownloadClient
+internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiClient, IDashboardFileDownloadClient
 {
     private readonly DashboardBrowserTestProfileAccessor _profileAccessor;
     private readonly NavigationManager _navigation;
