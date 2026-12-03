@@ -93,6 +93,9 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<CanonicalTagMergeConfirmationResult>(new NotSupportedException());
     Task<EffectiveRightsResult> GetEffectiveRightsAsync(string projectId, IReadOnlyList<string> rights, string? resourceType, string? resourceId, CancellationToken cancellationToken);
+    Task<EffectiveRightsResult?> GetCurrentProjectRightsAsync(string projectId, IReadOnlyList<string> rights,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<EffectiveRightsResult?>(null);
     Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(StepUpOperationClass operation, string purpose, string? resourceType, string? resourceId, CancellationToken cancellationToken);
     Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken);
@@ -694,6 +697,13 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
                 ["resourceType"] = resourceType,
                 ["resourceId"] = resourceId
             }), cancellationToken);
+
+    public Task<EffectiveRightsResult?> GetCurrentProjectRightsAsync(string projectId, IReadOnlyList<string> rights,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<EffectiveRightsResult>(QueryHelpers.AddQueryString(
+            "/api/projects/hierarchy/effective-rights/current",
+            new Dictionary<string, string?> { ["projectId"] = projectId, ["rights"] = string.Join(',', rights) }),
+            account, cancellationToken, FailureStatus.Direct);
 
     public Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(
         StepUpOperationClass operation,

@@ -42,6 +42,10 @@ The existing secret inventory returns metadata only. `/secrets` shows logical na
 
 `GET /api/projects/hierarchy/{projectId}/effective-rights` evaluates only the current authenticated principal. The caller cannot submit another principal identity. Rights are bounded, deduplicated, and evaluated through the existing Foundation authority.
 
+To inspect current effective rights from the Project Tree, select a regular project, open **權限繼承影響預覽**, enter the rights to check, and select **讀取目前權限**. The result shows allowed and denied rights with the decision tier, explanation, and authority revisions. It is available for projects without visible inherited edges.
+
+The panel uses `GET /api/projects/hierarchy/effective-rights/current?projectId=...&rights=...` with an authenticated account and `memory:read`. Supply one explicit project and up to eight distinct comma-separated rights. Encode the project ID in the query string, including any slash in its name. The server resolves the signed-in principal and the existing Foundation authority, and returns `Cache-Control: no-store`.
+
 ## Destructive cleanup and capability coverage
 
 | Candidate duplicate or legacy surface | Coverage proof | Wave 6B action | Rationale |
