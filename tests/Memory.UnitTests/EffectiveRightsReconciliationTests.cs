@@ -4,6 +4,7 @@ using Memory.Infrastructure;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Memory.UnitTests;
 
@@ -134,6 +135,31 @@ public sealed class EffectiveRightsReconciliationTests
     {
         var cache = new EffectiveRightsEvaluator();
         (await cache.ReconcileCacheBatchAsync((_, _) => throw new InvalidOperationException(), default)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Reconciliation_records_idle_and_failed_batches_but_not_host_shutdown()
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var cache = new EffectiveRightsEvaluator();
+        var metrics = new CacheMetricsBuffer(TimeProvider.System);
+        using var reconciler = new EffectiveRightsReconciliationHostedService(cache,
+            services.GetRequiredService<IServiceScopeFactory>(), TimeProvider.System, metrics, NullLogger<EffectiveRightsReconciliationHostedService>.Instance);
+
+        await reconciler.ReconcileAsync(default);
+        var request = Request("Project-A");
+        var before = cache.Evaluate(request);
+        await FluentActions.Awaiting(() => reconciler.ReconcileAsync(default)).Should().ThrowAsync<InvalidOperationException>();
+        cache.Evaluate(request).Should().BeSameAs(before);
+
+        await FluentActions.Awaiting(() => reconciler.ReconcileAsync(new CancellationToken(canceled: true)))
+            .Should().ThrowAsync<OperationCanceledException>();
+
+        var rows = metrics.Snapshot();
+        rows.Should().OnlyContain(row => row.Kind == CacheMetricKinds.EffectiveRightsReconciliation && row.TrafficClass == "application");
+        rows.Sum(row => row.Bypasses).Should().Be(1);
+        rows.Sum(row => row.Errors).Should().Be(1);
+        rows.Sum(row => row.Observations).Should().Be(0);
     }
 
     [Theory]

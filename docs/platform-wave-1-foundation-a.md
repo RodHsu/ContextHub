@@ -28,6 +28,8 @@ Both endpoints require `memory:read` and `memory:write`, parent read access, and
 
 `ProjectSecurityRevision` separates topology, policy, explicit-grant, and tag revisions. Effective-right cache keys contain the complete revision vector. Mutators must perform expected-revision checks, increment only the affected revision, then precisely invalidate affected project keys. Request-time evaluation rejects invalid revision values and cycles. Each API, ChatGPT gateway, and worker replica checks up to 64 local cache entries per minute against the same PostgreSQL revision authority. The check evicts outdated entries within their original authority scope. Request-time reads remain authoritative.
 
+The administrator cache monitoring panel reports successful authority reads, failed batches, and skips for empty local caches. These counters use the existing complete-minute monitoring window and process boot records. A skip performs no database query, and host shutdown cancellation does not count as a failure. The series contains no project or principal identifiers. Missing samples leave reconciliation activity unknown for that interval.
+
 ## Canonical tag base
 
 The persisted base consists of `CanonicalTagDefinition`, `CanonicalTagAlias`, `CanonicalTagRelation`, `CanonicalTagBinding`, and `CanonicalTagSuggestion`.
