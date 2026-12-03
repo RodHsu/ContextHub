@@ -324,6 +324,169 @@ public sealed class SkillsAndAgentExecutionReadEndpointTests(ContainerTestEnviro
     }
 
     [DockerRequiredFact]
+    public async Task Scoped_skill_version_changes_recheck_parallel_defaults_and_revoke_materialization_with_fallback()
+    {
+        var factory = environment.GetFactory();
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var security = scope.ServiceProvider.GetRequiredService<ITenantSecurityService>();
+        var owner = await db.TenantUsers.SingleAsync(candidate => candidate.Username == "contract-test-admin");
+        var fixture = Guid.NewGuid().ToString("N");
+        var now = DateTimeOffset.UtcNow;
+        var member = new TenantUser
+        {
+            TenantId = owner.TenantId,
+            Username = $"skill-lifecycle-{fixture}",
+            DisplayName = "Synthetic skill publisher",
+            Email = $"{fixture}@example.test",
+            PasswordHash = "synthetic-only",
+            Status = TenantUserStatus.Active,
+            Role = TenantUserRole.Member,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.TenantUsers.Add(member);
+        await db.SaveChangesAsync();
+        using var publisher = await AuthorizedClientAsync(SecurityScopes.SkillsRead, SecurityScopes.SkillsManage, SecurityScopes.SkillsPublish);
+        using var reviewer = await AuthorizedClientAsync(SecurityScopes.SkillsRead, SecurityScopes.SkillsSecurity);
+        var stableKey = $"lifecycle-{fixture}";
+        var name = $"Version change fixture {fixture}";
+        const string description = "Documentation-only fixture for exact scoped version changes.";
+
+        var first = await PublishFixtureAsync("1.0.0");
+        var second = await PublishFixtureAsync("2.0.0");
+        var third = await PublishFixtureAsync("3.0.0");
+        var skillPath = $"/api/skills/{first.SkillId:D}";
+        var defaultPath = $"{skillPath}/default";
+        var before = (await publisher.GetFromJsonAsync<SkillSummaryResult>(skillPath))!;
+        before.DefaultVersionId.Should().Be(first.Id);
+
+        var selectSecond = new SkillDefaultVersionRequest(before.Id, second.Id, before.MetadataVersion, $"default-second-{fixture}", second.ContentHash);
+        var selectThird = selectSecond with { SkillVersionId = third.Id, ExpectedContentHash = third.ContentHash, IdempotencyKey = $"default-third-{fixture}" };
+        await CheckAsync(publisher.PutAsJsonAsync(defaultPath, selectSecond with { ExpectedContentHash = "not-a-sha" }),
+            HttpStatusCode.BadRequest, "InvalidSkillVersionChangeRequest");
+        await CheckAsync(publisher.PutAsJsonAsync(defaultPath, selectSecond with { ExpectedContentHash = first.ContentHash }),
+            HttpStatusCode.Conflict, "SkillVersionChangeConflict");
+        await CheckAsync(reviewer.PutAsJsonAsync(defaultPath, selectSecond), HttpStatusCode.Forbidden);
+
+        var competing = await Task.WhenAll(publisher.PutAsJsonAsync(defaultPath, selectSecond), publisher.PutAsJsonAsync(defaultPath, selectThird));
+        using var write = competing.Single(response => response.IsSuccessStatusCode);
+        using var stale = competing.Single(response => response.StatusCode == HttpStatusCode.Conflict);
+        await CheckProblemAsync(stale, "SkillVersionChangeConflict");
+        var winner = (await write.Content.ReadFromJsonAsync<SkillSummaryResult>())!;
+        winner.MetadataVersion.Should().Be(before.MetadataVersion + 1);
+        var selected = winner.DefaultVersionId == second.Id ? second : third;
+        var fallback = selected.Id == second.Id ? third : second;
+        var selectedRequest = selected.Id == second.Id ? selectSecond : selectThird;
+        await CheckAsync(publisher.PutAsJsonAsync(defaultPath, selectedRequest), HttpStatusCode.Conflict, "SkillVersionChangeAlreadyAchieved");
+
+        var generation = await db.SkillSearchGenerations.SingleAsync(item => item.TenantId == member.TenantId &&
+            item.Status == SkillSearchGenerationStatus.Active);
+        var resolution = new SkillResolution
+        {
+            TenantId = member.TenantId,
+            OwnerUserId = member.Id,
+            ExecutionId = Guid.NewGuid(),
+            ProjectId = "synthetic-skills",
+            RepositoryId = "synthetic-repository",
+            AgentType = "synthetic-agent",
+            Round = 1,
+            MaxSearchRounds = 1,
+            MaxSelectedSkills = 1,
+            QueryHash = new string('1', 64),
+            Status = SkillResolutionStatus.Selected,
+            SearchGenerationId = generation.Id,
+            IdempotencyKey = $"synthetic-resolution-{fixture}",
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.SkillResolutions.Add(resolution);
+        await db.SaveChangesAsync();
+        var materialization = new SkillMaterialization
+        {
+            TenantId = member.TenantId,
+            OwnerUserId = member.Id,
+            ExecutionId = resolution.ExecutionId,
+            ResolutionId = resolution.Id,
+            SkillVersionId = selected.Id,
+            ContentHash = selected.ContentHash,
+            RelativePath = "synthetic-not-materialized",
+            Status = SkillMaterializationStatus.Active,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.SkillMaterializations.Add(materialization);
+        await db.SaveChangesAsync();
+
+        var target = new SkillVersionChangeTarget(winner.Id, selected.ContentHash, SkillLifecycleStatus.Published,
+            winner.MetadataVersion, selected.Id);
+        var lifecyclePath = $"/api/skills/versions/{selected.Id:D}/lifecycle";
+        var revoke = new SkillLifecycleRequest(selected.Id, SkillLifecycleStatus.Revoked, "Synthetic lifecycle review",
+            $"revoke-{fixture}", target);
+        await CheckAsync(publisher.PostAsJsonAsync(lifecyclePath, revoke), HttpStatusCode.Forbidden);
+        await CheckAsync(reviewer.PostAsJsonAsync(lifecyclePath, revoke with { Target = target with { DefaultVersionId = first.Id } }),
+            HttpStatusCode.Conflict, "SkillVersionChangeConflict");
+        await CheckAsync(reviewer.PostAsJsonAsync(lifecyclePath, revoke with { Target = target with { MetadataVersion = before.MetadataVersion } }),
+            HttpStatusCode.Conflict, "SkillVersionChangeConflict");
+
+        using var revokedResponse = await reviewer.PostAsJsonAsync(lifecyclePath, revoke);
+        revokedResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        revokedResponse.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var revoked = (await revokedResponse.Content.ReadFromJsonAsync<SkillVersionSummaryResult>())!;
+        revoked.Status.Should().Be(SkillLifecycleStatus.Revoked);
+        revoked.ContentHash.Should().Be(selected.ContentHash);
+        await CheckAsync(reviewer.PostAsJsonAsync(lifecyclePath, revoke), HttpStatusCode.Conflict, "SkillVersionChangeAlreadyAchieved");
+
+        using var observed = await publisher.GetAsync(skillPath);
+        observed.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var final = (await observed.Content.ReadFromJsonAsync<SkillSummaryResult>())!;
+        final.DefaultVersionId.Should().Be(fallback.Id);
+        final.MetadataVersion.Should().Be(winner.MetadataVersion + 1);
+        final.Versions.Single(version => version.Id == revoked.Id).Status.Should().Be(SkillLifecycleStatus.Revoked);
+        var persisted = await db.SkillMaterializations.AsNoTracking().SingleAsync(item => item.Id == materialization.Id);
+        persisted.Status.Should().Be(SkillMaterializationStatus.Revoked);
+        persisted.FailureReason.Should().Be(revoke.Reason);
+
+        async Task<HttpClient> AuthorizedClientAsync(params string[] scopes)
+        {
+            var token = await security.CreateTokenAsync(new(member.TenantId, member.Id, "Synthetic Skill lifecycle token", Scopes: scopes), default);
+            var http = factory.CreateClient();
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
+            return http;
+        }
+
+        async Task<SkillVersionSummaryResult> PublishFixtureAsync(string version)
+        {
+            var markdown = $"---\nname: {name}\ndescription: {description}\n---\n# Synthetic version {version}\n";
+            var bundle = new PortableSkillBundle([new("SKILL.md", Convert.ToBase64String(Encoding.UTF8.GetBytes(markdown)))]);
+            var input = new SkillImportPreviewRequest(stableKey, name, description, "Exercise scoped lifecycle.", version,
+                bundle, SkillSourceKind.Repository, $"https://example.test/{stableKey}", "fixture-revision", "MIT",
+                TrustLevel: SkillTrustLevel.SourceVerified);
+            using var draftResponse = await publisher.PostAsJsonAsync("/api/skills/import", new SkillImportRequest(input, $"import-{fixture}-{version}"));
+            draftResponse.StatusCode.Should().Be(HttpStatusCode.Created);
+            var draft = (await draftResponse.Content.ReadFromJsonAsync<SkillImportResult>())!;
+            using var publication = await publisher.PostAsJsonAsync($"/api/skills/versions/{draft.Version.Id:D}/publish",
+                new SkillPublishRequest(draft.Version.Id, draft.Version.ContentHash, false, $"publish-{fixture}-{version}"));
+            publication.StatusCode.Should().Be(HttpStatusCode.OK);
+            return (await publication.Content.ReadFromJsonAsync<SkillVersionSummaryResult>())!;
+        }
+
+        static async Task CheckAsync(Task<HttpResponseMessage> call, HttpStatusCode expected, string? code = null)
+        {
+            using var response = await call;
+            response.StatusCode.Should().Be(expected);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            if (code is not null) await CheckProblemAsync(response, code);
+        }
+
+        static async Task CheckProblemAsync(HttpResponseMessage response, string code)
+        {
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+            problem.GetProperty("code").GetString().Should().Be(code);
+        }
+    }
+
+    [DockerRequiredFact]
     public async Task Execution_dashboard_and_detail_read_the_same_claim_without_exposing_the_lease_token()
     {
         using var client = environment.GetFactory().CreateClient();

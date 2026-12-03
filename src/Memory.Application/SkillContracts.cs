@@ -214,17 +214,36 @@ public sealed class SkillPublishApprovalEvidenceInvalidException(string message)
     public const string Code = "SkillPublishApprovalEvidenceInvalid";
 }
 
+public sealed record SkillVersionChangeTarget(Guid SkillId, string ContentHash, SkillLifecycleStatus Status, long MetadataVersion, Guid? DefaultVersionId);
+
 public sealed record SkillLifecycleRequest(
     Guid SkillVersionId,
     SkillLifecycleStatus TargetStatus,
     string Reason,
-    string IdempotencyKey);
+    string IdempotencyKey,
+    SkillVersionChangeTarget? Target = null);
 
 public sealed record SkillDefaultVersionRequest(
     Guid SkillId,
     Guid SkillVersionId,
     long ExpectedMetadataVersion,
-    string IdempotencyKey);
+    string IdempotencyKey,
+    string? ExpectedContentHash = null);
+
+public sealed class InvalidSkillVersionChangeRequestException() : InvalidOperationException("The skill version change request is invalid.")
+{
+    public const string Code = "InvalidSkillVersionChangeRequest";
+}
+
+public sealed class SkillVersionChangeConflictException() : InvalidOperationException("The skill version no longer matches the requested change.")
+{
+    public const string Code = "SkillVersionChangeConflict";
+}
+
+public sealed class SkillVersionChangeAlreadyAchievedException() : InvalidOperationException("The requested skill version state is already current.")
+{
+    public const string Code = "SkillVersionChangeAlreadyAchieved";
+}
 
 public sealed record SkillBindingUpsertRequest(
     Guid SkillId,
