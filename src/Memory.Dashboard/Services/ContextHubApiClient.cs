@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Memory.Application;
 using Memory.Domain;
 using Microsoft.AspNetCore.WebUtilities;
@@ -18,6 +19,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<DashboardGraphRefreshStatus?> GetGraphRefreshStatusAsync(CancellationToken cancellationToken)
         => Task.FromResult<DashboardGraphRefreshStatus?>(null);
     Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, CancellationToken cancellationToken);
+    Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, CancellationToken cancellationToken);
     Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, CancellationToken cancellationToken);
     Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileMetadataPage?>(null);
@@ -217,6 +219,12 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
 
 public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiClient
 {
+    private static readonly JsonSerializerOptions AssessmentMonitorJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        NumberHandling = JsonNumberHandling.Strict,
+        RespectRequiredConstructorParameters = true
+    };
+
     private const int MaxGetAttempts = 3;
 
     public Task<SystemStatusResult> GetStatusAsync(CancellationToken cancellationToken)
@@ -256,6 +264,22 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ? string.Empty
             : $"?projectId={Uri.EscapeDataString(projectId)}";
         return GetRequiredAsync<DashboardOperationsResult>($"/api/dashboard/operations{query}", cancellationToken);
+    }
+
+    public async Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        var url = QueryHelpers.AddQueryString("/api/dashboard/operations/managed-file-assessments", "projectId", projectId);
+        var payload = await GetRequiredAsync<JsonElement>(url, cancellationToken, FailureStatus.Direct);
+        var result = payload.Deserialize<ManagedFileAssessmentMonitorResult>(AssessmentMonitorJsonOptions);
+        if (result is null || result.FromUtc.Offset != TimeSpan.Zero || result.ToUtc.Offset != TimeSpan.Zero ||
+            result.ToUtc - result.FromUtc != TimeSpan.FromHours(24) ||
+            result.AppliedCount < 0 || result.ScannerUnavailableCount < 0 || result.ParserUnsupportedCount < 0)
+        {
+            throw new JsonException("ContextHub API returned an invalid managed file assessment summary.");
+        }
+
+        return result;
     }
 
     public Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, CancellationToken cancellationToken)

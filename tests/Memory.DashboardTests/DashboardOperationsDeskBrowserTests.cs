@@ -159,6 +159,48 @@ public sealed partial class DashboardBrowserUiTests
         textContained.Should().BeTrue("enlarged primary action text must remain inside its hit target");
     }
 
+    [Theory]
+    [InlineData(1366, 768)]
+    [InlineData(390, 844)]
+    public async Task Operations_Should_Show_Project_Assessments_And_Clear_Them_When_Returning_To_All_Projects(int width, int height)
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new("operations-assessments", width, height));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/operations");
+
+        var panel = page.Locator("#managed-file-assessments");
+        var scope = page.Locator(".dashboard-scope-bar select");
+        const string selectProject = "選擇專案以查看近 24 小時的評估紀錄。";
+        await Assertions.Expect(panel).ToContainTextAsync("檔案安全評估");
+        await Assertions.Expect(panel).ToContainTextAsync(selectProject);
+
+        await scope.SelectOptionAsync("ContextHub");
+        await Assertions.Expect(panel.GetByText("17", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(panel.GetByText("2", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(panel.GetByText("1", new() { Exact = true })).ToBeVisibleAsync();
+        await Assertions.Expect(panel).ToContainTextAsync("已套用");
+        await Assertions.Expect(panel).ToContainTextAsync("掃描器不可用");
+        await Assertions.Expect(panel).ToContainTextAsync("解析器不支援");
+        var times = panel.Locator("time");
+        await Assertions.Expect(times).ToHaveCountAsync(2);
+        await Assertions.Expect(times.First).ToHaveAttributeAsync("datetime", "2026-12-02T08:00:00.0000000+00:00");
+        await Assertions.Expect(times.Last).ToHaveAttributeAsync("datetime", "2026-12-03T08:00:00.0000000+00:00");
+
+        await scope.SelectOptionAsync("dashboard-test-secondary");
+        await Assertions.Expect(panel.GetByText("17", new() { Exact = true })).ToHaveCountAsync(0);
+        await Assertions.Expect(panel.GetByText("0", new() { Exact = true })).ToHaveCountAsync(3);
+
+        await page.GetByRole(AriaRole.Button, new() { Name = "刷新", Exact = true }).ClickAsync();
+        await Assertions.Expect(scope).ToHaveValueAsync("dashboard-test-secondary");
+        await Assertions.Expect(panel.GetByText("0", new() { Exact = true })).ToHaveCountAsync(3);
+
+        await scope.SelectOptionAsync("*");
+        await Assertions.Expect(panel).ToContainTextAsync(selectProject);
+        await Assertions.Expect(panel.GetByText("0", new() { Exact = true })).ToHaveCountAsync(0);
+        await Assertions.Expect(times).ToHaveCountAsync(0);
+    }
+
     private static async Task AssertOperationsDeskLayoutAsync(IPage page, int width, bool allowReflow = false)
     {
         await page.Locator(".operations-desk-workspace").WaitForAsync();

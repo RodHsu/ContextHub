@@ -309,6 +309,16 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient
             new DashboardPageSnapshotStatusResult(now, false, string.Empty, [])));
     }
 
+    public Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var toUtc = new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero);
+        var fromUtc = toUtc.AddHours(-24);
+        return Task.FromResult(Profile != DashboardBrowserTestProfile.Empty && ProjectContext.Matches(projectId, "ContextHub")
+            ? new ManagedFileAssessmentMonitorResult(fromUtc, toUtc, 17, 2, 1)
+            : new ManagedFileAssessmentMonitorResult(fromUtc, toUtc, 0, 0, 0));
+    }
+
     public Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, CancellationToken cancellationToken)
     {
         CheckInventoryPermission(projectId);
