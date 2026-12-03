@@ -59,7 +59,7 @@ public sealed class SkillService(
         {
             // The persisted stable-key uniqueness is tenant-wide. Serialize the read and insert,
             // while retaining owner-scoped replay and the existing immutable version checks.
-            await dbContext.AcquireTransactionLockAsync($"skills:import:{actor.TenantId.GetValueOrDefault():D}:{preview.StableKey}", ct);
+            await LockSkillWriteAsync(actor.TenantId, preview.StableKey, ct);
             return await ImportValidatedAsync(request, preview, actor, ct);
         }, cancellationToken);
     }
@@ -167,7 +167,7 @@ public sealed class SkillService(
     {
         EnsurePublishAccess();
         ValidateIdempotencyKey(request.IdempotencyKey);
-        var version = await ScopedVersions(includeArchivedSkills: false)
+        var version = await ScopedVersions(includeArchivedSkills: false).AsNoTracking()
             .Include(item => item.Skill)
             .Include(item => item.Dependencies)
             .SingleOrDefaultAsync(item => item.Id == request.SkillVersionId, cancellationToken)
@@ -252,42 +252,89 @@ public sealed class SkillService(
             };
         }
 
-        await ValidateDependencyGraphAsync(version, cancellationToken);
-        var now = timeProvider.GetUtcNow();
-        version.Status = SkillLifecycleStatus.Published;
-        version.PublishedAt = now;
-        version.UpdatedAt = now;
-        version.PublishEvidenceJson = Serialize(publishEvidence);
-        if (version.Skill!.DefaultVersionId is null)
+        var published = await dbContext.ExecuteInTransactionAsync(async ct =>
         {
-            version.Skill.DefaultVersionId = version.Id;
-            version.Skill.MetadataVersion++;
-            version.Skill.UpdatedAt = now;
-        }
+            await LockSkillWriteAsync(version.Skill!.TenantId, version.Skill.StableKey, ct);
+            var current = await ScopedVersions(includeArchivedSkills: false)
+                .Include(item => item.Skill)
+                .Include(item => item.Dependencies)
+                .SingleOrDefaultAsync(item => item.Id == version.Id, ct)
+                ?? throw new KeyNotFoundException("SkillVersion was not found.");
+            if (!await IsVersionStateCurrentAsync(current, current.Skill!, includeArchivedSkills: false, ct))
+                throw new InvalidOperationException("Skill state changed while publication was being validated.");
+            EnsureHash(current.ContentHash, request.ExpectedContentHash);
+            if (current.Status == SkillLifecycleStatus.Published)
+                return (Version: current, Index: false);
+            if (current.Status != SkillLifecycleStatus.Draft)
+                throw new InvalidOperationException("Only a Draft SkillVersion can be published.");
+            if (current.Skill!.MetadataVersion != version.Skill.MetadataVersion)
+                throw new InvalidOperationException("Skill metadata changed while publication was being validated.");
 
-        await dbContext.SaveChangesAsync(cancellationToken);
-        await IndexPublishedVersionAsync(version, cancellationToken);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return ToVersionSummary(version);
+            await ValidateDependencyGraphAsync(current, ct);
+            var now = timeProvider.GetUtcNow();
+            current.Status = SkillLifecycleStatus.Published;
+            current.PublishedAt = now;
+            current.UpdatedAt = now;
+            current.PublishEvidenceJson = Serialize(publishEvidence);
+            if (current.Skill.DefaultVersionId is null)
+            {
+                current.Skill.DefaultVersionId = current.Id;
+                current.Skill.MetadataVersion++;
+                current.Skill.UpdatedAt = now;
+            }
+            await dbContext.SaveChangesAsync(ct);
+            return (Version: current, Index: true);
+        }, cancellationToken);
+
+        if (published.Index)
+        {
+            await IndexPublishedVersionAsync(published.Version, cancellationToken);
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        return ToVersionSummary(published.Version);
     }
 
     public async Task<SkillVersionSummaryResult> ChangeLifecycleAsync(SkillLifecycleRequest request, CancellationToken cancellationToken)
     {
+        var target = request.Target;
+        if (target is not null)
+        {
+            if (request.SkillVersionId == Guid.Empty || target.SkillId == Guid.Empty || target.DefaultVersionId == Guid.Empty ||
+                target.MetadataVersion <= 0 || !Enum.IsDefined(request.TargetStatus) || !Enum.IsDefined(target.Status) ||
+                !IsValidSkillContentHash(target.ContentHash) || !IsValidIdempotencyKey(request.IdempotencyKey) ||
+                string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Trim().Length > 500 ||
+                request.Reason.Any(character => char.IsControl(character) && character is not ('\r' or '\n' or '\t')))
+                throw new InvalidSkillVersionChangeRequestException();
+            EnsureLifecycleAccess(request.TargetStatus);
+        }
         ValidateIdempotencyKey(request.IdempotencyKey);
+        return await dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await LockVersionSkillWriteAsync(request.SkillVersionId, ct);
+            return await ChangeLifecycleCoreAsync(request, ct);
+        }, cancellationToken);
+    }
+
+    private async Task<SkillVersionSummaryResult> ChangeLifecycleCoreAsync(SkillLifecycleRequest request, CancellationToken cancellationToken)
+    {
         var version = await ScopedVersions(includeArchivedSkills: true)
             .Include(item => item.Skill)
             .Include(item => item.Dependencies)
             .SingleOrDefaultAsync(item => item.Id == request.SkillVersionId, cancellationToken)
             ?? throw new KeyNotFoundException("SkillVersion was not found.");
-        if (request.TargetStatus == SkillLifecycleStatus.Revoked)
-        {
-            EnsureSecurityAccess();
-        }
-        else
-        {
-            EnsurePublishAccess();
-        }
+        EnsureLifecycleAccess(request.TargetStatus);
 
+        if (request.Target is { } target)
+        {
+            if (version.SkillId != target.SkillId || !string.Equals(version.ContentHash, target.ContentHash, StringComparison.OrdinalIgnoreCase) ||
+                !await IsVersionStateCurrentAsync(version, version.Skill!, includeArchivedSkills: true, cancellationToken))
+                throw new SkillVersionChangeConflictException();
+            if (version.Status == request.TargetStatus)
+                throw new SkillVersionChangeAlreadyAchievedException();
+            if (version.Status != target.Status || version.Skill!.MetadataVersion != target.MetadataVersion ||
+                version.Skill.DefaultVersionId != target.DefaultVersionId)
+                throw new SkillVersionChangeConflictException();
+        }
         if (version.Status == request.TargetStatus)
         {
             return ToVersionSummary(version);
@@ -295,6 +342,7 @@ public sealed class SkillService(
 
         if (!IsLifecycleTransitionAllowed(version.Status, request.TargetStatus))
         {
+            if (request.Target is not null) throw new SkillVersionChangeConflictException();
             throw new InvalidOperationException($"SkillVersion lifecycle transition {version.Status} -> {request.TargetStatus} is not allowed.");
         }
 
@@ -302,6 +350,9 @@ public sealed class SkillService(
         {
             throw new InvalidOperationException("A bounded lifecycle reason is required.");
         }
+
+        if (request.TargetStatus == SkillLifecycleStatus.Revoked)
+            await dbContext.AcquireTransactionLockAsync(SkillMaterializationLifecycleLock(version.Id), cancellationToken);
 
         var now = timeProvider.GetUtcNow();
         version.Status = request.TargetStatus;
@@ -336,20 +387,45 @@ public sealed class SkillService(
     public async Task<SkillSummaryResult> SetDefaultVersionAsync(SkillDefaultVersionRequest request, CancellationToken cancellationToken)
     {
         EnsurePublishAccess();
+        if (request.ExpectedContentHash is { } hash &&
+            (request.SkillId == Guid.Empty || request.SkillVersionId == Guid.Empty || request.ExpectedMetadataVersion <= 0 ||
+             !IsValidSkillContentHash(hash) || !IsValidIdempotencyKey(request.IdempotencyKey)))
+            throw new InvalidSkillVersionChangeRequestException();
         ValidateIdempotencyKey(request.IdempotencyKey);
+        return await dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await LockScopedSkillWriteAsync(ScopedSkills(includeArchived: false).Where(skill => skill.Id == request.SkillId), ct);
+            return await SetDefaultVersionCoreAsync(request, ct);
+        }, cancellationToken);
+    }
+
+    private async Task<SkillSummaryResult> SetDefaultVersionCoreAsync(SkillDefaultVersionRequest request, CancellationToken cancellationToken)
+    {
         var skill = await ScopedSkills(includeArchived: false)
             .Include(item => item.Versions)
                 .ThenInclude(version => version.Dependencies)
             .Include(item => item.Bindings)
             .SingleOrDefaultAsync(item => item.Id == request.SkillId, cancellationToken)
             ?? throw new KeyNotFoundException("Skill was not found.");
+        var version = skill.Versions.SingleOrDefault(item => item.Id == request.SkillVersionId);
+        if (request.ExpectedContentHash is { } expectedHash)
+        {
+            if (version is null || version.Status != SkillLifecycleStatus.Published ||
+                !string.Equals(version.ContentHash, expectedHash, StringComparison.OrdinalIgnoreCase) ||
+                !await IsVersionStateCurrentAsync(version, skill, includeArchivedSkills: false, cancellationToken))
+                throw new SkillVersionChangeConflictException();
+            if (skill.DefaultVersionId == version.Id)
+                throw new SkillVersionChangeAlreadyAchievedException();
+            if (skill.MetadataVersion != request.ExpectedMetadataVersion)
+                throw new SkillVersionChangeConflictException();
+        }
         if (skill.MetadataVersion != request.ExpectedMetadataVersion)
         {
             throw new InvalidOperationException("Skill metadata changed since it was read; default-version update failed closed.");
         }
 
-        var version = skill.Versions.SingleOrDefault(item => item.Id == request.SkillVersionId)
-            ?? throw new InvalidOperationException("The target version does not belong to the Skill.");
+        if (version is null)
+            throw new InvalidOperationException("The target version does not belong to the Skill.");
         if (version.Status != SkillLifecycleStatus.Published)
         {
             throw new InvalidOperationException("Only a Published SkillVersion can become the default.");
@@ -370,7 +446,15 @@ public sealed class SkillService(
         {
             throw new InvalidOperationException("ScopeValue is required for non-tenant Skill bindings.");
         }
+        return await dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await LockScopedSkillWriteAsync(ScopedSkills(includeArchived: false).Where(skill => skill.Id == request.SkillId), ct);
+            return await UpsertBindingCoreAsync(request, ct);
+        }, cancellationToken);
+    }
 
+    private async Task<SkillBindingResult> UpsertBindingCoreAsync(SkillBindingUpsertRequest request, CancellationToken cancellationToken)
+    {
         var skill = await ScopedSkills(includeArchived: false).SingleOrDefaultAsync(item => item.Id == request.SkillId, cancellationToken)
             ?? throw new KeyNotFoundException("Skill was not found.");
         var scopeValue = request.Scope == SkillBindingScope.Project
@@ -1200,7 +1284,8 @@ public sealed class SkillService(
         var pin = resolution.Pins.SingleOrDefault(item => item.SkillVersionId == request.SkillVersionId && item.ReleasedAt == null)
             ?? throw new UnauthorizedAccessException("The SkillVersion is not pinned to this execution.");
         EnsureHash(pin.ContentHash, request.ExpectedContentHash);
-        var version = await ScopedVersions(includeArchivedSkills: true).SingleAsync(item => item.Id == request.SkillVersionId, cancellationToken);
+        var version = await ScopedVersions(includeArchivedSkills: true).AsNoTracking()
+            .SingleAsync(item => item.Id == request.SkillVersionId, cancellationToken);
         EnsureHash(version.ContentHash, pin.ContentHash);
         var revoked = version.Status == SkillLifecycleStatus.Revoked;
         if (revoked)
@@ -1214,14 +1299,15 @@ public sealed class SkillService(
     public Task<SkillMaterializationResult> MaterializeAsync(SkillMaterializeRequest request, CancellationToken cancellationToken)
         => dbContext.ExecuteInTransactionAsync(async transactionCancellationToken =>
         {
+            EnsureExecutionAccess();
             var actor = actorAccessor.Current;
+            await dbContext.AcquireTransactionLockAsync(SkillMaterializationLifecycleLock(request.SkillVersionId), transactionCancellationToken);
             await dbContext.AcquireTransactionLockAsync($"skills:materialize:{actor.TenantId}:{actor.UserId}:{request.ExecutionId}:{request.SkillVersionId}", transactionCancellationToken);
             return await MaterializeCoreAsync(request, transactionCancellationToken);
         }, cancellationToken);
 
     private async Task<SkillMaterializationResult> MaterializeCoreAsync(SkillMaterializeRequest request, CancellationToken cancellationToken)
     {
-        EnsureExecutionAccess();
         ValidateIdempotencyKey(request.IdempotencyKey);
         var actor = actorAccessor.Current;
         var existing = await dbContext.SkillMaterializations.SingleOrDefaultAsync(item =>
@@ -1833,7 +1919,19 @@ public sealed class SkillService(
         var actor = actorAccessor.Current;
         var query = dbContext.SkillMetadataProposals.AsQueryable();
         if (actor.HasUser) query = query.Where(item => item.TenantId == actor.TenantId && item.OwnerUserId == actor.UserId);
-        var proposal = await query.SingleOrDefaultAsync(item => item.Id == request.ProposalId, cancellationToken)
+        query = query.Where(item => item.Id == request.ProposalId);
+        return await dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await LockScopedSkillWriteAsync(ScopedSkills(includeArchived: false)
+                .Where(skill => query.Any(proposal => proposal.SkillId == skill.Id)), ct);
+            return await DecideMetadataProposalCoreAsync(request, query, ct);
+        }, cancellationToken);
+    }
+
+    private async Task<SkillMetadataProposalResult> DecideMetadataProposalCoreAsync(SkillMetadataProposalDecisionRequest request,
+        IQueryable<SkillMetadataProposal> query, CancellationToken cancellationToken)
+    {
+        var proposal = await query.SingleOrDefaultAsync(cancellationToken)
             ?? throw new KeyNotFoundException("Skill metadata proposal was not found.");
         if (proposal.Status != SkillMetadataProposalStatus.Pending) return ToMetadataProposal(proposal);
         var skill = await ScopedSkills(includeArchived: false).SingleAsync(item => item.Id == proposal.SkillId, cancellationToken);
@@ -1885,6 +1983,28 @@ public sealed class SkillService(
         return includeArchived ? query : query.Where(item => item.ArchivedAt == null);
     }
 
+    private Task LockSkillWriteAsync(Guid? tenantId, string stableKey, CancellationToken cancellationToken)
+        => dbContext.AcquireTransactionLockAsync($"skills:import:{tenantId.GetValueOrDefault():D}:{stableKey}", cancellationToken);
+
+    private Task LockVersionSkillWriteAsync(Guid versionId, CancellationToken cancellationToken)
+        => LockScopedSkillWriteAsync(ScopedSkills(includeArchived: true)
+            .Where(skill => skill.Versions.Any(version => version.Id == versionId)), cancellationToken);
+
+    private async Task LockScopedSkillWriteAsync(IQueryable<Skill> skills, CancellationToken cancellationToken)
+    {
+        var scope = await skills.AsNoTracking().Select(skill => new { skill.TenantId, skill.StableKey })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (scope is not null)
+            await LockSkillWriteAsync(scope.TenantId, scope.StableKey, cancellationToken);
+    }
+
+    private static string SkillMaterializationLifecycleLock(Guid versionId) => $"skills:materialization-lifecycle:{versionId:D}";
+
+    private Task<bool> IsVersionStateCurrentAsync(SkillVersion version, Skill skill, bool includeArchivedSkills, CancellationToken cancellationToken)
+        => ScopedVersions(includeArchivedSkills).AnyAsync(item => item.Id == version.Id && item.SkillId == skill.Id &&
+            item.Status == version.Status && item.ContentHash == version.ContentHash && item.Skill!.MetadataVersion == skill.MetadataVersion &&
+            item.Skill.DefaultVersionId == skill.DefaultVersionId, cancellationToken);
+
     private IQueryable<SkillVersion> ScopedVersions(bool includeArchivedSkills)
     {
         var actor = actorAccessor.Current;
@@ -1932,6 +2052,12 @@ public sealed class SkillService(
     }
 
     private void EnsurePublishAccess() => EnsureManagementAccess(SecurityScopes.SkillsPublish);
+
+    private void EnsureLifecycleAccess(SkillLifecycleStatus status)
+    {
+        if (status == SkillLifecycleStatus.Revoked) EnsureSecurityAccess();
+        else EnsurePublishAccess();
+    }
 
     private void EnsureRiskApprovalAccess()
     {
@@ -2792,8 +2918,12 @@ public sealed class SkillService(
 
     private static void ValidateIdempotencyKey(string value)
     {
-        if (string.IsNullOrWhiteSpace(value) || value.Trim().Length is < 8 or > 200) throw new InvalidOperationException("A stable idempotency key between 8 and 200 characters is required.");
+        if (!IsValidIdempotencyKey(value)) throw new InvalidOperationException("A stable idempotency key between 8 and 200 characters is required.");
     }
+
+    private static bool IsValidIdempotencyKey(string? value) => !string.IsNullOrWhiteSpace(value) && value.Trim().Length is >= 8 and <= 200;
+
+    private static bool IsValidSkillContentHash(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
     private sealed record RankedCandidate(SkillVersion Version, decimal Score, IReadOnlyList<string> MatchReasons, SkillBindingMode BindingMode, bool Explicit, string FilterReason);
     private sealed record ResolvedVersion(SkillVersion Version, bool IsDependency);
