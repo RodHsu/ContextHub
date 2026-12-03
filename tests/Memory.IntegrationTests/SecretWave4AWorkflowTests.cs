@@ -712,6 +712,45 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
             .SingleAsync(item => item.Id == lease.LeaseId, cancellationToken);
     }
 
+    [DockerRequiredTheory]
+    [InlineData(null, null, 10, 60)]
+    [InlineData(10, 5, 5, 5)]
+    public async Task First_ssh_certificate_signing_and_persistence_obey_the_session_limit(
+        int? certificateMinutes, int? sessionMinutes, int expectedCertificateMinutes, int expectedSessionMinutes)
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var actorAccessor = scope.ServiceProvider.GetRequiredService<IRequestActorAccessor>();
+        var user = await db.TenantUsers.SingleAsync(x => x.Username == "contract-test-admin");
+        actorAccessor.Current = Actor(user, interactive: true);
+        var now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var clock = new ReconciliationClock(now);
+        var secretService = CreateSecretService(db, actorAccessor, new TestSecretKeyAuthority(), new AllowApproval(), clock);
+        var ca = await secretService.CreateAsync(new("ContextHub", $"ca-initial-{Guid.NewGuid():N}",
+            SecretKind.SshCertificateAuthorityReference, Proof()), default);
+        await SeedRulesAsync(db, user, ca.Id, user.Id.ToString("D"), SecretRight.SshIssue, AuthorizationEffect.Allow);
+
+        var settings = new SecretManagementOptions();
+        if (certificateMinutes.HasValue) settings.SshCertificateMinutes = certificateMinutes.Value;
+        if (sessionMinutes.HasValue) settings.SshMaxSessionMinutes = sessionMinutes.Value;
+        var issuer = new TestSshCertificateIssuer();
+        var service = new SshCertificateService(db, actorAccessor, clock, new AllowFoundationStore(), new AllowStepUp(),
+            new AllowApproval(), issuer, Options.Create(settings));
+        var issued = await service.IssueAsync(new(ca.Id, TestPublicKey, "host.example.test", 22, "deploy",
+            "deployment", "initial-session-limit", ca.Revision, null, Proof()), default);
+
+        var expectedCertificateExpiry = now.AddMinutes(expectedCertificateMinutes);
+        var expectedSessionExpiry = now.AddMinutes(expectedSessionMinutes);
+        issuer.LastValidBefore.Should().Be(expectedCertificateExpiry);
+        issued.ValidBefore.Should().Be(expectedCertificateExpiry);
+        issued.MaxSessionExpiresAt.Should().Be(expectedSessionExpiry);
+        var persisted = await db.SshCertificateLeases.AsNoTracking().SingleAsync(x => x.Id == issued.CertificateLeaseId);
+        persisted.ValidBefore.Should().Be(expectedCertificateExpiry);
+        persisted.MaxSessionExpiresAt.Should().Be(expectedSessionExpiry);
+        var lease = await db.SecretLeases.AsNoTracking().SingleAsync(x => x.Id == issued.SecretLeaseId);
+        lease.ExpiresAt.Should().Be(expectedSessionExpiry);
+    }
+
     [DockerRequiredFact]
     public async Task Ssh_certificate_issue_proactive_renew_max_lifetime_actor_binding_and_krl_must_fail_closed()
     {
@@ -922,9 +961,12 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
     private sealed class TestSshCertificateIssuer : ISshCertificateIssuer
     {
         private int sequence;
+        public DateTimeOffset? LastValidBefore { get; private set; }
+
         public Task<SshCertificateIssueArtifact> IssueAsync(SshCertificateIssueContext context, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            LastValidBefore = context.ValidBefore;
             var current = Interlocked.Increment(ref sequence);
             return Task.FromResult(new SshCertificateIssueArtifact($"ssh-ed25519-cert-v01@openssh.com test-{current}", $"SHA256:test-{current}"));
         }

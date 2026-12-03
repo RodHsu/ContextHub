@@ -113,8 +113,9 @@ public sealed class SshCertificateService(
         if (replay) throw Unavailable();
 
         var now = clock.UtcNow;
+        var maxSessionExpiresAt = now + options.Value.NormalizedSshMaxSession;
         var validAfter = now - TimeSpan.FromSeconds(15);
-        var validBefore = now + options.Value.NormalizedSshCertificateTtl;
+        var validBefore = Min(now + options.Value.NormalizedSshCertificateTtl, maxSessionExpiresAt);
         var serial = NewSerial();
         var context = new SshCertificateIssueContext(secret.Id, secret.ProjectId, ActorId(actor), request.ExecutionId, publicKey,
             request.TargetHost.Trim().ToLowerInvariant(), request.TargetPort, request.TargetUser.Trim(), serial, validAfter, validBefore, purpose);
@@ -139,11 +140,11 @@ public sealed class SshCertificateService(
             AuthorityRevision = secret.Revision,
             MaxUses = options.Value.NormalizedSshMaxRenewals + 1,
             MaxConcurrency = 1,
-            ExpiresAt = now + options.Value.NormalizedSshMaxSession,
+            ExpiresAt = maxSessionExpiresAt,
             CreatedAt = now,
             UpdatedAt = now
         };
-        var cert = CreateCertificateLease(secret, lease, context, artifact, 0, now, now + options.Value.NormalizedSshMaxSession);
+        var cert = CreateCertificateLease(secret, lease, context, artifact, 0, now, maxSessionExpiresAt);
         await dbContext.SecretLeases.AddAsync(lease, cancellationToken);
         await dbContext.SshCertificateLeases.AddAsync(cert, cancellationToken);
         await AddEventAsync(secret, lease, actor, SecretAccessOperation.IssueSshCertificate, purpose, lease.Target, requestId, "Issued", cancellationToken);
