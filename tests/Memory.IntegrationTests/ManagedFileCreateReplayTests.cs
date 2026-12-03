@@ -324,6 +324,188 @@ public sealed class ManagedFileCreateReplayTests(ContainerTestEnvironment enviro
         }
     }
 
+    [DockerRequiredFact]
+    public async Task Registration_rechecks_file_metadata_acl_on_replay_and_append()
+    {
+        await using var scope = environment.GetFactory().Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var actor = await GetBootstrapActorAsync(db);
+        services.GetRequiredService<IRequestActorAccessor>().Current = actor;
+        var files = services.GetRequiredService<IManagedFileService>();
+        var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+        var project = $"registration-revoked-{Guid.NewGuid():N}";
+        var originalObject = AddReadyObject(db, actor, project);
+        var appendObject = AddReadyObject(db, actor, project);
+        await db.SaveChangesAsync();
+
+        var originalRequest = Request(originalObject, project, Guid.NewGuid().ToString("N"));
+        var original = await files.CreateAsync(originalRequest, default);
+        var fileId = original.FileId!.Value;
+        var before = await files.CreateAsync(originalRequest, default);
+        before.FileVersionId.Should().Be(original.FileVersionId);
+        before.BinaryReused.Should().BeTrue();
+
+        await foundation.UpsertExplicitGrantAsync(new(Guid.NewGuid(), project, actor.UserId!.Value.ToString("D"),
+            "metadata", AuthorizationEffect.Deny, "registration-acl-fixture", 0, "File", fileId.ToString("D")), default);
+
+        Func<Task> replay = () => files.CreateAsync(originalRequest with { ProjectId = project.ToUpperInvariant() }, default);
+        await replay.Should().ThrowAsync<UnauthorizedAccessException>().WithMessage("File version is not available.");
+        var appendRequest = Request(appendObject, project, Guid.NewGuid().ToString("N")) with
+        {
+            Intent = ManagedFileCreateIntent.CreateNewVersion,
+            ExistingFileId = fileId
+        };
+        Func<Task> append = () => files.CreateAsync(appendRequest, default);
+        await append.Should().ThrowAsync<UnauthorizedAccessException>().WithMessage("Existing file is not available.");
+
+        (await db.FileVersions.CountAsync(version => version.FileAssetId == fileId)).Should().Be(1);
+        (await db.FileAccessEvents.CountAsync(row => row.FileAssetId == fileId && row.Allowed &&
+            row.Operation == FileOperation.Metadata && row.ReasonCode.StartsWith("Created:"))).Should().Be(1);
+        (await db.ManagedObjects.AsNoTracking().SingleAsync(row => row.Id == appendObject.Id))
+            .State.Should().Be(ManagedObjectState.Ready);
+    }
+
+    [DockerRequiredFact]
+    public async Task Registration_excludes_inherited_metadata_denials_from_all_candidate_outcomes_and_attachment()
+    {
+        await using var scope = environment.GetFactory().Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var actor = await GetBootstrapActorAsync(db);
+        services.GetRequiredService<IRequestActorAccessor>().Current = actor;
+        var files = services.GetRequiredService<IManagedFileService>();
+        var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+        var project = $"registration-child-{Guid.NewGuid():N}";
+        var parent = $"registration-parent-{Guid.NewGuid():N}";
+        var originalObject = AddReadyObject(db, actor, project);
+        var exactObject = AddReadyObject(db, actor, project, originalObject.PlaintextSha256);
+        var sameNameObject = AddReadyObject(db, actor, project);
+        var semanticObject = AddReadyObject(db, actor, project, originalObject.PlaintextSha256);
+        var confirmedObject = AddReadyObject(db, actor, project, originalObject.PlaintextSha256);
+        await db.SaveChangesAsync();
+
+        var original = await files.CreateAsync(Request(originalObject, project, Guid.NewGuid().ToString("N")), default);
+        await foundation.UpsertTopologyEdgeAsync(new(parent, project, "repository", true, 0), default);
+        await foundation.UpsertPolicyAsync(new(null, parent, "*", "metadata",
+            AuthorizationEffect.Deny, "registration-acl-fixture", 0), default);
+        var rights = await foundation.EvaluateAsync(project, actor.UserId!.Value.ToString("D"), ["metadata"],
+            "File", original.FileId!.Value.ToString("D"), default);
+        var decision = rights.Decisions.Should().ContainSingle().Subject;
+        decision.Allowed.Should().BeFalse();
+        decision.Tier.Should().Be("Inherited");
+
+        await AssertIndependentCreationAsync(exactObject, "fixture.txt", ManagedFileCreateIntent.Detect);
+        await AssertIndependentCreationAsync(sameNameObject, "fixture.txt", ManagedFileCreateIntent.Detect);
+        await AssertIndependentCreationAsync(semanticObject, "alternative.txt", ManagedFileCreateIntent.Detect);
+        await AssertIndependentCreationAsync(confirmedObject, "confirmed.txt", ManagedFileCreateIntent.CreateSeparateLogicalFile,
+            semanticPurposeConfirmed: true);
+        (await db.FileVersions.CountAsync(version => version.ManagedObjectId == originalObject.Id)).Should().Be(1);
+        (await db.ManagedObjects.AsNoTracking().SingleAsync(row => row.Id == originalObject.Id))
+            .State.Should().Be(ManagedObjectState.Ready);
+
+        async Task AssertIndependentCreationAsync(ManagedObject upload, string fileName, ManagedFileCreateIntent intent,
+            bool semanticPurposeConfirmed = false)
+        {
+            var result = await files.CreateAsync(Request(upload, project.ToUpperInvariant(), Guid.NewGuid().ToString("N")) with
+            {
+                FileName = fileName,
+                Intent = intent,
+                SemanticPurposeConfirmed = semanticPurposeConfirmed
+            }, default);
+            result.Outcome.Should().Be(ManagedFileCreateOutcome.Created);
+            result.FileId!.Value.Should().NotBe(original.FileId!.Value);
+            result.FileVersionId!.Value.Should().NotBe(original.FileVersionId!.Value);
+            result.CandidateFileIds.Should().BeEmpty();
+            result.BinaryReused.Should().BeFalse();
+            (await db.FileVersions.AsNoTracking().SingleAsync(row => row.Id == result.FileVersionId))
+                .ManagedObjectId.Should().Be(upload.Id);
+            (await db.ManagedObjects.AsNoTracking().SingleAsync(row => row.Id == upload.Id))
+                .State.Should().Be(ManagedObjectState.Ready);
+        }
+    }
+
+    [DockerRequiredFact]
+    public async Task Registration_keeps_eligible_lower_ranked_content_and_omits_other_owner_candidates_for_admin()
+    {
+        await using var scope = environment.GetFactory().Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var admin = await GetBootstrapActorAsync(db);
+        admin.IsAdmin.Should().BeTrue();
+        var accessor = services.GetRequiredService<IRequestActorAccessor>();
+        accessor.Current = admin;
+        var files = services.GetRequiredService<IManagedFileService>();
+        var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+        var now = DateTimeOffset.UtcNow;
+        var member = new TenantUser
+        {
+            TenantId = admin.TenantId!.Value,
+            Username = $"registration-member-{Guid.NewGuid():N}",
+            DisplayName = "Registration Member",
+            Email = $"{Guid.NewGuid():N}@example.test",
+            PasswordHash = "synthetic-fixture-only",
+            Role = TenantUserRole.Member,
+            Status = TenantUserStatus.Active,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.TenantUsers.Add(member);
+        await db.SaveChangesAsync();
+        var project = $"registration-ranked-{Guid.NewGuid():N}";
+        var memberActor = admin with { UserId = member.Id, Username = member.Username, Role = member.Role };
+        var memberObject = AddReadyObject(db, memberActor, project);
+        var hiddenObject = AddReadyObject(db, admin, project);
+        var eligibleObject = AddReadyObject(db, admin, project);
+        var incoming = AddReadyObject(db, admin, project, hiddenObject.PlaintextSha256);
+        var different = AddReadyObject(db, admin, project);
+        await db.SaveChangesAsync();
+
+        accessor.Current = memberActor;
+        var peer = await files.CreateAsync(Request(memberObject, project, Guid.NewGuid().ToString("N")), default);
+        accessor.Current = admin;
+        var hidden = await files.CreateAsync(Request(hiddenObject, project, Guid.NewGuid().ToString("N")), default);
+        var eligible = await files.CreateAsync(Request(eligibleObject, project, Guid.NewGuid().ToString("N")) with
+        {
+            FileName = "eligible.txt"
+        }, default);
+
+        // Seed two existing physical copies so the matching-name candidate ranks first.
+        await db.ManagedObjects.Where(row => row.Id == eligibleObject.Id).ExecuteUpdateAsync(update =>
+            update.SetProperty(row => row.PlaintextSha256, hiddenObject.PlaintextSha256));
+        await db.FileVersions.Where(row => row.Id == eligible.FileVersionId).ExecuteUpdateAsync(update =>
+            update.SetProperty(row => row.ContentSha256, hiddenObject.PlaintextSha256));
+        await foundation.UpsertExplicitGrantAsync(new(Guid.NewGuid(), project, admin.UserId!.Value.ToString("D"),
+            "metadata", AuthorizationEffect.Deny, "registration-acl-fixture", 0, "File", hidden.FileId!.Value.ToString("D")), default);
+
+        var detected = await files.CreateAsync(Request(different, project, Guid.NewGuid().ToString("N")) with
+        {
+            Intent = ManagedFileCreateIntent.Detect
+        }, default);
+        detected.Outcome.Should().Be(ManagedFileCreateOutcome.Created);
+        detected.FileId!.Value.Should().NotBe(peer.FileId!.Value);
+        detected.CandidateFileIds.Should().BeEmpty();
+
+        var semanticRequest = Request(incoming, project, Guid.NewGuid().ToString("N"));
+        var decision = await files.CreateAsync(semanticRequest, default);
+        decision.Outcome.Should().Be(ManagedFileCreateOutcome.RequiresSemanticPurposeDecision);
+        decision.CandidateFileIds.Should().Equal(eligible.FileId!.Value);
+
+        var confirmed = await files.CreateAsync(semanticRequest with
+        {
+            Intent = ManagedFileCreateIntent.CreateSeparateLogicalFile,
+            SemanticPurposeConfirmed = true
+        }, default);
+        confirmed.Outcome.Should().Be(ManagedFileCreateOutcome.Created);
+        confirmed.BinaryReused.Should().BeTrue();
+        (await db.FileVersions.AsNoTracking().SingleAsync(row => row.Id == confirmed.FileVersionId))
+            .ManagedObjectId.Should().Be(eligibleObject.Id);
+        (await db.FileVersions.CountAsync(row => row.ManagedObjectId == hiddenObject.Id)).Should().Be(1);
+        (await db.ManagedObjects.AsNoTracking().SingleAsync(row => row.Id == incoming.Id))
+            .State.Should().Be(ManagedObjectState.Orphaned);
+    }
+
+
     private sealed class CaptureRegistrationQueries : DbCommandInterceptor
     {
         public List<string> Commands { get; } = [];
@@ -340,7 +522,7 @@ public sealed class ManagedFileCreateReplayTests(ContainerTestEnvironment enviro
     private static CreateManagedFileRequest Request(ManagedObject managedObject, string projectId, string key)
         => new(managedObject.Id, "fixture.txt", "text/plain", "replay fixture", key, projectId, ManagedFileCreateIntent.CreateNewFile);
 
-    private static ManagedObject AddReadyObject(MemoryDbContext db, ContextHubRequestActor actor, string projectId)
+    private static ManagedObject AddReadyObject(MemoryDbContext db, ContextHubRequestActor actor, string projectId, string? plaintextSha256 = null)
     {
         var now = DateTimeOffset.UtcNow;
         var managedObject = new ManagedObject
@@ -357,7 +539,7 @@ public sealed class ManagedFileCreateReplayTests(ContainerTestEnvironment enviro
             WrappedDek = new byte[32],
             WrapNonce = new byte[12],
             WrapTag = new byte[16],
-            PlaintextSha256 = RandomHash(),
+            PlaintextSha256 = plaintextSha256 ?? RandomHash(),
             StagedUntil = now.AddHours(1),
             CreatedAt = now,
             UpdatedAt = now
