@@ -53,6 +53,16 @@
             <button class="ghost-button" type="button" disabled="@(_busy || SelectedEdge is null)" @onclick="PreviewAsync">
                 預覽停用影響
             </button>
+            @if (_canReviewDisable)
+            {
+                <button class="ghost-button" type="button" disabled="@(_busy || SelectedEdge is null)" @onclick="ReviewDisableAsync">
+                    檢視完整停用影響
+                </button>
+            }
+            else if (_needsDisableSession)
+            {
+                <p>重新登入後即可檢視完整停用影響並確認套用。</p>
+            }
         }
         @if (page.Offset > 0 || page.HasMore)
         {
@@ -76,6 +86,46 @@
             }
         </dl>
     }
+    @if (_disableReview is { } review)
+    {
+        <section class="panel" aria-labelledby="topology-disable-impact-heading">
+            <h3 class="subpanel-title" id="topology-disable-impact-heading">停用影響範圍</h3>
+            <p id="topology-disable-target">
+                @review.Edge.ParentProjectId → @review.Edge.ChildProjectId · @review.Edge.Dimension · 修訂 @review.Edge.Revision
+            </p>
+            <p>統計涵蓋專案層的權限判定。資源層的明確規則維持原有優先序。</p>
+            <dl class="definition-grid">
+                <div>
+                    <dt>擁有者範圍</dt>
+                    <dd>@CoverageSummary(review.Coverage.Owner)</dd>
+                </div>
+                <div>
+                    <dt>租戶合併範圍</dt>
+                    <dd>@CoverageSummary(review.Coverage.Tenant)</dd>
+                </div>
+                <div>
+                    <dt>預覽有效期限</dt>
+                    <dd><time datetime="@review.ExpiresAt.ToString("O")">@review.ExpiresAt.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")</time></dd>
+                </div>
+            </dl>
+            <div class="detail-actions">
+                <button class="ghost-button" type="button" disabled="@_busy" @onclick="CancelDisableReview">取消停用</button>
+                <button class="danger-button" type="button" aria-describedby="topology-disable-target" disabled="@_busy"
+                        @onclick="ApplyDisableAsync">確認停用繼承</button>
+            </div>
+        </section>
+    }
+    @if (_disableReceipt is { } receipt)
+    {
+        <section aria-label="停用結果">
+            <h3 class="subpanel-title">已停用權限繼承</h3>
+            <p>@receipt.Edge.ParentProjectId → @receipt.Edge.ChildProjectId · @receipt.Edge.Dimension</p>
+            <dl class="definition-grid">
+                <div><dt>新修訂</dt><dd>@receipt.Result.Revision</dd></div>
+                <div><dt>稽核回執</dt><dd><code>@receipt.Result.AuditId</code></dd></div>
+            </dl>
+        </section>
+    }
 </details>
 
 @code {
@@ -88,20 +138,28 @@
     private TopologyPreviewEdgesPage? _page;
     private TopologyImpactPreviewResult? _preview;
     private EffectiveRightsResult? _currentRights;
+    private (TopologyEdgeRevisionResult Edge, TopologyImpactCoverageResult Coverage, DateTimeOffset ExpiresAt)? _disableReview;
+    private (TopologyEdgeRevisionResult Edge, TopologyImpactApplyResult Result)? _disableReceipt;
     private int _edgeIndex = -1;
     private string _rightsInput = "read";
     private string _notice = string.Empty;
     private bool _busy;
     private bool _rightsInvalid;
+    private bool _canReviewDisable;
+    private bool _needsDisableSession;
     private bool _accountInvalidated;
     private bool _disposed;
 
     private TopologyEdgeRevisionResult? SelectedEdge => _page is { } page && _edgeIndex >= 0 && _edgeIndex < page.Items.Count
         ? page.Items[_edgeIndex] : null;
 
-    protected override void OnInitialized() => Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
+    protected override async Task OnInitializedAsync()
+    {
+        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        UpdateDisableEligibility((await Authentication.GetAuthenticationStateAsync()).User);
+    }
 
-    private Task LoadAsync(int offset) => RunAsync("正在讀取可繼承關係。", async (account, child, token) =>
+    private Task LoadAsync(int offset, bool refreshAfterDisable = false) => RunAsync(refreshAfterDisable ? null : "正在讀取可繼承關係。", async (account, child, token) =>
     {
         ClearPage();
         var page = await ApiClient.GetTopologyPreviewEdgesAsync(new(child, PageSize, offset), account, token);
@@ -113,18 +171,20 @@
                 !string.IsNullOrWhiteSpace(edge.ParentProjectId) && !string.IsNullOrWhiteSpace(edge.Dimension)))
         {
             _page = page;
-            _notice = page.Items.Count == 0 ? "此頁沒有目前可預覽的可繼承關係。" : "請選擇要預覽的父關係。";
+            _notice = refreshAfterDisable ? "已停用權限繼承並取得稽核回執。繼承關係清單已更新。"
+                : page.Items.Count == 0 ? "此頁沒有目前可預覽的可繼承關係。" : "請選擇要預覽的父關係。";
         }
         else
         {
-            _notice = "目前無法讀取此專案的可繼承關係。";
+            _notice = refreshAfterDisable ? "已取得稽核回執。目前無法更新繼承關係清單。" : "目前無法讀取此專案的可繼承關係。";
         }
-    });
+    }, refreshAfterDisable ? "已取得稽核回執。目前無法更新繼承關係清單。" : null);
 
     private Task PreviewAsync()
     {
         if (_busy || _disposed || _accountInvalidated || SelectedEdge is not { } edge) return Task.CompletedTask;
         _preview = null;
+        _disableReview = null;
         if (ReadRequestedRights() is not { } rights) return Task.CompletedTask;
 
         return RunAsync("正在預覽停用影響。", async (account, child, token) =>
@@ -146,6 +206,101 @@
                 _notice = "目前無法確認這筆預覽。";
             }
         });
+    }
+
+    private Task ReviewDisableAsync()
+    {
+        if (!_canReviewDisable || _busy || _disposed || _accountInvalidated || SelectedEdge is not { } edge)
+            return Task.CompletedTask;
+
+        _disableReview = null;
+        _preview = null;
+        return RunAsync(null, async (account, child, token) =>
+        {
+            var coverage = await ApiClient.PreviewTopologyImpactCoverageAsync(
+                new(edge.ParentProjectId, child, edge.Dimension, edge.Revision), account, token);
+            if (!await IsCurrentAsync(account, child) || !_canReviewDisable) return;
+
+            if (coverage.Revision != edge.Revision || edge.Revision == long.MaxValue ||
+                coverage.PreviewExpiresAt is not { } expiresAt || expiresAt <= DateTimeOffset.UtcNow ||
+                coverage.PreviewToken is not { Length: > 0 and <= 4096 } proof || string.IsNullOrWhiteSpace(proof) ||
+                !ValidCoverageScope(coverage.Owner) || !ValidCoverageScope(coverage.Tenant))
+            {
+                _notice = "目前無法確認此關係的完整停用影響。";
+                return;
+            }
+
+            _disableReview = (edge, coverage, expiresAt.ToUniversalTime());
+            _notice = "已讀取完整停用影響，請核對範圍後確認。";
+        }, "目前無法確認此關係的完整停用影響。", "關係修訂已變更，請重新讀取並預覽。");
+    }
+
+    private void CancelDisableReview()
+    {
+        if (_busy || _disableReview is null) return;
+        _disableReview = null;
+        _notice = "已取消此次停用確認。";
+    }
+
+    private async Task ApplyDisableAsync()
+    {
+        if (!_canReviewDisable || _busy || _disposed || _accountInvalidated || _disableReview is not { } review)
+            return;
+
+        _disableReview = null;
+        if (SelectedEdge != review.Edge || review.ExpiresAt <= DateTimeOffset.UtcNow)
+        {
+            _notice = "停用預覽已過期或選取已變更，請重新預覽。";
+            return;
+        }
+
+        _disableReceipt = null;
+        _currentRights = null;
+        ClearPage();
+        await RunAsync(null, async (account, child, token) =>
+        {
+            if (!await IsCurrentAsync(account, child) || !_canReviewDisable) return;
+            var result = await ApiClient.ApplyTopologyImpactAsync(
+                new(review.Edge.ParentProjectId, child, review.Edge.Dimension, review.Edge.Revision, review.Coverage.PreviewToken!),
+                account, token);
+            if (!await IsCurrentAsync(account, child) || !_canReviewDisable) return;
+
+            if (result.AuthorizationInheritable || result.Revision != review.Edge.Revision + 1 || result.AuditId == Guid.Empty)
+            {
+                _notice = "無法確認停用結果，請重新讀取繼承關係。";
+                return;
+            }
+
+            _disableReceipt = (review.Edge, result);
+            _notice = "已停用權限繼承並取得稽核回執。";
+        }, "無法確認停用結果，請重新讀取繼承關係。",
+            "權威資料已變更或預覽已失效，請重新讀取並預覽。");
+
+        if (_disableReceipt is not null)
+            await LoadAsync(0, refreshAfterDisable: true);
+    }
+
+    private static bool ValidCoverageScope(TopologyImpactCoverageScope? scope)
+        => scope is { InspectedProjects: > 0, EvaluatedDecisions: >= 0, Granted: >= 0, Revoked: >= 0 } &&
+            (long)scope.Granted + scope.Revoked <= scope.EvaluatedDecisions;
+
+    private static string CoverageSummary(TopologyImpactCoverageScope scope)
+        => $"{scope.InspectedProjects} 個專案，{scope.EvaluatedDecisions} 項判定，新增允許 {scope.Granted} 項、撤銷允許 {scope.Revoked} 項";
+
+    private void UpdateDisableEligibility(System.Security.Claims.ClaimsPrincipal user)
+    {
+        _canReviewDisable = false;
+        _needsDisableSession = false;
+        if (user.Identity?.IsAuthenticated != true ||
+            !(user.IsInRole(TenantUserRole.Owner.ToString()) || user.IsInRole(TenantUserRole.Admin.ToString()))) return;
+
+        try
+        {
+            _canReviewDisable = DashboardExportAccount.Require(user).SessionId.HasValue;
+        }
+        catch (UnauthorizedAccessException) { }
+
+        _needsDisableSession = !_canReviewDisable;
     }
 
     private Task ReadCurrentRightsAsync()
@@ -184,14 +339,14 @@
         return null;
     }
 
-    private async Task RunAsync(string progress, Func<DashboardExportAccount, string, CancellationToken, Task> read,
-        string? unavailable = null)
+    private async Task RunAsync(string? progress, Func<DashboardExportAccount, string, CancellationToken, Task> read,
+        string? unavailable = null, string? conflict = null)
     {
         if (_busy || _disposed || _accountInvalidated) return;
         var child = ChildProjectId;
         var token = _lifetime.Token;
         _busy = true;
-        _notice = progress;
+        _notice = progress ?? string.Empty;
         try
         {
             var account = await DashboardExportAccount.RequireAsync(Authentication);
@@ -211,9 +366,11 @@
             if (!_disposed && !_accountInvalidated)
             {
                 ClearPage();
-                _notice = unavailable ?? (error.StatusCode == HttpStatusCode.Conflict
-                    ? "關係修訂已變更，請重新讀取並選擇。"
-                    : "目前無法預覽此關係，請重新讀取並選擇。");
+                _notice = error.StatusCode == HttpStatusCode.Conflict && conflict is not null
+                    ? conflict
+                    : unavailable ?? (error.StatusCode == HttpStatusCode.Conflict
+                        ? "關係修訂已變更，請重新讀取並選擇。"
+                        : "目前無法預覽此關係，請重新讀取並選擇。");
             }
         }
         catch (Exception)
@@ -235,6 +392,8 @@
         if (_busy || _accountInvalidated) return;
         _edgeIndex = int.TryParse(args.Value?.ToString(), out var index) ? index : -1;
         _preview = null;
+        if (_disableReview is not null) _notice = "已變更選取，請重新預覽停用影響。";
+        _disableReview = null;
     }
 
     private void ChangeRights(ChangeEventArgs args)
@@ -244,16 +403,25 @@
         if (_rightsInvalid || _currentRights is not null) _notice = string.Empty;
         _rightsInvalid = false;
         _preview = null;
+        _disableReview = null;
         _currentRights = null;
     }
 
     private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
         => _ = InvokeAsync(async () =>
         {
-            if (_disposed || _account is not { } account) return;
+            if (_disposed) return;
             try
             {
-                if (DashboardExportAccount.Require((await state).User) == account) return;
+                var user = (await state).User;
+                if (_disposed) return;
+                UpdateDisableEligibility(user);
+                if (!_canReviewDisable) _disableReview = null;
+                if (_account is null || DashboardExportAccount.Require(user) == _account)
+                {
+                    StateHasChanged();
+                    return;
+                }
             }
             catch (Exception) { }
             if (_disposed) return;
@@ -266,11 +434,15 @@
         _page = null;
         _edgeIndex = -1;
         _preview = null;
+        _disableReview = null;
     }
 
     private void InvalidateAccount()
     {
         _accountInvalidated = true;
+        _canReviewDisable = false;
+        _needsDisableSession = false;
+        _disableReceipt = null;
         _currentRights = null;
         ClearPage();
         _notice = "登入身分已變更，請重新開啟專案檢視。";
