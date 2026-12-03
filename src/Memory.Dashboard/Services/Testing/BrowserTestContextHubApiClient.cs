@@ -675,6 +675,30 @@ internal sealed class BrowserTestContextHubApiClient : IContextHubApiClient, IDa
                     ? "Explicit deny keeps secret material non-observable."
                     : "The current project policy grants this right.")).ToArray()));
 
+    public Task<EffectiveRightsResult?> GetCurrentProjectRightsAsync(string projectId, IReadOnlyList<string> rights,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_environment.IsEnvironment("Testing") ||
+            !QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+                .TryGetValue("currentProjectRightsFixture", out var mode) || mode.ToString() is not ("missing" or "forbidden"))
+        {
+            return Task.FromResult<EffectiveRightsResult?>(null);
+        }
+
+        if (projectId == "dashboard-test-secondary" && mode == "forbidden")
+            throw new HttpRequestException("Synthetic project rights unavailable.", null, HttpStatusCode.Forbidden);
+        if (projectId != "dashboard-test") return Task.FromResult<EffectiveRightsResult?>(null);
+
+        var decisions = rights.Select(right =>
+        {
+            var allowed = string.Equals(right, "read", StringComparison.OrdinalIgnoreCase);
+            return new EffectiveRightDecision(right, allowed, allowed ? "Project" : "DefaultDeny",
+                ["synthetic-policy-anchor-hidden"], allowed ? "Allowed at Project tier." : "No applicable rule was found.");
+        }).ToArray();
+        return Task.FromResult<EffectiveRightsResult?>(new(projectId, account.UserId.ToString("D"), new(41, 57, 69, 83), decisions));
+    }
+
     public Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(
         StepUpOperationClass operation,
         string purpose,
