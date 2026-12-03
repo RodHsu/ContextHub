@@ -1,5 +1,5 @@
 @page "/skills"
-@using System.Text
+@implements IDisposable
 @using System.Text.Json
 @inject IContextHubApiClient ApiClient
 @inject AuthenticationStateProvider AuthenticationState
@@ -59,12 +59,7 @@
             @if (_resolutions.Count == 0) { <div class="empty-inline"><div class="empty-inline-title">尚無 execution resolution。</div></div> }
         </section>
 
-        <section class="panel">
-            <div class="panel-heading-row"><div><div class="panel-title">Portable import</div><div class="panel-heading-meta">以 SKILL.md 建立 Draft；preview 顯示 contentHash 與 supply-chain validation，需另行 Publish。</div></div></div>
-            <div class="form-grid"><label>Stable key<input @bind="_importStableKey" /></label><label>Name<input @bind="_importName" /></label><label>Version<input @bind="_importVersion" /></label><label>License<input @bind="_importLicense" /></label><label class="form-grid-span">Description<input @bind="_importDescription" /></label><label class="form-grid-span">When to use<input @bind="_importWhenToUse" /></label><label class="form-grid-span">Source ref<input @bind="_importSourceRef" /></label><label class="form-grid-span">SKILL.md<textarea rows="8" @bind="_importMarkdown"></textarea></label></div>
-            <div class="detail-actions"><button class="ghost-button" @onclick="PreviewImportAsync">Preview</button><button class="primary-button" @onclick="ImportAsync" disabled="@(_importPreview?.CanImport != true)">建立 Draft</button></div>
-            @if (_importPreview is not null) { <div class="code-block">hash=@_importPreview.ContentHash · bytes=@_importPreview.BundleSizeBytes · canImport=@_importPreview.CanImport · approval=@_importPreview.RequiresPublishApproval @foreach (var issue in _importPreview.Validation.Issues) { <div>@issue.Severity @issue.Code — @issue.Message</div> }</div> }
-        </section>
+        <SkillImportPanel OnImported="RefreshAfterImportAsync" />
 
         <section class="panel">
             <div class="panel-heading-row"><div><div class="panel-title">Registry / versions / bindings</div><div class="panel-heading-meta">Default version＋contentHash 是 execution pin；bundle export 不含 ACL 或 secret sidecar。</div></div></div>
@@ -112,17 +107,19 @@
     private IReadOnlyList<SkillResolutionDetailResult> _resolutions = [];
     private IReadOnlyList<SkillSourceObservationResult> _sourceObservations = [];
     private SkillMetadataGovernanceReviewResult? _governance;
-    private SkillImportPreviewResult? _importPreview;
     private SkillVersionDiffResult? _versionDiff;
     private Guid? _selectedSkillId;
     private Guid? _publishVersionId;
     private long _sourceObservationGeneration;
+    private long _registryReadGeneration;
+    private Guid? _importedSelection;
+    private CancellationTokenSource? _importRegistryRequest;
+    private bool _disposed;
     private long _canonicalTagsRefreshGeneration;
     private string _sourceObservationError = string.Empty;
     private int _windowDays = 30;
     private bool _loading;
     private string _error = string.Empty, _notice = string.Empty, _exportJson = string.Empty;
-    private string _importStableKey = string.Empty, _importName = string.Empty, _importDescription = string.Empty, _importWhenToUse = string.Empty, _importVersion = "1.0.0", _importLicense = "MIT", _importSourceRef = "repository:skill", _importMarkdown = "---\nname: Example\ndescription: Example portable skill\n---\n# Instructions\nUse bounded evidence.";
     private SkillBindingScope _bindingScope = SkillBindingScope.Project;
     private SkillBindingMode _bindingMode = SkillBindingMode.Recommended;
     private string _bindingScopeValue = "ContextHub", _bindingVersionConstraint = "*", _observedRevision = string.Empty, _observedHash = string.Empty;
@@ -135,7 +132,11 @@
     private IReadOnlyList<SkillTelemetryAggregateResult> CurrentAnalytics => Analytics(_windowDays);
     private decimal SuccessRate => CurrentAnalytics.Sum(x => x.InvocationCount) == 0 ? 0 : decimal.Divide(CurrentAnalytics.Sum(x => x.SuccessCount), CurrentAnalytics.Sum(x => x.InvocationCount));
     private IReadOnlyDictionary<string, int> StageReasonMatrix => CurrentAnalytics.SelectMany(x => x.StageReasonCounts).GroupBy(x => x.Key).OrderByDescending(x => x.Sum(v => v.Value)).ToDictionary(x => x.Key, x => x.Sum(v => v.Value), StringComparer.Ordinal);
-    protected override Task OnInitializedAsync() => LoadAsync();
+    protected override Task OnInitializedAsync()
+    {
+        AuthenticationState.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        return LoadAsync();
+    }
     private IReadOnlyList<SkillTelemetryAggregateResult> Analytics(int window) => _analytics.GetValueOrDefault(window) ?? [];
     private async Task LoadAsync()
     {
@@ -146,7 +147,9 @@
         ClearSourceObservations();
         try
         {
-            _skills = await ApiClient.GetSkillsAsync(null, false, CancellationToken.None);
+            var generation = ++_registryReadGeneration;
+            var skills = await ApiClient.GetSkillsAsync(null, false, CancellationToken.None);
+            if (generation == _registryReadGeneration) _skills = skills;
             foreach (var window in new[] { 7, 30, 90 })
             {
                 _analytics[window] = await ApiClient.GetSkillAnalyticsAsync(null, window, CancellationToken.None);
@@ -168,9 +171,12 @@
         catch (Exception ex) { _error = ex.Message; }
         finally { _loading = false; }
     }
-    private Task SelectSkill(Guid id)
+    private Task SelectSkill(Guid id) => SelectSkill(id, imported: false);
+
+    private Task SelectSkill(Guid id, bool imported)
     {
         _selectedSkillId = id;
+        _importedSelection = imported ? id : null;
         ClosePublish();
         _exportJson = string.Empty;
         _versionDiff = null;
@@ -212,9 +218,70 @@
         _sourceObservations = [];
         _sourceObservationError = string.Empty;
     }
-    private SkillImportPreviewRequest BuildImport() => new(_importStableKey, _importName, _importDescription, _importWhenToUse, _importVersion, new PortableSkillBundle([new PortableSkillFile("SKILL.md", Convert.ToBase64String(Encoding.UTF8.GetBytes(_importMarkdown)))]), SkillSourceKind.LocalUpload, _importSourceRef, "manual", _importLicense);
-    private async Task PreviewImportAsync() => await RunAsync(async () => { _importPreview = await ApiClient.PreviewSkillImportAsync(BuildImport(), CancellationToken.None); _notice = "Import preview 已完成。"; });
-    private async Task ImportAsync() => await RunAsync(async () => { var result = await ApiClient.ImportSkillAsync(new(BuildImport(), $"dashboard-import-{Guid.NewGuid():N}"), CancellationToken.None); _selectedSkillId = result.Skill.Id; await LoadAsync(); });
+    private async Task RefreshAfterImportAsync(SkillImportResult imported)
+    {
+        CancelImportRegistryRead();
+        using var request = new CancellationTokenSource();
+        var token = request.Token;
+        _importRegistryRequest = request;
+        var generation = ++_registryReadGeneration;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(AuthenticationState);
+            if (token.IsCancellationRequested || generation != _registryReadGeneration) return;
+            var skills = await ApiClient.GetSkillsAsync(null, false, token);
+            await account.EnsureCurrentAsync(AuthenticationState);
+            if (token.IsCancellationRequested || generation != _registryReadGeneration) return;
+
+            var skill = skills.SingleOrDefault(item => item.Id == imported.Skill.Id);
+            if (skill is null || !skill.Versions.Any(version => version.Id == imported.Version.Id &&
+                string.Equals(version.ContentHash, imported.Version.ContentHash, StringComparison.OrdinalIgnoreCase))) return;
+
+            _skills = skills;
+            await SelectSkill(skill.Id, imported: true);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (UnauthorizedAccessException) { }
+        catch (Exception)
+        {
+            if (!token.IsCancellationRequested && generation == _registryReadGeneration)
+                _notice = "匯入結果已確認。請重新整理 Skills 清單。";
+        }
+        finally
+        {
+            if (ReferenceEquals(_importRegistryRequest, request)) _importRegistryRequest = null;
+        }
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> authentication)
+        => _ = InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            _registryReadGeneration++;
+            CancelImportRegistryRead();
+            if (_importedSelection is { } skillId && _selectedSkillId == skillId)
+            {
+                _selectedSkillId = null;
+                ClearSourceObservations();
+            }
+            _importedSelection = null;
+            StateHasChanged();
+        });
+
+    private void CancelImportRegistryRead()
+    {
+        var request = _importRegistryRequest;
+        _importRegistryRequest = null;
+        request?.Cancel();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        AuthenticationState.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        CancelImportRegistryRead();
+    }
+
     private void PreparePublish(Guid versionId) => _publishVersionId = versionId;
     private void ClosePublish() => _publishVersionId = null;
 
