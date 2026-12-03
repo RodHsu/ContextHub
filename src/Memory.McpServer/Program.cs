@@ -2716,12 +2716,28 @@ canonicalTags.MapPost("/{projectId}/merge/confirm", async (string projectId, Con
 canonicalTags.MapPost("/{projectId}/split-preview", async (string projectId, CanonicalTagSplitBody request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.PreviewSplitAsync(projectId, request.SourceId, request.CandidateResourceIds, cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+canonicalTags.MapGet("/lifecycle-preview", PreviewCanonicalTagLifecycleAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 canonicalTags.MapPost("/{projectId}/lifecycle", ApplyCanonicalTagLifecycleAsync)
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 canonicalTags.MapPost("/lifecycle", ApplyCanonicalTagLifecycleAsync)
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 
-static async Task<IResult> ApplyCanonicalTagLifecycleAsync(string? projectId, CanonicalTagLifecycleRequest request,
+static Task<IResult> PreviewCanonicalTagLifecycleAsync(string? projectId, ICanonicalTagGovernanceService service, HttpContext context)
+{
+    context.Response.Headers.CacheControl = "no-store";
+    var definitionParameter = context.Request.Query["definitionId"];
+    var revisionParameter = context.Request.Query["expectedRevision"];
+    if (!HasExplicitCanonicalTagProject(projectId, context) ||
+        definitionParameter.Count != 1 || !Guid.TryParse(definitionParameter[0], out var definitionId) ||
+        revisionParameter.Count != 1 || !long.TryParse(revisionParameter[0], System.Globalization.CultureInfo.InvariantCulture, out var expectedRevision))
+        return Task.FromResult(Results.BadRequest(new { code = "InvalidCanonicalTagLifecycle" }));
+
+    return ExecuteCanonicalTagLifecycleAsync(async () =>
+        Results.Ok(await service.PreviewLifecycleAsync(projectId!, definitionId, expectedRevision, context.RequestAborted)));
+}
+
+static Task<IResult> ApplyCanonicalTagLifecycleAsync(string? projectId, CanonicalTagLifecycleRequest request,
     ICanonicalTagGovernanceService service, HttpContext context)
 {
     context.Response.Headers.CacheControl = "no-store";
@@ -2729,12 +2745,20 @@ static async Task<IResult> ApplyCanonicalTagLifecycleAsync(string? projectId, Ca
     var receiptParameter = context.Request.Query["includeReceipt"];
     if (!HasExplicitCanonicalTagProject(projectId, context) || receiptParameter.Count > 1 ||
         (receiptParameter.Count == 1 && !bool.TryParse(receiptParameter[0], out includeReceipt)))
-        return Results.BadRequest(new { code = "InvalidCanonicalTagLifecycle" });
+        return Task.FromResult(Results.BadRequest(new { code = "InvalidCanonicalTagLifecycle" }));
 
-    try
+    return ExecuteCanonicalTagLifecycleAsync(async () =>
     {
         var result = await service.ApplyLifecycleAsync(projectId!, request, context.RequestAborted);
         return includeReceipt ? Results.Ok(result) : Results.NoContent();
+    });
+}
+
+static async Task<IResult> ExecuteCanonicalTagLifecycleAsync(Func<Task<IResult>> operation)
+{
+    try
+    {
+        return await operation();
     }
     catch (ArgumentException)
     {

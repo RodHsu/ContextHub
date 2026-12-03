@@ -76,7 +76,12 @@ public sealed class CanonicalTagHistoricalBindingConflictException(int blockingB
 }
 
 public sealed record CanonicalTagSplitPreview(Guid SourceId, IReadOnlyList<string> CandidateResourceIds, int TotalBindings);
-public sealed record CanonicalTagLifecycleRequest(Guid DefinitionId, CanonicalTagGovernanceProposalKind Kind, string Value, long ExpectedRevision);
+public sealed record CanonicalTagLifecycleRequest(Guid DefinitionId, CanonicalTagGovernanceProposalKind Kind, string Value, long ExpectedRevision)
+{
+    public int? ExpectedActiveBindings { get; init; }
+}
+
+public sealed record CanonicalTagLifecyclePreviewResult(Guid DefinitionId, string ProjectId, string Name, long Revision, int ActiveBindingCount);
 public sealed record CanonicalTagLifecycleResult(Guid AuditId, Guid DefinitionId, string ProjectId, string Name, CanonicalTagStatus Status, long Revision);
 
 public sealed class CanonicalTagLifecycleConflictException(string code)
@@ -84,6 +89,7 @@ public sealed class CanonicalTagLifecycleConflictException(string code)
 {
     public const string InactiveDefinition = "CanonicalTagNotActive";
     public const string NameConflict = "CanonicalTagNameConflict";
+    public const string ImpactChanged = "CanonicalTagImpactChanged";
 
     public string Code { get; } = code;
 }
@@ -108,6 +114,7 @@ public interface ICanonicalTagGovernanceService
     Task ApplyMergeAsync(string projectId, Guid sourceId, Guid targetId, long expectedSourceRevision, CancellationToken cancellationToken);
     Task<CanonicalTagMergeConfirmationResult> ConfirmMergeAsync(string projectId, ConfirmCanonicalTagMergeRequest request, CancellationToken cancellationToken);
     Task<CanonicalTagSplitPreview> PreviewSplitAsync(string projectId, Guid sourceId, IReadOnlyList<string> candidateResourceIds, CancellationToken cancellationToken);
+    Task<CanonicalTagLifecyclePreviewResult> PreviewLifecycleAsync(string projectId, Guid definitionId, long expectedRevision, CancellationToken cancellationToken);
     Task<CanonicalTagLifecycleResult> ApplyLifecycleAsync(string projectId, CanonicalTagLifecycleRequest request, CancellationToken cancellationToken);
 }
 
@@ -511,19 +518,29 @@ public sealed class CanonicalTagGovernanceService(
         return new(sourceId, candidates, total);
     }
 
+    public Task<CanonicalTagLifecyclePreviewResult> PreviewLifecycleAsync(string projectId, Guid definitionId, long expectedRevision,
+        CancellationToken cancellationToken)
+    {
+        var actor = RequireActor(SecurityScopes.SecurityManage);
+        var project = RequireLifecycleProject(projectId, definitionId, expectedRevision, actor);
+        return dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await CanonicalTagMutationAuthority.LockAsync(dbContext, actor.TenantId!.Value, project, ct);
+            var definition = await ReadActiveLifecycleDefinitionAsync(dbContext.CanonicalTagDefinitions.AsNoTracking(),
+                project, definitionId, expectedRevision, actor, ct);
+            var bindingCount = await CountActiveLifecycleBindingsAsync(project, definition, ct);
+            return new CanonicalTagLifecyclePreviewResult(definition.Id, project, definition.CanonicalName, definition.Revision, bindingCount);
+        }, cancellationToken);
+    }
+
     public Task<CanonicalTagLifecycleResult> ApplyLifecycleAsync(string projectId, CanonicalTagLifecycleRequest request, CancellationToken cancellationToken)
     {
         var actor = RequireActor(SecurityScopes.SecurityManage);
-        var project = projectId.Trim();
-        if (project.Length is 0 or > 200 || project.Any(char.IsControl) || project == ProjectContext.AllProjectIdsSentinel ||
-            ProjectContext.IsShared(project) || ProjectContext.IsUser(project) || ProjectContext.Matches(project, ProjectContext.DefaultProjectId) ||
-            request.DefinitionId == Guid.Empty || request.ExpectedRevision <= 0 ||
+        var project = RequireLifecycleProject(projectId, request.DefinitionId, request.ExpectedRevision, actor);
+        if (request.ExpectedActiveBindings < 0 ||
             request.Kind is not CanonicalTagGovernanceProposalKind.Rename and not CanonicalTagGovernanceProposalKind.Deprecate)
-        {
-            throw new ArgumentException("A valid explicit project, definition, revision and lifecycle operation are required.");
-        }
+            throw new ArgumentException("A valid lifecycle operation and expected binding count are required.");
 
-        ActorAuthorization.EnsureProjectAllowed(actor, project, write: true);
         var name = request.Value?.Trim() ?? string.Empty;
         var normalizedName = string.Empty;
         if (request.Kind == CanonicalTagGovernanceProposalKind.Rename)
@@ -545,14 +562,11 @@ public sealed class CanonicalTagGovernanceService(
     private async Task<CanonicalTagLifecycleResult> ApplyLifecycleWithinTransactionAsync(string project, CanonicalTagLifecycleRequest request,
         string name, string normalizedName, ContextHubRequestActor actor, CancellationToken cancellationToken)
     {
-        var definition = await Scope(dbContext.CanonicalTagDefinitions, actor).SingleOrDefaultAsync(x =>
-            ProjectContext.Matches(x.ProjectId, project) && x.Id == request.DefinitionId, cancellationToken)
-            ?? throw new UnauthorizedAccessException("Canonical tag is not available.");
-
-        if (definition.Revision != request.ExpectedRevision || definition.Revision == long.MaxValue)
-            throw new DbUpdateConcurrencyException("Canonical tag revision conflict; reload before retrying.");
-        if (definition.Status != CanonicalTagStatus.Active)
-            throw new CanonicalTagLifecycleConflictException(CanonicalTagLifecycleConflictException.InactiveDefinition);
+        var definition = await ReadActiveLifecycleDefinitionAsync(dbContext.CanonicalTagDefinitions,
+            project, request.DefinitionId, request.ExpectedRevision, actor, cancellationToken);
+        var bindingCount = await CountActiveLifecycleBindingsAsync(project, definition, cancellationToken);
+        if (request.ExpectedActiveBindings is { } expectedBindings && bindingCount != expectedBindings)
+            throw new CanonicalTagLifecycleConflictException(CanonicalTagLifecycleConflictException.ImpactChanged);
 
         if (request.Kind == CanonicalTagGovernanceProposalKind.Rename)
             await RenameDefinitionAsync(definition, name, normalizedName, cancellationToken);
@@ -573,9 +587,7 @@ public sealed class CanonicalTagGovernanceService(
             SourceDefinitionId = definition.Id,
             ProposedValue = request.Kind == CanonicalTagGovernanceProposalKind.Rename ? definition.CanonicalName : "Deprecated",
             ReasonCode = request.Kind == CanonicalTagGovernanceProposalKind.Rename ? CanonicalTagReasonCodes.DuplicateAlias : CanonicalTagReasonCodes.StaleUnused,
-            AffectedBindingCount = await dbContext.CanonicalTagBindings.CountAsync(binding =>
-                binding.TenantId == definition.TenantId && ProjectContext.Matches(binding.ProjectId, project) &&
-                binding.DefinitionId == definition.Id && binding.Status == "Active", cancellationToken),
+            AffectedBindingCount = bindingCount,
             Confidence = 1m,
             CandidateResourceIdsJson = "[]",
             CreatedAt = now,
@@ -586,6 +598,37 @@ public sealed class CanonicalTagGovernanceService(
         await dbContext.SaveChangesAsync(cancellationToken);
         return new(proposal.Id, definition.Id, project, definition.CanonicalName, definition.Status, definition.Revision);
     }
+
+    private static string RequireLifecycleProject(string projectId, Guid definitionId, long expectedRevision, ContextHubRequestActor actor)
+    {
+        var project = projectId.Trim();
+        if (project.Length is 0 or > 200 || project.Any(char.IsControl) || project == ProjectContext.AllProjectIdsSentinel ||
+            ProjectContext.IsShared(project) || ProjectContext.IsUser(project) || ProjectContext.Matches(project, ProjectContext.DefaultProjectId) ||
+            definitionId == Guid.Empty || expectedRevision <= 0)
+            throw new ArgumentException("A valid explicit project, definition and revision are required.");
+
+        ActorAuthorization.EnsureProjectAllowed(actor, project, write: true);
+        return project;
+    }
+
+    private static async Task<CanonicalTagDefinition> ReadActiveLifecycleDefinitionAsync(IQueryable<CanonicalTagDefinition> definitions,
+        string project, Guid definitionId, long expectedRevision, ContextHubRequestActor actor, CancellationToken cancellationToken)
+    {
+        var definition = await Scope(definitions, actor).SingleOrDefaultAsync(x =>
+            ProjectContext.Matches(x.ProjectId, project) && x.Id == definitionId, cancellationToken)
+            ?? throw new UnauthorizedAccessException("Canonical tag is not available.");
+
+        if (definition.Revision != expectedRevision || definition.Revision == long.MaxValue)
+            throw new DbUpdateConcurrencyException("Canonical tag revision conflict; reload before retrying.");
+        if (definition.Status != CanonicalTagStatus.Active)
+            throw new CanonicalTagLifecycleConflictException(CanonicalTagLifecycleConflictException.InactiveDefinition);
+        return definition;
+    }
+
+    private Task<int> CountActiveLifecycleBindingsAsync(string project, CanonicalTagDefinition definition, CancellationToken cancellationToken)
+        => dbContext.CanonicalTagBindings.CountAsync(binding =>
+            binding.TenantId == definition.TenantId && ProjectContext.Matches(binding.ProjectId, project) &&
+            binding.DefinitionId == definition.Id && binding.Status == "Active", cancellationToken);
 
     private async Task RenameDefinitionAsync(CanonicalTagDefinition definition, string name, string normalizedName, CancellationToken cancellationToken)
     {
