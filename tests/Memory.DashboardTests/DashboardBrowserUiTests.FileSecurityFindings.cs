@@ -42,7 +42,8 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(page.GetByText("v1 （固定版本）", new() { Exact = true })).ToBeVisibleAsync();
         await Expect(table).ToHaveCountAsync(0);
         await read.ClickAsync();
-        await Expect(page.GetByRole(AriaRole.Status).GetByText("這一頁沒有安全發現", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(page.GetByRole(AriaRole.Status).Filter(new() { HasText = "這一頁沒有安全發現" }))
+            .ToHaveTextAsync("這一頁沒有安全發現");
         await Expect(table.GetByText("PolicyViolation", new() { Exact = true })).ToHaveCountAsync(0);
     }
 
