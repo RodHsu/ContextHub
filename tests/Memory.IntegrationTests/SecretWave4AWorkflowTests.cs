@@ -97,6 +97,275 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
             .Where(lease => lease.SecretId == secret.Id).ToArrayAsync();
     }
 
+    [DockerRequiredFact]
+    public async Task Reconciliation_expires_all_three_backlogs_across_pages_without_waiting_for_locked_rows()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct = deadline.Token;
+        const int backlogSize = 131;
+        var now = new DateTimeOffset(2018, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var createdAt = now.AddMinutes(-30);
+        var prefix = Guid.NewGuid().ToString("N");
+        var projectId = $"expiry-backlog-{prefix}";
+        using var holder = environment.GetFactory().Services.CreateScope();
+        var services = holder.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var clock = new ReconciliationClock(now);
+        var secret = new Secret
+        {
+            ProjectId = projectId,
+            Name = projectId,
+            NormalizedName = projectId,
+            Kind = SecretKind.SshCertificateAuthorityReference,
+            CreatedAt = createdAt,
+            UpdatedAt = createdAt
+        };
+        db.Secrets.Add(secret);
+        await db.SaveChangesAsync(ct);
+
+        var active = Enumerable.Range(1, backlogSize).Select(index =>
+            Lease(index, SecretLeaseState.Active, DueAt(index), SecretLeaseKind.SshCertificate)).ToArray();
+        var exhausted = Enumerable.Range(1, backlogSize).Select(index =>
+            Lease(index + 200, SecretLeaseState.Exhausted, DueAt(index), SecretLeaseKind.Use)).ToArray();
+        var futureActive = Lease(380, SecretLeaseState.Active, now.AddMinutes(30), SecretLeaseKind.SshCertificate);
+        var leaseControls = new[]
+        {
+            futureActive,
+            Lease(381, SecretLeaseState.Exhausted, now.AddMinutes(30), SecretLeaseKind.Use),
+            Lease(382, SecretLeaseState.Revoked, now, SecretLeaseKind.Use),
+            Lease(383, SecretLeaseState.Expired, now, SecretLeaseKind.Use)
+        };
+        var allLeases = active.Concat(exhausted).Concat(leaseControls).ToArray();
+        db.SecretLeases.AddRange(allLeases);
+        await db.SaveChangesAsync(ct);
+
+        var serialBase = DateTime.UtcNow.Ticks;
+        var certificates = active.Select((lease, index) =>
+            Certificate(index + 401, lease, SshCertificateState.Active, DueAt(index + 1))).ToArray();
+        var certificateControls = new[]
+        {
+            Certificate(580, futureActive, SshCertificateState.Active, now.AddMinutes(30)),
+            Certificate(581, active[0], SshCertificateState.Revoked, now),
+            Certificate(582, active[0], SshCertificateState.Superseded, now),
+            Certificate(583, active[0], SshCertificateState.Expired, now)
+        };
+        var allCertificates = certificates.Concat(certificateControls).ToArray();
+        db.SshCertificateLeases.AddRange(allCertificates);
+        await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
+
+        var lockedActive = active[0].Id;
+        var lockedExhausted = exhausted[0].Id;
+        var lockedCertificate = certificates[0].Id;
+        var lockedIds = new HashSet<Guid> { lockedActive, lockedExhausted, lockedCertificate };
+        var probe = new ExpiryBatchProbe();
+        await using var workerDb = new MemoryDbContext(new DbContextOptionsBuilder<MemoryDbContext>(
+            services.GetRequiredService<DbContextOptions<MemoryDbContext>>()).AddInterceptors(probe).Options);
+        var worker = new SecretReconciliationService(workerDb, clock);
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                SELECT id FROM secret_leases WHERE id IN ({lockedActive}, {lockedExhausted}) FOR UPDATE
+                """, ct);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                SELECT id FROM ssh_certificate_leases WHERE id = {lockedCertificate} FOR UPDATE
+                """, ct);
+
+            var first = await worker.RunAsync(ct);
+            AssertCounts(first, backlogSize - 1, 3);
+            probe.LeaseBatchSizes.Should().Equal(128, 3, 128, 3);
+            probe.CertificateBatchSizes.Should().Equal(128, 3);
+            probe.LocksSelectedOnlyIds.Should().BeTrue();
+            await AssertPersistedAsync(null);
+            await transaction.CommitAsync(ct);
+        }
+
+        var resumedAt = now.AddMinutes(1);
+        clock.UtcNow = resumedAt;
+        using var recovery = environment.GetFactory().Services.CreateScope();
+        var resumed = new SecretReconciliationService(recovery.ServiceProvider.GetRequiredService<MemoryDbContext>(), clock);
+        AssertCounts(await resumed.RunAsync(ct), 1, 0);
+        await AssertPersistedAsync(resumedAt);
+        clock.UtcNow = now.AddMinutes(2);
+        AssertCounts(await resumed.RunAsync(ct), 0, 0);
+        await AssertPersistedAsync(resumedAt);
+
+        Guid Id(int index) => Guid.ParseExact($"{prefix[..20]}{index:x12}", "N");
+        DateTimeOffset DueAt(int index) => index % 2 == 0 ? now : now.AddMinutes(-1);
+
+        SecretLease Lease(int index, SecretLeaseState state, DateTimeOffset expiresAt, SecretLeaseKind kind)
+            => new()
+            {
+                Id = Id(index),
+                SecretId = secret.Id,
+                SecretVersionId = Guid.NewGuid(),
+                ProjectId = projectId,
+                ActorId = "expiry-fixture",
+                Kind = kind,
+                Purpose = "expiry-fixture",
+                Target = "expiry-fixture",
+                CapabilityHash = new string('0', 64),
+                AuthorityRevision = 3,
+                Revision = 7,
+                MaxUses = 2,
+                UsedCount = state == SecretLeaseState.Exhausted ? 2 : 1,
+                MaxConcurrency = 2,
+                ActiveUses = 1,
+                State = state,
+                ExpiresAt = expiresAt,
+                CreatedAt = createdAt,
+                UpdatedAt = createdAt,
+                RevokedAt = state == SecretLeaseState.Revoked ? createdAt : null
+            };
+
+        SshCertificateLease Certificate(int index, SecretLease lease, SshCertificateState state, DateTimeOffset validBefore)
+            => new()
+            {
+                Id = Id(index),
+                SecretLeaseId = lease.Id,
+                CaSecretId = secret.Id,
+                ProjectId = projectId,
+                ActorId = "expiry-fixture",
+                TargetHost = "expiry.example.test",
+                TargetUser = "fixture",
+                PublicKey = "synthetic-public-key",
+                PublicKeyFingerprint = "synthetic-key-fingerprint",
+                Certificate = "synthetic-certificate",
+                CertificateFingerprint = "synthetic-certificate-fingerprint",
+                Serial = serialBase + index,
+                RenewalCount = 1,
+                MaxRenewals = 3,
+                SessionStartedAt = createdAt,
+                MaxSessionExpiresAt = validBefore.AddMinutes(5),
+                ValidAfter = createdAt,
+                ValidBefore = validBefore,
+                RenewalEligibleAt = validBefore.AddMinutes(-2),
+                AuthorityRevision = 3,
+                Revision = 7,
+                State = state,
+                CreatedAt = createdAt,
+                UpdatedAt = createdAt,
+                RevokedAt = state == SshCertificateState.Revoked ? createdAt : null
+            };
+
+        static void AssertCounts(SecretReconciliationResult result, int each, int deferred)
+        {
+            result.ExpiredLeases.Should().Be(each);
+            result.ClearedExhaustedLeases.Should().Be(each);
+            result.ExpiredCertificates.Should().Be(each);
+            result.DeferredRows.Should().Be(deferred);
+        }
+
+        DateTimeOffset? RepairTime(bool due, Guid id, DateTimeOffset? recoveredAt)
+        {
+            if (!due) return null;
+            return lockedIds.Contains(id) ? recoveredAt : now;
+        }
+
+        async Task AssertPersistedAsync(DateTimeOffset? recoveredAt)
+        {
+            var expectedLeases = allLeases.Select(lease =>
+            {
+                var due = lease.ExpiresAt <= now && (lease.State is SecretLeaseState.Active or SecretLeaseState.Exhausted);
+                var updatedAt = RepairTime(due, lease.Id, recoveredAt);
+                var state = updatedAt.HasValue && lease.State == SecretLeaseState.Active ? SecretLeaseState.Expired : lease.State;
+                return new
+                {
+                    lease.Id,
+                    State = state,
+                    ActiveUses = updatedAt.HasValue ? 0 : lease.ActiveUses,
+                    lease.UsedCount,
+                    lease.Revision,
+                    lease.AuthorityRevision,
+                    lease.ExpiresAt,
+                    lease.RevokedAt,
+                    UpdatedAt = updatedAt ?? lease.UpdatedAt
+                };
+            });
+            var persistedLeases = await db.SecretLeases.AsNoTracking().Where(lease => lease.SecretId == secret.Id)
+                .Select(lease => new
+                {
+                    lease.Id,
+                    lease.State,
+                    lease.ActiveUses,
+                    lease.UsedCount,
+                    lease.Revision,
+                    lease.AuthorityRevision,
+                    lease.ExpiresAt,
+                    lease.RevokedAt,
+                    lease.UpdatedAt
+                }).ToArrayAsync(ct);
+            persistedLeases.Should().BeEquivalentTo(expectedLeases);
+
+            var expectedCertificates = allCertificates.Select(certificate =>
+            {
+                var due = certificate.ValidBefore <= now && certificate.State == SshCertificateState.Active;
+                var updatedAt = RepairTime(due, certificate.Id, recoveredAt);
+                return new
+                {
+                    certificate.Id,
+                    State = updatedAt.HasValue ? SshCertificateState.Expired : certificate.State,
+                    certificate.Revision,
+                    certificate.AuthorityRevision,
+                    certificate.RenewalCount,
+                    certificate.ValidBefore,
+                    certificate.MaxSessionExpiresAt,
+                    certificate.RevokedAt,
+                    UpdatedAt = updatedAt ?? certificate.UpdatedAt
+                };
+            });
+            var persistedCertificates = await db.SshCertificateLeases.AsNoTracking()
+                .Where(certificate => certificate.CaSecretId == secret.Id)
+                .Select(certificate => new
+                {
+                    certificate.Id,
+                    certificate.State,
+                    certificate.Revision,
+                    certificate.AuthorityRevision,
+                    certificate.RenewalCount,
+                    certificate.ValidBefore,
+                    certificate.MaxSessionExpiresAt,
+                    certificate.RevokedAt,
+                    certificate.UpdatedAt
+                }).ToArrayAsync(ct);
+            persistedCertificates.Should().BeEquivalentTo(expectedCertificates);
+        }
+    }
+
+    private sealed class ExpiryBatchProbe : DbCommandInterceptor
+    {
+        public List<int> LeaseBatchSizes { get; } = [];
+        public List<int> CertificateBatchSizes { get; } = [];
+        public bool LocksSelectedOnlyIds { get; private set; } = true;
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            Observe(command);
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            Observe(command);
+            return ValueTask.FromResult(result);
+        }
+
+        private void Observe(DbCommand command)
+        {
+            var sql = command.CommandText;
+            if (!sql.Contains("FOR UPDATE SKIP LOCKED", StringComparison.OrdinalIgnoreCase)) return;
+            var count = command.Parameters.Cast<DbParameter>().Select(parameter => parameter.Value).OfType<Guid[]>().Single().Length;
+            if (sql.Contains("ssh_certificate_leases", StringComparison.OrdinalIgnoreCase)) CertificateBatchSizes.Add(count);
+            else if (sql.Contains("secret_leases", StringComparison.OrdinalIgnoreCase)) LeaseBatchSizes.Add(count);
+            LocksSelectedOnlyIds &= Regex.IsMatch(sql, """\bSELECT\s+id\s+(?:AS\s+"Value"\s+)?FROM\s+(?:public\.)?(?:secret_leases|ssh_certificate_leases)\b""",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
+    }
+
     private sealed class ReconciliationClock(DateTimeOffset now) : IClock
     {
         public DateTimeOffset UtcNow { get; set; } = now;

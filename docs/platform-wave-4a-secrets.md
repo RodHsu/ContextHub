@@ -27,6 +27,6 @@ The built-in SSH certificate issuer and high-assurance approval verifier are den
 ## Operations
 
 - Migration `048_secrets_ssh_password_step_up.sql` creates the encrypted secret, authorization, lease, audit, step-up, SSH certificate, and revocation state.
-- The worker expires stale leases and certificates and reports stale relations and pending KRL work using counts only.
+- The worker expires leases and certificates using a fixed cutoff and independent transactions of up to 128 rows. Rows locked by another writer are deferred while the sweep continues. The worker checks state and expiry again before updating a row. Secret use and SSH renewal still verify expiration at request time. Worker logs report expiry, deferral, stale relations, and pending KRL counts without provider error details.
 - KEK rewrap is non-destructive and requires external AAL2 approval plus Foundation and Secret-policy authorization. Destructive KEK/SSH-CA operations remain disabled.
 - Production deployment is separate from repository delivery and requires an operator-provided secure KEK mount and SSH issuer decision.

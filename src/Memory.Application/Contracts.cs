@@ -2211,6 +2211,10 @@ public interface IApplicationDbContext
         => throw new NotSupportedException();
     Task AcquireSharedTransactionLockAsync(string lockKey, CancellationToken cancellationToken = default)
         => AcquireTransactionLockAsync(lockKey, cancellationToken);
+    Task<Guid[]> LockAvailableSecretLeaseRowsAsync(Guid[] ids, CancellationToken cancellationToken)
+        => throw new NotSupportedException("Non-blocking secret lease row locks are required for reconciliation.");
+    Task<Guid[]> LockAvailableSshCertificateRowsAsync(Guid[] ids, CancellationToken cancellationToken)
+        => throw new NotSupportedException("Non-blocking SSH certificate row locks are required for reconciliation.");
     Task<bool> LockOwnedActiveSkillAsync(Guid tenantId, Guid ownerId, Guid skillId, CancellationToken cancellationToken)
         => throw new NotSupportedException();
     Task<EffectiveRightsAuthoritySnapshot> ReadEffectiveRightsAuthorityAsync(

@@ -40,7 +40,9 @@ public sealed class SecretReconciliationHostedServiceTests
             timer.Tick();
             var failure = await log.Entries.Reader.ReadAsync(deadline.Token);
             failure.Level.Should().Be(LogLevel.Error);
-            failure.Exception.Should().BeOfType<InvalidOperationException>();
+            failure.Exception.Should().BeNull();
+            failure.Message.Should().Be("Secret reconciliation failed closed.");
+            failure.Fields.Should().ContainSingle().Which.Key.Should().Be("{OriginalFormat}");
             (await disposedScopes.Reader.ReadAsync(deadline.Token)).Should().Be(1);
 
             timer.Tick();
@@ -49,6 +51,7 @@ public sealed class SecretReconciliationHostedServiceTests
             restored.Exception.Should().BeNull();
             restored.Fields["ExpiredLeaseCount"].Should().Be(0);
             restored.Fields["ClearedExhaustedLeaseCount"].Should().Be(3);
+            restored.Fields["DeferredRowCount"].Should().Be(1);
             (await disposedScopes.Reader.ReadAsync(deadline.Token)).Should().Be(2);
             Volatile.Read(ref createdScopes).Should().Be(2);
         }
@@ -69,7 +72,11 @@ public sealed class SecretReconciliationHostedServiceTests
             cancellationToken.ThrowIfCancellationRequested();
             return scope == 1
                 ? Task.FromException<SecretReconciliationResult>(new InvalidOperationException("Synthetic reconciliation failure."))
-                : Task.FromResult(new SecretReconciliationResult(0, 0, 0, 0) { ClearedExhaustedLeases = 3 });
+                : Task.FromResult(new SecretReconciliationResult(0, 0, 0, 0)
+                {
+                    ClearedExhaustedLeases = 3,
+                    DeferredRows = 1
+                });
         }
 
         public ValueTask DisposeAsync()
@@ -89,11 +96,12 @@ public sealed class SecretReconciliationHostedServiceTests
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
             var fields = (IReadOnlyList<KeyValuePair<string, object?>>)(object)state!;
-            Entries.Writer.TryWrite(new LogEntry(logLevel, exception, fields.ToDictionary(field => field.Key, field => field.Value)));
+            Entries.Writer.TryWrite(new LogEntry(logLevel, exception, formatter(state, exception),
+                fields.ToDictionary(field => field.Key, field => field.Value)));
         }
     }
 
-    private sealed record LogEntry(LogLevel Level, Exception? Exception, Dictionary<string, object?> Fields);
+    private sealed record LogEntry(LogLevel Level, Exception? Exception, string Message, Dictionary<string, object?> Fields);
 
     private sealed class ManualTimeProvider : TimeProvider
     {

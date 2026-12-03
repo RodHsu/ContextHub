@@ -348,6 +348,30 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
         await Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock_shared(hashtextextended({lockKey}, 0))", cancellationToken);
     }
 
+    public Task<Guid[]> LockAvailableSecretLeaseRowsAsync(Guid[] ids, CancellationToken cancellationToken)
+        => LockAvailableExpiryRowsAsync($"""
+            SELECT id AS "Value" FROM secret_leases
+            WHERE id = ANY({ids})
+            ORDER BY id
+            FOR UPDATE SKIP LOCKED
+            """, cancellationToken);
+
+    public Task<Guid[]> LockAvailableSshCertificateRowsAsync(Guid[] ids, CancellationToken cancellationToken)
+        => LockAvailableExpiryRowsAsync($"""
+            SELECT id AS "Value" FROM ssh_certificate_leases
+            WHERE id = ANY({ids})
+            ORDER BY id
+            FOR UPDATE SKIP LOCKED
+            """, cancellationToken);
+
+    private Task<Guid[]> LockAvailableExpiryRowsAsync(FormattableString query, CancellationToken cancellationToken)
+    {
+        if (!Database.IsNpgsql() || Database.CurrentTransaction?.GetDbTransaction().IsolationLevel != IsolationLevel.ReadCommitted)
+            throw new InvalidOperationException("Secret expiry row locks require a PostgreSQL read committed transaction.");
+
+        return Database.SqlQuery<Guid>(query).ToArrayAsync(cancellationToken);
+    }
+
     public async Task<bool> LockAdjudicationInsightEvidenceAsync(Guid insightId, Guid linkedInsightId, Guid tenantId,
         Guid ownerUserId, string projectId, CancellationToken cancellationToken)
     {
