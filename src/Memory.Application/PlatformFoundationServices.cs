@@ -51,7 +51,7 @@ public sealed class PlatformFoundationStore(
     IClock clock,
     IEffectiveRightsEvaluator evaluator) : IPlatformFoundationStore
 {
-    private const string AuthorizationWriteLockKey = "project-authorization-topology";
+    internal const string AuthorizationWriteLockKey = "project-authorization-topology";
     private static readonly TimeSpan TopologyReadTimeout = TimeSpan.FromSeconds(3);
 
     public async Task<AuthorizationTopologyEdge> UpsertTopologyEdgeAsync(TopologyEdgeUpsertRequest request, CancellationToken cancellationToken)
