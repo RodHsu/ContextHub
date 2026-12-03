@@ -146,6 +146,14 @@ public sealed class CanonicalTagMergePreviewTests
             requests.Add(message.Method);
             message.Options.TryGetValue(DashboardExportAccount.RequestOption, out var bound).Should().BeTrue();
             bound.Should().Be(account);
+            if (message.RequestUri!.AbsolutePath.EndsWith("/lifecycle-preview", StringComparison.Ordinal))
+            {
+                message.RequestUri.PathAndQuery.Should().Be($"/api/canonical-tags/lifecycle-preview?projectId=Team%2FOne&definitionId={SourceId:D}&expectedRevision=1");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new CanonicalTagLifecyclePreviewResult(SourceId, "Team/One", "Alpha", 1, 3))
+                });
+            }
             message.RequestUri!.PathAndQuery.Should().Be("/api/canonical-tags/registry?projectId=Team%2FOne&search=&offset=0&limit=25");
             return Task.FromResult(RegistryReply("Team/One"));
         });
@@ -162,7 +170,7 @@ public sealed class CanonicalTagMergePreviewTests
 
         renderer.Elements().Should().NotContain(element => Equals(element.Attribute("name"), "canonicalTagLifecycle"));
         renderer.Elements().Should().NotContain(element => Equals(element.Attribute("aria-label"), "重新命名 Alpha"));
-        requests.Should().Equal(HttpMethod.Get);
+        requests.Should().Equal(HttpMethod.Get, HttpMethod.Get);
     }
 
     [Fact]

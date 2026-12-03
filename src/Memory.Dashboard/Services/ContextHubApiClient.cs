@@ -85,6 +85,9 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<CanonicalTagRegistryPage?> GetBoundCanonicalTagRegistryAsync(string projectId, string search, CanonicalTagStatus? status,
         int offset, int limit, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<CanonicalTagRegistryPage?>(new NotSupportedException());
+    Task<CanonicalTagLifecyclePreviewResult?> PreviewCanonicalTagLifecycleAsync(string projectId, Guid definitionId, long expectedRevision,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<CanonicalTagLifecyclePreviewResult?>(new NotSupportedException());
     Task<CanonicalTagLifecycleResult> ApplyCanonicalTagLifecycleAsync(string projectId, CanonicalTagLifecycleRequest request,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<CanonicalTagLifecycleResult>(new NotSupportedException());
@@ -643,6 +646,16 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         => GetAccountBoundTelemetryAsync<CanonicalTagRegistryPage>(CanonicalTagRegistryUrl(
             "/api/canonical-tags/registry", projectId.Trim(), search, status, offset, limit),
             account, cancellationToken, FailureStatus.Direct);
+
+    public Task<CanonicalTagLifecyclePreviewResult?> PreviewCanonicalTagLifecycleAsync(string projectId, Guid definitionId, long expectedRevision,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<CanonicalTagLifecyclePreviewResult>(QueryHelpers.AddQueryString(
+            "/api/canonical-tags/lifecycle-preview", new Dictionary<string, string?>
+            {
+                ["projectId"] = projectId.Trim(),
+                ["definitionId"] = definitionId.ToString("D"),
+                ["expectedRevision"] = expectedRevision.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            }), account, cancellationToken, FailureStatus.Direct);
 
     public Task<CanonicalTagLifecycleResult> ApplyCanonicalTagLifecycleAsync(string projectId, CanonicalTagLifecycleRequest request,
         DashboardExportAccount account, CancellationToken cancellationToken)
