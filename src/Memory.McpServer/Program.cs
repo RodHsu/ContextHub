@@ -2717,6 +2717,10 @@ canonicalTags.MapPost("/{projectId}/split-preview", PreviewCanonicalTagSplitAsyn
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 canonicalTags.MapPost("/split-preview", PreviewCanonicalTagSplitAsync)
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+canonicalTags.MapGet("/split-review", ReviewCanonicalTagSplitAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
+canonicalTags.MapPost("/split/confirm", ConfirmCanonicalTagSplitAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 canonicalTags.MapGet("/lifecycle-preview", PreviewCanonicalTagLifecycleAsync)
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 canonicalTags.MapPost("/{projectId}/lifecycle", ApplyCanonicalTagLifecycleAsync)
@@ -2724,20 +2728,54 @@ canonicalTags.MapPost("/{projectId}/lifecycle", ApplyCanonicalTagLifecycleAsync)
 canonicalTags.MapPost("/lifecycle", ApplyCanonicalTagLifecycleAsync)
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
 
-static async Task<IResult> PreviewCanonicalTagSplitAsync(string? projectId, CanonicalTagSplitBody request,
+static Task<IResult> PreviewCanonicalTagSplitAsync(string? projectId, CanonicalTagSplitBody request,
     ICanonicalTagGovernanceService service, HttpContext context)
 {
     context.Response.Headers.CacheControl = "no-store";
     if (!HasExplicitCanonicalTagProject(projectId, context) || request.CandidateResourceIds is null)
-        return Results.BadRequest(new { code = "InvalidCanonicalTagSplitPreview" });
+        return Task.FromResult(Results.BadRequest(new { code = "InvalidCanonicalTagSplitPreview" }));
 
+    return ExecuteCanonicalTagSplitAsync(async () =>
+        Results.Ok(await service.PreviewSplitAsync(projectId!, request.SourceId, request.CandidateResourceIds, context.RequestAborted)),
+        "InvalidCanonicalTagSplitPreview");
+}
+
+static Task<IResult> ReviewCanonicalTagSplitAsync(string? projectId, ICanonicalTagGovernanceService service, HttpContext context)
+{
+    context.Response.Headers.CacheControl = "no-store";
+    var proposalParameter = context.Request.Query["proposalId"];
+    var targetParameter = context.Request.Query["targetId"];
+    if (!HasExplicitCanonicalTagProject(projectId, context) ||
+        proposalParameter.Count != 1 || !Guid.TryParse(proposalParameter[0], out var proposalId) || proposalId == Guid.Empty ||
+        targetParameter.Count != 1 || !Guid.TryParse(targetParameter[0], out var targetId) || targetId == Guid.Empty)
+        return Task.FromResult(Results.BadRequest(new { code = "InvalidCanonicalTagSplitConfirmation" }));
+
+    return ExecuteCanonicalTagSplitAsync(async () =>
+        Results.Ok(await service.ReviewSplitAsync(projectId!, proposalId, targetId, context.RequestAborted)),
+        "InvalidCanonicalTagSplitConfirmation");
+}
+
+static Task<IResult> ConfirmCanonicalTagSplitAsync(string? projectId, ConfirmCanonicalTagSplitRequest request,
+    ICanonicalTagGovernanceService service, HttpContext context)
+{
+    context.Response.Headers.CacheControl = "no-store";
+    if (!HasExplicitCanonicalTagProject(projectId, context))
+        return Task.FromResult(Results.BadRequest(new { code = "InvalidCanonicalTagSplitConfirmation" }));
+
+    return ExecuteCanonicalTagSplitAsync(async () =>
+        Results.Ok(await service.ConfirmSplitAsync(projectId!, request, context.RequestAborted)),
+        "InvalidCanonicalTagSplitConfirmation");
+}
+
+static async Task<IResult> ExecuteCanonicalTagSplitAsync(Func<Task<IResult>> operation, string invalidCode)
+{
     try
     {
-        return Results.Ok(await service.PreviewSplitAsync(projectId!, request.SourceId, request.CandidateResourceIds, context.RequestAborted));
+        return await operation();
     }
     catch (ArgumentException)
     {
-        return Results.BadRequest(new { code = "InvalidCanonicalTagSplitPreview" });
+        return Results.BadRequest(new { code = invalidCode });
     }
     catch (UnauthorizedAccessException)
     {
