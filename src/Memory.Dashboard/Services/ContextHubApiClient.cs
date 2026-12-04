@@ -61,6 +61,9 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         MemoryCanonicalTagAssignmentRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<MemoryCanonicalTagAssignmentReceipt>(new NotSupportedException());
     Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken);
+    Task<SecretSummary> CreateSecretWithPasswordAsync(string projectId, string name, SecretKind kind, string password,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<SecretSummary>(new NotSupportedException());
     Task<PersonalTotpSetup> StartPersonalTotpAsync(string password, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<PersonalTotpSetup>(new NotSupportedException());
     Task<PersonalTotpCompletion> ConfirmPersonalTotpAsync(Guid factorId, string code, DashboardExportAccount account, CancellationToken cancellationToken)
@@ -929,6 +932,11 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ? new PersonalMfaStatus(totp, webAuthn)
             : null;
     }
+
+    public Task<SecretSummary> CreateSecretWithPasswordAsync(string projectId, string name, SecretKind kind, string password,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<object, SecretSummary>("/api/secrets/dashboard/create",
+            new { projectId, name, kind = (int)kind, password }, account, cancellationToken, requireCookieSession: true);
 
     public Task<PersonalTotpSetup> StartPersonalTotpAsync(string password, DashboardExportAccount account, CancellationToken cancellationToken)
         => PostAccountBoundAsync<object, PersonalTotpSetup>(

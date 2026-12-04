@@ -2530,6 +2530,7 @@ stepUpAuthentication.MapPost("/webauthn/{credentialId:guid}/remove", async (Guid
 
 var secrets = app.MapGroup("/api/secrets");
 secrets.MapSecretManagementReadEndpoints(requireAuthentication);
+secrets.MapDashboardSecretCreateEndpoint(requireAuthentication);
 secrets.RequireAuthIfEnabled(requireAuthentication);
 secrets.MapGet(string.Empty, async (string projectId, ISecretManagementService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.ListAsync(projectId, cancellationToken)))

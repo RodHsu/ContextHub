@@ -30,6 +30,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private string? _personalRecoveryRotationFixtureChallenge;
     private FileDeleteRequest? _deletedFixtureRequest;
     private readonly Dictionary<string, int> _inventoryPermissionReads = new(StringComparer.Ordinal);
+    private readonly List<SecretSummary> _createdSecretFixtureRows = [];
     private readonly Dictionary<Guid, SkillVersionSummaryResult> _publishedSkillVersions = [];
     private (SkillImportRequest Request, SkillImportResult Result)? _importedSkillFixture;
     private DashboardExportAccount? _lifecycleFixtureAccount;
@@ -796,12 +797,31 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken)
     {
         CheckInventoryPermission(projectId);
-        return Task.FromResult<IReadOnlyList<SecretSummary>>(Profile == DashboardBrowserTestProfile.Empty
+        IReadOnlyList<SecretSummary> inventory = Profile == DashboardBrowserTestProfile.Empty
             ? []
             : [
                 new SecretSummary(ManagementFixtureSecretId, projectId, "deployment-credential", SecretKind.ApiToken, SecretState.Active, 4, 12, DateTimeOffset.UtcNow.AddMinutes(-30)),
                 new SecretSummary(Guid.Parse("bbbbbbbb-1000-0000-0000-000000000002"), projectId, "ssh-signing-authority", SecretKind.SshCertificateAuthorityReference, SecretState.Compromised, 2, 9, DateTimeOffset.UtcNow.AddHours(-3))
-            ]);
+            ];
+        return Task.FromResult<IReadOnlyList<SecretSummary>>(IsFixtureEnabled("secretCreateFixture")
+            ? [.. inventory, .. _createdSecretFixtureRows.Where(item => item.ProjectId == projectId)]
+            : inventory);
+    }
+
+    public Task<SecretSummary> CreateSecretWithPasswordAsync(string projectId, string name, SecretKind kind, string password,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsFixtureEnabled("secretCreateFixture")) throw new NotSupportedException();
+        if (account.SessionId is null || projectId != ProjectContext.DefaultProjectId ||
+            kind != SecretKind.ApiToken || password != "synthetic-fixture-password")
+            throw new UnauthorizedAccessException();
+
+        var result = new SecretSummary(Guid.NewGuid(), projectId, name, kind, SecretState.Active, null, 1, DateTimeOffset.UtcNow);
+        _createdSecretFixtureRows.Add(result);
+        return name == "browser-secret-uncertain"
+            ? Task.FromException<SecretSummary>(new HttpRequestException("Synthetic lost Secret creation response.", null, HttpStatusCode.ServiceUnavailable))
+            : Task.FromResult(result);
     }
 
     private static readonly Guid ManagementFixtureSecretId = Guid.Parse("bbbbbbbb-1000-0000-0000-000000000001");
