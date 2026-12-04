@@ -95,7 +95,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromResult<SecretManagementLeasePage?>(null);
     Task<SecretManagementHistoryPage?> GetSecretManagementHistoryAsync(string projectId, Guid secretId, int limit, int offset, CancellationToken ct)
         => Task.FromResult<SecretManagementHistoryPage?>(null);
-    Task<ManagedFileContentMetadata?> ReadFileContentMetadataAsync(string projectId, Guid fileId, Guid versionId, string purpose, CancellationToken ct)
+    Task<ManagedFileContentMetadata?> ReadFileContentMetadataAsync(string projectId, Guid fileId, Guid versionId, string purpose, DashboardExportAccount account, CancellationToken ct)
         => Task.FromResult<ManagedFileContentMetadata?>(null);
     Task<ManagedFileContentMetadata?> ReadFileReuseSourceAsync(string projectId, Guid fileId, Guid versionId, string purpose,
         DashboardExportAccount account, CancellationToken ct)
@@ -104,7 +104,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromException<ManagedFileReuseReceipt>(new NotSupportedException());
     Task<FileDeleteResult> RequestManagedFileDeleteAsync(FileDeleteRequest request, DashboardExportAccount account, CancellationToken ct = default)
         => Task.FromException<FileDeleteResult>(new NotSupportedException());
-    Task<ManagedFileAuditPage?> ReadFileAuditAsync(string projectId, Guid fileId, Guid versionId, int limit, int offset, CancellationToken ct)
+    Task<ManagedFileAuditPage?> ReadFileAuditAsync(string projectId, Guid fileId, Guid versionId, int limit, int offset, DashboardExportAccount account, CancellationToken ct)
         => Task.FromResult<ManagedFileAuditPage?>(null);
     Task<CanonicalTagRegistryPage?> GetCanonicalTagRegistryAsync(string projectId, string search, CanonicalTagStatus? status, int offset, int limit, CancellationToken cancellationToken)
         => Task.FromResult<CanonicalTagRegistryPage?>(null);
@@ -618,26 +618,21 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public Task<SecretManagementHistoryPage?> GetSecretManagementHistoryAsync(string projectId, Guid secretId, int limit, int offset, CancellationToken ct)
         => GetOptionalTelemetryAsync<SecretManagementHistoryPage>(FileMetadataUrl($"/api/secrets/{secretId:D}/management/history", projectId, limit, offset), ct);
 
-    public Task<ManagedFileContentMetadata?> ReadFileContentMetadataAsync(string projectId, Guid fileId, Guid versionId, string purpose, CancellationToken ct)
-        => ReadFileContentMetadataCoreAsync(projectId, fileId, versionId, purpose, null, ct);
-
     public Task<ManagedFileContentMetadata?> ReadFileReuseSourceAsync(string projectId, Guid fileId, Guid versionId, string purpose,
+        DashboardExportAccount account, CancellationToken ct)
+        => ReadFileContentMetadataAsync(projectId, fileId, versionId, purpose, account, ct);
+
+    public async Task<ManagedFileContentMetadata?> ReadFileContentMetadataAsync(string projectId, Guid fileId, Guid versionId, string purpose,
         DashboardExportAccount account, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(account);
-        return ReadFileContentMetadataCoreAsync(projectId, fileId, versionId, purpose, account, ct);
-    }
-
-    private async Task<ManagedFileContentMetadata?> ReadFileContentMetadataCoreAsync(string projectId, Guid fileId, Guid versionId, string purpose,
-        DashboardExportAccount? account, CancellationToken ct)
-    {
         if (string.IsNullOrWhiteSpace(projectId) || string.IsNullOrWhiteSpace(purpose) || purpose.Trim().Length > 200)
             throw new ArgumentException("An explicit project and bounded purpose are required.");
         using var message = new HttpRequestMessage(HttpMethod.Post, $"/api/files/{fileId:D}/versions/{versionId:D}/content-metadata")
         {
             Content = JsonContent.Create(new FileContentMetadataRequest(projectId.Trim(), purpose))
         };
-        if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
         using var response = await httpClient.SendAsync(message, ct);
         if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.NotImplemented) return null;
         response.EnsureSuccessStatusCode();
@@ -697,8 +692,8 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     private sealed record FileDeleteResponseRecord(Guid DeletionId, Guid FileAssetId, FileDeletionState State, bool LegalHold,
         bool ReferenceBlocked, DateTimeOffset? RetainUntil);
 
-    public Task<ManagedFileAuditPage?> ReadFileAuditAsync(string projectId, Guid fileId, Guid versionId, int limit, int offset, CancellationToken ct)
-        => GetOptionalTelemetryAsync<ManagedFileAuditPage>(FileMetadataUrl($"/api/files/{fileId:D}/versions/{versionId:D}/audit", projectId, limit, offset), ct);
+    public Task<ManagedFileAuditPage?> ReadFileAuditAsync(string projectId, Guid fileId, Guid versionId, int limit, int offset, DashboardExportAccount account, CancellationToken ct)
+        => GetAccountBoundTelemetryAsync<ManagedFileAuditPage>(FileMetadataUrl($"/api/files/{fileId:D}/versions/{versionId:D}/audit", projectId, limit, offset), account, ct, FailureStatus.Direct);
 
     public Task<CanonicalTagRegistryPage?> GetCanonicalTagRegistryAsync(
         string projectId, string search, CanonicalTagStatus? status, int offset, int limit, CancellationToken cancellationToken)

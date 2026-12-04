@@ -96,7 +96,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         }
     }
 
-    public async Task ReadContentMetadataAsync(string purpose)
+    public async Task ReadContentMetadataAsync(string purpose, AuthenticationStateProvider authentication)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         Cancel(ref _contentRequest);
@@ -109,21 +109,28 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         var request = _contentRequest = new();
         var token = request.Token;
         ContentLoading = true;
+        DashboardExportAccount? account = null;
+        bool IsCurrent() => CurrentDisclosure(request, _contentRequest, selection, project, version);
         try
         {
-            var result = await api.ReadFileContentMetadataAsync(project, version.FileId, version.FileVersionId, purpose, token);
-            if (!CurrentDisclosure(request, _contentRequest, selection, project, version)) return;
+            account = await DashboardExportAccount.RequireAsync(authentication);
+            if (!IsCurrent()) return;
+            var result = await api.ReadFileContentMetadataAsync(project, version.FileId, version.FileVersionId, purpose, account, token);
+            if (!IsCurrent() || !await IsDisclosureAccountCurrentAsync(authentication, account) || !IsCurrent()) return;
             if (result is null || result.FileId != version.FileId || result.FileVersionId != version.FileVersionId)
                 ContentError = "大小與雜湊不可用：尚未通過目前版本的下載授權，或服務未提供此資料。";
             else ContentMetadata = result;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception)
-        { if (CurrentDisclosure(request, _contentRequest, selection, project, version)) ContentError = "大小與雜湊讀取未完成，請確認用途與下載權限。"; }
-        finally { if (CurrentDisclosure(request, _contentRequest, selection, project, version)) ContentLoading = false; }
+        {
+            if (IsCurrent() && (account is null || await IsDisclosureAccountCurrentAsync(authentication, account)) && IsCurrent())
+                ContentError = "大小與雜湊讀取未完成，請確認用途與下載權限。";
+        }
+        finally { if (IsCurrent()) ContentLoading = false; }
     }
 
-    public async Task ReadAuditAsync(int offset = 0)
+    public async Task ReadAuditAsync(AuthenticationStateProvider authentication, int offset = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (offset < 0) throw new ArgumentOutOfRangeException(nameof(offset));
@@ -135,18 +142,32 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         var request = _auditRequest = new();
         var token = request.Token;
         AuditLoading = true;
+        DashboardExportAccount? account = null;
+        bool IsCurrent() => CurrentDisclosure(request, _auditRequest, selection, project, version);
         try
         {
-            var result = await api.ReadFileAuditAsync(project, version.FileId, version.FileVersionId, PageSize, offset, token);
-            if (!CurrentDisclosure(request, _auditRequest, selection, project, version)) return;
-            if (result is null || result.FileId != version.FileId || result.FileVersionId != version.FileVersionId)
+            account = await DashboardExportAccount.RequireAsync(authentication);
+            if (!IsCurrent()) return;
+            var result = await api.ReadFileAuditAsync(project, version.FileId, version.FileVersionId, PageSize, offset, account, token);
+            if (!IsCurrent() || !await IsDisclosureAccountCurrentAsync(authentication, account) || !IsCurrent()) return;
+            if (result is null || result.FileId != version.FileId || result.FileVersionId != version.FileVersionId ||
+                result.Offset != offset || result.Limit != PageSize || result.Items is null || result.Items.Count > PageSize)
                 AuditError = "稽核資料不可用；不代表沒有稽核紀錄。";
             else Audit = result;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception)
-        { if (CurrentDisclosure(request, _auditRequest, selection, project, version)) AuditError = "稽核讀取未完成；需要既有稽核讀取資格。"; }
-        finally { if (CurrentDisclosure(request, _auditRequest, selection, project, version)) AuditLoading = false; }
+        {
+            if (IsCurrent() && (account is null || await IsDisclosureAccountCurrentAsync(authentication, account)) && IsCurrent())
+                AuditError = "稽核讀取未完成；需要既有稽核讀取資格。";
+        }
+        finally { if (IsCurrent()) AuditLoading = false; }
+    }
+
+    private static async Task<bool> IsDisclosureAccountCurrentAsync(AuthenticationStateProvider authentication, DashboardExportAccount account)
+    {
+        try { return await DashboardExportAccount.RequireAsync(authentication) == account; }
+        catch (Exception) { return false; }
     }
 
     private bool CurrentDisclosure(CancellationTokenSource request, CancellationTokenSource? active,

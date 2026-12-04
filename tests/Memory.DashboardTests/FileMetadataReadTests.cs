@@ -658,8 +658,8 @@ public sealed class FileMetadataReadTests
         if (!pinned) latest = wrong;
 
         await state.SelectAsync(file, pinned ? pin : null);
-        await state.ReadContentMetadataAsync("synthetic");
-        await state.ReadAuditAsync();
+        await state.ReadContentMetadataAsync("synthetic", new TestFileAuthenticationState());
+        await state.ReadAuditAsync(new TestFileAuthenticationState());
 
         state.Selected.Should().Be(file);
         state.Version.Should().BeNull();
@@ -875,12 +875,14 @@ public sealed class FileMetadataReadTests
     public async Task Disclosure_client_keeps_purpose_in_post_body_and_audit_in_scoped_get()
     {
         var row = File(); using var handler = new DisclosureHandler(row);
+        var account = await DashboardExportAccount.RequireAsync(new TestFileAuthenticationState());
         using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
         var client = new ContextHubApiClient(http);
-        (await client.ReadFileContentMetadataAsync("p", row.FileId, row.FileVersionId, "synthetic-use", default))!.FileVersionId.Should().Be(row.FileVersionId);
-        (await client.ReadFileAuditAsync("p", row.FileId, row.FileVersionId, 25, 50, default))!.PurposeMasked.Should().BeTrue();
+        (await client.ReadFileContentMetadataAsync("p", row.FileId, row.FileVersionId, "synthetic-use", account, default))!.FileVersionId.Should().Be(row.FileVersionId);
+        (await client.ReadFileAuditAsync("p", row.FileId, row.FileVersionId, 25, 50, account, default))!.PurposeMasked.Should().BeTrue();
         handler.Requests[0].Method.Should().Be(HttpMethod.Post); handler.Requests[0].Uri.Query.Should().BeEmpty();
         handler.Requests[0].Body.Should().Contain("synthetic-use").And.Contain("projectId");
+        handler.Accounts.Should().Equal(account, account);
         handler.Requests[1].Method.Should().Be(HttpMethod.Get); handler.Requests[1].Uri.Query.Should().Contain("offset=50").And.Contain("projectId=p");
     }
 
@@ -911,7 +913,7 @@ public sealed class FileMetadataReadTests
             return pendingOld ? auditGate.Task : Task.FromResult<ManagedFileAuditPage?>(new((Guid)args[1]!, (Guid)args[2]!, [new(newEntry, FileOperation.Download, DateTimeOffset.UnixEpoch)], 25, 0, false));
         });
         using var state = new FileMetadataReadState(api); await state.LoadAsync("p");
-        var old = audit ? state.ReadAuditAsync() : state.ReadContentMetadataAsync("synthetic");
+        var old = audit ? state.ReadAuditAsync(new TestFileAuthenticationState()) : state.ReadContentMetadataAsync("synthetic", new TestFileAuthenticationState());
         var oldToken = token; pendingOld = false;
         if (change == "scope") await state.LoadAsync("other");
         else if (change == "version") await state.SelectAsync(state.Selected!, Guid.NewGuid());
@@ -919,7 +921,7 @@ public sealed class FileMetadataReadTests
         oldToken.IsCancellationRequested.Should().BeTrue(); state.ContentMetadata.Should().BeNull(); state.Audit.Should().BeNull();
         if (change != "dispose")
         {
-            if (audit) await state.ReadAuditAsync(); else await state.ReadContentMetadataAsync("synthetic");
+            if (audit) await state.ReadAuditAsync(new TestFileAuthenticationState()); else await state.ReadContentMetadataAsync("synthetic", new TestFileAuthenticationState());
         }
         if (audit)
         {
@@ -939,6 +941,48 @@ public sealed class FileMetadataReadTests
     }
 
     [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public async Task Disclosure_response_or_failure_is_discarded_after_account_or_session_change(bool audit, bool error, bool sameUser)
+    {
+        var row = File();
+        var authentication = new TestFileAuthenticationState();
+        var account = await DashboardExportAccount.RequireAsync(authentication);
+        var content = new TaskCompletionSource<ManagedFileContentMetadata?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var history = new TaskCompletionSource<ManagedFileAuditPage?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = DisclosureApi(row, (method, args) =>
+        {
+            ((DashboardExportAccount)args[^2]!).Should().Be(account);
+            return method == nameof(IContextHubApiClient.ReadFileAuditAsync) ? history.Task : (object)content.Task;
+        });
+        using var state = new FileMetadataReadState(api);
+        await state.LoadAsync("p");
+        var pending = audit ? state.ReadAuditAsync(authentication) : state.ReadContentMetadataAsync("synthetic", authentication);
+        if (sameUser) authentication.SessionId = Guid.NewGuid();
+        else authentication.UserId = Guid.NewGuid();
+        if (audit)
+        {
+            if (error) history.SetException(new HttpRequestException("private-audit-failure"));
+            else history.SetResult(new(row.FileId, row.FileVersionId, [], 25, 0, false));
+        }
+        else
+        {
+            if (error) content.SetException(new HttpRequestException("private-content-failure"));
+            else content.SetResult(new(row.FileId, row.FileVersionId, 42, new string('a', 64)));
+        }
+        await pending;
+        state.Audit.Should().BeNull();
+        state.ContentMetadata.Should().BeNull();
+        state.AuditError.Should().BeNull();
+        state.ContentError.Should().BeNull();
+        state.AuditLoading.Should().BeFalse();
+        state.ContentLoading.Should().BeFalse();
+    }
+
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Wrong_pin_disclosure_is_unavailable_not_accepted_metadata_or_an_empty_audit(bool audit)
@@ -948,8 +992,8 @@ public sealed class FileMetadataReadTests
             ? (object)Task.FromResult<ManagedFileContentMetadata?>(new(Guid.NewGuid(), row.FileVersionId, 123, new string('a', 64)))
             : Task.FromResult<ManagedFileAuditPage?>(new(Guid.NewGuid(), row.FileVersionId, [], 25, 0, false)));
         using var state = new FileMetadataReadState(api); await state.LoadAsync("p");
-        if (audit) { await state.ReadAuditAsync(); state.Audit.Should().BeNull(); state.AuditError.Should().NotBeNull(); }
-        else { await state.ReadContentMetadataAsync("synthetic"); state.ContentMetadata.Should().BeNull(); state.ContentError.Should().NotBeNull(); }
+        if (audit) { await state.ReadAuditAsync(new TestFileAuthenticationState()); state.Audit.Should().BeNull(); state.AuditError.Should().NotBeNull(); }
+        else { await state.ReadContentMetadataAsync("synthetic", new TestFileAuthenticationState()); state.ContentMetadata.Should().BeNull(); state.ContentError.Should().NotBeNull(); }
     }
 
     [Fact]
@@ -1049,8 +1093,11 @@ public sealed class FileMetadataReadTests
     private sealed class DisclosureHandler(ManagedFileInventoryResult row) : HttpMessageHandler
     {
         public List<(HttpMethod Method, Uri Uri, string Body)> Requests { get; } = [];
+        public List<DashboardExportAccount?> Accounts { get; } = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var account);
+            Accounts.Add(account);
             Requests.Add((request.Method, request.RequestUri!, request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct)));
             return new(HttpStatusCode.OK)
             {
@@ -1100,9 +1147,10 @@ public sealed class FileMetadataReadTests
     {
         private readonly Guid _tenantId = Guid.NewGuid();
         public Guid UserId { get; set; } = Guid.NewGuid();
+        public Guid SessionId { get; set; } = Guid.NewGuid();
 
         public override Task<AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(new AuthenticationState(
-            new ClaimsPrincipal(new ClaimsIdentity([new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", UserId.ToString("D"))], "Test"))));
+            new ClaimsPrincipal(new ClaimsIdentity([new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", UserId.ToString("D")), new(DashboardExportAccount.SessionIdClaim, SessionId.ToString("D"))], "Test"))));
     }
 
     private sealed class TestNavigationManager : NavigationManager
