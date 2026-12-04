@@ -47,6 +47,7 @@ public sealed record PlatformProjectionRunResult(
 public interface IPlatformProjectionService
 {
     Task<PlatformProjectionRunResult> RunAsync(PlatformProjectionRunRequest request, CancellationToken cancellationToken);
+    Task<PlatformProjectionRunResult?> TryRunScheduledAsync(PlatformProjectionRunRequest request, CancellationToken cancellationToken);
     Task ValidateLeaseAsync(Guid runId, string ownerId, string leaseToken, long leaseVersion, CancellationToken cancellationToken);
     Task CancelAsync(Guid runId, string ownerId, string leaseToken, long leaseVersion, CancellationToken cancellationToken);
 }
@@ -62,20 +63,38 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
 
     private sealed record AttemptedLease(Guid RunId, long LeaseVersion, int Attempt);
 
-    public async Task<PlatformProjectionRunResult> RunAsync(PlatformProjectionRunRequest request, CancellationToken cancellationToken)
+    public async Task<PlatformProjectionRunResult> RunAsync(PlatformProjectionRunRequest request, CancellationToken cancellationToken) =>
+        await RunCoreAsync(request, deferBusyScope: false, cancellationToken)
+        ?? throw new InvalidOperationException("A direct projection run cannot defer a busy scope.");
+
+    public Task<PlatformProjectionRunResult?> TryRunScheduledAsync(PlatformProjectionRunRequest request, CancellationToken cancellationToken) =>
+        RunCoreAsync(request, deferBusyScope: true, cancellationToken);
+
+    private async Task<PlatformProjectionRunResult?> RunCoreAsync(
+        PlatformProjectionRunRequest request, bool deferBusyScope, CancellationToken cancellationToken)
     {
         var projectId = ProjectContext.Normalize(request.ProjectId);
         var tenantScopeKey = TenantScopeKey(request.TenantId);
         var ownerId = Require(request.OwnerId, nameof(request.OwnerId), 200);
         var batchSize = Math.Clamp(request.BatchSize, 1, PlatformProjectionContract.MaximumBatchSize);
         var leaseSeconds = Math.Clamp(request.LeaseSeconds, 30, 900);
+        var lockKey = $"platform-projection:{tenantScopeKey}:{ProjectContext.IdentityKey(projectId)}:{PlatformProjectionContract.ProjectionName}";
         AttemptedLease? attemptedLease = null;
         long? previousRunCount = null;
         try
         {
-            return await dbContext.ExecuteInTransactionAsync(async ct =>
+            return await dbContext.ExecuteInTransactionAsync<PlatformProjectionRunResult?>(async ct =>
             {
-                await dbContext.AcquireTransactionLockAsync($"platform-projection:{tenantScopeKey}:{ProjectContext.IdentityKey(projectId)}:{PlatformProjectionContract.ProjectionName}", ct);
+                if (deferBusyScope)
+                {
+                    if (!await dbContext.TryAcquireTransactionLockAsync(lockKey, ct))
+                        return null;
+                }
+                else
+                {
+                    await dbContext.AcquireTransactionLockAsync(lockKey, ct);
+                }
+
                 var now = clock.UtcNow;
                 var state = await dbContext.MonitoringProjectionStates.SingleOrDefaultAsync(
                     x => x.ProjectionName == PlatformProjectionContract.ProjectionName && x.TenantScopeKey == tenantScopeKey && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId), ct);
@@ -99,7 +118,11 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
                     .FirstOrDefaultAsync(ct);
 
                 if (run is not null && run.LeaseExpiresAt > now && !string.Equals(run.OwnerId, ownerId, StringComparison.Ordinal))
+                {
+                    if (deferBusyScope)
+                        return null;
                     throw new UnauthorizedAccessException("Projection run is owned by another active worker.");
+                }
                 if (run is { Status: PlatformBackgroundRunStatus.RetryScheduled } && run.EligibleAt > now)
                     return Result(run, state, string.Empty, now);
 
