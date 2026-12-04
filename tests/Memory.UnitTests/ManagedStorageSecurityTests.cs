@@ -1,4 +1,6 @@
 using System.Collections;
+using System.Data;
+using System.Diagnostics.Metrics;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -707,6 +709,157 @@ public sealed class ManagedStorageSecurityTests
         fixture.Operations.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task Transfer_metrics_count_new_upload_bytes_once_and_record_the_replay()
+    {
+        var fixture = new RangeFixture(ManagedTransferOperation.Upload);
+        fixture.Object.State = ManagedObjectState.Staged;
+        fixture.Object.Chunks.Clear();
+        var revision = fixture.Session.Revision;
+        using var metrics = new TransferMeasurements();
+
+        var first = await fixture.UploadAsync(complete: false, "synthetic-upload", revision);
+        var replay = await fixture.UploadAsync(complete: false, "synthetic-upload", revision);
+
+        first.Replayed.Should().BeFalse();
+        replay.Should().Be(first with { Replayed = true });
+        fixture.Store.Writes.Should().Be(1);
+        metrics.AssertAttempts("operation=upload_chunk,outcome=succeeded", "operation=upload_chunk,outcome=replayed");
+        metrics.Committed.Should().Equal(new TransferMeasurement("committed.bytes", fixture.Content.Length, "operation=upload_chunk"));
+    }
+
+    [Fact]
+    public async Task Transfer_metrics_omit_partial_and_cancelled_download_bytes()
+    {
+        var fixture = new RangeFixture(twoChunks: true);
+        using var metrics = new TransferMeasurements();
+        using var partialResult = new MemoryStream();
+        fixture.Store.FaultIndex = 1;
+        fixture.Store.Fault = new IOException("synthetic-private-provider-location");
+        await FluentActions.Awaiting(() => fixture.CopyAsync(0, fixture.Content.Length, partialResult))
+            .Should().ThrowExactlyAsync<ManagedObjectReadUnavailableException>();
+        partialResult.Length.Should().Be(fixture.Object.ChunkSize);
+
+        fixture.Store.Fault = null;
+        using var cancellation = new CancellationTokenSource();
+        using var cancelledResult = new RangeOutput(cancellation.Cancel);
+        await FluentActions.Awaiting(() => fixture.CopyAsync(0, fixture.Content.Length, cancelledResult, cancellationToken: cancellation.Token))
+            .Should().ThrowAsync<OperationCanceledException>();
+        cancelledResult.Length.Should().Be(fixture.Object.ChunkSize);
+
+        using var timedOutResult = new RangeOutput(() => throw new TimeoutException());
+        await FluentActions.Awaiting(() => fixture.CopyAsync(0, fixture.Content.Length, timedOutResult))
+            .Should().ThrowExactlyAsync<TimeoutException>();
+        timedOutResult.Length.Should().Be(fixture.Object.ChunkSize);
+        fixture.Proxy.Saves.Should().Be(0);
+        metrics.Committed.Should().BeEmpty();
+
+        using var successfulResult = new MemoryStream();
+        (await fixture.CopyAsync(0, fixture.Content.Length, successfulResult)).Should().Be(fixture.Content.Length);
+        successfulResult.ToArray().Should().Equal(fixture.Content);
+        metrics.AssertAttempts("operation=download_range,outcome=failed", "operation=download_range,outcome=cancelled",
+            "operation=download_range,outcome=timeout", "operation=download_range,outcome=succeeded");
+        metrics.Committed.Should().Equal(new TransferMeasurement("committed.bytes", fixture.Content.Length, "operation=download_range"));
+    }
+
+    [Fact]
+    public async Task Transfer_metrics_do_not_assume_a_caller_owned_transaction_committed()
+    {
+        var fixture = new RangeFixture();
+        fixture.Proxy.TransactionIsolationLevel = IsolationLevel.ReadCommitted;
+        using var metrics = new TransferMeasurements();
+        using var destination = new MemoryStream();
+
+        (await fixture.CopyAsync(0, fixture.Content.Length, destination)).Should().Be(fixture.Content.Length);
+
+        metrics.AssertAttempts("operation=download_range,outcome=succeeded");
+        metrics.Committed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Transfer_metrics_do_not_count_a_short_range_as_complete()
+    {
+        var fixture = new RangeFixture();
+        fixture.Object.Chunks.Single().PlaintextOffset = 10;
+        using var metrics = new TransferMeasurements();
+        using var destination = new MemoryStream();
+
+        (await fixture.CopyAsync(0, fixture.Content.Length, destination)).Should().Be(fixture.Content.Length - 10);
+
+        metrics.AssertAttempts("operation=download_range,outcome=failed");
+        metrics.Committed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Transfer_metrics_listener_failure_does_not_change_a_successful_transfer()
+    {
+        var fixture = new RangeFixture();
+        using var metrics = new TransferMeasurements(() => throw new InvalidOperationException("synthetic telemetry error"));
+        using var destination = new MemoryStream();
+
+        (await fixture.CopyAsync(0, fixture.Content.Length, destination)).Should().Be(fixture.Content.Length);
+
+        destination.ToArray().Should().Equal(fixture.Content);
+        fixture.Operations.Should().ContainSingle();
+        metrics.Attempts.Should().ContainSingle();
+    }
+
+    private sealed record TransferMeasurement(string Name, double Value, string Tags);
+
+    private sealed class TransferMeasurements : IDisposable
+    {
+        private static readonly AsyncLocal<TransferMeasurements?> Current = new();
+        private readonly TransferMeasurements? previous;
+        private readonly MeterListener listener = new();
+        private readonly List<TransferMeasurement> samples = [];
+        private readonly Action? afterMeasurement;
+
+        public TransferMeasurements(Action? afterMeasurement = null)
+        {
+            this.afterMeasurement = afterMeasurement;
+            previous = Current.Value;
+            Current.Value = this;
+            listener.InstrumentPublished = (instrument, meterListener) =>
+            {
+                if (instrument.Meter.Name == ManagedTransferMetrics.MeterName &&
+                    instrument.Name.StartsWith(ManagedTransferMetrics.InstrumentPrefix, StringComparison.Ordinal))
+                    meterListener.EnableMeasurementEvents(instrument);
+            };
+            listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) => Record(instrument, value, tags));
+            listener.SetMeasurementEventCallback<double>((instrument, value, tags, _) => Record(instrument, value, tags));
+            listener.Start();
+        }
+
+        public IReadOnlyList<TransferMeasurement> Attempts => samples.Where(sample => sample.Name == "attempts").ToArray();
+        public IReadOnlyList<TransferMeasurement> Committed => samples.Where(sample => sample.Name == "committed.bytes").ToArray();
+
+        public void AssertAttempts(params string[] expectedTags)
+        {
+            Attempts.Select(sample => sample.Tags).Should().Equal(expectedTags);
+            Attempts.Should().OnlyContain(sample => sample.Value == 1);
+            var durations = samples.Where(sample => sample.Name == "attempt.duration").ToArray();
+            durations.Select(sample => sample.Tags).Should().Equal(expectedTags);
+            durations.Should().OnlyContain(sample => sample.Value >= 0 && double.IsFinite(sample.Value));
+            samples.Should().HaveCount(Attempts.Count + durations.Length + Committed.Count);
+        }
+
+        public void Dispose()
+        {
+            listener.Dispose();
+            Current.Value = previous;
+        }
+
+        private void Record(Instrument instrument, double value, ReadOnlySpan<KeyValuePair<string, object?>> tags)
+        {
+            if (Current.Value != this)
+                return;
+
+            var dimensions = string.Join(',', tags.ToArray().Select(tag => $"{tag.Key}={tag.Value}"));
+            samples.Add(new(instrument.Name[ManagedTransferMetrics.InstrumentPrefix.Length..], value, dimensions));
+            afterMeasurement?.Invoke();
+        }
+    }
+
     // Exercises the production service with a valid capability and actual AES-GCM content.
     // Only persistence/transaction boundaries are in memory; no database or host service is used.
     private sealed class RangeFixture
@@ -833,8 +986,9 @@ public sealed class ManagedStorageSecurityTests
                 : service.UploadChunkAsync(new(Session.Id, Bearer, expectedRevision ?? Session.Revision, requestId, 0,
                     Content.ToArray(), Convert.ToHexString(SHA256.HashData(Content)).ToLowerInvariant()), default);
 
-        public Task<long> CopyAsync(long offset, int length, Stream output, string requestId = "synthetic-range-request")
-            => service.CopyRangeAsync(new(Session.Id, Bearer, Session.Revision, requestId, offset, length), output, default);
+        public Task<long> CopyAsync(long offset, int length, Stream output, string requestId = "synthetic-range-request",
+            CancellationToken cancellationToken = default)
+            => service.CopyRangeAsync(new(Session.Id, Bearer, Session.Revision, requestId, offset, length), output, cancellationToken);
     }
 
     public class RangeDbProxy : DispatchProxy
@@ -845,6 +999,7 @@ public sealed class ManagedStorageSecurityTests
         public DbSet<ManagedTransferOperationRecord> OperationSet { get; set; } = null!;
         public int OperationReads { get; private set; }
         public int Saves { get; private set; }
+        public IsolationLevel? TransactionIsolationLevel { get; set; }
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
             switch (method!.Name)
@@ -855,6 +1010,7 @@ public sealed class ManagedStorageSecurityTests
                 case "get_FileVersions": return new RangeSet<FileVersion>([]);
                 case "get_ManagedTransferSessions": return SessionSet;
                 case "get_ManagedTransferOperationRecords": OperationReads++; return OperationSet;
+                case "get_CurrentTransactionIsolationLevel": return TransactionIsolationLevel;
                 case "AcquireTransactionLockAsync":
                 case "AcquireSharedTransactionLockAsync": return Task.CompletedTask;
                 case "TryAcquireTransactionLockAsync": return Task.FromResult(true);
@@ -890,6 +1046,7 @@ public sealed class ManagedStorageSecurityTests
     private sealed class RangeStore(IReadOnlyList<byte[]> ciphertext) : IManagedObjectStore
     {
         public int Reads { get; private set; }
+        public int Writes { get; private set; }
         public int FaultIndex { get; set; } = -1;
         public Exception? Fault { get; set; }
         public Task<int> ReadChunkAsync(string id, int index, Memory<byte> destination, CancellationToken cancellationToken)
@@ -901,7 +1058,14 @@ public sealed class ManagedStorageSecurityTests
             ciphertext[index].AsMemory().CopyTo(destination);
             return Task.FromResult(ciphertext[index].Length);
         }
-        public Task PutChunkAsync(string id, int index, ReadOnlyMemory<byte> value, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task PutChunkAsync(string id, int index, ReadOnlyMemory<byte> value, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Writes++;
+            return Task.CompletedTask;
+        }
+        public Task PutChunkAsync(ManagedChunkAddress address, ReadOnlyMemory<byte> value, CancellationToken cancellationToken)
+            => PutChunkAsync(address.StorageId, address.ChunkIndex, value, cancellationToken);
         public Task<bool> ChunkExistsAsync(string id, int index, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task DeleteObjectAsync(string id, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
