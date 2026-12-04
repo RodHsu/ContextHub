@@ -45,6 +45,8 @@ public interface ISshBoundSigner
 
 public sealed record CreateSecretRequest(string ProjectId, string Name, SecretKind Kind, StepUpProof StepUp);
 public sealed record AddSecretVersionRequest(Guid SecretId, ReadOnlyMemory<byte> Material, long ExpectedSecretRevision, string RequestId, StepUpProof? StepUp = null, string? ExternalApprovalReference = null, DateTimeOffset? ExpiresAt = null);
+public sealed record DashboardInitialSecretVersionRequest(Guid SecretId, string ProjectId, ReadOnlyMemory<byte> Material,
+    long ExpectedSecretRevision, string RequestId, StepUpProof StepUp);
 public sealed record SecretSummary(Guid Id, string ProjectId, string Name, SecretKind Kind, SecretState State, int? CurrentVersion, long Revision, DateTimeOffset UpdatedAt);
 public sealed record SecretVersionResult(Guid SecretId, Guid VersionId, int VersionNumber, SecretVersionState State, DateTimeOffset? ExpiresAt, long SecretRevision);
 public sealed record CreateSecretLeaseRequest(Guid SecretId, SecretLeaseKind Kind, string Purpose, string Target, string RequestId, long ExpectedSecretRevision, int MaxUses, int MaxConcurrency, TimeSpan? Ttl, Guid? ExecutionId, StepUpProof StepUp);
@@ -65,6 +67,8 @@ public interface ISecretManagementService
 {
     Task<SecretSummary> CreateAsync(CreateSecretRequest request, CancellationToken cancellationToken);
     Task<SecretVersionResult> AddVersionAsync(AddSecretVersionRequest request, CancellationToken cancellationToken);
+    Task ValidateDashboardInitialVersionAsync(Guid secretId, string projectId, long expectedRevision, CancellationToken cancellationToken);
+    Task<SecretVersionResult> AddDashboardInitialVersionAsync(DashboardInitialSecretVersionRequest request, CancellationToken cancellationToken);
     Task<SecretLeaseResult> CreateLeaseAsync(CreateSecretLeaseRequest request, CancellationToken cancellationToken);
     Task<SecretUseResult> UseAsync(SecretUseRequest request, ISecretMaterialConsumer consumer, CancellationToken cancellationToken);
     Task<SshSignerResult> SignSshAuthenticationAsync(SshSignerRequest request, CancellationToken cancellationToken);
@@ -122,7 +126,25 @@ public sealed class SecretManagementService(
         return Map(secret, null);
     }
 
-    public async Task<SecretVersionResult> AddVersionAsync(AddSecretVersionRequest request, CancellationToken cancellationToken)
+    public static string DashboardInitialVersionPurpose(long expectedRevision)
+        => FormattableString.Invariant($"secret:version:create:dashboard:{expectedRevision}");
+
+    public async Task ValidateDashboardInitialVersionAsync(Guid secretId, string projectId, long expectedRevision, CancellationToken cancellationToken)
+    {
+        var actor = RequireActor(SecurityScopes.SecretsManage);
+        var secret = await FindVisibleSecretAsync(secretId, actor, tracking: false, cancellationToken);
+        await EnsureDashboardInitialVersionAsync(actor, secret, RequireText(projectId, nameof(projectId), 512), expectedRevision, cancellationToken);
+    }
+
+    public Task<SecretVersionResult> AddDashboardInitialVersionAsync(DashboardInitialSecretVersionRequest request, CancellationToken cancellationToken)
+        => AddVersionCoreAsync(new(request.SecretId, request.Material, request.ExpectedSecretRevision, request.RequestId, request.StepUp),
+            RequireText(request.ProjectId, nameof(request.ProjectId), 512), cancellationToken);
+
+    public Task<SecretVersionResult> AddVersionAsync(AddSecretVersionRequest request, CancellationToken cancellationToken)
+        => AddVersionCoreAsync(request, null, cancellationToken);
+
+    private async Task<SecretVersionResult> AddVersionCoreAsync(
+        AddSecretVersionRequest request, string? dashboardProjectId, CancellationToken cancellationToken)
     {
         var actor = RequireActor(SecurityScopes.SecretsManage);
         if (request.Material.Length is <= 0 || request.Material.Length > options.Value.NormalizedMaxSecretBytes) throw new ArgumentOutOfRangeException(nameof(request.Material));
@@ -130,9 +152,16 @@ public sealed class SecretManagementService(
         await using var transaction = await dbContext.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
         await dbContext.AcquireTransactionLockAsync($"secret:{request.SecretId:D}", cancellationToken);
         var secret = await FindVisibleSecretAsync(request.SecretId, actor, tracking: true, cancellationToken);
-        if (secret.Revision != request.ExpectedSecretRevision) throw new DbUpdateConcurrencyException("Secret revision conflict; reload before retrying.");
-        await EnsureFoundationRightAsync(actor, secret.ProjectId, secret.CurrentVersionId.HasValue ? SecretRight.Rotate : SecretRight.Manage, secret.Id, cancellationToken);
-        if (secret.State != SecretState.Active) throw Unavailable();
+        if (dashboardProjectId is not null)
+        {
+            await EnsureDashboardInitialVersionAsync(actor, secret, dashboardProjectId, request.ExpectedSecretRevision, cancellationToken);
+        }
+        else
+        {
+            if (secret.Revision != request.ExpectedSecretRevision) throw new DbUpdateConcurrencyException("Secret revision conflict; reload before retrying.");
+            await EnsureFoundationRightAsync(actor, secret.ProjectId, secret.CurrentVersionId.HasValue ? SecretRight.Rotate : SecretRight.Manage, secret.Id, cancellationToken);
+            if (secret.State != SecretState.Active) throw Unavailable();
+        }
 
         if (secret.CurrentVersionId.HasValue)
         {
@@ -142,14 +171,16 @@ public sealed class SecretManagementService(
         }
         else
         {
-            var decision = await stepUp.AuthorizeAsync(StepUpOperationClass.SecretVersionCreate, "secret:version:create", "Secret", secret.Id.ToString("D"), request.StepUp, cancellationToken);
+            var purpose = dashboardProjectId is null ? "secret:version:create" : DashboardInitialVersionPurpose(request.ExpectedSecretRevision);
+            var decision = await stepUp.AuthorizeAsync(StepUpOperationClass.SecretVersionCreate, purpose, "Secret", secret.Id.ToString("D"), request.StepUp, cancellationToken);
             EnsureAllowed(decision);
         }
 
         var replayed = await dbContext.SecretAccessEvents.AnyAsync(x => x.SecretId == secret.Id && x.RequestId == requestId, cancellationToken);
         if (replayed) throw new InvalidOperationException("Secret mutation request was already used.");
-        var latestNumber = await dbContext.SecretVersions.Where(x => x.SecretId == secret.Id)
-            .MaxAsync(x => (int?)x.VersionNumber, cancellationToken);
+        var latestNumber = dashboardProjectId is null
+            ? await dbContext.SecretVersions.Where(x => x.SecretId == secret.Id).MaxAsync(x => (int?)x.VersionNumber, cancellationToken)
+            : null;
         var version = EncryptVersion(secret.Id, checked((latestNumber ?? 0) + 1), request.Material.Span, request.ExpiresAt);
         var rotating = secret.CurrentVersionId.HasValue;
         if (secret.CurrentVersionId is { } previousId)
@@ -169,6 +200,16 @@ public sealed class SecretManagementService(
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new SecretVersionResult(secret.Id, version.Id, version.VersionNumber, version.State, version.ExpiresAt, secret.Revision);
+    }
+
+    private async Task EnsureDashboardInitialVersionAsync(ContextHubRequestActor actor, Secret secret, string projectId,
+        long expectedRevision, CancellationToken cancellationToken)
+    {
+        if (!ProjectContext.Matches(secret.ProjectId, projectId)) throw Unavailable();
+        await EnsureFoundationRightAsync(actor, secret.ProjectId, SecretRight.Manage, secret.Id, cancellationToken);
+        if (secret.Revision != expectedRevision || secret.State != SecretState.Active || secret.CurrentVersionId.HasValue ||
+            await dbContext.SecretVersions.AnyAsync(item => item.SecretId == secret.Id, cancellationToken))
+            throw new DbUpdateConcurrencyException("An initial Secret version is no longer available for this revision.");
     }
 
     public async Task<SecretLeaseResult> CreateLeaseAsync(CreateSecretLeaseRequest request, CancellationToken cancellationToken)
