@@ -57,19 +57,21 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         if (IsPersonalTotpFixture)
             return Task.FromResult<PersonalMfaStatus?>(new(_personalTotpFixtureActive && _personalTotpFixtureAccount == account, false));
-        if (IsPersonalWebAuthnFixture)
-            return Task.FromResult<PersonalMfaStatus?>(new(false, _personalWebAuthnFixtureActive && _personalWebAuthnFixtureAccount == account));
+        var hasFixtureTotp = IsPersonalWebAuthnTotpFixture;
+        if (hasFixtureTotp || IsPersonalWebAuthnPasswordFixture)
+            return Task.FromResult<PersonalMfaStatus?>(new(hasFixtureTotp, _personalWebAuthnFixtureActive && _personalWebAuthnFixtureAccount == account));
 
         return Task.FromResult<PersonalMfaStatus?>(_environment.IsEnvironment("Testing") &&
             Interlocked.Increment(ref _personalMfaStatusReads) > 1 ? new(true, false) : null);
     }
 
     private bool IsPersonalTotpFixture => IsFixtureEnabled("totpFixture");
-    private bool IsPersonalWebAuthnFixture => IsFixtureEnabled("webAuthnFixture");
+    private bool IsPersonalWebAuthnPasswordFixture => IsFixtureEnabled("webAuthnFixture");
+    private bool IsPersonalWebAuthnTotpFixture => IsFixtureEnabled("webAuthnFixture", "totp");
 
-    private bool IsFixtureEnabled(string name) => _environment.IsEnvironment("Testing") &&
+    private bool IsFixtureEnabled(string name, string value = "true") => _environment.IsEnvironment("Testing") &&
         QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query).TryGetValue(name, out var enabled) &&
-        enabled.Count == 1 && enabled[0] == "true";
+        enabled.Count == 1 && enabled[0] == value;
 
     public Task<PersonalTotpSetup> StartPersonalTotpAsync(string password, DashboardExportAccount account, CancellationToken cancellationToken)
     {
@@ -107,8 +109,23 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         DashboardExportAccount account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsPersonalWebAuthnFixture) throw new NotSupportedException();
-        if (account.SessionId is null || password != "synthetic-fixture-password" || kind != WebAuthnCredentialKind.Passkey ||
+        if (!IsPersonalWebAuthnPasswordFixture) throw new NotSupportedException();
+        if (password != "synthetic-fixture-password") throw new UnauthorizedAccessException();
+        return CreatePersonalWebAuthnFixtureOptions(kind, account);
+    }
+
+    public Task<PersonalWebAuthnOptions> StartPersonalWebAuthnWithTotpAsync(string code, WebAuthnCredentialKind kind,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsPersonalWebAuthnTotpFixture) throw new NotSupportedException();
+        if (code != "012345") throw new UnauthorizedAccessException();
+        return CreatePersonalWebAuthnFixtureOptions(kind, account);
+    }
+
+    private Task<PersonalWebAuthnOptions> CreatePersonalWebAuthnFixtureOptions(WebAuthnCredentialKind kind, DashboardExportAccount account)
+    {
+        if (account.SessionId is null || kind != WebAuthnCredentialKind.Passkey ||
             _personalWebAuthnFixtureCeremonyId.HasValue || _personalWebAuthnFixtureActive)
             throw new UnauthorizedAccessException();
 
@@ -138,7 +155,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         DashboardExportAccount account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsPersonalWebAuthnFixture) throw new NotSupportedException();
+        if (!IsPersonalWebAuthnPasswordFixture && !IsPersonalWebAuthnTotpFixture) throw new NotSupportedException();
         if (_personalWebAuthnFixtureAccount != account || _personalWebAuthnFixtureCeremonyId != ceremonyId)
             throw new UnauthorizedAccessException();
 

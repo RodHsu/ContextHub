@@ -68,6 +68,9 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<PersonalWebAuthnOptions> StartPersonalWebAuthnAsync(
         string password, WebAuthnCredentialKind kind, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<PersonalWebAuthnOptions>(new NotSupportedException());
+    Task<PersonalWebAuthnOptions> StartPersonalWebAuthnWithTotpAsync(
+        string code, WebAuthnCredentialKind kind, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<PersonalWebAuthnOptions>(new NotSupportedException());
     Task<PersonalWebAuthnCompletion> CompletePersonalWebAuthnAsync(
         Guid ceremonyId, JsonElement credential, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<PersonalWebAuthnCompletion>(new NotSupportedException());
@@ -930,6 +933,11 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         string password, WebAuthnCredentialKind kind, DashboardExportAccount account, CancellationToken cancellationToken)
         => PostAccountBoundAsync<object, PersonalWebAuthnOptions>(
             "/api/step-up/mfa/personal/webauthn/start", new { password, kind = (int)kind }, account, cancellationToken, requireCookieSession: true);
+
+    public Task<PersonalWebAuthnOptions> StartPersonalWebAuthnWithTotpAsync(
+        string code, WebAuthnCredentialKind kind, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<object, PersonalWebAuthnOptions>(
+            "/api/step-up/mfa/personal/webauthn/start-with-totp", new { code, kind = (int)kind }, account, cancellationToken, requireCookieSession: true);
 
     public Task<PersonalWebAuthnCompletion> CompletePersonalWebAuthnAsync(
         Guid ceremonyId, JsonElement credential, DashboardExportAccount account, CancellationToken cancellationToken)

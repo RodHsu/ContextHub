@@ -66,6 +66,39 @@ public sealed class PersonalWebAuthnClientTransportTests
         Assert.Equal(new[] { "/api/step-up/mfa/personal/webauthn/start", "/api/step-up/mfa/personal/webauthn/complete" }, paths);
     }
 
+    [Fact]
+    public async Task Totp_enrollment_rejection_does_not_fall_back_to_password_or_repeat_submission()
+    {
+        var account = DashboardExportAccount.Require(new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new("contexthub:tenant_id", Guid.NewGuid().ToString("D")),
+            new("contexthub:user_id", Guid.NewGuid().ToString("D")),
+            new(DashboardExportAccount.SessionIdClaim, Guid.NewGuid().ToString("D"))
+        ], "Synthetic")));
+        var requests = new List<string>();
+        using var handler = new CaptureTransport(async (request, token) =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            requests.Add(request.RequestUri!.AbsolutePath);
+            Assert.True(request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var bound));
+            Assert.Equal(account, bound);
+            Assert.True(request.Options.TryGetValue(DashboardExportAccount.RequireCookieSessionOption, out var required) && required);
+            var payload = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+            Assert.Equal(new[] { "code", "kind" }, payload.EnumerateObject().Select(x => x.Name).Order());
+            Assert.Equal("012345", payload.GetProperty("code").GetString());
+            Assert.Equal((int)WebAuthnCredentialKind.Passkey, payload.GetProperty("kind").GetInt32());
+            return new(HttpStatusCode.Forbidden);
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new("https://personal-mfa.test") };
+        var client = new ContextHubApiClient(http);
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(
+            () => client.StartPersonalWebAuthnWithTotpAsync("012345", WebAuthnCredentialKind.Passkey, account, default));
+
+        Assert.Equal(HttpStatusCode.Forbidden, error.StatusCode);
+        Assert.Equal("/api/step-up/mfa/personal/webauthn/start-with-totp", Assert.Single(requests));
+    }
+
     private sealed class CaptureTransport(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

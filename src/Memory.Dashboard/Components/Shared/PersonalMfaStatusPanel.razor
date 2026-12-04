@@ -27,16 +27,16 @@
                 <dd>@EnrollmentText(status.HasActiveWebAuthn)</dd>
             </div>
         </dl>
-        @if (!status.HasActiveTotp && !status.HasActiveWebAuthn && _account is { SessionId: not null } account)
+        @if (!status.HasActiveWebAuthn && _account is { SessionId: not null } account)
         {
-            @if (_enrollment is null or EnrollmentKind.Totp)
+            @if (!status.HasActiveTotp && (_enrollment is null or EnrollmentKind.Totp))
             {
                 <PersonalTotpEnrollmentPanel @key="(account, EnrollmentKind.Totp)" Account="account"
                                              OnStarted="@(() => BeginEnrollment(EnrollmentKind.Totp))" OnRefresh="RefreshAfterEnrollmentAsync" />
             }
             @if (_enrollment is null or EnrollmentKind.WebAuthn)
             {
-                <PersonalWebAuthnEnrollmentPanel @key="(account, EnrollmentKind.WebAuthn)" Account="account"
+                <PersonalWebAuthnEnrollmentPanel @key="(account, EnrollmentKind.WebAuthn, status.HasActiveTotp)" Account="account" UseTotp="status.HasActiveTotp"
                                                  OnStarted="@(() => BeginEnrollment(EnrollmentKind.WebAuthn))" OnRefresh="RefreshAfterEnrollmentAsync" />
             }
         }

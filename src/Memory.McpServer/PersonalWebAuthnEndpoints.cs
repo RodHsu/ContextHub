@@ -17,6 +17,7 @@ internal static class PersonalWebAuthnEndpoints
     {
         var webAuthn = personal.MapGroup("/webauthn");
         webAuthn.MapPost("/start", StartAsync).WithMetadata(new RequestSizeLimitAttribute(8 * 1024));
+        webAuthn.MapPost("/start-with-totp", StartWithTotpAsync).WithMetadata(new RequestSizeLimitAttribute(1024));
         webAuthn.MapPost("/complete", CompleteAsync).WithMetadata(new RequestSizeLimitAttribute(MaxCredentialBytes + 1024));
     }
 
@@ -26,8 +27,7 @@ internal static class PersonalWebAuthnEndpoints
         context.Response.Headers.CacheControl = "no-store";
         var actor = actors.Current;
         if (!PersonalMfaEndpoints.IsDashboardCookieActor(context, actor)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-        if (string.IsNullOrEmpty(request.Password) || request.Password.Length > MaxPasswordLength ||
-            request.Kind is not (WebAuthnCredentialKind.Passkey or WebAuthnCredentialKind.RoamingSecurityKey))
+        if (string.IsNullOrEmpty(request.Password) || request.Password.Length > MaxPasswordLength || !IsSupportedKind(request.Kind))
             return Results.BadRequest();
 
         var resourceId = actor.UserId!.Value.ToString("D");
@@ -42,10 +42,51 @@ internal static class PersonalWebAuthnEndpoints
             return Results.Unauthorized();
         }
 
+        return await StartRegistrationAsync(request.Kind, assertion, mfa, context.RequestAborted);
+    }
+
+    private static async Task<IResult> StartWithTotpAsync(PersonalWebAuthnStartWithTotpBody request, HttpContext context,
+        IRequestActorAccessor actors, IMultiFactorAuthenticationService mfa)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        var actor = actors.Current;
+        if (!PersonalMfaEndpoints.IsDashboardCookieActor(context, actor)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        if (request.Code is not { Length: 6 } || !request.Code.All(char.IsAsciiDigit) || !IsSupportedKind(request.Kind))
+            return Results.BadRequest();
+
+        try
+        {
+            var status = await mfa.ReadPersonalStatusAsync(context.RequestAborted);
+            if (!status.HasActiveTotp || status.HasActiveWebAuthn)
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        StepUpAssertionResult assertion;
+        try
+        {
+            assertion = await mfa.VerifyTotpAsync(
+                new(request.Code, EnrollmentPurpose, ResourceType, actor.UserId!.Value.ToString("D"), MaxUses: 1),
+                context.RequestAborted);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Results.Unauthorized();
+        }
+
+        return await StartRegistrationAsync(request.Kind, assertion, mfa, context.RequestAborted);
+    }
+
+    private static async Task<IResult> StartRegistrationAsync(WebAuthnCredentialKind kind, StepUpAssertionResult assertion,
+        IMultiFactorAuthenticationService mfa, CancellationToken cancellationToken)
+    {
         try
         {
             var result = await mfa.StartWebAuthnRegistrationAsync(
-                new(request.Kind, new StepUpProof(assertion.AssertionId, assertion.Nonce, assertion.Revision)), context.RequestAborted);
+                new(kind, new StepUpProof(assertion.AssertionId, assertion.Nonce, assertion.Revision)), cancellationToken);
             var expiresAt = assertion.ExpiresAt < result.ExpiresAt ? assertion.ExpiresAt : result.ExpiresAt;
             return Results.Ok(new
             {
@@ -91,6 +132,10 @@ internal static class PersonalWebAuthnEndpoints
         }
     }
 
+    private static bool IsSupportedKind(WebAuthnCredentialKind kind)
+        => kind is WebAuthnCredentialKind.Passkey or WebAuthnCredentialKind.RoamingSecurityKey;
+
     private sealed record PersonalWebAuthnStartBody(string? Password, WebAuthnCredentialKind Kind);
+    private sealed record PersonalWebAuthnStartWithTotpBody(string? Code, WebAuthnCredentialKind Kind);
     private sealed record PersonalWebAuthnCompleteBody(Guid CeremonyId, JsonElement Credential);
 }
