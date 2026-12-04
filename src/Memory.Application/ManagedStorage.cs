@@ -981,10 +981,11 @@ public sealed class ManagedObjectReconciliationService(
     public async Task<ManagedObjectReconciliationResult> RunAsync(CancellationToken cancellationToken)
     {
         var now = clock.UtcNow;
+        var legacyReclamationEnabled = options.Value.LegacyPhysicalReclamationEnabled;
         // Provider failures must not postpone transfer expiry in the database.
-        await ExpireDueSessionsAsync(now, cancellationToken);
+        await ExpireDueSessionsAsync(now, legacyReclamationEnabled, cancellationToken);
 
-        return options.Value.LegacyPhysicalReclamationEnabled
+        return legacyReclamationEnabled
             ? await RunLegacyReconciliationAsync(now, cancellationToken)
             : await ScanReadyObjectsAsync(now, cancellationToken);
     }
@@ -1043,7 +1044,7 @@ public sealed class ManagedObjectReconciliationService(
         }
     }
 
-    private async Task ExpireDueSessionsAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task ExpireDueSessionsAsync(DateTimeOffset now, bool legacyReclamationEnabled, CancellationToken cancellationToken)
     {
         var due = dbContext.ManagedTransferSessions
             .Where(x => x.State == ManagedTransferSessionState.Active && x.ExpiresAt <= now);
@@ -1062,7 +1063,11 @@ public sealed class ManagedObjectReconciliationService(
             {
                 await dbContext.ExecuteInTransactionAsync(async ct =>
                 {
-                    await dbContext.AcquireTransactionLockAsync(ManagedTransferService.SessionLockKey(sessionId), ct);
+                    var lockKey = ManagedTransferService.SessionLockKey(sessionId);
+                    if (legacyReclamationEnabled)
+                        await dbContext.AcquireTransactionLockAsync(lockKey, ct);
+                    else if (!await dbContext.TryAcquireTransactionLockAsync(lockKey, ct))
+                        return 0;
                     return await due.Where(x => x.Id == sessionId)
                         .ExecuteUpdateAsync(update => update
                             .SetProperty(x => x.State, ManagedTransferSessionState.Expired)
