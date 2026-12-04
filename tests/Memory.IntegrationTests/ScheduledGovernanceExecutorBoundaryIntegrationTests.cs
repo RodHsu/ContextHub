@@ -1406,7 +1406,7 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
 
             var actor = actorAccessor.Current;
             var dispatcher = new ScheduledGovernanceClaimedInsightDispatch(db, actorAccessor, conversation, claims, reader,
-                services.GetRequiredService<IGovernanceRunReceiptService>());
+                services.GetRequiredService<IGovernanceRunReceiptService>(), services.GetRequiredService<IConversationAdjudicationService>());
             var staleReview = await ReviewedAsync(reviewBinding, driftPair, fresh);
             var revisedAt = staleReview.Evidence.InsightUpdatedAt.AddMilliseconds(1);
             (await db.ConversationInsights.Where(row => row.Id == driftPair.InsightId)
@@ -1428,7 +1428,7 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
                 nextConversation, nextClaims, TimeProvider.System);
             var nextDispatcher = new ScheduledGovernanceClaimedInsightDispatch(
                 nextDb, nextActor, nextConversation, nextClaims, nextReader,
-                nextServices.GetRequiredService<IGovernanceRunReceiptService>());
+                nextServices.GetRequiredService<IGovernanceRunReceiptService>(), nextServices.GetRequiredService<IConversationAdjudicationService>());
             var nextWorker = Guid.NewGuid();
             var nextRun = $"next-{newRun}";
             var nextPlan = await nextServices.GetRequiredService<IKnowledgeReviewService>().ReviewAsync(
@@ -1489,7 +1489,8 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             var restartReader = new ScheduledGovernanceClaimedInsightReader(
                 restartDb, restartActor, restartConversation, restartClaims, TimeProvider.System);
             var restartDispatcher = new ScheduledGovernanceClaimedInsightDispatch(restartDb, restartActor,
-                restartConversation, restartClaims, restartReader, restarted.GetRequiredService<IGovernanceRunReceiptService>());
+                restartConversation, restartClaims, restartReader, restarted.GetRequiredService<IGovernanceRunReceiptService>(),
+                restarted.GetRequiredService<IConversationAdjudicationService>());
             var restartBinding = CreateReviewBinding(restarted);
             var restartBatch = new ScheduledGovernanceClaimedInsightBatch(restartBinding, restartDispatcher);
             var registered = await restartDispatcher.ReadPendingInsightsAsync(projectId, ct);

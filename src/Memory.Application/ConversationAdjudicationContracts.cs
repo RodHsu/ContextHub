@@ -91,4 +91,6 @@ public interface IConversationAdjudicationService
     Task<ConversationAdjudicationPreviewResult> PreviewAsync(ConversationAdjudicationPreviewRequest request, CancellationToken cancellationToken);
     Task<ConversationAdjudicationReceiptLookupResult> ReadReceiptAsync(ConversationAdjudicationRequest request, CancellationToken cancellationToken);
     Task<ConversationAdjudicationReceipt> AdjudicateAsync(ConversationAdjudicationRequest request, CancellationToken cancellationToken);
+    Task<IReadOnlySet<Guid>> ReadVerifiedDeferredClosuresAsync(
+        string projectId, IReadOnlyDictionary<Guid, DateTimeOffset> pendingVersions, CancellationToken cancellationToken);
 }

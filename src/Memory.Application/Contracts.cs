@@ -2214,6 +2214,7 @@ public interface IApplicationDbContext
     DbSet<SkillTelemetryDailyAggregate> SkillTelemetryDailyAggregates { get; }
     DbSet<SkillTelemetryAggregationLedger> SkillTelemetryAggregationLedgers { get; }
     DbSet<SkillTelemetryReconciliationRun> SkillTelemetryReconciliationRuns { get; }
+    IsolationLevel? CurrentTransactionIsolationLevel => null;
     Task<IApplicationTransaction> BeginTransactionAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken = default);
     void ClearTrackedChanges();
     Task AcquireTransactionLockAsync(string lockKey, CancellationToken cancellationToken = default);

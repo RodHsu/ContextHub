@@ -392,9 +392,9 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
     }
 
     internal async Task<IReadOnlyList<ScheduledGovernancePendingInsight>> ReadPendingInsightsAsync(
-        Guid tenantId, Guid userId, string projectId, CancellationToken cancellationToken)
+        NpgsqlTransaction transaction, Guid tenantId, Guid userId, string projectId, CancellationToken cancellationToken)
     {
-        await using var command = dataSource.CreateCommand("""
+        await using var command = new NpgsqlCommand("""
             SELECT pending.insight_id, pending.source_version FROM authority.scheduled_governance_pending_insights AS pending
             WHERE pending.tenant_id = @tenant AND pending.owner_user_id = @owner AND pending.project_key = @project
                 AND NOT EXISTS (
@@ -408,7 +408,7 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
                         AND settled.resource_id = pending.insight_id AND settled.source_version = pending.source_version
                         AND settled.intent = 1 AND settled.outcome = 1)
             ORDER BY pending.insight_id
-            """);
+            """, transaction.Connection, transaction);
         command.Parameters.AddWithValue("tenant", NpgsqlDbType.Uuid, tenantId);
         command.Parameters.AddWithValue("owner", NpgsqlDbType.Uuid, userId);
         command.Parameters.AddWithValue("project", NpgsqlDbType.Text, ProjectContext.IdentityKey(projectId));

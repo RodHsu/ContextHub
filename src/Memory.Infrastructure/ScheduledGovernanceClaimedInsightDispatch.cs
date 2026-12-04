@@ -1,4 +1,8 @@
+using System.Data;
 using Memory.Application;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 
 namespace Memory.Infrastructure;
 
@@ -17,7 +21,8 @@ internal sealed record ScheduledGovernanceDispatchResult(
 internal sealed class ScheduledGovernanceClaimedInsightDispatch(
     MemoryDbContext dbContext, IRequestActorAccessor actorAccessor,
     IConversationAutomationService conversation, ScheduledGovernanceResourceClaimStore claims,
-    ScheduledGovernanceClaimedInsightReader reader, IGovernanceRunReceiptService receipts)
+    ScheduledGovernanceClaimedInsightReader reader, IGovernanceRunReceiptService receipts,
+    IConversationAdjudicationService adjudication)
 {
     internal async Task<ScheduledGovernancePreparedDispatch?> TryPrepareAsync(
         ScheduledGovernanceReviewedInsight review, ScheduledGovernanceDispatchWindow window, Guid workerId,
@@ -128,11 +133,20 @@ internal sealed class ScheduledGovernanceClaimedInsightDispatch(
 
         var project = ProjectContext.Normalize(projectId);
         ActorAuthorization.EnsureProjectAllowed(actor, project, write: false);
+        await using var snapshot = await dbContext.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         var denied = await GovernanceProjectScopeResolver.ReadDeniedProjectsAsync(dbContext, tenantId, cancellationToken);
         if (denied.Contains(project))
             throw new UnauthorizedAccessException("The durable grant does not authorize reading this project.");
 
-        return await claims.ReadPendingInsightsAsync(tenantId, userId, project, cancellationToken);
+        var pending = await claims.ReadPendingInsightsAsync((NpgsqlTransaction)snapshot.GetDbTransaction(),
+            tenantId, userId, project, cancellationToken);
+        if (pending.Count == 0)
+            return pending;
+
+        var closed = await adjudication.ReadVerifiedDeferredClosuresAsync(project,
+            pending.ToDictionary(item => item.InsightId, item => item.ReviewedUpdatedAt), cancellationToken);
+        // Keep the ledger entries. A later reopen or evidence change must make them visible again.
+        return pending.Where(item => !closed.Contains(item.InsightId)).ToArray();
     }
 
     private ContextHubRequestActor RequireAuthorizedActor(ScheduledGovernanceReviewedInsight review)

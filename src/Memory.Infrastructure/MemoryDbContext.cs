@@ -152,6 +152,8 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
     public DbSet<SkillTelemetryAggregationLedger> SkillTelemetryAggregationLedgers => Set<SkillTelemetryAggregationLedger>();
     public DbSet<SkillTelemetryReconciliationRun> SkillTelemetryReconciliationRuns => Set<SkillTelemetryReconciliationRun>();
 
+    public IsolationLevel? CurrentTransactionIsolationLevel => Database.CurrentTransaction?.GetDbTransaction().IsolationLevel;
+
     public async Task<IApplicationTransaction> BeginTransactionAsync(
         IsolationLevel isolationLevel,
         CancellationToken cancellationToken = default)
