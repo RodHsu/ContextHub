@@ -7,7 +7,8 @@ internal enum ScheduledGovernanceInsightBatchDisposition
 {
     Pending,
     Applied,
-    Replayed
+    Replayed,
+    AlreadyApplied
 }
 
 internal sealed record ScheduledGovernanceInsightBatchItem(
@@ -60,7 +61,7 @@ internal sealed class ScheduledGovernanceClaimedInsightBatch(
             return new(itemKey, ScheduledGovernanceInsightBatchDisposition.Replayed, prior);
 
         if (!mayClaim)
-            return new(itemKey, ScheduledGovernanceInsightBatchDisposition.Pending, null);
+            return await ReconcileAsync(reviewed, itemKey, workerId, cancellationToken);
 
         var prepared = await dispatch.TryPrepareAsync(reviewed, window, workerId,
             (_, _) => Task.FromResult<ConversationInsightSemanticEvidence?>(reviewed.Evidence), cancellationToken);
@@ -70,7 +71,7 @@ internal sealed class ScheduledGovernanceClaimedInsightBatch(
             var settled = await dispatch.FindReceiptAsync(reviewed, workerId, cancellationToken);
             return settled is not null
                 ? new(itemKey, ScheduledGovernanceInsightBatchDisposition.Replayed, settled)
-                : new(itemKey, ScheduledGovernanceInsightBatchDisposition.Pending, null);
+                : await ReconcileAsync(reviewed, itemKey, workerId, cancellationToken);
         }
 
         var completed = await dispatch.CompleteAsync(prepared, cancellationToken);
@@ -80,7 +81,15 @@ internal sealed class ScheduledGovernanceClaimedInsightBatch(
                 new(itemKey, ScheduledGovernanceInsightBatchDisposition.Applied, completed.Receipt),
             ConversationInsightSkipOutcome.Replayed when completed.Receipt is not null =>
                 new(itemKey, ScheduledGovernanceInsightBatchDisposition.Replayed, completed.Receipt),
-            _ => new(itemKey, ScheduledGovernanceInsightBatchDisposition.Pending, null)
+            _ => await ReconcileAsync(reviewed, itemKey, workerId, cancellationToken)
         };
+    }
+
+    private async Task<ScheduledGovernanceInsightBatchItem> ReconcileAsync(
+        ScheduledGovernanceReviewedInsight review, string itemKey, Guid workerId, CancellationToken cancellationToken)
+    {
+        var alreadyApplied = await dispatch.WasAppliedByAnotherRunAsync(review, workerId, cancellationToken);
+        return new(itemKey, alreadyApplied ? ScheduledGovernanceInsightBatchDisposition.AlreadyApplied
+            : ScheduledGovernanceInsightBatchDisposition.Pending, null);
     }
 }

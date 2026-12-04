@@ -370,6 +370,27 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
         await transaction.CommitAsync(cancellationToken);
     }
 
+    internal async Task<bool> WasInsightAppliedByAnotherRunAsync(
+        ScheduledGovernanceClaimOwner owner, ScheduledGovernanceInsightEffect effect, CancellationToken cancellationToken)
+    {
+        var key = CreateInsightKey(effect);
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await using var command = CreateEffectCommand(transaction, owner, key, effect, """
+            SELECT EXISTS (
+                SELECT 1 FROM authority.scheduled_governance_claim_effects AS settled
+                WHERE settled.tenant_id = @tenant AND settled.owner_user_id = @owner
+                    AND settled.project_key = @project AND settled.resource_kind = @kind
+                    AND settled.resource_id = @resource AND settled.source_version = @version
+                    AND settled.intent = 1 AND settled.outcome = 1 AND settled.run_id <> @run
+                    AND NOT EXISTS (
+                        SELECT 1 FROM tenant_project_grants AS grant_row
+                        WHERE grant_row.tenant_id = @tenant AND public.project_identity_key(grant_row.project_id) = @project
+                            AND (NOT grant_row.can_read OR NOT grant_row.can_write)))
+            """);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     internal async Task<IReadOnlyList<ScheduledGovernancePendingInsight>> ReadPendingInsightsAsync(
         Guid tenantId, Guid userId, string projectId, CancellationToken cancellationToken)
     {

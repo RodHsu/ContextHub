@@ -105,6 +105,14 @@ internal sealed class ScheduledGovernanceClaimedInsightDispatch(
         await claims.StageReviewedBatchAsync(reviews, cancellationToken);
     }
 
+    internal Task<bool> WasAppliedByAnotherRunAsync(
+        ScheduledGovernanceReviewedInsight review, Guid workerId, CancellationToken cancellationToken)
+    {
+        var actor = RequireAuthorizedActor(review);
+        return claims.WasInsightAppliedByAnotherRunAsync(
+            new(actor.TenantId!.Value, actor.UserId!.Value, workerId, review.RunId), Effect(review), cancellationToken);
+    }
+
     internal async Task<IReadOnlyList<ScheduledGovernancePendingInsight>> ReadPendingInsightsAsync(
         string projectId, CancellationToken cancellationToken)
     {

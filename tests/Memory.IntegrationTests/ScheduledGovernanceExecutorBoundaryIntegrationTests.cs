@@ -1606,7 +1606,18 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             differentRequest.Receipt.Should().BeNull();
 
             (await restartDispatcher.ReadPendingInsightsAsync(projectId, ct)).Should().BeEmpty();
-            await restartBatch.ExecuteAsync(boundedRequest, batchItems, nextWindow, Guid.NewGuid(), ct);
+            var reconciled = await restartBatch.ExecuteAsync(boundedRequest, batchItems, nextWindow, Guid.NewGuid(), ct);
+            reconciled.Select(item => item.Disposition).Should().Equal(
+                ScheduledGovernanceInsightBatchDisposition.AlreadyApplied, ScheduledGovernanceInsightBatchDisposition.Replayed,
+                ScheduledGovernanceInsightBatchDisposition.AlreadyApplied);
+            reconciled[0].Receipt.Should().BeNull("another run's exact applied version must not reveal its receipt");
+            reconciled[1].Receipt.Should().Be(parallelResult.Receipt);
+            reconciled[2].Receipt.Should().BeNull("another run applied the re-reviewed version");
+            var oldVersion = await new ScheduledGovernanceClaimedInsightBatch(reviewBinding, dispatcher)
+                .ExecuteAsync(request, [previousItem], nextWindow, Guid.NewGuid(), ct);
+            oldVersion.Should().ContainSingle().Which.Should().Be(
+                new ScheduledGovernanceInsightBatchItem(previousItem.ItemKey, ScheduledGovernanceInsightBatchDisposition.Pending, null),
+                "a receipt for a newer source version must not settle the old review");
             (await restartDispatcher.ReadPendingInsightsAsync(projectId, ct)).Should().BeEmpty(
                 "late admission of previously reviewed metadata cannot recreate a settled entry");
             await nextDb.Database.ExecuteSqlInterpolatedAsync($"""
