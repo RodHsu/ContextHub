@@ -83,10 +83,12 @@ public static class DependencyInjection
         var redisConnectionString = configuration.GetConnectionString("Redis")
             ?? throw new InvalidOperationException("ConnectionStrings:Redis is required.");
 
-        var dataSourceBuilder = new NpgsqlDataSourceBuilder(postgresConnectionString);
-        dataSourceBuilder.UseVector();
-        var dataSource = dataSourceBuilder.Build();
-        services.AddSingleton(dataSource);
+        services.AddSingleton<NpgsqlDataSource>(_ =>
+        {
+            var builder = new NpgsqlDataSourceBuilder(postgresConnectionString);
+            builder.UseVector();
+            return builder.Build();
+        });
 
         services.AddDbContextFactory<MemoryDbContext>((sp, options) =>
         {
