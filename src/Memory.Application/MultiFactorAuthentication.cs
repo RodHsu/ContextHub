@@ -336,6 +336,16 @@ public sealed class MultiFactorAuthenticationService(
         var factor = await dbContext.TotpFactors.SingleOrDefaultAsync(x => x.TenantId == actor.TenantId && x.ActorUserId == actor.UserId && x.State == MfaFactorState.Active, cancellationToken)
             ?? throw new UnauthorizedAccessException("TOTP verification failed.");
         var now = clock.UtcNow;
+        var failureWindow = now - options.Value.NormalizedFailureWindow;
+        var failureLimit = options.Value.NormalizedMaxFailures;
+        var failures = await dbContext.MfaSecurityEvents
+            .Where(x => x.TenantId == actor.TenantId && x.ActorUserId == actor.UserId &&
+                x.Action == MfaSecurityAction.TotpReplayRejected && !x.Succeeded && x.CreatedAt >= failureWindow)
+            .OrderByDescending(x => x.CreatedAt)
+            .Take(failureLimit)
+            .CountAsync(cancellationToken);
+        if (failures >= failureLimit) throw new UnauthorizedAccessException("TOTP verification failed.");
+
         var counter = await VerifyTotpCodeAsync(factor, request.Code, now, cancellationToken);
         if (counter is null)
         {

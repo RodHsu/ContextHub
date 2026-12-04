@@ -15,6 +15,7 @@ using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -25,6 +26,230 @@ namespace Memory.IntegrationTests;
 
 public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
+    [DockerRequiredFact]
+    public async Task Personal_webauthn_upgrade_requires_fresh_totp_and_completes_in_the_same_dashboard_cookie()
+    {
+        const string startTotpPath = "/api/step-up/mfa/personal/totp/start";
+        const string confirmTotpPath = "/api/step-up/mfa/personal/totp/confirm";
+        const string startPasswordPath = "/api/step-up/mfa/personal/webauthn/start";
+        const string upgradePath = "/api/step-up/mfa/personal/webauthn/start-with-totp";
+        const string completePath = "/api/step-up/mfa/personal/webauthn/complete";
+        const string rpId = "example.test";
+        const string origin = "https://example.test";
+        const WebAuthnCredentialKind kind = WebAuthnCredentialKind.Passkey;
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        var clock = new MutableClock(DateTimeOffset.UtcNow);
+        using var factory = CreatePersonalUpgradeFactory(clock);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var user = await CreateDashboardMemberAsync(services, password);
+
+        var session = Guid.NewGuid();
+        using var dashboard = CreateBoundClient(factory, user, session);
+        using var otherCookie = CreateBoundClient(factory, user, Guid.NewGuid());
+        using var direct = factory.CreateClient();
+        using var unsignedUpgrade = await direct.PostAsJsonAsync(upgradePath, new { Code = "123456", Kind = kind });
+        AssertStatus(unsignedUpgrade, HttpStatusCode.Forbidden);
+        using var malformed = await dashboard.PostAsJsonAsync(upgradePath, new { Code = "１２３４５６", Kind = kind });
+        AssertStatus(malformed, HttpStatusCode.BadRequest);
+        using var unsupported = await dashboard.PostAsJsonAsync(upgradePath, new { Code = "123456", Kind = WebAuthnCredentialKind.Platform });
+        AssertStatus(unsupported, HttpStatusCode.BadRequest);
+        using var noTotp = await dashboard.PostAsJsonAsync(upgradePath, new { Code = "123456", Kind = kind });
+        AssertStatus(noTotp, HttpStatusCode.Forbidden);
+
+        using var totpSetup = await dashboard.PostAsJsonAsync(startTotpPath, new { Password = password });
+        AssertStatus(totpSetup, HttpStatusCode.OK);
+        using var setupBody = JsonDocument.Parse(await totpSetup.Content.ReadAsStringAsync());
+        var factorId = setupBody.RootElement.GetProperty("factorId").GetGuid();
+        var seed = Base32Decode(setupBody.RootElement.GetProperty("secret").GetString()!);
+        var periodSeconds = services.GetRequiredService<IOptions<StepUpAuthenticationOptions>>().Value.NormalizedTotpPeriodSeconds;
+        try
+        {
+            var enrollmentCode = CurrentCode();
+            using var activate = await dashboard.PostAsJsonAsync(confirmTotpPath, new { FactorId = factorId, Code = enrollmentCode });
+            AssertStatus(activate, HttpStatusCode.OK);
+            using var passwordOnly = await dashboard.PostAsJsonAsync(startPasswordPath, new { Password = password, Kind = kind });
+            AssertStatus(passwordOnly, HttpStatusCode.Forbidden);
+            using var usedForEnrollment = await dashboard.PostAsJsonAsync(upgradePath, new { Code = enrollmentCode, Kind = kind });
+            AssertStatus(usedForEnrollment, HttpStatusCode.Unauthorized);
+            (await db.WebAuthnCeremonies.AnyAsync(item => item.ActorUserId == user.Id)).Should().BeFalse();
+
+            clock.UtcNow = clock.UtcNow.AddSeconds(periodSeconds);
+            var freshCode = CurrentCode();
+            var incorrectCode = freshCode == "000000" ? "000001" : "000000";
+            using var incorrect = await dashboard.PostAsJsonAsync(upgradePath, new { Code = incorrectCode, Kind = kind });
+            AssertStatus(incorrect, HttpStatusCode.Unauthorized);
+            using var pendingResponse = await dashboard.PostAsJsonAsync(upgradePath, new { Code = freshCode, Kind = kind });
+            AssertStatus(pendingResponse, HttpStatusCode.OK);
+            using var pendingBody = JsonDocument.Parse(await pendingResponse.Content.ReadAsStringAsync());
+            pendingBody.RootElement.EnumerateObject().Select(property => property.Name)
+                .Should().BeEquivalentTo(["ceremonyId", "options", "expiresAt"]);
+            var ceremonyId = pendingBody.RootElement.GetProperty("ceremonyId").GetGuid();
+            var options = pendingBody.RootElement.GetProperty("options").GetRawText();
+            var ceremony = await db.WebAuthnCeremonies.AsNoTracking().SingleAsync(item => item.Id == ceremonyId);
+            var proof = await db.StepUpAssertions.AsNoTracking().SingleAsync(item => item.Id == ceremony.AuthorizationAssertionId);
+            proof.SessionHash.Should().Be(Sha256($"dashboard:{session:D}"));
+            proof.Purpose.Should().Be("mfa:webauthn:register");
+            proof.ResourceType.Should().Be("User");
+            proof.ResourceId.Should().Be(user.Id.ToString("D"));
+            proof.AuthenticationMethod.Should().Be(AuthenticationMethod.Totp);
+            proof.AssuranceLevel.Should().Be(AssuranceLevel.Aal2);
+            proof.MaxUses.Should().Be(1);
+            proof.UsedCount.Should().Be(1);
+
+            using var reusedCode = await dashboard.PostAsJsonAsync(upgradePath, new { Code = freshCode, Kind = kind });
+            AssertStatus(reusedCode, HttpStatusCode.Unauthorized);
+            using var attestation = JsonDocument.Parse(BuildAttestationJson(options, origin, rpId, kind));
+            var complete = new { CeremonyId = ceremonyId, Credential = attestation.RootElement };
+            using var wrongCookie = await otherCookie.PostAsJsonAsync(completePath, complete);
+            AssertStatus(wrongCookie, HttpStatusCode.Unauthorized);
+            (await db.WebAuthnCredentials.AnyAsync(item => item.ActorUserId == user.Id)).Should().BeFalse();
+            using var completed = await dashboard.PostAsJsonAsync(completePath, complete);
+            AssertStatus(completed, HttpStatusCode.OK);
+            (await db.WebAuthnCredentials.AsNoTracking().SingleAsync(item => item.ActorUserId == user.Id)).Kind.Should().Be(kind);
+
+            var acceptedCounter = await db.TotpFactors.Where(item => item.Id == factorId).Select(item => item.LastAcceptedCounter).SingleAsync();
+            clock.UtcNow = clock.UtcNow.AddSeconds(periodSeconds);
+            using var strongerRequired = await dashboard.PostAsJsonAsync(upgradePath, new { Code = CurrentCode(), Kind = kind });
+            AssertStatus(strongerRequired, HttpStatusCode.Forbidden);
+            (await db.TotpFactors.Where(item => item.Id == factorId).Select(item => item.LastAcceptedCounter).SingleAsync()).Should().Be(acceptedCounter);
+            (await db.WebAuthnCeremonies.CountAsync(item => item.ActorUserId == user.Id)).Should().Be(1);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(seed);
+        }
+
+        string CurrentCode() => ComputeTotp(seed, clock.UtcNow.ToUnixTimeSeconds() / periodSeconds);
+    }
+
+    [DockerRequiredFact]
+    public async Task Totp_failure_window_is_shared_between_generic_verification_and_personal_webauthn_upgrade()
+    {
+        const string verifyPath = "/api/step-up/totp/verify";
+        const string upgradePath = "/api/step-up/mfa/personal/webauthn/start-with-totp";
+        const string purpose = "mfa:webauthn:register";
+        const WebAuthnCredentialKind kind = WebAuthnCredentialKind.Passkey;
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        var clock = new MutableClock(DateTimeOffset.UtcNow);
+        using var factory = CreatePersonalUpgradeFactory(clock, options =>
+        {
+            options.FailureWindowMinutes = 1;
+            options.MaxFailuresPerWindow = 3;
+        });
+        await using var scope = factory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var user = await CreateDashboardMemberAsync(services, password);
+        using var generic = CreateBoundClient(factory, user, Guid.NewGuid());
+        using var personal = CreateBoundClient(factory, user, Guid.NewGuid());
+        var options = services.GetRequiredService<IOptions<StepUpAuthenticationOptions>>().Value;
+
+        using var setup = await personal.PostAsJsonAsync("/api/step-up/mfa/personal/totp/start", new { Password = password });
+        AssertStatus(setup, HttpStatusCode.OK);
+        using var setupBody = JsonDocument.Parse(await setup.Content.ReadAsStringAsync());
+        var factorId = setupBody.RootElement.GetProperty("factorId").GetGuid();
+        var seed = Base32Decode(setupBody.RootElement.GetProperty("secret").GetString()!);
+        try
+        {
+            using var activated = await personal.PostAsJsonAsync("/api/step-up/mfa/personal/totp/confirm",
+                new { FactorId = factorId, Code = CurrentCode() });
+            AssertStatus(activated, HttpStatusCode.OK);
+            clock.UtcNow = clock.UtcNow.AddSeconds(options.NormalizedTotpPeriodSeconds);
+            var validCode = CurrentCode();
+            var incorrectCode = validCode == "000000" ? "000001" : "000000";
+            var assertions = db.StepUpAssertions.AsNoTracking().Where(item => item.ActorUserId == user.Id);
+            var factor = db.TotpFactors.AsNoTracking().Where(item => item.Id == factorId);
+            var initialAssertionCount = await assertions.CountAsync();
+            var activatedCounter = await factor.Select(item => item.LastAcceptedCounter).SingleAsync();
+
+            using var firstFailure = await generic.PostAsJsonAsync(verifyPath, VerificationBody(incorrectCode));
+            AssertStatus(firstFailure, HttpStatusCode.Unauthorized);
+            using var secondFailure = await personal.PostAsJsonAsync(upgradePath, new { Code = incorrectCode, Kind = kind });
+            AssertStatus(secondFailure, HttpStatusCode.Unauthorized);
+            using var thirdFailure = await generic.PostAsJsonAsync(verifyPath, VerificationBody(incorrectCode));
+            AssertStatus(thirdFailure, HttpStatusCode.Unauthorized);
+            (await db.MfaSecurityEvents.CountAsync(item => item.ActorUserId == user.Id &&
+                item.Action == MfaSecurityAction.TotpReplayRejected && !item.Succeeded)).Should().Be(3);
+
+            using var blockedUpgrade = await personal.PostAsJsonAsync(upgradePath, new { Code = validCode, Kind = kind });
+            AssertStatus(blockedUpgrade, HttpStatusCode.Unauthorized);
+            using var blockedGeneric = await generic.PostAsJsonAsync(verifyPath, VerificationBody(validCode));
+            AssertStatus(blockedGeneric, HttpStatusCode.Unauthorized);
+            (await assertions.CountAsync()).Should().Be(initialAssertionCount);
+            (await factor.Select(item => item.LastAcceptedCounter).SingleAsync()).Should().Be(activatedCounter);
+            (await db.WebAuthnCeremonies.AnyAsync(item => item.ActorUserId == user.Id)).Should().BeFalse();
+
+            clock.UtcNow = clock.UtcNow.Add(options.NormalizedFailureWindow).AddSeconds(1);
+            using var recoveredGeneric = await generic.PostAsJsonAsync(verifyPath, VerificationBody(CurrentCode()));
+            AssertStatus(recoveredGeneric, HttpStatusCode.OK);
+            (await assertions.CountAsync()).Should().Be(initialAssertionCount + 1);
+
+            clock.UtcNow = clock.UtcNow.AddSeconds(options.NormalizedTotpPeriodSeconds);
+            using var recoveredUpgrade = await personal.PostAsJsonAsync(upgradePath, new { Code = CurrentCode(), Kind = kind });
+            AssertStatus(recoveredUpgrade, HttpStatusCode.OK);
+            (await assertions.CountAsync()).Should().Be(initialAssertionCount + 2);
+            (await db.WebAuthnCeremonies.CountAsync(item => item.ActorUserId == user.Id)).Should().Be(1);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(seed);
+        }
+
+        string CurrentCode() => ComputeTotp(seed, clock.UtcNow.ToUnixTimeSeconds() / options.NormalizedTotpPeriodSeconds);
+
+        object VerificationBody(string code) => new { Code = code, Purpose = purpose, ResourceType = "User", ResourceId = user.Id.ToString("D") };
+    }
+
+    private WebApplicationFactory<Program> CreatePersonalUpgradeFactory(MutableClock clock, Action<StepUpAuthenticationOptions>? configure = null)
+        => environment.GetFactory().WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Dashboard:ApiToken"] = MemoryApplicationFactory.TestBootstrapToken }));
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<IClock>();
+                services.AddSingleton<IClock>(clock);
+                services.RemoveAll<ISecretEnvelopeKeyAuthority>();
+                services.AddSingleton<ISecretEnvelopeKeyAuthority>(new TestKeyAuthority());
+                services.PostConfigure<StepUpAuthenticationOptions>(options =>
+                {
+                    options.WebAuthnRpId = "example.test";
+                    options.WebAuthnOrigins = ["https://example.test"];
+                    options.TotpAllowedDriftSteps = 0;
+                    configure?.Invoke(options);
+                });
+            });
+        });
+
+    private static async Task<TenantUser> CreateDashboardMemberAsync(IServiceProvider services, string password)
+    {
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var tenant = await db.Tenants.SingleAsync(item => item.Slug == "contract-tests");
+        var actor = await CreateActorAsync(db, tenant);
+        var user = await db.TenantUsers.SingleAsync(item => item.Id == actor.UserId);
+        user.Role = TenantUserRole.Member;
+        user.PasswordHash = services.GetRequiredService<IPasswordHasher<object>>().HashPassword(new object(), password);
+        await db.SaveChangesAsync();
+        return user;
+    }
+
+    private static HttpClient CreateBoundClient(WebApplicationFactory<Program> factory, TenantUser user, Guid cookie)
+    {
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-TenantId", user.TenantId.ToString("D"));
+        client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-UserId", user.Id.ToString("D"));
+        client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-Dashboard-Session-Id", cookie.ToString("D"));
+        return client;
+    }
+
+    private static void AssertStatus(HttpResponseMessage response, HttpStatusCode expected)
+    {
+        response.StatusCode.Should().Be(expected);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+    }
+
     [DockerRequiredTheory]
     [InlineData(WebAuthnCredentialKind.Passkey, ResidentKeyRequirement.Required)]
     [InlineData(WebAuthnCredentialKind.RoamingSecurityKey, ResidentKeyRequirement.Discouraged)]

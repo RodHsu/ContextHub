@@ -22,7 +22,7 @@
             <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">取消設定</button>
         </div>
     }
-    else if (_showPassword)
+    else if (_showVerification)
     {
         <form action="/account/authentication" method="post" aria-labelledby="personal-webauthn-heading"
               @onsubmit="StartAsync" @onsubmit:preventDefault="true">
@@ -34,21 +34,33 @@
                         <option value="@WebAuthnCredentialKind.RoamingSecurityKey">實體安全金鑰</option>
                     </select>
                 </div>
-                <div>
-                    <label for="personal-webauthn-password">目前帳號密碼</label>
-                    <input id="personal-webauthn-password" name="password" type="password" autocomplete="current-password"
-                           required disabled="@_busy" @bind="_password" />
-                </div>
+                @if (UseTotp)
+                {
+                    <div>
+                        <label for="personal-webauthn-code">6 位數驗證碼</label>
+                        <input id="personal-webauthn-code" name="code" type="text" inputmode="numeric"
+                               autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false"
+                               pattern="[0-9]{6}" maxlength="6" required disabled="@_busy" @bind="_code" />
+                    </div>
+                }
+                else
+                {
+                    <div>
+                        <label for="personal-webauthn-password">目前帳號密碼</label>
+                        <input id="personal-webauthn-password" name="password" type="password" autocomplete="current-password"
+                               required disabled="@_busy" @bind="_password" />
+                    </div>
+                }
             </div>
             <div class="settings-button-row">
-                <button type="submit" class="primary-button" disabled="@_busy">驗證密碼並取得註冊選項</button>
+                <button type="submit" class="primary-button" disabled="@_busy">@(UseTotp ? "驗證 TOTP 並取得註冊選項" : "驗證密碼並取得註冊選項")</button>
                 <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">取消設定</button>
             </div>
         </form>
     }
     else if (_supported is true)
     {
-        <button type="button" class="primary-button" @onclick="ShowPasswordAsync">開始設定通行金鑰</button>
+        <button type="button" class="primary-button" @onclick="ShowVerificationAsync">開始設定通行金鑰</button>
     }
     else if (_supported is false)
     {
@@ -59,6 +71,9 @@
 @code {
     [Parameter, EditorRequired]
     public DashboardExportAccount Account { get; set; } = default!;
+
+    [Parameter]
+    public bool UseTotp { get; set; }
 
     [Parameter]
     public EventCallback OnStarted { get; set; }
@@ -74,9 +89,10 @@
     private WebAuthnCredentialKind _kind = WebAuthnCredentialKind.Passkey;
     private Guid? _boundCeremony;
     private string _password = string.Empty;
+    private string _code = string.Empty;
     private string? _notice;
     private bool? _supported;
-    private bool _showPassword;
+    private bool _showVerification;
     private bool _promptReady;
     private bool _needsStatusRefresh;
     private bool _busy;
@@ -128,28 +144,34 @@
         if (!_disposed) StateHasChanged();
     }
 
-    private async Task ShowPasswordAsync()
+    private async Task ShowVerificationAsync()
     {
         if (_disposed || _supported != true) return;
-        _showPassword = true;
+        _showVerification = true;
         await OnStarted.InvokeAsync();
     }
 
     private async Task StartAsync()
     {
-        if (_disposed || _busy || !_showPassword || _needsStatusRefresh || string.IsNullOrEmpty(_password)) return;
+        if (_disposed || _busy || !_showVerification || _needsStatusRefresh) return;
+
+        var useTotp = UseTotp;
+        if (useTotp ? _code.Length != 6 || !_code.All(char.IsAsciiDigit) : string.IsNullOrEmpty(_password)) return;
 
         var account = Account;
-        var password = _password;
+        var confirmation = useTotp ? _code : _password;
         _password = string.Empty;
+        _code = string.Empty;
         var token = _lifetime.Token;
         _busy = true;
-        _notice = "正在驗證密碼。";
+        _notice = useTotp ? "正在驗證 TOTP。" : "正在驗證密碼。";
         try
         {
             await account.EnsureCurrentAsync(Authentication);
             token.ThrowIfCancellationRequested();
-            var options = await ApiClient.StartPersonalWebAuthnAsync(password, _kind, account, token);
+            var options = useTotp
+                ? await ApiClient.StartPersonalWebAuthnWithTotpAsync(confirmation, _kind, account, token)
+                : await ApiClient.StartPersonalWebAuthnAsync(confirmation, _kind, account, token);
             await account.EnsureCurrentAsync(Authentication);
             if (_disposed || Account != account) return;
 
@@ -157,7 +179,7 @@
                 options.ExpiresAt <= DateTimeOffset.UtcNow || options.ExpiresAt > DateTimeOffset.UtcNow.AddHours(1))
                 throw new JsonException("Invalid WebAuthn registration options.");
 
-            _showPassword = false;
+            _showVerification = false;
             _options = options;
             _notice = null;
             _ = ExpireAsync(options.CeremonyId, options.ExpiresAt, token);
@@ -255,8 +277,9 @@
     private async Task ClearPromptAsync()
     {
         _password = string.Empty;
+        _code = string.Empty;
         _options = null;
-        _showPassword = false;
+        _showVerification = false;
         _promptReady = false;
         var boundCeremony = _boundCeremony;
         _boundCeremony = null;
