@@ -647,11 +647,19 @@ public sealed class ManagedFileService(
             {
                 throw new FileSecurityAssessmentConflictException("Security classification cannot be downgraded automatically.");
             }
+            FileSecurityFinding[] matchingFindings = [];
+            if (drafts.Length > 0)
+            {
+                var ruleIds = drafts.Select(draft => draft.ScannerRuleId).Distinct().ToArray();
+                var evidenceHashes = drafts.Select(draft => draft.EvidenceHash).Distinct().ToArray();
+                matchingFindings = await dbContext.FileSecurityFindings.Where(finding =>
+                    finding.FileVersionId == fileVersionId && ruleIds.Contains(finding.ScannerRuleId) &&
+                    evidenceHashes.Contains(finding.EvidenceHash)).ToArrayAsync(ct);
+            }
+            var existingFindings = matchingFindings.ToDictionary(finding => (finding.ScannerRuleId, finding.EvidenceHash));
             foreach (var draft in drafts)
             {
-                var existing = await dbContext.FileSecurityFindings.SingleOrDefaultAsync(
-                    x => x.FileVersionId == fileVersionId && x.ScannerRuleId == draft.ScannerRuleId && x.EvidenceHash == draft.EvidenceHash, ct);
-                if (existing is not null)
+                if (existingFindings.TryGetValue((draft.ScannerRuleId, draft.EvidenceHash), out var existing))
                 {
                     if (existing.Disposition == SecurityFindingDisposition.Resolved)
                         existing.Disposition = SecurityFindingDisposition.Confirmed;
@@ -1236,15 +1244,20 @@ public sealed class ManagedFileService(
         {
             var scanner = RequireAssessmentText(assessment.ScannerSetVersion, nameof(assessment.ScannerSetVersion), 100);
             var policy = RequireAssessmentText(assessment.SecurityPolicyVersion, nameof(assessment.SecurityPolicyVersion), 100);
+            var submittedFindings = assessment.Findings ?? throw new InvalidOperationException("Findings are required.");
+            var submittedCompletedRules = assessment.CompletedScannerRuleIds ?? [];
+            if (submittedFindings.Count > 256 || submittedCompletedRules.Count > 1024)
+                throw new InvalidOperationException("The assessment exceeds the findings or completed rules limit.");
+
             var findings = new Dictionary<(string RuleId, string EvidenceHash), FileSecurityFindingDraft>();
-            foreach (var finding in assessment.Findings ?? throw new InvalidOperationException("Findings are required."))
+            foreach (var finding in submittedFindings)
             {
                 var normalized = ValidateFinding(finding);
                 var key = (normalized.ScannerRuleId, normalized.EvidenceHash);
                 if (!findings.TryAdd(key, normalized) && findings[key] != normalized)
                     throw new InvalidOperationException("Duplicate findings disagree.");
             }
-            var completedRules = (assessment.CompletedScannerRuleIds ?? [])
+            var completedRules = submittedCompletedRules
                 .Select(rule => RequireAssessmentText(rule, nameof(assessment.CompletedScannerRuleIds), 200))
                 .ToHashSet(StringComparer.Ordinal);
             return (scanner, policy, findings, completedRules);
