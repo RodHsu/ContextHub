@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using System.Security.Cryptography;
 using FluentAssertions;
@@ -390,6 +391,104 @@ public sealed class ManagedStorageWorkflowTests(ContainerTestEnvironment environ
     }
 
     [DockerRequiredFact]
+    public async Task Upload_completion_waits_beyond_the_database_timeout_and_cancellation_leaves_no_receipt()
+    {
+        const string requestId = "complete-while-locked";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var cancelFirst = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+        var ct = deadline.Token;
+        var services = environment.GetFactory().Services;
+        await using var scope = services.CreateAsyncScope();
+        var scopedServices = scope.ServiceProvider;
+        UseBootstrapActor(scopedServices);
+        var db = scopedServices.GetRequiredService<MemoryDbContext>();
+        var root = Path.Combine(FindRepositoryRoot(), ".agent", "local", "managed-storage-tests", Guid.NewGuid().ToString("N"));
+        var store = new FileSystemManagedObjectStore(Options.Create(new ManagedObjectStorageOptions { Enabled = true, RootPath = root }));
+        var authority = new AesGcmManagedFileKeyAuthority(Options.Create(new ManagedFileKeyAuthorityOptions
+        {
+            CurrentKeyId = "completion-wait-test",
+            Keys = { ["completion-wait-test"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)) }
+        }));
+        var actor = scopedServices.GetRequiredService<IRequestActorAccessor>();
+        var foundation = scopedServices.GetRequiredService<IPlatformFoundationStore>();
+        var clock = new MutableClock(DateTimeOffset.UtcNow);
+        var transferOptions = Options.Create(new ManagedTransferOptions());
+        ManagedTransferService Transfer(MemoryDbContext context) => new(context, actor, clock, store, authority, foundation, transferOptions);
+
+        MemoryDbContext CreateWaiter(CompletionLockAttemptProbe probe)
+        {
+            var options = new DbContextOptionsBuilder<MemoryDbContext>(scopedServices.GetRequiredService<DbContextOptions<MemoryDbContext>>())
+                .AddInterceptors(probe).Options;
+            var waiter = new MemoryDbContext(options);
+            waiter.Database.SetCommandTimeout(1);
+            return waiter;
+        }
+
+        try
+        {
+            var uploader = Transfer(db);
+            var bytes = RandomNumberGenerator.GetBytes(17);
+            var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            var upload = await uploader.CreateUploadAsync(new CreateManagedUploadRequest(
+                $"completion-wait-{Guid.NewGuid():N}", bytes.LongLength, "integration-test", "create"), ct);
+            var chunk = await uploader.UploadChunkAsync(new ManagedChunkWriteRequest(
+                upload.SessionId, upload.Capability, upload.Revision, "chunk", 0, bytes, hash), ct);
+            var lockKey = ManagedTransferService.SessionLockKey(upload.SessionId);
+            var firstProbe = new CompletionLockAttemptProbe(lockKey);
+            var retryProbe = new CompletionLockAttemptProbe(lockKey);
+            await using var firstDb = CreateWaiter(firstProbe);
+            await using var retryDb = CreateWaiter(retryProbe);
+            var retryService = Transfer(retryDb);
+            var receipts = db.ManagedTransferOperationRecords.AsNoTracking()
+                .Where(operation => operation.SessionId == upload.SessionId && operation.RequestId == requestId);
+            Task<ManagedTransferMutationResult>? first = null;
+            Task<ManagedTransferMutationResult>? retry = null;
+            try
+            {
+                await using var holder = await db.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+                await db.AcquireTransactionLockAsync(lockKey, ct);
+                first = Transfer(firstDb).CompleteUploadAsync(upload.SessionId, upload.Capability, chunk.Revision, requestId, cancelFirst.Token);
+                retry = retryService.CompleteUploadAsync(upload.SessionId, upload.Capability, chunk.Revision, requestId, ct);
+                var bothAttempted = Task.WhenAll(firstProbe.Entered.Task, retryProbe.Entered.Task);
+                (await Task.WhenAny(first, retry, bothAttempted).WaitAsync(ct)).Should().BeSameAs(bothAttempted);
+                var holdPastCommandTimeout = Task.Delay(TimeSpan.FromSeconds(2), ct);
+                (await Task.WhenAny(first, retry, holdPastCommandTimeout)).Should().BeSameAs(holdPastCommandTimeout);
+                await holdPastCommandTimeout;
+
+                await cancelFirst.CancelAsync();
+                Func<Task> waitForFirst = () => first.WaitAsync(ct);
+                await waitForFirst.Should().ThrowAsync<OperationCanceledException>();
+                ct.IsCancellationRequested.Should().BeFalse();
+                retry.IsCompleted.Should().BeFalse();
+                (await receipts.AnyAsync(ct)).Should().BeFalse();
+                var staged = await db.ManagedObjects.AsNoTracking().SingleAsync(item => item.Id == upload.Object.ObjectId, ct);
+                staged.State.Should().Be(ManagedObjectState.Staged);
+                staged.PlaintextSha256.Should().BeNull();
+                var active = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(item => item.Id == upload.SessionId, ct);
+                active.State.Should().Be(ManagedTransferSessionState.Active);
+                active.Revision.Should().Be(chunk.Revision);
+
+                await holder.CommitAsync(ct);
+                var completed = await retry.WaitAsync(ct);
+                completed.Should().Be(new ManagedTransferMutationResult(upload.SessionId, chunk.Revision + 1, 0, false));
+                var replay = await retryService.CompleteUploadAsync(upload.SessionId, upload.Capability, chunk.Revision, requestId, ct);
+                replay.Should().Be(completed with { Replayed = true });
+                (await receipts.CountAsync(ct)).Should().Be(1);
+            }
+            finally
+            {
+                await deadline.CancelAsync();
+                if (first is not null) await Record.ExceptionAsync(() => first);
+                if (retry is not null) await Record.ExceptionAsync(() => retry);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [DockerRequiredFact]
     public Task Concurrent_exact_retries_commit_once_and_multichunk_ranges_preserve_content()
         => VerifyTransferAsync(32L * 1024 * 1024 + 13, 1024 * 1024, TimeSpan.FromMinutes(2));
 
@@ -676,6 +775,35 @@ public sealed class ManagedStorageWorkflowTests(ContainerTestEnvironment environ
                 Queries.Add((command.CommandText, integerParameters));
             }
             return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class CompletionLockAttemptProbe(string lockKey) : DbCommandInterceptor
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            Observe(command);
+            return ValueTask.FromResult(result);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            Observe(command);
+            return ValueTask.FromResult(result);
+        }
+
+        private void Observe(DbCommand command)
+        {
+            if ((command.CommandText.Contains("pg_advisory_xact_lock(", StringComparison.Ordinal) ||
+                 command.CommandText.Contains("pg_try_advisory_xact_lock(", StringComparison.Ordinal)) &&
+                command.Parameters.Cast<DbParameter>().Any(parameter => Equals(parameter.Value, lockKey)))
+                Entered.TrySetResult();
         }
     }
 

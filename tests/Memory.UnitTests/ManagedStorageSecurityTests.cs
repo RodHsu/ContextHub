@@ -857,6 +857,8 @@ public sealed class ManagedStorageSecurityTests
                 case "get_ManagedTransferOperationRecords": OperationReads++; return OperationSet;
                 case "AcquireTransactionLockAsync":
                 case "AcquireSharedTransactionLockAsync": return Task.CompletedTask;
+                case "TryAcquireTransactionLockAsync": return Task.FromResult(true);
+                case "BeginTransactionAsync": return Task.FromResult<IApplicationTransaction>(new RangeTransaction());
                 case "ExecuteInTransactionAsync":
                     return args![0] switch
                     {
@@ -868,6 +870,13 @@ public sealed class ManagedStorageSecurityTests
                 default: throw new NotSupportedException(method.Name);
             }
         }
+    }
+
+    private sealed class RangeTransaction : IApplicationTransaction
+    {
+        public bool OwnsTransaction => true;
+        public Task CommitAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class RangeKeys(IManagedFileKeyAuthority inner) : IManagedFileKeyAuthority
