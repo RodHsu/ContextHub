@@ -27,6 +27,13 @@ public sealed class GovernanceProjectScopeResolver(
         => dbContext.TenantProjectGrants.AsNoTracking()
             .Where(grant => grant.TenantId == tenantId && (!grant.CanRead || (requireWrite && !grant.CanWrite)));
 
+    public static IQueryable<ConversationInsight> WithDurableWriteGrant(
+        IApplicationDbContext dbContext, IQueryable<ConversationInsight> insights, Guid tenantId)
+    {
+        var denied = DeniedGrants(dbContext, tenantId, requireWrite: true);
+        return insights.Where(insight => !denied.Any(grant => ProjectContext.Matches(grant.ProjectId, insight.ProjectId)));
+    }
+
     public static async Task<HashSet<string>> ReadDeniedProjectsAsync(
         IApplicationDbContext dbContext, Guid tenantId, CancellationToken cancellationToken)
     {

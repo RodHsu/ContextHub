@@ -33,8 +33,9 @@ internal sealed class ScheduledGovernanceClaimedInsightDispatch(
         if (window.CompletionDeadline <= window.PlannedAt)
             throw new ArgumentException("The completion deadline must follow the planned trigger.", nameof(window));
 
+        await review.EnsureWriteGrantAsync(dbContext, cancellationToken);
         var claimed = await reader.TryReadAsync(review.Evidence.ProjectId, review.InsightId, workerId, review.RunId,
-            window.NextTriggerAt, window.CompletionDeadline, cancellationToken, window.PlannedAt);
+            window.NextTriggerAt, window.CompletionDeadline, cancellationToken, window.PlannedAt, review.Evidence.InsightUpdatedAt);
         if (claimed is null)
             return null;
 

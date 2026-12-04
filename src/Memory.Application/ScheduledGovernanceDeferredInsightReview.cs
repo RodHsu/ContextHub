@@ -62,7 +62,9 @@ public sealed class ScheduledGovernanceReviewedInsight
             return false;
 
         await EnsureWriteGrantAsync(db, cancellationToken);
-        var current = await db.ConversationInsights.AsNoTracking().SingleOrDefaultAsync(
+        var candidates = GovernanceProjectScopeResolver.WithDurableWriteGrant(
+            db, db.ConversationInsights.AsNoTracking(), TenantId);
+        var current = await candidates.SingleOrDefaultAsync(
             row => row.TenantId == TenantId && row.OwnerUserId == UserId && row.Id == InsightId &&
                 row.UpdatedAt == Evidence.InsightUpdatedAt && ProjectContext.Matches(row.ProjectId, Evidence.ProjectId),
             cancellationToken);

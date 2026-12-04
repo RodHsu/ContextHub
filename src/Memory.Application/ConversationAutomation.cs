@@ -349,6 +349,25 @@ public sealed class ConversationAutomationService(
         return MapInsight(insight);
     }
 
+    public async Task<ConversationInsightResult?> GetInsightForScheduledClaimAsync(Guid insightId, string projectId,
+        DateTimeOffset updatedAt, ConversationPromotionStatus promotionStatus, CancellationToken cancellationToken)
+    {
+        var actor = actorAccessor.Current;
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.ScheduledGovernance);
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryWrite);
+        ActorAuthorization.EnsureProjectAllowed(actor, projectId, write: true);
+        if (!actor.IsAdmin || actor.TenantId is not { } tenantId || actor.UserId is not { } userId)
+            return null;
+
+        var candidates = GovernanceProjectScopeResolver.WithDurableWriteGrant(
+            dbContext, dbContext.ConversationInsights.AsNoTracking(), tenantId);
+        var insight = await candidates.SingleOrDefaultAsync(row => row.Id == insightId &&
+            row.TenantId == tenantId && row.OwnerUserId == userId && ProjectContext.Matches(row.ProjectId, projectId) &&
+            row.UpdatedAt == updatedAt && row.PromotionStatus == promotionStatus, cancellationToken);
+        return insight is null ? null : MapInsight(insight);
+    }
+
     public async Task<ConversationInsightResult> RetryInsightAsync(ConversationInsightGovernanceRequest request, CancellationToken cancellationToken)
     {
         var actor = actorAccessor.Current;
