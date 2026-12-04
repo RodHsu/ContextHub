@@ -27,6 +27,158 @@ namespace Memory.IntegrationTests;
 public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
     [DockerRequiredFact]
+    public async Task Personal_recovery_code_rotation_requires_same_cookie_webauthn_and_invalidates_old_codes_once()
+    {
+        const string startPath = "/api/step-up/mfa/personal/recovery-codes/start";
+        const string completePath = "/api/step-up/mfa/personal/recovery-codes/complete";
+        const string verifyCodePath = "/api/step-up/recovery-code/verify";
+        const string purpose = "mfa:recovery-codes:regenerate";
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        var clock = new MutableClock(DateTimeOffset.UtcNow);
+        using var factory = CreatePersonalUpgradeFactory(clock);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var user = await CreateDashboardMemberAsync(services, password);
+        var session = Guid.NewGuid();
+        using var dashboard = CreateBoundClient(factory, user, session);
+        using var otherCookie = CreateBoundClient(factory, user, Guid.NewGuid());
+        using var direct = factory.CreateClient();
+
+        using var setup = await dashboard.PostAsJsonAsync("/api/step-up/mfa/personal/totp/start", new { Password = password });
+        AssertStatus(setup, HttpStatusCode.OK);
+        using var setupBody = JsonDocument.Parse(await setup.Content.ReadAsStringAsync());
+        var factorId = setupBody.RootElement.GetProperty("factorId").GetGuid();
+        var seed = Base32Decode(setupBody.RootElement.GetProperty("secret").GetString()!);
+        var settings = services.GetRequiredService<IOptions<StepUpAuthenticationOptions>>().Value;
+        string code;
+        try
+        {
+            code = ComputeTotp(seed, clock.UtcNow.ToUnixTimeSeconds() / settings.NormalizedTotpPeriodSeconds);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(seed);
+        }
+        using var activated = await dashboard.PostAsJsonAsync("/api/step-up/mfa/personal/totp/confirm", new { FactorId = factorId, Code = code });
+        AssertStatus(activated, HttpStatusCode.OK);
+        using var activatedBody = JsonDocument.Parse(await activated.Content.ReadAsStringAsync());
+        var originalCode = activatedBody.RootElement.GetProperty("recoveryCodes")[0].GetString();
+        var originalIds = await db.MfaRecoveryCodes.Where(item => item.TotpFactorId == factorId).Select(item => item.Id).ToArrayAsync();
+        originalIds.Should().HaveCount(settings.NormalizedRecoveryCodeCount);
+        using var missingWebAuthn = await dashboard.PostAsJsonAsync(startPath, new { });
+        AssertStatus(missingWebAuthn, HttpStatusCode.Forbidden);
+
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var credential = new WebAuthnCredential
+        {
+            TenantId = user.TenantId,
+            ActorUserId = user.Id,
+            UserHandle = user.Id.ToByteArray(),
+            CredentialId = RandomNumberGenerator.GetBytes(32),
+            PublicKey = new CredentialPublicKey(key, COSE.Algorithm.ES256).GetBytes(),
+            Kind = WebAuthnCredentialKind.Passkey,
+            UserVerificationRequired = true,
+            IsBackupEligible = true,
+            CreatedAt = clock.UtcNow
+        };
+        db.WebAuthnCredentials.Add(credential);
+        await db.SaveChangesAsync();
+        var originalRevision = credential.Revision;
+        var proofs = db.StepUpAssertions.Where(item => item.ActorUserId == user.Id && item.Purpose == purpose);
+
+        using var directStart = await direct.PostAsJsonAsync(startPath, new { });
+        AssertStatus(directStart, HttpStatusCode.Forbidden);
+        using var injectedTarget = await dashboard.PostAsJsonAsync(startPath, new { FactorId = factorId });
+        AssertStatus(injectedTarget, HttpStatusCode.BadRequest);
+        var expired = await StartRotationAsync();
+        clock.UtcNow = expired.ExpiresAt.AddSeconds(1);
+        using var expiredSignature = JsonDocument.Parse(BuildSignedAssertionJson(expired.Options, key, credential, 1));
+        using var expiredResponse = await dashboard.PostAsJsonAsync(completePath,
+            new { CeremonyId = expired.Id, Credential = expiredSignature.RootElement });
+        AssertStatus(expiredResponse, HttpStatusCode.Unauthorized);
+
+        var first = await StartRotationAsync();
+        var concurrent = await StartRotationAsync();
+        using var signed = JsonDocument.Parse(BuildSignedAssertionJson(first.Options, key, credential, 1));
+        var request = new { CeremonyId = first.Id, Credential = signed.RootElement };
+        using var wrongCookie = await otherCookie.PostAsJsonAsync(completePath, request);
+        AssertStatus(wrongCookie, HttpStatusCode.Unauthorized);
+
+        var actors = services.GetRequiredService<IRequestActorAccessor>();
+        var previousActor = actors.Current;
+        foreach (var (wrongPurpose, wrongTarget) in new[] { ("different-purpose", factorId), (purpose, Guid.NewGuid()) })
+        {
+            WebAuthnCeremonyStartResult wrong;
+            try
+            {
+                actors.Current = new(user.TenantId, user.Id, user.Username, user.Role, [], [], true,
+                    IsInteractiveUser: true, AuthenticationSessionId: $"dashboard:{session:D}");
+                wrong = await services.GetRequiredService<IMultiFactorAuthenticationService>().StartWebAuthnAuthenticationAsync(
+                    new(wrongPurpose, "TotpFactor", wrongTarget.ToString("D")), default);
+            }
+            finally
+            {
+                actors.Current = previousActor;
+            }
+            using var wrongSignature = JsonDocument.Parse(BuildSignedAssertionJson(wrong.OptionsJson, key, credential, 1));
+            using var wrongCeremony = await dashboard.PostAsJsonAsync(completePath,
+                new { wrong.CeremonyId, Credential = wrongSignature.RootElement });
+            AssertStatus(wrongCeremony, HttpStatusCode.Unauthorized);
+            (await db.WebAuthnCeremonies.AsNoTracking().SingleAsync(item => item.Id == wrong.CeremonyId))
+                .State.Should().Be(WebAuthnCeremonyState.Pending);
+        }
+
+        (await proofs.AnyAsync()).Should().BeFalse();
+        (await db.WebAuthnCredentials.AsNoTracking().SingleAsync(item => item.Id == credential.Id)).Revision.Should().Be(originalRevision);
+        (await db.MfaRecoveryCodes.CountAsync(item => item.TotpFactorId == factorId && item.UsedAt == null)).Should().Be(originalIds.Length);
+        using var rotated = await dashboard.PostAsJsonAsync(completePath, request);
+        AssertStatus(rotated, HttpStatusCode.OK);
+        Assert.True(rotated.Headers.CacheControl?.NoStore);
+        using var rotatedBody = JsonDocument.Parse(await rotated.Content.ReadAsStringAsync());
+        rotatedBody.RootElement.EnumerateObject().Select(property => property.Name).Should().Equal("recoveryCodes");
+        var replacementCodes = rotatedBody.RootElement.GetProperty("recoveryCodes");
+        replacementCodes.GetArrayLength().Should().Be(originalIds.Length);
+        (await db.MfaRecoveryCodes.CountAsync(item => originalIds.Contains(item.Id) && item.UsedAt != null)).Should().Be(originalIds.Length);
+        var proof = await proofs.AsNoTracking().SingleAsync();
+        proof.ResourceId.Should().Be(factorId.ToString("D"));
+        proof.AssuranceLevel.Should().Be(AssuranceLevel.Aal3);
+        proof.MaxUses.Should().Be(1);
+        proof.UsedCount.Should().Be(1);
+
+        using var replay = await dashboard.PostAsJsonAsync(completePath, request);
+        AssertStatus(replay, HttpStatusCode.Unauthorized);
+        using var staleSignature = JsonDocument.Parse(BuildSignedAssertionJson(concurrent.Options, key, credential, 2));
+        using var stale = await dashboard.PostAsJsonAsync(completePath,
+            new { CeremonyId = concurrent.Id, Credential = staleSignature.RootElement });
+        AssertStatus(stale, HttpStatusCode.Conflict);
+        (await proofs.CountAsync()).Should().Be(1);
+        (await db.WebAuthnCredentials.AsNoTracking().SingleAsync(item => item.Id == credential.Id)).SignCount.Should().Be(1);
+        (await db.MfaRecoveryCodes.CountAsync(item => item.TotpFactorId == factorId && item.UsedAt == null)).Should().Be(originalIds.Length);
+
+        using var oldCode = await dashboard.PostAsJsonAsync(verifyCodePath, VerificationBody(originalCode));
+        AssertStatus(oldCode, HttpStatusCode.Unauthorized);
+        var replacement = VerificationBody(replacementCodes[0].GetString());
+        using var used = await dashboard.PostAsJsonAsync(verifyCodePath, replacement);
+        AssertStatus(used, HttpStatusCode.OK);
+        using var codeReplay = await dashboard.PostAsJsonAsync(verifyCodePath, replacement);
+        AssertStatus(codeReplay, HttpStatusCode.Unauthorized);
+
+        object VerificationBody(string? recoveryCode) => new { RecoveryCode = recoveryCode, Purpose = "test-recovery-code-use" };
+
+        async Task<(Guid Id, string Options, DateTimeOffset ExpiresAt)> StartRotationAsync()
+        {
+            using var response = await dashboard.PostAsJsonAsync(startPath, new { });
+            AssertStatus(response, HttpStatusCode.OK);
+            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            body.RootElement.EnumerateObject().Select(property => property.Name)
+                .Should().BeEquivalentTo(["ceremonyId", "options", "expiresAt"]);
+            return (body.RootElement.GetProperty("ceremonyId").GetGuid(), body.RootElement.GetProperty("options").GetRawText(),
+                body.RootElement.GetProperty("expiresAt").GetDateTimeOffset());
+        }
+    }
+
+    [DockerRequiredFact]
     public async Task Personal_webauthn_upgrade_requires_fresh_totp_and_completes_in_the_same_dashboard_cookie()
     {
         const string startTotpPath = "/api/step-up/mfa/personal/totp/start";
@@ -1139,6 +1291,33 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
             }
         };
         return JsonSerializer.Serialize(response, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+    }
+
+    private static string BuildSignedAssertionJson(string optionsJson, ECDsa key, WebAuthnCredential credential, uint counter)
+    {
+        var options = AssertionOptions.FromJson(optionsJson);
+        var challenge = Base64Url(options.Challenge);
+        var clientData = JsonSerializer.SerializeToUtf8Bytes(new { type = "webauthn.get", challenge, origin = "https://example.test" });
+        var rpIdHash = SHA256.HashData(Encoding.UTF8.GetBytes("example.test"));
+        var flags = AuthenticatorFlags.UP | AuthenticatorFlags.UV | AuthenticatorFlags.BE;
+        var authData = new AuthenticatorData(rpIdHash, flags, counter, null).ToByteArray();
+        var signedData = authData.Concat(SHA256.HashData(clientData)).ToArray();
+        var response = new AuthenticatorAssertionRawResponse
+        {
+            Type = PublicKeyCredentialType.PublicKey,
+            Id = Base64Url(credential.CredentialId),
+            RawId = credential.CredentialId,
+            Response = new AuthenticatorAssertionRawResponse.AssertionResponse
+            {
+                AuthenticatorData = authData,
+                ClientDataJson = clientData,
+                Signature = key.SignData(signedData, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence),
+                UserHandle = credential.UserHandle
+            }
+        };
+        return JsonSerializer.Serialize(response, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+        static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     }
 
     private static string ComputeTotp(byte[] seed, long counter)

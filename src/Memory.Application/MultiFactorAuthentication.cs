@@ -65,6 +65,8 @@ public interface IMultiFactorAuthenticationService
     Task<StepUpAssertionResult> VerifyTotpAsync(TotpVerificationRequest request, CancellationToken cancellationToken);
     Task<StepUpAssertionResult> VerifyRecoveryCodeAsync(RecoveryCodeVerificationRequest request, CancellationToken cancellationToken);
     Task<RecoveryCodeRegenerationResult> RegenerateRecoveryCodesAsync(RecoveryCodeRegenerationRequest request, CancellationToken cancellationToken);
+    Task<WebAuthnCeremonyStartResult> StartPersonalRecoveryCodeRegenerationAsync(CancellationToken cancellationToken);
+    Task<RecoveryCodeRegenerationResult> CompletePersonalRecoveryCodeRegenerationAsync(Guid ceremonyId, string credentialJson, CancellationToken cancellationToken);
     Task<WebAuthnCeremonyStartResult> StartWebAuthnRegistrationAsync(WebAuthnRegistrationStartRequest request, CancellationToken cancellationToken);
     Task<WebAuthnRegistrationResult> CompleteWebAuthnRegistrationAsync(WebAuthnRegistrationCompleteRequest request, CancellationToken cancellationToken);
     Task<WebAuthnCeremonyStartResult> StartWebAuthnAuthenticationAsync(WebAuthnAuthenticationStartRequest request, CancellationToken cancellationToken);
@@ -198,6 +200,8 @@ public sealed class MultiFactorAuthenticationService(
     IOptions<StepUpAuthenticationOptions> options,
     IMfaAuthorityCoordinator mfaAuthority) : IMultiFactorAuthenticationService
 {
+    private const string RecoveryCodeRegenerationPurpose = "mfa:recovery-codes:regenerate";
+    private const string TotpFactorResourceType = "TotpFactor";
     private const int TotpSeedBytes = 20;
     private const int KeyBytes = 32;
     private const int NonceBytes = 12;
@@ -411,7 +415,8 @@ public sealed class MultiFactorAuthenticationService(
         await using var transaction = await dbContext.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         var authority = await mfaAuthority.LockCurrentAsync(actor, cancellationToken);
         var requiredAssurance = await mfaAuthority.RequiredAssuranceAsync(actor, AssuranceLevel.Aal2, cancellationToken);
-        var authorization = await stepUp.AuthorizeRequiredAssuranceAsync(requiredAssurance, "mfa:recovery-codes:regenerate", "TotpFactor", request.FactorId.ToString("D"), request.StepUp, cancellationToken);
+        var authorization = await stepUp.AuthorizeRequiredAssuranceAsync(requiredAssurance, RecoveryCodeRegenerationPurpose, TotpFactorResourceType,
+            request.FactorId.ToString("D"), request.StepUp, cancellationToken);
         if (authorization.Outcome != StepUpRequirementOutcome.Allowed)
         {
             await dbContext.SaveChangesAsync(cancellationToken);
@@ -429,7 +434,7 @@ public sealed class MultiFactorAuthenticationService(
         await dbContext.MfaRecoveryCodes.AddRangeAsync(replacements.Entities, cancellationToken);
         factor.Revision++;
         await AddEventAsync(actor, factor.Id, MfaSecurityAction.FactorReset, AuthenticationMethod.RecoveryCode, AssuranceLevel.Aal2,
-            "mfa:recovery-codes:regenerate", factor.Id.ToString("D"), true, "RecoveryCodesRegenerated", cancellationToken);
+            RecoveryCodeRegenerationPurpose, factor.Id.ToString("D"), true, "RecoveryCodesRegenerated", cancellationToken);
         mfaAuthority.Advance(authority);
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -536,8 +541,19 @@ public sealed class MultiFactorAuthenticationService(
     {
         var actor = RequireInteractiveActor();
         ValidateBinding(request.Purpose, request.ResourceType, request.ResourceId, 1);
+        return await StartWebAuthnAuthenticationCoreAsync(actor, request, cancellationToken);
+    }
+
+    public Task<WebAuthnCeremonyStartResult> StartPersonalRecoveryCodeRegenerationAsync(CancellationToken cancellationToken)
+        => StartWebAuthnAuthenticationCoreAsync(RequireInteractiveActor(), null, cancellationToken);
+
+    private async Task<WebAuthnCeremonyStartResult> StartWebAuthnAuthenticationCoreAsync(
+        ContextHubRequestActor actor, WebAuthnAuthenticationStartRequest? request, CancellationToken cancellationToken)
+    {
         await using var transaction = await dbContext.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         var authority = await mfaAuthority.LockCurrentAsync(actor, cancellationToken);
+        request ??= new(RecoveryCodeRegenerationPurpose, TotpFactorResourceType,
+            (await RequireActiveTotpFactorIdAsync(actor, cancellationToken)).ToString("D"));
         var credentials = await dbContext.WebAuthnCredentials.AsNoTracking()
             .Where(x => x.TenantId == actor.TenantId && x.ActorUserId == actor.UserId && x.State == MfaFactorState.Active)
             .Select(x => new { x.CredentialId, x.Transports }).ToArrayAsync(cancellationToken);
@@ -549,7 +565,37 @@ public sealed class MultiFactorAuthenticationService(
         return result;
     }
 
-    public async Task<StepUpAssertionResult> CompleteWebAuthnAuthenticationAsync(WebAuthnAuthenticationCompleteRequest request, CancellationToken cancellationToken)
+    public Task<StepUpAssertionResult> CompleteWebAuthnAuthenticationAsync(WebAuthnAuthenticationCompleteRequest request, CancellationToken cancellationToken)
+        => CompleteWebAuthnAuthenticationCoreAsync(request, requireRecoveryTarget: false, cancellationToken);
+
+    public async Task<RecoveryCodeRegenerationResult> CompletePersonalRecoveryCodeRegenerationAsync(
+        Guid ceremonyId, string credentialJson, CancellationToken cancellationToken)
+    {
+        await using var transaction = await dbContext.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        StepUpAssertionResult assertion;
+        try
+        {
+            assertion = await CompleteWebAuthnAuthenticationCoreAsync(
+                new(ceremonyId, credentialJson, MaxUses: 1), requireRecoveryTarget: true, cancellationToken);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Preserve the canonical failed-ceremony transition and audit.
+            await transaction.CommitAsync(cancellationToken);
+            throw;
+        }
+        if (!Guid.TryParseExact(assertion.ResourceId, "D", out var factorId))
+            throw new UnauthorizedAccessException("MFA factor is unavailable.");
+
+        // The existing MFA authority lock spans verification, proof consumption and code replacement.
+        var result = await RegenerateRecoveryCodesAsync(new(factorId,
+            new StepUpProof(assertion.AssertionId, assertion.Nonce, assertion.Revision)), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    private async Task<StepUpAssertionResult> CompleteWebAuthnAuthenticationCoreAsync(
+        WebAuthnAuthenticationCompleteRequest request, bool requireRecoveryTarget, CancellationToken cancellationToken)
     {
         var actor = RequireInteractiveActor();
         if (request.MaxUses is < 1 or > 5) throw new ArgumentOutOfRangeException(nameof(request.MaxUses));
@@ -557,6 +603,10 @@ public sealed class MultiFactorAuthenticationService(
         var authority = await mfaAuthority.LockCurrentAsync(actor, cancellationToken);
         await dbContext.AcquireTransactionLockAsync($"webauthn-ceremony:{request.CeremonyId:D}", cancellationToken);
         var ceremony = await RequireCeremonyAsync(actor, request.CeremonyId, WebAuthnCeremonyKind.Authentication, cancellationToken);
+        if (requireRecoveryTarget &&
+            (ceremony.Purpose != RecoveryCodeRegenerationPurpose || ceremony.ResourceType != TotpFactorResourceType ||
+             ceremony.ResourceId != (await RequireActiveTotpFactorIdAsync(actor, cancellationToken)).ToString("D")))
+            throw new UnauthorizedAccessException("WebAuthn ceremony is unavailable.");
         if (ceremony.AuthorityRevisionAtStart != authority.State.Revision ||
             !string.Equals(ceremony.PolicyRevisionAtStart, authority.PolicyRevision, StringComparison.Ordinal))
         {
@@ -601,6 +651,13 @@ public sealed class MultiFactorAuthenticationService(
             throw new UnauthorizedAccessException("WebAuthn authentication failed.");
         }
     }
+
+    private async Task<Guid> RequireActiveTotpFactorIdAsync(ContextHubRequestActor actor, CancellationToken cancellationToken)
+        => await dbContext.TotpFactors.AsNoTracking()
+            .Where(factor => factor.TenantId == actor.TenantId && factor.ActorUserId == actor.UserId && factor.State == MfaFactorState.Active)
+            .Select(factor => (Guid?)factor.Id)
+            .SingleOrDefaultAsync(cancellationToken)
+            ?? throw new UnauthorizedAccessException("MFA factor is unavailable.");
 
     public Task<FactorMutationResult> RemoveTotpFactorAsync(FactorRemovalRequest request, CancellationToken cancellationToken)
         => RemoveFactorAsync(request, AssuranceLevel.Aal2, true, cancellationToken);

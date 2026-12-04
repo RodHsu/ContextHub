@@ -10,6 +10,7 @@ internal static class PersonalMfaEndpoints
             .WithMetadata(new DashboardCookieSessionBinding(Required: true));
         personal.MapPersonalTotpEndpoints();
         personal.MapPersonalWebAuthnEndpoints();
+        personal.MapPersonalRecoveryCodeEndpoints();
     }
 
     public static bool IsDashboardCookieActor(HttpContext context, ContextHubRequestActor actor)

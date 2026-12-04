@@ -25,6 +25,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private Guid? _personalWebAuthnFixtureCeremonyId;
     private string? _personalWebAuthnFixtureChallenge;
     private bool _personalWebAuthnFixtureActive;
+    private string? _personalWebAuthnFixtureCredentialId;
+    private Guid? _personalRecoveryRotationFixtureCeremonyId;
+    private string? _personalRecoveryRotationFixtureChallenge;
     private FileDeleteRequest? _deletedFixtureRequest;
     private readonly Dictionary<string, int> _inventoryPermissionReads = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, SkillVersionSummaryResult> _publishedSkillVersions = [];
@@ -168,17 +171,77 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             string.IsNullOrEmpty(attestation) || WebEncoders.Base64UrlDecode(attestation).Length == 0 || string.IsNullOrEmpty(clientDataJson))
             throw new UnauthorizedAccessException();
 
-        using var clientData = JsonDocument.Parse(WebEncoders.Base64UrlDecode(clientDataJson));
-        var expectedOrigin = _navigation.ToAbsoluteUri(_navigation.Uri).GetLeftPart(UriPartial.Authority);
-        if (clientData.RootElement.GetProperty("type").GetString() != "webauthn.create" ||
-            clientData.RootElement.GetProperty("challenge").GetString() != _personalWebAuthnFixtureChallenge ||
-            clientData.RootElement.GetProperty("origin").GetString() != expectedOrigin)
-            throw new UnauthorizedAccessException();
+        ValidatePersonalWebAuthnFixtureClientData(clientDataJson, "webauthn.create", _personalWebAuthnFixtureChallenge);
 
         _personalWebAuthnFixtureCeremonyId = null;
         _personalWebAuthnFixtureChallenge = null;
+        _personalWebAuthnFixtureCredentialId = rawId;
         _personalWebAuthnFixtureActive = true;
         return Task.FromResult(new PersonalWebAuthnCompletion { Registered = true });
+    }
+
+    public Task<PersonalWebAuthnOptions> StartPersonalRecoveryCodeRotationAsync(DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsPersonalWebAuthnTotpFixture) throw new NotSupportedException();
+        if (_personalWebAuthnFixtureAccount != account || !_personalWebAuthnFixtureActive || _personalWebAuthnFixtureCredentialId is not { } credentialId)
+            throw new UnauthorizedAccessException();
+
+        var ceremonyId = Guid.NewGuid();
+        var challenge = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+        _personalRecoveryRotationFixtureCeremonyId = ceremonyId;
+        _personalRecoveryRotationFixtureChallenge = challenge;
+        return Task.FromResult(new PersonalWebAuthnOptions
+        {
+            CeremonyId = ceremonyId,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+            Options = JsonSerializer.SerializeToElement(new
+            {
+                challenge,
+                rpId = "localhost",
+                allowCredentials = new[] { new { id = credentialId, type = "public-key", transports = new[] { "internal" } } },
+                userVerification = "required",
+                timeout = 30_000
+            })
+        });
+    }
+
+    public Task<PersonalRecoveryCodeRotationResult> CompletePersonalRecoveryCodeRotationAsync(Guid ceremonyId, JsonElement credential,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsPersonalWebAuthnTotpFixture) throw new NotSupportedException();
+        if (_personalWebAuthnFixtureAccount != account || _personalRecoveryRotationFixtureCeremonyId != ceremonyId ||
+            credential.GetProperty("type").GetString() != "public-key" ||
+            credential.GetProperty("rawId").GetString() != _personalWebAuthnFixtureCredentialId ||
+            credential.GetProperty("id").GetString() != _personalWebAuthnFixtureCredentialId)
+            throw new UnauthorizedAccessException();
+
+        var response = credential.GetProperty("response");
+        var authenticatorData = WebEncoders.Base64UrlDecode(response.GetProperty("authenticatorData").GetString()!);
+        var signature = WebEncoders.Base64UrlDecode(response.GetProperty("signature").GetString()!);
+        var clientDataJson = response.GetProperty("clientDataJSON").GetString();
+        const int AuthenticatorFlagsOffset = 32;
+        const int UserPresentAndVerified = 0x05;
+        if (authenticatorData.Length < 37 || (authenticatorData[AuthenticatorFlagsOffset] & UserPresentAndVerified) != UserPresentAndVerified ||
+            signature.Length == 0 || string.IsNullOrEmpty(clientDataJson))
+            throw new UnauthorizedAccessException();
+
+        ValidatePersonalWebAuthnFixtureClientData(clientDataJson, "webauthn.get", _personalRecoveryRotationFixtureChallenge);
+        _personalRecoveryRotationFixtureCeremonyId = null;
+        _personalRecoveryRotationFixtureChallenge = null;
+        return Task.FromResult(new PersonalRecoveryCodeRotationResult(["33333333333333333333", "44444444444444444444"]));
+    }
+
+    private void ValidatePersonalWebAuthnFixtureClientData(string clientDataJson, string type, string? challenge)
+    {
+        using var clientData = JsonDocument.Parse(WebEncoders.Base64UrlDecode(clientDataJson));
+        var expectedOrigin = _navigation.ToAbsoluteUri(_navigation.Uri).GetLeftPart(UriPartial.Authority);
+        if (clientData.RootElement.GetProperty("type").GetString() != type ||
+            clientData.RootElement.GetProperty("challenge").GetString() != challenge ||
+            clientData.RootElement.GetProperty("origin").GetString() != expectedOrigin)
+            throw new UnauthorizedAccessException();
     }
 
     public Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken)
