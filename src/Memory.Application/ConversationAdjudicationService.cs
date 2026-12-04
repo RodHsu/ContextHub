@@ -291,6 +291,7 @@ public sealed class ConversationAdjudicationService(
             Reason = request.Reason.Trim(),
             GovernanceRunId = request.GovernanceRunId.Trim(),
             Actor = actor.Username,
+            SourceUpdatedAt = insight.UpdatedAt,
             CreatedAt = now
         };
         var updated = await Insights(project).Where(x => x.Id == insight.Id && x.PromotionStatus == before && x.UpdatedAt == insight.UpdatedAt)
@@ -393,9 +394,50 @@ public sealed class ConversationAdjudicationService(
         => db.ConversationAdjudications.AsNoTracking().Where(x => x.TenantId == actors.Current.TenantId &&
             x.OwnerUserId == actors.Current.UserId && ProjectContext.Matches(x.ProjectId, project));
 
-    private async Task<EvidenceContext> LoadEvidenceAsync(string project, ConversationInsight[] rows, CancellationToken cancellationToken)
+    public async Task<IReadOnlySet<Guid>> ReadVerifiedDeferredClosuresAsync(
+        string projectId, IReadOnlyDictionary<Guid, DateTimeOffset> pendingVersions, CancellationToken cancellationToken)
     {
-        var ids = rows.Select(x => x.Id).ToArray();
+        var actor = actors.Current;
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.ScheduledGovernance);
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+        if (!actor.IsAdmin || actor.TenantId is null || actor.UserId is null)
+            throw new UnauthorizedAccessException("Scheduled reconciliation requires a tenant owner or administrator.");
+        if (string.IsNullOrWhiteSpace(projectId) || projectId.Trim() == ProjectContext.AllProjectIdsSentinel)
+            throw new ArgumentException("A concrete ProjectId is required.", nameof(projectId));
+        var project = ProjectContext.Normalize(projectId);
+        ActorAuthorization.EnsureProjectAllowed(actor, project, write: false);
+        if (db.CurrentTransactionIsolationLevel != IsolationLevel.RepeatableRead)
+            throw new InvalidOperationException("Deferred closure evidence must use the pending ledger's repeatable-read snapshot.");
+        await EnsureDurableProjectGrantAsync(project, write: false, cancellationToken);
+
+        var latest = await ReadLatestReceiptsAsync(project, pendingVersions.Keys.ToArray(), cancellationToken);
+        var candidates = latest.Values.Where(receipt =>
+                receipt.Action == nameof(ConversationAdjudicationAction.ResolveSkipped) &&
+                receipt.Outcome == "ResolvedSkipped" &&
+                receipt.PreviousStatus == nameof(ConversationPromotionStatus.Deferred) &&
+                receipt.ResultStatus == nameof(ConversationPromotionStatus.Skipped) &&
+                receipt.SourceUpdatedAt == pendingVersions[receipt.InsightId])
+            .ToDictionary(receipt => receipt.InsightId);
+        if (candidates.Count == 0)
+            return new HashSet<Guid>();
+
+        var ids = candidates.Keys.ToArray();
+        var rows = await Insights(project).AsNoTracking()
+            .Where(row => ids.Contains(row.Id) && row.PromotionStatus == ConversationPromotionStatus.Skipped)
+            .ToArrayAsync(cancellationToken);
+        var current = rows.Where(row => row.UpdatedAt == candidates[row.Id].CreatedAt &&
+            !ChatGptProposalService.IsProposal(row)).ToArray();
+        var evidence = await LoadEvidenceAsync(project, current, cancellationToken, candidates);
+        return current.Select(row => Evaluate(row, evidence))
+            .Where(result => result.Classification == "ResolvedHumanDecision" &&
+                result.EvidenceFingerprint == candidates[result.InsightId].EvidenceFingerprint)
+            .Select(result => result.InsightId).ToHashSet();
+    }
+
+    private async Task<EvidenceContext> LoadEvidenceAsync(
+        string project, ConversationInsight[] rows, CancellationToken cancellationToken,
+        Dictionary<Guid, ConversationAdjudication>? latestReceipts = null)
+    {
         var targetIds = rows.Select(row => EvidenceTargetId(row, ReadMemoryDisposition(row)))
             .Where(x => x.HasValue).Select(x => x!.Value).Distinct().ToArray();
         var proposalIds = rows.Select(LinkedProposalId).Where(x => x.HasValue).Select(x => x!.Value).Distinct().ToArray();
@@ -404,12 +446,17 @@ public sealed class ConversationAdjudicationService(
             ProjectContext.Matches(x.ProjectId, project) && targetIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, cancellationToken);
         var proposals = await Insights(project).AsNoTracking().Where(x => proposalIds.Contains(x.Id))
             .ToDictionaryAsync(x => x.Id, cancellationToken);
-        var receipts = await Receipts(project).Where(x => ids.Contains(x.InsightId))
+        var receipts = latestReceipts ??
+            await ReadLatestReceiptsAsync(project, rows.Select(row => row.Id).ToArray(), cancellationToken);
+        return new(memories, proposals, receipts);
+    }
+
+    private Task<Dictionary<Guid, ConversationAdjudication>> ReadLatestReceiptsAsync(
+        string project, Guid[] ids, CancellationToken cancellationToken) =>
+        Receipts(project).Where(x => ids.Contains(x.InsightId))
             .GroupBy(x => x.InsightId)
             .Select(group => group.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id).First())
             .ToDictionaryAsync(x => x.InsightId, cancellationToken);
-        return new(memories, proposals, receipts);
-    }
 
     private static ConversationAdjudicationCandidate Evaluate(ConversationInsight row, EvidenceContext context)
     {

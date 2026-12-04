@@ -17,5 +17,6 @@ public sealed class ConversationAdjudication
     public string Reason { get; set; } = string.Empty;
     public string GovernanceRunId { get; set; } = string.Empty;
     public string Actor { get; set; } = string.Empty;
+    public DateTimeOffset? SourceUpdatedAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
 }

@@ -428,18 +428,35 @@ public sealed class ConversationAutomationService(
         ConversationInsightSemanticEvidence evidence, CancellationToken cancellationToken)
         => (await SkipInsightCoreAsync(request, evidence, cancellationToken)).Outcome;
 
+    public async Task<ConversationInsightSkipOutcome> SkipClaimedInsightWithEvidenceAsync(ConversationInsightGovernanceRequest request,
+        ConversationInsightSemanticEvidence evidence, IScheduledGovernanceInsightCommit commit, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        ArgumentNullException.ThrowIfNull(commit);
+        return (await SkipInsightCoreAsync(request, evidence, cancellationToken, commit)).Outcome;
+    }
+
     private async Task<(ConversationInsightResult Insight, ConversationInsightSkipOutcome Outcome)> SkipInsightCoreAsync(
         ConversationInsightGovernanceRequest request, ConversationInsightSemanticEvidence? evidence,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, IScheduledGovernanceInsightCommit? claimCommit = null)
     {
         var actor = actorAccessor.Current;
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryWrite);
+        if (claimCommit is not null)
+            ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.ScheduledGovernance);
         ValidateGovernanceRunId(request.GovernanceRunId);
         await using var transaction = await dbContext.BeginTransactionAsync(
             IsolationLevel.Serializable,
             cancellationToken);
         var insight = await LoadGovernableInsightAsync(request.InsightId, actor, cancellationToken, track: evidence is null);
         ActorAuthorization.EnsureProjectAllowed(actor, insight.ProjectId, write: true);
+        var runId = request.GovernanceRunId?.Trim() ?? string.Empty;
+        if (claimCommit is not null && await claimCommit.TryReplayAsync(actor, runId, insight.Id, insight.ProjectId,
+                evidence!.InsightUpdatedAt, evidence.MemoryId, cancellationToken))
+        {
+            await transaction.CommitAsync(cancellationToken);
+            return (MapInsight(insight), ConversationInsightSkipOutcome.Replayed);
+        }
         if (insight.PromotionStatus is ConversationPromotionStatus.Promoted or ConversationPromotionStatus.Skipped)
         {
             await transaction.CommitAsync(cancellationToken);
@@ -460,33 +477,47 @@ public sealed class ConversationAutomationService(
                 $"Conversation insight '{insight.Id}' cannot be skipped from governance state '{insight.PromotionStatus}'. Use the explicit retry or disposition workflow.");
         }
 
-        insight.PromotionStatus = ConversationPromotionStatus.Skipped;
-        insight.GovernanceReason = string.IsNullOrWhiteSpace(request.Reason) ? "Skipped by governance." : request.Reason.Trim();
-        insight.GovernanceRunId = request.GovernanceRunId?.Trim() ?? string.Empty;
-        insight.GovernanceUpdatedAt = clock.UtcNow;
-        insight.Error = insight.GovernanceReason;
-        insight.UpdatedAt = clock.UtcNow;
-        if (evidence is not null)
+        if (claimCommit is null)
         {
-            // The validated insight is untracked, so stale tracked state cannot substitute for the locked evidence.
-            var changed = await ApplyInsightActorScope(dbContext.ConversationInsights, actor)
-                .Where(row => row.Id == insight.Id && row.UpdatedAt == initialUpdatedAt &&
-                    row.PromotionStatus == initialStatus && ProjectContext.Matches(row.ProjectId, insight.ProjectId))
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(row => row.PromotionStatus, insight.PromotionStatus)
-                    .SetProperty(row => row.GovernanceReason, insight.GovernanceReason)
-                    .SetProperty(row => row.GovernanceRunId, insight.GovernanceRunId)
-                    .SetProperty(row => row.GovernanceUpdatedAt, insight.GovernanceUpdatedAt)
-                    .SetProperty(row => row.Error, insight.Error)
-                    .SetProperty(row => row.UpdatedAt, insight.UpdatedAt), cancellationToken);
-            if (changed != 1)
-                throw new InvalidOperationException("The insight changed before the guarded skip was committed.");
+            await WriteSkipAsync(cancellationToken);
+        }
+        else if (!await claimCommit.TryCommitAsync(actor, runId, insight.Id, insight.ProjectId, initialUpdatedAt,
+                     evidence!.MemoryId, WriteSkipAsync, cancellationToken))
+        {
+            return (MapInsight(insight), ConversationInsightSkipOutcome.ClaimUnavailable);
         }
 
-        await AddInsightGovernanceAuditAsync(insight, "Skip", cancellationToken);
-        await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return (MapInsight(insight), ConversationInsightSkipOutcome.Applied);
+
+        async Task WriteSkipAsync(CancellationToken token)
+        {
+            insight.PromotionStatus = ConversationPromotionStatus.Skipped;
+            insight.GovernanceReason = string.IsNullOrWhiteSpace(request.Reason) ? "Skipped by governance." : request.Reason.Trim();
+            insight.GovernanceRunId = request.GovernanceRunId?.Trim() ?? string.Empty;
+            insight.GovernanceUpdatedAt = clock.UtcNow;
+            insight.Error = insight.GovernanceReason;
+            insight.UpdatedAt = clock.UtcNow;
+            if (evidence is not null)
+            {
+                // The validated insight is untracked, so stale tracked state cannot substitute for the locked evidence.
+                var changed = await ApplyInsightActorScope(dbContext.ConversationInsights, actor)
+                    .Where(row => row.Id == insight.Id && row.UpdatedAt == initialUpdatedAt &&
+                        row.PromotionStatus == initialStatus && ProjectContext.Matches(row.ProjectId, insight.ProjectId))
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(row => row.PromotionStatus, insight.PromotionStatus)
+                        .SetProperty(row => row.GovernanceReason, insight.GovernanceReason)
+                        .SetProperty(row => row.GovernanceRunId, insight.GovernanceRunId)
+                        .SetProperty(row => row.GovernanceUpdatedAt, insight.GovernanceUpdatedAt)
+                        .SetProperty(row => row.Error, insight.Error)
+                        .SetProperty(row => row.UpdatedAt, insight.UpdatedAt), token);
+                if (changed != 1)
+                    throw new InvalidOperationException("The insight changed before the guarded skip was committed.");
+            }
+
+            await AddInsightGovernanceAuditAsync(insight, "Skip", token);
+            await dbContext.SaveChangesAsync(token);
+        }
     }
 
     private async Task<bool> HasCurrentSkipEvidenceAsync(ContextHubRequestActor actor, ConversationInsight insight,

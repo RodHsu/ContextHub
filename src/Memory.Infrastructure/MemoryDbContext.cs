@@ -152,6 +152,8 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
     public DbSet<SkillTelemetryAggregationLedger> SkillTelemetryAggregationLedgers => Set<SkillTelemetryAggregationLedger>();
     public DbSet<SkillTelemetryReconciliationRun> SkillTelemetryReconciliationRuns => Set<SkillTelemetryReconciliationRun>();
 
+    public IsolationLevel? CurrentTransactionIsolationLevel => Database.CurrentTransaction?.GetDbTransaction().IsolationLevel;
+
     public async Task<IApplicationTransaction> BeginTransactionAsync(
         IsolationLevel isolationLevel,
         CancellationToken cancellationToken = default)
@@ -1331,6 +1333,7 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
             entity.Property(x => x.Reason).HasColumnName("reason");
             entity.Property(x => x.GovernanceRunId).HasColumnName("governance_run_id");
             entity.Property(x => x.Actor).HasColumnName("actor");
+            entity.Property(x => x.SourceUpdatedAt).HasColumnName("source_updated_at");
             entity.Property(x => x.CreatedAt).HasColumnName("created_at");
             entity.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.ProjectId, x.InsightId, x.CreatedAt })
                 .HasDatabaseName("ix_conversation_adjudications_owner_insight");
