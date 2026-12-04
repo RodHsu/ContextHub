@@ -366,8 +366,8 @@
                                             <p @key="entry.AuditId"><ClientLocalTime Value="entry.CreatedAt" /> · @entry.Operation · 操作者：已遮罩 · 用途：已遮罩</p>
                                         }
                                         <nav class="file-pagination" aria-label="已遮罩稽核分頁">
-                                            <button class="ghost-button" @onclick="@(() => _state.ReadAuditAsync(Math.Max(0, audit.Offset - FileMetadataReadState.PageSize)))" disabled="@(audit.Offset == 0)">上一頁稽核</button>
-                                            <button class="ghost-button" @onclick="@(() => _state.ReadAuditAsync(audit.Offset + FileMetadataReadState.PageSize))" disabled="@(!audit.HasMore)">下一頁稽核</button>
+                                            <button class="ghost-button" @onclick="@(() => _state.ReadAuditAsync(Authentication, Math.Max(0, audit.Offset - FileMetadataReadState.PageSize)))" disabled="@(audit.Offset == 0)">上一頁稽核</button>
+                                            <button class="ghost-button" @onclick="@(() => _state.ReadAuditAsync(Authentication, audit.Offset + FileMetadataReadState.PageSize))" disabled="@(!audit.HasMore)">下一頁稽核</button>
                                         </nav>
                                     }
                                 </section>
@@ -607,8 +607,8 @@
         if (accountEpoch == _tagAssignmentEpoch) _fileSelectionAccountEpoch = accountEpoch;
     }
 
-    private Task ReadContentMetadataAsync() => _state.ReadContentMetadataAsync(_contentPurpose);
-    private Task ReadAuditAsync() => _state.ReadAuditAsync();
+    private Task ReadContentMetadataAsync() => _state.ReadContentMetadataAsync(_contentPurpose, Authentication);
+    private Task ReadAuditAsync() => _state.ReadAuditAsync(Authentication);
     private Task LatestVersionAsync() => SelectDetailAsync(_selected, versionsOffset: _state.VersionsOffset);
     private Task PreviousVersionsAsync() => SelectDetailAsync(_selected, _state.RequestedVersionId, Math.Max(0, _state.VersionsOffset - FileMetadataReadState.PageSize));
     private Task NextVersionsAsync() => SelectDetailAsync(_selected, _state.RequestedVersionId, _state.VersionsOffset + FileMetadataReadState.PageSize);
