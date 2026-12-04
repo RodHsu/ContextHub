@@ -50,6 +50,27 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             var delete = () => store.DeleteObjectAsync(staged.StorageId, CancellationToken.None);
             await probe.Should().ThrowAsync<IOException>().WithMessage("Managed object storage is unavailable.");
             await delete.Should().ThrowAsync<IOException>().WithMessage("Managed object storage is unavailable.");
+
+            var dueIds = overdueIds.Append(dueDuringOutage.Id).ToArray();
+            var lockedId = await db.ManagedTransferSessions.AsNoTracking().Where(session => dueIds.Contains(session.Id))
+                .OrderBy(session => session.Id).Select(session => session.Id).FirstAsync();
+            var lockedSession = overdue.Append(dueDuringOutage).Single(session => session.Id == lockedId);
+            using (var lockedScope = services.CreateScope())
+            {
+                var lockedDb = lockedScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await using var held = await lockedDb.Database.BeginTransactionAsync(deadline.Token);
+                await lockedDb.AcquireTransactionLockAsync($"managed-transfer:{lockedId:D}", deadline.Token);
+
+                await FluentActions.Awaiting(() => Run(new() { LegacyPhysicalReclamationEnabled = false }, deadline.Token))
+                    .Should().ThrowAsync<IOException>().WithMessage("Managed object storage is unavailable.");
+                await AssertSessionUnchangedAsync(lockedSession);
+                (await db.ManagedTransferSessions.AsNoTracking().CountAsync(session => dueIds.Contains(session.Id) &&
+                    session.Id != lockedId && session.State == ManagedTransferSessionState.Expired &&
+                    session.Revision == lockedSession.Revision + 1 && session.UpdatedAt == now))
+                    .Should().Be(ManagedObjectReconciliationService.ExpiryPageSize);
+            }
+
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 await FluentActions.Awaiting(() => Run(new())).Should().ThrowAsync<IOException>()
@@ -239,12 +260,12 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             UpdatedAt = now.AddHours(-1)
         };
 
-        async Task<ManagedObjectReconciliationResult> Run(ManagedTransferOptions transferOptions)
+        async Task<ManagedObjectReconciliationResult> Run(ManagedTransferOptions transferOptions, CancellationToken cancellationToken = default)
         {
             using var scope = services.CreateScope();
             var context = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
             return await new ManagedObjectReconciliationService(context, store, clock, Options.Create(transferOptions))
-                .RunAsync(CancellationToken.None);
+                .RunAsync(cancellationToken);
         }
 
         async Task<ManagedObjectState> ReadState(Guid id)
