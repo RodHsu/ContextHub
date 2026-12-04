@@ -1331,6 +1331,7 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
             entity.Property(x => x.Reason).HasColumnName("reason");
             entity.Property(x => x.GovernanceRunId).HasColumnName("governance_run_id");
             entity.Property(x => x.Actor).HasColumnName("actor");
+            entity.Property(x => x.SourceUpdatedAt).HasColumnName("source_updated_at");
             entity.Property(x => x.CreatedAt).HasColumnName("created_at");
             entity.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.ProjectId, x.InsightId, x.CreatedAt })
                 .HasDatabaseName("ix_conversation_adjudications_owner_insight");

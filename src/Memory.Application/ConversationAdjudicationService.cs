@@ -291,6 +291,7 @@ public sealed class ConversationAdjudicationService(
             Reason = request.Reason.Trim(),
             GovernanceRunId = request.GovernanceRunId.Trim(),
             Actor = actor.Username,
+            SourceUpdatedAt = insight.UpdatedAt,
             CreatedAt = now
         };
         var updated = await Insights(project).Where(x => x.Id == insight.Id && x.PromotionStatus == before && x.UpdatedAt == insight.UpdatedAt)
