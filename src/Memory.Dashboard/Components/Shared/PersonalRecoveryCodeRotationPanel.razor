@@ -1,0 +1,314 @@
+@using System.Text.Json
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
+@inject IJSRuntime Js
+@implements IAsyncDisposable
+
+<section aria-labelledby="recovery-rotation-heading">
+    <h3 id="recovery-rotation-heading">TOTP 復原碼</h3>
+    <p role="status">@_notice</p>
+
+    @if (_codes is { } codes)
+    {
+        <h4>新的 TOTP 復原碼</h4>
+        <p>舊復原碼已失效。請妥善保存新碼，關閉後無法再查看這一組。</p>
+        <ul>
+            @foreach (var recoveryCode in codes)
+            {
+                <li><code>@recoveryCode</code></li>
+            }
+        </ul>
+        <button type="button" class="primary-button" @onclick="CloseAsync">完成並隱藏復原碼</button>
+    }
+    else if (_accountChanged)
+    {
+        <button type="button" class="ghost-button" @onclick="CloseAsync">重新讀取驗證狀態</button>
+    }
+    else if (_resultUnknown)
+    {
+        <p>舊復原碼可能已失效。請重新讀取驗證狀態，再決定是否另行更換。</p>
+        <button type="button" class="ghost-button" @onclick="CloseAsync">重新讀取驗證狀態</button>
+    }
+    else if (_options is { } options)
+    {
+        <p>驗證成功後，舊復原碼將立即失效。這次驗證有效至 <ClientLocalTime Value="options.ExpiresAt" />。</p>
+        <div class="settings-button-row">
+            <button type="button" class="primary-button" @ref="_verifyButton" disabled="@(!_promptReady || _busy)">使用通行金鑰驗證並更換</button>
+            <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">取消</button>
+        </div>
+    }
+    else if (_supported is true && !_accountChanged)
+    {
+        <button type="button" class="ghost-button" disabled="@_busy" @onclick="StartAsync">更換復原碼</button>
+    }
+    else if (_supported is false)
+    {
+        <p>目前的瀏覽器或連線無法使用通行金鑰驗證。</p>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public DashboardExportAccount Account { get; set; } = default!;
+
+    [Parameter]
+    public EventCallback OnStarted { get; set; }
+
+    [Parameter]
+    public EventCallback OnEnded { get; set; }
+
+    [Parameter]
+    public EventCallback OnRefresh { get; set; }
+
+    private readonly CancellationTokenSource _lifetime = new();
+    private ElementReference _verifyButton;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<PersonalRecoveryCodeRotationPanel>? _receiver;
+    private PersonalWebAuthnOptions? _options;
+    private IReadOnlyList<string>? _codes;
+    private Guid? _boundCeremony;
+    private string? _notice;
+    private bool? _supported;
+    private bool _promptReady;
+    private bool _resultUnknown;
+    private bool _busy;
+    private bool _accountChanged;
+    private bool _disposed;
+
+    protected override void OnInitialized() => Authentication.AuthenticationStateChanged += OnAuthenticationChanged;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_disposed) return;
+        var token = _lifetime.Token;
+        if (firstRender)
+        {
+            try
+            {
+                var module = await Js.InvokeAsync<IJSObjectReference>("import", token, "./personal-webauthn.js");
+                if (_disposed)
+                {
+                    await module.DisposeAsync();
+                    return;
+                }
+                _module = module;
+                _supported = await module.InvokeAsync<bool>("supportsAuthentication", token);
+            }
+            catch (Exception exception) when (IsFlowFailure(exception))
+            {
+                _supported = false;
+            }
+            if (!_disposed) StateHasChanged();
+            return;
+        }
+
+        if (_module is null || _options is not { } options || _boundCeremony == options.CeremonyId) return;
+        _boundCeremony = options.CeremonyId;
+        try
+        {
+            _receiver ??= DotNetObjectReference.Create(this);
+            await _module.InvokeVoidAsync("bindAuthentication", token, _verifyButton, options.Options, _receiver, options.CeremonyId);
+            if (_disposed || _options?.CeremonyId != options.CeremonyId)
+            {
+                await AbortPromptAsync(options.CeremonyId);
+                return;
+            }
+            _promptReady = true;
+        }
+        catch (Exception exception) when (IsFlowFailure(exception))
+        {
+            if (!_disposed && _options?.CeremonyId == options.CeremonyId)
+                await EndBeforeSubmissionAsync("無法開啟裝置驗證。請再試一次。");
+        }
+        if (!_disposed) StateHasChanged();
+    }
+
+    private async Task StartAsync()
+    {
+        if (_disposed || _busy || _accountChanged || _resultUnknown || _supported != true) return;
+        var account = Account;
+        var token = _lifetime.Token;
+        _busy = true;
+        _notice = "正在準備裝置驗證。";
+        try
+        {
+            await OnStarted.InvokeAsync();
+            await account.EnsureCurrentAsync(Authentication);
+            token.ThrowIfCancellationRequested();
+            var options = await ApiClient.StartPersonalRecoveryCodeRotationAsync(account, token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (_disposed || _accountChanged || Account != account) return;
+
+            var now = DateTimeOffset.UtcNow;
+            if (options.CeremonyId == Guid.Empty || options.Options.ValueKind != JsonValueKind.Object ||
+                options.ExpiresAt <= now || options.ExpiresAt > now.AddHours(1))
+                throw new JsonException("Invalid WebAuthn authentication options.");
+
+            _options = options;
+            _notice = null;
+            _ = ExpireAsync(options.CeremonyId, options.ExpiresAt, token);
+        }
+        catch (Exception exception) when (IsFlowFailure(exception))
+        {
+            if (!_disposed && !_accountChanged) await EndBeforeSubmissionAsync("無法準備裝置驗證。請再試一次。");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    [JSInvokable]
+    public async Task CompleteFromBrowserAsync(Guid ceremonyId, JsonElement credential)
+    {
+        if (_disposed || _busy || _accountChanged || _options?.CeremonyId != ceremonyId) return;
+        var account = Account;
+        var token = _lifetime.Token;
+        var submitted = false;
+        _busy = true;
+        _notice = "正在驗證裝置並更換復原碼。";
+        StateHasChanged();
+        try
+        {
+            await account.EnsureCurrentAsync(Authentication);
+            token.ThrowIfCancellationRequested();
+            if (_accountChanged || _options?.CeremonyId != ceremonyId || _options.ExpiresAt <= DateTimeOffset.UtcNow ||
+                credential.ValueKind != JsonValueKind.Object)
+            {
+                await EndBeforeSubmissionAsync("驗證已失效。請重新開始。");
+                return;
+            }
+
+            submitted = true;
+            var result = await ApiClient.CompletePersonalRecoveryCodeRotationAsync(ceremonyId, credential, account, token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (_disposed || _accountChanged || Account != account) return;
+            if (result.RecoveryCodes is not { Count: > 0 and <= 12 } codes ||
+                codes.Any(code => string.IsNullOrWhiteSpace(code) || code.Length > 64))
+                throw new JsonException("Missing recovery code result.");
+
+            await ClearPromptAsync();
+            if (_disposed || _accountChanged) return;
+            _codes = codes;
+            _notice = "復原碼已更換。";
+        }
+        catch (Exception exception) when (IsFlowFailure(exception))
+        {
+            if (!_disposed && !_accountChanged)
+            {
+                if (submitted)
+                {
+                    _resultUnknown = true;
+                    _notice = "無法確認復原碼是否已更換。";
+                    await ClearPromptAsync();
+                }
+                else await EndBeforeSubmissionAsync("驗證已失效。請重新開始。");
+            }
+        }
+        finally
+        {
+            _busy = false;
+            if (!_disposed) StateHasChanged();
+        }
+    }
+
+    [JSInvokable]
+    public async Task AuthenticationFailedAsync(Guid ceremonyId)
+    {
+        if (_disposed || _busy || _options?.CeremonyId != ceremonyId) return;
+        await EndBeforeSubmissionAsync("裝置驗證未完成，復原碼未更換。");
+        if (!_disposed) StateHasChanged();
+    }
+
+    private async Task ExpireAsync(Guid ceremonyId, DateTimeOffset expiresAt, CancellationToken token)
+    {
+        try
+        {
+            var remaining = expiresAt - DateTimeOffset.UtcNow;
+            if (remaining > TimeSpan.Zero) await Task.Delay(remaining, token);
+            await InvokeAsync(async () =>
+            {
+                if (_disposed || _busy || _options?.CeremonyId != ceremonyId) return;
+                await EndBeforeSubmissionAsync("裝置驗證已逾期，復原碼未更換。");
+                if (!_disposed) StateHasChanged();
+            });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    private async Task EndBeforeSubmissionAsync(string notice)
+    {
+        _notice = notice;
+        await ClearPromptAsync();
+        if (!_disposed) await OnEnded.InvokeAsync();
+    }
+
+    private async Task CloseAsync()
+    {
+        if (_disposed || _busy) return;
+        _codes = null;
+        _resultUnknown = false;
+        _notice = null;
+        await ClearPromptAsync();
+        if (!_disposed) await OnRefresh.InvokeAsync();
+    }
+
+    private async Task ClearPromptAsync()
+    {
+        _options = null;
+        _promptReady = false;
+        var bound = _boundCeremony;
+        _boundCeremony = null;
+        if (bound is Guid ceremonyId) await AbortPromptAsync(ceremonyId);
+    }
+
+    private async Task AbortPromptAsync(Guid ceremonyId)
+    {
+        if (_module is null) return;
+        try { await _module.InvokeVoidAsync("abortPrompt", ceremonyId); }
+        catch (JSException) { }
+    }
+
+    private void OnAuthenticationChanged(Task<AuthenticationState> state)
+    {
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed || _accountChanged) return;
+            try
+            {
+                if (DashboardExportAccount.Require((await state).User) != Account)
+                    throw new UnauthorizedAccessException();
+            }
+            catch (Exception exception) when (IsFlowFailure(exception))
+            {
+                if (_disposed) return;
+                _accountChanged = true;
+                _codes = null;
+                _resultUnknown = false;
+                _notice = "登入工作階段已變更。請重新讀取驗證狀態。";
+                await ClearPromptAsync();
+                if (!_disposed) StateHasChanged();
+            }
+        });
+    }
+
+    private static bool IsFlowFailure(Exception exception)
+        => exception is HttpRequestException or JsonException or UnauthorizedAccessException
+            or NotSupportedException or InvalidOperationException or OperationCanceledException or JSException;
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationChanged;
+        _codes = null;
+        _lifetime.Cancel();
+        await ClearPromptAsync();
+        _receiver?.Dispose();
+        if (_module is not null)
+        {
+            try { await _module.DisposeAsync(); }
+            catch (JSDisconnectedException) { }
+        }
+        _lifetime.Dispose();
+    }
+}

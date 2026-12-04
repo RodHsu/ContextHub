@@ -99,6 +99,55 @@ public sealed class PersonalWebAuthnClientTransportTests
         Assert.Equal("/api/step-up/mfa/personal/webauthn/start-with-totp", Assert.Single(requests));
     }
 
+    [Fact]
+    public async Task Recovery_code_rotation_keeps_the_cookie_binding_and_never_repeats_an_unknown_completion()
+    {
+        var ceremonyId = Guid.NewGuid();
+        var account = DashboardExportAccount.Require(new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new("contexthub:tenant_id", Guid.NewGuid().ToString("D")),
+            new("contexthub:user_id", Guid.NewGuid().ToString("D")),
+            new(DashboardExportAccount.SessionIdClaim, Guid.NewGuid().ToString("D"))
+        ], "Synthetic")));
+        var requestOptions = JsonSerializer.SerializeToElement(new { challenge = "synthetic-challenge" });
+        var credential = JsonSerializer.SerializeToElement(new { id = "synthetic-credential" });
+        var paths = new List<string>();
+        using var handler = new CaptureTransport(async (request, token) =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.True(request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var bound));
+            Assert.Equal(account, bound);
+            Assert.True(request.Options.TryGetValue(DashboardExportAccount.RequireCookieSessionOption, out var required) && required);
+            var path = request.RequestUri!.AbsolutePath;
+            paths.Add(path);
+            var payload = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+            if (path.EndsWith("/start", StringComparison.Ordinal))
+            {
+                Assert.Empty(payload.EnumerateObject());
+                return new(HttpStatusCode.OK)
+                {
+                    Content = JsonContent.Create(new { ceremonyId, options = requestOptions, expiresAt = DateTimeOffset.UtcNow.AddMinutes(2) })
+                };
+            }
+
+            Assert.Equal(new[] { "ceremonyId", "credential" }, payload.EnumerateObject().Select(x => x.Name).Order());
+            Assert.Equal(ceremonyId, payload.GetProperty("ceremonyId").GetGuid());
+            Assert.Equal(credential.GetRawText(), payload.GetProperty("credential").GetRawText());
+            return new(HttpStatusCode.ServiceUnavailable);
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new("https://personal-mfa.test") };
+        var client = new ContextHubApiClient(http);
+
+        var options = await client.StartPersonalRecoveryCodeRotationAsync(account, default);
+        Assert.Equal(ceremonyId, options.CeremonyId);
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(
+            () => client.CompletePersonalRecoveryCodeRotationAsync(ceremonyId, credential, account, default));
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, error.StatusCode);
+        Assert.Equal(new[] { "/api/step-up/mfa/personal/recovery-codes/start", "/api/step-up/mfa/personal/recovery-codes/complete" }, paths);
+    }
+
     private sealed class CaptureTransport(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

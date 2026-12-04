@@ -74,6 +74,11 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<PersonalWebAuthnCompletion> CompletePersonalWebAuthnAsync(
         Guid ceremonyId, JsonElement credential, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<PersonalWebAuthnCompletion>(new NotSupportedException());
+    Task<PersonalWebAuthnOptions> StartPersonalRecoveryCodeRotationAsync(DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<PersonalWebAuthnOptions>(new NotSupportedException());
+    Task<PersonalRecoveryCodeRotationResult> CompletePersonalRecoveryCodeRotationAsync(
+        Guid ceremonyId, JsonElement credential, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<PersonalRecoveryCodeRotationResult>(new NotSupportedException());
     Task<PersonalMfaStatus?> GetPersonalMfaStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<PersonalMfaStatus?>(null);
     Task<SecretManagementExpiry?> GetSecretManagementExpiryAsync(string projectId, Guid secretId, CancellationToken ct)
@@ -297,6 +302,11 @@ public sealed class PersonalTotpSetup
 public sealed class PersonalTotpCompletion
 {
     public required IReadOnlyList<string> RecoveryCodes { get; init; }
+}
+
+public sealed record PersonalRecoveryCodeRotationResult(IReadOnlyList<string> RecoveryCodes)
+{
+    public override string ToString() => nameof(PersonalRecoveryCodeRotationResult);
 }
 
 public sealed class PersonalWebAuthnOptions
@@ -943,6 +953,15 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         Guid ceremonyId, JsonElement credential, DashboardExportAccount account, CancellationToken cancellationToken)
         => PostAccountBoundAsync<object, PersonalWebAuthnCompletion>(
             "/api/step-up/mfa/personal/webauthn/complete", new { ceremonyId, credential }, account, cancellationToken, requireCookieSession: true);
+
+    public Task<PersonalWebAuthnOptions> StartPersonalRecoveryCodeRotationAsync(DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<object, PersonalWebAuthnOptions>(
+            "/api/step-up/mfa/personal/recovery-codes/start", new { }, account, cancellationToken, requireCookieSession: true);
+
+    public Task<PersonalRecoveryCodeRotationResult> CompletePersonalRecoveryCodeRotationAsync(
+        Guid ceremonyId, JsonElement credential, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<object, PersonalRecoveryCodeRotationResult>(
+            "/api/step-up/mfa/personal/recovery-codes/complete", new { ceremonyId, credential }, account, cancellationToken, requireCookieSession: true);
 
     private sealed record PersonalMfaStatusPayload(bool? HasActiveTotp, bool? HasActiveWebAuthn);
 

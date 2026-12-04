@@ -27,6 +27,11 @@
                 <dd>@EnrollmentText(status.HasActiveWebAuthn)</dd>
             </div>
         </dl>
+        @if (status.HasActiveTotp && status.HasActiveWebAuthn && _account is { SessionId: not null } recoveryAccount)
+        {
+            <PersonalRecoveryCodeRotationPanel @key="(recoveryAccount, EnrollmentKind.RecoveryCodes)" Account="recoveryAccount"
+                                               OnStarted="@(() => BeginEnrollment(EnrollmentKind.RecoveryCodes))" OnEnded="EndRecoveryRotation" OnRefresh="RefreshAfterEnrollmentAsync" />
+        }
         @if (!status.HasActiveWebAuthn && _account is { SessionId: not null } account)
         {
             @if (!status.HasActiveTotp && (_enrollment is null or EnrollmentKind.Totp))
@@ -50,7 +55,7 @@
     private DashboardExportAccount? _account;
     private EnrollmentKind? _enrollment;
 
-    private enum EnrollmentKind { Totp, WebAuthn }
+    private enum EnrollmentKind { Totp, WebAuthn, RecoveryCodes }
     private string? _notice;
     private bool _loading;
     private bool _disposed;
@@ -89,6 +94,11 @@
     }
 
     private void BeginEnrollment(EnrollmentKind kind) => _enrollment ??= kind;
+
+    private void EndRecoveryRotation()
+    {
+        if (_enrollment == EnrollmentKind.RecoveryCodes) _enrollment = null;
+    }
 
     private Task RefreshAfterEnrollmentAsync()
     {
