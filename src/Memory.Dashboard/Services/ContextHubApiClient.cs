@@ -65,6 +65,12 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromException<PersonalTotpSetup>(new NotSupportedException());
     Task<PersonalTotpCompletion> ConfirmPersonalTotpAsync(Guid factorId, string code, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<PersonalTotpCompletion>(new NotSupportedException());
+    Task<PersonalWebAuthnOptions> StartPersonalWebAuthnAsync(
+        string password, WebAuthnCredentialKind kind, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<PersonalWebAuthnOptions>(new NotSupportedException());
+    Task<PersonalWebAuthnCompletion> CompletePersonalWebAuthnAsync(
+        Guid ceremonyId, JsonElement credential, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<PersonalWebAuthnCompletion>(new NotSupportedException());
     Task<PersonalMfaStatus?> GetPersonalMfaStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<PersonalMfaStatus?>(null);
     Task<SecretManagementExpiry?> GetSecretManagementExpiryAsync(string projectId, Guid secretId, CancellationToken ct)
@@ -288,6 +294,18 @@ public sealed class PersonalTotpSetup
 public sealed class PersonalTotpCompletion
 {
     public required IReadOnlyList<string> RecoveryCodes { get; init; }
+}
+
+public sealed class PersonalWebAuthnOptions
+{
+    public required Guid CeremonyId { get; init; }
+    public required JsonElement Options { get; init; }
+    public required DateTimeOffset ExpiresAt { get; init; }
+}
+
+public sealed class PersonalWebAuthnCompletion
+{
+    public required bool Registered { get; init; }
 }
 
 public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiClient
@@ -907,6 +925,16 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         Guid factorId, string code, DashboardExportAccount account, CancellationToken cancellationToken)
         => PostAccountBoundAsync<object, PersonalTotpCompletion>(
             "/api/step-up/mfa/personal/totp/confirm", new { factorId, code }, account, cancellationToken, requireCookieSession: true);
+
+    public Task<PersonalWebAuthnOptions> StartPersonalWebAuthnAsync(
+        string password, WebAuthnCredentialKind kind, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<object, PersonalWebAuthnOptions>(
+            "/api/step-up/mfa/personal/webauthn/start", new { password, kind = (int)kind }, account, cancellationToken, requireCookieSession: true);
+
+    public Task<PersonalWebAuthnCompletion> CompletePersonalWebAuthnAsync(
+        Guid ceremonyId, JsonElement credential, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<object, PersonalWebAuthnCompletion>(
+            "/api/step-up/mfa/personal/webauthn/complete", new { ceremonyId, credential }, account, cancellationToken, requireCookieSession: true);
 
     private sealed record PersonalMfaStatusPayload(bool? HasActiveTotp, bool? HasActiveWebAuthn);
 

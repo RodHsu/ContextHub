@@ -6,7 +6,7 @@
 <section class="panel">
     <h2 class="panel-title">多重要素驗證方式</h2>
     <div class="settings-button-row">
-        <button type="button" class="ghost-button" aria-disabled="@(_loading || _enrolling ? "true" : "false")" disabled="@_enrolling" @onclick="@(() => LoadAsync(true))">
+        <button type="button" class="ghost-button" aria-disabled="@(_loading || _enrollment is not null ? "true" : "false")" disabled="@(_enrollment is not null)" @onclick="@(() => LoadAsync(true))">
             重新讀取驗證狀態
         </button>
     </div>
@@ -29,7 +29,16 @@
         </dl>
         @if (!status.HasActiveTotp && !status.HasActiveWebAuthn && _account is { SessionId: not null } account)
         {
-            <PersonalTotpEnrollmentPanel @key="account" Account="account" OnStarted="BeginEnrollment" OnRefresh="RefreshAfterEnrollmentAsync" />
+            @if (_enrollment is null or EnrollmentKind.Totp)
+            {
+                <PersonalTotpEnrollmentPanel @key="(account, EnrollmentKind.Totp)" Account="account"
+                                             OnStarted="@(() => BeginEnrollment(EnrollmentKind.Totp))" OnRefresh="RefreshAfterEnrollmentAsync" />
+            }
+            @if (_enrollment is null or EnrollmentKind.WebAuthn)
+            {
+                <PersonalWebAuthnEnrollmentPanel @key="(account, EnrollmentKind.WebAuthn)" Account="account"
+                                                 OnStarted="@(() => BeginEnrollment(EnrollmentKind.WebAuthn))" OnRefresh="RefreshAfterEnrollmentAsync" />
+            }
         }
     }
 </section>
@@ -39,7 +48,9 @@
     private readonly CancellationTokenSource _lifetime = new();
     private PersonalMfaStatus? _status;
     private DashboardExportAccount? _account;
-    private bool _enrolling;
+    private EnrollmentKind? _enrollment;
+
+    private enum EnrollmentKind { Totp, WebAuthn }
     private string? _notice;
     private bool _loading;
     private bool _disposed;
@@ -48,7 +59,7 @@
 
     private async Task LoadAsync(bool refresh)
     {
-        if (_disposed || _loading || _enrolling) return;
+        if (_disposed || _loading || _enrollment is not null) return;
 
         _loading = true;
         _status = null;
@@ -77,11 +88,11 @@
         }
     }
 
-    private void BeginEnrollment() => _enrolling = true;
+    private void BeginEnrollment(EnrollmentKind kind) => _enrollment ??= kind;
 
     private Task RefreshAfterEnrollmentAsync()
     {
-        _enrolling = false;
+        _enrollment = null;
         return LoadAsync(true);
     }
 
