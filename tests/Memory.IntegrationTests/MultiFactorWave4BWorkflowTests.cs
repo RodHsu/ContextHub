@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -12,14 +13,175 @@ using Memory.Application;
 using Memory.Domain;
 using Memory.Infrastructure;
 using Memory.Tests.Shared;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace Memory.IntegrationTests;
 
 public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
+    [DockerRequiredFact]
+    public async Task Personal_totp_enrollment_requires_trusted_dashboard_and_the_original_cookie_session()
+    {
+        const string startPath = "/api/step-up/mfa/personal/totp/start";
+        const string confirmPath = "/api/step-up/mfa/personal/totp/confirm";
+        var localPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        using var factory = environment.GetFactory().WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Dashboard:ApiToken"] = MemoryApplicationFactory.TestBootstrapToken }));
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<ISecretEnvelopeKeyAuthority>();
+                services.AddSingleton<ISecretEnvelopeKeyAuthority>(new TestKeyAuthority());
+                services.PostConfigure<StepUpAuthenticationOptions>(options =>
+                {
+                    options.AssertionTtlMinutes = 5;
+                    options.TotpEnrollmentMinutes = 10;
+                });
+            });
+        });
+        await using var scope = factory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var tenant = await db.Tenants.SingleAsync(item => item.Slug == "contract-tests");
+        var actor = await CreateActorAsync(db, tenant);
+        var user = await db.TenantUsers.SingleAsync(item => item.Id == actor.UserId);
+        var passwordHasher = services.GetRequiredService<IPasswordHasher<object>>();
+        user.Role = TenantUserRole.Member;
+        user.PasswordHash = passwordHasher.HashPassword(new object(), localPassword);
+        await db.SaveChangesAsync();
+
+        var genericToken = await services.GetRequiredService<ITenantSecurityService>().CreateTokenAsync(
+            new(tenant.Id, user.Id, "Synthetic TOTP delegation token",
+                Scopes: [SecurityScopes.DashboardActAs], AllowedProjectIds: [ProjectContext.AllProjectIdsSentinel]), default);
+        var originalSession = Guid.NewGuid();
+        using var dashboard = CreateDelegatedClient(originalSession);
+        using var otherCookie = CreateDelegatedClient(Guid.NewGuid());
+        using var noCookie = CreateDelegatedClient(null);
+        using var generic = CreateDelegatedClient(originalSession, genericToken.PlainToken);
+        using var legacy = CreateDelegatedClient(null, genericToken.PlainToken);
+        using var directToken = factory.CreateClient();
+        using var anonymous = factory.CreateClient();
+        anonymous.DefaultRequestHeaders.Authorization = null;
+
+        var start = new { Password = localPassword };
+        foreach (var client in new[] { directToken, noCookie, generic, legacy })
+        {
+            using var forbidden = await client.PostAsJsonAsync(startPath, start);
+            AssertStatus(forbidden, HttpStatusCode.Forbidden);
+        }
+        using var unsigned = await anonymous.PostAsJsonAsync(startPath, start);
+        AssertStatus(unsigned, HttpStatusCode.Unauthorized);
+        using var invalidPassword = await dashboard.PostAsJsonAsync(startPath, new { Password = localPassword + "x" });
+        AssertStatus(invalidPassword, HttpStatusCode.Unauthorized);
+        (await db.TotpFactors.AnyAsync(factor => factor.ActorUserId == user.Id)).Should().BeFalse();
+
+        using var legacyPasswordProof = await legacy.PostAsJsonAsync("/api/step-up/password", new
+        {
+            Password = localPassword,
+            Purpose = "mfa:totp:enroll",
+            ResourceType = "User",
+            ResourceId = user.Id.ToString("D"),
+            MaxUses = 1
+        });
+        AssertStatus(legacyPasswordProof, HttpStatusCode.OK);
+        var legacyAssertion = (await legacyPasswordProof.Content.ReadFromJsonAsync<StepUpAssertionResult>())!;
+        legacyAssertion.AssuranceLevel.Should().Be(AssuranceLevel.Aal1);
+
+        using var pendingResponse = await dashboard.PostAsJsonAsync(startPath, start);
+        AssertStatus(pendingResponse, HttpStatusCode.OK);
+        using var pendingBody = JsonDocument.Parse(await pendingResponse.Content.ReadAsStringAsync());
+        pendingBody.RootElement.EnumerateObject().Select(property => property.Name)
+            .Should().BeEquivalentTo(["factorId", "secret", "expiresAt"]);
+        var factorId = pendingBody.RootElement.GetProperty("factorId").GetGuid();
+        var seed = Base32Decode(pendingBody.RootElement.GetProperty("secret").GetString()!);
+        var pending = await db.TotpFactors.AsNoTracking().SingleAsync(factor => factor.Id == factorId);
+        var proof = await db.StepUpAssertions.AsNoTracking().SingleAsync(assertion => assertion.Id == pending.AuthorizationAssertionId);
+        proof.SessionHash.Should().Be(Sha256($"dashboard:{originalSession:D}"));
+        proof.AssuranceLevel.Should().Be(AssuranceLevel.Aal1);
+        proof.UsedCount.Should().Be(1);
+        proof.ExpiresAt.Should().BeBefore(pending.ExpiresAt);
+        pendingBody.RootElement.GetProperty("expiresAt").GetDateTimeOffset().Should().BeCloseTo(proof.ExpiresAt, TimeSpan.FromMilliseconds(1));
+
+        var clock = services.GetRequiredService<IClock>();
+        var options = services.GetRequiredService<IOptions<StepUpAuthenticationOptions>>().Value;
+        try
+        {
+            using var badShape = await dashboard.PostAsJsonAsync(confirmPath, new { FactorId = factorId, Code = "invalid" });
+            AssertStatus(badShape, HttpStatusCode.BadRequest);
+            using var genericConfirmation = await generic.PostAsJsonAsync(confirmPath, CurrentCode());
+            AssertStatus(genericConfirmation, HttpStatusCode.Forbidden);
+            using var otherConfirmation = await otherCookie.PostAsJsonAsync(confirmPath, CurrentCode());
+            AssertStatus(otherConfirmation, HttpStatusCode.Conflict);
+            (await db.TotpFactors.AsNoTracking().SingleAsync(factor => factor.Id == factorId)).State.Should().Be(MfaFactorState.Pending);
+            (await db.MfaRecoveryCodes.CountAsync(code => code.TotpFactorId == factorId)).Should().Be(0);
+
+            using var confirmation = await dashboard.PostAsJsonAsync(confirmPath, CurrentCode());
+            AssertStatus(confirmation, HttpStatusCode.OK);
+            using var confirmedBody = JsonDocument.Parse(await confirmation.Content.ReadAsStringAsync());
+            confirmedBody.RootElement.EnumerateObject().Select(property => property.Name).Should().Equal("recoveryCodes");
+            confirmedBody.RootElement.GetProperty("recoveryCodes").GetArrayLength().Should().Be(options.NormalizedRecoveryCodeCount);
+            (await db.TotpFactors.AsNoTracking().SingleAsync(factor => factor.Id == factorId)).State.Should().Be(MfaFactorState.Active);
+            (await db.MfaRecoveryCodes.CountAsync(code => code.TotpFactorId == factorId)).Should().Be(options.NormalizedRecoveryCodeCount);
+            using var replay = await dashboard.PostAsJsonAsync(confirmPath, CurrentCode());
+            AssertStatus(replay, HttpStatusCode.Unauthorized);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(seed);
+        }
+
+        using var passwordCannotReplaceActiveFactor = await dashboard.PostAsJsonAsync(startPath, start);
+        AssertStatus(passwordCannotReplaceActiveFactor, HttpStatusCode.Forbidden);
+        (await db.TotpFactors.CountAsync(factor => factor.ActorUserId == user.Id)).Should().Be(1);
+
+        var passkeyActor = await CreateActorAsync(db, tenant);
+        var passkeyUser = await db.TenantUsers.SingleAsync(item => item.Id == passkeyActor.UserId);
+        passkeyUser.PasswordHash = passwordHasher.HashPassword(new object(), localPassword);
+        db.WebAuthnCredentials.Add(new WebAuthnCredential
+        {
+            TenantId = tenant.Id,
+            ActorUserId = passkeyUser.Id,
+            UserHandle = passkeyUser.Id.ToByteArray(),
+            CredentialId = RandomNumberGenerator.GetBytes(32),
+            PublicKey = RandomNumberGenerator.GetBytes(32),
+            Kind = WebAuthnCredentialKind.Passkey,
+            State = MfaFactorState.Active,
+            CreatedAt = clock.UtcNow
+        });
+        await db.SaveChangesAsync();
+        using var passkeyCookie = CreateDelegatedClient(Guid.NewGuid(), account: passkeyUser);
+        using var passwordCannotBypassPasskey = await passkeyCookie.PostAsJsonAsync(startPath, start);
+        AssertStatus(passwordCannotBypassPasskey, HttpStatusCode.Forbidden);
+        (await db.TotpFactors.AnyAsync(factor => factor.ActorUserId == passkeyUser.Id)).Should().BeFalse();
+
+        object CurrentCode() => new { FactorId = factorId, Code = ComputeTotp(seed, clock.UtcNow.ToUnixTimeSeconds() / options.NormalizedTotpPeriodSeconds) };
+
+        HttpClient CreateDelegatedClient(Guid? cookieSession, string? bearer = null, TenantUser? account = null)
+        {
+            var client = factory.CreateClient();
+            var target = account ?? user;
+            if (bearer is not null) client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+            client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-TenantId", target.TenantId.ToString("D"));
+            client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-UserId", target.Id.ToString("D"));
+            if (cookieSession.HasValue)
+                client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-Dashboard-Session-Id", cookieSession.Value.ToString("D"));
+            return client;
+        }
+
+        static void AssertStatus(HttpResponseMessage response, HttpStatusCode expected)
+        {
+            response.StatusCode.Should().Be(expected);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        }
+    }
+
     [DockerRequiredFact]
     public async Task Personal_status_returns_only_active_factors_for_the_current_interactive_account()
     {

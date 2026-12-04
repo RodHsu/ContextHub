@@ -1,0 +1,243 @@
+@using System.Text.Json
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
+@implements IDisposable
+
+<section aria-labelledby="personal-totp-heading">
+    <h3 id="personal-totp-heading" @ref="_heading" tabindex="-1">設定驗證器應用程式</h3>
+    <p role="status">@_notice</p>
+
+    @if (_recoveryCodes is { } codes)
+    {
+        <p>驗證器已啟用。請離線保存下列單次復原碼，離開這個畫面後無法重看。</p>
+        <ul>
+            @foreach (var recoveryCode in codes)
+            {
+                <li><code>@recoveryCode</code></li>
+            }
+        </ul>
+        <button type="button" class="primary-button" @onclick="CloseAsync">我已保存復原碼</button>
+    }
+    else if (_needsStatusRefresh)
+    {
+        <button type="button" class="ghost-button" @onclick="CloseAsync">重新讀取驗證狀態</button>
+    }
+    else if (_setup is { } setup)
+    {
+        <p>在驗證器應用程式手動輸入這組設定金鑰，再輸入應用程式產生的驗證碼。</p>
+        <p>設定金鑰 <code>@setup.Secret</code></p>
+        <p>設定期限 <ClientLocalTime Value="setup.ExpiresAt" /></p>
+
+        <form action="/account/authentication" method="post" aria-labelledby="personal-totp-heading" @onsubmit="ConfirmAsync" @onsubmit:preventDefault="true">
+            <div class="settings-form-grid">
+                <div>
+                    <label for="personal-totp-code">6 位數驗證碼</label>
+                    <input id="personal-totp-code" name="code" type="text" inputmode="numeric"
+                           autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false"
+                           pattern="[0-9]{6}" maxlength="6" required disabled="@_busy" @bind="_code" />
+                </div>
+            </div>
+            <div class="settings-button-row">
+                <button type="submit" class="primary-button" disabled="@_busy">啟用驗證器</button>
+                <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">取消設定</button>
+            </div>
+        </form>
+    }
+    else if (_showPassword)
+    {
+        <form action="/account/authentication" method="post" aria-labelledby="personal-totp-heading" @onsubmit="StartAsync" @onsubmit:preventDefault="true">
+            <div class="settings-form-grid">
+                <div>
+                    <label for="personal-totp-password">目前帳號密碼</label>
+                    <input id="personal-totp-password" name="password" type="password" autocomplete="current-password"
+                           required disabled="@_busy" @bind="_password" />
+                </div>
+            </div>
+            <div class="settings-button-row">
+                <button type="submit" class="primary-button" disabled="@_busy">驗證密碼並取得設定金鑰</button>
+                <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">取消設定</button>
+            </div>
+        </form>
+    }
+    else
+    {
+        <button type="button" class="primary-button" @onclick="ShowPassword">開始設定驗證器</button>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public DashboardExportAccount Account { get; set; } = default!;
+
+    [Parameter]
+    public EventCallback OnRefresh { get; set; }
+
+    [Parameter]
+    public EventCallback OnStarted { get; set; }
+
+    private readonly CancellationTokenSource _lifetime = new();
+    private ElementReference _heading;
+    private PersonalTotpSetup? _setup;
+    private IReadOnlyList<string>? _recoveryCodes;
+    private string _password = string.Empty;
+    private string _code = string.Empty;
+    private string? _notice;
+    private bool _disposed;
+    private bool _busy;
+    private bool _focusHeading;
+    private bool _showPassword;
+    private bool _needsStatusRefresh;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusHeading || _disposed) return;
+        _focusHeading = false;
+        await _heading.FocusAsync();
+    }
+
+    private async Task ShowPassword()
+    {
+        if (_disposed) return;
+        _showPassword = true;
+        await OnStarted.InvokeAsync();
+        _focusHeading = true;
+    }
+
+    private async Task StartAsync()
+    {
+        if (_disposed || _busy || !_showPassword || _needsStatusRefresh || string.IsNullOrEmpty(_password)) return;
+
+        var account = Account;
+        var password = _password;
+        _password = string.Empty;
+        var token = _lifetime.Token;
+        _busy = true;
+        _notice = "正在驗證密碼。";
+        try
+        {
+            await account.EnsureCurrentAsync(Authentication);
+            token.ThrowIfCancellationRequested();
+            var setup = await ApiClient.StartPersonalTotpAsync(password, account, token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (_disposed || Account != account) return;
+
+            if (setup.FactorId == Guid.Empty || setup.Secret is not { Length: 32 } ||
+                setup.Secret.Any(ch => ch is not (>= 'A' and <= 'Z' or >= '2' and <= '7')) ||
+                setup.ExpiresAt <= DateTimeOffset.UtcNow || setup.ExpiresAt > DateTimeOffset.UtcNow.AddHours(1))
+                throw new JsonException("Invalid TOTP setup response.");
+
+            _showPassword = false;
+            _setup = setup;
+            _notice = null;
+            _focusHeading = true;
+            _ = ExpireAsync(setup.FactorId, setup.ExpiresAt, token);
+        }
+        catch (Exception exception) when (IsSetupFailure(exception))
+        {
+            if (!_disposed) RequireStatusRefresh("無法繼續設定。請先重新讀取驗證狀態。");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (_disposed || _busy || _setup is null || _code.Length != 6 || !_code.All(char.IsAsciiDigit)) return;
+
+        var account = Account;
+        var factorId = _setup.FactorId;
+        var code = _code;
+        _code = string.Empty;
+        var token = _lifetime.Token;
+        _busy = true;
+        _notice = "正在確認驗證碼。";
+        try
+        {
+            await account.EnsureCurrentAsync(Authentication);
+            token.ThrowIfCancellationRequested();
+            if (_setup?.FactorId != factorId || _setup.ExpiresAt <= DateTimeOffset.UtcNow)
+            {
+                RequireStatusRefresh("設定已到期。請重新讀取驗證狀態。");
+                return;
+            }
+
+            var result = await ApiClient.ConfirmPersonalTotpAsync(factorId, code, account, token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (_disposed || Account != account) return;
+
+            if (result.RecoveryCodes is not { Count: > 0 and <= 32 } ||
+                result.RecoveryCodes.Any(value => string.IsNullOrWhiteSpace(value) || value.Length > 100))
+                throw new JsonException("Invalid TOTP recovery-code response.");
+
+            _setup = null;
+            _needsStatusRefresh = false;
+            _recoveryCodes = result.RecoveryCodes;
+            _notice = null;
+            _focusHeading = true;
+        }
+        catch (Exception exception) when (IsSetupFailure(exception))
+        {
+            if (!_disposed) RequireStatusRefresh("無法確認設定結果。請先重新讀取驗證狀態。");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ExpireAsync(Guid factorId, DateTimeOffset expiresAt, CancellationToken token)
+    {
+        try
+        {
+            var remaining = expiresAt - DateTimeOffset.UtcNow;
+            if (remaining > TimeSpan.Zero) await Task.Delay(remaining, token);
+            await InvokeAsync(() =>
+            {
+                if (_disposed || _setup?.FactorId != factorId) return;
+                RequireStatusRefresh("設定已到期。請重新讀取驗證狀態。");
+                StateHasChanged();
+            });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        if (_disposed || _busy) return;
+        ClearSetup();
+        await OnRefresh.InvokeAsync();
+    }
+
+    private void RequireStatusRefresh(string notice)
+    {
+        ClearSetup();
+        _needsStatusRefresh = true;
+        _notice = notice;
+        _focusHeading = true;
+    }
+
+    private void ClearSetup()
+    {
+        _password = string.Empty;
+        _code = string.Empty;
+        _setup = null;
+        _recoveryCodes = null;
+        _showPassword = false;
+    }
+
+    private static bool IsSetupFailure(Exception exception)
+        => exception is HttpRequestException or JsonException or UnauthorizedAccessException or NotSupportedException
+            or InvalidOperationException or OperationCanceledException;
+
+    public void Dispose()
+    {
+        _disposed = true;
+        ClearSetup();
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+}

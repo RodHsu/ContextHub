@@ -2431,6 +2431,7 @@ files.MapPost("/{fileId:guid}/delete", async (Guid fileId, FileDeleteBody reques
 
 var stepUpAuthentication = app.MapGroup("/api/step-up");
 stepUpAuthentication.RequireAuthIfEnabled(requireAuthentication);
+stepUpAuthentication.MapPersonalTotpEndpoints();
 stepUpAuthentication.MapGet("/mfa/status", async (IMultiFactorAuthenticationService service, CancellationToken cancellationToken) =>
 {
     try { return Results.Ok(await service.ReadPersonalStatusAsync(cancellationToken)); }
