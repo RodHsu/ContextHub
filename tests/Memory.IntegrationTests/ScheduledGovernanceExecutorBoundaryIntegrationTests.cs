@@ -1366,6 +1366,7 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             var duration = ScheduledGovernanceResourceClaimStore.DefaultLeaseDuration;
             var reader = new ScheduledGovernanceClaimedInsightReader(db, services.GetRequiredService<IRequestActorAccessor>(),
                 conversation, claims, TimeProvider.System);
+            await AssertInsightClaimRevocationAsync(services, user, insight, reader, claims, time, ct);
             var firstRead = await reader.TryReadAsync(projectId, insight.Id, owner.WorkerId, newRun, time.AddMinutes(10),
                 time.AddMinutes(2), CancellationToken.None);
             firstRead.Should().NotBeNull();
@@ -1786,6 +1787,79 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             db.MemoryItems.Add(memory);
             await db.SaveChangesAsync();
             return (extra.Id, memory.Id);
+        }
+    }
+
+    private static async Task AssertInsightClaimRevocationAsync(IServiceProvider services, TenantUser user,
+        ConversationInsight insight, ScheduledGovernanceClaimedInsightReader reader, ScheduledGovernanceResourceClaimStore claims,
+        DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        using var revocationScope = services.CreateScope();
+        var revoker = revocationScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var grant = new TenantProjectGrant { TenantId = user.TenantId, ProjectId = insight.ProjectId, CanRead = true, CanWrite = false };
+        revoker.TenantProjectGrants.Add(grant);
+        await revoker.SaveChangesAsync(cancellationToken);
+
+        var worker = Guid.NewGuid();
+        var run = $"revoked-insight-{worker:N}";
+        var denied = await reader.TryReadAsync(insight.ProjectId, insight.Id, worker, run, now.AddMinutes(10),
+            now.AddMinutes(2), cancellationToken);
+        denied.Should().BeNull();
+        (await ReadFenceAsync(activeOnly: false, cancellationToken)).Should().Be(0);
+
+        grant.CanWrite = true;
+        await revoker.SaveChangesAsync(cancellationToken);
+        var stale = await reader.TryReadAsync(insight.ProjectId, insight.Id, worker, run, now.AddMinutes(10),
+            now.AddMinutes(2), cancellationToken, reviewedUpdatedAt: DateTimeOffset.UnixEpoch);
+        stale.Should().BeNull();
+        (await ReadFenceAsync(activeOnly: false, cancellationToken)).Should().Be(0);
+
+        var probe = new RevokeGrantBeforeInsightContent(async token =>
+        {
+            (await ReadFenceAsync(activeOnly: true, token)).Should().BeGreaterThan(0);
+            grant.CanRead = false;
+            await revoker.SaveChangesAsync(token);
+        });
+        var options = new DbContextOptionsBuilder<MemoryDbContext>(
+            services.GetRequiredService<DbContextOptions<MemoryDbContext>>()).AddInterceptors(probe).Options;
+        await using var guardedDb = new MemoryDbContext(options);
+        var guardedConversation = ActivatorUtilities.CreateInstance<ConversationAutomationService>(services, guardedDb);
+        var guardedReader = new ScheduledGovernanceClaimedInsightReader(guardedDb,
+            services.GetRequiredService<IRequestActorAccessor>(), guardedConversation, claims, TimeProvider.System);
+        var revokedWhileClaimed = await guardedReader.TryReadAsync(insight.ProjectId, insight.Id, worker, run, now.AddMinutes(10),
+            now.AddMinutes(2), cancellationToken);
+        revokedWhileClaimed.Should().BeNull();
+        probe.ReadAttempts.Should().Be(1);
+        (await ReadFenceAsync(activeOnly: true, cancellationToken)).Should().Be(0);
+
+        revoker.TenantProjectGrants.Remove(grant);
+        await revoker.SaveChangesAsync(cancellationToken);
+
+        Task<long> ReadFenceAsync(bool activeOnly, CancellationToken token) =>
+            revoker.Database.SqlQuery<long>($"""
+                SELECT COALESCE(MAX(fence), 0) AS "Value"
+                FROM authority.scheduled_governance_resource_claims
+                WHERE tenant_id = {user.TenantId} AND resource_id = {insight.Id}
+                    AND (NOT {activeOnly} OR owner_user_id IS NOT NULL)
+                """).SingleAsync(token);
+    }
+
+    private sealed class RevokeGrantBeforeInsightContent(Func<CancellationToken, Task> revoke) : DbCommandInterceptor
+    {
+        public int ReadAttempts { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("conversation_insights", StringComparison.OrdinalIgnoreCase) &&
+                command.CommandText.Contains(".content", StringComparison.OrdinalIgnoreCase))
+            {
+                ReadAttempts++;
+                await revoke(cancellationToken);
+            }
+
+            return result;
         }
     }
 

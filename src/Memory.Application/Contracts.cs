@@ -2643,6 +2643,8 @@ public interface IConversationAutomationService
     Task<IReadOnlyList<ConversationSessionResult>> ListSessionsAsync(ConversationSessionListRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<ConversationInsightResult>> ListInsightsAsync(ConversationInsightListRequest request, CancellationToken cancellationToken);
     Task<ConversationInsightResult?> GetInsightAsync(Guid insightId, CancellationToken cancellationToken);
+    Task<ConversationInsightResult?> GetInsightForScheduledClaimAsync(Guid insightId, string projectId,
+        DateTimeOffset updatedAt, ConversationPromotionStatus promotionStatus, CancellationToken cancellationToken);
     Task<ConversationInsightResult> RetryInsightAsync(ConversationInsightGovernanceRequest request, CancellationToken cancellationToken);
     Task<ConversationInsightResult> SkipInsightAsync(ConversationInsightGovernanceRequest request, CancellationToken cancellationToken);
     Task<ConversationInsightSkipOutcome> SkipInsightWithEvidenceAsync(ConversationInsightGovernanceRequest request,
