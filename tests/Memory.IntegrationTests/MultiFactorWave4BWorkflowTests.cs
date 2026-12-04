@@ -25,11 +25,30 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Npgsql;
 
 namespace Memory.IntegrationTests;
 
 public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
+    [DockerRequiredFact]
+    public async Task Closing_a_test_host_disposes_its_postgres_connection_pool()
+    {
+        NpgsqlDataSource source;
+        await using (var host = environment.GetFactory().WithWebHostBuilder(_ => { }))
+        {
+            source = host.Services.GetRequiredService<NpgsqlDataSource>();
+            await using var connection = await source.OpenConnectionAsync();
+            connection.State.Should().Be(System.Data.ConnectionState.Open);
+        }
+
+        var reopen = async () =>
+        {
+            await using var connection = await source.OpenConnectionAsync();
+        };
+        await reopen.Should().ThrowAsync<ObjectDisposedException>();
+    }
+
     [DockerRequiredFact]
     public async Task Dashboard_secret_initial_version_requires_revision_bound_password_proof_and_encrypts_only_once()
     {

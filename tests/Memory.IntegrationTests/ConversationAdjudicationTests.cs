@@ -9,6 +9,7 @@ using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace Memory.IntegrationTests;
 
@@ -611,6 +612,112 @@ public sealed class ConversationAdjudicationTests(ContainerTestEnvironment envir
     }
 
     [DockerRequiredFact]
+    public async Task Pending_deferred_review_should_hide_only_current_exact_manual_closure()
+    {
+        using var scope = CreateScope(out var db, out var service, out var actor);
+        var source = await SeedAsync(db, actor);
+        var sourceUpdatedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var projectKey = ProjectContext.IdentityKey(source.ProjectId);
+        await db.ConversationInsights.Where(row => row.Id == source.Id).ExecuteUpdateAsync(setters => setters
+            .SetProperty(row => row.PromotionStatus, ConversationPromotionStatus.Deferred)
+            .SetProperty(row => row.UpdatedAt, sourceUpdatedAt));
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO authority.scheduled_governance_pending_insights
+                (tenant_id, owner_user_id, project_key, insight_id, source_version)
+            VALUES ({source.TenantId}, {source.OwnerUserId}, {projectKey}, {source.Id}, {sourceUpdatedAt.UtcTicks})
+            """);
+        var services = scope.ServiceProvider;
+        var actorAccessor = services.GetRequiredService<IRequestActorAccessor>();
+        var conversation = services.GetRequiredService<IConversationAutomationService>();
+        var store = new ScheduledGovernanceResourceClaimStore(services.GetRequiredService<NpgsqlDataSource>());
+        var reader = new ScheduledGovernanceClaimedInsightReader(db, actorAccessor, conversation, store, TimeProvider.System);
+        var dispatcher = new ScheduledGovernanceClaimedInsightDispatch(db, actorAccessor, conversation, store, reader,
+            services.GetRequiredService<IGovernanceRunReceiptService>(), service);
+        var original = new ScheduledGovernancePendingInsight(source.Id, sourceUpdatedAt);
+        (await ReadPending()).Should().ContainSingle().Which.Should().Be(original);
+
+        var candidate = (await Preview(service, source)).Items.Single();
+        var closure = await service.AdjudicateAsync(Request(source, candidate, ConversationAdjudicationAction.ResolveSkipped), default);
+        (await ReadPending()).Should().BeEmpty();
+        (await db.Database.SqlQuery<long>($"""
+            SELECT count(*) AS "Value" FROM authority.scheduled_governance_pending_insights
+            WHERE tenant_id = {source.TenantId} AND owner_user_id = {source.OwnerUserId}
+              AND project_key = {projectKey} AND insight_id = {source.Id} AND source_version = {sourceUpdatedAt.UtcTicks}
+            """).SingleAsync()).Should().Be(1);
+
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE authority.scheduled_governance_pending_insights SET source_version = {sourceUpdatedAt.AddSeconds(1).UtcTicks}
+            WHERE tenant_id = {source.TenantId} AND owner_user_id = {source.OwnerUserId}
+              AND project_key = {projectKey} AND insight_id = {source.Id}
+            """);
+        (await ReadPending()).Should().ContainSingle().Which.ReviewedUpdatedAt.Should().Be(sourceUpdatedAt.AddSeconds(1));
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE authority.scheduled_governance_pending_insights SET source_version = {sourceUpdatedAt.UtcTicks}
+            WHERE tenant_id = {source.TenantId} AND owner_user_id = {source.OwnerUserId}
+              AND project_key = {projectKey} AND insight_id = {source.Id}
+            """);
+
+        await db.ConversationInsights.Where(row => row.Id == source.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Content, "Evidence has changed without a timestamp update"));
+        (await ReadPending()).Should().ContainSingle().Which.Should().Be(original);
+        var changed = (await Preview(service, source)).Items.Single();
+        await service.AdjudicateAsync(Request(source, changed, ConversationAdjudicationAction.Reopen), default);
+        (await ReadPending()).Should().ContainSingle().Which.Should().Be(original);
+        await db.ConversationInsights.Where(row => row.Id == source.Id).ExecuteUpdateAsync(setters => setters
+            .SetProperty(row => row.Content, "Original evidence")
+            .SetProperty(row => row.PromotionStatus, ConversationPromotionStatus.Skipped)
+            .SetProperty(row => row.UpdatedAt, closure.CreatedAt));
+        (await ReadPending()).Should().ContainSingle().Which.Should().Be(original,
+            "the latest Reopen receipt must override an older matching closure");
+
+        async Task<IReadOnlyList<ScheduledGovernancePendingInsight>> ReadPending()
+        {
+            actorAccessor.Current = actor with { Scopes = [SecurityScopes.ScheduledGovernance, SecurityScopes.MemoryRead] };
+            try
+            {
+                return await dispatcher.ReadPendingInsightsAsync(source.ProjectId, default);
+            }
+            finally
+            {
+                actorAccessor.Current = actor;
+            }
+        }
+    }
+
+    [DockerRequiredFact]
+    public async Task Deferred_adjudication_should_record_verified_source_version_and_accept_legacy_receipts()
+    {
+        using var scope = CreateScope(out var db, out var service, out var actor);
+        var source = await SeedAsync(db, actor);
+        var sourceUpdatedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await db.ConversationInsights.Where(x => x.Id == source.Id).ExecuteUpdateAsync(setters => setters
+            .SetProperty(x => x.PromotionStatus, ConversationPromotionStatus.Deferred)
+            .SetProperty(x => x.UpdatedAt, sourceUpdatedAt));
+        var candidate = (await Preview(service, source)).Items.Single();
+        candidate.Status.Should().Be(ConversationPromotionStatus.Deferred);
+        var request = Request(source, candidate, ConversationAdjudicationAction.ResolveSkipped);
+        var receipt = await service.AdjudicateAsync(request, default);
+        receipt.Outcome.Should().Be("ResolvedSkipped");
+        (await service.AdjudicateAsync(request, default)).Should().Be(receipt with { IsReplay = true });
+        var saved = await db.ConversationAdjudications.AsNoTracking().SingleAsync(x => x.InsightId == source.Id);
+        saved.SourceUpdatedAt.Should().Be(sourceUpdatedAt);
+        saved.CreatedAt.Should().NotBe(sourceUpdatedAt);
+
+        var historical = await SeedAsync(db, actor);
+        var legacyId = Guid.NewGuid();
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO conversation_adjudications
+                (id, tenant_id, owner_user_id, project_id, insight_id, request_hash, evidence_fingerprint, action,
+                 outcome, previous_status, result_status, reason, governance_run_id, actor, created_at)
+            SELECT {legacyId}, tenant_id, owner_user_id, {historical.ProjectId}, {historical.Id}, request_hash,
+                   evidence_fingerprint, action, outcome, previous_status, result_status, reason, governance_run_id, actor, created_at
+            FROM conversation_adjudications WHERE id = {receipt.OperationId}
+            """);
+        (await db.ConversationAdjudications.AsNoTracking().SingleAsync(x => x.Id == legacyId))
+            .SourceUpdatedAt.Should().BeNull();
+    }
+
+    [DockerRequiredFact]
     public async Task Resolution_replay_reopen_and_ledger_should_preserve_audit_and_require_changed_evidence()
     {
         using var scope = CreateScope(out var db, out var service, out var actor);
@@ -637,8 +744,10 @@ public sealed class ConversationAdjudicationTests(ContainerTestEnvironment envir
         await db.SaveChangesAsync();
         var changed = (await Preview(service, row)).Items.Single();
         changed.CanReopen.Should().BeTrue();
-        (await service.AdjudicateAsync(Request(row, changed, ConversationAdjudicationAction.Reopen), default)).ResultStatus
-            .Should().Be("RequiresUserDecision");
+        var reopened = await service.AdjudicateAsync(Request(row, changed, ConversationAdjudicationAction.Reopen), default);
+        reopened.ResultStatus.Should().Be("RequiresUserDecision");
+        (await db.ConversationAdjudications.AsNoTracking().SingleAsync(x => x.Id == reopened.OperationId))
+            .SourceUpdatedAt.Should().Be(receipt.CreatedAt);
         (await Preview(service, row)).UnresolvedHumanDecisionCount.Should().Be(1);
         var counters = await service.PreviewAsync(new(row.ProjectId, GovernanceRunId: "test-adjudication"), default);
         counters.NewlyResolvedCount.Should().Be(1);
