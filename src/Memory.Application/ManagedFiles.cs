@@ -78,6 +78,11 @@ public sealed record FileSecurityAssessment(
     long? ExpectedClassificationRevision = null,
     IReadOnlyList<string>? CompletedScannerRuleIds = null);
 
+internal sealed record ManagedFileScanTarget(
+    Guid TenantId, Guid OwnerUserId, string ProjectId, Guid FileId, Guid FileVersionId, long ClassificationRevision);
+
+internal sealed record ManagedFileScanInput(ManagedFileScanTarget Target, string ScannerSetVersion, string SecurityPolicyVersion);
+
 public sealed record FileOperationDecision(bool Allowed, string ReasonCode, FileClassification Classification, long ClassificationRevision);
 public sealed record ManagedFileSearchResult(Guid FileId, Guid FileVersionId, string FileName, string ProjectId, FileClassification Classification, string Snippet);
 public sealed record ManagedFileInventoryResult(
@@ -578,7 +583,79 @@ public sealed class ManagedFileService(
         redundant.UpdatedAt = clock.UtcNow;
     }
 
+    // Isolated sender intake. The callback receives only the bounded identity and
+    // policy, with no means to open the object's content through this interface.
+    internal async Task<FileVersion> SubmitIsolatedScanAsync(ManagedFileScanTarget target,
+        Func<ManagedFileScanInput, CancellationToken, Task<FileSecurityAssessment>> scan, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(scan);
+        var project = RequireText(target.ProjectId, nameof(target.ProjectId), 512);
+        if (target.TenantId == Guid.Empty || target.OwnerUserId == Guid.Empty || target.FileId == Guid.Empty ||
+            target.FileVersionId == Guid.Empty || target.ClassificationRevision < 1 ||
+            ProjectContext.Matches(project, ProjectContext.DefaultProjectId) || ProjectContext.IsShared(project) ||
+            ProjectContext.IsUser(project) || project.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal) ||
+            project.Any(char.IsControl))
+            throw new ArgumentException("A concrete, versioned project file is required.", nameof(target));
+
+        target = target with { ProjectId = ProjectContext.Normalize(project) };
+        var actor = RequireActor(SecurityScopes.SecurityManage);
+        EnsureScanActor(actor, target);
+        var policy = scanPolicyOptions?.Value;
+        if (policy is not { Enabled: true } || !policy.IsValid())
+            throw new FileSecurityAssessmentConflictException("Scoped scan intake requires an enabled, complete scan policy.");
+
+        var input = new ManagedFileScanInput(target, policy.ScannerSetVersion, policy.SecurityPolicyVersion);
+        var version = await LoadVersionAsync(target.FileVersionId, actor, cancellationToken, track: false);
+        await EnsureScanTargetAsync(version, actor, target, cancellationToken);
+        var admission = new ScanAdmission(input, actor.UserId!.Value, actor.AuthenticationSessionId, version.ManagedObjectId, version.ContentSha256);
+
+        var assessment = await scan(input, cancellationToken);
+        ArgumentNullException.ThrowIfNull(assessment);
+        if (assessment.ExpectedClassificationRevision != target.ClassificationRevision)
+            throw new FileClassificationConflictException();
+        if (assessment.ScannerSetVersion != input.ScannerSetVersion || assessment.SecurityPolicyVersion != input.SecurityPolicyVersion)
+            throw new FileSecurityAssessmentConflictException("The report must match the admitted scan policy.");
+
+        return await ApplySecurityAssessmentCoreAsync(target.FileVersionId, assessment, cancellationToken, admission);
+    }
+
+    private sealed record ScanAdmission(ManagedFileScanInput Input, Guid PrincipalId, string SessionId, Guid ObjectId, string ContentSha256);
+
+    private static void EnsureScanActor(ContextHubRequestActor actor, ManagedFileScanTarget target)
+    {
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+        if (!actor.IsAuthenticated || !actor.HasUser || actor.TenantId != target.TenantId ||
+            actor.AllowedProjectIds is not [var project] || !ProjectContext.Matches(project, target.ProjectId))
+            throw new UnauthorizedAccessException("The scanner identity does not authorize this project file.");
+    }
+
+    private async Task EnsureScanTargetAsync(FileVersion version, ContextHubRequestActor actor,
+        ManagedFileScanTarget target, CancellationToken cancellationToken)
+    {
+        EnsureFileSecurityScope(version, actor);
+        var asset = version.FileAsset;
+        if (asset is null || asset.Id != target.FileId || asset.TenantId != target.TenantId ||
+            asset.OwnerUserId != target.OwnerUserId || !ProjectContext.Matches(asset.ProjectId, target.ProjectId))
+            throw new UnauthorizedAccessException("File version is not available.");
+        await GovernanceProjectScopeResolver.EnsureDurableGrantsAsync(
+            dbContext, target.TenantId, [target.ProjectId], requireWrite: true, cancellationToken);
+        if (version.ClassificationRevision != target.ClassificationRevision)
+            throw new FileClassificationConflictException();
+        if (asset.State != FileAssetState.Active || version.Classification == FileClassification.Quarantined ||
+            version.Lifecycle is not (FileVersionLifecycle.IntegrityVerified or FileVersionLifecycle.NeedsRescan) ||
+            !await dbContext.ManagedObjects.AsNoTracking().AnyAsync(content => content.Id == version.ManagedObjectId &&
+                content.TenantId == target.TenantId && content.OwnerUserId == target.OwnerUserId &&
+                ProjectContext.Matches(content.ProjectId, target.ProjectId) && content.State == ManagedObjectState.Ready &&
+                content.SecurityDomain == ManagedObjectSecurityDomain.ManagedFile && content.PlaintextSha256 == version.ContentSha256,
+                cancellationToken))
+            throw new FileSecurityAssessmentConflictException("File version is not available for this scan.");
+    }
+
     public Task<FileVersion> ApplySecurityAssessmentAsync(Guid fileVersionId, FileSecurityAssessment assessment, CancellationToken cancellationToken)
+        => ApplySecurityAssessmentCoreAsync(fileVersionId, assessment, cancellationToken);
+
+    private Task<FileVersion> ApplySecurityAssessmentCoreAsync(Guid fileVersionId, FileSecurityAssessment assessment,
+        CancellationToken cancellationToken, ScanAdmission? admission = null)
         => dbContext.ExecuteInTransactionAsync(async ct =>
         {
             var actor = RequireActor(SecurityScopes.SecurityManage);
@@ -589,6 +666,23 @@ public sealed class ManagedFileService(
             var currentPolicy = configuredPolicy is { Enabled: true } ? configuredPolicy : null;
             if (currentPolicy is not null && !currentPolicy.IsValid())
                 throw new FileSecurityAssessmentConflictException("The managed file scan policy is incomplete.");
+            if (admission is not null)
+            {
+                EnsureScanActor(actor, admission.Input.Target);
+                if (actor.UserId != admission.PrincipalId || actor.AuthenticationSessionId != admission.SessionId)
+                    throw new UnauthorizedAccessException("The scanner identity changed before submission.");
+                var current = await LoadVersionAsync(fileVersionId, actor, ct, track: false);
+                if (current.ManagedObjectId != admission.ObjectId || current.ContentSha256 != admission.ContentSha256 ||
+                    currentPolicy is null || currentPolicy.ScannerSetVersion != admission.Input.ScannerSetVersion ||
+                    currentPolicy.SecurityPolicyVersion != admission.Input.SecurityPolicyVersion)
+                    throw new FileSecurityAssessmentConflictException("The file content or scan policy changed before submission.");
+                await ManagedObjectLifecycle.LockSharedAsync(dbContext, admission.ObjectId, ct);
+                await EnsureScanTargetAsync(current, actor, admission.Input.Target, ct);
+                if (version.ClassificationRevision != current.ClassificationRevision || version.Lifecycle != current.Lifecycle ||
+                    version.Classification != current.Classification || version.NeedsRescan != current.NeedsRescan ||
+                    version.ManagedObjectId != current.ManagedObjectId || version.ContentSha256 != current.ContentSha256)
+                    throw new FileClassificationConflictException();
+            }
 
             var isQuarantineRescan = version.Classification == FileClassification.Quarantined &&
                                      version.Lifecycle == FileVersionLifecycle.Quarantined && version.NeedsRescan;
