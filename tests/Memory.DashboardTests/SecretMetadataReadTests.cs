@@ -6,6 +6,8 @@ using Memory.Dashboard.Components.Pages;
 using Memory.Dashboard.Services;
 using Memory.Domain;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Server;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -370,6 +372,7 @@ public sealed class SecretMetadataReadTests
         });
         using var services = new ServiceCollection().AddLogging().AddSingleton(api)
             .AddSingleton<NavigationManager>(new TestNavigationManager())
+            .AddSingleton<AuthenticationStateProvider, ServerAuthenticationStateProvider>()
             .AddSingleton(await Settings()).BuildServiceProvider();
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         var html = WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(async () =>

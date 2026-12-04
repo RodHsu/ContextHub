@@ -31,6 +31,122 @@ namespace Memory.IntegrationTests;
 public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
     [DockerRequiredFact]
+    public async Task Dashboard_secret_create_requires_bound_cookie_project_right_and_a_fresh_password()
+    {
+        const string path = "/api/secrets/dashboard/create";
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        var baseFactory = environment.GetFactory();
+        await using var scope = baseFactory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var user = await CreateDashboardMemberAsync(services, password);
+        var otherUser = await CreateDashboardMemberAsync(services, password);
+        var projectId = $"secret-create-{Guid.NewGuid():N}";
+        var withoutManageRight = $"{projectId}-no-right";
+        var outsideScope = $"{projectId}-outside-scope";
+        var name = $"Metadata {Guid.NewGuid():N}";
+        var actors = services.GetRequiredService<IRequestActorAccessor>();
+        var previous = actors.Current;
+        try
+        {
+            actors.Current = new(user.TenantId, user.Id, user.Username, user.Role, [SecurityScopes.MemoryWrite], [], true);
+            await services.GetRequiredService<IPlatformFoundationStore>().UpsertExplicitGrantAsync(new(
+                Guid.NewGuid(), projectId, user.Id.ToString("D"), "secret.manage", AuthorizationEffect.Allow, "synthetic-create", 0), default);
+        }
+        finally
+        {
+            actors.Current = previous;
+        }
+
+        var tokenService = services.GetRequiredService<ITenantSecurityService>();
+        var tokenRequest = new ApiTokenCreateRequest(user.TenantId, user.Id, "Synthetic Dashboard secret-create token",
+            Scopes: [SecurityScopes.MemoryRead, SecurityScopes.DashboardActAs, SecurityScopes.SecretsManage],
+            AllowedProjectIds: [projectId, withoutManageRight]);
+        var token = await tokenService.CreateTokenAsync(tokenRequest, default);
+        var genericToken = await tokenService.CreateTokenAsync(tokenRequest with { Name = "Synthetic non-Dashboard secret-create token" }, default);
+        using var factory = baseFactory.WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Dashboard:ApiToken"] = token.PlainToken })));
+        var cookie = Guid.NewGuid();
+        using var dashboard = CreateBoundClient(factory, user, cookie);
+        dashboard.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
+        using var wrongActor = CreateBoundClient(factory, otherUser, Guid.NewGuid());
+        wrongActor.DefaultRequestHeaders.Authorization = dashboard.DefaultRequestHeaders.Authorization;
+        using var wrongToken = CreateBoundClient(factory, user, cookie);
+        wrongToken.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", genericToken.PlainToken);
+        using var noCookie = CreateBoundClient(factory, user, cookie);
+        noCookie.DefaultRequestHeaders.Authorization = dashboard.DefaultRequestHeaders.Authorization;
+        noCookie.DefaultRequestHeaders.Remove("X-ContextHub-Act-As-Dashboard-Session-Id");
+        var body = new { ProjectId = $" {projectId} ", Name = $" {name} ", Kind = SecretKind.ApiToken, Password = password };
+
+        using var untrusted = await wrongToken.PostAsJsonAsync(path, body);
+        AssertStatus(untrusted, HttpStatusCode.Forbidden);
+        using var unbound = await noCookie.PostAsJsonAsync(path, body);
+        AssertStatus(unbound, HttpStatusCode.Forbidden);
+        using var wrongOwner = await wrongActor.PostAsJsonAsync(path, body);
+        AssertStatus(wrongOwner, HttpStatusCode.Forbidden);
+        using var wrongProject = await dashboard.PostAsJsonAsync(path, body with { ProjectId = outsideScope });
+        AssertStatus(wrongProject, HttpStatusCode.Forbidden);
+        using var denied = await dashboard.PostAsJsonAsync(path, body with { ProjectId = withoutManageRight });
+        AssertStatus(denied, HttpStatusCode.Forbidden);
+        using var extra = await dashboard.PostAsJsonAsync(path,
+            new { body.ProjectId, body.Name, body.Kind, body.Password, Material = "synthetic-material" });
+        AssertStatus(extra, HttpStatusCode.BadRequest);
+        using var undefinedKind = await dashboard.PostAsJsonAsync(path, body with { Kind = (SecretKind)int.MaxValue });
+        AssertStatus(undefinedKind, HttpStatusCode.BadRequest);
+        using var missingKind = await dashboard.PostAsJsonAsync(path, new { body.ProjectId, body.Name, body.Password });
+        AssertStatus(missingKind, HttpStatusCode.BadRequest);
+        using var tooLong = await dashboard.PostAsJsonAsync(path, body with { Name = new string('x', 301) });
+        AssertStatus(tooLong, HttpStatusCode.BadRequest);
+
+        var attempts = db.StepUpAuthenticationAttempts.AsNoTracking().Where(item => item.ActorUserId == user.Id || item.ActorUserId == otherUser.Id);
+        var assertions = db.StepUpAssertions.AsNoTracking().Where(item => item.ActorUserId == user.Id || item.ActorUserId == otherUser.Id);
+        var secrets = db.Secrets.AsNoTracking().Where(item => item.OwnerUserId == user.Id || item.OwnerUserId == otherUser.Id);
+        (await attempts.AnyAsync()).Should().BeFalse();
+        using var wrongPassword = await dashboard.PostAsJsonAsync(path, body with { Password = password + "x" });
+        AssertStatus(wrongPassword, HttpStatusCode.Unauthorized);
+        (await attempts.SingleAsync()).Succeeded.Should().BeFalse();
+        (await assertions.AnyAsync()).Should().BeFalse();
+        (await secrets.AnyAsync()).Should().BeFalse();
+
+        using var created = await dashboard.PostAsJsonAsync(path, body);
+        AssertStatus(created, HttpStatusCode.OK);
+        using var response = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        response.RootElement.EnumerateObject().Select(property => property.Name)
+            .Should().BeEquivalentTo(["id", "projectId", "name", "kind", "state", "currentVersion", "revision", "updatedAt"]);
+        var summary = response.RootElement.Deserialize<SecretSummary>(JsonSerializerOptions.Web)!;
+        summary.ProjectId.Should().Be(projectId);
+        summary.Name.Should().Be(name);
+        summary.Kind.Should().Be(SecretKind.ApiToken);
+        summary.CurrentVersion.Should().BeNull();
+        var persisted = await secrets.SingleAsync();
+        persisted.Id.Should().Be(summary.Id);
+        persisted.TenantId.Should().Be(user.TenantId);
+        persisted.OwnerUserId.Should().Be(user.Id);
+        (await db.SecretVersions.AnyAsync(item => item.SecretId == summary.Id)).Should().BeFalse();
+        var proof = await assertions.SingleAsync();
+        proof.SessionHash.Should().Be(Sha256($"dashboard:{cookie:D}"));
+        proof.Purpose.Should().Be("secret:create");
+        proof.ResourceType.Should().Be("Project");
+        proof.ResourceId.Should().Be(projectId);
+        proof.AuthenticationMethod.Should().Be(AuthenticationMethod.Password);
+        proof.AssuranceLevel.Should().Be(AssuranceLevel.Aal1);
+        proof.MaxUses.Should().Be(1);
+        proof.UsedCount.Should().Be(1);
+        var audit = db.SecretAccessEvents.AsNoTracking().Where(item => item.SecretId == summary.Id);
+        var receipt = await audit.SingleAsync();
+        receipt.Operation.Should().Be(SecretAccessOperation.Create);
+        receipt.Purpose.Should().Be("secret:create");
+        receipt.ActorId.Should().Be(user.Id.ToString("D"));
+        receipt.Allowed.Should().BeTrue();
+
+        using var duplicate = await dashboard.PostAsJsonAsync(path, body with { Name = name.ToUpperInvariant() });
+        AssertStatus(duplicate, HttpStatusCode.Conflict);
+        (await secrets.CountAsync()).Should().Be(1);
+        (await audit.CountAsync()).Should().Be(1);
+    }
+
+    [DockerRequiredFact]
     public async Task Dashboard_discoverable_passkey_verifies_owner_and_consumes_challenge_once_in_postgres()
     {
         var clock = new MutableClock(DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds()));

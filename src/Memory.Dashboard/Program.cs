@@ -339,7 +339,7 @@ var loginEndpoint = app.MapPost("/account/login", async (
                 "/project-information?projectId=dashboard-test&tagLifecycleFixture=conflict" or
                 "/project-information?projectId=dashboard-test&tagSplitFixture=owner" => TenantUserRole.Owner,
             "/files?quarantineReviewFixture=true" or "/files?fileDownloadFixture=true" or "/files?fileUploadFixture=true" or
-                "/files?fileDeleteFixture=true" or "/skills?skillPublicationFixture=true" or "/operations?fileUsageFixture=true" or
+                "/files?fileDeleteFixture=true" or "/secrets?secretCreateFixture=true" or "/skills?skillPublicationFixture=true" or "/operations?fileUsageFixture=true" or
                 "/skills?skillImportFixture=true" or "/skills?skillLifecycleFixture=true" or "/skills?skillsObservationFixture=success" or
                 "/skills?skillsObservationFixture=error" or "/skills?skillsObservationFixture=empty" => TenantUserRole.Admin,
             _ => null
