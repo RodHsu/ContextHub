@@ -27,6 +27,7 @@
     <Compile Remove="NativeClockProbe\**\*.cs" />
     <ProjectReference Include="NativeClockProbe\Memory.ArrivalNativeClockProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\src\Memory.McpServer\Memory.McpServer.csproj" />
+    <ProjectReference Include="..\..\src\Memory.Dashboard\Memory.Dashboard.csproj" Aliases="dashboard" />
     <ProjectReference Include="..\..\src\Memory.Infrastructure\Memory.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\Memory.Application\Memory.Application.csproj" />
     <ProjectReference Include="..\..\src\Memory.Domain\Memory.Domain.csproj" />

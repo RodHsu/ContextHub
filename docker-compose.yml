@@ -497,6 +497,10 @@ services:
       Dashboard__BaseUrl: http://mcp-server:8080
       Dashboard__DockerEndpoint: http://dashboard-docker-proxy:2375
       Dashboard__DataProtectionPath: /var/lib/contexthub-dashboard/keys
+      StepUpAuthentication__MfaPolicyRevision: ${MFA_POLICY_REVISION:-wave4b-v1}
+      StepUpAuthentication__WebAuthnRpId: ${WEBAUTHN_RP_ID:-}
+      StepUpAuthentication__WebAuthnRpName: ${WEBAUTHN_RP_NAME:-ContextHub}
+      StepUpAuthentication__WebAuthnOrigins__0: ${WEBAUTHN_ORIGIN:-}
       ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=contexthub;Username=contexthub;Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       Memory__Namespace: contexthub
       Memory__RedisCache__Enabled: ${REDIS_CACHE_ENABLED:-true}

@@ -89,6 +89,8 @@ builder.Services.AddOptions<DashboardOptions>()
     .ValidateOnStart();
 builder.Services.Configure<MemoryOptions>(builder.Configuration.GetSection(MemoryOptions.SectionName));
 builder.Services.AddSingleton<IPasswordHasher<object>, PasswordHasher<object>>();
+builder.Services.Configure<StepUpAuthenticationOptions>(builder.Configuration.GetSection(StepUpAuthenticationOptions.SectionName));
+builder.Services.AddSingleton<IClock, Memory.Application.SystemClock>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents(options =>
@@ -147,6 +149,9 @@ else
             options.UseNpgsql(sp.GetRequiredService<NpgsqlDataSource>(), npgsql => npgsql.UseVector());
         });
         builder.Services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<MemoryDbContext>());
+        builder.Services.AddScoped<IMfaAuthorityCoordinator, MfaAuthorityCoordinator>();
+        builder.Services.AddScoped<IWebAuthnCeremonyVerifier, Fido2WebAuthnCeremonyVerifier>();
+        builder.Services.AddScoped<DashboardPasskeyAuthenticationService>();
         builder.Services.AddScoped<IInstanceSettingsService, DashboardInstanceSettingsService>();
     }
     else
@@ -232,6 +237,7 @@ app.UseAntiforgery();
 app.MapStaticAssets();
 app.MapDashboardFileDownload();
 app.MapDashboardFileUploads();
+app.MapDashboardPasskeyLogin(CreateDashboardSessionAsync);
 
 app.MapGet("/health/live", (HttpContext context, IOptions<DashboardOptions> options) =>
 {
@@ -426,11 +432,14 @@ app.MapRazorComponents<App>()
 
 app.Run();
 
-async Task<IResult> SignInDashboardUserAsync(
+async Task<IResult> SignInDashboardUserAsync(HttpContext context, TenantUser user, string? returnUrl, int sessionTimeoutMinutes = 60)
+    => Results.Redirect(await CreateDashboardSessionAsync(context, user, returnUrl, sessionTimeoutMinutes));
+
+async Task<string> CreateDashboardSessionAsync(
     HttpContext context,
     TenantUser user,
     string? returnUrl,
-    int sessionTimeoutMinutes = 60)
+    int sessionTimeoutMinutes)
 {
     var claims = new[]
     {
@@ -450,7 +459,7 @@ async Task<IResult> SignInDashboardUserAsync(
     });
 
     var normalizedReturnUrl = DashboardRouting.NormalizeReturnUrl(returnUrl);
-    return Results.Redirect(IsDashboardAdmin(user.Role) ? normalizedReturnUrl : NormalizeUserReturnUrl(normalizedReturnUrl));
+    return IsDashboardAdmin(user.Role) ? normalizedReturnUrl : NormalizeUserReturnUrl(normalizedReturnUrl);
 }
 
 async Task<IResult> SignInLegacyAdminAsync(HttpContext context, DashboardAuthenticationSettings settings, string? returnUrl)
@@ -785,7 +794,8 @@ internal static class DashboardRouting
             return "/";
         }
 
-        return returnUrl.StartsWith('/') && !returnUrl.StartsWith("//", StringComparison.Ordinal)
+        return returnUrl.StartsWith('/') && !returnUrl.StartsWith("//", StringComparison.Ordinal) &&
+            !returnUrl.Contains('\\') && !returnUrl.Any(char.IsControl)
             ? returnUrl
             : "/";
     }

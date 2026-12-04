@@ -69,6 +69,15 @@
             </label>
 
             <button class="primary-button login-button" type="submit">登入</button>
+
+            @if (DashboardPasskeyLoginEndpoints.IsAvailable(HttpContext))
+            {
+                <div hidden data-passkey-login>
+                    <button class="ghost-button login-button" type="button" data-passkey-login-button>使用通行金鑰登入</button>
+                    <p role="status" data-passkey-login-status></p>
+                </div>
+                <script type="module" src="@Assets["dashboard-passkey-signin.js"]"></script>
+            }
         </form>
 
         <div class="login-footer">
@@ -80,6 +89,9 @@
 </div>
 
 @code {
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
     [SupplyParameterFromQuery]
     public string? Error { get; set; }
 

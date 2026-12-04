@@ -1,3 +1,5 @@
+extern alias dashboard;
+
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http.Headers;
@@ -13,9 +15,11 @@ using Memory.Application;
 using Memory.Domain;
 using Memory.Infrastructure;
 using Memory.Tests.Shared;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -26,6 +30,240 @@ namespace Memory.IntegrationTests;
 
 public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
+    [DockerRequiredFact]
+    public async Task Dashboard_discoverable_passkey_verifies_owner_and_consumes_challenge_once_in_postgres()
+    {
+        var clock = new MutableClock(DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+        using var factory = CreatePersonalUpgradeFactory(clock);
+        await using var setupScope = factory.Services.CreateAsyncScope();
+        var services = setupScope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var tenant = await db.Tenants.SingleAsync(item => item.Slug == "contract-tests");
+        var actor = await CreateActorAsync(db, tenant);
+        var user = await db.TenantUsers.SingleAsync(item => item.Id == actor.UserId);
+        user.Role = TenantUserRole.Member;
+
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var credential = new WebAuthnCredential
+        {
+            TenantId = tenant.Id,
+            ActorUserId = user.Id,
+            UserHandle = user.Id.ToByteArray(),
+            CredentialId = RandomNumberGenerator.GetBytes(32),
+            PublicKey = new CredentialPublicKey(key, COSE.Algorithm.ES256).GetBytes(),
+            Kind = WebAuthnCredentialKind.Passkey,
+            UserVerificationRequired = true,
+            IsBackupEligible = true,
+            CreatedAt = clock.UtcNow,
+            LastUsedAt = clock.UtcNow.AddDays(-1)
+        };
+        db.WebAuthnCredentials.Add(credential);
+        await db.SaveChangesAsync();
+        var originalLastUse = credential.LastUsedAt;
+
+        var discoverable = await NewChallengeAsync();
+        var options = AssertionOptions.FromJson(discoverable.OptionsJson);
+        options.AllowCredentials.Should().BeEmpty();
+        options.UserVerification.Should().Be(UserVerificationRequirement.Required);
+
+        await RejectAsync(discoverable, BuildSignedAssertionJson(discoverable.OptionsJson, key, credential, 0,
+            userHandle: Guid.NewGuid().ToByteArray()));
+        await RejectAsync(discoverable, BuildSignedAssertionJson(discoverable.OptionsJson, key, credential, 0,
+            includeUserHandle: false));
+        await RejectAsync(discoverable, BuildSignedAssertionJson(discoverable.OptionsJson, key, credential, 0,
+            origin: "https://other.example.test"));
+        await RejectAsync(discoverable, BuildSignedAssertionJson(discoverable.OptionsJson, key, credential, 0,
+            rpId: "other.example.test"));
+
+        var anotherChallenge = await NewChallengeAsync();
+        await RejectAsync(anotherChallenge, BuildSignedAssertionJson(discoverable.OptionsJson, key, credential, 0));
+
+        clock.UtcNow = discoverable.ExpiresAt.AddSeconds(1);
+        await RejectAsync(discoverable, BuildSignedAssertionJson(discoverable.OptionsJson, key, credential, 0));
+
+        var signIn = await NewChallengeAsync();
+        var assertion = BuildSignedAssertionJson(signIn.OptionsJson, key, credential, 0);
+        user.Status = TenantUserStatus.Disabled;
+        await db.SaveChangesAsync();
+        await RejectAsync(signIn, assertion);
+        user.Status = TenantUserStatus.Active;
+        credential.State = MfaFactorState.Revoked;
+        credential.RemovedAt = clock.UtcNow;
+        await db.SaveChangesAsync();
+        await RejectAsync(signIn, assertion);
+        credential.State = MfaFactorState.Active;
+        credential.RemovedAt = null;
+        await db.SaveChangesAsync();
+
+        var ceremonies = db.WebAuthnCeremonies.AsNoTracking().Where(item => item.ActorUserId == user.Id && item.State == WebAuthnCeremonyState.Used);
+        var successfulAudits = db.MfaSecurityEvents.AsNoTracking().Where(item => item.TenantId == tenant.Id &&
+            item.ActorUserId == user.Id && item.FactorId == credential.Id && item.Action == MfaSecurityAction.WebAuthnAuthenticated && item.Succeeded);
+        var stepUpProofs = db.StepUpAssertions.AsNoTracking().Where(item => item.ActorUserId == user.Id);
+        (await db.WebAuthnCredentials.AsNoTracking().SingleAsync(item => item.Id == credential.Id)).LastUsedAt.Should().Be(originalLastUse);
+        (await ceremonies.AnyAsync()).Should().BeFalse();
+        (await successfulAudits.AnyAsync()).Should().BeFalse();
+        (await stepUpProofs.AnyAsync()).Should().BeFalse();
+
+        // The signed authenticator counter stays at zero, so it cannot serve as replay protection.
+        var results = await Task.WhenAll(AuthenticateAsync(signIn, assertion), AuthenticateAsync(signIn, assertion));
+        var authenticated = results.OfType<TenantUser>().Should().ContainSingle().Which;
+        authenticated.Id.Should().Be(user.Id);
+        authenticated.TenantId.Should().Be(tenant.Id);
+        await RejectAsync(signIn, assertion);
+
+        var ceremony = await ceremonies.SingleAsync();
+        ceremony.Id.Should().Be(signIn.Id);
+        ceremony.TenantId.Should().Be(tenant.Id);
+        ceremony.Kind.Should().Be(WebAuthnCeremonyKind.Authentication);
+        ceremony.UsedAt.Should().Be(clock.UtcNow);
+        var audit = await successfulAudits.SingleAsync();
+        audit.AuthenticationMethod.Should().Be(AuthenticationMethod.Passkey);
+        var persisted = await db.WebAuthnCredentials.AsNoTracking().SingleAsync(item => item.Id == credential.Id);
+        persisted.SignCount.Should().Be(0);
+        persisted.LastUsedAt.Should().Be(clock.UtcNow);
+        (await stepUpProofs.AnyAsync()).Should().BeFalse();
+
+        async Task<DashboardPasskeyChallenge> NewChallengeAsync()
+        {
+            await using var scope = factory.Services.CreateAsyncScope();
+            var requestServices = scope.ServiceProvider;
+            var issuedAt = clock.UtcNow;
+            var ttl = requestServices.GetRequiredService<IOptions<StepUpAuthenticationOptions>>().Value.NormalizedWebAuthnChallengeTtl;
+            return new DashboardPasskeyChallenge(Guid.NewGuid(), CreateService(requestServices).CreateOptions(), issuedAt, issuedAt.Add(ttl));
+        }
+
+        async Task<TenantUser?> AuthenticateAsync(DashboardPasskeyChallenge challenge, string signedAssertion)
+        {
+            await using var scope = factory.Services.CreateAsyncScope();
+            return await CreateService(scope.ServiceProvider).AuthenticateAsync(challenge, signedAssertion, default);
+        }
+
+        async Task RejectAsync(DashboardPasskeyChallenge challenge, string signedAssertion)
+            => (await AuthenticateAsync(challenge, signedAssertion)).Should().BeNull();
+
+        static DashboardPasskeyAuthenticationService CreateService(IServiceProvider services) => new(
+            services.GetRequiredService<IApplicationDbContext>(),
+            services.GetRequiredService<IWebAuthnCeremonyVerifier>(),
+            services.GetRequiredService<IMfaAuthorityCoordinator>(),
+            services.GetRequiredService<IClock>());
+    }
+
+    [DockerRequiredFact]
+    public async Task Dashboard_passkey_http_binds_browser_state_and_issues_the_existing_member_session()
+    {
+        const string origin = "https://example.test";
+        const string optionsPath = "/account/login/passkey/options";
+        const string completePath = "/account/login/passkey/complete";
+        var clock = new MutableClock(DateTimeOffset.UtcNow);
+        await using var scope = environment.GetFactory().Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var user = await CreateDashboardMemberAsync(scope.ServiceProvider, Convert.ToHexString(RandomNumberGenerator.GetBytes(24)));
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var passkey = new WebAuthnCredential
+        {
+            TenantId = user.TenantId,
+            ActorUserId = user.Id,
+            UserHandle = user.Id.ToByteArray(),
+            CredentialId = RandomNumberGenerator.GetBytes(32),
+            PublicKey = new CredentialPublicKey(key, COSE.Algorithm.ES256).GetBytes(),
+            Kind = WebAuthnCredentialKind.Passkey,
+            UserVerificationRequired = true,
+            IsBackupEligible = true,
+            CreatedAt = clock.UtcNow
+        };
+        db.WebAuthnCredentials.Add(passkey);
+        await db.SaveChangesAsync();
+
+        using var dashboardFactory = new WebApplicationFactory<dashboard::Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Testing");
+            builder.UseSolutionRelativeContentRoot("src/Memory.Dashboard", "ContextHub.slnx");
+            builder.UseSetting("ConnectionStrings:Postgres", environment.PostgresConnectionString);
+            builder.ConfigureServices(services =>
+            {
+                services.PostConfigure<StepUpAuthenticationOptions>(options =>
+                {
+                    options.WebAuthnRpId = "example.test";
+                    options.WebAuthnOrigins = [origin];
+                });
+                services.RemoveAll<IClock>();
+                services.AddSingleton<IClock>(clock);
+                services.AddDataProtection().UseEphemeralDataProtectionProvider();
+            });
+        });
+        using var browser = CreateBrowser(origin);
+        using var otherBrowser = CreateBrowser(origin);
+        using var wrongHost = CreateBrowser("https://other.example.test");
+
+        var token = await ReadFormTokenAsync(browser, expectPasskey: true);
+        var otherToken = await ReadFormTokenAsync(otherBrowser, expectPasskey: true);
+        var wrongHostToken = await ReadFormTokenAsync(wrongHost, expectPasskey: false);
+        using var invalidHost = await PostAsync(wrongHost, optionsPath, new { ReturnUrl = "/memories" }, wrongHostToken);
+        AssertStatus(invalidHost, HttpStatusCode.Forbidden);
+        using var missingToken = await PostAsync(browser, optionsPath, new { ReturnUrl = "/memories" }, null);
+        AssertStatus(missingToken, HttpStatusCode.BadRequest);
+        using var fakeOrigin = await PostAsync(browser, optionsPath, new { ReturnUrl = "/memories" }, token, "https://evil.example.test");
+        AssertStatus(fakeOrigin, HttpStatusCode.BadRequest);
+        using var started = await PostAsync(browser, optionsPath, new { ReturnUrl = "/settings" }, token);
+        AssertStatus(started, HttpStatusCode.OK);
+        Assert.True(started.Headers.CacheControl?.NoStore);
+        var issuedCookie = started.Headers.GetValues("Set-Cookie").Single(value => value.StartsWith("__Host-ContextHub.Passkey=", StringComparison.Ordinal));
+        Assert.Contains("path=/", issuedCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("secure", issuedCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("httponly", issuedCookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("samesite=strict", issuedCookie, StringComparison.OrdinalIgnoreCase);
+        using var start = JsonDocument.Parse(await started.Content.ReadAsStringAsync());
+        var ceremonyId = start.RootElement.GetProperty("ceremonyId").GetGuid();
+        var options = start.RootElement.GetProperty("options");
+        using var assertion = JsonDocument.Parse(BuildSignedAssertionJson(options.GetRawText(), key, passkey, 0));
+        var body = new { CeremonyId = ceremonyId, Credential = assertion.RootElement };
+        using var noCookie = await PostAsync(otherBrowser, completePath, body, otherToken);
+        AssertStatus(noCookie, HttpStatusCode.Unauthorized);
+        using var otherCeremony = await PostAsync(otherBrowser, optionsPath, new { ReturnUrl = "/memories" }, otherToken);
+        AssertStatus(otherCeremony, HttpStatusCode.OK);
+        using var wrongCookie = await PostAsync(otherBrowser, completePath, body, otherToken);
+        AssertStatus(wrongCookie, HttpStatusCode.Unauthorized);
+
+        using var signedIn = await PostAsync(browser, completePath, body, token);
+        AssertStatus(signedIn, HttpStatusCode.OK);
+        Assert.True(signedIn.Headers.CacheControl?.NoStore);
+        Assert.Contains(signedIn.Headers.GetValues("Set-Cookie"), value => value.StartsWith("contexthub.dashboard=", StringComparison.Ordinal));
+        using var signInBody = JsonDocument.Parse(await signedIn.Content.ReadAsStringAsync());
+        Assert.Equal("/memories", signInBody.RootElement.GetProperty("returnUrl").GetString());
+        using var session = await browser.GetAsync("/account/session/refresh");
+        AssertStatus(session, HttpStatusCode.NoContent);
+        using var memberBoundary = await browser.GetAsync("/settings");
+        AssertStatus(memberBoundary, HttpStatusCode.Redirect);
+        Assert.Equal("/forbidden", memberBoundary.Headers.Location?.OriginalString);
+        (await db.StepUpAssertions.AnyAsync(item => item.ActorUserId == user.Id)).Should().BeFalse();
+        (await db.WebAuthnCeremonies.CountAsync(item => item.Id == ceremonyId && item.State == WebAuthnCeremonyState.Used)).Should().Be(1);
+
+        HttpClient CreateBrowser(string address) => dashboardFactory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri(address),
+            AllowAutoRedirect = false
+        });
+
+        static async Task<string> ReadFormTokenAsync(HttpClient client, bool expectPasskey)
+        {
+            using var page = await client.GetAsync("/login");
+            AssertStatus(page, HttpStatusCode.OK);
+            var html = await page.Content.ReadAsStringAsync();
+            Assert.Equal(expectPasskey, html.Contains("data-passkey-login-button", StringComparison.Ordinal));
+            var match = System.Text.RegularExpressions.Regex.Match(html, """name="__RequestVerificationToken"[^>]*value="([^"]+)""");
+            Assert.True(match.Success);
+            return WebUtility.HtmlDecode(match.Groups[1].Value);
+        }
+
+        static async Task<HttpResponseMessage> PostAsync(HttpClient client, string path, object body, string? token, string? requestOrigin = null)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
+            request.Headers.Add("Origin", requestOrigin ?? client.BaseAddress!.GetLeftPart(UriPartial.Authority));
+            if (token is not null) request.Headers.Add("RequestVerificationToken", token);
+            return await client.SendAsync(request);
+        }
+    }
+
     [DockerRequiredFact]
     public async Task Personal_recovery_code_rotation_requires_same_cookie_webauthn_and_invalidates_old_codes_once()
     {
@@ -1293,12 +1531,13 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
         return JsonSerializer.Serialize(response, new JsonSerializerOptions(JsonSerializerDefaults.Web));
     }
 
-    private static string BuildSignedAssertionJson(string optionsJson, ECDsa key, WebAuthnCredential credential, uint counter)
+    private static string BuildSignedAssertionJson(string optionsJson, ECDsa key, WebAuthnCredential credential, uint counter,
+        string origin = "https://example.test", string rpId = "example.test", byte[]? userHandle = null, bool includeUserHandle = true)
     {
         var options = AssertionOptions.FromJson(optionsJson);
         var challenge = Base64Url(options.Challenge);
-        var clientData = JsonSerializer.SerializeToUtf8Bytes(new { type = "webauthn.get", challenge, origin = "https://example.test" });
-        var rpIdHash = SHA256.HashData(Encoding.UTF8.GetBytes("example.test"));
+        var clientData = JsonSerializer.SerializeToUtf8Bytes(new { type = "webauthn.get", challenge, origin });
+        var rpIdHash = SHA256.HashData(Encoding.UTF8.GetBytes(rpId));
         var flags = AuthenticatorFlags.UP | AuthenticatorFlags.UV | AuthenticatorFlags.BE;
         var authData = new AuthenticatorData(rpIdHash, flags, counter, null).ToByteArray();
         var signedData = authData.Concat(SHA256.HashData(clientData)).ToArray();
@@ -1312,10 +1551,13 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
                 AuthenticatorData = authData,
                 ClientDataJson = clientData,
                 Signature = key.SignData(signedData, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence),
-                UserHandle = credential.UserHandle
+                UserHandle = includeUserHandle ? userHandle ?? credential.UserHandle : null
             }
         };
-        return JsonSerializer.Serialize(response, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        return JsonSerializer.Serialize(response, new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+        });
 
         static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     }
