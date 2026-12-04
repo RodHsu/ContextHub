@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Data;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -184,6 +185,7 @@ public sealed class ManagedTransferService(
     private const int TagBytes = 16;
     private const int DekBytes = 32;
     private const int CompletionChunkPageSize = 64;
+    private static readonly TimeSpan CompletionLockPollInterval = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan DownloadAdmissionTimeout = TimeSpan.FromSeconds(15);
 
     public async Task<ManagedTransferSessionResult> CreateUploadAsync(CreateManagedUploadRequest request, CancellationToken cancellationToken)
@@ -440,35 +442,70 @@ public sealed class ManagedTransferService(
         }
     }
 
-    public Task<ManagedTransferMutationResult> CompleteUploadAsync(Guid sessionId, string capability, long expectedRevision, string requestId, CancellationToken cancellationToken)
-        => dbContext.ExecuteInTransactionAsync(async transactionToken =>
+    public async Task<ManagedTransferMutationResult> CompleteUploadAsync(
+        Guid sessionId, string capability, long expectedRevision, string requestId, CancellationToken cancellationToken)
+    {
+        var lockKey = SessionLockKey(sessionId);
+        var started = TimeProvider.System.GetTimestamp();
+        while (true)
         {
-            await dbContext.AcquireTransactionLockAsync(SessionLockKey(sessionId), transactionToken);
-            var session = await LoadSessionAsync(sessionId, capability, ManagedTransferOperation.Upload, null,
-                transactionToken, includeChunks: false, track: false);
-            var recorded = await FindUploadOperationAsync(session, requestId, expectedRevision, transactionToken);
-            var requestHash = HashRequest("complete", session.Id.ToString("D"), expectedRevision.ToString());
-            if (recorded is not null) return ReplayUploadOperation(session, recorded, expectedRevision, requestHash);
-            var writable = await LoadWritableUploadAsync(session, transactionToken);
-            var managedObject = session.ManagedObject!;
-            if (session.UsedBytes != managedObject.PlaintextLength ||
-                await dbContext.ManagedObjectChunks.CountAsync(chunk => chunk.ManagedObjectId == managedObject.Id, transactionToken) != managedObject.ChunkCount)
-            {
-                throw new InvalidOperationException("Managed upload is incomplete.");
-            }
+            var result = await TryCompleteUploadAsync(lockKey, sessionId, capability, expectedRevision, requestId, cancellationToken);
+            if (result is not null) return result;
 
-            writable.ManagedObject!.PlaintextSha256 = await ComputePlaintextHashAsync(managedObject, transactionToken);
-            writable.ManagedObject.State = ManagedObjectState.Ready;
-            writable.ManagedObject.UpdatedAt = clock.UtcNow;
-            writable.State = ManagedTransferSessionState.Completed;
-            writable.Revision++;
-            writable.UpdatedAt = clock.UtcNow;
-            var operation = NewOperation(requestId, requestHash, 0);
-            operation.SessionId = session.Id;
-            await dbContext.ManagedTransferOperationRecords.AddAsync(operation, transactionToken);
-            await dbContext.SaveChangesAsync(transactionToken);
-            return new ManagedTransferMutationResult(session.Id, writable.Revision, 0, false);
-        }, cancellationToken);
+            // Another caller may still be hashing a large object. Wait outside the transaction
+            // so the retry does not hold a connection or run into the SQL command timeout.
+            var remaining = options.Value.NormalizedSessionTtl - TimeProvider.System.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero) throw new TimeoutException("Managed upload completion lock timed out.");
+
+            await Task.Delay(remaining < CompletionLockPollInterval ? remaining : CompletionLockPollInterval, cancellationToken);
+        }
+    }
+
+    private async Task<ManagedTransferMutationResult?> TryCompleteUploadAsync(
+        string lockKey, Guid sessionId, string capability, long expectedRevision, string requestId, CancellationToken cancellationToken)
+    {
+        await using var transaction = await dbContext.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        if (!transaction.OwnsTransaction)
+        {
+            await dbContext.AcquireTransactionLockAsync(lockKey, cancellationToken);
+            return await CompleteLockedUploadAsync(sessionId, capability, expectedRevision, requestId, cancellationToken);
+        }
+
+        var result = await dbContext.TryAcquireTransactionLockAsync(lockKey, cancellationToken)
+            ? await CompleteLockedUploadAsync(sessionId, capability, expectedRevision, requestId, cancellationToken)
+            : null;
+        await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    private async Task<ManagedTransferMutationResult> CompleteLockedUploadAsync(
+        Guid sessionId, string capability, long expectedRevision, string requestId, CancellationToken cancellationToken)
+    {
+        var session = await LoadSessionAsync(sessionId, capability, ManagedTransferOperation.Upload, null,
+            cancellationToken, includeChunks: false, track: false);
+        var recorded = await FindUploadOperationAsync(session, requestId, expectedRevision, cancellationToken);
+        var requestHash = HashRequest("complete", session.Id.ToString("D"), expectedRevision.ToString());
+        if (recorded is not null) return ReplayUploadOperation(session, recorded, expectedRevision, requestHash);
+        var writable = await LoadWritableUploadAsync(session, cancellationToken);
+        var managedObject = session.ManagedObject!;
+        if (session.UsedBytes != managedObject.PlaintextLength ||
+            await dbContext.ManagedObjectChunks.CountAsync(chunk => chunk.ManagedObjectId == managedObject.Id, cancellationToken) != managedObject.ChunkCount)
+        {
+            throw new InvalidOperationException("Managed upload is incomplete.");
+        }
+
+        writable.ManagedObject!.PlaintextSha256 = await ComputePlaintextHashAsync(managedObject, cancellationToken);
+        writable.ManagedObject.State = ManagedObjectState.Ready;
+        writable.ManagedObject.UpdatedAt = clock.UtcNow;
+        writable.State = ManagedTransferSessionState.Completed;
+        writable.Revision++;
+        writable.UpdatedAt = clock.UtcNow;
+        var operation = NewOperation(requestId, requestHash, 0);
+        operation.SessionId = session.Id;
+        await dbContext.ManagedTransferOperationRecords.AddAsync(operation, cancellationToken);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return new ManagedTransferMutationResult(session.Id, writable.Revision, 0, false);
+    }
 
     private async Task<ManagedTransferSession> LoadWritableUploadAsync(ManagedTransferSession snapshot, CancellationToken ct)
     {
