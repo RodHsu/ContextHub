@@ -575,67 +575,51 @@
         return Task.CompletedTask;
     }
 
-    private async Task LoadAsync()
-    {
-        _monitoring = await ApiClient.GetMonitoringAsync(_cts.Token);
-        _loadError = null;
-    }
-
     private async Task RefreshAsync()
     {
+        if (_loading || _cts.IsCancellationRequested) return;
+
+        var cancellationToken = _cts.Token;
         _loading = true;
-        await InvokeAsync(StateHasChanged);
+        StateHasChanged();
         try
         {
-            await LoadAsync();
+            var monitoring = await ApiClient.GetMonitoringAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            _monitoring = monitoring;
+            _loadError = null;
             _lastUpdatedAt = DateTimeOffset.UtcNow;
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError("狀態監控", ex, _monitoring is not null);
+            if (!cancellationToken.IsCancellationRequested)
+                _loadError = DashboardUiErrorFormatter.BuildLoadError("狀態監控", ex, _monitoring is not null);
         }
         finally
         {
             _loading = false;
+            if (!cancellationToken.IsCancellationRequested) StateHasChanged();
         }
     }
 
-    private Task PollAsync(int intervalSeconds)
+    private async Task PollAsync(int intervalSeconds)
     {
-        if (intervalSeconds <= 0)
+        if (intervalSeconds <= 0) return;
+
+        var cancellationToken = _cts.Token;
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(intervalSeconds));
+        try
         {
-            return Task.CompletedTask;
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+                await InvokeAsync(RefreshAsync);
         }
-
-        return Task.Run(async () =>
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(intervalSeconds));
-            try
-            {
-                while (await timer.WaitForNextTickAsync(_cts.Token))
-                {
-                    try
-                    {
-                        await RefreshAsync();
-                    }
-                    catch (OperationCanceledException) when (_cts.IsCancellationRequested)
-                    {
-                    }
-                    catch (Exception ex)
-                    {
-                        _loadError = DashboardUiErrorFormatter.BuildLoadError("狀態監控", ex, _monitoring is not null);
-                    }
-
-                    await InvokeAsync(StateHasChanged);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-            }
-        });
+        }
     }
 
     private static string StatusClass(string status)

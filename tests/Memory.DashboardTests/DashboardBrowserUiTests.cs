@@ -4793,6 +4793,7 @@ internal sealed record DashboardTheme(string Name, string PreferenceValue)
 
 public sealed partial class DashboardBrowserFixture : IAsyncLifetime
 {
+    private readonly Uri? _apiBaseUri;
     private IPlaywright? _playwright;
     private IBrowser? _browser;
     private Process? _process;
@@ -4805,6 +4806,14 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
 
     public DashboardBrowserFixture()
     {
+    }
+
+    internal DashboardBrowserFixture(Uri apiBaseUri)
+    {
+        ArgumentNullException.ThrowIfNull(apiBaseUri);
+        if (!apiBaseUri.IsAbsoluteUri || apiBaseUri.Scheme != Uri.UriSchemeHttp || !apiBaseUri.IsLoopback)
+            throw new ArgumentException("Browser test API must use loopback HTTP.", nameof(apiBaseUri));
+        _apiBaseUri = apiBaseUri;
     }
 
     internal DashboardBrowserFixture(Process ownedProcess)
@@ -5115,9 +5124,11 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
         var diagnostics = _currentStartupDiagnostics;
 
         startInfo.Environment["ASPNETCORE_ENVIRONMENT"] = "Testing";
-        startInfo.Environment["Dashboard__UseBrowserTestDoubles"] = "true";
+        startInfo.Environment["Dashboard__UseBrowserTestDoubles"] = _apiBaseUri is null ? "true" : "false";
         startInfo.Environment["ContextHub__InstanceId"] = "browser-test-instance";
-        startInfo.Environment["Dashboard__BaseUrl"] = "http://fake-context-hub";
+        startInfo.Environment["Dashboard__BaseUrl"] = _apiBaseUri?.AbsoluteUri ?? "http://fake-context-hub";
+        if (_apiBaseUri is not null)
+            startInfo.Environment["ConnectionStrings__Postgres"] = string.Empty;
         startInfo.Environment["Dashboard__ApiToken"] = "browser-test-dashboard-token";
         startInfo.Environment["Dashboard__AdminUsername"] = "admin";
         startInfo.Environment["Dashboard__AdminPasswordHash"] = "AQAAAAIAAYagAAAAEIbguUQEApMQehlC51gjy+uGulsE4ahRI7UtbdAlSsGMynNrNM3J3KfsJL+3IuBUxQ==";
