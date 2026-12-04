@@ -8,15 +8,6 @@ internal sealed record ScheduledGovernanceDispatchWindow(DateTimeOffset PlannedA
     internal DateTimeOffset NextTriggerAt => PlannedAt.AddMinutes(10);
 }
 
-// The isolated runner supplies metadata admitted by review. This adapter is not registered
-// on the public Scheduled surface and does not authorize or construct a review plan.
-internal sealed record ScheduledGovernanceReviewedInsight(
-    string RunId, Guid InsightId, ConversationInsightSemanticEvidence Evidence, string RequestHash)
-{
-    internal ScheduledGovernanceInsightEffect Effect =>
-        new(Evidence.ProjectId, InsightId, Evidence.MemoryId, Evidence.InsightUpdatedAt, RequestHash);
-}
-
 internal sealed record ScheduledGovernancePreparedDispatch(
     ScheduledGovernanceReviewedInsight Review, ScheduledGovernancePreparedInsight Prepared);
 
@@ -26,14 +17,14 @@ internal sealed record ScheduledGovernanceDispatchResult(
 internal sealed class ScheduledGovernanceClaimedInsightDispatch(
     MemoryDbContext dbContext, IRequestActorAccessor actorAccessor,
     IConversationAutomationService conversation, ScheduledGovernanceResourceClaimStore claims,
-    ScheduledGovernanceClaimedInsightReader reader)
+    ScheduledGovernanceClaimedInsightReader reader, IGovernanceRunReceiptService receipts)
 {
     internal async Task<ScheduledGovernancePreparedDispatch?> TryPrepareAsync(
         ScheduledGovernanceReviewedInsight review, ScheduledGovernanceDispatchWindow window, Guid workerId,
         Func<ConversationInsightResult, CancellationToken, Task<ConversationInsightSemanticEvidence?>> prepare,
         CancellationToken cancellationToken)
     {
-        RequireAuthorizedActor(review);
+        var actor = RequireAuthorizedActor(review);
         if (window.CompletionDeadline <= window.PlannedAt)
             throw new ArgumentException("The completion deadline must follow the planned trigger.", nameof(window));
 
@@ -44,8 +35,12 @@ internal sealed class ScheduledGovernanceClaimedInsightDispatch(
 
         var prepared = await reader.PrepareForWriteAsync(claimed, window.NextTriggerAt, async (insight, token) =>
         {
-            if (insight.UpdatedAt != review.Evidence.InsightUpdatedAt)
-                return null;
+            await using (await review.AcquireCurrentDecisionAsync(receipts, token))
+            {
+                if (insight.UpdatedAt != review.Evidence.InsightUpdatedAt ||
+                    !await review.MatchesClaimedEvidenceAsync(dbContext, actor, TimeProvider.System.GetUtcNow(), token))
+                    return null;
+            }
 
             var evidence = await prepare(insight, token);
             return evidence == review.Evidence ? evidence : null;
@@ -63,7 +58,9 @@ internal sealed class ScheduledGovernanceClaimedInsightDispatch(
 
         try
         {
-            var commit = new ScheduledGovernanceClaimedInsightCommit(dbContext, claims, lease.Owner, dispatch.Review.Effect, lease);
+            await using var decision = await dispatch.Review.AcquireCurrentDecisionAsync(receipts, cancellationToken);
+            var commit = new ScheduledGovernanceClaimedInsightCommit(
+                dbContext, claims, lease.Owner, Effect(dispatch.Review), lease, dispatch.Review);
             var outcome = await conversation.SkipClaimedInsightWithEvidenceAsync(
                 new ConversationInsightGovernanceRequest(dispatch.Review.InsightId, dispatch.Review.RunId,
                     "Resolved against the reviewed durable evidence."),
@@ -78,12 +75,13 @@ internal sealed class ScheduledGovernanceClaimedInsightDispatch(
         }
     }
 
-    internal Task<ScheduledGovernanceClaimReceipt?> FindReceiptAsync(
+    internal async Task<ScheduledGovernanceClaimReceipt?> FindReceiptAsync(
         ScheduledGovernanceReviewedInsight review, Guid workerId, CancellationToken cancellationToken)
     {
         var actor = RequireAuthorizedActor(review);
-        return claims.FindInsightReceiptAsync(new(actor.TenantId!.Value, actor.UserId!.Value, workerId, review.RunId),
-            review.Effect, cancellationToken);
+        await review.EnsureWriteGrantAsync(dbContext, cancellationToken);
+        return await claims.FindInsightReceiptAsync(new(actor.TenantId!.Value, actor.UserId!.Value, workerId, review.RunId),
+            Effect(review), cancellationToken);
     }
 
     private ContextHubRequestActor RequireAuthorizedActor(ScheduledGovernanceReviewedInsight review)
@@ -92,15 +90,14 @@ internal sealed class ScheduledGovernanceClaimedInsightDispatch(
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.ScheduledGovernance);
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryWrite);
-        if (review.InsightId == Guid.Empty || review.Evidence.MemoryId == Guid.Empty ||
-            review.Evidence.InsightUpdatedAt.UtcTicks <= 0 || review.RequestHash is not { Length: 64 } ||
-            !review.RequestHash.All(char.IsAsciiHexDigitLower) || string.IsNullOrWhiteSpace(review.RunId) ||
-            review.RunId.Length > 128 || review.RunId != review.RunId.Trim() ||
-            string.IsNullOrWhiteSpace(review.Evidence.ProjectId) ||
-            review.Evidence.ProjectId.Trim() == ProjectContext.AllProjectIdsSentinel)
-            throw new ArgumentException("An exact reviewed effect and scheduled run are required.", nameof(review));
+        if (!actor.IsAdmin || actor.TenantId != review.TenantId || actor.UserId != review.UserId)
+            throw new UnauthorizedAccessException("The reviewed Insight belongs to a different scheduled governance actor.");
 
         ActorAuthorization.EnsureProjectAllowed(actor, ProjectContext.Normalize(review.Evidence.ProjectId), write: true);
         return actor;
     }
+
+    private static ScheduledGovernanceInsightEffect Effect(ScheduledGovernanceReviewedInsight review) =>
+        new(review.Evidence.ProjectId, review.InsightId, review.Evidence.MemoryId, review.Evidence.InsightUpdatedAt,
+            review.RequestHash);
 }

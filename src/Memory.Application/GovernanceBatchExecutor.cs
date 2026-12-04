@@ -233,8 +233,7 @@ public sealed class GovernanceBatchExecutor(
         var suppliedSnapshotToken = request.SnapshotToken?.Trim() ?? string.Empty;
         if (!string.IsNullOrEmpty(suppliedSnapshotToken))
         {
-            var suppliedRequestJson = JsonSerializer.Serialize(
-                Canonicalize(request, suppliedSnapshotToken, projectIds), JsonOptions);
+            var suppliedRequestJson = CanonicalRequestJson(request, suppliedSnapshotToken, projectIds);
             var suppliedRequestHash = Hash(suppliedRequestJson);
             var suppliedLogicalRunIds = await dbContext.GovernanceBatchRuns.AsNoTracking()
                 .Where(x => x.TenantId == tenantId &&
@@ -337,8 +336,7 @@ public sealed class GovernanceBatchExecutor(
                 "Governance batch snapshot has expired; perform a fresh review.");
         }
 
-        var canonicalRequest = Canonicalize(request, snapshotToken, projectIds);
-        var requestJson = JsonSerializer.Serialize(canonicalRequest, JsonOptions);
+        var requestJson = CanonicalRequestJson(request, snapshotToken, projectIds);
         var requestHash = Hash(requestJson);
         var prior = await dbContext.GovernanceBatchExecutions.AsNoTracking()
             .FirstOrDefaultAsync(x => x.GovernanceBatchRunId == run.Id && x.RequestHash == requestHash, cancellationToken);
@@ -2082,7 +2080,7 @@ public sealed class GovernanceBatchExecutor(
         return result.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    private static void EnsureExplicitScopeMatchesSnapshot(
+    internal static void EnsureExplicitScopeMatchesSnapshot(
         IReadOnlyList<string>? requested,
         IReadOnlyList<string> snapshotExecutionProjectIds)
     {
@@ -2161,6 +2159,14 @@ public sealed class GovernanceBatchExecutor(
                 "ExecutionMode is invalid.");
         }
     }
+
+    internal static string CanonicalRequestHash(
+        GovernanceBatchExecuteRequest request, string snapshotToken, IReadOnlyList<string> projectIds) =>
+        Hash(CanonicalRequestJson(request, snapshotToken, projectIds));
+
+    private static string CanonicalRequestJson(
+        GovernanceBatchExecuteRequest request, string snapshotToken, IReadOnlyList<string> projectIds) =>
+        JsonSerializer.Serialize(Canonicalize(request, snapshotToken, projectIds), JsonOptions);
 
     private static object Canonicalize(GovernanceBatchExecuteRequest request, string snapshotToken, IReadOnlyList<string> projectIds)
         => new

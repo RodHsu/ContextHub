@@ -7,7 +7,8 @@ namespace Memory.Infrastructure;
 internal sealed class ScheduledGovernanceClaimedInsightCommit(
     MemoryDbContext dbContext, ScheduledGovernanceResourceClaimStore store,
     ScheduledGovernanceClaimOwner owner, ScheduledGovernanceInsightEffect effect,
-    ScheduledGovernanceResourceLease? lease = null) : IScheduledGovernanceInsightCommit
+    ScheduledGovernanceResourceLease? lease = null,
+    ScheduledGovernanceReviewedInsight? review = null) : IScheduledGovernanceInsightCommit
 {
     internal ScheduledGovernanceClaimReceipt? Receipt { get; private set; }
 
@@ -30,6 +31,9 @@ internal sealed class ScheduledGovernanceClaimedInsightCommit(
         if (lease is null || lease.Owner != owner ||
             !MatchesEffect(actor, runId, insightId, projectId, reviewedUpdatedAt, evidenceMemoryId))
             return false;
+
+        if (review is not null)
+            await review.EnsureWriteGrantAsync(dbContext, cancellationToken);
 
         Receipt = await store.TryCompleteInsightAsync(GetTransaction(), lease, effect, async token =>
         {
