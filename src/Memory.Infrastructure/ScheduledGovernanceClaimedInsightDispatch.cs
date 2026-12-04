@@ -118,6 +118,21 @@ internal sealed class ScheduledGovernanceClaimedInsightDispatch(
             new(actor.TenantId!.Value, actor.UserId!.Value, workerId, review.RunId), Effect(review), cancellationToken);
     }
 
+    internal async Task<bool> WasResolvedManuallyAsync(ScheduledGovernanceReviewedInsight review, CancellationToken cancellationToken)
+    {
+        var actor = RequireAuthorizedActor(review);
+        await using var decision = await review.AcquireCurrentDecisionAsync(receipts, cancellationToken);
+        await using var snapshot = await dbContext.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        await review.EnsureWriteGrantAsync(dbContext, cancellationToken);
+        var pending = await claims.ReadPendingInsightsAsync((NpgsqlTransaction)snapshot.GetDbTransaction(),
+            actor.TenantId!.Value, actor.UserId!.Value, review.Evidence.ProjectId, cancellationToken, review.InsightId);
+        if (pending.Count != 1 || pending[0].ReviewedUpdatedAt != review.Evidence.InsightUpdatedAt)
+            return false;
+        var closed = await adjudication.ReadVerifiedDeferredClosuresAsync(review.Evidence.ProjectId,
+            new Dictionary<Guid, DateTimeOffset> { [review.InsightId] = pending[0].ReviewedUpdatedAt }, cancellationToken);
+        return closed.Contains(review.InsightId);
+    }
+
     internal async Task<IReadOnlyList<ScheduledGovernancePendingInsight>> ReadPendingInsightsAsync(
         string projectId, CancellationToken cancellationToken)
     {

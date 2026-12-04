@@ -1337,6 +1337,10 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
         if (useResourceClaim)
         {
             var reviewed = fresh.GovernancePlan.Single(item => item.AuthorityResourceId == insight.Id);
+            var visibleState = fresh.GovernedExceptionStates.Single(state => state.Key == $"insight:{insight.Id:D}");
+            visibleState.EvidenceFingerprint.Should().Be(reviewed.SemanticEvidenceHash);
+            visibleState.ScheduledBindingFingerprint.Should().NotBeNullOrWhiteSpace();
+            JsonSerializer.Serialize(visibleState).Should().NotContain("ScheduledBindingFingerprint");
             using var dispatchTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var ct = dispatchTimeout.Token;
             var reviewBinding = CreateReviewBinding(services);
@@ -1347,6 +1351,8 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             reviewedEvidence.InsightUpdatedAt.Should().Be(before.UpdatedAt);
             (await reviewBinding.TryBindAsync(request, reviewed with { SemanticEvidenceHash = new string('0', 64) }, ct))
                 .Should().BeNull("an alternate fingerprint is not the saved review proof");
+            (await reviewBinding.TryBindAsync(request, reviewed with { RelatedResourceIds = [Guid.NewGuid()] }, ct))
+                .Should().BeNull("the saved proof also binds the related Memory identity");
             var unrelatedSnapshot = () => reviewBinding.TryBindAsync(request with { SnapshotToken = "wrong-snapshot" }, reviewed, ct);
             (await unrelatedSnapshot.Should().ThrowAsync<GovernanceBatchException>())
                 .Which.Code.Should().Be(GovernanceBatchErrorCode.CursorSnapshotMismatch);
@@ -1416,7 +1422,7 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             {
                 ItemKey = FormattableString.Invariant($"insight:{driftPair.InsightId:N}:{revisedAt.UtcTicks}")
             }, ct);
-            altered.Should().NotBeNull("the old opaque digest is unchanged until authoritative verification");
+            altered.Should().BeNull("the saved proof binds the exact reviewed source version");
             await using var nextScope = environment.GetFactory().Services.CreateAsyncScope();
             var nextServices = nextScope.ServiceProvider;
             var nextDb = nextServices.GetRequiredService<MemoryDbContext>();
@@ -1447,8 +1453,6 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             var abandonment = window with { CompletionDeadline = boundary.AddSeconds(4) };
             (await dispatcher.TryPrepareAsync(staleReview, window, owner.WorkerId, UnexpectedRead, ct))
                 .Should().BeNull("the previously reviewed version no longer matches");
-            (await dispatcher.TryPrepareAsync(altered!, window, owner.WorkerId, UnexpectedRead, ct))
-                .Should().BeNull("replacing the item version while keeping the old digest cannot expose the new content");
             var pendingStaleBatch = await new ScheduledGovernanceClaimedInsightBatch(reviewBinding, dispatcher)
                 .ExecuteAsync(request, [previousItem], window, owner.WorkerId, ct);
             pendingStaleBatch.Should().ContainSingle().Which.Should().Be(
@@ -1643,6 +1647,42 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
                 parsed.RootElement.GetProperty("governanceRunId").GetString().Should().Be(accepted.RunId);
             }
 
+            var manualPair = await AddDeferredPairAsync("manual-closure");
+            var manualRun = $"manual-closure-{newRun}";
+            var manualPlan = await nextServices.GetRequiredService<IKnowledgeReviewService>().ReviewAsync(
+                ScheduledReviewRequest(projectId, manualRun) with { ReadOnlyPlan = true }, ct);
+            await RecordReversibleDecisionAsync(nextServices, manualPlan);
+            var manualItem = PlanItem(manualPlan, manualPair.InsightId);
+            var manualRequest = ReviewRequest(manualPlan);
+            var manualReview = await ReviewedAsync(nextBinding, manualPair, manualPlan, manualRequest);
+            await nextDispatcher.StageReviewedBatchAsync([manualReview], ct);
+            (await nextDispatcher.ReadPendingInsightsAsync(projectId, ct)).Should().Contain(
+                new ScheduledGovernancePendingInsight(manualPair.InsightId, manualReview.Evidence.InsightUpdatedAt));
+
+            nextActor.Current = actor with { Scopes = [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite] };
+            try
+            {
+                var manualService = nextServices.GetRequiredService<IConversationAdjudicationService>();
+                var manualCandidate = (await manualService.PreviewAsync(new(projectId), ct)).Items
+                    .Single(item => item.InsightId == manualPair.InsightId);
+                await manualService.AdjudicateAsync(new(projectId, manualPair.InsightId, Guid.NewGuid(),
+                    ConversationAdjudicationAction.ResolveSkipped, manualCandidate.EvidenceToken,
+                    "Reviewed by the fixture owner.", "fixture-manual-closure"), ct);
+            }
+            finally
+            {
+                nextActor.Current = actor;
+            }
+
+            var matched = await nextBatch.ExecuteAsync(manualRequest, [manualItem], nextWindow, nextWorker, ct);
+            matched.Should().ContainSingle().Which.Should().Be(
+                new ScheduledGovernanceInsightBatchItem(manualItem.ItemKey, ScheduledGovernanceInsightBatchDisposition.NoChange, null));
+            (await nextDispatcher.FindReceiptAsync(manualReview, nextWorker, ct)).Should().BeNull(
+                "verifying the manual close does not create a scheduled mutation receipt");
+            var replacedEvidence = manualItem with { RelatedResourceIds = [Guid.NewGuid()] };
+            (await nextBatch.ExecuteAsync(manualRequest, [replacedEvidence], nextWindow, nextWorker, ct))
+                .Should().ContainSingle().Which.Disposition.Should().Be(ScheduledGovernanceInsightBatchDisposition.Pending);
+
             Task<DateTimeOffset> ReadDatabaseTimeAsync() =>
                 db.Database.SqlQueryRaw<DateTimeOffset>("SELECT clock_timestamp() AS \"Value\"").SingleAsync(ct);
 
@@ -1708,8 +1748,8 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
         {
             var extra = new ConversationInsight
             {
-                Session = session,
-                Checkpoint = checkpoint,
+                SessionId = session.Id,
+                CheckpointId = checkpoint.Id,
                 TenantId = user.TenantId,
                 OwnerUserId = user.Id,
                 ConversationId = session.ConversationId,

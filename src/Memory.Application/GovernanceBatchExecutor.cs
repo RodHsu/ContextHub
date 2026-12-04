@@ -454,7 +454,7 @@ public sealed class GovernanceBatchExecutor(
         var reviewedDeferredEvidence = scheduledReceipt?.GovernedExceptionStates
             .Where(state => state.Kind == nameof(GovernanceItemKind.ConversationInsight) &&
                 state.Disposition == nameof(ConversationPromotionStatus.Deferred))
-            .ToDictionary(state => state.Key, state => state.EvidenceFingerprint, StringComparer.Ordinal);
+            .ToDictionary(state => state.Key, StringComparer.Ordinal);
         var stoppedReason = "Completed";
 
         while (index < executablePlanItems.Count)
@@ -481,7 +481,7 @@ public sealed class GovernanceBatchExecutor(
             }
 
             var item = executablePlanItems[index];
-            var reviewedDeferredHash = item.CanonicalKind == GovernanceItemKind.ConversationInsight
+            var reviewedDeferred = item.CanonicalKind == GovernanceItemKind.ConversationInsight
                 ? reviewedDeferredEvidence?.GetValueOrDefault($"insight:{item.Id:D}")
                 : null;
             accumulator.ScannedCount++;
@@ -500,7 +500,7 @@ public sealed class GovernanceBatchExecutor(
                     cancellationToken);
             }
             else if (request.ExecutionMode == GovernanceBatchExecutionMode.Scheduled &&
-                !string.Equals(item.DeferredInsightEvidenceHash, reviewedDeferredHash, StringComparison.Ordinal))
+                !MatchesReviewedDeferredEvidence(item, reviewedDeferred))
             {
                 itemResult = await InsightEvidenceChangedAsync(item, actor, cancellationToken);
             }
@@ -1681,6 +1681,19 @@ public sealed class GovernanceBatchExecutor(
         }
         return await AuditedResultAsync(item, GovernanceBatchActionType.SuggestedActionReconcile, GovernanceBatchItemDisposition.Applied,
             "Low-risk reindex Suggested Action executed and read back.", [proposal.Id], [action.Id], actor, cancellationToken);
+    }
+
+    private static bool MatchesReviewedDeferredEvidence(BatchPlanItem item, GovernanceExceptionStateResult? reviewed)
+    {
+        var evidenceHash = item.DeferredInsightEvidenceHash;
+        if (!string.Equals(evidenceHash, reviewed?.EvidenceFingerprint, StringComparison.Ordinal))
+            return false;
+
+        // Legacy receipts can still use the public path's server-rebuilt plan and live evidence revalidation.
+        return reviewed?.ScheduledBindingFingerprint is not { } binding ||
+            (evidenceHash is not null && item.RelatedResourceIds.Count == 1 &&
+                string.Equals(ScheduledGovernanceDeferredInsightReview.BindEvidence(
+                    item.ProjectId, item.Key, item.RelatedResourceIds[0], evidenceHash), binding, StringComparison.Ordinal));
     }
 
     private async Task<GovernanceBatchItemResult> ProcessInsightAsync(

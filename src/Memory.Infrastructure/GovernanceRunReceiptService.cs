@@ -98,7 +98,11 @@ public sealed class GovernanceRunReceiptService(
         var currentExceptionStates = result.GovernedExceptionStates
             .OrderBy(x => x.Key, StringComparer.Ordinal)
             .ToArray();
-        receipt.GovernedExceptionStatesJson = JsonSerializer.Serialize(currentExceptionStates, JsonOptions);
+        receipt.GovernedExceptionStatesJson = JsonSerializer.Serialize(currentExceptionStates.Select(state =>
+            new StoredExceptionState(state.Key, state.Kind, state.Disposition, state.Severity, state.EvidenceFingerprint)
+            {
+                ScheduledBindingFingerprint = state.ScheduledBindingFingerprint
+            }), JsonOptions);
         receipt.DeleteEligible = result.DeleteEligibleCount;
         receipt.DeleteMatured = result.DeleteMaturedCount;
         receipt.DeleteCancelled = result.DeleteCancelledCount;
@@ -1732,12 +1736,23 @@ public sealed class GovernanceRunReceiptService(
         if (string.IsNullOrWhiteSpace(json)) return [];
         try
         {
-            return JsonSerializer.Deserialize<GovernanceExceptionStateResult[]>(json, JsonOptions) ?? [];
+            return JsonSerializer.Deserialize<StoredExceptionState[]>(json, JsonOptions)?.Select(state =>
+                new GovernanceExceptionStateResult(state.Key, state.Kind, state.Disposition, state.Severity)
+                {
+                    EvidenceFingerprint = state.EvidenceFingerprint ?? string.Empty,
+                    ScheduledBindingFingerprint = state.ScheduledBindingFingerprint
+                }).ToArray() ?? [];
         }
         catch (JsonException)
         {
             return [];
         }
+    }
+
+    private sealed record StoredExceptionState(string Key, string Kind, string Disposition, int Severity, string? EvidenceFingerprint)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? ScheduledBindingFingerprint { get; init; }
     }
 
     private static int SumCandidates(FullGovernanceCoverageResult? coverage)

@@ -80,9 +80,19 @@ public sealed class ScheduledGovernanceReviewedInsight
 public sealed class ScheduledGovernanceDeferredInsightReview(
     IRequestActorAccessor actors, IGovernanceRunReceiptService receipts, IDurableMemoryGovernanceService snapshots)
 {
-    private static readonly GovernanceReceiptContractIdentity Identity = new(
+    internal static readonly GovernanceReceiptContractIdentity Identity = new(
         ScheduledGovernanceContract.ToolContractVersion, ScheduledGovernanceContract.SchemaHash,
         ScheduledGovernanceContract.PublishedCatalogVersion);
+
+    internal static string BindEvidence(string projectId, string itemKey, Guid memoryId, string evidenceHash) =>
+        GovernanceExceptionIdentity.Hash(new
+        {
+            Contract = "scheduled-review/deferred-insight/v1",
+            Project = ProjectContext.IdentityKey(projectId),
+            ItemKey = itemKey,
+            MemoryId = memoryId,
+            EvidenceHash = evidenceHash
+        });
 
     public async Task<ScheduledGovernanceReviewedInsight?> TryBindAsync(
         GovernanceBatchExecuteRequest request, GovernanceReviewItem item, CancellationToken cancellationToken)
@@ -129,7 +139,8 @@ public sealed class ScheduledGovernanceDeferredInsightReview(
         var proof = persisted.GovernedExceptionStates.SingleOrDefault(state =>
             state.Key == $"insight:{insightId:D}" && state.Kind == nameof(GovernanceItemKind.ConversationInsight) &&
             state.Disposition == nameof(ConversationPromotionStatus.Deferred));
-        if (proof?.EvidenceFingerprint != item.SemanticEvidenceHash)
+        if (proof is null || proof.EvidenceFingerprint != item.SemanticEvidenceHash ||
+            proof.ScheduledBindingFingerprint != BindEvidence(item.ProjectId, item.ItemKey, item.RelatedResourceIds[0], item.SemanticEvidenceHash))
             return null;
 
         var snapshotToken = persisted.FinalSnapshotToken;

@@ -170,36 +170,46 @@ public sealed class KnowledgeReviewService(
         var candidateCount = CountCandidates(fullGovernancePlan.Coverage);
         // The completed review receipt retains this evidence fingerprint. The first
         // scheduled batch builds its plan later and must match the reviewed proof.
+        var bindDeferredEvidence = request.ReceiptContractIdentity == ScheduledGovernanceDeferredInsightReview.Identity;
         var deferredInsightEvidence = fullGovernancePlan.Items
             .Where(item => item.ItemKind == GovernanceItemKind.ConversationInsight && item.AuthorityResourceId.HasValue &&
                 item.SemanticEvidenceHash.Length > 0)
-            .ToDictionary(item => item.AuthorityResourceId!.Value, item => item.SemanticEvidenceHash);
+            .ToDictionary(item => item.AuthorityResourceId!.Value);
         var exceptionStates = governanceSnapshot.ExceptionStates
             .Concat(insightResults
                 .Where(IsStoredInsightException)
-                .Select(x => new GovernanceExceptionStateResult(
-                    $"insight:{x.Id:D}",
-                    "ConversationInsight",
-                    x.PromotionStatus.ToString(),
-                    x.PromotionStatus switch
-                    {
-                        ConversationPromotionStatus.HostBlocked => 3,
-                        ConversationPromotionStatus.RequiresUserDecision => 2,
-                        _ => 1
-                    })
+                .Select(x =>
                 {
-                    EvidenceFingerprint = deferredInsightEvidence.GetValueOrDefault(x.Id) ?? GovernanceExceptionIdentity.Hash(new
+                    var item = deferredInsightEvidence.GetValueOrDefault(x.Id);
+                    var binding = bindDeferredEvidence && item is { RelatedResourceIds.Count: 1 }
+                        ? ScheduledGovernanceDeferredInsightReview.BindEvidence(
+                            item.ProjectId, item.ItemKey, item.RelatedResourceIds[0], item.SemanticEvidenceHash)
+                        : null;
+                    return new GovernanceExceptionStateResult(
+                        $"insight:{x.Id:D}",
+                        "ConversationInsight",
+                        x.PromotionStatus.ToString(),
+                        x.PromotionStatus switch
+                        {
+                            ConversationPromotionStatus.HostBlocked => 3,
+                            ConversationPromotionStatus.RequiresUserDecision => 2,
+                            _ => 1
+                        })
                     {
-                        x.ProjectId,
-                        x.Title,
-                        x.Content,
-                        x.Summary,
-                        x.SourceRef,
-                        tags = x.Tags.Order().ToArray(),
-                        x.Importance,
-                        x.Confidence,
-                        x.PromotedMemoryId
-                    })
+                        ScheduledBindingFingerprint = binding,
+                        EvidenceFingerprint = item?.SemanticEvidenceHash ?? GovernanceExceptionIdentity.Hash(new
+                        {
+                            x.ProjectId,
+                            x.Title,
+                            x.Content,
+                            x.Summary,
+                            x.SourceRef,
+                            tags = x.Tags.Order().ToArray(),
+                            x.Importance,
+                            x.Confidence,
+                            x.PromotedMemoryId
+                        })
+                    };
                 }))
             .Concat(fullGovernancePlan.Items
                 .Where(GovernanceExceptionIdentity.RequiresHumanDecision)

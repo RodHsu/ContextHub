@@ -1444,6 +1444,9 @@ public sealed record GovernanceExceptionStateResult(
     int Severity)
 {
     public string EvidenceFingerprint { get; init; } = string.Empty;
+
+    [JsonIgnore]
+    public string? ScheduledBindingFingerprint { get; init; }
 }
 
 public sealed record GovernanceExceptionDeltaResult(

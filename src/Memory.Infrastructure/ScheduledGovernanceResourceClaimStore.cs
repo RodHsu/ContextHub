@@ -392,11 +392,13 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
     }
 
     internal async Task<IReadOnlyList<ScheduledGovernancePendingInsight>> ReadPendingInsightsAsync(
-        NpgsqlTransaction transaction, Guid tenantId, Guid userId, string projectId, CancellationToken cancellationToken)
+        NpgsqlTransaction transaction, Guid tenantId, Guid userId, string projectId, CancellationToken cancellationToken,
+        Guid? insightId = null)
     {
         await using var command = new NpgsqlCommand("""
             SELECT pending.insight_id, pending.source_version FROM authority.scheduled_governance_pending_insights AS pending
             WHERE pending.tenant_id = @tenant AND pending.owner_user_id = @owner AND pending.project_key = @project
+                AND (@insight IS NULL OR pending.insight_id = @insight)
                 AND NOT EXISTS (
                     SELECT 1 FROM tenant_project_grants AS grant_row
                     WHERE grant_row.tenant_id = @tenant AND public.project_identity_key(grant_row.project_id) = @project
@@ -412,6 +414,7 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
         command.Parameters.AddWithValue("tenant", NpgsqlDbType.Uuid, tenantId);
         command.Parameters.AddWithValue("owner", NpgsqlDbType.Uuid, userId);
         command.Parameters.AddWithValue("project", NpgsqlDbType.Text, ProjectContext.IdentityKey(projectId));
+        command.Parameters.AddWithValue("insight", NpgsqlDbType.Uuid, (object?)insightId ?? DBNull.Value);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var items = new List<ScheduledGovernancePendingInsight>();
         while (await reader.ReadAsync(cancellationToken))

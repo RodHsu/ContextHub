@@ -8,7 +8,8 @@ internal enum ScheduledGovernanceInsightBatchDisposition
     Pending,
     Applied,
     Replayed,
-    AlreadyApplied
+    AlreadyApplied,
+    NoChange
 }
 
 internal sealed record ScheduledGovernanceInsightBatchItem(
@@ -88,8 +89,10 @@ internal sealed class ScheduledGovernanceClaimedInsightBatch(
     private async Task<ScheduledGovernanceInsightBatchItem> ReconcileAsync(
         ScheduledGovernanceReviewedInsight review, string itemKey, Guid workerId, CancellationToken cancellationToken)
     {
-        var alreadyApplied = await dispatch.WasAppliedByAnotherRunAsync(review, workerId, cancellationToken);
-        return new(itemKey, alreadyApplied ? ScheduledGovernanceInsightBatchDisposition.AlreadyApplied
-            : ScheduledGovernanceInsightBatchDisposition.Pending, null);
+        if (await dispatch.WasAppliedByAnotherRunAsync(review, workerId, cancellationToken))
+            return new(itemKey, ScheduledGovernanceInsightBatchDisposition.AlreadyApplied, null);
+        if (await dispatch.WasResolvedManuallyAsync(review, cancellationToken))
+            return new(itemKey, ScheduledGovernanceInsightBatchDisposition.NoChange, null);
+        return new(itemKey, ScheduledGovernanceInsightBatchDisposition.Pending, null);
     }
 }
