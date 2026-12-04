@@ -72,7 +72,72 @@ public sealed class ManagedTransferUploadEndpointTests(ContainerTestEnvironment 
         receipts.Should().ContainSingle().Which.RequestId.Should().Be(key);
     }
 
-    private sealed class UploadInitializationLockBarrier : DbCommandInterceptor
+    [DockerRequiredFact]
+    public async Task Both_upload_endpoints_share_the_quota_and_preserve_rejected_request_identity()
+    {
+        var barrier = new UploadInitializationLockBarrier("managed-active-upload-quota:");
+        await using var factory = environment.GetFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.ConfigureDbContext<MemoryDbContext>(options => options.AddInterceptors(barrier));
+            services.PostConfigure<ManagedTransferOptions>(options => options.MaxActiveUploadBytesPerOwnerProject = 100);
+            services.PostConfigure<ManagedFileKeyAuthorityOptions>(options =>
+            {
+                options.CurrentKeyId = "test-upload-quota";
+                options.Keys[options.CurrentKeyId] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            });
+        }));
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+        var project = $"upload-quota-{Guid.NewGuid():N}";
+        const string transfers = "/api/transfers/uploads";
+        const string files = "/api/files/uploads/admission";
+        var raw = new CreateManagedUploadRequest(project, 60, "quota test", "raw");
+        var file = new AdmitManagedFileUploadRequest(project.ToUpperInvariant(), "quota.bin", new string('a', 64), 60, "quota test", "file");
+
+        var posts = await Task.WhenAll(client.PostAsJsonAsync(transfers, raw), client.PostAsJsonAsync(files, file));
+        using var rawResponse = posts[0];
+        using var fileResponse = posts[1];
+        var rawWon = rawResponse.IsSuccessStatusCode;
+        using var rejectedAgain = await (rawWon ? client.PostAsJsonAsync(files, file) : client.PostAsJsonAsync(transfers, raw));
+        barrier.LockKeys.Take(2).Should().HaveCount(2).And.OnlyContain(key => key == barrier.LockKeys.First());
+        await AssertQuotaAsync(rawWon ? fileResponse : rawResponse);
+        await AssertQuotaAsync(rejectedAgain);
+
+        var session = rawWon
+            ? await rawResponse.Content.ReadFromJsonAsync<ManagedTransferSessionResult>()
+            : (await fileResponse.Content.ReadFromJsonAsync<ManagedFileUploadAdmissionResult>())!.Upload;
+        session.Should().NotBeNull();
+        using var rawOver = await client.PostAsJsonAsync(transfers, raw with { IdempotencyKey = "new raw" });
+        using var fileOver = await client.PostAsJsonAsync(files, file with { IdempotencyKey = "new file" });
+        await AssertQuotaAsync(rawOver);
+        await AssertQuotaAsync(fileOver);
+        using var replay = await (rawWon ? client.PostAsJsonAsync(transfers, raw) : client.PostAsJsonAsync(files, file));
+        replay.StatusCode.Should().Be(HttpStatusCode.Conflict);
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var sessions = await db.ManagedTransferSessions.AsNoTracking().Where(row => ProjectContext.Matches(row.ProjectId, project)).ToArrayAsync();
+        sessions.Should().ContainSingle().Which.Id.Should().Be(session!.SessionId);
+        (await db.ManagedObjects.CountAsync(row => ProjectContext.Matches(row.ProjectId, project))).Should().Be(1);
+        (await db.ManagedTransferOperationRecords.CountAsync(row => row.SessionId == session!.SessionId)).Should().Be(1);
+
+        using var revoke = await client.DeleteAsync($"/api/transfers/{session!.SessionId}");
+        revoke.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        using var acceptedRetry = await (rawWon ? client.PostAsJsonAsync(files, file) : client.PostAsJsonAsync(transfers, raw));
+        acceptedRetry.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        static async Task AssertQuotaAsync(HttpResponseMessage response)
+        {
+            response.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
+            payload.GetProperty("code").GetString().Should().Be("UploadQuotaExceeded");
+            payload.TryGetProperty("capability", out _).Should().BeFalse();
+            payload.TryGetProperty("sessionId", out _).Should().BeFalse();
+        }
+    }
+
+    private sealed class UploadInitializationLockBarrier(string prefix = "managed-upload-initialization:") : DbCommandInterceptor
     {
         private readonly TaskCompletionSource bothReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int arrived;
@@ -84,7 +149,7 @@ public sealed class ManagedTransferUploadEndpointTests(ContainerTestEnvironment 
         {
             if (command.CommandText.StartsWith("SELECT pg_advisory_xact_lock(", StringComparison.Ordinal) &&
                 command.Parameters.Cast<DbParameter>().Select(parameter => parameter.Value).OfType<string>()
-                    .FirstOrDefault(value => value.StartsWith("managed-upload-initialization:", StringComparison.Ordinal)) is { } key)
+                    .FirstOrDefault(value => value.StartsWith(prefix, StringComparison.Ordinal)) is { } key)
             {
                 LockKeys.Enqueue(key);
                 // Both requests reach their real database lock before either can acquire it.

@@ -16,6 +16,10 @@ public static class ManagedFileUploadAdmissionEndpoints
             catch (ArgumentException) { return Results.BadRequest(new { code = "InvalidUploadAdmission" }); }
             catch (UnauthorizedAccessException) { return Results.Forbid(); }
             catch (ManagedFileUploadAdmissionConsumedException) { return Results.Conflict(new { code = "UploadAdmissionConsumed" }); }
+            catch (ManagedUploadQuotaExceededException)
+            {
+                return Results.Json(new { code = "UploadQuotaExceeded" }, statusCode: StatusCodes.Status429TooManyRequests);
+            }
         }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
         files.MapPost("/uploads/reuse", async (ConfirmManagedFileReuseRequest request,
             [FromServices] IManagedFileService service, HttpResponse response, CancellationToken ct) =>

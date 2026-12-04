@@ -54,7 +54,10 @@ public static class DependencyInjection
         services.Configure<AutonomousGovernanceOptions>(configuration.GetSection(AutonomousGovernanceOptions.SectionName));
         services.Configure<ManagedObjectStorageOptions>(configuration.GetSection(ManagedObjectStorageOptions.SectionName));
         services.Configure<ManagedFileKeyAuthorityOptions>(configuration.GetSection(ManagedFileKeyAuthorityOptions.SectionName));
-        services.Configure<ManagedTransferOptions>(configuration.GetSection(ManagedTransferOptions.SectionName));
+        services.AddOptions<ManagedTransferOptions>()
+            .Bind(configuration.GetSection(ManagedTransferOptions.SectionName))
+            .Validate(options => options.MaxActiveUploadBytesPerOwnerProject >= 0, "The active upload quota cannot be negative.")
+            .ValidateOnStart();
         services.AddOptions<ManagedFileScanPolicyOptions>()
             .Bind(configuration.GetSection(ManagedFileScanPolicyOptions.SectionName))
             .Validate(options => options.IsValid(), "An enabled file scan policy requires both version identifiers and a batch size of 1–256.")

@@ -41,6 +41,8 @@ Use the returned revision for a new chunk operation and keep each original reque
 
 Upload initialization consumes an exact request identity within its authorized scope. Concurrent retries in the same project and purpose create one object and one session. A consumed initialization returns an uncacheable `409 UploadInitializationConsumed` without returning the session ID or bearer again.
 
+Set `MANAGED_TRANSFER_MAX_ACTIVE_UPLOAD_BYTES_PER_OWNER_PROJECT` to cap the sum of declared bytes in unexpired active upload sessions for each tenant, owner and project. The default `0` disables the cap. Both upload entry points apply the same cap when they need to create a session. An over-quota request returns `429 UploadQuotaExceeded` and can retry the same request identity when capacity is available. Completion, expiration and revocation release the reservation. Stored files and download sessions do not consume this quota.
+
 ### Logical FileVersion download initialization
 
 Trusted transport clients can initialize a download without receiving or supplying an internal object reference:

@@ -14,6 +14,7 @@ public sealed class ManagedTransferOptions
     public const string SectionName = "ManagedTransfers";
     public int ChunkBytes { get; set; } = 4 * 1024 * 1024;
     public long MaxObjectBytes { get; set; } = 5L * 1024 * 1024 * 1024;
+    public long MaxActiveUploadBytesPerOwnerProject { get; set; }
     public int MaxRangeBytes { get; set; } = 16 * 1024 * 1024;
     public int InlineMcpMaxBytes { get; set; } = 64 * 1024;
     public int SessionTtlMinutes { get; set; } = 15;
@@ -107,6 +108,9 @@ public sealed class ManagedUploadInitializationConsumedException : InvalidOperat
 {
     public ManagedUploadInitializationConsumedException() : base("The upload idempotency identity has already been consumed.") { }
 }
+
+public sealed class ManagedUploadQuotaExceededException()
+    : InvalidOperationException("The active upload quota has been reached.");
 
 public sealed record ManagedRangeReadRequest(
     Guid SessionId,
@@ -216,6 +220,12 @@ public sealed class ManagedTransferService(
                 .AnyAsync(operation => operation.RequestId == request.IdempotencyKey, ct);
             if (consumed) throw new ManagedUploadInitializationConsumedException();
 
+            var quota = settings.MaxActiveUploadBytesPerOwnerProject;
+            if (quota != 0)
+            {
+                await EnforceActiveUploadQuotaAsync(actor, projectId, request.PlaintextLength, quota, ct);
+            }
+
             var now = clock.UtcNow;
             var objectId = Guid.NewGuid();
             var dek = RandomNumberGenerator.GetBytes(DekBytes);
@@ -257,6 +267,23 @@ public sealed class ManagedTransferService(
                 CryptographicOperations.ZeroMemory(dek);
             }
         }, cancellationToken);
+    }
+
+    private async Task EnforceActiveUploadQuotaAsync(ContextHubRequestActor actor, string projectId, long length,
+        long quota, CancellationToken ct)
+    {
+        if (quota < 0) throw new InvalidOperationException("The active upload quota configuration is invalid.");
+        if (length > quota) throw new ManagedUploadQuotaExceededException();
+
+        await dbContext.AcquireTransactionLockAsync(
+            $"managed-active-upload-quota:{actor.TenantId:D}:{actor.UserId:D}:{ProjectContext.IdentityKey(projectId)}", ct);
+        var now = clock.UtcNow;
+        var reserved = await dbContext.ManagedTransferSessions.AsNoTracking()
+            .Where(session => session.TenantId == actor.TenantId && session.OwnerUserId == actor.UserId &&
+                ProjectContext.Matches(session.ProjectId, projectId) && session.Operation == ManagedTransferOperation.Upload &&
+                session.State == ManagedTransferSessionState.Active && session.ExpiresAt > now)
+            .SumAsync(session => (decimal)session.MaxBytes, ct);
+        if (reserved > quota - length) throw new ManagedUploadQuotaExceededException();
     }
 
     public async Task<ManagedTransferSessionResult> CreateDownloadAsync(CreateManagedDownloadRequest request, CancellationToken cancellationToken)

@@ -376,12 +376,52 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
         }
     }
 
-    private static IManagedFileUploadAdmissionService CreateAdmission(IServiceProvider services, CountingKeys keys)
+    [DockerRequiredFact]
+    public async Task Quota_reservations_are_scoped_and_exclude_expired_and_completed_uploads()
+    {
+        await using var scope = environment.GetFactory().Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var accessor = services.GetRequiredService<IRequestActorAccessor>();
+        var actor = await ReadActorAsync(db);
+        var project = "admission-quota-" + NewIdentity();
+        var request = Request(project, NewDigest()) with { PlaintextLength = 16 };
+        var keys = new CountingKeys();
+        var admission = CreateAdmission(services, keys, new ManagedTransferOptions { MaxActiveUploadBytesPerOwnerProject = 16 });
+
+        accessor.Current = actor;
+        var first = (await admission.AdmitAsync(request, default)).Upload!;
+        var retry = request with { IdempotencyKey = NewIdentity() };
+        await FluentActions.Awaiting(() => admission.AdmitAsync(retry, default)).Should().ThrowAsync<ManagedUploadQuotaExceededException>();
+        keys.WrapCount.Should().Be(1);
+
+        await admission.AdmitAsync(retry with { ProjectId = project + "-other" }, default);
+        accessor.Current = await AddActorAsync(db, actor, actor.TenantId!.Value);
+        await admission.AdmitAsync(retry with { IdempotencyKey = NewIdentity() }, default);
+        var tenant = new Tenant { Slug = NewIdentity(), DisplayName = "Fixture", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
+        db.Tenants.Add(tenant);
+        await db.SaveChangesAsync();
+        accessor.Current = await AddActorAsync(db, actor, tenant.Id);
+        await admission.AdmitAsync(retry with { IdempotencyKey = NewIdentity() }, default);
+
+        accessor.Current = actor;
+        await db.ManagedTransferSessions.Where(row => row.Id == first.SessionId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.State, ManagedTransferSessionState.Completed));
+        var second = (await admission.AdmitAsync(retry, default)).Upload!;
+        await db.ManagedTransferSessions.Where(row => row.Id == second.SessionId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.ExpiresAt, DateTimeOffset.UtcNow.AddMinutes(-1)));
+        var third = (await admission.AdmitAsync(retry with { IdempotencyKey = NewIdentity() }, default)).Upload!;
+        third.SessionId.Should().NotBe(second.SessionId);
+        keys.WrapCount.Should().Be(6);
+    }
+
+    private static IManagedFileUploadAdmissionService CreateAdmission(IServiceProvider services, CountingKeys keys,
+        ManagedTransferOptions? settings = null)
     {
         var db = services.GetRequiredService<MemoryDbContext>();
         var actor = services.GetRequiredService<IRequestActorAccessor>();
         var foundation = services.GetRequiredService<IPlatformFoundationStore>();
-        var options = Options.Create(new ManagedTransferOptions());
+        var options = Options.Create(settings ?? new ManagedTransferOptions());
         var transfers = new ManagedTransferService(db, actor, services.GetRequiredService<IClock>(), new NoBinaryAccess(), keys, foundation, options);
         return new ManagedFileUploadAdmissionService(db, actor, foundation, transfers, options);
     }

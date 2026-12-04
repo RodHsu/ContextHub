@@ -2267,6 +2267,11 @@ transfers.MapPost("/uploads", async (CreateManagedUploadRequest request, HttpRes
         return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "The upload initialization identity has already been consumed.",
             extensions: new Dictionary<string, object?> { ["code"] = "UploadInitializationConsumed" });
     }
+    catch (ManagedUploadQuotaExceededException)
+    {
+        return Results.Problem(statusCode: StatusCodes.Status429TooManyRequests, title: "The active upload quota has been reached.",
+            extensions: new Dictionary<string, object?> { ["code"] = "UploadQuotaExceeded" });
+    }
 });
 
 transfers.MapPost("/downloads", async (CreateManagedDownloadRequest request, IManagedTransferService service, CancellationToken cancellationToken) =>
