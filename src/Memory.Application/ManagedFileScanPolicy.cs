@@ -38,15 +38,33 @@ public sealed class ManagedFileScanPolicyReconciler(
             version.Classification != FileClassification.Quarantined &&
             version.FileAsset!.State != FileAssetState.LogicalDeleted &&
             (version.ScannerSetVersion != policy.ScannerSetVersion || version.SecurityPolicyVersion != policy.SecurityPolicyVersion));
-        var candidates = await stale.OrderBy(version => version.Id).Select(version => version.Id)
-            .Take(policy.BatchSize).ToArrayAsync(cancellationToken);
+        var staleIds = stale.Select(version => version.Id);
+        var upper = await staleIds.OrderByDescending(id => id).Select(id => (Guid?)id).FirstOrDefaultAsync(cancellationToken);
+        if (upper is not Guid lastId) return 0;
 
+        var candidates = staleIds.Where(id => id.CompareTo(lastId) <= 0);
+        Guid? cursor = null;
         var marked = 0;
-        foreach (var id in candidates)
+        while (marked < policy.BatchSize)
         {
-            marked += await dbContext.ExecuteInTransactionAsync(async ct =>
+            var remaining = cursor is Guid after ? candidates.Where(id => id.CompareTo(after) > 0) : candidates;
+            var page = await remaining.OrderBy(id => id).Take(policy.BatchSize).ToArrayAsync(cancellationToken);
+            foreach (var id in page)
             {
-                await dbContext.AcquireTransactionLockAsync($"file-security:{id}", ct);
+                marked += await MarkAsync(id);
+                if (marked == policy.BatchSize) return marked;
+            }
+
+            if (page.Length < policy.BatchSize) break;
+            cursor = page[^1];
+        }
+
+        return marked;
+
+        Task<int> MarkAsync(Guid id)
+            => dbContext.ExecuteInTransactionAsync(async ct =>
+            {
+                if (!await dbContext.TryAcquireTransactionLockAsync($"file-security:{id}", ct)) return 0;
                 var version = await stale.Include(item => item.FileAsset).AsNoTracking().SingleOrDefaultAsync(item => item.Id == id, ct);
                 if (version is null) return 0;
 
@@ -90,8 +108,5 @@ public sealed class ManagedFileScanPolicyReconciler(
                 await dbContext.SaveChangesAsync(ct);
                 return 1;
             }, cancellationToken);
-        }
-
-        return marked;
     }
 }

@@ -118,9 +118,20 @@ public sealed class ManagedFileScanPolicyDriftTests(ContainerTestEnvironment env
             BatchSize = 1
         });
         (await RunAsync(disabledPolicy)).Should().Be(0);
-        (await RunAsync(Options.Create(policyOptions))).Should().Be(1);
-        (await db.FileVersions.AsNoTracking().CountAsync(version => staleVersions.Contains(version.Id) && version.NeedsRescan, ct))
-            .Should().Be(1);
+        var orderedStale = await db.FileVersions.AsNoTracking().Where(version => staleVersions.Contains(version.Id))
+            .OrderBy(version => version.Id).Select(version => version.Id).ToArrayAsync(ct);
+        using (var lockedScope = factory.Services.CreateScope())
+        {
+            var lockedDb = lockedScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            await using var held = await lockedDb.Database.BeginTransactionAsync(ct);
+            await lockedDb.AcquireTransactionLockAsync($"file-security:{orderedStale[0]}", ct);
+
+            (await RunAsync(Options.Create(policyOptions))).Should().Be(1);
+            var markedWhileLocked = await db.FileVersions.AsNoTracking()
+                .Where(version => staleVersions.Contains(version.Id) && version.NeedsRescan)
+                .Select(version => version.Id).ToArrayAsync(ct);
+            markedWhileLocked.Should().Equal(orderedStale[1]);
+        }
 
         var parallel = await Task.WhenAll(RunAsync(Options.Create(policyOptions)), RunAsync(Options.Create(policyOptions)));
         parallel.Should().BeEquivalentTo(new[] { 0, 1 });
