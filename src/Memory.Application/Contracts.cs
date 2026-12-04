@@ -1154,7 +1154,17 @@ public enum ConversationInsightSkipOutcome
 {
     Applied,
     AlreadyTerminal,
-    EvidenceChanged
+    EvidenceChanged,
+    ClaimUnavailable,
+    Replayed
+}
+
+public interface IScheduledGovernanceInsightCommit
+{
+    Task<bool> TryReplayAsync(ContextHubRequestActor actor, string runId, Guid insightId, string projectId,
+        DateTimeOffset reviewedUpdatedAt, Guid evidenceMemoryId, CancellationToken cancellationToken);
+    Task<bool> TryCommitAsync(ContextHubRequestActor actor, string runId, Guid insightId, string projectId, DateTimeOffset reviewedUpdatedAt, Guid evidenceMemoryId,
+        Func<CancellationToken, Task> write, CancellationToken cancellationToken);
 }
 
 public sealed record ConversationInsightSemanticEvidence(
@@ -2633,6 +2643,8 @@ public interface IConversationAutomationService
     Task<ConversationInsightResult> SkipInsightAsync(ConversationInsightGovernanceRequest request, CancellationToken cancellationToken);
     Task<ConversationInsightSkipOutcome> SkipInsightWithEvidenceAsync(ConversationInsightGovernanceRequest request,
         ConversationInsightSemanticEvidence evidence, CancellationToken cancellationToken);
+    Task<ConversationInsightSkipOutcome> SkipClaimedInsightWithEvidenceAsync(ConversationInsightGovernanceRequest request,
+        ConversationInsightSemanticEvidence evidence, IScheduledGovernanceInsightCommit commit, CancellationToken cancellationToken);
     Task<ConversationInsightResult> SetInsightDispositionAsync(ConversationInsightDispositionRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken);
     Task<ConversationPipelineStatusResult?> GetPipelineStatusAsync(Guid checkpointId, CancellationToken cancellationToken);

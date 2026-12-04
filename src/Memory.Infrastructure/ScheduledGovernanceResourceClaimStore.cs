@@ -20,6 +20,18 @@ internal readonly record struct ScheduledGovernanceClaimOwner(Guid TenantId, Gui
 internal readonly record struct ScheduledGovernanceClaimFence(
     string ProjectKey, ScheduledGovernanceResourceKind Kind, Guid ResourceId, long Epoch);
 
+internal enum ScheduledGovernanceClaimOutcome : short
+{
+    Applied = 1,
+    NoChange = 2
+}
+
+internal sealed record ScheduledGovernanceInsightEffect(
+    string ProjectId, Guid InsightId, Guid EvidenceMemoryId, DateTimeOffset ReviewedUpdatedAt, string RequestHash);
+
+internal sealed record ScheduledGovernanceClaimReceipt(
+    Guid Id, ScheduledGovernanceClaimOutcome Outcome, DateTimeOffset CompletedAt);
+
 internal sealed class ScheduledGovernanceResourceLease(
     ScheduledGovernanceClaimOwner owner, byte[] token, IReadOnlyList<ScheduledGovernanceClaimFence> fences,
     TimeSpan duration, DateTimeOffset completionDeadline)
@@ -47,23 +59,12 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
         ScheduledGovernanceClaimOwner owner, IReadOnlyCollection<ScheduledGovernanceClaimTarget> targets,
         DateTimeOffset nextPlannedTrigger, DateTimeOffset completionDeadline, TimeSpan duration, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(targets);
         if (owner.TenantId == Guid.Empty || owner.UserId == Guid.Empty || owner.WorkerId == Guid.Empty ||
             string.IsNullOrWhiteSpace(owner.RunId))
             throw new ArgumentException("A tenant, user, worker, and run identify the lease owner.", nameof(owner));
         if (duration <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(duration));
-        if (targets.Count == 0 || targets.Any(t => string.IsNullOrWhiteSpace(t.ProjectId) ||
-            t.ResourceId == Guid.Empty || !Enum.IsDefined(t.Kind)))
-            throw new ArgumentException("Claims require one or more concrete authority resources.", nameof(targets));
-
-        var resources = targets
-            .Select(t => new ScheduledGovernanceClaimFence(ProjectContext.IdentityKey(t.ProjectId), t.Kind, t.ResourceId, 0))
-            .Distinct()
-            .OrderBy(t => t.ProjectKey, StringComparer.Ordinal)
-            .ThenBy(t => t.Kind)
-            .ThenBy(t => t.ResourceId)
-            .ToArray();
+        var resources = SortFences(NormalizeTargets(targets)).ToArray();
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         if (!await TryLockAsync(transaction, owner.TenantId, resources, cancellationToken))
@@ -81,30 +82,116 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
         var claims = new List<ScheduledGovernanceClaimFence>(resources.Length);
         foreach (var resource in resources)
         {
-            await using var command = CreateTargetCommand(transaction, owner.TenantId, resource, """
-                INSERT INTO authority.scheduled_governance_resource_claims AS claim
-                    (tenant_id, project_key, resource_kind, resource_id, fence, owner_user_id, worker_id, run_id,
-                     token_hash, expires_at, completion_deadline)
-                VALUES (@tenant, @project, @kind, @resource, 1, @owner, @worker, @run, @token_hash, @expires, @deadline)
-                ON CONFLICT (tenant_id, project_key, resource_kind, resource_id) DO UPDATE
-                SET fence = claim.fence + 1, owner_user_id = EXCLUDED.owner_user_id, worker_id = EXCLUDED.worker_id,
-                    run_id = EXCLUDED.run_id, token_hash = EXCLUDED.token_hash, expires_at = EXCLUDED.expires_at,
-                    completion_deadline = EXCLUDED.completion_deadline
-                WHERE claim.token_hash IS NULL OR claim.expires_at <= @observed
-                RETURNING fence
-                """);
-            AddOwner(command, owner, hash);
-            command.Parameters.AddWithValue("observed", NpgsqlDbType.TimestampTz, observed);
-            command.Parameters.AddWithValue("expires", NpgsqlDbType.TimestampTz, expires);
-            command.Parameters.AddWithValue("deadline", NpgsqlDbType.TimestampTz, deadline);
-            if (await command.ExecuteScalarAsync(cancellationToken) is not long epoch)
+            var claim = await TryClaimLockedAsync(transaction, owner, resource, hash, observed, expires, deadline, cancellationToken);
+            if (claim is null)
                 return null;
 
-            claims.Add(resource with { Epoch = epoch });
+            claims.Add(claim.Value);
         }
 
         await transaction.CommitAsync(cancellationToken);
         return new(owner, token, claims.AsReadOnly(), duration, deadline);
+    }
+
+    // Reserve an Insight before reading it, then attach its exact authority before
+    // passing the grouped lease to the evidence-guarded writer.
+    internal async Task<ScheduledGovernanceResourceLease?> TryExtendAsync(
+        ScheduledGovernanceResourceLease lease, IReadOnlyCollection<ScheduledGovernanceClaimTarget> targets,
+        DateTimeOffset nextPlannedTrigger, CancellationToken cancellationToken)
+    {
+        var additional = NormalizeTargets(targets).Except(lease.Fences.Select(t => t with { Epoch = 0 })).ToArray();
+        var sorted = SortFences(lease.Fences.Concat(additional)).ToArray();
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        if (!await TryLockAsync(transaction, lease.Owner.TenantId, sorted, cancellationToken))
+            return null;
+
+        var observed = await ReadTimeAsync(transaction, cancellationToken);
+        if (observed >= lease.CompletionDeadline || (additional.Length > 0 && !CanAccept(observed, nextPlannedTrigger)))
+            return null;
+
+        var hash = lease.HashToken();
+        var expires = lease.CompletionDeadline;
+        foreach (var resource in lease.Fences)
+        {
+            await using var command = CreateCurrentClaimCommand(transaction, lease.Owner, hash, resource,
+                "SELECT expires_at FROM authority.scheduled_governance_resource_claims WHERE " + CurrentClaimPredicate);
+            if (await command.ExecuteScalarAsync(cancellationToken) is not DateTime expiration)
+                return null;
+            if (expiration < expires.UtcDateTime)
+                expires = new DateTimeOffset(expiration);
+        }
+
+        if (additional.Length == 0)
+            return lease;
+
+        // Rotating each existing fence prevents an earlier, smaller lease from
+        // independently renewing or releasing part of the newly grouped lease.
+        var nextToken = RandomNumberGenerator.GetBytes(32);
+        var nextHash = SHA256.HashData(nextToken);
+        var claims = new List<ScheduledGovernanceClaimFence>(sorted.Length);
+        foreach (var resource in sorted)
+        {
+            if (resource.Epoch > 0)
+            {
+                await using var rotate = CreateCurrentClaimCommand(transaction, lease.Owner, hash, resource,
+                    "UPDATE authority.scheduled_governance_resource_claims SET token_hash = @new_hash, fence = fence + 1 WHERE "
+                    + CurrentClaimPredicate + " RETURNING fence");
+                rotate.Parameters.AddWithValue("new_hash", NpgsqlDbType.Bytea, nextHash);
+                if (await rotate.ExecuteScalarAsync(cancellationToken) is not long epoch)
+                    return null;
+                claims.Add(resource with { Epoch = epoch });
+                continue;
+            }
+            var claim = await TryClaimLockedAsync(transaction, lease.Owner, resource, nextHash, observed, expires,
+                lease.CompletionDeadline, cancellationToken);
+            if (claim is null)
+                return null;
+            claims.Add(claim.Value);
+        }
+
+        if (expires <= await ReadTimeAsync(transaction, cancellationToken))
+            return null;
+        await transaction.CommitAsync(cancellationToken);
+        return new(lease.Owner, nextToken, claims.AsReadOnly(), lease.Duration, lease.CompletionDeadline);
+    }
+
+    private static IEnumerable<ScheduledGovernanceClaimFence> NormalizeTargets(IReadOnlyCollection<ScheduledGovernanceClaimTarget> targets)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        if (targets.Count == 0 || targets.Any(t => string.IsNullOrWhiteSpace(t.ProjectId) ||
+            t.ResourceId == Guid.Empty || !Enum.IsDefined(t.Kind)))
+            throw new ArgumentException("Claims require one or more concrete authority resources.", nameof(targets));
+
+        return targets.Select(t => new ScheduledGovernanceClaimFence(ProjectContext.IdentityKey(t.ProjectId), t.Kind, t.ResourceId, 0)).Distinct();
+    }
+
+    private static IOrderedEnumerable<ScheduledGovernanceClaimFence> SortFences(IEnumerable<ScheduledGovernanceClaimFence> resources) =>
+        resources.OrderBy(t => t.ProjectKey, StringComparer.Ordinal).ThenBy(t => t.Kind).ThenBy(t => t.ResourceId);
+
+    private static async Task<ScheduledGovernanceClaimFence?> TryClaimLockedAsync(
+        NpgsqlTransaction transaction, ScheduledGovernanceClaimOwner owner, ScheduledGovernanceClaimFence resource, byte[] hash,
+        DateTimeOffset observed, DateTimeOffset expires, DateTimeOffset deadline, CancellationToken cancellationToken)
+    {
+        await using var command = CreateTargetCommand(transaction, owner.TenantId, resource, """
+            INSERT INTO authority.scheduled_governance_resource_claims AS claim
+                (tenant_id, project_key, resource_kind, resource_id, fence, owner_user_id, worker_id, run_id,
+                 token_hash, expires_at, completion_deadline)
+            VALUES (@tenant, @project, @kind, @resource, 1, @owner, @worker, @run, @token_hash, @expires, @deadline)
+            ON CONFLICT (tenant_id, project_key, resource_kind, resource_id) DO UPDATE
+            SET fence = claim.fence + 1, owner_user_id = EXCLUDED.owner_user_id, worker_id = EXCLUDED.worker_id,
+                run_id = EXCLUDED.run_id, token_hash = EXCLUDED.token_hash, expires_at = EXCLUDED.expires_at,
+                completion_deadline = EXCLUDED.completion_deadline
+            WHERE claim.token_hash IS NULL OR claim.expires_at <= @observed
+            RETURNING fence
+            """);
+        AddOwner(command, owner, hash);
+        command.Parameters.AddWithValue("observed", NpgsqlDbType.TimestampTz, observed);
+        command.Parameters.AddWithValue("expires", NpgsqlDbType.TimestampTz, expires);
+        command.Parameters.AddWithValue("deadline", NpgsqlDbType.TimestampTz, deadline);
+        return await command.ExecuteScalarAsync(cancellationToken) is long epoch
+            ? resource with { Epoch = epoch }
+            : null;
     }
 
     internal Task<bool> TryRenewAsync(ScheduledGovernanceResourceLease lease, CancellationToken cancellationToken) =>
@@ -133,6 +220,111 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
         return true;
     }
 
+    // The caller checks ACLs before claiming any raw material and supplies the same
+    // Serializable transaction used for the original, evidence-guarded Insight mutation.
+    internal async Task<ScheduledGovernanceClaimReceipt?> TryCompleteInsightAsync(
+        NpgsqlTransaction transaction, ScheduledGovernanceResourceLease lease, ScheduledGovernanceInsightEffect effect,
+        Func<CancellationToken, Task<ScheduledGovernanceClaimOutcome>> apply, CancellationToken cancellationToken)
+    {
+        if (transaction.IsolationLevel != IsolationLevel.Serializable)
+            throw new InvalidOperationException("A guarded Insight effect requires its Serializable write transaction.");
+        var key = CreateInsightKey(effect);
+        var fence = lease.Fences.SingleOrDefault(t =>
+            t.ProjectKey == key.ProjectKey && t.Kind == key.Kind && t.ResourceId == key.ResourceId);
+        if (fence.Epoch <= 0 || lease.Fences.Count != 2 || !lease.Fences.Any(t => t.ProjectKey == key.ProjectKey &&
+                t.Kind == ScheduledGovernanceResourceKind.MemoryItem && t.ResourceId == effect.EvidenceMemoryId))
+            return null;
+
+        var replay = await ReadInsightReceiptAsync(transaction, lease.Owner, effect, cancellationToken);
+        if (replay is not null)
+            return replay;
+
+        if (!await TryLockForWriteAsync(transaction, lease, cancellationToken))
+            return null;
+        await using var completed = CreateEffectCommand(transaction, lease.Owner, key, effect, """
+            SELECT EXISTS (
+                SELECT 1 FROM authority.scheduled_governance_claim_effects
+                WHERE tenant_id = @tenant AND project_key = @project AND resource_kind = @kind AND resource_id = @resource
+                    AND source_version = @version AND intent = 1)
+            """);
+        if (await completed.ExecuteScalarAsync(cancellationToken) is not false)
+            return null;
+
+        await using var current = CreateTargetCommand(transaction, lease.Owner.TenantId, key, """
+            SELECT updated_at FROM conversation_insights
+            WHERE tenant_id = @tenant AND owner_user_id = @owner AND id = @resource
+                AND public.project_identity_key(project_id) = @project
+            """);
+        current.Parameters.AddWithValue("owner", NpgsqlDbType.Uuid, lease.Owner.UserId);
+        if (await current.ExecuteScalarAsync(cancellationToken) is not DateTime version ||
+            version.Ticks != effect.ReviewedUpdatedAt.UtcTicks)
+            return null;
+
+        var outcome = await apply(cancellationToken);
+        if (!Enum.IsDefined(outcome))
+            throw new InvalidOperationException("The guarded Insight writer returned an unsupported outcome.");
+
+        await using var insert = CreateEffectCommand(transaction, lease.Owner, key, effect, """
+            INSERT INTO authority.scheduled_governance_claim_effects
+                (id, tenant_id, project_key, resource_kind, resource_id, source_version, intent, evidence_resource_id,
+                 run_id, request_hash, owner_user_id, fence, outcome, completed_at)
+            VALUES (@id, @tenant, @project, @kind, @resource, @version, 1, @evidence,
+                    @run, @request, @owner, @epoch, @outcome, clock_timestamp())
+            RETURNING id, outcome, completed_at
+            """);
+        insert.Parameters.AddWithValue("id", NpgsqlDbType.Uuid, Guid.NewGuid());
+        insert.Parameters.AddWithValue("epoch", NpgsqlDbType.Bigint, fence.Epoch);
+        insert.Parameters.AddWithValue("outcome", NpgsqlDbType.Smallint, (short)outcome);
+        var receipt = await ReadReceiptAsync(insert, cancellationToken);
+        if (receipt is null || !await UpdateLockedLeaseAsync(transaction, lease, null, cancellationToken))
+            throw new InvalidOperationException("The Insight effect cannot commit without its current claim and receipt.");
+
+        return receipt;
+    }
+
+    internal static async Task<ScheduledGovernanceClaimReceipt?> ReadInsightReceiptAsync(
+        NpgsqlTransaction transaction, ScheduledGovernanceClaimOwner owner,
+        ScheduledGovernanceInsightEffect effect, CancellationToken cancellationToken)
+    {
+        await using var command = CreateEffectCommand(transaction, owner, CreateInsightKey(effect), effect, """
+            SELECT id, outcome, completed_at FROM authority.scheduled_governance_claim_effects
+            WHERE tenant_id = @tenant AND project_key = @project AND resource_kind = @kind AND resource_id = @resource
+                AND source_version = @version AND intent = 1 AND evidence_resource_id = @evidence AND run_id = @run
+                AND owner_user_id = @owner AND request_hash = @request
+            """);
+        return await ReadReceiptAsync(command, cancellationToken);
+    }
+
+    private static ScheduledGovernanceClaimFence CreateInsightKey(ScheduledGovernanceInsightEffect effect)
+    {
+        if (string.IsNullOrWhiteSpace(effect.ProjectId) || effect.InsightId == Guid.Empty || effect.EvidenceMemoryId == Guid.Empty ||
+            effect.ReviewedUpdatedAt.UtcTicks <= 0 || effect.RequestHash is not { Length: 64 } ||
+            !effect.RequestHash.All(char.IsAsciiHexDigitLower))
+            throw new ArgumentException("A guarded Insight effect requires an exact scope, version and request hash.", nameof(effect));
+
+        return new(ProjectContext.IdentityKey(effect.ProjectId), ScheduledGovernanceResourceKind.ConversationInsight, effect.InsightId, 0);
+    }
+
+    private static NpgsqlCommand CreateEffectCommand(NpgsqlTransaction transaction, ScheduledGovernanceClaimOwner owner,
+        ScheduledGovernanceClaimFence target, ScheduledGovernanceInsightEffect effect, string sql)
+    {
+        var command = CreateTargetCommand(transaction, owner.TenantId, target, sql);
+        command.Parameters.AddWithValue("owner", NpgsqlDbType.Uuid, owner.UserId);
+        command.Parameters.AddWithValue("run", NpgsqlDbType.Text, owner.RunId);
+        command.Parameters.AddWithValue("evidence", NpgsqlDbType.Uuid, effect.EvidenceMemoryId);
+        command.Parameters.AddWithValue("version", NpgsqlDbType.Bigint, effect.ReviewedUpdatedAt.UtcTicks);
+        command.Parameters.AddWithValue("request", NpgsqlDbType.Text, effect.RequestHash);
+        return command;
+    }
+
+    private static async Task<ScheduledGovernanceClaimReceipt?> ReadReceiptAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    {
+        await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SingleRow, cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new(reader.GetGuid(0), (ScheduledGovernanceClaimOutcome)reader.GetInt16(1), new DateTimeOffset(reader.GetDateTime(2)))
+            : null;
+    }
+
     private async Task<bool> ChangeLeaseAsync(ScheduledGovernanceResourceLease lease, bool release, CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
@@ -146,8 +338,18 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
 
         var remaining = lease.CompletionDeadline - observed;
         var expiration = observed + (lease.Duration < remaining ? lease.Duration : remaining);
+        if (!await UpdateLockedLeaseAsync(transaction, lease, release ? null : expiration, cancellationToken))
+            return false;
+
+        await transaction.CommitAsync(cancellationToken);
+        return true;
+    }
+
+    private static async Task<bool> UpdateLockedLeaseAsync(
+        NpgsqlTransaction transaction, ScheduledGovernanceResourceLease lease, DateTimeOffset? expiration, CancellationToken cancellationToken)
+    {
         var hash = lease.HashToken();
-        var update = release
+        var update = expiration is null
             ? """
                 UPDATE authority.scheduled_governance_resource_claims
                 SET owner_user_id = NULL, worker_id = NULL, run_id = NULL, token_hash = NULL,
@@ -158,13 +360,12 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
         foreach (var resource in lease.Fences)
         {
             await using var command = CreateCurrentClaimCommand(transaction, lease.Owner, hash, resource, update + " " + CurrentClaimPredicate);
-            if (!release)
-                command.Parameters.AddWithValue("expires", NpgsqlDbType.TimestampTz, expiration);
+            if (expiration.HasValue)
+                command.Parameters.AddWithValue("expires", NpgsqlDbType.TimestampTz, expiration.Value);
             if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
                 return false;
         }
 
-        await transaction.CommitAsync(cancellationToken);
         return true;
     }
 
