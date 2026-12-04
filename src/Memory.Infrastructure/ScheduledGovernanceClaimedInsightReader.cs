@@ -61,7 +61,8 @@ internal sealed class ScheduledGovernanceClaimedInsightReader(
 
     internal async Task<ScheduledGovernanceClaimedInsight?> TryReadAsync(
         string projectId, Guid insightId, Guid workerId, string runId, DateTimeOffset nextPlannedTrigger,
-        DateTimeOffset completionDeadline, CancellationToken cancellationToken, DateTimeOffset? plannedTrigger = null)
+        DateTimeOffset completionDeadline, CancellationToken cancellationToken, DateTimeOffset? plannedTrigger = null,
+        DateTimeOffset? reviewedUpdatedAt = null)
     {
         var actor = actorAccessor.Current;
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
@@ -70,18 +71,24 @@ internal sealed class ScheduledGovernanceClaimedInsightReader(
             throw new ArgumentException("One concrete project and Insight are required.");
 
         var project = ProjectContext.Normalize(projectId);
-        ActorAuthorization.EnsureProjectAllowed(actor, project, write: false);
-        var candidate = await dbContext.ConversationInsights.AsNoTracking()
-            .Where(row => row.TenantId == actor.TenantId && row.OwnerUserId == actor.UserId && row.Id == insightId &&
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryWrite);
+        ActorAuthorization.EnsureProjectAllowed(actor, project, write: true);
+        if (!actor.IsAdmin || actor.TenantId is not { } tenantId || actor.UserId is not { } userId)
+            return null;
+
+        var candidates = GovernanceProjectScopeResolver.WithDurableWriteGrant(
+            dbContext, dbContext.ConversationInsights.AsNoTracking(), tenantId);
+        var candidate = await candidates
+            .Where(row => row.TenantId == tenantId && row.OwnerUserId == userId && row.Id == insightId &&
                 ProjectContext.Matches(row.ProjectId, project) &&
                 (row.PromotionStatus == ConversationPromotionStatus.Pending || row.PromotionStatus == ConversationPromotionStatus.Failed ||
                     row.PromotionStatus == ConversationPromotionStatus.Deferred))
             .Select(row => new { row.Id, row.ProjectId, row.UpdatedAt, row.PromotionStatus })
             .SingleOrDefaultAsync(cancellationToken);
-        if (candidate is null)
+        if (candidate is null || (reviewedUpdatedAt.HasValue && candidate.UpdatedAt != reviewedUpdatedAt.Value))
             return null;
 
-        var owner = new ScheduledGovernanceClaimOwner(actor.TenantId!.Value, actor.UserId!.Value, workerId, runId);
+        var owner = new ScheduledGovernanceClaimOwner(tenantId, userId, workerId, runId);
         var resource = new ScheduledGovernanceClaimTarget(candidate.ProjectId, ScheduledGovernanceResourceKind.ConversationInsight, candidate.Id);
         var lease = await claims.TryAcquireAsync(owner, [resource], nextPlannedTrigger, completionDeadline,
             ScheduledGovernanceResourceClaimStore.DefaultLeaseDuration, cancellationToken, plannedTrigger);
@@ -96,9 +103,9 @@ internal sealed class ScheduledGovernanceClaimedInsightReader(
             if (!await claims.TryLockForWriteAsync(transaction, lease, cancellationToken))
                 return null;
 
-            var insight = await conversation.GetInsightAsync(candidate.Id, cancellationToken);
-            if (insight is null || insight.UpdatedAt != candidate.UpdatedAt || insight.PromotionStatus != candidate.PromotionStatus ||
-                !ProjectContext.Matches(insight.ProjectId, candidate.ProjectId) ||
+            var insight = await conversation.GetInsightForScheduledClaimAsync(candidate.Id, candidate.ProjectId,
+                candidate.UpdatedAt, candidate.PromotionStatus, cancellationToken);
+            if (insight is null ||
                 !await claims.TryLockForWriteAsync(transaction, lease, cancellationToken))
                 return null;
 
