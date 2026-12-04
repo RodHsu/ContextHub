@@ -27,6 +27,7 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
         Guid allowed;
         Guid scannerUnavailable;
         Guid parserUnsupported;
+        Guid parserUnsupportedWithoutFindings;
         Guid forbidden;
         Guid deletedAsset;
         Guid deletedVersion;
@@ -58,6 +59,7 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
             allowed = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
             scannerUnavailable = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
             parserUnsupported = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
+            parserUnsupportedWithoutFindings = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
             forbidden = await SeedVersionAsync(db, actor, now, otherProject, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
             deletedAsset = await SeedVersionAsync(db, actor, now, project, FileAssetState.LogicalDeleted, FileVersionLifecycle.IntegrityVerified);
             deletedVersion = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.LogicalDeleted);
@@ -252,6 +254,42 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
             .Where(version => incomplete.Contains(version.Id)).ToArrayAsync();
         incompleteVersions.Should().HaveCount(2).And.OnlyContain(version => version.NeedsRescan &&
             !version.SearchProjectionAllowed && !version.EmbeddingAllowed);
+
+        var cleanReport = report with { Findings = [], ExpectedClassificationRevision = 2 };
+        await AssertProblemAsync(scannerUnavailable, cleanReport with { ExpectedClassificationRevision = null },
+            HttpStatusCode.Conflict, "FileClassificationConflict");
+        await AssertProblemAsync(parserUnsupported, cleanReport,
+            HttpStatusCode.Conflict, "FileSecurityAssessmentConflict");
+        var unresolvedParserFinding = await readback.FileSecurityFindings.AsNoTracking()
+            .SingleAsync(row => row.Id == parserFinding.Id);
+        unresolvedParserFinding.Disposition.Should().Be(SecurityFindingDisposition.Confirmed);
+
+        using var scannerFirst = await client.PostAsJsonAsync(AssessmentPath(scannerUnavailable), cleanReport);
+        scannerFirst.StatusCode.Should().Be(HttpStatusCode.OK);
+        await AssertProblemAsync(scannerUnavailable, cleanReport,
+            HttpStatusCode.Conflict, "FileClassificationConflict");
+
+        using var parserIncomplete = await client.PostAsJsonAsync(AssessmentPath(parserUnsupportedWithoutFindings),
+            cleanReport with { ExpectedClassificationRevision = 1, ParserSupported = false });
+        parserIncomplete.StatusCode.Should().Be(HttpStatusCode.OK);
+        var attempts = await Task.WhenAll(
+            client.PostAsJsonAsync(AssessmentPath(parserUnsupportedWithoutFindings), cleanReport),
+            client.PostAsJsonAsync(AssessmentPath(parserUnsupportedWithoutFindings), cleanReport));
+        using var firstParserAttempt = attempts[0];
+        using var secondParserAttempt = attempts[1];
+        attempts.Select(attempt => attempt.StatusCode).Should().BeEquivalentTo(new[] { HttpStatusCode.OK, HttpStatusCode.Conflict });
+
+        var recoveredIds = new[] { scannerUnavailable, parserUnsupportedWithoutFindings };
+        var recoveredVersions = await readback.FileVersions.AsNoTracking().Where(version => recoveredIds.Contains(version.Id)).ToArrayAsync();
+        recoveredVersions.Should().HaveCount(2).And.OnlyContain(version => version.Classification == FileClassification.Normal &&
+            version.ClassificationRevision == 3 && version.Lifecycle == FileVersionLifecycle.Ready && !version.NeedsRescan &&
+            version.SearchProjectionAllowed && version.EmbeddingAllowed);
+        var recoveredFindings = await readback.FileSecurityFindings.AsNoTracking()
+            .Where(row => recoveredIds.Contains(row.FileVersionId)).ToArrayAsync();
+        recoveredFindings.Should().HaveCount(2).And.OnlyContain(row => row.Disposition == SecurityFindingDisposition.Resolved);
+        (await readback.FileAccessEvents.CountAsync(row => row.FileVersionId.HasValue && recoveredIds.Contains(row.FileVersionId.Value) &&
+            row.Purpose == ManagedFileAssessmentEventCodes.Purpose && row.ReasonCode == ManagedFileAssessmentEventCodes.Applied))
+            .Should().Be(2);
 
         async Task AssertProblemAsync(Guid versionId, FileSecurityAssessment body, HttpStatusCode status, string expectedCode)
         {
