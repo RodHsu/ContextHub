@@ -61,6 +61,17 @@ function requestOptions(options) {
     if (!Array.isArray(options.allowCredentials) || options.allowCredentials.length === 0)
         throw new TypeError('Existing account credentials are required.');
 
+    return parseRequestOptions(options);
+}
+
+export function discoverableRequestOptions(options) {
+    if (!Array.isArray(options.allowCredentials) || options.allowCredentials.length !== 0)
+        throw new TypeError('Discoverable credentials are required.');
+
+    return parseRequestOptions(options);
+}
+
+function parseRequestOptions(options) {
     if (typeof PublicKeyCredential.parseRequestOptionsFromJSON === 'function')
         return PublicKeyCredential.parseRequestOptionsFromJSON(options);
 
@@ -74,7 +85,7 @@ function requestOptions(options) {
     };
 }
 
-function authenticationResponse(credential) {
+export function authenticationResponse(credential) {
     if (typeof credential.toJSON === 'function') return credential.toJSON();
 
     const response = credential.response;

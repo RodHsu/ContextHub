@@ -896,7 +896,7 @@ public sealed class MultiFactorAuthenticationService(
             : transports.Any(x => x.Equals("Usb", StringComparison.OrdinalIgnoreCase) || x.Equals("Nfc", StringComparison.OrdinalIgnoreCase) || x.Equals("Ble", StringComparison.OrdinalIgnoreCase))
                 ? WebAuthnCredentialKind.RoamingSecurityKey : WebAuthnCredentialKind.Platform;
 
-    private static AuthenticationMethod MethodFor(WebAuthnCredentialKind kind) => kind switch
+    internal static AuthenticationMethod MethodFor(WebAuthnCredentialKind kind) => kind switch
     {
         WebAuthnCredentialKind.Platform => AuthenticationMethod.WebAuthnPlatform,
         WebAuthnCredentialKind.RoamingSecurityKey => AuthenticationMethod.WebAuthnSecurityKey,
