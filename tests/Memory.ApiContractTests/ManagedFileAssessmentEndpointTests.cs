@@ -135,6 +135,7 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
             report with { Findings = [finding with { Severity = (SecurityFindingSeverity)999 }] },
             report with { Findings = [finding with { RedactedEvidence = null! }] },
             report with { Findings = [finding, collidingFinding] },
+            report with { Findings = Enumerable.Repeat(finding, 257).ToArray() },
             report with { ScannerSetVersion = "synthetic-private-assessment\0scanner" },
             report with { Findings = [finding with { RedactedEvidence = "synthetic-private-assessment\0evidence" }] }
         })
@@ -157,6 +158,12 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
             ExpectedClassificationRevision = 1,
             ScannerAvailable = false,
             Findings = [null!]
+        }, HttpStatusCode.BadRequest, "InvalidFileSecurityAssessment");
+
+        await AssertProblemAsync(approvedQuarantine, report with
+        {
+            ExpectedClassificationRevision = 1,
+            CompletedScannerRuleIds = Enumerable.Repeat(finding.ScannerRuleId, 1025).ToArray()
         }, HttpStatusCode.BadRequest, "InvalidFileSecurityAssessment");
 
         using var scopeDenied = await client.PostAsJsonAsync(AssessmentPath(forbidden), invalidFindings);
@@ -192,7 +199,11 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
             ScannerRuleId = $"  {original.ScannerRuleId}  ",
             EvidenceHash = original.EvidenceHash.ToUpperInvariant()
         };
-        using var first = await client.PostAsJsonAsync(AssessmentPath(allowed), report with { Findings = [original, equivalent] });
+        using var first = await client.PostAsJsonAsync(AssessmentPath(allowed), report with
+        {
+            Findings = [original, .. Enumerable.Repeat(equivalent, 255)],
+            CompletedScannerRuleIds = Enumerable.Repeat(original.ScannerRuleId, 1024).ToArray()
+        });
         using var repeated = await client.PostAsJsonAsync($"/api/files/{allowed:D}/security-assessments", report);
         first.StatusCode.Should().Be(HttpStatusCode.OK);
         repeated.StatusCode.Should().Be(HttpStatusCode.OK);
