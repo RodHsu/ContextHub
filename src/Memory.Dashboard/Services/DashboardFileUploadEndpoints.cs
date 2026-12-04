@@ -124,6 +124,10 @@ internal static class DashboardFileUploadEndpoints
         {
             return Error(StatusCodes.Status409Conflict, "UploadAdmissionConsumed");
         }
+        catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            return Error(StatusCodes.Status429TooManyRequests, "UploadAdmissionLimited");
+        }
 
         if (result.Outcome == ManagedFileUploadAdmissionOutcome.ExactDuplicate && result.FileId is Guid fileId &&
             fileId != Guid.Empty && result.FileVersionId is Guid versionId && versionId != Guid.Empty)

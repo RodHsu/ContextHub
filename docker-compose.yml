@@ -100,6 +100,7 @@ x-managed-storage-config: &managed-storage-config
   StepUpAuthentication__WebAuthnOrigins__0: ${WEBAUTHN_ORIGIN:-}
   ManagedTransfers__ChunkBytes: ${MANAGED_TRANSFER_CHUNK_BYTES:-4194304}
   ManagedTransfers__MaxObjectBytes: ${MANAGED_TRANSFER_MAX_OBJECT_BYTES:-5368709120}
+  ManagedTransfers__MaxActiveUploadBytesPerOwnerProject: ${MANAGED_TRANSFER_MAX_ACTIVE_UPLOAD_BYTES_PER_OWNER_PROJECT:-0}
   ManagedTransfers__MaxRangeBytes: ${MANAGED_TRANSFER_MAX_RANGE_BYTES:-16777216}
   ManagedTransfers__SessionTtlMinutes: ${MANAGED_TRANSFER_SESSION_TTL_MINUTES:-15}
   ManagedTransfers__StagedObjectTtlHours: ${MANAGED_TRANSFER_STAGED_TTL_HOURS:-24}

@@ -92,6 +92,22 @@ public sealed class DashboardFileUploadEndpointTests
         upstream.Registered.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task Upload_admission_preserves_capacity_rejection_without_a_ticket()
+    {
+        var upstream = new FixtureUploadClient { AdmissionLimited = true };
+        await using var app = await CreateAppAsync(upstream);
+        using var client = app.GetTestClient();
+        var actor = await ReadTokenAsync(client, UserId);
+
+        using var response = await SendAdmissionAsync(client, actor);
+
+        response.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        result.GetProperty("code").GetString().Should().Be("UploadAdmissionLimited");
+        result.TryGetProperty("ticket", out _).Should().BeFalse();
+    }
+
     private static async Task<WebApplication> CreateAppAsync(FixtureUploadClient upstream)
     {
         var builder = WebApplication.CreateBuilder();
@@ -129,6 +145,16 @@ public sealed class DashboardFileUploadEndpointTests
 
     private static async Task<string> AdmitAsync(HttpClient client, UploadActor actor)
     {
+        using var response = await SendAdmissionAsync(client, actor);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        result.GetProperty("outcome").GetString().Should().Be("UploadRequired");
+        AssertNoProviderData(result.GetRawText());
+        return result.GetProperty("ticket").GetString()!;
+    }
+
+    private static async Task<HttpResponseMessage> SendAdmissionAsync(HttpClient client, UploadActor actor)
+    {
         using var request = CreateRequest(HttpMethod.Post, "/files/uploads/admit", actor);
         request.Content = JsonContent.Create(new
         {
@@ -141,12 +167,7 @@ public sealed class DashboardFileUploadEndpointTests
             requestId = Guid.NewGuid().ToString("N"),
             intent = "CreateNewFile"
         });
-        using var response = await client.SendAsync(request);
-        response.StatusCode.Should().Be(HttpStatusCode.OK);
-        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
-        result.GetProperty("outcome").GetString().Should().Be("UploadRequired");
-        AssertNoProviderData(result.GetRawText());
-        return result.GetProperty("ticket").GetString()!;
+        return await client.SendAsync(request);
     }
 
     private static void AssertNoProviderData(string response)
@@ -192,6 +213,7 @@ public sealed class DashboardFileUploadEndpointTests
         public int ChunksWritten { get; private set; }
         public int CompletedCount { get; private set; }
         public string CompletedDigest { get; init; } = FixtureHash;
+        public bool AdmissionLimited { get; init; }
         public List<CreateManagedFileRequest> Registered { get; } = [];
 
         public Task<ManagedFileUploadAdmissionResult> AdmitAsync(AdmitManagedFileUploadRequest request, DashboardExportAccount account,
@@ -201,6 +223,7 @@ public sealed class DashboardFileUploadEndpointTests
             account.UserId.Should().Be(UserId);
             request.ProjectId.Should().Be(Project);
             request.PlaintextSha256.Should().Be(FixtureHash);
+            if (AdmissionLimited) throw new HttpRequestException("Admission limited.", null, HttpStatusCode.TooManyRequests);
             var session = new ManagedTransferSessionResult(_sessionId, Guid.NewGuid(), Bearer, new(ObjectId, 1),
                 ManagedTransferOperation.Upload, _revision, 64 * 1024, FixtureBytes.Length, _expiresAt, "/fixture-storage-locator")
             {
