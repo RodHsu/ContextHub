@@ -31,6 +31,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private FileDeleteRequest? _deletedFixtureRequest;
     private readonly Dictionary<string, int> _inventoryPermissionReads = new(StringComparer.Ordinal);
     private readonly List<SecretSummary> _createdSecretFixtureRows = [];
+    private readonly Dictionary<Guid, int> _initialSecretVersionFixtureAttempts = [];
+    private readonly Dictionary<Guid, SecretVersionResult> _initialSecretVersionFixtureReceipts = [];
     private readonly Dictionary<Guid, SkillVersionSummaryResult> _publishedSkillVersions = [];
     private (SkillImportRequest Request, SkillImportResult Result)? _importedSkillFixture;
     private DashboardExportAccount? _lifecycleFixtureAccount;
@@ -803,6 +805,17 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 new SecretSummary(ManagementFixtureSecretId, projectId, "deployment-credential", SecretKind.ApiToken, SecretState.Active, 4, 12, DateTimeOffset.UtcNow.AddMinutes(-30)),
                 new SecretSummary(Guid.Parse("bbbbbbbb-1000-0000-0000-000000000002"), projectId, "ssh-signing-authority", SecretKind.SshCertificateAuthorityReference, SecretState.Compromised, 2, 9, DateTimeOffset.UtcNow.AddHours(-3))
             ];
+        if (IsFixtureEnabled("secretInitialVersionFixture") && projectId == ProjectContext.DefaultProjectId)
+        {
+            if (_initialSecretVersionFixtureAttempts.Values.Any(attempts => attempts > 1))
+                throw new InvalidOperationException("The browser retried an initial Secret version upload.");
+
+            return Task.FromResult<IReadOnlyList<SecretSummary>>([
+                .. inventory,
+                InitialSecretVersionFixtureRow(InitialSecretVersionFixtureId, projectId, "browser-secret-first-version"),
+                InitialSecretVersionFixtureRow(UncertainSecretVersionFixtureId, projectId, "browser-secret-first-version-uncertain")
+            ]);
+        }
         return Task.FromResult<IReadOnlyList<SecretSummary>>(IsFixtureEnabled("secretCreateFixture")
             ? [.. inventory, .. _createdSecretFixtureRows.Where(item => item.ProjectId == projectId)]
             : inventory);
@@ -821,6 +834,39 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         _createdSecretFixtureRows.Add(result);
         return name == "browser-secret-uncertain"
             ? Task.FromException<SecretSummary>(new HttpRequestException("Synthetic lost Secret creation response.", null, HttpStatusCode.ServiceUnavailable))
+            : Task.FromResult(result);
+    }
+
+    private static readonly Guid InitialSecretVersionFixtureId = Guid.Parse("bbbbbbbb-1000-0000-0000-000000000011");
+    private static readonly Guid UncertainSecretVersionFixtureId = Guid.Parse("bbbbbbbb-1000-0000-0000-000000000012");
+
+    private SecretSummary InitialSecretVersionFixtureRow(Guid secretId, string projectId, string name)
+    {
+        var previous = _initialSecretVersionFixtureReceipts.GetValueOrDefault(secretId);
+        return new SecretSummary(secretId, projectId, name, SecretKind.ApiToken, SecretState.Active, previous?.VersionNumber,
+            previous?.SecretRevision ?? 1, DateTimeOffset.UtcNow);
+    }
+
+    public Task<SecretVersionResult> UploadInitialSecretVersionAsync(string projectId, Guid secretId, long expectedRevision,
+        string password, string requestId, ReadOnlyMemory<byte> material, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsFixtureEnabled("secretInitialVersionFixture")) throw new NotSupportedException();
+        if (account.SessionId is null || projectId != ProjectContext.DefaultProjectId || expectedRevision != 1 ||
+            (secretId != InitialSecretVersionFixtureId && secretId != UncertainSecretVersionFixtureId) ||
+            password != "synthetic-fixture-password" || string.IsNullOrWhiteSpace(requestId) ||
+            !material.Span.SequenceEqual<byte>([0x00, 0x0a, 0x80, 0xff]))
+            throw new UnauthorizedAccessException();
+
+        var attempts = _initialSecretVersionFixtureAttempts.GetValueOrDefault(secretId) + 1;
+        _initialSecretVersionFixtureAttempts[secretId] = attempts;
+        if (attempts != 1)
+            throw new HttpRequestException("A synthetic initial version already exists.", null, HttpStatusCode.Conflict);
+
+        var result = new SecretVersionResult(secretId, Guid.NewGuid(), 1, SecretVersionState.Active, null, 2);
+        _initialSecretVersionFixtureReceipts.Add(secretId, result);
+        return secretId == UncertainSecretVersionFixtureId
+            ? Task.FromException<SecretVersionResult>(new HttpRequestException("Synthetic lost Secret version response.", null, HttpStatusCode.ServiceUnavailable))
             : Task.FromResult(result);
     }
 

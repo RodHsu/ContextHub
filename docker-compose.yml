@@ -497,6 +497,7 @@ services:
       Dashboard__BaseUrl: http://mcp-server:8080
       Dashboard__DockerEndpoint: http://dashboard-docker-proxy:2375
       Dashboard__DataProtectionPath: /var/lib/contexthub-dashboard/keys
+      SecretManagement__MaxSecretBytes: ${SECRET_MAX_BYTES:-1048576}
       StepUpAuthentication__MfaPolicyRevision: ${MFA_POLICY_REVISION:-wave4b-v1}
       StepUpAuthentication__WebAuthnRpId: ${WEBAUTHN_RP_ID:-}
       StepUpAuthentication__WebAuthnRpName: ${WEBAUTHN_RP_NAME:-ContextHub}

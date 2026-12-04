@@ -31,6 +31,159 @@ namespace Memory.IntegrationTests;
 public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
     [DockerRequiredFact]
+    public async Task Dashboard_secret_initial_version_requires_revision_bound_password_proof_and_encrypts_only_once()
+    {
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        var baseFactory = environment.GetFactory();
+        await using var scope = baseFactory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var user = await CreateDashboardMemberAsync(services, password);
+        var projectId = $"secret-初版-{Guid.NewGuid():N}";
+        var wrongProject = $"{projectId}-other";
+        var secret = new Memory.Domain.Secret
+        {
+            TenantId = user.TenantId,
+            OwnerUserId = user.Id,
+            ProjectId = projectId,
+            Name = "Initial version fixture",
+            NormalizedName = "initial-version-fixture",
+            Kind = SecretKind.ApiToken,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        db.Secrets.Add(secret);
+        await db.SaveChangesAsync();
+        var actors = services.GetRequiredService<IRequestActorAccessor>();
+        var previous = actors.Current;
+        try
+        {
+            actors.Current = new(user.TenantId, user.Id, user.Username, user.Role, [SecurityScopes.MemoryWrite], [], true);
+            await services.GetRequiredService<IPlatformFoundationStore>().UpsertExplicitGrantAsync(new(
+                Guid.NewGuid(), projectId, user.Id.ToString("D"), "secret.manage", AuthorizationEffect.Allow,
+                "synthetic-initial-version", 0, "Secret", secret.Id.ToString("D")), default);
+        }
+        finally
+        {
+            actors.Current = previous;
+        }
+        var tokens = services.GetRequiredService<ITenantSecurityService>();
+        var token = await tokens.CreateTokenAsync(new(user.TenantId, user.Id, "Synthetic Dashboard initial-version token",
+            Scopes: [SecurityScopes.MemoryRead, SecurityScopes.DashboardActAs, SecurityScopes.SecretsManage],
+            AllowedProjectIds: [projectId, wrongProject]), default);
+        var keys = new TestKeyAuthority();
+        using var factory = baseFactory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Dashboard:ApiToken"] = token.PlainToken }));
+            builder.ConfigureServices(collection =>
+            {
+                collection.RemoveAll<ISecretEnvelopeKeyAuthority>();
+                collection.AddSingleton<ISecretEnvelopeKeyAuthority>(keys);
+            });
+        });
+        var cookie = Guid.NewGuid();
+        using var dashboard = CreateBoundClient(factory, user, cookie);
+        using var otherCookie = CreateBoundClient(factory, user, Guid.NewGuid());
+        dashboard.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
+        otherCookie.DefaultRequestHeaders.Authorization = dashboard.DefaultRequestHeaders.Authorization;
+        var initialPath = $"/api/secrets/{secret.Id:D}/dashboard/initial-version";
+        var authorizePath = $"{initialPath}/authorize";
+        var authorization = new { ProjectId = projectId, ExpectedRevision = secret.Revision, Password = password };
+        using var invalidProject = await dashboard.PostAsJsonAsync(authorizePath, authorization with { ProjectId = wrongProject });
+        AssertStatus(invalidProject, HttpStatusCode.Forbidden);
+        using var staleRevision = await dashboard.PostAsJsonAsync(authorizePath, authorization with { ExpectedRevision = secret.Revision + 1 });
+        AssertStatus(staleRevision, HttpStatusCode.Conflict);
+        (await db.StepUpAuthenticationAttempts.AnyAsync(item => item.ActorUserId == user.Id)).Should().BeFalse();
+        using var wrongPassword = await dashboard.PostAsJsonAsync(authorizePath, authorization with { Password = password + "x" });
+        AssertStatus(wrongPassword, HttpStatusCode.Unauthorized);
+        (await db.StepUpAuthenticationAttempts.SingleAsync(item => item.ActorUserId == user.Id)).Succeeded.Should().BeFalse();
+
+        using var authorized = await dashboard.PostAsJsonAsync(authorizePath, authorization);
+        AssertStatus(authorized, HttpStatusCode.OK);
+        var proof = (await authorized.Content.ReadFromJsonAsync<StepUpAssertionResult>())!;
+        proof.Purpose.Should().Be($"secret:version:create:dashboard:{secret.Revision}");
+        proof.ResourceType.Should().Be("Secret");
+        proof.ResourceId.Should().Be(secret.Id.ToString("D"));
+        proof.AssuranceLevel.Should().Be(AssuranceLevel.Aal1);
+        proof.MaxUses.Should().Be(1);
+        var assertions = db.StepUpAssertions.AsNoTracking().Where(item => item.Id == proof.AssertionId);
+        (await assertions.SingleAsync()).SessionHash.Should().Be(Sha256($"dashboard:{cookie:D}"));
+        var versions = db.SecretVersions.AsNoTracking().Where(item => item.SecretId == secret.Id);
+        var audits = db.SecretAccessEvents.AsNoTracking().Where(item => item.SecretId == secret.Id);
+        var material = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var generic = await UploadAsync(dashboard, $"/api/secrets/{secret.Id:D}/versions", secret.Revision);
+            AssertStatus(generic, HttpStatusCode.PreconditionRequired);
+            using var crossCookie = await UploadAsync(otherCookie, InitialPath(projectId), secret.Revision);
+            AssertStatus(crossCookie, HttpStatusCode.Conflict);
+            using var crossProject = await UploadAsync(dashboard, InitialPath(wrongProject), secret.Revision);
+            AssertStatus(crossProject, HttpStatusCode.Forbidden);
+            using var stale = await UploadAsync(dashboard, InitialPath(projectId), secret.Revision + 1);
+            AssertStatus(stale, HttpStatusCode.Conflict);
+            (await assertions.SingleAsync()).UsedCount.Should().Be(0);
+            (await versions.AnyAsync()).Should().BeFalse();
+            (await audits.AnyAsync()).Should().BeFalse();
+
+            using var uploaded = await UploadAsync(dashboard, InitialPath(projectId), secret.Revision);
+            AssertStatus(uploaded, HttpStatusCode.OK);
+            var first = (await uploaded.Content.ReadFromJsonAsync<SecretVersionResult>())!;
+            first.VersionNumber.Should().Be(1);
+            first.SecretRevision.Should().Be(secret.Revision + 1);
+            var encrypted = await versions.SingleAsync();
+            encrypted.Id.Should().Be(first.VersionId);
+            encrypted.Ciphertext.SequenceEqual(material).Should().BeFalse();
+            var dek = keys.Unwrap(secret.Id, encrypted.Id, new(encrypted.KeyId, encrypted.WrappedDek, encrypted.WrapNonce, encrypted.WrapTag));
+            var decoded = new byte[material.Length];
+            try
+            {
+                using var cipher = new AesGcm(dek, 16);
+                cipher.Decrypt(encrypted.CiphertextNonce, encrypted.Ciphertext, encrypted.CiphertextTag, decoded,
+                    Encoding.UTF8.GetBytes($"ContextHub.Secret.Material|1|{secret.Id:D}|{encrypted.Id:D}"));
+                decoded.SequenceEqual(material).Should().BeTrue();
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(decoded);
+                CryptographicOperations.ZeroMemory(dek);
+            }
+            var receipt = await audits.SingleAsync();
+            receipt.Operation.Should().Be(SecretAccessOperation.AddVersion);
+            receipt.SecretVersionId.Should().Be(first.VersionId);
+            receipt.Allowed.Should().BeTrue();
+            (await assertions.SingleAsync()).UsedCount.Should().Be(1);
+            using var repeat = await UploadAsync(dashboard, InitialPath(projectId), secret.Revision);
+            AssertStatus(repeat, HttpStatusCode.Conflict);
+            using var noSecondAuthorization = await dashboard.PostAsJsonAsync(authorizePath, authorization with { ExpectedRevision = first.SecretRevision });
+            AssertStatus(noSecondAuthorization, HttpStatusCode.Conflict);
+            using var noSecondVersion = await UploadAsync(dashboard, InitialPath(projectId), first.SecretRevision);
+            AssertStatus(noSecondVersion, HttpStatusCode.Conflict);
+            (await versions.CountAsync()).Should().Be(1);
+            (await audits.CountAsync()).Should().Be(1);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(material);
+        }
+
+        string InitialPath(string project) => $"{initialPath}?projectId={Uri.EscapeDataString(project)}";
+
+        async Task<HttpResponseMessage> UploadAsync(HttpClient client, string path, long expectedRevision)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new ByteArrayContent(material) };
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            request.Content.Headers.ContentLength = material.Length;
+            request.Headers.Add("X-Expected-Secret-Revision", expectedRevision.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            request.Headers.Add("X-Request-Id", Guid.NewGuid().ToString("N"));
+            request.Headers.Add("X-Step-Up-Assertion-Id", proof.AssertionId.ToString("D"));
+            request.Headers.Add("X-Step-Up-Nonce", proof.Nonce);
+            request.Headers.Add("X-Step-Up-Revision", proof.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return await client.SendAsync(request);
+        }
+    }
+
+    [DockerRequiredFact]
     public async Task Dashboard_secret_create_requires_bound_cookie_project_right_and_a_fresh_password()
     {
         const string path = "/api/secrets/dashboard/create";

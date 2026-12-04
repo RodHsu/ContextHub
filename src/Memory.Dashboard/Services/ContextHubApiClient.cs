@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -64,6 +66,9 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<SecretSummary> CreateSecretWithPasswordAsync(string projectId, string name, SecretKind kind, string password,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<SecretSummary>(new NotSupportedException());
+    Task<SecretVersionResult> UploadInitialSecretVersionAsync(string projectId, Guid secretId, long expectedRevision,
+        string password, string requestId, ReadOnlyMemory<byte> material, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<SecretVersionResult>(new NotSupportedException());
     Task<PersonalTotpSetup> StartPersonalTotpAsync(string password, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<PersonalTotpSetup>(new NotSupportedException());
     Task<PersonalTotpCompletion> ConfirmPersonalTotpAsync(Guid factorId, string code, DashboardExportAccount account, CancellationToken cancellationToken)
@@ -937,6 +942,47 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         DashboardExportAccount account, CancellationToken cancellationToken)
         => PostAccountBoundAsync<object, SecretSummary>("/api/secrets/dashboard/create",
             new { projectId, name, kind = (int)kind, password }, account, cancellationToken, requireCookieSession: true);
+
+    public async Task<SecretVersionResult> UploadInitialSecretVersionAsync(string projectId, Guid secretId, long expectedRevision,
+        string password, string requestId, ReadOnlyMemory<byte> material, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        var path = $"/api/secrets/{secretId:D}/dashboard/initial-version";
+        StepUpAssertionResult assertion;
+        try
+        {
+            assertion = await PostAccountBoundAsync<object, StepUpAssertionResult>($"{path}/authorize",
+                new { projectId, expectedRevision, password }, account, cancellationToken, requireCookieSession: true);
+        }
+        finally
+        {
+            password = string.Empty;
+        }
+
+        if (assertion.AssertionId == Guid.Empty || string.IsNullOrEmpty(assertion.Nonce) ||
+            assertion.Revision < 1 || assertion.MaxUses != 1 || assertion.ExpiresAt <= DateTimeOffset.UtcNow ||
+            assertion.AuthenticationMethod != AuthenticationMethod.Password || assertion.AssuranceLevel != AssuranceLevel.Aal1 ||
+            assertion.ResourceType != "Secret" || assertion.ResourceId != secretId.ToString("D") ||
+            assertion.Purpose != SecretManagementService.DashboardInitialVersionPurpose(expectedRevision))
+            throw new InvalidOperationException("The initial Secret version assertion did not match the request.");
+
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{path}?projectId={Uri.EscapeDataString(projectId)}")
+        {
+            Content = new ReadOnlyMemoryContent(material)
+        };
+        message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        message.Options.Set(DashboardExportAccount.RequireCookieSessionOption, true);
+        message.Headers.Add("X-Expected-Secret-Revision", expectedRevision.ToString(CultureInfo.InvariantCulture));
+        message.Headers.Add("X-Request-Id", requestId);
+        message.Headers.Add("X-Step-Up-Assertion-Id", assertion.AssertionId.ToString("D"));
+        message.Headers.Add("X-Step-Up-Nonce", assertion.Nonce);
+        message.Headers.Add("X-Step-Up-Revision", assertion.Revision.ToString(CultureInfo.InvariantCulture));
+
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException($"API 回應 {(int)response.StatusCode} {response.StatusCode}。", null, response.StatusCode);
+        return await ReadRequiredAsync<SecretVersionResult>(response, cancellationToken, FailureStatus.Direct);
+    }
 
     public Task<PersonalTotpSetup> StartPersonalTotpAsync(string password, DashboardExportAccount account, CancellationToken cancellationToken)
         => PostAccountBoundAsync<object, PersonalTotpSetup>(
