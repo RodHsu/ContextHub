@@ -24,6 +24,7 @@ foreach ($name in @(
         "Test-ScheduledGovernanceIdsEqual",
         "Test-ScheduledGovernanceExecutionResult",
         "Get-ScheduledGovernanceReceiptEvidence",
+        "Get-ScheduledGovernanceExistingReceiptReadback",
         "Get-ScheduledGovernanceReviewEvidence",
         "Get-ScheduledGovernanceReviewReceiptEvidence",
         "Get-ScheduledGovernanceBatchCounts",
@@ -814,11 +815,112 @@ finally {
     if ([IO.File]::Exists($checkpointPath)) { [IO.File]::Delete($checkpointPath) }
 }
 
+& {
+    $fixture = (Get-ReceiptFixture).Receipt
+    $fixture | Add-Member NoteProperty hostDispatchCompletedStatus "Unproven"
+    $exactRow = @{
+        receiptId = $fixture.receiptId
+        governanceRunId = $runId
+        countedTowardGate = $false
+        provenanceTrusted = $false
+        platformSignedNaturalOriginAttested = $false
+        naturalOriginStatus = "Unattested"
+    }
+    $otherRow = $exactRow.Clone()
+    $otherRow.governanceRunId = "another-run"
+    $otherRow.countedTowardGate = $true
+    $fixture | Add-Member NoteProperty reliability ([pscustomobject]@{
+        consecutiveQualifyingRuns = 0
+        requiredRuns = 6
+        gatePassed = $false
+        naturalOriginEvidence = [pscustomobject]@{ status = "Unattested" }
+        runs = @([pscustomobject]$otherRow, [pscustomobject]$exactRow)
+    })
+
+    $calls = [Collections.Generic.List[string]]::new()
+    function Invoke-ScheduledGovernanceTool {
+        param($Token, $ToolName, $Arguments, $RequestId)
+        if ($Token -cne "offline-test" -or $ToolName -cne "scheduled_governance_run_get" -or
+            $Arguments.governanceRunId -cne $runId -or $Arguments.includeReliabilityHistory -ne $true -or
+            $Arguments.Count -ne 2 -or $RequestId -ne 21) {
+            throw "Readback invoked an unexpected tool or arguments."
+        }
+        $calls.Add($ToolName)
+        return [pscustomobject]@{ result = [pscustomobject]@{ structuredContent = $fixture } }
+    }
+
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
+    if ($observed.status -cne "receipt-read" -or $observed.exitCode -ne 0 -or
+        $observed.receipt.receiptId -cne $fixture.receiptId -or $observed.receipt.hostDispatchCompletedStatus -cne "Unproven" -or
+        $observed.receipt.reliability.historyRows -ne 2 -or $observed.receipt.reliability.reportedGatePassed -ne $false -or
+        $observed.receipt.reliability.matchingReceipt.countedTowardGate -ne $false) {
+        throw "Existing receipt readback did not preserve the exact receipt's evidence."
+    }
+    $fixture.reliability.runs = @([pscustomobject]$otherRow)
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
+    if ($null -ne $observed.receipt.reliability.matchingReceipt) {
+        throw "An unrelated run was treated as evidence for the requested receipt."
+    }
+
+    $fixture.reliability.runs = @()
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
+    if ($observed.receipt.reliability.historyRows -ne 0) {
+        throw "An empty reliability history was not distinguished from missing evidence."
+    }
+    $fixture.reliability.runs = $null
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
+    if ($null -ne $observed.receipt.reliability.historyRows) {
+        throw "Unavailable reliability history was represented as zero records."
+    }
+
+    $fixture.runExists = $false
+    $fixture.received = $false
+    $fixture.status = "NotReceived"
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
+    if ($observed.status -cne "receipt-not-observed" -or $observed.exitCode -ne 2 -or $observed.receipt.received) {
+        throw "An absent receipt was treated as a successful readback."
+    }
+
+    $fixture.runExists = $true
+    $fixture.received = $true
+    $fixture.status = "ModeMismatch"
+    $fixture.finalConvergenceStatus = "ModeMismatch"
+    $fixture.outcome = "ModeMismatch"
+    $fixture.schemaHash = "old-contract"
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
+    if ($observed.status -cne "receipt-lineage-rejected" -or $observed.exitCode -ne 2 -or
+        $observed.receipt.Contains("reliability")) {
+        throw "A general review supplied scheduled dispatch evidence."
+    }
+
+    $fixture.status = "Completed"
+    $rejectCases = @(
+        @{ field = "schemaHash"; value = "old-contract"; reason = "Scheduled governance receipt did not match the verified schemaHash." },
+        @{ field = "governanceRunId"; value = "another-run"; reason = "Scheduled governance receipt did not match the requested run." },
+        @{ field = "received"; value = "false"; reason = "Scheduled governance receipt did not confirm whether the requested run was received." },
+        @{ field = "receiptId"; value = "invalid"; reason = "Scheduled governance receipt lacks a durable identifier or terminal state." }
+    )
+    foreach ($case in $rejectCases) {
+        $fixture.schemaHash = $verifiedContract.schemaHash
+        $original = $fixture.($case.field)
+        $fixture.($case.field) = $case.value
+        $rejected = $false
+        try { $null = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract }
+        catch {
+            if ($_.Exception.Message -cne $case.reason) { throw }
+            $rejected = $true
+        }
+        $fixture.($case.field) = $original
+        if (-not $rejected) { throw "Existing receipt accepted invalid field '$($case.field)'." }
+    }
+    if ($calls.Count -ne 10) { throw "Existing receipt readback must make exactly one tool call per attempt." }
+}
+
 [ordered]@{
     valid = $true
-    positiveCases = 16 + @($manifestCases | Where-Object expected -CEQ "verified").Count +
+    positiveCases = 22 + @($manifestCases | Where-Object expected -CEQ "verified").Count +
         @($humanDecisionCases | Where-Object expected).Count
-    negativeCases = $cases.Count + 12 + $invalidExecutions.Count + $preReplayCases.Count +
+    negativeCases = $cases.Count + 16 + $invalidExecutions.Count + $preReplayCases.Count +
         $postReplayCases.Count + $unknownReplayCases.Count + (2 * $noExecutionRejections.Count) + $readbackPathRejections.Count +
         @($manifestCases | Where-Object expected -CNE "verified").Count + $invalidCoverage.Count + $invalidContinuity.Count + 1 +
         @($humanDecisionCases | Where-Object { -not $_.expected }).Count + $invalidHumanDecisionCounts.Count + $uncertainExecutionCases.Count

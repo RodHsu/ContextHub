@@ -23,6 +23,8 @@ pwsh -NoProfile -File tools/test-contexthub-scheduled-governance-acceptance.ps1 
   -RequireAuthorizationToken
 ```
 
+To inspect an existing run without starting a review, use `-Mode Receipt -GovernanceRunId <exact-run-id>` with the same dedicated OAuth endpoint and resource. This mode requires a token. After validating the endpoint, catalog and contract, it calls only the contract and receipt tools. It requests reliability history and reports the counters the server supplied. Per-run provenance comes from the exact matching receipt. An observed receipt exits 0. A missing receipt or rejected lineage exits 2. A transport or contract error exits 1. This mode leaves A0 and A1 acceptance unset.
+
 `-Mode A1 -A1Environment Production` consumes only a server-reported naturally available reversible candidate. The runner never creates fixtures. Synthetic fixtures require an externally provisioned isolated endpoint and explicit `-AllowIsolatedSyntheticFixtures`; that switch is rejected for Production.
 
 For A1, provide `-A1CheckpointPath` in an existing directory, or provide `-EvidencePath` to use its `.a1-checkpoint.json` sibling. Use one checkpoint path per acceptance attempt and retain it with the evidence. The runner claims that path before the first review and saves the run ID and a digest of the endpoint, OAuth resource, environment and contract. A later invocation with the same checkpoint reads only that run's receipt and writes the result to stdout with a non-acceptance exit code. Use a new checkpoint only when starting a separately authorized attempt. This file coordinates runners sharing the same path on one filesystem.
