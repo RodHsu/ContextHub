@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Security.Cryptography;
 using FluentAssertions;
 using Memory.Application;
@@ -5,6 +6,7 @@ using Memory.Domain;
 using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -266,6 +268,120 @@ public sealed class ManagedStorageWorkflowTests(ContainerTestEnvironment environ
                 rateLimited.SessionId, rateLimited.Capability, firstRateWrite.Revision, "rate-2", 1, secondRateChunk, secondRateChecksum), CancellationToken.None);
 
             actor.Username.Should().NotContain("ChatGPT").And.NotContain("Codex").And.NotContain("Gemini");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [DockerRequiredFact]
+    public async Task Upload_completion_pages_chunk_metadata_and_replays_without_reading_chunks()
+    {
+        const int chunkBytes = 64 * 1024;
+        const int chunksPerPage = 64;
+        const string completionRequestId = "complete-paged-upload";
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var services = scope.ServiceProvider;
+        UseBootstrapActor(services);
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var probe = new CompletionChunkQueryProbe();
+        var dbOptions = new DbContextOptionsBuilder<MemoryDbContext>(services.GetRequiredService<DbContextOptions<MemoryDbContext>>())
+            .AddInterceptors(probe).Options;
+        await using var completionDb = new MemoryDbContext(dbOptions);
+        var root = Path.Combine(FindRepositoryRoot(), ".agent", "local", "managed-storage-tests", Guid.NewGuid().ToString("N"));
+        var detachedRoot = root + ".detached";
+        var store = new FileSystemManagedObjectStore(Options.Create(new ManagedObjectStorageOptions { Enabled = true, RootPath = root }));
+        var authority = new AesGcmManagedFileKeyAuthority(Options.Create(new ManagedFileKeyAuthorityOptions
+        {
+            CurrentKeyId = "completion-test",
+            Keys = { ["completion-test"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)) }
+        }));
+        var options = Options.Create(new ManagedTransferOptions { ChunkBytes = chunkBytes });
+        var clock = new MutableClock(DateTimeOffset.UtcNow);
+        var actor = services.GetRequiredService<IRequestActorAccessor>();
+        var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+        var uploader = new ManagedTransferService(db, actor, clock, store, authority, foundation, options);
+        var completer = new ManagedTransferService(completionDb, actor, clock, store, authority, foundation, options);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var ct = deadline.Token;
+        try
+        {
+            var original = RandomNumberGenerator.GetBytes(chunksPerPage * chunkBytes + 13);
+            var expectedHash = Convert.ToHexStringLower(SHA256.HashData(original));
+            var upload = await uploader.CreateUploadAsync(new CreateManagedUploadRequest(
+                $"paged-completion-{Guid.NewGuid():N}", original.LongLength, "integration-test", "create-paged-upload"), ct);
+            var revision = upload.Revision;
+            for (var index = 0; index <= chunksPerPage; index++)
+            {
+                var offset = index * chunkBytes;
+                var bytes = original.AsMemory(offset, Math.Min(chunkBytes, original.Length - offset)).ToArray();
+                var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                var written = await uploader.UploadChunkAsync(new ManagedChunkWriteRequest(
+                    upload.SessionId, upload.Capability, revision, $"chunk-{index}", index, bytes, hash), ct);
+                revision = written.Revision;
+                db.ChangeTracker.Clear();
+            }
+
+            var objectId = upload.Object.ObjectId;
+            var storageId = await db.ManagedObjects.Where(item => item.Id == objectId).Select(item => item.StorageId).SingleAsync(ct);
+            var lastChunk = await db.ManagedObjectChunks.AsNoTracking().SingleAsync(
+                chunk => chunk.ManagedObjectId == objectId && chunk.ChunkIndex == chunksPerPage, ct);
+            var chunkPath = Path.Combine(root, storageId[..2], storageId, $"{lastChunk.ChunkIndex:D10}.{lastChunk.Id:N}.bin");
+            var ciphertext = await File.ReadAllBytesAsync(chunkPath, ct);
+            var receipts = db.ManagedTransferOperationRecords.AsNoTracking()
+                .Where(entry => entry.SessionId == upload.SessionId && entry.RequestId == completionRequestId);
+            var complete = () => completer.CompleteUploadAsync(upload.SessionId, upload.Capability, revision, completionRequestId, ct);
+
+            await File.WriteAllBytesAsync(chunkPath, ciphertext[..^1], ct);
+            await complete.Should().ThrowExactlyAsync<ManagedObjectContentIntegrityException>();
+
+            var failedObject = await db.ManagedObjects.AsNoTracking().SingleAsync(item => item.Id == objectId, ct);
+            failedObject.State.Should().Be(ManagedObjectState.Staged);
+            failedObject.PlaintextSha256.Should().BeNull();
+            var failedSession = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(item => item.Id == upload.SessionId, ct);
+            failedSession.State.Should().Be(ManagedTransferSessionState.Active);
+            failedSession.Revision.Should().Be(revision);
+            failedSession.UsedBytes.Should().Be(original.LongLength);
+            (await receipts.AnyAsync(ct)).Should().BeFalse();
+
+            await File.WriteAllBytesAsync(chunkPath, ciphertext, ct);
+            probe.Queries.Clear();
+            var completed = await complete();
+            completed.Should().Be(new ManagedTransferMutationResult(upload.SessionId, revision + 1, 0, false));
+            var pages = probe.Queries.Where(query => !query.Sql.Contains("count(", StringComparison.OrdinalIgnoreCase)).ToArray();
+            pages.Should().HaveCount(2);
+            foreach (var page in pages)
+            {
+                page.Sql.Should().Contain("ORDER BY").And.Contain("chunk_index >=").And.Contain("LIMIT ");
+                var limit = page.Sql[(page.Sql.LastIndexOf("LIMIT ", StringComparison.Ordinal) + "LIMIT ".Length)..].Trim();
+                (int.TryParse(limit, out var literalLimit) ? literalLimit : page.IntegerParameters[limit.TrimStart('@')])
+                    .Should().Be(chunksPerPage);
+            }
+            pages[0].IntegerParameters.Values.Should().Contain(0);
+            pages[1].IntegerParameters.Values.Should().Contain(chunksPerPage);
+            var ready = await db.ManagedObjects.AsNoTracking().SingleAsync(item => item.Id == objectId, ct);
+            ready.State.Should().Be(ManagedObjectState.Ready);
+            ready.PlaintextSha256.Should().Be(expectedHash);
+            var completedSession = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(item => item.Id == upload.SessionId, ct);
+            completedSession.State.Should().Be(ManagedTransferSessionState.Completed);
+            completedSession.Revision.Should().Be(completed.Revision);
+
+            completionDb.ChangeTracker.Clear();
+            probe.Queries.Clear();
+            Directory.Move(root, detachedRoot);
+            try
+            {
+                var replay = await complete();
+                replay.Should().Be(completed with { Replayed = true });
+                probe.Queries.Should().BeEmpty();
+            }
+            finally
+            {
+                Directory.Move(detachedRoot, root);
+            }
+
+            (await receipts.CountAsync(ct)).Should().Be(1);
         }
         finally
         {
@@ -541,6 +657,25 @@ public sealed class ManagedStorageWorkflowTests(ContainerTestEnvironment environ
         finally
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class CompletionChunkQueryProbe : DbCommandInterceptor
+    {
+        public List<(string Sql, Dictionary<string, int> IntegerParameters)> Queries { get; } = [];
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("managed_object_chunks", StringComparison.OrdinalIgnoreCase))
+            {
+                var integerParameters = command.Parameters.Cast<DbParameter>()
+                    .Where(parameter => parameter.Value is int)
+                    .ToDictionary(parameter => parameter.ParameterName.TrimStart('@'), parameter => (int)parameter.Value!);
+                Queries.Add((command.CommandText, integerParameters));
+            }
+            return ValueTask.FromResult(result);
         }
     }
 
