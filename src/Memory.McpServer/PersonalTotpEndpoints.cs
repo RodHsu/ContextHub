@@ -7,10 +7,9 @@ internal static class PersonalTotpEndpoints
     private const string EnrollmentPurpose = "mfa:totp:enroll";
     private const string ResourceType = "User";
 
-    public static void MapPersonalTotpEndpoints(this RouteGroupBuilder stepUp)
+    public static void MapPersonalTotpEndpoints(this RouteGroupBuilder personal)
     {
-        var personalTotp = stepUp.MapGroup("/mfa/personal/totp")
-            .WithMetadata(new DashboardCookieSessionBinding(Required: true));
+        var personalTotp = personal.MapGroup("/totp");
         personalTotp.MapPost("/start", StartAsync);
         personalTotp.MapPost("/confirm", ConfirmAsync);
     }
@@ -20,7 +19,7 @@ internal static class PersonalTotpEndpoints
     {
         context.Response.Headers.CacheControl = "no-store";
         var actor = actors.Current;
-        if (!IsDashboardCookieActor(context, actor)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        if (!PersonalMfaEndpoints.IsDashboardCookieActor(context, actor)) return Results.StatusCode(StatusCodes.Status403Forbidden);
         if (string.IsNullOrEmpty(request.Password)) return Results.BadRequest();
 
         var resourceId = actor.UserId!.Value.ToString("D");
@@ -57,7 +56,7 @@ internal static class PersonalTotpEndpoints
     {
         context.Response.Headers.CacheControl = "no-store";
         var actor = actors.Current;
-        if (!IsDashboardCookieActor(context, actor)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        if (!PersonalMfaEndpoints.IsDashboardCookieActor(context, actor)) return Results.StatusCode(StatusCodes.Status403Forbidden);
         if (request.FactorId == Guid.Empty || request.Code is not { Length: 6 } || !request.Code.All(char.IsAsciiDigit))
             return Results.BadRequest();
 
@@ -77,11 +76,6 @@ internal static class PersonalTotpEndpoints
             return Results.Unauthorized();
         }
     }
-
-    private static bool IsDashboardCookieActor(HttpContext context, ContextHubRequestActor actor)
-        => context.User.HasClaim(ContextHubAuthentication.DashboardServiceClaim, "true") &&
-            actor.HasUser && actor.IsInteractiveUser && !actor.IsServiceActor &&
-            actor.AuthenticationSessionId?.StartsWith("dashboard:", StringComparison.Ordinal) == true;
 
     private sealed record PersonalTotpStartBody(string? Password);
     private sealed record PersonalTotpConfirmBody(Guid FactorId, string? Code);

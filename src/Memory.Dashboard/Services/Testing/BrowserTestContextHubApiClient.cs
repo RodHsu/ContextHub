@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Memory.Application;
@@ -20,6 +21,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private DashboardExportAccount? _personalTotpFixtureAccount;
     private Guid? _personalTotpFixtureFactorId;
     private bool _personalTotpFixtureActive;
+    private DashboardExportAccount? _personalWebAuthnFixtureAccount;
+    private Guid? _personalWebAuthnFixtureCeremonyId;
+    private string? _personalWebAuthnFixtureChallenge;
+    private bool _personalWebAuthnFixtureActive;
     private FileDeleteRequest? _deletedFixtureRequest;
     private readonly Dictionary<string, int> _inventoryPermissionReads = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, SkillVersionSummaryResult> _publishedSkillVersions = [];
@@ -49,14 +54,21 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private DashboardBrowserTestProfile Profile => _profileAccessor.Current;
 
     public Task<PersonalMfaStatus?> GetPersonalMfaStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
-        => Task.FromResult<PersonalMfaStatus?>(IsPersonalTotpFixture
-            ? new(_personalTotpFixtureActive && _personalTotpFixtureAccount == account, false)
-            : _environment.IsEnvironment("Testing") && Interlocked.Increment(ref _personalMfaStatusReads) > 1
-                ? new(true, false)
-                : null);
+    {
+        if (IsPersonalTotpFixture)
+            return Task.FromResult<PersonalMfaStatus?>(new(_personalTotpFixtureActive && _personalTotpFixtureAccount == account, false));
+        if (IsPersonalWebAuthnFixture)
+            return Task.FromResult<PersonalMfaStatus?>(new(false, _personalWebAuthnFixtureActive && _personalWebAuthnFixtureAccount == account));
 
-    private bool IsPersonalTotpFixture => _environment.IsEnvironment("Testing") &&
-        QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query).TryGetValue("totpFixture", out var enabled) &&
+        return Task.FromResult<PersonalMfaStatus?>(_environment.IsEnvironment("Testing") &&
+            Interlocked.Increment(ref _personalMfaStatusReads) > 1 ? new(true, false) : null);
+    }
+
+    private bool IsPersonalTotpFixture => IsFixtureEnabled("totpFixture");
+    private bool IsPersonalWebAuthnFixture => IsFixtureEnabled("webAuthnFixture");
+
+    private bool IsFixtureEnabled(string name) => _environment.IsEnvironment("Testing") &&
+        QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query).TryGetValue(name, out var enabled) &&
         enabled.Count == 1 && enabled[0] == "true";
 
     public Task<PersonalTotpSetup> StartPersonalTotpAsync(string password, DashboardExportAccount account, CancellationToken cancellationToken)
@@ -89,6 +101,67 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         {
             RecoveryCodes = ["11111111111111111111", "22222222222222222222"]
         });
+    }
+
+    public Task<PersonalWebAuthnOptions> StartPersonalWebAuthnAsync(string password, WebAuthnCredentialKind kind,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsPersonalWebAuthnFixture) throw new NotSupportedException();
+        if (account.SessionId is null || password != "synthetic-fixture-password" || kind != WebAuthnCredentialKind.Passkey ||
+            _personalWebAuthnFixtureCeremonyId.HasValue || _personalWebAuthnFixtureActive)
+            throw new UnauthorizedAccessException();
+
+        var ceremonyId = Guid.NewGuid();
+        var challenge = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+        _personalWebAuthnFixtureAccount = account;
+        _personalWebAuthnFixtureCeremonyId = ceremonyId;
+        _personalWebAuthnFixtureChallenge = challenge;
+        return Task.FromResult(new PersonalWebAuthnOptions
+        {
+            CeremonyId = ceremonyId,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+            Options = JsonSerializer.SerializeToElement(new
+            {
+                challenge,
+                rp = new { id = "localhost", name = "ContextHub Browser Test" },
+                user = new { id = WebEncoders.Base64UrlEncode(account.UserId.ToByteArray()), name = "test-member", displayName = "Test member" },
+                pubKeyCredParams = new[] { new { type = "public-key", alg = -7 } },
+                authenticatorSelection = new { residentKey = "required", requireResidentKey = true, userVerification = "required" },
+                attestation = "none",
+                timeout = 30_000
+            })
+        });
+    }
+
+    public Task<PersonalWebAuthnCompletion> CompletePersonalWebAuthnAsync(Guid ceremonyId, JsonElement credential,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsPersonalWebAuthnFixture) throw new NotSupportedException();
+        if (_personalWebAuthnFixtureAccount != account || _personalWebAuthnFixtureCeremonyId != ceremonyId)
+            throw new UnauthorizedAccessException();
+
+        var response = credential.GetProperty("response");
+        var rawId = credential.GetProperty("rawId").GetString();
+        var attestation = response.GetProperty("attestationObject").GetString();
+        var clientDataJson = response.GetProperty("clientDataJSON").GetString();
+        if (credential.GetProperty("type").GetString() != "public-key" ||
+            string.IsNullOrEmpty(rawId) || rawId != credential.GetProperty("id").GetString() ||
+            string.IsNullOrEmpty(attestation) || WebEncoders.Base64UrlDecode(attestation).Length == 0 || string.IsNullOrEmpty(clientDataJson))
+            throw new UnauthorizedAccessException();
+
+        using var clientData = JsonDocument.Parse(WebEncoders.Base64UrlDecode(clientDataJson));
+        var expectedOrigin = _navigation.ToAbsoluteUri(_navigation.Uri).GetLeftPart(UriPartial.Authority);
+        if (clientData.RootElement.GetProperty("type").GetString() != "webauthn.create" ||
+            clientData.RootElement.GetProperty("challenge").GetString() != _personalWebAuthnFixtureChallenge ||
+            clientData.RootElement.GetProperty("origin").GetString() != expectedOrigin)
+            throw new UnauthorizedAccessException();
+
+        _personalWebAuthnFixtureCeremonyId = null;
+        _personalWebAuthnFixtureChallenge = null;
+        _personalWebAuthnFixtureActive = true;
+        return Task.FromResult(new PersonalWebAuthnCompletion { Registered = true });
     }
 
     public Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken)

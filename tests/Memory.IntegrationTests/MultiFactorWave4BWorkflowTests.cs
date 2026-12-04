@@ -25,6 +25,121 @@ namespace Memory.IntegrationTests;
 
 public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
+    [DockerRequiredTheory]
+    [InlineData(WebAuthnCredentialKind.Passkey, ResidentKeyRequirement.Required)]
+    [InlineData(WebAuthnCredentialKind.RoamingSecurityKey, ResidentKeyRequirement.Discouraged)]
+    public async Task Personal_webauthn_registration_verifies_credential_and_requires_the_original_dashboard_cookie(
+        WebAuthnCredentialKind kind, ResidentKeyRequirement residentKey)
+    {
+        const string startPath = "/api/step-up/mfa/personal/webauthn/start";
+        const string completePath = "/api/step-up/mfa/personal/webauthn/complete";
+        const string rpId = "example.test";
+        const string origin = "https://example.test";
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        using var factory = environment.GetFactory().WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Dashboard:ApiToken"] = MemoryApplicationFactory.TestBootstrapToken }));
+            builder.ConfigureServices(services => services.PostConfigure<StepUpAuthenticationOptions>(options =>
+            {
+                options.WebAuthnRpId = rpId;
+                options.WebAuthnOrigins = [origin];
+                options.AssertionTtlMinutes = 2;
+                options.WebAuthnChallengeMinutes = 5;
+            }));
+        });
+        await using var scope = factory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var tenant = await db.Tenants.SingleAsync(item => item.Slug == "contract-tests");
+        var actor = await CreateActorAsync(db, tenant);
+        var user = await db.TenantUsers.SingleAsync(item => item.Id == actor.UserId);
+        user.Role = TenantUserRole.Member;
+        user.PasswordHash = services.GetRequiredService<IPasswordHasher<object>>().HashPassword(new object(), password);
+        await db.SaveChangesAsync();
+
+        var session = Guid.NewGuid();
+        using var dashboard = CreateBoundClient(session);
+        using var otherCookie = CreateBoundClient(Guid.NewGuid());
+        using var direct = factory.CreateClient();
+        var start = new { Password = password, Kind = kind };
+        using var directStart = await direct.PostAsJsonAsync(startPath, start);
+        AssertStatus(directStart, HttpStatusCode.Forbidden);
+        using var unsupported = await dashboard.PostAsJsonAsync(startPath, start with { Kind = WebAuthnCredentialKind.Platform });
+        AssertStatus(unsupported, HttpStatusCode.BadRequest);
+        using var oversizedPassword = await dashboard.PostAsJsonAsync(startPath, start with { Password = new string('x', 1025) });
+        AssertStatus(oversizedPassword, HttpStatusCode.BadRequest);
+        using var incorrect = await dashboard.PostAsJsonAsync(startPath, start with { Password = password + "x" });
+        AssertStatus(incorrect, HttpStatusCode.Unauthorized);
+        (await db.WebAuthnCeremonies.AnyAsync(ceremony => ceremony.ActorUserId == user.Id)).Should().BeFalse();
+
+        using var pending = await dashboard.PostAsJsonAsync(startPath, start);
+        AssertStatus(pending, HttpStatusCode.OK);
+        using var pendingBody = JsonDocument.Parse(await pending.Content.ReadAsStringAsync());
+        pendingBody.RootElement.EnumerateObject().Select(property => property.Name)
+            .Should().BeEquivalentTo(["ceremonyId", "options", "expiresAt"]);
+        var ceremonyId = pendingBody.RootElement.GetProperty("ceremonyId").GetGuid();
+        var optionsJson = pendingBody.RootElement.GetProperty("options").GetRawText();
+        var selection = CredentialCreateOptions.FromJson(optionsJson).AuthenticatorSelection;
+        selection.ResidentKey.Should().Be(residentKey);
+        selection.UserVerification.Should().Be(UserVerificationRequirement.Required);
+        if (kind == WebAuthnCredentialKind.RoamingSecurityKey)
+            selection.AuthenticatorAttachment.Should().Be(AuthenticatorAttachment.CrossPlatform);
+
+        var ceremony = await db.WebAuthnCeremonies.AsNoTracking().SingleAsync(item => item.Id == ceremonyId);
+        var assertion = await db.StepUpAssertions.AsNoTracking().SingleAsync(item => item.Id == ceremony.AuthorizationAssertionId);
+        ceremony.SessionHash.Should().Be(Sha256($"dashboard:{session:D}"));
+        assertion.SessionHash.Should().Be(ceremony.SessionHash);
+        assertion.AssuranceLevel.Should().Be(AssuranceLevel.Aal1);
+        assertion.UsedCount.Should().Be(1);
+        assertion.ExpiresAt.Should().BeBefore(ceremony.ExpiresAt);
+        pendingBody.RootElement.GetProperty("expiresAt").GetDateTimeOffset().Should()
+            .BeCloseTo(assertion.ExpiresAt, TimeSpan.FromMilliseconds(1));
+
+        using var credential = JsonDocument.Parse(BuildAttestationJson(optionsJson, origin, rpId, kind));
+        var complete = new { CeremonyId = ceremonyId, Credential = credential.RootElement };
+        using var oversized = await dashboard.PostAsJsonAsync(completePath,
+            new { CeremonyId = ceremonyId, Credential = new { Padding = new string('x', 64 * 1024) } });
+        AssertStatus(oversized, HttpStatusCode.BadRequest);
+        using var invalidCookie = await otherCookie.PostAsJsonAsync(completePath, complete);
+        AssertStatus(invalidCookie, HttpStatusCode.Unauthorized);
+        (await db.WebAuthnCeremonies.AsNoTracking().SingleAsync(item => item.Id == ceremonyId)).State
+            .Should().Be(WebAuthnCeremonyState.Pending);
+        (await db.WebAuthnCredentials.AnyAsync(item => item.ActorUserId == user.Id)).Should().BeFalse();
+
+        using var completed = await dashboard.PostAsJsonAsync(completePath, complete);
+        AssertStatus(completed, HttpStatusCode.OK);
+        using var completedBody = JsonDocument.Parse(await completed.Content.ReadAsStringAsync());
+        completedBody.RootElement.EnumerateObject().Select(property => property.Name).Should().Equal("registered");
+        completedBody.RootElement.GetProperty("registered").GetBoolean().Should().BeTrue();
+        (await db.WebAuthnCeremonies.AsNoTracking().SingleAsync(item => item.Id == ceremonyId)).State
+            .Should().Be(WebAuthnCeremonyState.Used);
+        var saved = await db.WebAuthnCredentials.AsNoTracking().SingleAsync(item => item.ActorUserId == user.Id);
+        saved.Kind.Should().Be(kind);
+        saved.UserVerificationRequired.Should().BeTrue();
+        using var reuse = await dashboard.PostAsJsonAsync(completePath, complete);
+        AssertStatus(reuse, HttpStatusCode.Unauthorized);
+        using var noPasswordOnlyBypass = await dashboard.PostAsJsonAsync(startPath, start);
+        AssertStatus(noPasswordOnlyBypass, HttpStatusCode.Forbidden);
+        (await db.WebAuthnCeremonies.CountAsync(item => item.ActorUserId == user.Id)).Should().Be(1);
+        (await db.WebAuthnCredentials.CountAsync(item => item.ActorUserId == user.Id)).Should().Be(1);
+
+        HttpClient CreateBoundClient(Guid cookie)
+        {
+            var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-TenantId", tenant.Id.ToString("D"));
+            client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-UserId", user.Id.ToString("D"));
+            client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-Dashboard-Session-Id", cookie.ToString("D"));
+            return client;
+        }
+
+        static void AssertStatus(HttpResponseMessage response, HttpStatusCode expected)
+        {
+            response.StatusCode.Should().Be(expected);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        }
+    }
+
     [DockerRequiredFact]
     public async Task Personal_totp_enrollment_requires_trusted_dashboard_and_the_original_cookie_session()
     {
@@ -769,11 +884,21 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
     private static string Sha256(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
     private static string CredentialJson(byte[] credentialId) => $$"""{"rawId":"{{Convert.ToBase64String(credentialId).TrimEnd('=').Replace('+', '-').Replace('/', '_')}}"}""";
 
-    private static string BuildAttestationJson(string optionsJson, string origin, string rpHashInput)
+    private static string BuildAttestationJson(string optionsJson, string origin, string rpHashInput,
+        WebAuthnCredentialKind? personalKind = null)
     {
         var options = CredentialCreateOptions.FromJson(optionsJson);
-        var attestedCredential = AttestedCredentialData.Parse(Convert.FromHexString("000000000000000000000000000000000040FE6A3263BE37D101B12E57CA966C002293E419C8CD0106230BC692E8CC771221F1DB115D410F826BDB98AC642EB1AEB5A803D1DBC147EF371CFDB1CEB048CB2CA5010203262001215820A6D109385AC78E5BF03D1C2E0874BE6DBBA40B4F2A5F2F1182456565534F672822582043E1082AF3135B40609379AC474258AAB397B8861DE441B44E83085D1C6BE0D0"));
-        var authData = new AuthenticatorData(SHA256.HashData(Encoding.UTF8.GetBytes(rpHashInput)), AuthenticatorFlags.UP | AuthenticatorFlags.UV | AuthenticatorFlags.AT, 0, attestedCredential).ToByteArray();
+        var attestedBytes = Convert.FromHexString("000000000000000000000000000000000040FE6A3263BE37D101B12E57CA966C002293E419C8CD0106230BC692E8CC771221F1DB115D410F826BDB98AC642EB1AEB5A803D1DBC147EF371CFDB1CEB048CB2CA5010203262001215820A6D109385AC78E5BF03D1C2E0874BE6DBBA40B4F2A5F2F1182456565534F672822582043E1082AF3135B40609379AC474258AAB397B8861DE441B44E83085D1C6BE0D0");
+        if (personalKind.HasValue)
+        {
+            const int aaGuidLength = 16;
+            var credentialIdLength = BinaryPrimitives.ReadUInt16BigEndian(attestedBytes.AsSpan(aaGuidLength));
+            RandomNumberGenerator.Fill(attestedBytes.AsSpan(aaGuidLength + sizeof(ushort), credentialIdLength));
+        }
+        var attestedCredential = AttestedCredentialData.Parse(attestedBytes);
+        var flags = AuthenticatorFlags.UP | AuthenticatorFlags.UV | AuthenticatorFlags.AT;
+        if (personalKind == WebAuthnCredentialKind.Passkey) flags |= AuthenticatorFlags.BE;
+        var authData = new AuthenticatorData(SHA256.HashData(Encoding.UTF8.GetBytes(rpHashInput)), flags, 0, attestedCredential).ToByteArray();
         var challenge = Convert.ToBase64String(options.Challenge).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var clientData = JsonSerializer.SerializeToUtf8Bytes(new { type = "webauthn.create", challenge, origin });
         var response = new AuthenticatorAttestationRawResponse
@@ -784,7 +909,8 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
             Response = new AuthenticatorAttestationRawResponse.AttestationResponse
             {
                 AttestationObject = new CborMap { { "fmt", "none" }, { "attStmt", new CborMap() }, { "authData", authData } }.Encode(),
-                ClientDataJson = clientData
+                ClientDataJson = clientData,
+                Transports = personalKind == WebAuthnCredentialKind.RoamingSecurityKey ? [AuthenticatorTransport.Usb] : []
             }
         };
         return JsonSerializer.Serialize(response, new JsonSerializerOptions(JsonSerializerDefaults.Web));
