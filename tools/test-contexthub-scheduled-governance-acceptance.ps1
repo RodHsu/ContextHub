@@ -1,8 +1,9 @@
 [CmdletBinding()]
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute("PSReviewUnusedParameter", "TimeoutSec", Justification = "Consumed by the nested HTTP helper through script scope.")]
 param(
-    [ValidateSet("Readiness", "A0", "A1")]
+    [ValidateSet("Readiness", "Receipt", "A0", "A1")]
     [string]$Mode = "A0",
+    [string]$GovernanceRunId = "",
     [string]$Endpoint = "",
     [string]$OAuthResource = "",
     [string]$TokenEnvironmentVariable = "CONTEXTHUB_MCP_AUTOMATION_TOKEN",
@@ -577,6 +578,81 @@ function Get-ScheduledGovernanceReceiptEvidence {
     }
 }
 
+function Get-ScheduledGovernanceExistingReceiptReadback {
+    param(
+        [Parameter(Mandatory)][string]$ExpectedRunId,
+        [Parameter(Mandatory)][string]$Token,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Contract
+    )
+
+    $json = Invoke-ScheduledGovernanceTool -Token $Token -ToolName "scheduled_governance_run_get" `
+        -Arguments @{ governanceRunId = $ExpectedRunId; includeReliabilityHistory = $true } -RequestId 21
+    $receipt = Get-ScheduledGovernanceToolData -Json $json -Operation "scheduled_governance_run_get"
+    $evidence = Get-ScheduledGovernanceReceiptEvidence -Receipt $receipt -ExpectedRunId $ExpectedRunId
+    $exists = Get-ScheduledGovernancePropertyValue $receipt "runExists"
+    $received = Get-ScheduledGovernancePropertyValue $receipt "received"
+    if ($exists -isnot [bool] -or $received -isnot [bool] -or $exists -ne $received) {
+        throw "Scheduled governance receipt did not confirm whether the requested run was received."
+    }
+    $evidence.received = $received
+    if (-not $exists) {
+        return @{ status = "receipt-not-observed"; exitCode = 2; receipt = $evidence }
+    }
+
+    $receiptId = [Guid]::Empty
+    $terminal = Get-ScheduledGovernancePropertyValue $receipt "terminal"
+    if ($terminal -isnot [bool] -or
+        -not [Guid]::TryParse((Get-ScheduledGovernancePropertyValue $receipt "receiptId"), [ref]$receiptId) -or
+        $receiptId -eq [Guid]::Empty) {
+        throw "Scheduled governance receipt lacks a durable identifier or terminal state."
+    }
+    $evidence.receiptId = $receiptId.ToString("D")
+    $evidence.terminal = $terminal
+
+    if ($evidence.status -cin @("ModeMismatch", "ContractMismatch")) {
+        if (-not $terminal -or $evidence.finalConvergenceStatus -cne $evidence.status -or
+            (Get-ScheduledGovernancePropertyValue $receipt "outcome") -cne $evidence.status -or
+            $evidence.latestBatchReceived -or $evidence.auditCount -ne 0) {
+            throw "Scheduled governance lineage rejection was inconsistent."
+        }
+        return @{ status = "receipt-lineage-rejected"; exitCode = 2; receipt = $evidence }
+    }
+
+    foreach ($field in @("toolContractVersion", "schemaHash", "publishedCatalogVersion")) {
+        if ((Get-ScheduledGovernancePropertyValue $receipt $field) -cne $Contract[$field]) {
+            throw "Scheduled governance receipt did not match the verified $field."
+        }
+    }
+
+    $evidence.hostDispatchCompletedStatus = Get-ScheduledGovernancePropertyValue $receipt "hostDispatchCompletedStatus"
+    $evidence.noGeneralConnectorFallbackStatus = Get-ScheduledGovernancePropertyValue $receipt "noGeneralConnectorFallbackStatus"
+    $evidence.completedAt = Get-ScheduledGovernancePropertyValue $receipt "completedAt"
+    $reliability = Get-ScheduledGovernancePropertyValue $receipt "reliability"
+    $naturalOrigin = Get-ScheduledGovernancePropertyValue $reliability "naturalOriginEvidence"
+    $history = if ($null -ne $reliability) { $reliability.PSObject.Properties["runs"] }
+    $runs = if ($null -ne $history -and $history.Value -is [array]) { ,$history.Value }
+    $sameReceipt = @($runs | Where-Object {
+        (Get-ScheduledGovernancePropertyValue $_ "receiptId") -ceq $evidence.receiptId -and
+        (Get-ScheduledGovernancePropertyValue $_ "governanceRunId") -ceq $ExpectedRunId
+    })
+    $evidence.reliability = [ordered]@{
+        historyRows = if ($null -ne $runs) { $runs.Count }
+        consecutiveQualifyingRuns = Get-ScheduledGovernancePropertyValue $reliability "consecutiveQualifyingRuns"
+        requiredRuns = Get-ScheduledGovernancePropertyValue $reliability "requiredRuns"
+        reportedGatePassed = Get-ScheduledGovernancePropertyValue $reliability "gatePassed"
+        reportedNaturalOriginStatus = Get-ScheduledGovernancePropertyValue $naturalOrigin "status"
+        matchingReceipt = if ($sameReceipt.Count -eq 1) {
+            [ordered]@{
+                countedTowardGate = Get-ScheduledGovernancePropertyValue $sameReceipt[0] "countedTowardGate"
+                provenanceTrusted = Get-ScheduledGovernancePropertyValue $sameReceipt[0] "provenanceTrusted"
+                platformSignedNaturalOriginAttested = Get-ScheduledGovernancePropertyValue $sameReceipt[0] "platformSignedNaturalOriginAttested"
+                naturalOriginStatus = Get-ScheduledGovernancePropertyValue $sameReceipt[0] "naturalOriginStatus"
+            }
+        } else { $null }
+    }
+    return @{ status = "receipt-read"; exitCode = 0; receipt = $evidence }
+}
+
 function Get-ScheduledGovernanceReviewReceiptEvidence {
     param(
         [AllowNull()][object]$Receipt,
@@ -1147,6 +1223,12 @@ $evidence = $null
 $validatedEvidencePath = ""
 
 try {
+    if ($Mode -eq "Receipt" -and [string]::IsNullOrWhiteSpace($GovernanceRunId)) {
+        throw "Receipt mode requires the exact existing GovernanceRunId."
+    }
+    if ($Mode -ne "Receipt" -and $PSBoundParameters.ContainsKey("GovernanceRunId")) {
+        throw "GovernanceRunId can be supplied only in Receipt mode."
+    }
     if ($Mode -eq "A1" -and [string]::IsNullOrWhiteSpace($A1CheckpointPath)) {
         if ([string]::IsNullOrWhiteSpace($EvidencePath)) { throw "A1 requires A1CheckpointPath or EvidencePath." }
         $A1CheckpointPath = "$EvidencePath.a1-checkpoint.json"
@@ -1192,6 +1274,9 @@ try {
         $exitCode = 1
     }
     else {
+        if ($Mode -eq "Receipt" -and [string]::IsNullOrWhiteSpace($token)) {
+            throw "Authorization token is required for Receipt mode."
+        }
         $endpointUri = [Uri]$Endpoint
         if ($Mode -eq "A1") {
             if (-not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($A1CheckpointPath)) -or [IO.Directory]::Exists($A1CheckpointPath)) {
@@ -1321,7 +1406,8 @@ try {
 
             $forbiddenProbeResults = @()
             $requestId = 10
-            foreach ($forbiddenTool in Get-ScheduledGovernanceForbiddenToolName) {
+            $forbiddenNames = if ($Mode -ne "Receipt") { Get-ScheduledGovernanceForbiddenToolName }
+            foreach ($forbiddenTool in $forbiddenNames) {
                 try {
                     $forbiddenJson = Invoke-ScheduledGovernanceTool `
                         -Token $token `
@@ -1407,6 +1493,14 @@ try {
             if ($Mode -eq "Readiness") {
                 $evidence.outcome.status = "authorized-readiness-complete"
                 $evidence.outcome.accepted = $false
+            }
+            elseif ($Mode -eq "Receipt") {
+                $evidence.governanceRunId = $GovernanceRunId.Trim()
+                $readback = Get-ScheduledGovernanceExistingReceiptReadback -ExpectedRunId $evidence.governanceRunId `
+                    -Token $token -Contract $observedContract
+                $evidence.receipt.existing = $readback.receipt
+                $evidence.outcome.status = $readback.status
+                $exitCode = $readback.exitCode
             }
             else {
                 $runId = "scheduled-acceptance-$([Guid]::NewGuid().ToString('N'))"
