@@ -17,6 +17,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private readonly IWebHostEnvironment _environment;
     private ProjectInformationResult? _projectInformation;
     private int _personalMfaStatusReads;
+    private DashboardExportAccount? _personalTotpFixtureAccount;
+    private Guid? _personalTotpFixtureFactorId;
+    private bool _personalTotpFixtureActive;
     private FileDeleteRequest? _deletedFixtureRequest;
     private readonly Dictionary<string, int> _inventoryPermissionReads = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, SkillVersionSummaryResult> _publishedSkillVersions = [];
@@ -46,8 +49,47 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private DashboardBrowserTestProfile Profile => _profileAccessor.Current;
 
     public Task<PersonalMfaStatus?> GetPersonalMfaStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
-        => Task.FromResult<PersonalMfaStatus?>(_environment.IsEnvironment("Testing") &&
-            Interlocked.Increment(ref _personalMfaStatusReads) > 1 ? new(true, false) : null);
+        => Task.FromResult<PersonalMfaStatus?>(IsPersonalTotpFixture
+            ? new(_personalTotpFixtureActive && _personalTotpFixtureAccount == account, false)
+            : _environment.IsEnvironment("Testing") && Interlocked.Increment(ref _personalMfaStatusReads) > 1
+                ? new(true, false)
+                : null);
+
+    private bool IsPersonalTotpFixture => _environment.IsEnvironment("Testing") &&
+        QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query).TryGetValue("totpFixture", out var enabled) &&
+        enabled.Count == 1 && enabled[0] == "true";
+
+    public Task<PersonalTotpSetup> StartPersonalTotpAsync(string password, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsPersonalTotpFixture) throw new NotSupportedException();
+        if (account.SessionId is null || password != "synthetic-fixture-password" || _personalTotpFixtureFactorId.HasValue || _personalTotpFixtureActive)
+            throw new UnauthorizedAccessException();
+
+        _personalTotpFixtureAccount = account;
+        _personalTotpFixtureFactorId = Guid.NewGuid();
+        return Task.FromResult(new PersonalTotpSetup
+        {
+            FactorId = _personalTotpFixtureFactorId.Value,
+            Secret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        });
+    }
+
+    public Task<PersonalTotpCompletion> ConfirmPersonalTotpAsync(Guid factorId, string code, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsPersonalTotpFixture) throw new NotSupportedException();
+        if (_personalTotpFixtureAccount != account || _personalTotpFixtureFactorId != factorId || code != "012345")
+            throw new UnauthorizedAccessException();
+
+        _personalTotpFixtureFactorId = null;
+        _personalTotpFixtureActive = true;
+        return Task.FromResult(new PersonalTotpCompletion
+        {
+            RecoveryCodes = ["11111111111111111111", "22222222222222222222"]
+        });
+    }
 
     public Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken)
     {

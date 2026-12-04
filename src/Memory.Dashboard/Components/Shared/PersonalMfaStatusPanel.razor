@@ -6,7 +6,7 @@
 <section class="panel">
     <h2 class="panel-title">多重要素驗證方式</h2>
     <div class="settings-button-row">
-        <button type="button" class="ghost-button" aria-disabled="@(_loading ? "true" : "false")" @onclick="@(() => LoadAsync(true))">
+        <button type="button" class="ghost-button" aria-disabled="@(_loading || _enrolling ? "true" : "false")" disabled="@_enrolling" @onclick="@(() => LoadAsync(true))">
             重新讀取驗證狀態
         </button>
     </div>
@@ -27,6 +27,10 @@
                 <dd>@EnrollmentText(status.HasActiveWebAuthn)</dd>
             </div>
         </dl>
+        @if (!status.HasActiveTotp && !status.HasActiveWebAuthn && _account is { SessionId: not null } account)
+        {
+            <PersonalTotpEnrollmentPanel @key="account" Account="account" OnStarted="BeginEnrollment" OnRefresh="RefreshAfterEnrollmentAsync" />
+        }
     }
 </section>
 
@@ -34,6 +38,8 @@
     private const string UnconfirmedStatus = "無法確認目前帳號的驗證狀態。請重新讀取。";
     private readonly CancellationTokenSource _lifetime = new();
     private PersonalMfaStatus? _status;
+    private DashboardExportAccount? _account;
+    private bool _enrolling;
     private string? _notice;
     private bool _loading;
     private bool _disposed;
@@ -42,10 +48,11 @@
 
     private async Task LoadAsync(bool refresh)
     {
-        if (_disposed || _loading) return;
+        if (_disposed || _loading || _enrolling) return;
 
         _loading = true;
         _status = null;
+        _account = null;
         _notice = refresh ? "正在重新讀取驗證狀態。" : null;
         var token = _lifetime.Token;
         try
@@ -55,6 +62,7 @@
             await account.EnsureCurrentAsync(Authentication);
             if (_disposed) return;
 
+            _account = account;
             _status = status;
             _notice = status is null ? UnconfirmedStatus : refresh ? "已更新驗證狀態。" : null;
         }
@@ -67,6 +75,14 @@
         {
             _loading = false;
         }
+    }
+
+    private void BeginEnrollment() => _enrolling = true;
+
+    private Task RefreshAfterEnrollmentAsync()
+    {
+        _enrolling = false;
+        return LoadAsync(true);
     }
 
     private static string EnrollmentText(bool enrolled) => enrolled ? "已啟用" : "未啟用";
