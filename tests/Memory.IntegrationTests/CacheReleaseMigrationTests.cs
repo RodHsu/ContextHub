@@ -37,6 +37,8 @@ public sealed class CacheReleaseMigrationTests(ContainerTestEnvironment environm
             (await beforeCommand.ExecuteScalarAsync()).Should().Be(before);
             await using var receipts = source.CreateCommand("SELECT count(*) FROM schema_migrations WHERE name ~ '^05[2345]_'");
             (await receipts.ExecuteScalarAsync()).Should().Be(4L);
+            await using var sourceVersionReceipt = source.CreateCommand("SELECT count(*) FROM schema_migrations WHERE name = '076_conversation_adjudication_source_version.sql'");
+            (await sourceVersionReceipt.ExecuteScalarAsync()).Should().Be(1L);
             await using var guards = source.CreateCommand("""
                 SELECT count(*) FROM pg_trigger
                 WHERE tgname IN ('conversation_adjudications_append_only', 'capture_cache_revision')
@@ -67,7 +69,8 @@ public sealed class CacheReleaseMigrationTests(ContainerTestEnvironment environm
                      .Order(StringComparer.Ordinal))
         {
             var name = resource[(resource.LastIndexOf(migrationNamespace, StringComparison.Ordinal) + migrationNamespace.Length)..];
-            if (name == "052_conversation_adjudication.sql") continue;
+            // The cache release ended at 055. The current migrator applies subsequent migrations.
+            if (string.CompareOrdinal(name[..3], "055") > 0 || name == "052_conversation_adjudication.sql") continue;
             using var reader = new StreamReader(assembly.GetManifestResourceStream(resource)!);
             await ApplyAsync(source, name, await reader.ReadToEndAsync());
         }
