@@ -643,9 +643,20 @@ public sealed class ManagedFileService(
             }
 
             var escalation = next > version.Classification;
+            FileSecurityFinding[] resolvedScanFailures = [];
             if (next < version.Classification && version.LastScanAt.HasValue && !isQuarantineRescan)
             {
-                throw new FileSecurityAssessmentConflictException("Security classification cannot be downgraded automatically.");
+                if (assessment.ScannerAvailable && assessment.ParserSupported && version.Classification == FileClassification.Restricted &&
+                    version.Lifecycle == FileVersionLifecycle.NeedsRescan && version.NeedsRescan)
+                {
+                    resolvedScanFailures = await ReadInitialScanFailuresAsync(version.Id, ct);
+                }
+                if (resolvedScanFailures.Length == 0)
+                    throw new FileSecurityAssessmentConflictException("Security classification cannot be downgraded automatically.");
+                if (!assessment.ExpectedClassificationRevision.HasValue)
+                    throw new FileClassificationConflictException();
+                if (resolvedScanFailures.Any(failure => findings.ContainsKey((failure.ScannerRuleId, failure.EvidenceHash))))
+                    throw new FileSecurityAssessmentConflictException("The complete scan still reports an initial scan failure.");
             }
             FileSecurityFinding[] matchingFindings = [];
             if (drafts.Length > 0)
@@ -681,6 +692,9 @@ public sealed class ManagedFileService(
                     }, ct);
                 }
             }
+            foreach (var failure in resolvedScanFailures)
+                failure.Disposition = SecurityFindingDisposition.Resolved;
+
             version.Classification = next;
             version.ClassificationRevision++;
             version.LastScanAt = now;
@@ -713,6 +727,37 @@ public sealed class ManagedFileService(
             }
             return version;
         }, cancellationToken);
+
+    private async Task<FileSecurityFinding[]> ReadInitialScanFailuresAsync(Guid versionId, CancellationToken cancellationToken)
+    {
+        // An incomplete scan must be the only reason recorded for the restricted version.
+        var assessments = dbContext.FileAccessEvents.Where(entry => entry.FileVersionId == versionId &&
+            entry.Operation == FileOperation.SecurityRescan && entry.Purpose == ManagedFileAssessmentEventCodes.Purpose && entry.Allowed);
+        if (!await assessments.AnyAsync(entry => entry.ReasonCode == ManagedFileAssessmentEventCodes.ScannerUnavailable ||
+                entry.ReasonCode == ManagedFileAssessmentEventCodes.ParserUnsupported, cancellationToken) ||
+            await assessments.AnyAsync(entry => entry.ReasonCode == ManagedFileAssessmentEventCodes.Applied, cancellationToken))
+        {
+            return [];
+        }
+
+        var failures = await dbContext.FileSecurityFindings.Where(finding => finding.FileVersionId == versionId)
+            .Take(3).ToArrayAsync(cancellationToken);
+        var scannerEvidenceHash = Hash("scanner-unavailable");
+        var parserEvidenceHash = Hash("parser-unsupported");
+        if (failures.Length > 2 || failures.Any(finding =>
+                finding.Category != SecurityFindingCategory.ScanFailure ||
+                finding.Severity != SecurityFindingSeverity.High ||
+                finding.Disposition != SecurityFindingDisposition.Confirmed ||
+                !((finding.ScannerRuleId == "scanner-unavailable" && finding.EvidenceHash == scannerEvidenceHash &&
+                    finding.RedactedEvidence == "scanner unavailable") ||
+                  (finding.ScannerRuleId == "parser-unsupported" && finding.EvidenceHash == parserEvidenceHash &&
+                    finding.RedactedEvidence == "parser unsupported"))))
+        {
+            return [];
+        }
+
+        return failures;
+    }
 
     private async Task<FileClassification?> ReviewQuarantineFindingsAsync(Guid versionId, FileClassification proposedClassification,
         IReadOnlyList<FileSecurityFindingDraft> findings, IReadOnlySet<string> completedRules, CancellationToken cancellationToken)
