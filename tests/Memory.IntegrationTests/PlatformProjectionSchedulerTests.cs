@@ -150,6 +150,61 @@ public sealed class PlatformProjectionSchedulerTests(ContainerTestEnvironment en
         }
     }
 
+    [DockerRequiredFact]
+    public async Task Scheduled_pass_should_project_later_scope_while_earlier_scope_lock_and_foreign_lease_are_held()
+    {
+        var fixtureId = Guid.NewGuid().ToString("N");
+        var locked = Event($"scheduler-a-{fixtureId}");
+        var leasedFirst = Event($"scheduler-b-{fixtureId}");
+        var leasedSecond = Event(leasedFirst.ProjectId);
+        var healthy = Event($"scheduler-c-{fixtureId}");
+        var services = environment.GetFactory().Services;
+        await using var setup = services.CreateAsyncScope();
+        var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        db.AuthorityOutboxEvents.AddRange(locked, leasedFirst, leasedSecond, healthy);
+        await db.SaveChangesAsync();
+
+        var checkpoint = await setup.ServiceProvider.GetRequiredService<IPlatformProjectionService>().RunAsync(
+            new(null, leasedFirst.ProjectId, PlatformBackgroundMode.Incremental, "another-worker", BatchSize: 1),
+            CancellationToken.None);
+        checkpoint.Status.Should().Be(PlatformBackgroundRunStatus.Running);
+        checkpoint.Scanned.Should().Be(1);
+        var leaseBefore = await ReadLeaseAsync();
+
+        await using (var heldScope = services.CreateAsyncScope())
+        {
+            var heldDb = heldScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            await using var held = await heldDb.Database.BeginTransactionAsync();
+            var lockKey = $"platform-projection:system:{ProjectContext.IdentityKey(locked.ProjectId)}:{PlatformProjectionContract.ProjectionName}";
+            await heldDb.AcquireTransactionLockAsync(lockKey);
+
+            var healthyRun = await RunScheduledPassAsync(healthy.ProjectId, Guid.Empty);
+            healthyRun.CoverageComplete.Should().BeTrue();
+            healthyRun.ScannedCount.Should().Be(1);
+            (await db.PlatformBackgroundRuns.AsNoTracking().AnyAsync(run => run.ProjectId == locked.ProjectId)).Should().BeFalse();
+            (await ReadLeaseAsync()).Should().BeEquivalentTo(leaseBefore);
+        }
+
+        await db.PlatformBackgroundRuns.Where(run => run.Id == checkpoint.RunId)
+            .ExecuteUpdateAsync(update => update.SetProperty(run => run.LeaseExpiresAt, DateTimeOffset.UtcNow.AddMinutes(-1)));
+        var resumed = await RunScheduledPassAsync(leasedFirst.ProjectId, Guid.Empty);
+        resumed.Id.Should().Be(checkpoint.RunId);
+        resumed.Generation.Should().Be(checkpoint.Generation);
+        resumed.AuthoritySequenceBoundary.Should().Be(checkpoint.AuthoritySequenceBoundary);
+        resumed.ScannedCount.Should().Be(2);
+        resumed.LeaseVersion.Should().Be(checkpoint.LeaseVersion + 1);
+        (await db.PlatformBackgroundRuns.AsNoTracking().AnyAsync(run =>
+            run.ProjectId == locked.ProjectId && run.Status == PlatformBackgroundRunStatus.Completed)).Should().BeTrue();
+
+        var eventIds = new[] { locked.Id, leasedFirst.Id, leasedSecond.Id, healthy.Id };
+        var deliveries = await db.PlatformOutboxDeliveries.AsNoTracking().Where(item => eventIds.Contains(item.OutboxEventId)).ToArrayAsync();
+        deliveries.Select(item => item.OutboxEventId).Should().BeEquivalentTo(eventIds);
+        deliveries.Should().OnlyContain(item => item.Attempt == 1);
+
+        Task<PlatformBackgroundRun> ReadLeaseAsync() =>
+            db.PlatformBackgroundRuns.AsNoTracking().SingleAsync(run => run.Id == checkpoint.RunId);
+    }
+
     private async Task<PlatformBackgroundRun> RunScheduledPassAsync(string project, Guid previousRunId, PassFailureObserver? observer = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));

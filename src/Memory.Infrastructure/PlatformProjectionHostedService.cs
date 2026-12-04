@@ -105,8 +105,8 @@ public sealed class PlatformProjectionHostedService(
                 mode = PlatformBackgroundMode.Full;
         }
 
-        var result = await service.RunAsync(new PlatformProjectionRunRequest(tenantId, projectId, mode, ownerId), cancellationToken);
-        if (result.Status == PlatformBackgroundRunStatus.Running)
+        var result = await service.TryRunScheduledAsync(new PlatformProjectionRunRequest(tenantId, projectId, mode, ownerId), cancellationToken);
+        if (result is { Status: PlatformBackgroundRunStatus.Running })
         {
             // A bounded run deliberately yields at a checkpoint. The next poll resumes it
             // using the persisted cursor and a fresh fenced lease.
