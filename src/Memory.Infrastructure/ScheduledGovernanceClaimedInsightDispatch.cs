@@ -84,12 +84,47 @@ internal sealed class ScheduledGovernanceClaimedInsightDispatch(
             Effect(review), cancellationToken);
     }
 
-    internal async Task EnsureRequestIdentityAsync(ScheduledGovernanceReviewedInsight review, CancellationToken cancellationToken)
+    internal async Task StageReviewedBatchAsync(
+        IReadOnlyList<ScheduledGovernanceReviewedInsight> reviews, CancellationToken cancellationToken)
     {
-        RequireAuthorizedActor(review);
-        await using var decision = await review.AcquireCurrentDecisionAsync(receipts, cancellationToken);
-        await review.EnsureWriteGrantAsync(dbContext, cancellationToken);
-        await claims.EnsureRequestIdentityAsync(review, cancellationToken);
+        if (reviews.Count == 0)
+            return;
+
+        var first = reviews[0];
+        if (reviews.Any(review => review.RunId != first.RunId || review.RequestHash != first.RequestHash ||
+            review.SnapshotHash != first.SnapshotHash))
+            throw new ArgumentException("The batch must bind to one scheduled review and request.", nameof(reviews));
+
+        foreach (var review in reviews)
+            RequireAuthorizedActor(review);
+
+        await using var decision = await first.AcquireCurrentDecisionAsync(receipts, cancellationToken);
+        foreach (var review in reviews.DistinctBy(review => ProjectContext.IdentityKey(review.Evidence.ProjectId)))
+            await review.EnsureWriteGrantAsync(dbContext, cancellationToken);
+
+        await claims.StageReviewedBatchAsync(reviews, cancellationToken);
+    }
+
+    internal async Task<IReadOnlyList<ScheduledGovernancePendingInsight>> ReadPendingInsightsAsync(
+        string projectId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        if (projectId.Trim() == ProjectContext.AllProjectIdsSentinel)
+            throw new ArgumentException("A concrete ProjectId is required.", nameof(projectId));
+
+        var actor = actorAccessor.Current;
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.ScheduledGovernance);
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+        if (!actor.IsAdmin || actor.TenantId is not { } tenantId || actor.UserId is not { } userId)
+            throw new UnauthorizedAccessException("Scheduled governance requires a tenant owner or administrator.");
+
+        var project = ProjectContext.Normalize(projectId);
+        ActorAuthorization.EnsureProjectAllowed(actor, project, write: false);
+        var denied = await GovernanceProjectScopeResolver.ReadDeniedProjectsAsync(dbContext, tenantId, cancellationToken);
+        if (denied.Contains(project))
+            throw new UnauthorizedAccessException("The durable grant does not authorize reading this project.");
+
+        return await claims.ReadPendingInsightsAsync(tenantId, userId, project, cancellationToken);
     }
 
     private ContextHubRequestActor RequireAuthorizedActor(ScheduledGovernanceReviewedInsight review)

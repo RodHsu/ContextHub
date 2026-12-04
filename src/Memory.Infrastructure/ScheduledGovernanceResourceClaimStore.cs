@@ -32,6 +32,8 @@ internal sealed record ScheduledGovernanceInsightEffect(
 internal sealed record ScheduledGovernanceClaimReceipt(
     Guid Id, ScheduledGovernanceClaimOutcome Outcome, DateTimeOffset CompletedAt);
 
+internal sealed record ScheduledGovernancePendingInsight(Guid InsightId, DateTimeOffset ReviewedUpdatedAt);
+
 internal sealed class ScheduledGovernanceResourceLease(
     ScheduledGovernanceClaimOwner owner, byte[] token, IReadOnlyList<ScheduledGovernanceClaimFence> fences,
     TimeSpan duration, DateTimeOffset completionDeadline)
@@ -295,6 +297,16 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
         if (receipt is null || !await UpdateLockedLeaseAsync(transaction, lease, null, cancellationToken))
             throw new InvalidOperationException("The Insight effect cannot commit without its current claim and receipt.");
 
+        if (outcome == ScheduledGovernanceClaimOutcome.Applied)
+        {
+            await using var settle = CreateEffectCommand(transaction, lease.Owner, key, effect, """
+                DELETE FROM authority.scheduled_governance_pending_insights
+                WHERE tenant_id = @tenant AND owner_user_id = @owner AND project_key = @project
+                    AND insight_id = @resource AND source_version = @version
+                """);
+            await settle.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         return receipt;
     }
 
@@ -319,13 +331,72 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
         return await ReadInsightReceiptAsync(transaction, owner, effect, cancellationToken);
     }
 
-    internal async Task EnsureRequestIdentityAsync(
-        ScheduledGovernanceReviewedInsight review, CancellationToken cancellationToken)
+    internal async Task StageReviewedBatchAsync(
+        IReadOnlyList<ScheduledGovernanceReviewedInsight> reviews, CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        await EnsureRequestIdentityAsync(transaction, review, cancellationToken);
+        await EnsureRequestIdentityAsync(transaction, reviews[0], cancellationToken);
+        // Lock only matching current source rows, in the same order for each batch.
+        // An effect racing this read either clears the enrollment in its write transaction
+        // or changes the source before this SELECT can enroll the old version.
+        foreach (var review in reviews.OrderBy(review => review.InsightId))
+        {
+            var effect = new ScheduledGovernanceInsightEffect(review.Evidence.ProjectId, review.InsightId,
+                review.Evidence.MemoryId, review.Evidence.InsightUpdatedAt, review.RequestHash);
+            var owner = new ScheduledGovernanceClaimOwner(review.TenantId, review.UserId, Guid.Empty, review.RunId);
+            await using var enroll = CreateEffectCommand(transaction, owner, CreateInsightKey(effect), effect, """
+                WITH current_source AS (
+                    SELECT id FROM conversation_insights
+                    WHERE tenant_id = @tenant AND owner_user_id = @owner AND id = @resource
+                        AND public.project_identity_key(project_id) = @project
+                        AND updated_at = @updated AND promotion_status = 'Deferred'
+                        AND NOT EXISTS (
+                            SELECT 1 FROM tenant_project_grants AS grant_row
+                            WHERE grant_row.tenant_id = @tenant AND public.project_identity_key(grant_row.project_id) = @project
+                                AND (NOT grant_row.can_read OR NOT grant_row.can_write))
+                    FOR SHARE
+                )
+                INSERT INTO authority.scheduled_governance_pending_insights AS pending
+                    (tenant_id, owner_user_id, project_key, insight_id, source_version)
+                SELECT @tenant, @owner, @project, id, @version FROM current_source
+                ON CONFLICT (tenant_id, owner_user_id, project_key, insight_id) DO UPDATE SET source_version = EXCLUDED.source_version
+                WHERE pending.source_version IS DISTINCT FROM EXCLUDED.source_version
+                """);
+            enroll.Parameters.AddWithValue("updated", NpgsqlDbType.TimestampTz, review.Evidence.InsightUpdatedAt);
+            await enroll.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    internal async Task<IReadOnlyList<ScheduledGovernancePendingInsight>> ReadPendingInsightsAsync(
+        Guid tenantId, Guid userId, string projectId, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand("""
+            SELECT pending.insight_id, pending.source_version FROM authority.scheduled_governance_pending_insights AS pending
+            WHERE pending.tenant_id = @tenant AND pending.owner_user_id = @owner AND pending.project_key = @project
+                AND NOT EXISTS (
+                    SELECT 1 FROM tenant_project_grants AS grant_row
+                    WHERE grant_row.tenant_id = @tenant AND public.project_identity_key(grant_row.project_id) = @project
+                        AND NOT grant_row.can_read)
+                AND NOT EXISTS (
+                    SELECT 1 FROM authority.scheduled_governance_claim_effects AS settled
+                    WHERE settled.tenant_id = pending.tenant_id AND settled.owner_user_id = pending.owner_user_id
+                        AND settled.project_key = pending.project_key AND settled.resource_kind = 2
+                        AND settled.resource_id = pending.insight_id AND settled.source_version = pending.source_version
+                        AND settled.intent = 1 AND settled.outcome = 1)
+            ORDER BY pending.insight_id
+            """);
+        command.Parameters.AddWithValue("tenant", NpgsqlDbType.Uuid, tenantId);
+        command.Parameters.AddWithValue("owner", NpgsqlDbType.Uuid, userId);
+        command.Parameters.AddWithValue("project", NpgsqlDbType.Text, ProjectContext.IdentityKey(projectId));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var items = new List<ScheduledGovernancePendingInsight>();
+        while (await reader.ReadAsync(cancellationToken))
+            items.Add(new(reader.GetGuid(0), new DateTimeOffset(reader.GetInt64(1), TimeSpan.Zero)));
+
+        return items;
     }
 
     internal static async Task EnsureRequestIdentityAsync(

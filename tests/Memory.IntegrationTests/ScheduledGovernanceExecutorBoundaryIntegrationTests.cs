@@ -1492,12 +1492,36 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
                 restartConversation, restartClaims, restartReader, restarted.GetRequiredService<IGovernanceRunReceiptService>());
             var restartBinding = CreateReviewBinding(restarted);
             var restartBatch = new ScheduledGovernanceClaimedInsightBatch(restartBinding, restartDispatcher);
+            var registered = await restartDispatcher.ReadPendingInsightsAsync(projectId, ct);
+            registered.Select(item => item.InsightId).Should().BeEquivalentTo(new[] { insight.Id, driftPair.InsightId });
+            registered.Single(item => item.InsightId == driftPair.InsightId).ReviewedUpdatedAt.Should().Be(revisedAt);
+            restartActor.Current = actor with { UserId = Guid.NewGuid() };
+            try
+            {
+                (await restartDispatcher.ReadPendingInsightsAsync(projectId, ct)).Should().BeEmpty("the pending source belongs to the original owner");
+            }
+            finally
+            {
+                restartActor.Current = actor;
+            }
+
             var retried = await restartBatch.ExecuteAsync(boundedRequest, batchItems, nextWindow, Guid.NewGuid(), ct);
             retried.Select(item => item.Disposition).Should().Equal(
                 ScheduledGovernanceInsightBatchDisposition.Pending, ScheduledGovernanceInsightBatchDisposition.Replayed,
                 ScheduledGovernanceInsightBatchDisposition.Pending);
             retried[1].Receipt.Should().Be(parallelResult.Receipt);
             retried[2].Receipt.Should().BeNull("restarting the Worker cannot restart the original request's write budget");
+
+            var temporarilyBlocked = await ReadDatabaseTimeAsync();
+            (await nextDb.ConversationInsights.Where(row => row.Id == driftPair.InsightId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.GovernanceBlockedAt, temporarilyBlocked), ct)).Should().Be(1);
+            var duringBlock = await restarted.GetRequiredService<IKnowledgeReviewService>().ReviewAsync(
+                ScheduledReviewRequest(projectId, $"blocked-{newRun}") with { ReadOnlyPlan = true }, ct);
+            duringBlock.GovernancePlan.Should().NotContain(item => item.AuthorityResourceId == driftPair.InsightId);
+            (await restartDispatcher.ReadPendingInsightsAsync(projectId, ct)).Should().Contain(
+                new ScheduledGovernancePendingInsight(driftPair.InsightId, revisedAt));
+            (await nextDb.ConversationInsights.Where(row => row.Id == driftPair.InsightId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.GovernanceBlockedAt, (DateTimeOffset?)null), ct)).Should().Be(1);
 
             var restartedPlan = await restarted.GetRequiredService<IKnowledgeReviewService>().ReviewAsync(
                 ScheduledReviewRequest(projectId, $"resume-{newRun}") with { ReadOnlyPlan = true }, ct);
@@ -1519,8 +1543,15 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             await commitAfterRevocation.Should().ThrowAsync<UnauthorizedAccessException>();
             var prepareAfterRevocation = () => nextDispatcher.TryPrepareAsync(revisedReview, nextWindow, nextWorker, UnexpectedRead, ct);
             await prepareAfterRevocation.Should().ThrowAsync<UnauthorizedAccessException>();
-            nextDb.TenantProjectGrants.Remove(deniedGrant);
-            await nextDb.SaveChangesAsync(ct);
+            (await restartDispatcher.ReadPendingInsightsAsync(projectId, ct)).Should().Contain(
+                new ScheduledGovernancePendingInsight(driftPair.InsightId, revisedAt));
+            // The failed commit rolls back and clears its DbContext's tracked entities.
+            (await nextDb.TenantProjectGrants.Where(grant => grant.Id == deniedGrant.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(grant => grant.CanRead, false), ct)).Should().Be(1);
+            var readAfterRevocation = () => restartDispatcher.ReadPendingInsightsAsync(projectId, ct);
+            await readAfterRevocation.Should().ThrowAsync<UnauthorizedAccessException>();
+            (await nextDb.TenantProjectGrants.Where(grant => grant.Id == deniedGrant.Id)
+                .ExecuteDeleteAsync(ct)).Should().Be(1);
             (await dispatcher.FindReceiptAsync(revisedReview, owner.WorkerId, ct)).Should().BeNull();
             var restored = await nextDispatcher.TryPrepareAsync(revisedReview, nextWindow, nextWorker,
                 (_, token) => RevalidateAsync(nextDb, actor, revisedReview, token), ct);
@@ -1573,6 +1604,18 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             (await conversation.SkipClaimedInsightWithEvidenceAsync(input, reviewedEvidence, differentRequest, CancellationToken.None))
                 .Should().Be(ConversationInsightSkipOutcome.AlreadyTerminal);
             differentRequest.Receipt.Should().BeNull();
+
+            (await restartDispatcher.ReadPendingInsightsAsync(projectId, ct)).Should().BeEmpty();
+            await restartBatch.ExecuteAsync(boundedRequest, batchItems, nextWindow, Guid.NewGuid(), ct);
+            (await restartDispatcher.ReadPendingInsightsAsync(projectId, ct)).Should().BeEmpty(
+                "late admission of previously reviewed metadata cannot recreate a settled entry");
+            await nextDb.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO authority.scheduled_governance_pending_insights
+                    (tenant_id, owner_user_id, project_key, insight_id, source_version)
+                VALUES ({user.TenantId}, {user.Id}, {ProjectContext.IdentityKey(projectId)}, {driftPair.InsightId}, {revisedAt.UtcTicks})
+                """, ct);
+            (await restartDispatcher.ReadPendingInsightsAsync(projectId, ct)).Should().BeEmpty(
+                "a late enrollment invisible to the writer's snapshot must yield to the exact applied receipt");
 
             var audits = await nextDb.SecurityAuditEvents.AsNoTracking()
                 .Where(row => row.TenantId == user.TenantId && row.ActorUserId == user.Id &&
