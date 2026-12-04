@@ -32,14 +32,18 @@ internal sealed class ScheduledGovernanceClaimedInsightCommit(
             !MatchesEffect(actor, runId, insightId, projectId, reviewedUpdatedAt, evidenceMemoryId))
             return false;
 
+        var transaction = GetTransaction();
         if (review is not null)
+        {
             await review.EnsureWriteGrantAsync(dbContext, cancellationToken);
+            await ScheduledGovernanceResourceClaimStore.EnsureRequestIdentityAsync(transaction, review, cancellationToken);
+        }
 
-        Receipt = await store.TryCompleteInsightAsync(GetTransaction(), lease, effect, async token =>
+        Receipt = await store.TryCompleteInsightAsync(transaction, lease, effect, async token =>
         {
             await write(token);
             return ScheduledGovernanceClaimOutcome.Applied;
-        }, cancellationToken);
+        }, cancellationToken, review?.MaxMutations);
         return Receipt is not null;
     }
 

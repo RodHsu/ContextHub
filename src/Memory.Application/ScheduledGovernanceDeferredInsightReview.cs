@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Memory.Domain;
 using Microsoft.EntityFrameworkCore;
 
@@ -9,7 +11,7 @@ public sealed class ScheduledGovernanceReviewedInsight
     private readonly string snapshotToken;
 
     internal ScheduledGovernanceReviewedInsight(Guid tenantId, Guid userId, string runId, Guid insightId,
-        ConversationInsightSemanticEvidence evidence, string requestHash, string snapshotToken)
+        ConversationInsightSemanticEvidence evidence, string requestHash, string snapshotToken, int maxMutations)
     {
         TenantId = tenantId;
         UserId = userId;
@@ -18,6 +20,8 @@ public sealed class ScheduledGovernanceReviewedInsight
         Evidence = evidence;
         RequestHash = requestHash;
         this.snapshotToken = snapshotToken;
+        MaxMutations = maxMutations;
+        SnapshotHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(snapshotToken)));
     }
 
     public Guid TenantId { get; }
@@ -26,6 +30,8 @@ public sealed class ScheduledGovernanceReviewedInsight
     public Guid InsightId { get; }
     public ConversationInsightSemanticEvidence Evidence { get; }
     public string RequestHash { get; }
+    public int MaxMutations { get; }
+    public string SnapshotHash { get; }
 
     public Task EnsureWriteGrantAsync(IApplicationDbContext db, CancellationToken cancellationToken) =>
         GovernanceProjectScopeResolver.EnsureDurableGrantsAsync(db, TenantId, [Evidence.ProjectId], true, cancellationToken);
@@ -141,7 +147,7 @@ public sealed class ScheduledGovernanceDeferredInsightReview(
             DeferredEvidenceHash = item.SemanticEvidenceHash
         };
         return new(tenantId, userId, runId, insightId, evidence,
-            GovernanceBatchExecutor.CanonicalRequestHash(request, snapshotToken, projects), snapshotToken);
+            GovernanceBatchExecutor.CanonicalRequestHash(request, snapshotToken, projects), snapshotToken, request.MaxMutations);
     }
 
     internal static async Task<GovernanceRunReceiptResult> ReadDecisionAsync(

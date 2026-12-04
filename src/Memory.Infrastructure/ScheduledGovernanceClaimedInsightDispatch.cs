@@ -84,6 +84,14 @@ internal sealed class ScheduledGovernanceClaimedInsightDispatch(
             Effect(review), cancellationToken);
     }
 
+    internal async Task EnsureRequestIdentityAsync(ScheduledGovernanceReviewedInsight review, CancellationToken cancellationToken)
+    {
+        RequireAuthorizedActor(review);
+        await using var decision = await review.AcquireCurrentDecisionAsync(receipts, cancellationToken);
+        await review.EnsureWriteGrantAsync(dbContext, cancellationToken);
+        await claims.EnsureRequestIdentityAsync(review, cancellationToken);
+    }
+
     private ContextHubRequestActor RequireAuthorizedActor(ScheduledGovernanceReviewedInsight review)
     {
         var actor = actorAccessor.Current;

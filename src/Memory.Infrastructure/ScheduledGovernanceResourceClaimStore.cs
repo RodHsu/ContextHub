@@ -225,7 +225,8 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
     // Serializable transaction used for the original, evidence-guarded Insight mutation.
     internal async Task<ScheduledGovernanceClaimReceipt?> TryCompleteInsightAsync(
         NpgsqlTransaction transaction, ScheduledGovernanceResourceLease lease, ScheduledGovernanceInsightEffect effect,
-        Func<CancellationToken, Task<ScheduledGovernanceClaimOutcome>> apply, CancellationToken cancellationToken)
+        Func<CancellationToken, Task<ScheduledGovernanceClaimOutcome>> apply, CancellationToken cancellationToken,
+        int? maxApplied = null)
     {
         if (transaction.IsolationLevel != IsolationLevel.Serializable)
             throw new InvalidOperationException("A guarded Insight effect requires its Serializable write transaction.");
@@ -242,6 +243,20 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
 
         if (!await TryLockForWriteAsync(transaction, lease, cancellationToken))
             return null;
+
+        // The scheduled dispatcher holds the actor/run lock across this transaction.
+        // Count durable effects, so a new Worker cannot acquire a fresh budget on replay.
+        if (maxApplied is { } limit)
+        {
+            await using var applied = CreateEffectCommand(transaction, lease.Owner, key, effect, """
+                SELECT count(*) FROM authority.scheduled_governance_claim_effects
+                WHERE tenant_id = @tenant AND owner_user_id = @owner AND run_id = @run
+                    AND request_hash = @request AND outcome = 1
+                """);
+            if (await applied.ExecuteScalarAsync(cancellationToken) is not long count || count >= limit)
+                return null;
+        }
+
         await using var completed = CreateEffectCommand(transaction, lease.Owner, key, effect, """
             SELECT EXISTS (
                 SELECT 1 FROM authority.scheduled_governance_claim_effects
@@ -302,6 +317,40 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         return await ReadInsightReceiptAsync(transaction, owner, effect, cancellationToken);
+    }
+
+    internal async Task EnsureRequestIdentityAsync(
+        ScheduledGovernanceReviewedInsight review, CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        await EnsureRequestIdentityAsync(transaction, review, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    internal static async Task EnsureRequestIdentityAsync(
+        NpgsqlTransaction transaction, ScheduledGovernanceReviewedInsight review, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            INSERT INTO authority.scheduled_governance_claim_requests (tenant_id, owner_user_id, run_id, snapshot_hash, request_hash)
+            VALUES (@tenant, @owner, @run, @snapshot, @request) ON CONFLICT DO NOTHING
+            """, transaction.Connection, transaction);
+        command.Parameters.AddWithValue("tenant", NpgsqlDbType.Uuid, review.TenantId);
+        command.Parameters.AddWithValue("owner", NpgsqlDbType.Uuid, review.UserId);
+        command.Parameters.AddWithValue("run", NpgsqlDbType.Text, review.RunId);
+        command.Parameters.AddWithValue("snapshot", NpgsqlDbType.Text, review.SnapshotHash);
+        command.Parameters.AddWithValue("request", NpgsqlDbType.Text, review.RequestHash);
+        if (await command.ExecuteNonQueryAsync(cancellationToken) == 1)
+            return;
+
+        command.CommandText = """
+            SELECT request_hash FROM authority.scheduled_governance_claim_requests
+            WHERE tenant_id = @tenant AND owner_user_id = @owner AND run_id = @run AND snapshot_hash = @snapshot
+            """;
+        var recorded = await command.ExecuteScalarAsync(cancellationToken) as string;
+        if (!string.Equals(recorded, review.RequestHash, StringComparison.Ordinal))
+            throw new GovernanceBatchException(GovernanceBatchErrorCode.ReplayPayloadMismatch,
+                "Scheduled Insight dispatch payload differs from the one already bound to this review snapshot.");
     }
 
     private static ScheduledGovernanceClaimFence CreateInsightKey(ScheduledGovernanceInsightEffect effect)

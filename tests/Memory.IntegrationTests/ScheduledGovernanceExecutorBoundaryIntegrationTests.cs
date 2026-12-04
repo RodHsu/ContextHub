@@ -1436,12 +1436,9 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             await RecordReversibleDecisionAsync(nextServices, nextPlan);
             var nextBinding = CreateReviewBinding(nextServices);
             var nextReview = await ReviewedAsync(nextBinding, (insight.Id, exact.Id), nextPlan);
-            var parallelReview = await ReviewedAsync(nextBinding, parallelPair, nextPlan);
+            var boundedRequest = ReviewRequest(nextPlan) with { MaxMutations = 1 };
+            var parallelReview = await ReviewedAsync(nextBinding, parallelPair, nextPlan, boundedRequest);
             var abandonedReview = await ReviewedAsync(reviewBinding, recoveryPair, fresh);
-            var takeoverReview = await ReviewedAsync(nextBinding, recoveryPair, nextPlan);
-            var revisedReview = await ReviewedAsync(nextBinding, driftPair, nextPlan);
-            revisedReview.Evidence.InsightUpdatedAt.Should().Be(revisedAt);
-            revisedReview.Evidence.DeferredEvidenceHash.Should().NotBe(staleReview.Evidence.DeferredEvidenceHash);
 
             var started = await ReadDatabaseTimeAsync();
             var boundary = started.AddSeconds(15);
@@ -1452,6 +1449,10 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
                 .Should().BeNull("the previously reviewed version no longer matches");
             (await dispatcher.TryPrepareAsync(altered!, window, owner.WorkerId, UnexpectedRead, ct))
                 .Should().BeNull("replacing the item version while keeping the old digest cannot expose the new content");
+            var pendingStaleBatch = await new ScheduledGovernanceClaimedInsightBatch(reviewBinding, dispatcher)
+                .ExecuteAsync(request, [previousItem], window, owner.WorkerId, ct);
+            pendingStaleBatch.Should().ContainSingle().Which.Should().Be(
+                new ScheduledGovernanceInsightBatchItem(previousItem.ItemKey, ScheduledGovernanceInsightBatchDisposition.Pending, null));
             (await dispatcher.FindReceiptAsync(staleReview, owner.WorkerId, ct)).Should().BeNull();
             var prepared = await dispatcher.TryPrepareAsync(reviewedDispatch, window, owner.WorkerId,
                 (_, token) => RevalidateAsync(db, actor, reviewedDispatch, token), ct);
@@ -1463,12 +1464,51 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
                 .Should().BeNull("the next slot cannot claim a real Insight early");
             await WaitForDatabaseTimeAsync(boundary);
             (await nextDispatcher.TryPrepareAsync(nextReview, nextWindow, nextWorker, UnexpectedRead, ct)).Should().BeNull();
-            var parallel = await nextDispatcher.TryPrepareAsync(parallelReview, nextWindow, nextWorker,
-                (_, token) => RevalidateAsync(nextDb, actor, parallelReview, token), ct);
-            parallel.Should().NotBeNull();
-            var parallelResult = await nextDispatcher.CompleteAsync(parallel!, ct);
-            parallelResult.Outcome.Should().Be(ConversationInsightSkipOutcome.Applied);
+            var batchItems = new[] { PlanItem(nextPlan, insight.Id), PlanItem(nextPlan, parallelPair.InsightId),
+                PlanItem(nextPlan, driftPair.InsightId) };
+            var nextBatch = new ScheduledGovernanceClaimedInsightBatch(nextBinding, nextDispatcher);
+            var partial = await nextBatch.ExecuteAsync(boundedRequest, batchItems, nextWindow, nextWorker, ct);
+            partial.Select(item => item.Disposition).Should().Equal(
+                ScheduledGovernanceInsightBatchDisposition.Pending, ScheduledGovernanceInsightBatchDisposition.Applied,
+                ScheduledGovernanceInsightBatchDisposition.Pending);
+            var parallelResult = partial[1];
             parallelResult.Receipt.Should().NotBeNull();
+            partial[0].Receipt.Should().BeNull();
+            partial[2].Receipt.Should().BeNull();
+            var changedPayload = () => nextBatch.ExecuteAsync(ReviewRequest(nextPlan), batchItems, nextWindow, nextWorker, ct);
+            (await changedPayload.Should().ThrowAsync<GovernanceBatchException>())
+                .Which.Code.Should().Be(GovernanceBatchErrorCode.ReplayPayloadMismatch);
+
+            await using var restartScope = environment.GetFactory().Services.CreateAsyncScope();
+            var restarted = restartScope.ServiceProvider;
+            var restartDb = restarted.GetRequiredService<MemoryDbContext>();
+            var restartActor = restarted.GetRequiredService<IRequestActorAccessor>();
+            restartActor.Current = actor;
+            var restartClaims = new ScheduledGovernanceResourceClaimStore(restarted.GetRequiredService<NpgsqlDataSource>());
+            var restartConversation = restarted.GetRequiredService<IConversationAutomationService>();
+            var restartReader = new ScheduledGovernanceClaimedInsightReader(
+                restartDb, restartActor, restartConversation, restartClaims, TimeProvider.System);
+            var restartDispatcher = new ScheduledGovernanceClaimedInsightDispatch(restartDb, restartActor,
+                restartConversation, restartClaims, restartReader, restarted.GetRequiredService<IGovernanceRunReceiptService>());
+            var restartBinding = CreateReviewBinding(restarted);
+            var restartBatch = new ScheduledGovernanceClaimedInsightBatch(restartBinding, restartDispatcher);
+            var retried = await restartBatch.ExecuteAsync(boundedRequest, batchItems, nextWindow, Guid.NewGuid(), ct);
+            retried.Select(item => item.Disposition).Should().Equal(
+                ScheduledGovernanceInsightBatchDisposition.Pending, ScheduledGovernanceInsightBatchDisposition.Replayed,
+                ScheduledGovernanceInsightBatchDisposition.Pending);
+            retried[1].Receipt.Should().Be(parallelResult.Receipt);
+            retried[2].Receipt.Should().BeNull("restarting the Worker cannot restart the original request's write budget");
+
+            var restartedPlan = await restarted.GetRequiredService<IKnowledgeReviewService>().ReviewAsync(
+                ScheduledReviewRequest(projectId, $"resume-{newRun}") with { ReadOnlyPlan = true }, ct);
+            restartedPlan.GovernancePlan.Should().Contain(item => item.AuthorityResourceId == insight.Id);
+            restartedPlan.GovernancePlan.Should().Contain(item => item.AuthorityResourceId == driftPair.InsightId);
+            restartedPlan.GovernancePlan.Should().NotContain(item => item.AuthorityResourceId == parallelPair.InsightId);
+            await RecordReversibleDecisionAsync(restarted, restartedPlan);
+            var takeoverReview = await ReviewedAsync(restartBinding, recoveryPair, restartedPlan);
+            var revisedReview = await ReviewedAsync(restartBinding, driftPair, restartedPlan);
+            revisedReview.Evidence.InsightUpdatedAt.Should().Be(revisedAt);
+            revisedReview.Evidence.DeferredEvidenceHash.Should().NotBe(staleReview.Evidence.DeferredEvidenceHash);
             var revised = await nextDispatcher.TryPrepareAsync(revisedReview, nextWindow, nextWorker,
                 (_, token) => RevalidateAsync(nextDb, actor, revisedReview, token), ct);
             revised.Should().NotBeNull();
@@ -1569,16 +1609,19 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
                     provider.GetRequiredService<IDurableMemoryGovernanceService>());
 
             async Task<ScheduledGovernanceReviewedInsight> ReviewedAsync(ScheduledGovernanceDeferredInsightReview binding,
-                (Guid InsightId, Guid MemoryId) pair, KnowledgeReviewResult plan)
+                (Guid InsightId, Guid MemoryId) pair, KnowledgeReviewResult plan, GovernanceBatchExecuteRequest? batchRequest = null)
             {
-                var item = plan.GovernancePlan.Single(candidateItem => candidateItem.AuthorityResourceId == pair.InsightId);
+                var item = PlanItem(plan, pair.InsightId);
                 item.RelatedResourceIds.Should().Equal(pair.MemoryId);
                 item.SemanticEvidenceHash.Should().NotBeNullOrWhiteSpace();
-                var bound = await binding.TryBindAsync(ReviewRequest(plan), item, ct);
+                var bound = await binding.TryBindAsync(batchRequest ?? ReviewRequest(plan), item, ct);
                 bound.Should().NotBeNull();
                 bound!.Evidence.MemoryId.Should().Be(pair.MemoryId);
                 return bound;
             }
+
+            static GovernanceReviewItem PlanItem(KnowledgeReviewResult plan, Guid insightId) =>
+                plan.GovernancePlan.Single(item => item.AuthorityResourceId == insightId);
 
             static async Task<ConversationInsightSemanticEvidence?> RevalidateAsync(
                 MemoryDbContext workerDb, ContextHubRequestActor currentActor, ScheduledGovernanceReviewedInsight approved,
