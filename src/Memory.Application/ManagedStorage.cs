@@ -183,6 +183,7 @@ public sealed class ManagedTransferService(
     private const int NonceBytes = 12;
     private const int TagBytes = 16;
     private const int DekBytes = 32;
+    private const int CompletionChunkPageSize = 64;
     private static readonly TimeSpan DownloadAdmissionTimeout = TimeSpan.FromSeconds(15);
 
     public async Task<ManagedTransferSessionResult> CreateUploadAsync(CreateManagedUploadRequest request, CancellationToken cancellationToken)
@@ -443,13 +444,15 @@ public sealed class ManagedTransferService(
         => dbContext.ExecuteInTransactionAsync(async transactionToken =>
         {
             await dbContext.AcquireTransactionLockAsync(SessionLockKey(sessionId), transactionToken);
-            var session = await LoadSessionAsync(sessionId, capability, ManagedTransferOperation.Upload, null, transactionToken, track: false);
-            var managedObject = session.ManagedObject!;
+            var session = await LoadSessionAsync(sessionId, capability, ManagedTransferOperation.Upload, null,
+                transactionToken, includeChunks: false, track: false);
             var recorded = await FindUploadOperationAsync(session, requestId, expectedRevision, transactionToken);
             var requestHash = HashRequest("complete", session.Id.ToString("D"), expectedRevision.ToString());
             if (recorded is not null) return ReplayUploadOperation(session, recorded, expectedRevision, requestHash);
             var writable = await LoadWritableUploadAsync(session, transactionToken);
-            if (managedObject.Chunks.Count != managedObject.ChunkCount || session.UsedBytes != managedObject.PlaintextLength)
+            var managedObject = session.ManagedObject!;
+            if (session.UsedBytes != managedObject.PlaintextLength ||
+                await dbContext.ManagedObjectChunks.CountAsync(chunk => chunk.ManagedObjectId == managedObject.Id, transactionToken) != managedObject.ChunkCount)
             {
                 throw new InvalidOperationException("Managed upload is incomplete.");
             }
@@ -769,18 +772,37 @@ public sealed class ManagedTransferService(
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         try
         {
-            foreach (var chunk in managedObject.Chunks.OrderBy(x => x.ChunkIndex))
+            var nextIndex = 0;
+            while (nextIndex < managedObject.ChunkCount)
             {
-                var read = await ReadStoredChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk),
-                    ciphertext.AsMemory(0, chunk.CiphertextLength), cancellationToken);
-                if (read != chunk.CiphertextLength || !FixedEquals(chunk.CiphertextSha256, Convert.ToHexString(SHA256.HashData(ciphertext.AsSpan(0, read))).ToLowerInvariant()))
+                var page = await dbContext.ManagedObjectChunks.AsNoTracking()
+                    .Where(chunk => chunk.ManagedObjectId == managedObject.Id && chunk.ChunkIndex >= nextIndex)
+                    .OrderBy(chunk => chunk.ChunkIndex)
+                    .Take(CompletionChunkPageSize)
+                    .ToArrayAsync(cancellationToken);
+                if (page.Length == 0) throw new InvalidOperationException("Managed upload is incomplete.");
+
+                foreach (var chunk in page)
                 {
-                    managedObject.State = ManagedObjectState.Corrupt;
-                    throw new ManagedObjectContentIntegrityException();
+                    if (chunk.ChunkIndex != nextIndex || nextIndex >= managedObject.ChunkCount)
+                        throw new InvalidOperationException("Managed upload is incomplete.");
+
+                    var offset = (long)nextIndex * managedObject.ChunkSize;
+                    var length = Math.Min(managedObject.ChunkSize, managedObject.PlaintextLength - offset);
+                    if (length <= 0 || chunk.PlaintextOffset != offset ||
+                        chunk.PlaintextLength != length || chunk.CiphertextLength != length)
+                        throw new ManagedObjectContentIntegrityException();
+
+                    var read = await ReadStoredChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk),
+                        ciphertext.AsMemory(0, chunk.CiphertextLength), cancellationToken);
+                    if (read != chunk.CiphertextLength || !FixedEquals(chunk.CiphertextSha256, Convert.ToHexString(SHA256.HashData(ciphertext.AsSpan(0, read))).ToLowerInvariant()))
+                        throw new ManagedObjectContentIntegrityException();
+
+                    DecryptStoredChunk(managedObject, chunk, dek, ciphertext.AsSpan(0, read), plaintext.AsSpan(0, chunk.PlaintextLength));
+                    hash.AppendData(plaintext.AsSpan(0, chunk.PlaintextLength));
+                    CryptographicOperations.ZeroMemory(plaintext.AsSpan(0, chunk.PlaintextLength));
+                    nextIndex++;
                 }
-                DecryptStoredChunk(managedObject, chunk, dek, ciphertext.AsSpan(0, read), plaintext.AsSpan(0, chunk.PlaintextLength));
-                hash.AppendData(plaintext.AsSpan(0, chunk.PlaintextLength));
-                CryptographicOperations.ZeroMemory(plaintext.AsSpan(0, chunk.PlaintextLength));
             }
             return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
         }
