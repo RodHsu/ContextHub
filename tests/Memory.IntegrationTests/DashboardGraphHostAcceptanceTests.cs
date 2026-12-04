@@ -34,12 +34,11 @@ public sealed class DashboardGraphHostAcceptanceTests(ContainerTestEnvironment e
         using var secondClient = second.CreateClient();
         using var setupScope = first.Services.CreateScope();
         var db = setupScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
-        var owners = await db.TenantUsers.AsNoTracking().Take(1).ToArrayAsync();
-        var owner = owners.Single();
+        var owner = await db.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin");
         var projectA = "graph-host-a-" + Guid.NewGuid().ToString("N");
         var projectB = "graph-host-b-" + Guid.NewGuid().ToString("N");
         var itemA = new MemoryItem { TenantId = owner.TenantId, OwnerUserId = owner.Id, ProjectId = projectA, Title = "Graph host A", Importance = 1m, Confidence = 1m };
-        var itemB = new MemoryItem { ProjectId = projectB, Title = "Graph global B", Importance = 1m, Confidence = 1m };
+        var itemB = new MemoryItem { TenantId = owner.TenantId, OwnerUserId = owner.Id, ProjectId = projectB, Title = "Graph global B", Importance = 1m, Confidence = 1m };
         db.MemoryItems.AddRange(itemA, itemB);
         await db.SaveChangesAsync(default);
 
@@ -84,6 +83,8 @@ public sealed class DashboardGraphHostAcceptanceTests(ContainerTestEnvironment e
         status.Deduplicated.Should().Be(2);
         status.LeaseActive.Should().BeFalse();
         status.LastError.Should().BeEmpty();
+        await AssertProjectGraphReadbackAsync(firstClient, secondClient, itemA);
+        await AssertProjectGraphReadbackAsync(firstClient, secondClient, itemB);
 
         // A later worker trigger belongs to one tenant/project, but it must still publish
         // the same global projection after a different project's revision changes.
@@ -106,6 +107,25 @@ public sealed class DashboardGraphHostAcceptanceTests(ContainerTestEnvironment e
         var followupStatus = await first.Services.GetRequiredService<IDashboardGraphRefreshCoordinator>().GetStatusAsync(default);
         followupStatus.Generation.Should().Be(2);
         followupStatus.IncrementalBuilds.Should().Be(1);
+        await AssertProjectGraphReadbackAsync(firstClient, secondClient, itemA);
+        await AssertProjectGraphReadbackAsync(firstClient, secondClient, itemB);
+    }
+
+    private static async Task AssertProjectGraphReadbackAsync(HttpClient firstClient, HttpClient secondClient, MemoryItem expectedItem)
+    {
+        var projectId = Uri.EscapeDataString(expectedItem.ProjectId);
+        var url = $"/api/memories/graph?projectId={projectId}&queryMode=CurrentOnly&graphMode=ProjectFull&includeSimilarity=false";
+        var readbacks = await Task.WhenAll(firstClient.GetFromJsonAsync<MemoryGraphResult>(url), secondClient.GetFromJsonAsync<MemoryGraphResult>(url));
+        foreach (var result in readbacks)
+        {
+            result.Should().NotBeNull();
+            var node = result!.Nodes.Should().ContainSingle().Which;
+            node.Id.Should().Be(expectedItem.Id);
+            node.ProjectId.Should().Be(expectedItem.ProjectId);
+            node.Title.Should().Be(expectedItem.Title);
+            result.Stats.NodeCount.Should().Be(1);
+            result.Stats.Truncated.Should().BeFalse();
+        }
     }
 
     [DockerRequiredFact]
