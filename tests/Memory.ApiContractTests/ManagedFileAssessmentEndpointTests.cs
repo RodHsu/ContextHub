@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 
 namespace Memory.ApiContractTests;
 
@@ -421,6 +422,149 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
         {
             cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(callerActorId == actor && approvalReference == reference && purpose == expectedPurpose);
+        }
+    }
+
+    [DockerRequiredFact]
+    public async Task Isolated_scan_intake_binds_the_sender_and_rechecks_the_resource_before_applying_a_report()
+    {
+        var factory = environment.GetFactory();
+        using var scope = factory.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var owner = await db.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin");
+        var project = $"scan-intake-{Guid.NewGuid():N}";
+        var now = DateTimeOffset.UtcNow;
+        var scannerUnavailable = await SeedTargetAsync(FileVersionLifecycle.IntegrityVerified);
+        var parserUnsupported = await SeedTargetAsync(FileVersionLifecycle.IntegrityVerified);
+        var approvedSynthetic = await SeedTargetAsync(FileVersionLifecycle.IntegrityVerified);
+        var drifted = await SeedTargetAsync(FileVersionLifecycle.IntegrityVerified);
+        var policyDrift = await SeedTargetAsync(FileVersionLifecycle.IntegrityVerified);
+        var contested = await SeedTargetAsync(FileVersionLifecycle.IntegrityVerified);
+        var quarantine = await SeedTargetAsync(FileVersionLifecycle.Quarantined);
+        var actor = new ContextHubRequestActor(owner.TenantId, owner.Id, "isolated-scanner", owner.Role,
+            [SecurityScopes.SecurityManage, SecurityScopes.MemoryRead], [project], true, IsServiceActor: true,
+            AuthenticationSessionId: "synthetic-isolated-scanner");
+        var policy = new ManagedFileScanPolicyOptions
+        {
+            Enabled = true,
+            ScannerSetVersion = "fixture-scanner",
+            SecurityPolicyVersion = "fixture-policy"
+        };
+        var sender = CreateSender(services);
+        var ct = CancellationToken.None;
+        var callbacks = 0;
+        foreach (var rejected in new[]
+        {
+            scannerUnavailable with { TenantId = Guid.NewGuid() },
+            scannerUnavailable with { OwnerUserId = Guid.NewGuid() },
+            scannerUnavailable with { ProjectId = project + "-other" },
+            scannerUnavailable with { FileId = Guid.NewGuid() },
+            scannerUnavailable with { FileVersionId = Guid.NewGuid() }
+        })
+        {
+            var submit = () => sender.SubmitIsolatedScanAsync(rejected, UnavailableAsync, ct);
+            await submit.Should().ThrowAsync<UnauthorizedAccessException>();
+        }
+        var stale = () => sender.SubmitIsolatedScanAsync(
+            scannerUnavailable with { ClassificationRevision = 2 }, UnavailableAsync, ct);
+        await stale.Should().ThrowAsync<FileClassificationConflictException>();
+        var quarantined = () => sender.SubmitIsolatedScanAsync(quarantine, UnavailableAsync, ct);
+        await quarantined.Should().ThrowAsync<FileSecurityAssessmentConflictException>();
+        policy.Enabled = false;
+        var disabled = () => sender.SubmitIsolatedScanAsync(scannerUnavailable, UnavailableAsync, ct);
+        await disabled.Should().ThrowAsync<FileSecurityAssessmentConflictException>();
+        policy.Enabled = true;
+        callbacks.Should().Be(0);
+
+        var wrongReport = () => sender.SubmitIsolatedScanAsync(scannerUnavailable,
+            (input, _) => Task.FromResult(FailedReport(input) with { ExpectedClassificationRevision = null }), ct);
+        await wrongReport.Should().ThrowAsync<FileClassificationConflictException>();
+        var invalidAfterDispatch = () => sender.SubmitIsolatedScanAsync(drifted, async (input, token) =>
+        {
+            using var other = factory.Services.CreateScope();
+            var writer = other.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            (await writer.FileVersions.Where(version => version.Id == input.Target.FileVersionId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(version => version.ClassificationRevision, 2), token)).Should().Be(1);
+            return FailedReport(input);
+        }, ct);
+        await invalidAfterDispatch.Should().ThrowAsync<FileClassificationConflictException>();
+        (await db.FileSecurityFindings.AnyAsync(row => row.FileVersionId == drifted.FileVersionId, ct)).Should().BeFalse();
+        (await db.FileAccessEvents.AnyAsync(row => row.FileVersionId == drifted.FileVersionId, ct)).Should().BeFalse();
+        var outdatedPolicy = () => sender.SubmitIsolatedScanAsync(policyDrift, (input, _) =>
+        {
+            policy.SecurityPolicyVersion = "replacement-policy";
+            return Task.FromResult(FailedReport(input));
+        }, ct);
+        try
+        {
+            await outdatedPolicy.Should().ThrowAsync<FileSecurityAssessmentConflictException>();
+            (await db.FileAccessEvents.AnyAsync(row => row.FileVersionId == policyDrift.FileVersionId, ct)).Should().BeFalse();
+        }
+        finally
+        {
+            policy.SecurityPolicyVersion = "fixture-policy";
+        }
+
+        (await sender.SubmitIsolatedScanAsync(scannerUnavailable, UnavailableAsync, ct)).Lifecycle.Should().Be(FileVersionLifecycle.NeedsRescan);
+        (await sender.SubmitIsolatedScanAsync(parserUnsupported,
+            (input, _) => Task.FromResult(FailedReport(input) with { ScannerAvailable = true, ParserSupported = false }), ct))
+            .Lifecycle.Should().Be(FileVersionLifecycle.NeedsRescan);
+        (await sender.SubmitIsolatedScanAsync(approvedSynthetic,
+            (input, _) => Task.FromResult(FailedReport(input) with { ScannerAvailable = true }), ct))
+            .Lifecycle.Should().Be(FileVersionLifecycle.Ready);
+        callbacks.Should().Be(1);
+
+        using var peerScope = factory.Services.CreateScope();
+        var peer = CreateSender(peerScope.ServiceProvider);
+        using var bounded = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var entered = 0;
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var concurrent = await Task.WhenAll(AttemptAsync(sender), AttemptAsync(peer));
+        concurrent.Should().BeEquivalentTo(new[] { true, false });
+        (await db.FileAccessEvents.CountAsync(row => row.FileVersionId == contested.FileVersionId, ct)).Should().Be(1);
+
+        async Task<ManagedFileScanTarget> SeedTargetAsync(FileVersionLifecycle lifecycle)
+        {
+            var versionId = await SeedVersionAsync(db, owner, now, project, FileAssetState.Active, lifecycle);
+            var fileId = await db.FileVersions.AsNoTracking().Where(row => row.Id == versionId).Select(row => row.FileAssetId).SingleAsync();
+            return new(owner.TenantId, owner.Id, project, fileId, versionId, 1);
+        }
+
+        ManagedFileService CreateSender(IServiceProvider serviceProvider)
+        {
+            var accessor = serviceProvider.GetRequiredService<IRequestActorAccessor>();
+            accessor.Current = actor;
+            return new(serviceProvider.GetRequiredService<MemoryDbContext>(), accessor, serviceProvider.GetRequiredService<IClock>(),
+                serviceProvider.GetRequiredService<IPlatformFoundationStore>(), new DenyHighAssuranceApprovalVerifier(), Options.Create(policy));
+        }
+
+        Task<FileSecurityAssessment> UnavailableAsync(ManagedFileScanInput input, CancellationToken _)
+        {
+            callbacks++;
+            input.Target.Should().Be(scannerUnavailable);
+            return Task.FromResult(FailedReport(input));
+        }
+
+        static FileSecurityAssessment FailedReport(ManagedFileScanInput input) =>
+            new(false, true, input.ScannerSetVersion, input.SecurityPolicyVersion, [], input.Target.ClassificationRevision);
+
+        async Task<bool> AttemptAsync(ManagedFileService service)
+        {
+            try
+            {
+                await service.SubmitIsolatedScanAsync(contested, async (input, token) =>
+                {
+                    if (Interlocked.Increment(ref entered) == 2) ready.TrySetResult();
+                    await ready.Task.WaitAsync(token);
+                    return FailedReport(input);
+                }, bounded.Token);
+                return true;
+            }
+            catch (FileClassificationConflictException)
+            {
+                return false;
+            }
         }
     }
 
