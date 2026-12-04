@@ -57,7 +57,8 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
 
     internal async Task<ScheduledGovernanceResourceLease?> TryAcquireAsync(
         ScheduledGovernanceClaimOwner owner, IReadOnlyCollection<ScheduledGovernanceClaimTarget> targets,
-        DateTimeOffset nextPlannedTrigger, DateTimeOffset completionDeadline, TimeSpan duration, CancellationToken cancellationToken)
+        DateTimeOffset nextPlannedTrigger, DateTimeOffset completionDeadline, TimeSpan duration, CancellationToken cancellationToken,
+        DateTimeOffset? plannedTrigger = null)
     {
         if (owner.TenantId == Guid.Empty || owner.UserId == Guid.Empty || owner.WorkerId == Guid.Empty ||
             string.IsNullOrWhiteSpace(owner.RunId))
@@ -71,7 +72,7 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
             return null;
 
         var observed = await ReadTimeAsync(transaction, cancellationToken);
-        if (!CanAccept(observed, nextPlannedTrigger) || completionDeadline <= observed)
+        if (observed < plannedTrigger || !CanAccept(observed, nextPlannedTrigger) || completionDeadline <= observed)
             return null;
 
         var deadline = completionDeadline.ToUniversalTime();
@@ -293,6 +294,14 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
                 AND owner_user_id = @owner AND request_hash = @request
             """);
         return await ReadReceiptAsync(command, cancellationToken);
+    }
+
+    internal async Task<ScheduledGovernanceClaimReceipt?> FindInsightReceiptAsync(
+        ScheduledGovernanceClaimOwner owner, ScheduledGovernanceInsightEffect effect, CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        return await ReadInsightReceiptAsync(transaction, owner, effect, cancellationToken);
     }
 
     private static ScheduledGovernanceClaimFence CreateInsightKey(ScheduledGovernanceInsightEffect effect)

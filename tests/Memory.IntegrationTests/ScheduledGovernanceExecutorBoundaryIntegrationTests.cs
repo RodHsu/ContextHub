@@ -1390,7 +1390,18 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             {
                 actorAccessor.Current = originalActor;
             }
-            var prepared = await reader.PrepareForWriteAsync(claimed!, time.AddMinutes(10), async (claimedInsight, token) =>
+            (await claims.TryReleaseAsync(claimed!.Lease, CancellationToken.None)).Should().BeTrue();
+
+            var actor = actorAccessor.Current;
+            var dispatcher = new ScheduledGovernanceClaimedInsightDispatch(db, actorAccessor, conversation, claims, reader);
+            var reviewedDispatch = new ScheduledGovernanceReviewedInsight(newRun, insight.Id, reviewedEvidence, effect.RequestHash);
+            using var dispatchTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            var ct = dispatchTimeout.Token;
+            var started = await ReadDatabaseTimeAsync();
+            var boundary = started.AddSeconds(15);
+            var window = new ScheduledGovernanceDispatchWindow(boundary.AddMinutes(-10), started.AddMinutes(2));
+            var nextWindow = new ScheduledGovernanceDispatchWindow(boundary, started.AddMinutes(3));
+            var prepared = await dispatcher.TryPrepareAsync(reviewedDispatch, window, owner.WorkerId, async (claimedInsight, token) =>
             {
                 var current = await db.ConversationInsights.AsNoTracking().SingleAsync(row => row.Id == claimedInsight.Id, token);
                 var currentActor = actorAccessor.Current;
@@ -1399,21 +1410,54 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
                 return proof?.MemoryId == reviewedEvidence.MemoryId && proof?.Hash == reviewedEvidence.DeferredEvidenceHash
                     ? reviewedEvidence
                     : null;
-            }, CancellationToken.None);
+            }, ct);
             prepared.Should().NotBeNull();
-            var commit = new ScheduledGovernanceClaimedInsightCommit(db, claims, owner, effect, prepared!.Lease);
+            await using var nextScope = environment.GetFactory().Services.CreateAsyncScope();
+            var nextServices = nextScope.ServiceProvider;
+            var nextDb = nextServices.GetRequiredService<MemoryDbContext>();
+            var nextActor = nextServices.GetRequiredService<IRequestActorAccessor>();
+            nextActor.Current = actor;
+            var nextClaims = new ScheduledGovernanceResourceClaimStore(nextServices.GetRequiredService<NpgsqlDataSource>());
+            var nextConversation = nextServices.GetRequiredService<IConversationAutomationService>();
+            var nextReader = new ScheduledGovernanceClaimedInsightReader(nextDb, nextActor,
+                nextConversation, nextClaims, TimeProvider.System);
+            var nextDispatcher = new ScheduledGovernanceClaimedInsightDispatch(
+                nextDb, nextActor, nextConversation, nextClaims, nextReader);
+            var nextWorker = Guid.NewGuid();
+            var nextReview = reviewedDispatch with { RunId = $"next-{newRun}" };
+            var different = authority with { ResourceId = Guid.NewGuid() };
+            (await nextClaims.TryAcquireAsync(owner with { WorkerId = nextWorker, RunId = nextReview.RunId },
+                [different], nextWindow.NextTriggerAt, nextWindow.CompletionDeadline, duration, ct,
+                nextWindow.PlannedAt)).Should().BeNull("the next slot cannot claim work early");
+
+            while (await ReadDatabaseTimeAsync() < window.NextTriggerAt)
+                await Task.Delay(TimeSpan.FromMilliseconds(100), ct);
+
+            (await nextDispatcher.TryPrepareAsync(nextReview, nextWindow, nextWorker,
+                (_, _) => throw new InvalidOperationException("The next run must not read the prepared Insight."), ct))
+                .Should().BeNull();
+            var nextLease = await nextClaims.TryAcquireAsync(owner with { WorkerId = nextWorker, RunId = nextReview.RunId },
+                [different], nextWindow.NextTriggerAt, nextWindow.CompletionDeadline, duration, ct, nextWindow.PlannedAt);
+            nextLease.Should().NotBeNull("the next slot can claim unrelated work before the prior slot completes");
+            (await ReadDatabaseTimeAsync()).Should().BeOnOrAfter(window.NextTriggerAt);
+
+            var commit = new ScheduledGovernanceClaimedInsightCommit(db, claims, owner, effect, prepared!.Prepared.Lease);
             var otherRun = input with { GovernanceRunId = $"different-{newRun}" };
             (await conversation.SkipClaimedInsightWithEvidenceAsync(otherRun, reviewedEvidence, commit, CancellationToken.None))
                 .Should().Be(ConversationInsightSkipOutcome.ClaimUnavailable);
             commit.Receipt.Should().BeNull();
-            (await conversation.SkipClaimedInsightWithEvidenceAsync(input, prepared.Evidence, commit, CancellationToken.None))
-                .Should().Be(ConversationInsightSkipOutcome.Applied);
-            commit.Receipt.Should().NotBeNull();
-            commit.Receipt!.Outcome.Should().Be(ScheduledGovernanceClaimOutcome.Applied);
+            var result = await dispatcher.CompleteAsync(prepared, ct);
+            result.Outcome.Should().Be(ConversationInsightSkipOutcome.Applied);
+            result.Receipt.Should().NotBeNull();
+            result.Receipt!.Outcome.Should().Be(ScheduledGovernanceClaimOutcome.Applied);
+            result.Receipt.CompletedAt.Should().BeOnOrAfter(window.NextTriggerAt);
+            (await nextDispatcher.FindReceiptAsync(reviewedDispatch, nextWorker, ct)).Should().Be(result.Receipt);
+            (await nextDispatcher.FindReceiptAsync(nextReview, nextWorker, ct)).Should().BeNull();
+            (await nextClaims.TryReleaseAsync(nextLease!, ct)).Should().BeTrue();
             var recovery = new ScheduledGovernanceClaimedInsightCommit(db, claims, owner with { WorkerId = Guid.NewGuid() }, effect);
             (await conversation.SkipClaimedInsightWithEvidenceAsync(input, reviewedEvidence, recovery, CancellationToken.None))
                 .Should().Be(ConversationInsightSkipOutcome.Replayed);
-            recovery.Receipt.Should().Be(commit.Receipt);
+            recovery.Receipt.Should().Be(result.Receipt);
             (await conversation.SkipClaimedInsightWithEvidenceAsync(otherRun, reviewedEvidence, recovery, CancellationToken.None))
                 .Should().Be(ConversationInsightSkipOutcome.AlreadyTerminal);
             recovery.Receipt.Should().BeNull();
@@ -1422,6 +1466,9 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             (await conversation.SkipClaimedInsightWithEvidenceAsync(input, reviewedEvidence, differentRequest, CancellationToken.None))
                 .Should().Be(ConversationInsightSkipOutcome.AlreadyTerminal);
             differentRequest.Receipt.Should().BeNull();
+
+            Task<DateTimeOffset> ReadDatabaseTimeAsync() =>
+                db.Database.SqlQueryRaw<DateTimeOffset>("SELECT clock_timestamp() AS \"Value\"").SingleAsync(ct);
         }
         else
         {

@@ -61,7 +61,7 @@ internal sealed class ScheduledGovernanceClaimedInsightReader(
 
     internal async Task<ScheduledGovernanceClaimedInsight?> TryReadAsync(
         string projectId, Guid insightId, Guid workerId, string runId, DateTimeOffset nextPlannedTrigger,
-        DateTimeOffset completionDeadline, CancellationToken cancellationToken)
+        DateTimeOffset completionDeadline, CancellationToken cancellationToken, DateTimeOffset? plannedTrigger = null)
     {
         var actor = actorAccessor.Current;
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
@@ -84,7 +84,7 @@ internal sealed class ScheduledGovernanceClaimedInsightReader(
         var owner = new ScheduledGovernanceClaimOwner(actor.TenantId!.Value, actor.UserId!.Value, workerId, runId);
         var resource = new ScheduledGovernanceClaimTarget(candidate.ProjectId, ScheduledGovernanceResourceKind.ConversationInsight, candidate.Id);
         var lease = await claims.TryAcquireAsync(owner, [resource], nextPlannedTrigger, completionDeadline,
-            ScheduledGovernanceResourceClaimStore.DefaultLeaseDuration, cancellationToken);
+            ScheduledGovernanceResourceClaimStore.DefaultLeaseDuration, cancellationToken, plannedTrigger);
         if (lease is null)
             return null;
 
@@ -113,7 +113,7 @@ internal sealed class ScheduledGovernanceClaimedInsightReader(
         }
     }
 
-    private async Task ReleaseAsync(ScheduledGovernanceResourceLease lease)
+    internal async Task ReleaseAsync(ScheduledGovernanceResourceLease lease)
     {
         using var releaseTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         try
