@@ -4868,6 +4868,126 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
     }
 
     [DockerRequiredFact]
+    public async Task General_OAuth_Work_Item_Archive_And_Restore_Proposals_Apply_Once()
+    {
+        await using var factory = new ChatGptGatewayApplicationFactory(
+            environment.PostgresConnectionString, environment.RedisConnectionString, selfHostedOAuth: true);
+        await ConfigureSelfHostedUserAsync(factory);
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var token = await CompleteSelfHostedOAuthCodeFlowAsync(client, SelfHostedClientId,
+            "https://chatgpt.com/connector/oauth/work-item-edit", PublicMcpUrl);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        using var reader = factory.Services.CreateScope();
+        var db = reader.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var rpcId = 0;
+        var created = ExtractToolJson(await CallAsync("project_work_item_create",
+            new ProjectWorkItemCreateRequest(ProjectId, "Synthetic OAuth work item lifecycle")));
+        var workItemId = created.GetProperty("id").GetGuid();
+        var original = await ReadWorkItemAsync();
+        original.ArchivedAt.Should().BeNull();
+        var revision = created.GetProperty("revision").GetInt64();
+        original.Revision.Should().Be(revision);
+        var ownerUserId = original.OwnerUserId;
+        ownerUserId.Should().NotBeNull();
+        var runId = $"work-item-proposal:{Guid.NewGuid():N}";
+
+        foreach (var archive in new[] { true, false })
+        {
+            var intent = new ProjectWorkItemArchiveRequest(workItemId, archive, revision, Guid.NewGuid().ToString("N"));
+            var command = WorkItemProposalContract.Command(ProjectId, intent);
+            var requestHash = WorkItemEditContract.Hash(command);
+            var proposalRequest = new ChatGptGovernanceProposalRequest(WorkItemProposalContract.ToolName, ProjectId,
+                JsonSerializer.Serialize(intent, JsonSerializerOptions.Web), $"{command.Operation} synthetic work item",
+                "Exercise one OAuth work item lifecycle transition.", runId);
+            var proposal = ExtractToolJson(await CallAsync("chatgpt_governance_proposal_create", proposalRequest));
+            proposal.GetProperty("status").GetString().Should().Be("Pending");
+            proposal.GetProperty("toolName").GetString().Should().Be(WorkItemProposalContract.ToolName);
+            var proposalId = proposal.GetProperty("id").GetGuid();
+            var repeatedCreate = ExtractToolJson(await CallAsync("chatgpt_governance_proposal_create", proposalRequest));
+            repeatedCreate.GetProperty("id").GetGuid().Should().Be(proposalId);
+            var before = await ReadWorkItemAsync();
+            before.Revision.Should().Be(revision);
+            before.ArchivedAt.HasValue.Should().Be(!archive);
+            (await db.WorkItemProposalOperations.AnyAsync(x => x.ProposalId == proposalId)).Should().BeFalse();
+            (await db.WorkItemEditReceipts.AnyAsync(x => x.WorkItemId == workItemId && x.RequestId == command.RequestId))
+                .Should().BeFalse();
+
+            var decision = new ChatGptProposalDecisionRequest(proposalId);
+            var applied = ExtractToolJson(await CallAsync("chatgpt_proposal_approve", decision));
+            applied.GetProperty("status").GetString().Should().Be("Applied");
+            applied.GetProperty("appliedResourceId").GetGuid().Should().Be(workItemId);
+            var dispatched = await ReadDispatchAsync(proposalId);
+            dispatched.State.Should().Be(WorkItemProposalOperationState.Applied);
+            dispatched.FinalizedAt.Should().NotBeNull();
+            dispatched.ActorUserId.Should().Be(ownerUserId!.Value);
+            dispatched.TenantId.Should().Be(original.TenantId!.Value);
+            dispatched.WorkItemId.Should().Be(workItemId);
+            dispatched.RequestId.Should().Be(command.RequestId);
+            dispatched.RequestHash.Should().Be(requestHash);
+            dispatched.OriginalRevision.Should().Be(revision);
+            dispatched.Archived.Should().Be(archive);
+
+            var approvedWorkItem = await ReadWorkItemAsync();
+            approvedWorkItem.Revision.Should().Be(revision + 1);
+            approvedWorkItem.ArchivedAt.HasValue.Should().Be(archive);
+
+            var replayed = ExtractToolJson(await CallAsync("chatgpt_proposal_approve", decision));
+            replayed.GetProperty("id").GetGuid().Should().Be(proposalId);
+            replayed.GetProperty("status").GetString().Should().Be("Applied");
+            replayed.GetProperty("appliedResourceId").GetGuid().Should().Be(workItemId);
+            (await ReadDispatchAsync(proposalId)).Should().BeEquivalentTo(dispatched);
+            var after = await ReadWorkItemAsync();
+            after.Revision.Should().Be(approvedWorkItem.Revision);
+            after.ArchivedAt.Should().Be(approvedWorkItem.ArchivedAt);
+            after.Status.Should().Be(original.Status);
+
+            var receipt = await db.WorkItemEditReceipts.AsNoTracking()
+                .SingleAsync(x => x.WorkItemId == workItemId && x.RequestId == command.RequestId);
+            receipt.Id.Should().Be(dispatched.ReceiptId!.Value);
+            receipt.RequestHash.Should().Be(requestHash);
+            receipt.ActorUserId.Should().Be(dispatched.ActorUserId);
+            var history = await db.WorkItemEditHistories.AsNoTracking()
+                .SingleAsync(x => x.WorkItemId == workItemId && x.RequestId == command.RequestId);
+            history.PreviousRevision.Should().Be(revision);
+            history.Revision.Should().Be(after.Revision);
+            history.Operation.Should().Be(command.Operation.ToString());
+            var lookup = new WorkItemEditRecoveryRequest(ProjectId, workItemId, command.RequestId, requestHash);
+            var recovered = ExtractToolJson(await CallAsync("project_work_item_edit_receipt_get", lookup));
+            recovered.GetProperty("receiptId").GetGuid().Should().Be(receipt.Id);
+            recovered.GetProperty("historyId").GetGuid().Should().Be(history.Id);
+            recovered.GetProperty("revision").GetInt64().Should().Be(after.Revision);
+            recovered.GetProperty("changed").GetBoolean().Should().BeTrue();
+
+            var audit = await db.SecurityAuditEvents.AsNoTracking()
+                .Where(x => x.EventType == SecurityAuditEventType.ConversationInsightGovernanceUpdated &&
+                    x.TenantId == dispatched.TenantId && x.ActorUserId == dispatched.ActorUserId)
+                .Select(x => x.DetailsJson)
+                .ToListAsync();
+            var transitions = audit.Select(detail => JsonSerializer.Deserialize<JsonElement>(detail))
+                .Where(detail => detail.TryGetProperty("proposalId", out var id) &&
+                    id.ValueKind == JsonValueKind.String && id.TryGetGuid(out var key) && key == proposalId)
+                .Select(detail => detail.GetProperty("transition").GetString());
+            transitions.Should().BeEquivalentTo("Create", "Approve");
+
+            revision = after.Revision;
+        }
+
+        (await db.WorkItemProposalOperations.CountAsync(x => x.WorkItemId == workItemId)).Should().Be(2);
+        (await db.WorkItemEditReceipts.CountAsync(x => x.WorkItemId == workItemId)).Should().Be(2);
+        (await db.WorkItemEditHistories.CountAsync(x => x.WorkItemId == workItemId)).Should().Be(2);
+
+        Task<ProjectWorkItem> ReadWorkItemAsync() =>
+            db.ProjectWorkItems.AsNoTracking().SingleAsync(x => x.Id == workItemId);
+
+        Task<WorkItemProposalOperation> ReadDispatchAsync(Guid proposalId) =>
+            db.WorkItemProposalOperations.AsNoTracking().SingleAsync(x => x.ProposalId == proposalId);
+
+        Task<string> CallAsync(string name, object request) => SendMcpAsync(client, null, ++rpcId, "tools/call",
+            new { name, arguments = new { request = JsonSerializer.SerializeToElement(request, JsonSerializerOptions.Web) } });
+    }
+
+    [DockerRequiredFact]
     public async Task Proposal_Approval_Should_Bridge_ChatGpt_And_Codex_Read_Paths()
     {
         var externalKey = $"chatgpt-gateway:{Guid.NewGuid():N}";
