@@ -20,6 +20,7 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
         var root = Path.Combine(fixture.FullName, "store");
         var settings = new ManagedObjectStorageOptions { Enabled = true, RootPath = root };
         var store = new FileSystemManagedObjectStore(Options.Create(settings));
+        IManagedObjectStore reconciliationStore = store;
         var now = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         using var setup = services.CreateScope();
         var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
@@ -92,12 +93,25 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             }
 
             settings.RootPath = root;
+            var readySecret = CreateObject(ManagedObjectState.Ready);
+            var stagedSecret = CreateObject(ManagedObjectState.Staged);
+            readySecret.SecurityDomain = ManagedObjectSecurityDomain.Secret;
+            stagedSecret.SecurityDomain = ManagedObjectSecurityDomain.Secret;
+            db.ManagedObjects.AddRange(readySecret, stagedSecret);
+            await SeedChunkAsync(readySecret, 0, present: false);
+            await db.SaveChangesAsync();
+            reconciliationStore = new DomainGuardedStore(store, [readySecret.StorageId, stagedSecret.StorageId]);
+
             (await store.ChunkExistsAsync(ready.StorageId, 0, CancellationToken.None)).Should().BeTrue();
             (await store.ChunkExistsAsync(staged.StorageId, 0, CancellationToken.None)).Should().BeTrue();
             (await Run(new() { LegacyPhysicalReclamationEnabled = false })).Should().Be(new ManagedObjectReconciliationResult(0, 0, 1));
+            await AssertObjectUnchangedAsync(readySecret);
+            await AssertObjectUnchangedAsync(stagedSecret);
             (await ReadState(staged.Id)).Should().Be(ManagedObjectState.Staged);
             (await store.ChunkExistsAsync(staged.StorageId, 0, CancellationToken.None)).Should().BeTrue();
-            (await Run(new())).Should().Be(new ManagedObjectReconciliationResult(1, 0, 2));
+            (await Run(new() { LegacyPhysicalReclamationEnabled = true })).Should().Be(new ManagedObjectReconciliationResult(1, 0, 2));
+            await AssertObjectUnchangedAsync(readySecret);
+            await AssertObjectUnchangedAsync(stagedSecret);
             (await ReadState(ready.Id)).Should().Be(ManagedObjectState.Ready);
             (await ReadState(staged.Id)).Should().Be(ManagedObjectState.Orphaned);
             (await store.ChunkExistsAsync(staged.StorageId, 0, CancellationToken.None)).Should().BeFalse();
@@ -264,8 +278,15 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
         {
             using var scope = services.CreateScope();
             var context = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
-            return await new ManagedObjectReconciliationService(context, store, clock, Options.Create(transferOptions))
+            return await new ManagedObjectReconciliationService(context, reconciliationStore, clock, Options.Create(transferOptions))
                 .RunAsync(cancellationToken);
+        }
+
+        async Task AssertObjectUnchangedAsync(ManagedObject expected)
+        {
+            var actual = await db.ManagedObjects.AsNoTracking().SingleAsync(item => item.Id == expected.Id);
+            actual.State.Should().Be(expected.State);
+            actual.UpdatedAt.Should().Be(expected.UpdatedAt);
         }
 
         async Task<ManagedObjectState> ReadState(Guid id)
@@ -273,6 +294,33 @@ public sealed class ManagedStorageReconciliationTests(ContainerTestEnvironment e
             var item = await db.ManagedObjects.AsNoTracking().SingleAsync(item => item.Id == id);
             return item.State;
         }
+    }
+
+    private sealed class DomainGuardedStore(IManagedObjectStore inner, string[] excludedStorageIds) : IManagedObjectStore
+    {
+        public Task<bool> ChunkExistsAsync(string storageId, int chunkIndex, CancellationToken cancellationToken)
+            => ChunkExistsAsync(new ManagedChunkAddress(storageId, chunkIndex), cancellationToken);
+
+        public Task<bool> ChunkExistsAsync(ManagedChunkAddress address, CancellationToken cancellationToken)
+        {
+            AssertFileDomain(address.StorageId);
+            return inner.ChunkExistsAsync(address, cancellationToken);
+        }
+
+        public Task DeleteObjectAsync(string storageId, CancellationToken cancellationToken)
+        {
+            AssertFileDomain(storageId);
+            return inner.DeleteObjectAsync(storageId, cancellationToken);
+        }
+
+        public Task PutChunkAsync(string storageId, int chunkIndex, ReadOnlyMemory<byte> ciphertext, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        public Task<int> ReadChunkAsync(string storageId, int chunkIndex, Memory<byte> destination, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        private void AssertFileDomain(string storageId)
+            => excludedStorageIds.Should().NotContain(storageId, "file reconciliation must not access Secret storage");
     }
 
     private sealed class ReconciliationClock(DateTimeOffset now) : IClock
