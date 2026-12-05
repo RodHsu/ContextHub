@@ -1,4 +1,4 @@
-name: Verify Operations projection coverage and Tag Quality windows
+name: Verify Dashboard reconnect and background run summaries
 
 on:
   push:
@@ -10,45 +10,47 @@ permissions:
 jobs:
   dashboard:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 7adfa93d8a983a17b4b144b85a53525392a5347d
+          ref: 9be1bef9684644512566e0cd5c030eb15ebe5f8c
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Verify exact source and browser tools
+      - name: Verify exact source and prepare isolated browsers
         run: |
-          test "$(git rev-parse HEAD^{tree})" = c02653d701af00a964dee4cf850ed96e608e27a1
+          test "$(git rev-parse HEAD^{tree})" = ee2fdd47a74a7ae14cfecd9449b793257d8e0b83
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
           browser=$(command -v google-chrome)
           "$browser" --version
           printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
-      - name: Verify isolated Dashboard behaviors
+      - name: Verify native transport recovery and Operations health rendering
         run: |
-          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj \
-            --filter 'FullyQualifiedName~CanonicalTagQualityTests|FullyQualifiedName~Project_workspace_should_pass_selected_project_to_quality_panel|FullyQualifiedName~OperationsAssessmentPanelTests|FullyQualifiedName~DashboardOperationsDeskBrowserTests' \
-            --logger 'trx;LogFileName=operations-and-tag-quality-dashboard.trx' --results-directory test-results
-      - name: Verify all expected regressions executed
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build \
+            --filter 'FullyQualifiedName~DashboardAuthenticationBrowserTests|FullyQualifiedName~OperationsAssessmentPanelTests' \
+            --logger 'trx;LogFileName=dashboard-reconnect-and-run-health-linux.trx' --results-directory test-results
+      - name: Verify every required regression executed
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
-          rows = ET.parse("test-results/operations-and-tag-quality-dashboard.trx").findall(".//{*}UnitTestResult")
-          fixtures = {
-              "Current_response_with_invalid_window_rows_should_fail_without_publishing_any_rows": 3,
-              "Client_should_use_read_only_scoped_quality_window": 3,
-              "Project_workspace_should_pass_selected_project_to_quality_panel": 2,
-              "Operations_hides_totals_for_uncovered_or_truncated_projections_and_restores_them_after_refresh": 3,
+          rows = ET.parse("test-results/dashboard-reconnect-and-run-health-linux.trx").findall(".//{*}UnitTestResult")
+          required = {
+              "Login_Post_Should_Enter_Interactive_Graph_Without_Aborting_A_Login_Circuit": 2,
+              "Brief_Blazor_Transport_Interruption_Should_Resume_The_Same_Authenticated_Graph": 1,
+              "Dashboard_Restart_With_The_Same_Keys_Should_Keep_The_Existing_Browser_Authenticated": 1,
+              "Operations_summarizes_both_run_modes_using_actual_completion_evidence": 9,
           }
-          if any(row.get("outcome") != "Passed" for row in rows):
-              raise SystemExit("A reviewed Dashboard test did not pass")
-          for name, count in fixtures.items():
-              if sum(name in row.get("testName", "") for row in rows) != count:
-                  raise SystemExit(f"Missing reviewed case {name}")
+          if any(x.get("outcome") != "Passed" for x in rows):
+              raise SystemExit("A Dashboard regression did not pass")
+          for case, count in required.items():
+              if sum(case in x.get("testName", "") for x in rows) != count:
+                  raise SystemExit(f"Missing expected case {case}")
           print(f"Dashboard cases passed: {len(rows)}")
           PY
       - name: Verify full solution formatting
@@ -56,55 +58,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: operations-and-tag-quality-dashboard-linux
-          path: test-results/*.trx
-          if-no-files-found: ignore
-          retention-days: 3
-  postgres:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: 7adfa93d8a983a17b4b144b85a53525392a5347d
-          persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
-        with:
-          dotnet-version: '10.0.404'
-      - name: Verify exact source, SDK, and Linux Docker
-        run: |
-          test "$(git rev-parse HEAD^{tree})" = c02653d701af00a964dee4cf850ed96e608e27a1
-          test ! -e ../global.json
-          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
-          test "$(dotnet --version)" = 10.0.404
-          test "$(docker info --format '{{.OSType}}')" = linux
-          docker pull --quiet pgvector/pgvector:pg17
-          docker pull --quiet redis:7.4-alpine
-      - name: Verify first projection failure, recovery, and scope in PostgreSQL
-        run: |
-          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj \
-            --filter 'FullyQualifiedName~PlatformProjectionRecoveryTests|FullyQualifiedName~ProjectionFreshnessAcceptanceTests' \
-            --logger 'trx;LogFileName=operations-projection-postgres.trx' --results-directory test-results
-      - name: Verify expected PostgreSQL cases executed
-        run: |
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET
-          rows = ET.parse("test-results/operations-projection-postgres.trx").findall(".//{*}UnitTestResult")
-          expected = [
-              "Operations_reports_uncovered_authority_after_first_failure_until_the_same_run_recovers",
-              "Operations_marks_coverage_truncated_only_when_the_selected_scope_exceeds_the_projection_page",
-          ]
-          if any(row.get("outcome") != "Passed" for row in rows):
-              raise SystemExit("A reviewed PostgreSQL test did not pass")
-          for case in expected:
-              if sum(case in row.get("testName", "") for row in rows) != 1:
-                  raise SystemExit(f"Missing reviewed case {case}")
-          print(f"PostgreSQL cases passed: {len(rows)}")
-          PY
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        if: always()
-        with:
-          name: operations-projection-postgres-linux
+          name: dashboard-reconnect-and-run-health-linux
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
