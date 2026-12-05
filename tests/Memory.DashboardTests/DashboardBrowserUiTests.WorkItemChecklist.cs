@@ -59,9 +59,12 @@ public sealed partial class DashboardBrowserUiTests
         await page.GetByTestId($"editor-checklist-edit-{addedId}").ClickAsync();
         await Expect(input).ToHaveValueAsync(editedText);
         await cancel.ClickAsync();
+        await Expect(cancel).ToHaveCountAsync(0);
 
         await Expect(page.GetByTestId($"editor-checklist-down-{addedId}")).ToBeDisabledAsync();
-        await page.GetByTestId($"editor-checklist-up-{addedId}").PressAsync("Enter");
+        var moveUp = page.GetByTestId($"editor-checklist-up-{addedId}");
+        await Expect(moveUp).ToBeEnabledAsync();
+        await moveUp.PressAsync("Enter");
         await Expect(rows.Nth(1)).ToHaveAttributeAsync("data-testid", addedTestId);
         await Expect(rows.Nth(2)).ToHaveAttributeAsync("data-testid", $"editor-checklist-item-{remainingId}");
         await Expect(page.GetByTestId($"editor-leaf-{completedId}")).ToBeCheckedAsync();
