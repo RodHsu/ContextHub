@@ -61,6 +61,21 @@ public sealed class ManagedFileDownloadTests
         setup.Proxy.Saves.Should().Be(0);
     }
 
+    [Fact]
+    public async Task Non_file_domain_is_unavailable_for_logical_download_and_content_metadata()
+    {
+        var setup = new Fixture();
+        setup.Object.SecurityDomain = ManagedObjectSecurityDomain.Secret;
+
+        (await setup.Create()).Should().BeNull();
+        (await setup.Disclosure.ReadContentMetadataAsync("ContextHub", setup.Asset.Id, setup.Version.Id, "synthetic-review", default))
+            .Should().BeNull();
+        setup.Sessions.Should().BeEmpty();
+        setup.Events.Should().BeEmpty();
+        setup.Foundation.Requests.Should().BeEmpty();
+        setup.Proxy.Saves.Should().Be(0);
+    }
+
     [Theory]
     [InlineData("foreign-asset-tenant")]
     [InlineData("foreign-asset-owner")]
