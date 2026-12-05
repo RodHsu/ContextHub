@@ -107,9 +107,11 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
         attempts.Count(item => item.ReasonCode == "InvalidCredential" && !item.Succeeded).Should().Be(maxFailures);
         var rateLimited = attempts.Where(item => item.ReasonCode == "RateLimited").ToArray();
         rateLimited.Should().HaveCount(maxFailures + 2).And.OnlyContain(item => !item.Succeeded);
-        rateLimited.Should().ContainSingle(item => item.CreatedAt == deadline.AddSeconds(-1) && item.SessionHash == SessionHash(firstSession));
-        rateLimited.Should().ContainSingle(item => item.CreatedAt == deadline && item.SessionHash == SessionHash(secondSession));
-        attempts.Should().ContainSingle(item => item.ReasonCode == "Verified" && item.Succeeded && item.SessionHash == SessionHash(secondSession));
+        var firstSessionHash = SessionHash(firstSession);
+        var secondSessionHash = SessionHash(secondSession);
+        rateLimited.Should().ContainSingle(item => item.CreatedAt == deadline.AddSeconds(-1) && item.SessionHash == firstSessionHash);
+        rateLimited.Should().ContainSingle(item => item.CreatedAt == deadline && item.SessionHash == secondSessionHash);
+        attempts.Should().ContainSingle(item => item.ReasonCode == "Verified" && item.Succeeded && item.SessionHash == secondSessionHash);
 
         Task<StepUpAuthorizationResult> AuthorizeAsync() => stepUp.AuthorizeRequiredAssuranceAsync(AssuranceLevel.Aal1,
             request.Purpose, request.ResourceType, request.ResourceId, proof, default);
