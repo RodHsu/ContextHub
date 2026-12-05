@@ -14,14 +14,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: c2d49bb3ad36f39ee44d67b0d3742357f3d887e6
+          ref: 5e719be7bf2e2e378a9a91fcfa30bac11d86c2da
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Verify exact code and isolated runtime prerequisites
         run: |
-          test "$(git rev-parse HEAD^{tree})" = 4777cd6e53e53dc35f11cd2efb4aa774c037bd6a
+          test "$(git rev-parse HEAD^{tree})" = ec35b630a7b1f8a3e8a4fe6fc3a6d94964f53e75
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -37,7 +37,7 @@ jobs:
           import xml.etree.ElementTree as ET
           paths = list(Path("test-results").glob("*.trx"))
           cases = [row for path in paths for row in ET.parse(path).findall(".//{*}UnitTestResult")]
-          required = {"Tenant_search_generation_rebuild_and_rollback_keep_two_owners_searchable_and_isolated":1,"Conditional_rebuild_rejects_publication_or_metadata_drift_during_embedding":2,"Publish_that_overlaps_index_switch_writes_the_new_serving_generation":1,"Conditional_search_generation_requires_the_current_activation_and_distinguishes_expected_none":1,"Conditional_rebuild_does_not_replace_the_generation_activated_during_embedding":1,"Search_generation_list_includes_the_authoritative_active_generation_past_recent_shadow_builds":1,"Conditional_skill_index_routes_require_an_explicit_expectation_and_return_stable_conflicts":1}
+          required = {"Mixed_rebuild_modes_reserve_one_exact_key_and_preserve_same_mode_replay":2,"Tenant_search_generation_rebuild_and_rollback_keep_two_owners_searchable_and_isolated":1,"Conditional_rebuild_rejects_publication_or_metadata_drift_during_embedding":2,"Publish_that_overlaps_index_switch_writes_the_new_serving_generation":1,"Conditional_search_generation_requires_the_current_activation_and_distinguishes_expected_none":1,"Conditional_rebuild_does_not_replace_the_generation_activated_during_embedding":1,"Search_generation_list_includes_the_authoritative_active_generation_past_recent_shadow_builds":1,"Conditional_skill_index_routes_require_an_explicit_expectation_and_return_stable_conflicts":1}
           if not paths or not cases or any(row.get("outcome") != "Passed" for row in cases):
               raise SystemExit("A required test failed, skipped, or did not run")
           for case, count in required.items():
@@ -58,14 +58,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: c2d49bb3ad36f39ee44d67b0d3742357f3d887e6
+          ref: 5e719be7bf2e2e378a9a91fcfa30bac11d86c2da
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Verify exact code and isolated runtime prerequisites
         run: |
-          test "$(git rev-parse HEAD^{tree})" = 4777cd6e53e53dc35f11cd2efb4aa774c037bd6a
+          test "$(git rev-parse HEAD^{tree})" = ec35b630a7b1f8a3e8a4fe6fc3a6d94964f53e75
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
