@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using Memory.Application;
 
@@ -12,6 +13,8 @@ public interface IDashboardFileUploadClient
         string sha256, Stream content, int length, DashboardExportAccount account, CancellationToken ct);
 
     Task<ManagedUploadStatusResult> ReadStatusAsync(Guid sessionId, string capability, DashboardExportAccount account, CancellationToken ct);
+
+    Task CancelAsync(Guid sessionId, string capability, DashboardExportAccount account, CancellationToken ct);
 
     Task<ManagedTransferMutationResult> CompleteAsync(Guid sessionId, string capability, long revision, string requestId,
         DashboardExportAccount account, CancellationToken ct);
@@ -44,6 +47,15 @@ public sealed class DashboardFileUploadClient(HttpClient httpClient) : IDashboar
     {
         using var message = CreateTransferRequest(HttpMethod.Get, sessionId, "status?limit=1", capability);
         return await SendAsync<ManagedUploadStatusResult>(message, account, ct);
+    }
+
+    public async Task CancelAsync(Guid sessionId, string capability, DashboardExportAccount account, CancellationToken ct)
+    {
+        using var message = CreateTransferRequest(HttpMethod.Post, sessionId, "cancel", capability);
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (response.StatusCode != HttpStatusCode.NoContent)
+            throw new HttpRequestException("Managed file upload cancellation was not confirmed.", inner: null, response.StatusCode);
     }
 
     public async Task<ManagedTransferMutationResult> CompleteAsync(Guid sessionId, string capability, long revision, string requestId,

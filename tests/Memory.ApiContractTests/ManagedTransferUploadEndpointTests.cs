@@ -374,6 +374,217 @@ public sealed class ManagedTransferUploadEndpointTests(ContainerTestEnvironment 
         }
     }
 
+    [DockerRequiredFact]
+    public async Task Cancel_upload_releases_reservation_once_and_masks_access_outside_the_owner_scope()
+    {
+        var storage = Directory.CreateTempSubdirectory("contexthub-upload-cancel-");
+        try
+        {
+            await using var factory = environment.GetFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+                ConfigureCancellationStorage(services, storage.FullName)));
+            var project = $"transfer-cancel-{Guid.NewGuid():N}";
+            using var ownerClient = factory.CreateClient();
+            ownerClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+            var upload = await CreateCancellationUploadAsync(ownerClient, project, "first");
+            using var chunk = await WriteChunkAsync(ownerClient, upload, new byte[60], upload.Capability);
+            chunk.StatusCode.Should().Be(HttpStatusCode.OK);
+            var includedFiles = Directory.GetFiles(storage.FullName, "*", SearchOption.AllDirectories);
+            includedFiles.Should().ContainSingle();
+
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var owner = await db.TenantUsers.SingleAsync(user => user.Username == "contract-test-admin");
+            var otherAdmin = new TenantUser
+            {
+                TenantId = owner.TenantId,
+                Username = $"other-cancel-admin-{Guid.NewGuid():N}",
+                DisplayName = "Other cancellation test administrator",
+                Role = TenantUserRole.Admin
+            };
+            db.TenantUsers.Add(otherAdmin);
+            await db.SaveChangesAsync();
+            scope.ServiceProvider.GetRequiredService<IRequestActorAccessor>().Current = new(owner.TenantId, owner.Id, owner.Username,
+                TenantUserRole.Owner, [SecurityScopes.TokenManage, SecurityScopes.SecurityManage, SecurityScopes.MemoryWrite], [], IsAuthenticated: true);
+            var security = scope.ServiceProvider.GetRequiredService<ITenantSecurityService>();
+            using var otherOwner = await ClientAsync(otherAdmin.Id, project, SecurityScopes.MemoryWrite);
+            using var wrongProject = await ClientAsync(owner.Id, $"{project}-other", SecurityScopes.MemoryWrite);
+            using var noWrite = await ClientAsync(owner.Id, project, SecurityScopes.MemoryRead);
+
+            using var crossOwner = await CancelAsync(otherOwner, upload);
+            await AssertHiddenAsync(crossOwner);
+            using var crossProject = await CancelAsync(wrongProject, upload);
+            await AssertHiddenAsync(crossProject);
+            using var readOnly = await CancelAsync(noWrite, upload);
+            await AssertHiddenAsync(readOnly);
+            using var incorrectCapability = await CancelAsync(ownerClient, upload with { Capability = "wrong" });
+            await AssertHiddenAsync(incorrectCapability);
+            using var missingCapability = await CancelAsync(ownerClient, upload with { Capability = "" });
+            await AssertHiddenAsync(missingCapability);
+            using var unknown = await CancelAsync(ownerClient, upload with { ResourcePath = $"/api/transfers/{Guid.NewGuid():D}" });
+            await AssertHiddenAsync(unknown);
+
+            var original = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(item => item.Id == upload.SessionId);
+            original.State.Should().Be(ManagedTransferSessionState.Active);
+            original.Revision.Should().Be(upload.Revision + 1);
+            var row = db.ManagedTransferSessions.Where(item => item.Id == upload.SessionId);
+            await row.ExecuteUpdateAsync(update => update.SetProperty(item => item.ExpiresAt, DateTimeOffset.UtcNow.AddMinutes(-1)));
+            using var expired = await CancelAsync(ownerClient, upload);
+            await AssertHiddenAsync(expired);
+            (await row.AsNoTracking().SingleAsync()).Revision.Should().Be(original.Revision);
+            await row.ExecuteUpdateAsync(update => update.SetProperty(item => item.ExpiresAt, original.ExpiresAt));
+
+            using var overQuota = await ownerClient.PostAsJsonAsync("/api/transfers/uploads",
+                new CreateManagedUploadRequest(project, 60, "cancel test", "second"));
+            overQuota.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+
+            var responses = await Task.WhenAll(CancelAsync(ownerClient, upload), CancelAsync(ownerClient, upload));
+            foreach (var response in responses)
+            {
+                using (response)
+                {
+                    response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+                    response.Headers.CacheControl!.NoStore.Should().BeTrue();
+                }
+            }
+
+            var revoked = await row.AsNoTracking().SingleAsync();
+            revoked.State.Should().Be(ManagedTransferSessionState.Revoked);
+            revoked.Revision.Should().Be(original.Revision + 1);
+            revoked.UsedBytes.Should().Be(original.UsedBytes);
+            (await db.ManagedObjects.AsNoTracking().SingleAsync(item => item.Id == upload.Object.ObjectId))
+                .State.Should().Be(ManagedObjectState.Staged);
+            (await db.ManagedObjectChunks.CountAsync(item => item.ManagedObjectId == upload.Object.ObjectId)).Should().Be(1);
+            Directory.GetFiles(storage.FullName, "*", SearchOption.AllDirectories).Should().Equal(includedFiles);
+            using var hiddenStatus = await GetStatusAsync(ownerClient, upload);
+            await AssertHiddenAsync(hiddenStatus);
+            (await CreateCancellationUploadAsync(ownerClient, project, "second")).SessionId.Should().NotBe(upload.SessionId);
+
+            async Task<HttpClient> ClientAsync(Guid user, string allowedProject, string tokenScope)
+            {
+                var token = await security.CreateTokenAsync(new(owner.TenantId, user, "Synthetic upload cancel fixture",
+                    Scopes: [tokenScope], AllowedProjectIds: [allowedProject]), default);
+                var client = factory.CreateClient();
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
+                return client;
+            }
+        }
+        finally
+        {
+            storage.Delete(recursive: true);
+        }
+    }
+
+    [DockerRequiredFact]
+    public async Task Cancel_racing_with_complete_commits_only_one_terminal_transition()
+    {
+        var storage = Directory.CreateTempSubdirectory("contexthub-upload-cancel-race-");
+        try
+        {
+            await using var factory = environment.GetFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+                ConfigureCancellationStorage(services, storage.FullName)));
+            using var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+            var project = $"transfer-cancel-race-{Guid.NewGuid():N}";
+            var upload = await CreateCancellationUploadAsync(client, project, "race");
+            using var chunk = await WriteChunkAsync(client, upload, new byte[60], upload.Capability);
+            chunk.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var responses = await Task.WhenAll(CancelAsync(client, upload), CompleteCancellationUploadAsync(client, upload));
+            using var cancelled = responses[0];
+            using var completed = responses[1];
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var actual = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(item => item.Id == upload.SessionId);
+            var objectState = await db.ManagedObjects.AsNoTracking().Where(item => item.Id == upload.Object.ObjectId)
+                .Select(item => item.State).SingleAsync();
+            actual.Revision.Should().Be(upload.Revision + 2);
+            if (cancelled.StatusCode == HttpStatusCode.NoContent)
+            {
+                completed.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+                actual.State.Should().Be(ManagedTransferSessionState.Revoked);
+                objectState.Should().Be(ManagedObjectState.Staged);
+            }
+            else
+            {
+                await AssertUploadAlreadyCompletedAsync(cancelled);
+                completed.StatusCode.Should().Be(HttpStatusCode.OK);
+                actual.State.Should().Be(ManagedTransferSessionState.Completed);
+                objectState.Should().Be(ManagedObjectState.Ready);
+            }
+
+            var finished = await CreateCancellationUploadAsync(client, project, "finish-first");
+            using var finishedChunk = await WriteChunkAsync(client, finished, new byte[60], finished.Capability);
+            finishedChunk.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var finish = await CompleteCancellationUploadAsync(client, finished);
+            finish.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var conflict = await CancelAsync(client, finished);
+            await AssertUploadAlreadyCompletedAsync(conflict);
+            var persisted = await db.ManagedTransferSessions.AsNoTracking().SingleAsync(item => item.Id == finished.SessionId);
+            persisted.State.Should().Be(ManagedTransferSessionState.Completed);
+            persisted.Revision.Should().Be(finished.Revision + 2);
+
+            using var downloadCreated = await client.PostAsJsonAsync("/api/transfers/downloads",
+                new CreateManagedDownloadRequest(project, finished.Object.ObjectId, "cancel test", "download"));
+            downloadCreated.StatusCode.Should().Be(HttpStatusCode.OK);
+            var download = (await downloadCreated.Content.ReadFromJsonAsync<ManagedTransferSessionResult>())!;
+            using var wrongOperation = await CancelAsync(client, download);
+            await AssertHiddenAsync(wrongOperation);
+            (await db.ManagedTransferSessions.AsNoTracking().SingleAsync(item => item.Id == download.SessionId))
+                .State.Should().Be(ManagedTransferSessionState.Active);
+        }
+        finally
+        {
+            storage.Delete(recursive: true);
+        }
+    }
+
+    private static void ConfigureCancellationStorage(IServiceCollection services, string root)
+    {
+        services.PostConfigure<ManagedTransferOptions>(options => options.MaxActiveUploadBytesPerOwnerProject = 100);
+        services.PostConfigure<ManagedObjectStorageOptions>(options =>
+        {
+            options.Enabled = true;
+            options.RootPath = root;
+        });
+        services.PostConfigure<ManagedFileKeyAuthorityOptions>(options =>
+        {
+            options.CurrentKeyId = "cancel-kek";
+            options.Keys[options.CurrentKeyId] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        });
+    }
+
+    private static async Task<ManagedTransferSessionResult> CreateCancellationUploadAsync(HttpClient client, string project, string key)
+    {
+        using var created = await client.PostAsJsonAsync("/api/transfers/uploads",
+            new CreateManagedUploadRequest(project, 60, "cancel test", key));
+        created.StatusCode.Should().Be(HttpStatusCode.OK);
+        return (await created.Content.ReadFromJsonAsync<ManagedTransferSessionResult>())!;
+    }
+
+    private static async Task<HttpResponseMessage> CancelAsync(HttpClient client, ManagedTransferSessionResult upload)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{upload.ResourcePath}/cancel");
+        if (upload.Capability.Length > 0) request.Headers.Add("X-ContextHub-Capability", upload.Capability);
+        return await client.SendAsync(request);
+    }
+
+    private static async Task<HttpResponseMessage> CompleteCancellationUploadAsync(HttpClient client, ManagedTransferSessionResult upload)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{upload.ResourcePath}/complete");
+        request.Headers.Add("X-ContextHub-Capability", upload.Capability);
+        request.Headers.Add("X-Transfer-Revision", (upload.Revision + 1).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        request.Headers.Add("X-Request-Id", "complete");
+        return await client.SendAsync(request);
+    }
+
+    private static async Task AssertUploadAlreadyCompletedAsync(HttpResponseMessage response)
+    {
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        problem.RootElement.GetProperty("code").GetString().Should().Be("UploadAlreadyCompleted");
+    }
+
     private static async Task<ManagedUploadStatusResult> ReadStatusAsync(HttpClient client, ManagedTransferSessionResult session, string query = "")
     {
         using var response = await GetStatusAsync(client, session, query);

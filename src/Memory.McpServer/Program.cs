@@ -2325,6 +2325,8 @@ transfers.MapPut("/{sessionId:guid}/chunks/{chunkIndex:int}", async (
 
 transfers.MapManagedTransferCompletionEndpoint();
 
+transfers.MapManagedUploadCancellationEndpoint();
+
 transfers.MapManagedUploadStatusEndpoint();
 
 transfers.MapManagedTransferContentEndpoint();

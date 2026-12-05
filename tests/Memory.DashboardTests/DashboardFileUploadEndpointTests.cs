@@ -108,6 +108,73 @@ public sealed class DashboardFileUploadEndpointTests
         result.TryGetProperty("ticket", out _).Should().BeFalse();
     }
 
+    [Fact]
+    public async Task Cancellation_and_retry_use_the_same_protected_ticket_and_return_only_the_state()
+    {
+        var upstream = new FixtureUploadClient();
+        await using var app = await CreateAppAsync(upstream);
+        using var client = app.GetTestClient();
+        var auth = await ReadTokenAsync(client, UserId);
+        var ticket = await AdmitAsync(client, auth);
+
+        for (var retry = 0; retry < 2; retry++)
+        {
+            using var request = CreateRequest(HttpMethod.Post, "/files/uploads/cancel", auth, ticket);
+            using var response = await client.SendAsync(request);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
+            payload.EnumerateObject().Select(property => property.Name).Should().Equal("state");
+            payload.GetProperty("state").GetString().Should().Be("Revoked");
+            AssertNoProviderData(payload.GetRawText());
+        }
+        upstream.Cancellations.Should().Be(2);
+        upstream.Registered.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Cancellation_requires_antiforgery_and_the_original_account()
+    {
+        var upstream = new FixtureUploadClient();
+        await using var app = await CreateAppAsync(upstream);
+        using var client = app.GetTestClient();
+        var auth = await ReadTokenAsync(client, UserId);
+        var ticket = await AdmitAsync(client, auth);
+        var other = await ReadTokenAsync(client, Guid.NewGuid());
+
+        using var noVerification = CreateRequest(HttpMethod.Post, "/files/uploads/cancel", auth, ticket);
+        noVerification.Headers.Remove("RequestVerificationToken");
+        using var invalid = await client.SendAsync(noVerification);
+        invalid.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        using var crossAccount = CreateRequest(HttpMethod.Post, "/files/uploads/cancel", other, ticket);
+        using var unavailable = await client.SendAsync(crossAccount);
+        unavailable.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        upstream.Cancellations.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Cancellation_preserves_the_completed_upload_conflict()
+    {
+        var upstream = new FixtureUploadClient();
+        await using var app = await CreateAppAsync(upstream);
+        using var client = app.GetTestClient();
+        var auth = await ReadTokenAsync(client, UserId);
+        var ticket = await AdmitAsync(client, auth);
+        using var chunk = await WriteChunkAsync(client, auth, ticket);
+        chunk.EnsureSuccessStatusCode();
+        using var completed = await CompleteAsync(client, auth, ticket);
+        completed.EnsureSuccessStatusCode();
+
+        using var request = CreateRequest(HttpMethod.Post, "/files/uploads/cancel", auth, ticket);
+        using var response = await client.SendAsync(request);
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
+        payload.GetProperty("code").GetString().Should().Be("UploadStateConflict");
+        upstream.CompletedCount.Should().Be(1);
+        upstream.Registered.Should().ContainSingle();
+    }
+
     private static async Task<WebApplication> CreateAppAsync(FixtureUploadClient upstream)
     {
         var builder = WebApplication.CreateBuilder();
@@ -212,6 +279,7 @@ public sealed class DashboardFileUploadEndpointTests
         public Guid ObjectId { get; } = Guid.NewGuid();
         public int ChunksWritten { get; private set; }
         public int CompletedCount { get; private set; }
+        public int Cancellations { get; private set; }
         public string CompletedDigest { get; init; } = FixtureHash;
         public bool AdmissionLimited { get; init; }
         public List<CreateManagedFileRequest> Registered { get; } = [];
@@ -264,6 +332,17 @@ public sealed class DashboardFileUploadEndpointTests
             revision.Should().Be(_revision);
             CompletedCount++;
             return Task.FromResult(new ManagedTransferMutationResult(sessionId, ++_revision, 0, false));
+        }
+
+        public Task CancelAsync(Guid sessionId, string capability, DashboardExportAccount account, CancellationToken ct)
+        {
+            sessionId.Should().Be(_sessionId);
+            capability.Should().Be(Bearer);
+            account.UserId.Should().Be(UserId);
+            Cancellations++;
+            if (CompletedCount != 0)
+                throw new HttpRequestException("Upload already completed.", null, HttpStatusCode.Conflict);
+            return Task.CompletedTask;
         }
 
         public Task<ManagedFileCreateResult> RegisterAsync(CreateManagedFileRequest request, DashboardExportAccount account, CancellationToken ct)
