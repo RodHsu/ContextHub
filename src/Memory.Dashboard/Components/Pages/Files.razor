@@ -27,9 +27,9 @@
                            SearchText="@_searchText"
                            SearchTextChanged="ChangeSearch"
                            SearchPlaceholder="僅篩選本頁：檔名、classification 或 lifecycle"
-                           Disabled="_loading" />
+                           Disabled="@(_loading || !_projectContextReady)" />
 
-        @if (HasExplicitProject)
+        @if (_projectContextReady && HasExplicitProject)
         {
             <search>
                 <form method="post" class="file-name-search" aria-label="專案檔名搜尋"
@@ -82,7 +82,13 @@
             <p role="alert">@downloadStatusMessage</p>
         }
 
-        @if (_loading && _files.Count == 0)
+        @if (_projectContextUnavailable)
+        {
+            <DashboardAsyncState State="error" Title="無法載入專案清單" Message="暫時無法確認專案範圍，請重試。">
+                <Action><button class="ghost-button" @onclick="LoadAsync">重試</button></Action>
+            </DashboardAsyncState>
+        }
+        else if (!_projectContextReady || (_loading && _files.Count == 0))
         {
             <DashboardAsyncState State="loading" Title="載入受管檔案" Message="正在讀取檔案 authority 與安全狀態。" />
         }
@@ -487,7 +493,7 @@
         _ => null
     };
 
-    private bool CanUploadToProject => !_state.PermissionDenied && !_state.Loading && _state.Error is null &&
+    private bool CanUploadToProject => _projectContextReady && !_state.PermissionDenied && !_state.Loading && _state.Error is null &&
         HasExplicitProject && ProjectContext.Matches(_state.ProjectId, _projectId);
 
     private bool HasExplicitProject => !string.IsNullOrWhiteSpace(_projectId) &&
@@ -531,13 +537,16 @@
 
     private IReadOnlyList<ManagedFileInventoryResult> _files => _state.Files;
     private IReadOnlyList<string> _projectIds = [];
+    private bool _projectContextReady;
+    private bool _projectContextLoading;
+    private bool _projectContextUnavailable;
     private ManagedFileInventoryResult? _selected => _state.Selected;
     private EffectiveRightsResult? _rights => _state.Rights;
     private StepUpAuthorizationResult? _releaseRequirement => _state.ReleaseRequirement;
     private string _projectId = ProjectContext.DefaultProjectId;
     private string _searchText = string.Empty;
     private string _fileNameSearch = string.Empty;
-    private bool _loading => _state.Loading;
+    private bool _loading => _projectContextLoading || _state.Loading;
     private string? _loadError => _state.Error;
     private DateTimeOffset? _lastUpdatedAt => _state.LastUpdatedAt;
 
@@ -555,15 +564,11 @@
         file.Classification.ToString().Contains(_searchText.Trim(), StringComparison.OrdinalIgnoreCase) ||
         file.Lifecycle.ToString().Contains(_searchText.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
 
-    protected override async Task OnInitializedAsync()
+    protected override Task OnInitializedAsync()
     {
         _state = new FileMetadataReadState(ApiClient);
         Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
-        var settings = await RuntimeSettingsAccessor.GetCurrentAsync(_cts.Token);
-        _projectId = settings.Behavior.DefaultProjectId;
-        var projects = await ApiClient.GetProjectInformationProjectsAsync(false, _cts.Token);
-        _projectIds = projects.Select(x => x.Information.ProjectId).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToArray();
-        await LoadAsync();
+        return LoadAsync();
     }
 
     private void OnAuthenticationStateChanged(Task<AuthenticationState> authenticationState)
@@ -575,6 +580,9 @@
             _deleteRefresh?.Cancel();
             ClearDeleteStatus();
             _fileNameSearch = _searchText = _contentPurpose = string.Empty;
+            _projectId = ProjectContext.DefaultProjectId;
+            _projectIds = [];
+            _projectContextReady = _projectContextLoading = _projectContextUnavailable = false;
             _state.ResetAccount();
             StateHasChanged();
             var next = await authenticationState;
@@ -587,6 +595,7 @@
 
     private async Task ChangeProjectAsync(string projectId)
     {
+        if (!_projectContextReady) return;
         _contentPurpose = string.Empty;
         if (!ProjectContext.Matches(projectId, _projectId))
         {
@@ -620,7 +629,50 @@
         return WithFreshPurpose(() => _state.LoadAsync(_projectId));
     }
 
-    private Task LoadAsync() => WithFreshPurpose(() => LoadInventoryAsync(_state.Offset, refreshDlpSummary: true));
+    private async Task LoadAsync()
+    {
+        if (_projectContextLoading || _cts.IsCancellationRequested) return;
+        var epoch = _tagAssignmentEpoch;
+        if (!_projectContextReady && !await DiscoverProjectsAsync()) return;
+        if (epoch != _tagAssignmentEpoch || _cts.IsCancellationRequested) return;
+
+        await WithFreshPurpose(() => LoadInventoryAsync(_state.Offset, refreshDlpSummary: true));
+    }
+
+    private async Task<bool> DiscoverProjectsAsync()
+    {
+        var epoch = _tagAssignmentEpoch;
+        var token = _cts.Token;
+        bool IsCurrent() => epoch == _tagAssignmentEpoch && !token.IsCancellationRequested;
+
+        _projectContextLoading = true;
+        _projectContextUnavailable = false;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(Authentication);
+            var settings = await RuntimeSettingsAccessor.GetCurrentAsync(token);
+            if (!IsCurrent()) return false;
+
+            var projects = await ApiClient.GetProjectInformationProjectsAsync(false, account, token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (!IsCurrent()) return false;
+
+            _projectId = settings.Behavior.DefaultProjectId;
+            _projectIds = projects.Select(x => x.Information.ProjectId).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToArray();
+            _projectContextReady = true;
+            return true;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
+        catch (Exception)
+        {
+            if (IsCurrent()) _projectContextUnavailable = true;
+            return false;
+        }
+        finally
+        {
+            if (IsCurrent()) _projectContextLoading = false;
+        }
+    }
     private Task PreviousPageAsync() => WithFreshPurpose(() => LoadInventoryAsync(Math.Max(0, _state.Offset - FileMetadataReadState.PageSize)));
     private Task NextPageAsync() => WithFreshPurpose(() => LoadInventoryAsync(_state.Offset + FileMetadataReadState.PageSize));
     private Task LoadInventoryAsync(int offset, bool refreshDlpSummary = false, CancellationToken cancellationToken = default)
