@@ -22,8 +22,55 @@ internal sealed class PostgresOAuthTokenStateStore(NpgsqlDataSource dataSource)
     public Task SetRefreshTokenAsync(string refreshToken, AuthorizationCodePayload payload, TimeSpan lifetime, CancellationToken cancellationToken)
         => SetAsync("refresh_token", refreshToken, payload, lifetime, cancellationToken);
 
-    public Task<AuthorizationCodePayload?> TakeRefreshTokenAsync(string refreshToken, string clientId, CancellationToken cancellationToken)
-        => TakeAsync("refresh_token", refreshToken, clientId, cancellationToken);
+    public async Task<AuthorizationCodePayload?> ReadRefreshTokenAsync(string refreshToken, string clientId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT payload_json::text
+            FROM chatgpt_oauth_token_state
+            WHERE token_hash = @tokenHash
+              AND token_kind = 'refresh_token'
+              AND client_id = @clientId
+              AND expires_at > NOW();
+            """;
+        command.Parameters.AddWithValue("tokenHash", TokenHash(refreshToken));
+        command.Parameters.AddWithValue("clientId", clientId);
+        return ReadPayload(await command.ExecuteScalarAsync(cancellationToken) as string);
+    }
+
+    public async Task<bool> RotateRefreshTokenAsync(string refreshToken, string clientId, string? replacement,
+        TimeSpan lifetime, CancellationToken cancellationToken)
+    {
+        if (replacement is null)
+            return await TakeAsync("refresh_token", refreshToken, clientId, cancellationToken) is not null;
+
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        // A failed replacement insert leaves the previous grant available.
+        command.CommandText = """
+            WITH expired AS (
+                DELETE FROM chatgpt_oauth_token_state WHERE expires_at <= NOW()
+            ), consumed AS (
+                DELETE FROM chatgpt_oauth_token_state
+                WHERE token_hash = @tokenHash
+                  AND token_kind = 'refresh_token'
+                  AND client_id = @clientId
+                  AND expires_at > NOW()
+                RETURNING client_id, payload_json
+            )
+            INSERT INTO chatgpt_oauth_token_state
+                (token_hash, token_kind, client_id, payload_json, expires_at)
+            SELECT @replacementHash, 'refresh_token', client_id, payload_json, @expiresAt
+            FROM consumed;
+            """;
+        command.Parameters.AddWithValue("tokenHash", TokenHash(refreshToken));
+        command.Parameters.AddWithValue("clientId", clientId);
+        command.Parameters.AddWithValue("replacementHash", TokenHash(replacement));
+        command.Parameters.AddWithValue("expiresAt", DateTimeOffset.UtcNow.Add(lifetime));
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
 
     private async Task SetAsync(
         string tokenKind,
@@ -72,11 +119,13 @@ internal sealed class PostgresOAuthTokenStateStore(NpgsqlDataSource dataSource)
         command.Parameters.AddWithValue("tokenHash", TokenHash(token));
         command.Parameters.AddWithValue("tokenKind", tokenKind);
         command.Parameters.AddWithValue("clientId", clientId);
-        var payloadJson = await command.ExecuteScalarAsync(cancellationToken) as string;
-        return string.IsNullOrWhiteSpace(payloadJson)
+        return ReadPayload(await command.ExecuteScalarAsync(cancellationToken) as string);
+    }
+
+    private static AuthorizationCodePayload? ReadPayload(string? payloadJson)
+        => string.IsNullOrWhiteSpace(payloadJson)
             ? null
             : JsonSerializer.Deserialize<AuthorizationCodePayload>(payloadJson, SerializerOptions);
-    }
 
     private static byte[] TokenHash(string token)
         => SHA256.HashData(Encoding.UTF8.GetBytes(token));
