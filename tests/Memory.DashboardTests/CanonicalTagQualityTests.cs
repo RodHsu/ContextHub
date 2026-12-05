@@ -19,7 +19,7 @@ public sealed class CanonicalTagQualityTests
     [InlineData(90)]
     public async Task Client_should_use_read_only_scoped_quality_window(int days)
     {
-        using var handler = new QualityHandler(HttpStatusCode.OK, [Row()]);
+        using var handler = new QualityHandler(HttpStatusCode.OK, [Row(days)]);
         using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
         var result = await new ContextHubApiClient(http).GetCanonicalTagQualityAsync("Team/One", days, CancellationToken.None);
         handler.Method.Should().Be(HttpMethod.Get);
@@ -114,6 +114,33 @@ public sealed class CanonicalTagQualityTests
         state.Unsupported.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("wrong")]
+    [InlineData("mixed")]
+    [InlineData("null-row")]
+    public async Task Current_response_with_invalid_window_rows_should_fail_without_publishing_any_rows(string shape)
+    {
+        const int days = 90;
+        var valid = Row(days);
+        IReadOnlyList<CanonicalTagQualityWindow> invalid = shape switch
+        {
+            "wrong" => [Row(7)],
+            "mixed" => [valid, Row(30)],
+            "null-row" => [valid, null!],
+            _ => throw new ArgumentOutOfRangeException(nameof(shape))
+        };
+        using var state = new CanonicalTagQualityState();
+        await state.LoadAsync("p", days, (_, _, _) => Task.FromResult<IReadOnlyList<CanonicalTagQualityWindow>?>([valid]));
+        state.Rows.Should().ContainSingle().Which.Should().Be(valid);
+
+        await state.LoadAsync("p", days, (_, _, _) => Task.FromResult<IReadOnlyList<CanonicalTagQualityWindow>?>(invalid));
+
+        state.Rows.Should().BeEmpty();
+        state.Error.Should().Be("無法載入標籤品質；請確認存取權限或稍後重試。");
+        state.Unsupported.Should().BeFalse();
+        state.Loading.Should().BeFalse();
+    }
+
     [Fact]
     public async Task Disposal_should_cancel_active_read_and_reject_late_results()
     {
@@ -139,7 +166,7 @@ public sealed class CanonicalTagQualityTests
     [Fact]
     public async Task Rendered_panel_should_keep_read_only_controls_and_accessible_window_and_table()
     {
-        var html = await RenderAsync(HttpStatusCode.OK, [Row()]);
+        var html = await RenderAsync(HttpStatusCode.OK, [Row(30)]);
         html.Should().Contain("value=\"7\"").And.Contain("value=\"30\"").And.Contain("value=\"90\"");
         html.Should().Contain("scope=\"col\"").And.Contain("scope=\"row\"");
         html.Should().MatchRegex(@"<caption(?:\s[^>]*)?>");
@@ -150,8 +177,8 @@ public sealed class CanonicalTagQualityTests
     [Fact]
     public async Task Rendered_panel_should_label_rows_with_the_canonical_name_and_keep_the_id_fallback()
     {
-        var named = Row() with { DefinitionId = Guid.Parse("349dedd8-f78a-4ed3-ba2b-bf9ae8cda440"), CanonicalName = "Archive & Search" };
-        var html = await RenderAsync(HttpStatusCode.OK, [named, Row()]);
+        var named = Row(30) with { DefinitionId = Guid.Parse("349dedd8-f78a-4ed3-ba2b-bf9ae8cda440"), CanonicalName = "Archive & Search" };
+        var html = await RenderAsync(HttpStatusCode.OK, [named, Row(30)]);
         html.Should().MatchRegex(@"<th scope=""row""(?:\s[^>]*)?>\s*Archive &amp; Search\s*</th>");
         html.Should().NotContain(named.DefinitionId.ToString());
         html.Should().MatchRegex(@"<th scope=""row""(?:\s[^>]*)?>\s*<code(?:\s[^>]*)?>b132049f-91a9-4d5f-bc66-05563d34ca95</code>\s*</th>");
@@ -183,7 +210,7 @@ public sealed class CanonicalTagQualityTests
         });
     }
 
-    private static CanonicalTagQualityWindow Row() => new(Guid.Parse("b132049f-91a9-4d5f-bc66-05563d34ca95"), 7, 20, 0, 10, 0, 0, .5m, 0, 0, .5m, [], true);
+    private static CanonicalTagQualityWindow Row(int days = 7) => new(Guid.Parse("b132049f-91a9-4d5f-bc66-05563d34ca95"), days, 20, 0, 10, 0, 0, .5m, 0, 0, .5m, [], true);
 
     private sealed class QualityHandler(HttpStatusCode status, IReadOnlyList<CanonicalTagQualityWindow>? payload = null) : HttpMessageHandler
     {

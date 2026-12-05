@@ -31,6 +31,9 @@ public sealed class CanonicalTagQualityState : IDisposable
         {
             var rows = await load(projectId.Trim(), days, token);
             if (_disposed || !ReferenceEquals(request, _request)) return;
+            if (rows is not null && rows.Any(row => row is null || row.Days != days))
+                throw new InvalidDataException("The tag quality response does not match the requested observation window.");
+
             Unsupported = rows is null;
             Rows = rows ?? [];
         }
