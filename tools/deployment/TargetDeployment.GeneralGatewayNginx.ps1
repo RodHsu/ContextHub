@@ -233,7 +233,7 @@ exit 1
 }
 
 function Assert-GatewayNginxSlotAvailable {
-    param($Edge, [ValidateSet('Primary', 'Secondary')][string]$Slot)
+    param($Edge, [ValidateSet('Primary', 'Secondary')][string]$Slot, [switch]$FreshSecondary)
     $active = Get-GatewayNginxRoute $Edge
     $disk = Get-GatewayNginxDiskRoute $Edge
     if ($active.Generation -cne $disk.Generation -or $active.Slot -cne $disk.Slot -or
@@ -244,7 +244,12 @@ function Assert-GatewayNginxSlotAvailable {
     $workers = @(Get-GatewayNginxWorker $Edge)
     $master = ($workers | Where-Object Kind -ceq 'master').Identity
     if ($fence.Master -and $fence.Master -cne $master) { throw 'Nginx master differs from the durable drain fence.' }
-    if (@($workers | Where-Object { $_.Kind -ceq 'retiring' -or $_.Identity -cin $fence.Draining[$Slot] }).Count) {
+    # Only the host ownership check can identify an absent slot with an unused address.
+    # No earlier worker could reference that slot while the original Primary is still enrolled.
+    $firstStage = $FreshSecondary -and $Slot -ceq 'Secondary' -and $active.Slot -ceq 'Primary' -and
+        $active.Generation -ceq $Edge.BootstrapGeneration -and !$fence.Master
+    if (@($workers | Where-Object { ($_.Kind -ceq 'retiring' -and !$firstStage) -or
+                $_.Identity -cin $fence.Draining[$Slot] }).Count) {
         throw 'Nginx still has workers that can reach the previous General Gateway slot.'
     }
     Assert-GatewayNginxGeneration $Edge $active $workers

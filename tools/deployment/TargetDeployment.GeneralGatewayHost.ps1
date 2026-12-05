@@ -162,12 +162,13 @@ function Invoke-GeneralGatewayHostOperation {
         throw 'The active General Gateway no longer matches the release peer.'
     }
     if ($Operation -ceq 'Stage') {
-        Assert-GatewayNginxSlotAvailable $edge $Slot
         $inactive = Get-GeneralGatewayHostSlot $Settings $Compose $overlay $Slot -AllowMissing
+        $freshSecondary = $Slot -ceq 'Secondary' -and $null -eq $inactive
         if ($null -eq $inactive) {
             $inactive = @{ Address = $Settings.Addresses[$Slot]; Healthy = $false; EndpointId = ''; ContainerId = '' }
         }
         Assert-GeneralGatewayHostNetwork $Settings $inactive
+        Assert-GatewayNginxSlotAvailable $edge $Slot -FreshSecondary:$freshSecondary
         if ((Invoke-GatewayNginxDocker @('image', 'inspect', '--format', '{{.Id}}', $ImageId)) -cne $ImageId) {
             throw 'The staged General Gateway image cannot be verified.'
         }

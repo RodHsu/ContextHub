@@ -19,6 +19,7 @@ $edgeId = $null
 $networkId = $null
 $dataNetworkId = $null
 $blockerId = $null
+$stream = $null
 $candidateBuilt = $false
 $passed = $false
 
@@ -62,6 +63,11 @@ http {
   server {
     listen 8080;
     location = /health/ready { return 200 "ready"; }
+    location = /bootstrap-stream {
+      root /usr/share/nginx/html;
+      default_type application/octet-stream;
+      limit_rate 1024;
+    }
     location = /.well-known/oauth-protected-resource/mcp-chat {
       return 200 '{"resource":"https://gateway.example.invalid/mcp-chat","authorization_servers":["https://gateway.example.invalid"]}';
     }
@@ -80,6 +86,14 @@ events {}
 http {
   access_log off;
   include /etc/nginx/contexthub-general-active.inc;
+  server {
+    listen 8080;
+    location = /bootstrap-stream {
+      proxy_buffering off;
+      proxy_next_upstream off;
+      proxy_pass http://contexthub_chat_gateway;
+    }
+  }
 }
 '@)
     [IO.File]::WriteAllText((Join-Path $rootPath 'Dockerfile'), "FROM $image`nLABEL org.context-hub.fixture=$project`n")
@@ -164,9 +178,63 @@ return ($result -join "`n").Trim()
     [void](Invoke-GatewayNginxDocker @('rm','-f',$blockerId))
     $blockerId = $null
     Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway-secondary') '' 'Address conflict created no secondary'
+
+    $bytes = [byte[]]::new(32768)
+    [Random]::new(731).NextBytes($bytes)
+    $streamFile = Join-Path $rootPath 'bootstrap-stream'
+    [IO.File]::WriteAllBytes($streamFile, $bytes)
+    [void](Invoke-GatewayNginxDocker @('cp',$streamFile,"${primaryId}:/usr/share/nginx/html/bootstrap-stream"))
+    $docker = (Get-Command docker -CommandType Application | Select-Object -First 1).Source
+    $streamCommand = [Diagnostics.ProcessStartInfo]::new($docker)
+    $streamCommand.UseShellExecute = $false
+    $streamCommand.CreateNoWindow = $true
+    foreach ($argument in @('exec',$edgeId,'curl','--noproxy','*','--silent','--fail','--max-time','50',
+        '--include','--no-buffer','--output','/tmp/bootstrap-stream.http',
+        'http://127.0.0.1:8080/bootstrap-stream')) {
+        $streamCommand.ArgumentList.Add($argument)
+    }
+    $stream = [Diagnostics.Process]::Start($streamCommand)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($stream.HasExited) { throw 'The bootstrap stream exited before the reload.' }
+        $statusLine = Invoke-GatewayNginxDocker @('exec',$edgeId,'sh','-c',
+            'if test -f /tmp/bootstrap-stream.http; then head -n 1 /tmp/bootstrap-stream.http; fi')
+        if ($statusLine -match '^HTTP/1[.]1 200 ') { break }
+        if ($timer.Elapsed.TotalSeconds -gt 8) { throw 'The bootstrap stream did not send successful response headers.' }
+        Start-Sleep -Milliseconds 200
+    } while ($true)
+    [void](Invoke-GatewayNginxDocker @('exec',$edgeId,'nginx','-s','reload'))
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $retiring = @(Get-GatewayNginxWorker $settings.Edge | Where-Object Kind -CEQ 'retiring')
+        if ($retiring.Count) { break }
+        if ($timer.Elapsed.TotalSeconds -gt 8) { throw 'The bootstrap stream did not keep a retiring worker alive.' }
+        Start-Sleep -Milliseconds 200
+    } while ($true)
+    Assert-HostFixtureEqual (Get-GatewayNginxRoute $settings.Edge).Generation $route.Generation 'Reload kept the enrolled bootstrap generation'
+    Assert-HostFixtureEqual (Test-Path -LiteralPath $settings.Edge.StatePath) $false 'No prior Gateway switch created a drain fence'
+    Assert-HostFixtureRejection { Assert-GatewayNginxSlotAvailable $settings.Edge 'Secondary' } 'still has workers'
     & $controller -Operation Stage -Slot Secondary -ImageId $candidateId -PeerImageId $baselineId -Revision $revision
     $secondaryId = Get-HostFixtureId 'chatgpt-gateway-secondary'
     if ($secondaryId -cnotmatch '^[0-9a-f]{64}$') { throw 'The candidate slot was not staged.' }
+    $retiringAfterStage = @(Get-GatewayNginxWorker $settings.Edge | Where-Object Kind -CEQ 'retiring')
+    if (!($retiringAfterStage | Where-Object { $_.Identity -cin $retiring.Identity })) {
+        throw 'The original bootstrap worker drained before the fresh Stage could be verified.'
+    }
+    Assert-HostFixtureRejection {
+        & $controller -Operation Stage -Slot Secondary -ImageId $candidateId -PeerImageId $baselineId -Revision $revision
+    } 'still has workers'
+    Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway-secondary') $secondaryId 'Deferral did not replace the existing Secondary'
+    if (!$stream.WaitForExit(50000) -or $stream.ExitCode -ne 0) { throw 'The existing Primary response did not complete.' }
+    $receivedFile = Join-Path $rootPath 'received-bootstrap-stream'
+    [void](Invoke-GatewayNginxDocker @('cp',"${edgeId}:/tmp/bootstrap-stream.http",$receivedFile))
+    $response = [IO.File]::ReadAllBytes($receivedFile)
+    $headersEnd = [Text.Encoding]::Latin1.GetString($response).IndexOf("`r`n`r`n", [StringComparison]::Ordinal)
+    if ($headersEnd -lt 0) { throw 'The bootstrap stream response headers were incomplete.' }
+    $received = [byte[]]$response[($headersEnd + 4)..($response.Length - 1)]
+    $expectedHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    $actualHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($received))
+    Assert-HostFixtureEqual $actualHash $expectedHash 'Existing Primary response completed intact'
     $bindings = Invoke-GatewayNginxDocker @('inspect','--format','{{json .HostConfig.PortBindings}}',$secondaryId) |
         ConvertFrom-Json -AsHashtable
     if ($bindings.Count) { throw 'Secondary unexpectedly published a host port.' }
@@ -194,6 +262,13 @@ return ($result -join "`n").Trim()
     $passed = $true
 }
 finally {
+    if ($stream) {
+        if (!$stream.HasExited) {
+            try { $stream.Kill(); [void]$stream.WaitForExit(5000) }
+            catch [InvalidOperationException] { if (!$stream.HasExited) { throw } }
+        }
+        $stream.Dispose()
+    }
     if ($blockerId) { [void](Invoke-GatewayNginxDocker @('rm','-f',$blockerId)) }
     if ($edgeId) { [void](Invoke-GatewayNginxDocker @('rm','-f',$edgeId)) }
     $ids = Invoke-GatewayNginxDocker @('ps','--all','--quiet','--no-trunc','--filter',"label=com.docker.compose.project=$project")
@@ -205,6 +280,7 @@ finally {
     if ($candidateBuilt) { [void](Invoke-GatewayNginxDocker @('image','rm',$candidateTag)) }
     if ($passed) {
         $proof = [ordered]@{ passed=$true; network=$network; dataNetwork=$dataNetwork; addressConflictRejected=$true;
+            stagedWhilePrimaryDrained=$true; existingSecondaryDeferred=$true; drainedResponseBytes=$received.Length;
             distinctPrivateAliases=$true; retainedContainerPreserved=$true; automationPreserved=$true; manifestTamperingRejected=$true }
         $json = ConvertTo-Json -InputObject $proof -Compress
         if ($EvidencePath) { [IO.File]::WriteAllText($EvidencePath, $json) }
