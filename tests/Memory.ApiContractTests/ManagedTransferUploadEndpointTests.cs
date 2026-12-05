@@ -526,6 +526,7 @@ public sealed class ManagedTransferUploadEndpointTests(ContainerTestEnvironment 
             using var downloadCreated = await client.PostAsJsonAsync("/api/transfers/downloads",
                 new CreateManagedDownloadRequest(project, finished.Object.ObjectId, "cancel test", "download"));
             downloadCreated.StatusCode.Should().Be(HttpStatusCode.OK);
+            (downloadCreated.Headers.CacheControl?.NoStore ?? false).Should().BeTrue();
             var download = (await downloadCreated.Content.ReadFromJsonAsync<ManagedTransferSessionResult>())!;
             using var wrongOperation = await CancelAsync(client, download);
             await AssertHiddenAsync(wrongOperation);

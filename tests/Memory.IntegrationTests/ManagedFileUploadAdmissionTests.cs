@@ -52,6 +52,20 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
         using var competingName = await first.PostAsJsonAsync(ReusePath, request with { IdempotencyKey = NewIdentity() });
         competingName.StatusCode.Should().Be(HttpStatusCode.Conflict);
 
+        string ParentsPath(Guid fileId) => $"/api/files/{fileId:D}/parents?projectId={project.ToUpperInvariant()}&limit=1";
+        var relation = await db.FileRelations.AsNoTracking().SingleAsync(item => item.FileAssetId == created.FileId);
+        relation.Kind.Should().Be(FileRelationKind.ParentFile);
+        relation.TargetProjectId.Should().Be(project);
+        relation.TargetId.Should().Be(source.FileAssetId.ToString("D"));
+        relation.Purpose.Should().BeEmpty();
+        var visibleLineage = await first.GetFromJsonAsync<ManagedFileParentPage>(ParentsPath(created.FileId));
+        visibleLineage.Should().NotBeNull();
+        visibleLineage!.FileId.Should().Be(created.FileId);
+        visibleLineage.ParentFileIds.Should().Equal(source.FileAssetId);
+        visibleLineage.HasMore.Should().BeFalse();
+        var detail = await first.GetFromJsonAsync<ManagedFileInventoryResult>($"/api/files/{created.FileId:D}?projectId={project}");
+        detail!.RelationCount.Should().Be(0);
+
         var attached = await db.FileVersions.AsNoTracking().SingleAsync(version => version.Id == created.FileVersionId);
         attached.ManagedObjectId.Should().Be(content.Id);
         attached.Classification.Should().Be(FileClassification.Restricted);
@@ -69,6 +83,8 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
         audit.ReasonCode.Should().StartWith("SemanticReuse:v1:").And.NotContain(request.IdempotencyKey).And.NotContain(request.PlaintextSha256);
 
         await services.GetRequiredService<IManagedFileService>().RequestDeleteAsync(new(created.FileId, "fixture retirement", NewIdentity()), default);
+        using var retiredLineage = await first.GetAsync(ParentsPath(created.FileId));
+        retiredLineage.StatusCode.Should().Be(HttpStatusCode.NotFound);
         using var retiredReplay = await first.PostAsJsonAsync(ReusePath, request);
         retiredReplay.StatusCode.Should().Be(HttpStatusCode.NotFound);
         var replacement = await ConfirmReuseAsync(first, request with
@@ -79,6 +95,11 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
         replacement.FileId.Should().NotBe(created.FileId);
         (await db.FileVersions.AsNoTracking().SingleAsync(version => version.Id == replacement.FileVersionId))
             .ManagedObjectId.Should().Be(content.Id);
+        await GrantReuseRightAsync(foundation, actor, project, source.FileAssetId, "metadata", Guid.NewGuid(), AuthorizationEffect.Deny, 0);
+        var hiddenLineage = await first.GetFromJsonAsync<ManagedFileParentPage>(ParentsPath(replacement.FileId));
+        hiddenLineage.Should().NotBeNull();
+        hiddenLineage!.ParentFileIds.Should().BeEmpty();
+        hiddenLineage.HasMore.Should().BeFalse();
     }
 
     [DockerRequiredFact]
@@ -140,6 +161,8 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
         (await db.FileAssets.CountAsync(item => item.ProjectId == project)).Should().Be(1);
         (await db.FileVersions.CountAsync(item => item.ManagedObjectId == content.Id)).Should().Be(1);
         (await db.FileAccessEvents.CountAsync(item => item.ProjectId == project && item.ReasonCode.StartsWith("SemanticReuse:"))).Should().Be(0);
+        (await db.FileRelations.AnyAsync(item => ProjectContext.Matches(item.TargetProjectId, project) && item.Kind == FileRelationKind.ParentFile))
+            .Should().BeFalse();
 
         static async Task ExpectAsync(HttpClient client, ConfirmManagedFileReuseRequest command, HttpStatusCode expected)
         {

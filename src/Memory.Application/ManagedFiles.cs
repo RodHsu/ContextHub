@@ -219,7 +219,8 @@ public sealed class ManagedFileService(
                 .SingleOrDefaultAsync(version => version.Id == request.SourceFileVersionId && version.FileAssetId == request.SourceFileId &&
                     version.FileAsset!.TenantId == actor.TenantId && version.FileAsset.OwnerUserId == actor.UserId &&
                     version.FileAsset.State == FileAssetState.Active && ProjectContext.Matches(version.FileAsset.ProjectId, project), ct);
-            if (source?.FileAsset is not { } sourceAsset) throw new UnauthorizedAccessException("File reuse source is not available.");
+            if (source?.FileAsset is not { } sourceAsset || sourceAsset.ProjectId is not { } sourceProject)
+                throw new UnauthorizedAccessException("File reuse source is not available.");
 
             await ManagedObjectLifecycle.LockForAttachmentAsync(dbContext, source.ManagedObjectId, null, ct);
             await EnsureReuseMetadataAccessAsync(actorId, project, sourceAsset.Id, ct);
@@ -304,6 +305,14 @@ public sealed class ManagedFileService(
             };
             await dbContext.FileAssets.AddAsync(asset, ct);
             await dbContext.FileVersions.AddAsync(destination, ct);
+            await dbContext.FileRelations.AddAsync(new FileRelation
+            {
+                FileAssetId = asset.Id,
+                Kind = FileRelationKind.ParentFile,
+                TargetProjectId = sourceProject,
+                TargetId = sourceAsset.Id.ToString("D"),
+                CreatedAt = now
+            }, ct);
             await dbContext.FileAccessEvents.AddAsync(new FileAccessEvent
             {
                 Id = receiptId,
@@ -738,7 +747,8 @@ public sealed class ManagedFileService(
 
             var escalation = next > version.Classification;
             FileSecurityFinding[] resolvedScanFailures = [];
-            if (next < version.Classification && version.LastScanAt.HasValue && !isQuarantineRescan)
+            if (next < version.Classification && !isQuarantineRescan &&
+                (version.LastScanAt.HasValue || version.Classification == FileClassification.Quarantined))
             {
                 if (assessment.ScannerAvailable && assessment.ParserSupported && version.Classification == FileClassification.Restricted &&
                     version.Lifecycle == FileVersionLifecycle.NeedsRescan && version.NeedsRescan)
@@ -1462,8 +1472,8 @@ public static class FileSecurityPolicy
     public static FileClassification Classify(IReadOnlyList<FileSecurityFindingDraft> findings, bool scannerAvailable = true, bool parserSupported = true)
     {
         if (!scannerAvailable) return FileClassification.Restricted;
-        if (!parserSupported) return FileClassification.Restricted;
         if (findings.Any(x => x.Severity == SecurityFindingSeverity.Critical && x.Category is SecurityFindingCategory.Malware or SecurityFindingCategory.ArchiveBomb or SecurityFindingCategory.EmbeddedPayload or SecurityFindingCategory.ScanFailure)) return FileClassification.Quarantined;
+        if (!parserSupported) return FileClassification.Restricted;
         if (findings.Any(x => x.Category is SecurityFindingCategory.PrivateKey or SecurityFindingCategory.Token or SecurityFindingCategory.CredentialSecret)) return FileClassification.Restricted;
         if (findings.Any(x => x.Category == SecurityFindingCategory.Pii && x.Severity >= SecurityFindingSeverity.High)) return FileClassification.Restricted;
         if (findings.Any(x => x.Severity >= SecurityFindingSeverity.High && x.Category is SecurityFindingCategory.Executable or SecurityFindingCategory.ContentTypeMismatch or SecurityFindingCategory.PolicyViolation)) return FileClassification.Restricted;
