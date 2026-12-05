@@ -2274,8 +2274,12 @@ transfers.MapPost("/uploads", async (CreateManagedUploadRequest request, HttpRes
     }
 });
 
-transfers.MapPost("/downloads", async (CreateManagedDownloadRequest request, IManagedTransferService service, CancellationToken cancellationToken) =>
-    Results.Ok(await service.CreateDownloadAsync(request, cancellationToken)));
+transfers.MapPost("/downloads", async (CreateManagedDownloadRequest request, HttpResponse response,
+    IManagedTransferService service, CancellationToken cancellationToken) =>
+{
+    response.Headers.CacheControl = "no-store";
+    return Results.Ok(await service.CreateDownloadAsync(request, cancellationToken));
+});
 
 transfers.MapPut("/{sessionId:guid}/chunks/{chunkIndex:int}", async (
     Guid sessionId,
