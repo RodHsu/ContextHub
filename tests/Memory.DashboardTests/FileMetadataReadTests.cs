@@ -673,6 +673,66 @@ public sealed class FileMetadataReadTests
             calls.Should().Equal(nameof(IContextHubApiClient.GetManagedFileMetadataAsync));
     }
 
+    [Theory]
+    [InlineData("project")]
+    [InlineData("file")]
+    [InlineData("empty-id")]
+    [InlineData("duplicate-id")]
+    [InlineData("version-number")]
+    [InlineData("offset")]
+    [InlineData("limit")]
+    [InlineData("count")]
+    [InlineData("null-items")]
+    [InlineData("null-row")]
+    public async Task Invalid_history_page_should_keep_valid_pin_without_publishing_history(string mismatch)
+    {
+        var file = File();
+        var pin = file with { FileVersionId = Guid.NewGuid() };
+        var page = new ManagedFileMetadataPage([pin], 25, 25, false);
+        var invalid = mismatch switch
+        {
+            "project" => page with { Items = [pin with { ProjectId = "other" }] },
+            "file" => page with { Items = [pin with { FileId = Guid.NewGuid() }] },
+            "empty-id" => page with { Items = [pin with { FileVersionId = Guid.Empty }] },
+            "duplicate-id" => page with { Items = [pin, pin] },
+            "version-number" => page with { Items = [pin with { VersionNumber = 0 }] },
+            "offset" => page with { Offset = 0 },
+            "limit" => page with { Limit = 24 },
+            "count" => page with
+            {
+                Items = Enumerable.Range(1, 26)
+                    .Select(number => pin with { FileVersionId = Guid.NewGuid(), VersionNumber = number }).ToArray()
+            },
+            "null-items" => page with { Items = null! },
+            "null-row" => page with { Items = [null!] },
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch))
+        };
+        var returnedPage = page;
+        using var state = new FileMetadataReadState(Api((method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false)),
+            nameof(IContextHubApiClient.GetManagedFileMetadataAsync) => Task.FromResult<ManagedFileInventoryResult?>(file),
+            nameof(IContextHubApiClient.GetManagedFileVersionAsync) => Task.FromResult<ManagedFileInventoryResult?>(pin),
+            nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => Task.FromResult<ManagedFileMetadataPage?>(
+                (int)args[3]! == 0 ? new([file], 25, 0, true) : returnedPage),
+            _ => null
+        }));
+        await state.LoadAsync("p");
+        await state.SelectAsync(file, pin.FileVersionId, 25);
+        state.Versions.Should().Be(page);
+        state.VersionsOffset.Should().Be(25);
+
+        returnedPage = invalid;
+        await state.SelectAsync(file, pin.FileVersionId, 25);
+
+        state.Version.Should().Be(pin);
+        state.PinnedVersion.Should().BeTrue();
+        state.DetailUnavailable.Should().BeFalse();
+        state.SelectionError.Should().BeNull();
+        state.Versions.Should().BeNull();
+        state.VersionsOffset.Should().Be(0);
+    }
+
     [Fact]
     public async Task Missing_pin_survives_actual_history_next_and_previous_handlers()
     {
