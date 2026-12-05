@@ -5,7 +5,7 @@
 
 <PageViewport Title="Agent Executions" Subtitle="權威執行佇列、lease、retry、checkpoint 與 Skills runtime 狀態；不等同 Work Item 商務生命週期。" BodyClass="page-viewport-body agent-executions-page-body">
     <Actions>
-        <div class="page-actions-secondary"><label>ProjectId <input @bind="_projectId" /></label></div>
+        <div class="page-actions-secondary"><label>ProjectId <input @bind="_projectId" @bind:after="OnProjectChanged" /></label></div>
         <div class="page-actions-primary"><button class="primary-button" @onclick="LoadAsync" disabled="@_loading">重新整理</button></div>
     </Actions>
     <ChildContent>
@@ -16,9 +16,9 @@
         @if (!string.IsNullOrWhiteSpace(_error)) { <div class="inline-error">@_error</div> }
         <div class="metric-grid">
             <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">Ready：</span><span class="metric-value-inline">@Count(AgentExecutionStatus.Ready)</span></div></section>
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">Active leases：</span><span class="metric-value-inline">@(_dashboard?.ActiveLeases ?? 0)</span></div></section>
+            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">Active leases：</span><span class="metric-value-inline">@DisplayCount(_dashboard?.ActiveLeases)</span></div></section>
             <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">Blocked：</span><span class="metric-value-inline">@Count(AgentExecutionStatus.Blocked)</span></div></section>
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">Expired／Retry：</span><span class="metric-value-inline">@((_dashboard?.ExpiredLeases ?? 0) + (_dashboard?.RetryableFailures ?? 0))</span></div></section>
+            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">Expired／Retry：</span><span class="metric-value-inline">@DisplayCount(_dashboard is null ? null : _dashboard.ExpiredLeases + _dashboard.RetryableFailures)</span></div></section>
         </div>
 
         <section class="panel">
@@ -33,9 +33,10 @@
             <div class="table-scroll"><table class="data-table"><thead><tr><th>Execution / Work Item</th><th>Repository / Agent</th><th>Status</th><th>Attempt</th><th>Lease</th><th>Updated</th><th>Audit</th></tr></thead><tbody>
                 @foreach (var item in _dashboard?.Recent ?? [])
                 {
-                    <tr><td><span class="code-inline">@Short(item.Id)</span><br/><span class="muted">@Short(item.WorkItemId) · @ShortHash(item.PackageHash)</span></td><td>@item.RepositoryId<br/><span class="muted">@item.AgentType · @(string.IsNullOrWhiteSpace(item.ClaimedByAgentId) ? "unclaimed" : item.ClaimedByAgentId)</span></td><td><span class="status-badge @StatusClass(item.Status)">@item.Status</span>@if (!string.IsNullOrWhiteSpace(item.FailureClass)) { <div class="muted">@item.FailureClass</div> }</td><td>@item.Attempt / @item.MaxAttempts</td><td>v@item.LeaseVersion<br/><span class="muted">@item.LeaseExpiresAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</span></td><td>@item.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</td><td><button class="secondary-button" @onclick="() => LoadDetailAsync(item.Id)" disabled="@_loadingDetail">檢視</button></td></tr>
+                    <tr><td><span class="code-inline">@Short(item.Id)</span><br/><span class="muted">@Short(item.WorkItemId) · @ShortHash(item.PackageHash)</span></td><td>@item.RepositoryId<br/><span class="muted">@item.AgentType · @(string.IsNullOrWhiteSpace(item.ClaimedByAgentId) ? "unclaimed" : item.ClaimedByAgentId)</span></td><td><span class="status-badge @StatusClass(item.Status)">@item.Status</span>@if (!string.IsNullOrWhiteSpace(item.FailureClass)) { <div class="muted">@item.FailureClass</div> }</td><td>@item.Attempt / @item.MaxAttempts</td><td>v@item.LeaseVersion<br/><span class="muted">@item.LeaseExpiresAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</span></td><td>@item.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</td><td><button class="secondary-button" @onclick="() => LoadDetailAsync(item.Id)" disabled="@(_loading || _loadingDetail)">檢視</button></td></tr>
                 }
-                @if ((_dashboard?.Recent.Count ?? 0) == 0) { <tr><td colspan="7">此 Project 尚無 AgentExecution。</td></tr> }
+                @if (_dashboard is { Recent.Count: 0 }) { <tr><td colspan="7">此 Project 尚無 AgentExecution。</td></tr> }
+                else if (_dashboard is null && !_loading && string.IsNullOrWhiteSpace(_error)) { <tr><td colspan="7">請重新整理以讀取此 Project 的 AgentExecution。</td></tr> }
             </tbody></table></div>
         </section>
 
@@ -70,6 +71,8 @@
         new("營運健康", "/operations#agent-executions", "Canonical queue 與 worker health")
     ];
     private string _projectId = "ContextHub";
+    private string? _requestedProjectId;
+    private long _viewRevision;
     private AgentExecutionDashboardResult? _dashboard;
     private AgentExecutionResult? _detail;
     private bool _loading;
@@ -78,25 +81,66 @@
 
     protected override Task OnInitializedAsync() => LoadAsync();
 
+    private void OnProjectChanged()
+    {
+        if (string.Equals(_projectId.Trim(), _requestedProjectId, StringComparison.Ordinal)) return;
+
+        _viewRevision++;
+        _dashboard = null;
+        _detail = null;
+        _error = string.Empty;
+        _loading = false;
+        _loadingDetail = false;
+    }
+
     private async Task LoadAsync()
     {
+        var projectId = _projectId.Trim();
+        var revision = ++_viewRevision;
+        _requestedProjectId = projectId;
         _loading = true;
+        _loadingDetail = false;
+        _detail = null;
         _error = string.Empty;
-        try { _dashboard = await ApiClient.GetAgentExecutionDashboardAsync(_projectId.Trim(), CancellationToken.None); _detail = null; }
-        catch (Exception exception) { _error = exception.Message; }
-        finally { _loading = false; }
+        try
+        {
+            var dashboard = await ApiClient.GetAgentExecutionDashboardAsync(projectId, CancellationToken.None);
+            if (revision == _viewRevision) _dashboard = dashboard;
+        }
+        catch (Exception exception)
+        {
+            if (revision == _viewRevision) _error = exception.Message;
+        }
+        finally
+        {
+            if (revision == _viewRevision) _loading = false;
+        }
     }
 
     private async Task LoadDetailAsync(Guid executionId)
     {
+        if (_loading || _loadingDetail || _dashboard?.Recent.Any(item => item.Id == executionId) != true) return;
+
+        var revision = _viewRevision;
         _loadingDetail = true;
         _error = string.Empty;
-        try { _detail = await ApiClient.GetAgentExecutionAsync(executionId, CancellationToken.None); }
-        catch (Exception exception) { _error = exception.Message; }
-        finally { _loadingDetail = false; }
+        try
+        {
+            var detail = await ApiClient.GetAgentExecutionAsync(executionId, CancellationToken.None);
+            if (revision == _viewRevision) _detail = detail;
+        }
+        catch (Exception exception)
+        {
+            if (revision == _viewRevision) _error = exception.Message;
+        }
+        finally
+        {
+            if (revision == _viewRevision) _loadingDetail = false;
+        }
     }
 
-    private int Count(AgentExecutionStatus status) => _dashboard?.Counts.GetValueOrDefault(status) ?? 0;
+    private string Count(AgentExecutionStatus status) => DisplayCount(_dashboard?.Counts.GetValueOrDefault(status));
+    private static string DisplayCount(int? count) => count?.ToString() ?? "—";
     private static string Short(Guid id) => id.ToString("N")[..12];
     private static string ShortHash(string hash) => hash.Length <= 12 ? hash : hash[..12];
     private static string Join(IReadOnlyList<string> values) => values.Count == 0 ? "none" : string.Join(", ", values);

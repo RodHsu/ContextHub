@@ -1,4 +1,14 @@
+using System.Reflection;
 using System.Text.RegularExpressions;
+using FluentAssertions;
+using Memory.Application;
+using Memory.Dashboard.Components.Pages;
+using Memory.Dashboard.Services;
+using Memory.Domain;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Playwright;
 using static Microsoft.Playwright.Assertions;
 
@@ -104,5 +114,118 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(version).ToContainTextAsync("Published");
         await Expect(version).ToContainTextAsync("Default");
         await Expect(version).ToContainTextAsync(new string('a', 12));
+    }
+}
+
+public sealed class AgentExecutionsScopeTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Project_change_discards_late_execution_summary_and_detail(bool failOldRequests)
+    {
+        const string nextProject = "next-project";
+        const string staleError = "old-scope failure";
+        var original = CreateExecution("ContextHub", "old-repository");
+        var current = CreateExecution(nextProject, "current-repository");
+        var oldSummary = new TaskCompletionSource<AgentExecutionDashboardResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldDetail = new TaskCompletionSource<AgentExecutionResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var projectReads = new List<string>();
+        var detailReads = new List<Guid>();
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (name, args) => name switch
+        {
+            nameof(IContextHubApiClient.GetAgentExecutionDashboardAsync) => ReadSummaryAsync((string)args[0]!),
+            nameof(IContextHubApiClient.GetAgentExecutionAsync) => ReadDetailAsync((Guid)args[0]!),
+            _ => throw new InvalidOperationException($"Unexpected Executions client method {name}.")
+        };
+
+        using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<NavigationManager>(new ExecutionTestNavigation()).BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<AgentExecutions>();
+        RenderedText(renderer).Should().Contain(original.RepositoryId);
+
+        var pendingDetail = ClickAsync(renderer, "檢視");
+        var pendingSummary = ClickAsync(renderer, "重新整理");
+        try
+        {
+            await renderer.FlushAsync();
+            projectReads.Should().Equal(original.ProjectId, original.ProjectId);
+            detailReads.Should().Equal(original.Id);
+
+            var projectInput = renderer.Elements().Single(element => element.Tag == "input" && element.Events.ContainsKey("onchange"));
+            await renderer.DispatchAsync(projectInput, "onchange", new ChangeEventArgs { Value = $" {nextProject} " });
+            RenderedText(renderer).Should().NotContain(original.RepositoryId).And.NotContain("此 Project 尚無 AgentExecution。");
+            await ClickAsync(renderer, "重新整理");
+            RenderedText(renderer).Should().Contain(current.RepositoryId).And.NotContain(original.RepositoryId);
+
+            if (failOldRequests)
+            {
+                oldSummary.SetException(new InvalidOperationException(staleError));
+                oldDetail.SetException(new InvalidOperationException(staleError));
+            }
+            else
+            {
+                oldSummary.SetResult(Summary(original));
+                oldDetail.SetResult(original);
+            }
+
+            await Task.WhenAll(pendingDetail, pendingSummary);
+            RenderedText(renderer).Should().Contain(current.RepositoryId).And.NotContain(original.RepositoryId)
+                .And.NotContain(original.Id.ToString()).And.NotContain(staleError).And.NotContain("Execution audit drill-down");
+
+            await ClickAsync(renderer, "檢視");
+            RenderedText(renderer).Should().Contain("Execution audit drill-down").And.Contain(current.Id.ToString());
+            projectReads.Should().Equal(original.ProjectId, original.ProjectId, nextProject);
+            detailReads.Should().Equal(original.Id, current.Id);
+        }
+        finally
+        {
+            oldSummary.TrySetResult(Summary(original));
+            oldDetail.TrySetResult(original);
+            await Task.WhenAll(pendingDetail, pendingSummary);
+        }
+
+        Task<AgentExecutionDashboardResult> ReadSummaryAsync(string projectId)
+        {
+            projectReads.Add(projectId);
+            return projectId == nextProject ? Task.FromResult(Summary(current))
+                : projectReads.Count == 1 ? Task.FromResult(Summary(original)) : oldSummary.Task;
+        }
+
+        Task<AgentExecutionResult?> ReadDetailAsync(Guid executionId)
+        {
+            detailReads.Add(executionId);
+            return executionId == original.Id ? oldDetail.Task : Task.FromResult<AgentExecutionResult?>(current);
+        }
+    }
+
+    private static Task ClickAsync(WorkItemEditorTestRenderer renderer, string text)
+    {
+        var button = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text);
+        return renderer.DispatchAsync(button, "onclick", new MouseEventArgs());
+    }
+
+    private static string RenderedText(WorkItemEditorTestRenderer renderer)
+        => string.Join(" ", renderer.Elements().Select(element => element.Text));
+
+    private static AgentExecutionDashboardResult Summary(AgentExecutionResult execution)
+        => new(execution.ProjectId, new Dictionary<AgentExecutionStatus, int> { [execution.Status] = 1 }, 0, 0, 0, [execution]);
+
+    private static AgentExecutionResult CreateExecution(string projectId, string repository)
+    {
+        var id = Guid.NewGuid();
+        var workItem = Guid.NewGuid();
+        var package = new AgentExecutionPackage("fixture", id, workItem, projectId, repository, "Execution fixture",
+            [], [], [], [], [], "fixture-agent", [], "fixture", null);
+        var now = DateTimeOffset.UnixEpoch;
+        return new(id, workItem, null, projectId, repository, "fixture-agent", AgentExecutionStatus.Completed,
+            0, 1, 1, "fixture-worker", 1, null, string.Empty, "{}", new string('a', 64), package, now, now, now, now);
+    }
+
+    private sealed class ExecutionTestNavigation : NavigationManager
+    {
+        public ExecutionTestNavigation() => Initialize("https://context-hub.example.test/", "https://context-hub.example.test/agent-executions");
     }
 }
