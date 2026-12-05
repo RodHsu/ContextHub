@@ -63,6 +63,7 @@ External source refresh is an explicit provider boundary. The current service re
 ## Operations
 
 - Rebuild with `POST /api/skills/reindex`; activate a validated retired generation with `POST /api/skills/search-generations/{generationId}/activate`. Activation rejects incomplete document sets.
+- For an operator-confirmed switch, use `POST /api/skills/reindex/conditional` or `POST /api/skills/search-generations/{generationId}/activate/conditional`. Send `expectedActive` with the current `generationId` and `activatedAt` from the search-generation list. Set both members to `null` when the tenant has no active generation. The server checks the expectation under the activation lock and returns `409` with code `skill-search-generation-conflict` if the active generation has changed. Refresh the generations and repeat the confirmation after a conflict.
 - Use `FullRebuild=false` only when the active generation has the same search profile and embedding model/version. Application restart preserves generation and idempotency receipts in PostgreSQL; repeated activation, indexing, search, feedback, selection, materialization, invocation, and reconciliation operations use transaction locks and exact replay receipts.
 - Compare immutable releases through `GET /api/skills/{skillId}/versions/diff`; inspect zero-filled quality trends through `GET /api/skills/analytics/trend`.
 - Aggregate and retain telemetry with `POST /api/skills/analytics/reconcile`. Use a durable unique idempotency key per scheduled reconciliation run.
