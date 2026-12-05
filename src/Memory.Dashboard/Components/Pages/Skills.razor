@@ -1,5 +1,6 @@
 @page "/skills"
 @implements IDisposable
+@using System.Net
 @using System.Text.Json
 @inject IContextHubApiClient ApiClient
 @inject AuthenticationStateProvider AuthenticationState
@@ -8,8 +9,8 @@
 
 <PageViewport Title="Agent Skills" Subtitle="可攜式 Registry、不可變版本、搜尋 generation、執行品質與 metadata governance。" BodyClass="page-viewport-body skills-page-body">
     <Actions>
-        <div class="page-actions-secondary"><button class="ghost-button" @onclick="ReconcileAsync" disabled="@_loading">彙總 Telemetry</button><button class="ghost-button" @onclick="ReindexAsync" disabled="@_loading">Shadow Reindex</button></div>
-        <div class="page-actions-primary"><button class="primary-button" @onclick="LoadAsync" disabled="@_loading">重新整理</button></div>
+        <div class="page-actions-secondary"><button class="ghost-button" @onclick="ReconcileAsync" disabled="@_loading">彙總 Telemetry</button><button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(null)" disabled="@IndexSwitchBusy">重建並啟用索引</button></div>
+        <div class="page-actions-primary"><button class="primary-button" @onclick="LoadAsync" disabled="@IndexSwitchBusy">重新整理</button></div>
     </Actions>
     <ChildContent>
         <DomainSurfaceNav Title="Agents"
@@ -43,9 +44,39 @@
         <section class="panel">
             <div class="panel-heading-row"><div><div class="panel-title">Search index generations</div><div class="panel-heading-meta">Shadow build 通過 count/benchmark 後才 atomic switch；Retired/RolledBack generation 可人工回復。</div></div></div>
             <div class="table-scroll"><table class="data-table"><thead><tr><th>Profile / Model</th><th>Status</th><th>Documents</th><th>Threshold</th><th>Activated</th><th></th></tr></thead><tbody>
-                @foreach (var generation in _generations) { <tr><td>@generation.SearchProfileVersion<br/><span class="muted">@generation.EmbeddingModelId / @generation.EmbeddingModelVersion</span></td><td><span class="status-badge @StatusClass(generation.Status)">@generation.Status</span></td><td>@generation.IndexedVersionCount</td><td>@generation.Threshold</td><td>@generation.ActivatedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td><td>@if (generation.Status is SkillSearchGenerationStatus.Retired or SkillSearchGenerationStatus.RolledBack) { <button class="ghost-button" @onclick="() => ActivateGenerationAsync(generation.GenerationId)">Rollback</button> }</td></tr> }
+                @foreach (var generation in _generations) { <tr><td>@generation.SearchProfileVersion<br/><span class="muted">@generation.EmbeddingModelId / @generation.EmbeddingModelVersion</span></td><td><span class="status-badge @StatusClass(generation.Status)">@generation.Status</span></td><td>@generation.IndexedVersionCount</td><td>@generation.Threshold</td><td>@generation.ActivatedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td><td>@if (CanRestoreGeneration(generation)) { <button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(generation)" disabled="@IndexSwitchBusy">回復此索引</button> }</td></tr> }
                 @if (_generations.Count == 0) { <tr><td colspan="6">尚無 index generation。</td></tr> }
             </tbody></table></div>
+            @if (_indexSwitch is { } change)
+            {
+                <section class="subpanel" aria-labelledby="skill-index-switch-heading">
+                    <h2 class="subpanel-title" id="skill-index-switch-heading">@(change.Rebuild is null ? "確認回復索引" : "確認重建並啟用索引")</h2>
+                    <dl class="definition-grid">
+                        <div><dt>目前啟用的索引</dt><dd>@IndexDescription(change.Current)</dd></div>
+                        <div><dt>目標索引</dt><dd>@(change.Rebuild is { } rebuild ? $"新索引 · {rebuild.SearchProfileVersion} · {rebuild.EmbeddingModelId}/{rebuild.EmbeddingModelVersion} · 門檻 {rebuild.Threshold}" : IndexDescription(change.Target))</dd></div>
+                    </dl>
+                    <p>伺服器驗證通過後，目標索引會取代目前登入租戶用於 Skills 搜尋的啟用索引。此操作需要伺服器確認 Admin 角色或 <code>skills:reindex</code> 權限。</p>
+                    @if (_indexCanConfirm)
+                    {
+                        <form method="post" @onsubmit="ConfirmIndexSwitchAsync" @onsubmit:preventDefault="true">
+                            @if (change.Target is not null)
+                            {
+                                <label for="skill-index-switch-reason">回復理由</label>
+                                <textarea id="skill-index-switch-reason" required maxlength="500" rows="2" @bind="_indexReason"></textarea>
+                            }
+                            <div class="detail-actions">
+                                <button type="submit" class="primary-button" disabled="@IndexSwitchBusy">確認切換索引</button>
+                                <button type="button" class="ghost-button" @onclick="ClearIndexSwitch">取消</button>
+                            </div>
+                        </form>
+                    }
+                    else if (_indexRequest is null)
+                    {
+                        <button type="button" class="ghost-button" @onclick="ClearIndexSwitch">關閉</button>
+                    }
+                </section>
+            }
+            <p role="status" data-skill-index-status>@_indexStatus</p>
         </section>
 
         <section class="panel">
@@ -154,6 +185,12 @@
     private Guid? _selectedSkillId;
     private Guid? _publishVersionId;
     private SkillVersionChangePanel.ChangeSnapshot? _versionChange;
+    private IndexSwitchPreview? _indexSwitch;
+    private CancellationTokenSource? _indexRequest;
+    private string _indexStatus = string.Empty;
+    private string _indexReason = string.Empty;
+    private bool _indexCanConfirm;
+    private long _indexReadGeneration;
     private long _sourceObservationGeneration;
     private long _registryReadGeneration;
     private Guid? _importedSelection;
@@ -168,6 +205,7 @@
     private SkillBindingMode _bindingMode = SkillBindingMode.Recommended;
     private string _bindingScopeValue = "ContextHub", _bindingVersionConstraint = "*", _observedRevision = string.Empty, _observedHash = string.Empty;
     private bool _sourceAvailable = true, _signatureVerified;
+    private bool IndexSwitchBusy => _loading || _indexRequest is not null;
     private SkillSummaryResult? SelectedSkill => _skills.FirstOrDefault(x => x.Id == _selectedSkillId);
     private SkillVersionSummaryResult? PublishTarget => SelectedSkill?.Versions.FirstOrDefault(version =>
         version.Id == _publishVersionId && version.Status == SkillLifecycleStatus.Draft);
@@ -186,6 +224,8 @@
     {
         _loading = true;
         ClosePublish();
+        ClearIndexSwitch();
+        var indexReadGeneration = ++_indexReadGeneration;
         _error = _notice = string.Empty;
         _canonicalTagsRefreshGeneration++;
         ClearSourceObservations();
@@ -200,7 +240,8 @@
             }
             _trend = await ApiClient.GetSkillAnalyticsTrendAsync(null, 90, CancellationToken.None);
             _governance = await ApiClient.GetSkillGovernanceAsync(CancellationToken.None);
-            _generations = await ApiClient.GetSkillSearchGenerationsAsync(CancellationToken.None);
+            var generations = await ApiClient.GetSkillSearchGenerationsAsync(CancellationToken.None);
+            if (indexReadGeneration == _indexReadGeneration) _generations = generations;
             _resolutions = await ApiClient.GetSkillResolutionsAsync(null, 50, CancellationToken.None);
             if (SelectedSkill is { } selected)
             {
@@ -223,6 +264,7 @@
         _importedSelection = imported ? id : null;
         ClosePublish();
         CloseVersionChange();
+        ClearIndexSwitch();
         _exportJson = string.Empty;
         _versionDiff = null;
         return LoadSourceObservationsAsync(id);
@@ -303,6 +345,9 @@
         => _ = InvokeAsync(() =>
         {
             if (_disposed) return;
+            _indexReadGeneration++;
+            _generations = [];
+            ClearIndexSwitch();
             _registryReadGeneration++;
             CancelImportRegistryRead();
             CloseVersionChange();
@@ -326,6 +371,7 @@
     {
         _disposed = true;
         AuthenticationState.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        ClearIndexSwitch();
         CancelImportRegistryRead();
     }
 
@@ -398,8 +444,154 @@
     });
     private async Task CompareWithPreviousAsync(SkillSummaryResult skill, SkillVersionSummaryResult version) => await RunAsync(async () => { var ordered = skill.Versions.ToList(); var index = ordered.FindIndex(item => item.Id == version.Id); var previous = index >= 0 && index + 1 < ordered.Count ? ordered[index + 1] : ordered.First(item => item.Id != version.Id); _versionDiff = await ApiClient.DiffSkillVersionsAsync(skill.Id, previous.Id, version.Id, CancellationToken.None); });
     private async Task ObserveSourceAsync(SkillSummaryResult skill) => await RunAsync(async () => { var source = skill.Versions.FirstOrDefault()?.SourceRef ?? "repository:skill"; await ApiClient.RecordSkillSourceObservationAsync(new(skill.Id, source, _observedRevision, _observedHash, _sourceAvailable, _signatureVerified, false, "dashboard:manual-refresh", $"dashboard-source-{Guid.NewGuid():N}"), CancellationToken.None); await LoadSourceObservationsAsync(skill.Id); });
-    private async Task ReindexAsync() => await RunAsync(async () => { await ApiClient.ReindexSkillsAsync(new("skill-search-v1", "context-hub-default", "1", 0.35m, true, true, $"dashboard-reindex-{Guid.NewGuid():N}"), CancellationToken.None); await LoadAsync(); });
-    private async Task ActivateGenerationAsync(Guid id) => await RunAsync(async () => { await ApiClient.ActivateSkillSearchGenerationAsync(new(id, "Dashboard operator rollback", $"dashboard-activate-{Guid.NewGuid():N}"), CancellationToken.None); await LoadAsync(); });
+    private sealed record IndexSwitchPreview(DashboardExportAccount Account, SkillSearchGenerationResult? Current,
+        SkillSearchGenerationResult? Target, SkillReindexRequest? Rebuild, string RequestId);
+
+    private static bool CanRestoreGeneration(SkillSearchGenerationResult generation)
+        => generation.Status is SkillSearchGenerationStatus.Retired or SkillSearchGenerationStatus.RolledBack;
+
+    private static string IndexDescription(SkillSearchGenerationResult? generation)
+        => generation is null
+            ? "未啟用索引"
+            : $"{generation.GenerationId:D} · {generation.SearchProfileVersion} · {generation.EmbeddingModelId}/{generation.EmbeddingModelVersion} · 門檻 {generation.Threshold}";
+
+    private async Task PrepareIndexSwitchAsync(SkillSearchGenerationResult? target)
+    {
+        if (_disposed || IndexSwitchBusy) return;
+        ClearIndexSwitch();
+        await RunIndexRequestAsync(async request =>
+        {
+            var account = await DashboardExportAccount.RequireAsync(AuthenticationState);
+            var generations = await ReadIndexGenerationsAsync(account, request.Token);
+            if (!IsCurrentIndexRequest(request)) return;
+            _generations = generations;
+            if (target is not null && (!CanRestoreGeneration(target) || !generations.Contains(target)))
+            {
+                _indexStatus = "目標索引已變更。請重新選取。";
+                return;
+            }
+
+            var requestId = $"dashboard-skill-index-{Guid.NewGuid():N}";
+            var rebuild = target is null ? new SkillReindexRequest("skill-search-v1", "context-hub-default", "1", 0.35m,
+                FullRebuild: true, Activate: true, IdempotencyKey: requestId) : null;
+            _indexSwitch = new(account, ActiveGeneration(generations), target, rebuild, requestId);
+            _indexCanConfirm = true;
+        });
+    }
+
+    private async Task ConfirmIndexSwitchAsync()
+    {
+        if (_disposed || IndexSwitchBusy || !_indexCanConfirm || _indexSwitch is not { } change) return;
+        var reason = _indexReason.Trim();
+        if (change.Target is not null && reason.Length is < 1 or > 500)
+        {
+            _indexStatus = "請填寫回復理由（最多 500 字）。";
+            return;
+        }
+
+        _indexCanConfirm = false;
+        _indexStatus = "正在核對並切換索引。";
+        await RunIndexRequestAsync(async request =>
+        {
+            var account = change.Account;
+            var token = request.Token;
+            var before = await ReadIndexGenerationsAsync(account, token);
+            if (!IsCurrentIndexRequest(request)) return;
+            _generations = before;
+            if (change.Current != ActiveGeneration(before) || (change.Target is { } target && !before.Contains(target)))
+            {
+                _indexStatus = "啟用狀態或目標索引已變更。請重新準備操作。";
+                return;
+            }
+
+            var targetId = change.Target?.GenerationId;
+            try
+            {
+                var receipt = change.Rebuild is { } rebuild
+                    ? await ApiClient.ReindexSkillsAsync(rebuild, account, token)
+                    : await ApiClient.ActivateSkillSearchGenerationAsync(new(change.Target!.GenerationId, reason, change.RequestId), account, token);
+                if (change.Rebuild is not null && receipt.Activated && receipt.Status == SkillSearchGenerationStatus.Active &&
+                    receipt.GenerationId != Guid.Empty && receipt.GenerationId != change.Current?.GenerationId)
+                {
+                    targetId = receipt.GenerationId;
+                }
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode is not { } statusCode || (int)statusCode >= 500)
+            {
+                // The operation may have committed. Do not resubmit it when its response is missing.
+            }
+            catch (JsonException)
+            {
+                // A response that cannot be decoded is not proof that the write failed.
+            }
+
+            var observed = await ReadIndexGenerationsAsync(account, token);
+            if (!IsCurrentIndexRequest(request)) return;
+            _generations = observed;
+            var active = ActiveGeneration(observed);
+            _indexStatus = targetId is { } id && active is { } generation && generation.GenerationId == id &&
+                (change.Rebuild is not { } expected ||
+                    (generation.SearchProfileVersion == expected.SearchProfileVersion &&
+                     generation.EmbeddingModelId == expected.EmbeddingModelId &&
+                     generation.EmbeddingModelVersion == expected.EmbeddingModelVersion && generation.Threshold == expected.Threshold))
+                ? $"已讀回啟用索引 {id:D}。"
+                : "目前無法確認索引切換結果。請重新整理查閱目前啟用的索引。";
+        });
+    }
+
+    private static SkillSearchGenerationResult? ActiveGeneration(IReadOnlyList<SkillSearchGenerationResult> generations)
+        => generations.SingleOrDefault(item => item.Status == SkillSearchGenerationStatus.Active);
+
+    private async Task<IReadOnlyList<SkillSearchGenerationResult>> ReadIndexGenerationsAsync(DashboardExportAccount account, CancellationToken token)
+    {
+        await account.EnsureCurrentAsync(AuthenticationState);
+        token.ThrowIfCancellationRequested();
+        var generations = await ApiClient.GetSkillSearchGenerationsAsync(account, token);
+        await account.EnsureCurrentAsync(AuthenticationState);
+        return generations;
+    }
+
+    private bool IsCurrentIndexRequest(CancellationTokenSource request)
+        => !_disposed && !request.IsCancellationRequested && ReferenceEquals(_indexRequest, request);
+
+    private async Task RunIndexRequestAsync(Func<CancellationTokenSource, Task> action)
+    {
+        using var request = new CancellationTokenSource();
+        _indexRequest = request;
+        _indexReadGeneration++;
+        try
+        {
+            await action(request);
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or
+            HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
+        {
+            if (IsCurrentIndexRequest(request)) _indexStatus = "目前帳號無權執行這項索引操作。";
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Conflict or HttpStatusCode.NotFound)
+        {
+            if (IsCurrentIndexRequest(request)) _indexStatus = "索引操作未通過伺服器檢查。請重新整理並核對目標。";
+        }
+        catch (Exception)
+        {
+            if (IsCurrentIndexRequest(request)) _indexStatus = "目前無法確認索引狀態。請重新整理後再查閱。";
+        }
+        finally
+        {
+            if (ReferenceEquals(_indexRequest, request)) _indexRequest = null;
+        }
+    }
+
+    private void ClearIndexSwitch()
+    {
+        var request = _indexRequest;
+        _indexRequest = null;
+        request?.Cancel();
+        _indexSwitch = null;
+        _indexCanConfirm = false;
+        _indexReason = _indexStatus = string.Empty;
+    }
     private async Task ReconcileAsync() => await RunAsync(async () => { await ApiClient.ReconcileSkillTelemetryAsync(new(90, 1095, $"dashboard-reconcile-{Guid.NewGuid():N}"), CancellationToken.None); await LoadAsync(); });
     private async Task RunAsync(Func<Task> action) { _loading = true; _error = _notice = string.Empty; try { await action(); } catch (Exception ex) { _error = ex.Message; } finally { _loading = false; } }
     private static string ShortHash(string value) => string.IsNullOrWhiteSpace(value) ? "-" : value[..Math.Min(12, value.Length)];
