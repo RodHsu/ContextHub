@@ -75,6 +75,22 @@ public sealed class ManagedFileSecurityTests
         FileSecurityPolicy.Classify([], scannerAvailable: true, parserSupported: false).Should().Be(FileClassification.Restricted);
     }
 
+    [Theory]
+    [InlineData(SecurityFindingCategory.Malware)]
+    [InlineData(SecurityFindingCategory.ArchiveBomb)]
+    [InlineData(SecurityFindingCategory.EmbeddedPayload)]
+    [InlineData(SecurityFindingCategory.ScanFailure)]
+    public void Confirmed_critical_findings_require_quarantine_when_parsing_is_unsupported(SecurityFindingCategory category)
+    {
+        var finding = new FileSecurityFindingDraft("synthetic-rule", category, SecurityFindingSeverity.Critical,
+            1m, "synthetic-scanner", new string('a', 64), "Synthetic critical finding");
+
+        FileSecurityPolicy.Classify([finding], scannerAvailable: true, parserSupported: false)
+            .Should().Be(FileClassification.Quarantined);
+        FileSecurityPolicy.Classify([finding], scannerAvailable: false, parserSupported: false)
+            .Should().Be(FileClassification.Restricted);
+    }
+
     [Fact]
     public void Sensitive_auto_share_is_disabled_and_restricted_processing_requires_controlled_authority()
     {

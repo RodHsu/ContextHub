@@ -1471,8 +1471,8 @@ public static class FileSecurityPolicy
     public static FileClassification Classify(IReadOnlyList<FileSecurityFindingDraft> findings, bool scannerAvailable = true, bool parserSupported = true)
     {
         if (!scannerAvailable) return FileClassification.Restricted;
-        if (!parserSupported) return FileClassification.Restricted;
         if (findings.Any(x => x.Severity == SecurityFindingSeverity.Critical && x.Category is SecurityFindingCategory.Malware or SecurityFindingCategory.ArchiveBomb or SecurityFindingCategory.EmbeddedPayload or SecurityFindingCategory.ScanFailure)) return FileClassification.Quarantined;
+        if (!parserSupported) return FileClassification.Restricted;
         if (findings.Any(x => x.Category is SecurityFindingCategory.PrivateKey or SecurityFindingCategory.Token or SecurityFindingCategory.CredentialSecret)) return FileClassification.Restricted;
         if (findings.Any(x => x.Category == SecurityFindingCategory.Pii && x.Severity >= SecurityFindingSeverity.High)) return FileClassification.Restricted;
         if (findings.Any(x => x.Severity >= SecurityFindingSeverity.High && x.Category is SecurityFindingCategory.Executable or SecurityFindingCategory.ContentTypeMismatch or SecurityFindingCategory.PolicyViolation)) return FileClassification.Restricted;

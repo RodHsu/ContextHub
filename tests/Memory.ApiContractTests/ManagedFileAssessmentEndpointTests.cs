@@ -29,6 +29,7 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
         Guid scannerUnavailable;
         Guid parserUnsupported;
         Guid parserUnsupportedWithoutFindings;
+        Guid parserUnsupportedWithCriticalFinding;
         Guid forbidden;
         Guid deletedAsset;
         Guid deletedVersion;
@@ -61,6 +62,7 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
             scannerUnavailable = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
             parserUnsupported = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
             parserUnsupportedWithoutFindings = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
+            parserUnsupportedWithCriticalFinding = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
             forbidden = await SeedVersionAsync(db, actor, now, otherProject, FileAssetState.Active, FileVersionLifecycle.IntegrityVerified);
             deletedAsset = await SeedVersionAsync(db, actor, now, project, FileAssetState.LogicalDeleted, FileVersionLifecycle.IntegrityVerified);
             deletedVersion = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.LogicalDeleted);
@@ -257,6 +259,31 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
             !version.SearchProjectionAllowed && !version.EmbeddingAllowed);
 
         var cleanReport = report with { Findings = [], ExpectedClassificationRevision = 2 };
+        var critical = original with
+        {
+            ScannerRuleId = "synthetic-critical-rule",
+            Category = SecurityFindingCategory.Malware,
+            Severity = SecurityFindingSeverity.Critical,
+            RedactedEvidence = "Synthetic critical finding"
+        };
+        using var criticalWithoutParser = await client.PostAsJsonAsync(AssessmentPath(parserUnsupportedWithCriticalFinding),
+            report with { ParserSupported = false, Findings = [critical], ExpectedClassificationRevision = 1 });
+        criticalWithoutParser.StatusCode.Should().Be(HttpStatusCode.OK);
+        var quarantined = await readback.FileVersions.AsNoTracking()
+            .SingleAsync(version => version.Id == parserUnsupportedWithCriticalFinding);
+        quarantined.Classification.Should().Be(FileClassification.Quarantined);
+        quarantined.Lifecycle.Should().Be(FileVersionLifecycle.Quarantined);
+        quarantined.ClassificationRevision.Should().Be(2);
+        quarantined.NeedsRescan.Should().BeTrue();
+        quarantined.SearchProjectionAllowed.Should().BeFalse();
+        quarantined.EmbeddingAllowed.Should().BeFalse();
+        await AssertProblemAsync(parserUnsupportedWithCriticalFinding, cleanReport,
+            HttpStatusCode.Conflict, "FileSecurityAssessmentConflict");
+        (await readback.FileSecurityFindings.AsNoTracking()
+            .Where(row => row.FileVersionId == parserUnsupportedWithCriticalFinding).ToArrayAsync())
+            .Should().HaveCount(2).And.ContainSingle(row => row.ScannerRuleId == critical.ScannerRuleId &&
+                row.Severity == SecurityFindingSeverity.Critical && row.Disposition == SecurityFindingDisposition.Confirmed);
+
         await AssertProblemAsync(scannerUnavailable, cleanReport with { ExpectedClassificationRevision = null },
             HttpStatusCode.Conflict, "FileClassificationConflict");
         await AssertProblemAsync(parserUnsupported, cleanReport,
