@@ -7,6 +7,7 @@ using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Components.Pages;
 using Memory.Dashboard.Services;
+using Memory.Domain;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
@@ -25,6 +26,42 @@ public sealed class OperationsAssessmentPanelTests
     private const string Primary = "ContextHub";
     private const string Secondary = "dashboard-test-secondary";
     private static readonly DateTimeOffset EndUtc = new(2026, 12, 3, 8, 0, 0, TimeSpan.Zero);
+
+    [Theory]
+    [InlineData(PlatformBackgroundRunStatus.Pending, false, true, 0, "In progress")]
+    [InlineData(PlatformBackgroundRunStatus.Running, false, true, 0, "In progress")]
+    [InlineData(PlatformBackgroundRunStatus.RetryScheduled, false, true, 1, "Retry scheduled")]
+    [InlineData(PlatformBackgroundRunStatus.Cancelled, false, true, 0, "Incomplete")]
+    [InlineData(PlatformBackgroundRunStatus.Completed, false, true, 0, "Incomplete")]
+    [InlineData(PlatformBackgroundRunStatus.Completed, true, false, 0, "Unverified")]
+    [InlineData(PlatformBackgroundRunStatus.Completed, true, true, 0, "Healthy")]
+    [InlineData(PlatformBackgroundRunStatus.Completed, true, true, 1, "Attention")]
+    [InlineData(PlatformBackgroundRunStatus.DeadLetter, false, true, 0, "Attention")]
+    public async Task Operations_summarizes_both_run_modes_using_actual_completion_evidence(
+        PlatformBackgroundRunStatus status, bool coverageComplete, bool authoritative, long failed, string summary)
+    {
+        var run = new DashboardBackgroundRunResult(Guid.NewGuid(), Primary, "activity-v1", PlatformBackgroundMode.Incremental, status,
+            Generation: 1, AuthoritySequenceBoundary: 18, Cursor: coverageComplete ? 18 : 10, Expected: 18,
+            Scanned: coverageComplete ? 18 : 10, CoverageComplete: coverageComplete, Stale: 0, Drift: 0, Repaired: 0,
+            Rebuilt: 0, Failed: failed, Attempt: 1, MaxAttempts: 3, UpdatedAtUtc: EndUtc,
+            CompletedAtUtc: status == PlatformBackgroundRunStatus.Completed ? EndUtc : null, FailureCode: string.Empty,
+            IsAuthoritative: authoritative);
+        var api = new OperationsApi
+        {
+            ProjectOperations = response => response with
+            {
+                IncrementalRuns = [run],
+                FullReconciliationRuns = [run with { Mode = PlatformBackgroundMode.Full }]
+            }
+        };
+        using var services = Services(api.Client);
+        await using var renderer = Renderer(services);
+
+        await renderer.MountAsync<Operations>();
+
+        var cards = renderer.Elements().Where(element => Equals(element.Attribute("class"), "panel operations-path-card"));
+        cards.Should().HaveCount(2).And.OnlyContain(card => card.Text.Contains(summary, StringComparison.Ordinal));
+    }
 
     [Theory]
     [InlineData(false, "部分已有提交事件的範圍尚未讀到投影。")]
