@@ -1,4 +1,4 @@
-name: Verify bounded file scan policy reconciliation
+name: Verify governance review SQL filtering
 
 on:
   push:
@@ -8,48 +8,54 @@ permissions:
   contents: read
 
 jobs:
-  reconciliation:
+  governance:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 2921be66375027450c68599460166cadb19309f3
+          ref: be0a45cf8cd4b0656f1b59dbaa84e73f62f42c63
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Verify exact source and Linux test dependencies
         run: |
-          test "$(git rev-parse HEAD^{tree})" = fa2f84cb909a2968a336a607e6435e209256bf12
+          test "$(git rev-parse HEAD^{tree})" = 40b2584d550fd007dcb239a93bbd287f4adaf443
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           test "$(docker info --format '{{.OSType}}')" = linux
           docker pull --quiet pgvector/pgvector:pg17
           docker pull --quiet redis:7.4-alpine
-      - name: Verify scan policy and adjacent storage reconciliations
+          docker pull --quiet nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
+      - name: Verify governance exceptions in PostgreSQL
         run: |
           dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj \
-            --filter 'FullyQualifiedName~ManagedFileScanPolicyDriftTests|FullyQualifiedName~ManagedStorageReconciliationTests' \
-            --logger 'trx;LogFileName=scan-policy-linux.trx' --results-directory test-results
+            --filter 'FullyQualifiedName~GovernanceExceptionObservabilityTests' \
+            --logger 'trx;LogFileName=governance-review-linux.trx' --results-directory test-results
+      - name: Verify the full Gateway protocol and authorization suite
+        run: |
+          dotnet test tests/Memory.ChatGptGatewayTests/Memory.ChatGptGatewayTests.csproj \
+            --logger 'trx;LogFileName=governance-gateway-linux.trx' --results-directory test-results
       - name: Verify full solution formatting
         run: dotnet format ContextHub.slnx --verify-no-changes
-      - name: Verify scan policy fixture and integration outcomes
+      - name: Verify governance and Gateway cases executed
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
-          report = ET.parse("test-results/scan-policy-linux.trx")
+          report = ET.parse("test-results/governance-review-linux.trx")
           rows = report.findall(".//{*}UnitTestResult")
-          focused = [row for row in rows if "ManagedFileScanPolicyDriftTests" in row.get("testName", "")]
-          if not focused or len(rows) <= len(focused) or any(row.get("outcome") != "Passed" for row in rows):
-              raise SystemExit("The PostgreSQL scan policy or its adjacent tests did not execute successfully")
-          print(f"Integration tests passed: {len(rows)}, including {len(focused)} scan policy cases")
+          focused = [row for row in rows if "Knowledge_review_filters_insights_before_postgres_pagination" in row.get("testName", "")]
+          gateway = ET.parse("test-results/governance-gateway-linux.trx").findall(".//{*}UnitTestResult")
+          if len(focused) != 1 or len(gateway) != 164 or any(row.get("outcome") != "Passed" for row in rows + gateway):
+              raise SystemExit("The reviewed PostgreSQL or Gateway cases did not execute successfully")
+          print(f"PostgreSQL cases passed: {len(rows)}; Gateway cases passed: {len(gateway)}")
           PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: managed-scan-policy-budget-linux
+          name: governance-review-insight-filter-linux
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
