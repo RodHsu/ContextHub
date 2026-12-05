@@ -1377,6 +1377,10 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
         }
 
         string refreshToken;
+        string accessToken;
+        Guid workItemId;
+        long originalRevision;
+        var rpcId = 0;
         await using (var secondFactory = new ChatGptGatewayApplicationFactory(
             environment.PostgresConnectionString,
             environment.RedisConnectionString,
@@ -1395,8 +1399,23 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
                     ["resource"] = PublicMcpUrl
                 }));
             tokenResponse.StatusCode.Should().Be(System.Net.HttpStatusCode.OK);
-            refreshToken = (await tokenResponse.Content.ReadFromJsonAsync<JsonElement>())
-                .GetProperty("refresh_token").GetString()!;
+            var tokens = await tokenResponse.Content.ReadFromJsonAsync<JsonElement>();
+            refreshToken = tokens.GetProperty("refresh_token").GetString()!;
+            accessToken = tokens.GetProperty("access_token").GetString()!;
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+            var created = ExtractToolJson(await SendMcpAsync(client, null, ++rpcId, "tools/call",
+                new
+                {
+                    name = "project_work_item_create",
+                    arguments = new
+                    {
+                        request = JsonSerializer.SerializeToElement(
+                            new ProjectWorkItemCreateRequest(ProjectId, "Synthetic OAuth continuity"), JsonSerializerOptions.Web)
+                    }
+                }));
+            workItemId = created.GetProperty("id").GetGuid();
+            originalRevision = created.GetProperty("revision").GetInt64();
+            await AssertWorkItemAsync(client);
         }
 
         await using (var redis = await ConnectionMultiplexer.ConnectAsync(environment.RedisConnectionString))
@@ -1411,6 +1430,8 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
             environment.RedisConnectionString,
             selfHostedOAuth: true);
         using var refreshClient = thirdFactory.CreateClient();
+        refreshClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        await AssertWorkItemAsync(refreshClient);
         using var refreshResponse = await refreshClient.PostAsync(
             "/oauth/chat/token",
             new FormUrlEncodedContent(new Dictionary<string, string>
@@ -1420,6 +1441,18 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
                 ["client_id"] = clientId
             }));
         refreshResponse.StatusCode.Should().Be(System.Net.HttpStatusCode.OK);
+        var refreshed = await refreshResponse.Content.ReadFromJsonAsync<JsonElement>();
+        refreshClient.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", refreshed.GetProperty("access_token").GetString());
+        await AssertWorkItemAsync(refreshClient);
+
+        async Task AssertWorkItemAsync(HttpClient client)
+        {
+            var item = ExtractToolJson(await SendMcpAsync(client, null, ++rpcId, "tools/call",
+                new { name = "project_work_item_get", arguments = new { projectId = ProjectId, workItemId } }));
+            item.GetProperty("id").GetGuid().Should().Be(workItemId);
+            item.GetProperty("revision").GetInt64().Should().Be(originalRevision);
+        }
     }
 
     [DockerRequiredFact]
