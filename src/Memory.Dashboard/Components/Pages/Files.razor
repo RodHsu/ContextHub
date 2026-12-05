@@ -649,12 +649,17 @@
         _projectContextUnavailable = false;
         try
         {
-            var account = await DashboardExportAccount.RequireAsync(Authentication);
+            var user = (await Authentication.GetAuthenticationStateAsync()).User;
+            var legacyAdmin = user.Identity?.IsAuthenticated == true && user.IsInRole(TenantUserRole.Owner.ToString()) &&
+                !user.HasClaim(claim => claim.Type is "contexthub:tenant_id" or "contexthub:user_id" or DashboardExportAccount.SessionIdClaim);
+            var account = legacyAdmin ? null : DashboardExportAccount.Require(user);
             var settings = await RuntimeSettingsAccessor.GetCurrentAsync(token);
             if (!IsCurrent()) return false;
 
-            var projects = await ApiClient.GetProjectInformationProjectsAsync(false, account, token);
-            await account.EnsureCurrentAsync(Authentication);
+            var projects = account is null
+                ? await ApiClient.GetProjectInformationProjectsAsync(false, token)
+                : await ApiClient.GetProjectInformationProjectsAsync(false, account, token);
+            if (account is not null) await account.EnsureCurrentAsync(Authentication);
             if (!IsCurrent()) return false;
 
             _projectId = settings.Behavior.DefaultProjectId;
