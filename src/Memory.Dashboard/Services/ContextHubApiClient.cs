@@ -44,6 +44,9 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<ManagedFileSecurityFindingsPage?> GetManagedFileSecurityFindingsAsync(string projectId, Guid fileId, Guid versionId,
         long classificationRevision, int limit, int offset, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileSecurityFindingsPage?>(null);
+    Task<ManagedFileParentPage?> GetManagedFileParentsAsync(string projectId, Guid fileId, int limit, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<ManagedFileParentPage?>(null);
     Task<ManagedFileCanonicalTagPage?> GetManagedFileCanonicalTagsAsync(string projectId, Guid fileId, int limit, int offset,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileCanonicalTagPage?>(null);
@@ -496,6 +499,11 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
     public Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, CancellationToken cancellationToken)
         => GetOptionalTelemetryAsync<ManagedFileInventoryResult>(FileMetadataUrl($"/api/files/{fileId:D}", projectId), cancellationToken, preserveFailureStatusCode: true);
+
+    public Task<ManagedFileParentPage?> GetManagedFileParentsAsync(string projectId, Guid fileId, int limit, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<ManagedFileParentPage>(FileMetadataUrl($"/api/files/{fileId:D}/parents", projectId, limit, offset),
+            account, cancellationToken, FailureStatus.Direct);
 
     public async Task<ManagedFileCanonicalTagPage?> GetManagedFileCanonicalTagsAsync(string projectId, Guid fileId, int limit, int offset,
         DashboardExportAccount account, CancellationToken cancellationToken)

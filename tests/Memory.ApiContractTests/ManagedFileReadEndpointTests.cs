@@ -55,6 +55,20 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task Parents_bind_explicit_project_and_visible_page_without_caching()
+    {
+        var file = Guid.NewGuid();
+        var reads = new Reads { Parents = new(file, "ContextHub", 25, 0, false, [Guid.NewGuid()]) };
+        await using var app = await Host(reads);
+        using var client = app.GetTestClient();
+        using var response = await client.GetAsync($"/api/files/{file:D}/parents?projectId=ContextHub");
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        reads.ParentRequest.Should().Be(("ContextHub", file, 25, 0));
+        (await response.Content.ReadFromJsonAsync<ManagedFileParentPage>()).Should().BeEquivalentTo(reads.Parents);
+    }
+
+    [Fact]
     public async Task Security_findings_bind_version_revision_and_default_page()
     {
         var file = Guid.NewGuid();
@@ -271,6 +285,8 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
         public ManagedFileInventoryResult? Result { get; set; }
         public (string?, Guid, int, int) CanonicalRequest { get; private set; }
         public ManagedFileCanonicalTagPage? CanonicalTags { get; set; }
+        public (string?, Guid, int, int) ParentRequest { get; private set; }
+        public ManagedFileParentPage? Parents { get; set; }
         public Task<ManagedFileMetadataPage> ListAsync(string projectId, int limit, int offset, CancellationToken ct)
         { Calls++; if (CancelRead) throw new OperationCanceledException(); PageRequest = (projectId, limit, offset); return Task.FromResult(new ManagedFileMetadataPage([], limit, offset, false)); }
         public Task<ManagedFileMetadataPage> SearchByNameAsync(ManagedFileNameSearchRequest request, CancellationToken ct)
@@ -286,6 +302,8 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
         { Calls++; return Task.FromResult(Result); }
         public Task<ManagedFileMetadataPage?> ListVersionsAsync(string projectId, Guid fileId, int limit, int offset, CancellationToken ct)
         { Calls++; return Task.FromResult<ManagedFileMetadataPage?>(null); }
+        public Task<ManagedFileParentPage?> ListParentsAsync(string? projectId, Guid fileId, int limit, int offset, CancellationToken ct)
+        { Calls++; ParentRequest = (projectId, fileId, limit, offset); return Task.FromResult(Parents); }
         public Task<ManagedFileInventoryResult?> GetVersionAsync(string projectId, Guid fileId, Guid versionId, CancellationToken ct)
         { Calls++; VersionRequest = (projectId, fileId, versionId); return Task.FromResult(Result); }
         public Task<ManagedFileSecurityFindingsPage?> GetSecurityFindingsAsync(string? projectId, Guid fileId, Guid versionId,
@@ -303,6 +321,130 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
 public sealed class ManagedFileDlpSummaryPostgresTests(ContainerTestEnvironment environment)
     : IClassFixture<ContainerTestEnvironment>
 {
+    [DockerRequiredFact]
+    public async Task Parent_lineage_pages_only_active_same_owner_targets_authorized_at_both_ends()
+    {
+        await using var scope = environment.GetFactory().Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var key = Guid.NewGuid().ToString("N");
+        var project = "parents-" + key;
+        var tenant = new Tenant { Slug = project, DisplayName = "Parent lineage fixture" };
+        var foreignTenant = new Tenant { Slug = "foreign-" + key, DisplayName = "Parent lineage foreign fixture" };
+        db.Tenants.AddRange(tenant, foreignTenant);
+        await db.SaveChangesAsync();
+        var owner = new TenantUser { TenantId = tenant.Id, Username = "parent-owner", Role = TenantUserRole.Admin };
+        var otherOwner = new TenantUser { TenantId = tenant.Id, Username = "parent-other-owner" };
+        var foreignOwner = new TenantUser { TenantId = foreignTenant.Id, Username = "parent-foreign-owner" };
+        db.TenantUsers.AddRange(owner, otherOwner, foreignOwner);
+        await db.SaveChangesAsync();
+        var now = DateTimeOffset.UtcNow;
+        var storage = new ManagedObject
+        {
+            TenantId = tenant.Id,
+            OwnerUserId = owner.Id,
+            ProjectId = project,
+            State = ManagedObjectState.Ready,
+            StorageId = key + key,
+            PlaintextLength = 1,
+            ChunkSize = 65536,
+            ChunkCount = 1,
+            KeyId = "fixture",
+            WrappedDek = new byte[32],
+            WrapNonce = new byte[12],
+            WrapTag = new byte[16],
+            CreatedAt = now,
+            UpdatedAt = now,
+            StagedUntil = now
+        };
+        db.ManagedObjects.Add(storage);
+        FileAsset AddFile(TenantUser fileOwner, string name, string? fileProject = null, bool deleted = false)
+        {
+            var asset = new FileAsset
+            {
+                Id = Guid.ParseExact("a" + Guid.NewGuid().ToString("N")[1..], "N"),
+                TenantId = fileOwner.TenantId,
+                OwnerUserId = fileOwner.Id,
+                ProjectId = fileProject ?? project,
+                LogicalFileName = name,
+                NormalizedFileName = name,
+                State = FileAssetState.Active,
+                CreatedByActorId = "lineage-fixture",
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.FileAssets.Add(asset);
+            db.FileVersions.Add(new FileVersion
+            {
+                FileAsset = asset,
+                ManagedObject = storage,
+                VersionNumber = 1,
+                ContentSha256 = new string('a', 64),
+                DeduplicationScopeKey = name,
+                Lifecycle = deleted ? FileVersionLifecycle.LogicalDeleted : FileVersionLifecycle.Ready,
+                Classification = FileClassification.Normal,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+            return asset;
+        }
+
+        var child = AddFile(owner, "child");
+        var denied = AddFile(owner, "denied");
+        var first = AddFile(owner, "first");
+        var second = AddFile(owner, "second");
+        var foreignProject = AddFile(owner, "foreign-project", "other-" + project);
+        var ownerMismatch = AddFile(otherOwner, "foreign-owner");
+        var tenantMismatch = AddFile(foreignOwner, "foreign-tenant");
+        var removed = AddFile(owner, "deleted-version", deleted: true);
+        var slot = 0;
+        void AddEdge(string target, string? edgeProject = null, FileRelationKind kind = FileRelationKind.ParentFile)
+        {
+            db.FileRelations.Add(new FileRelation
+            {
+                Id = Guid.Parse($"{key[..8]}-0000-0000-0000-{++slot:D12}"),
+                FileAsset = child,
+                Kind = kind,
+                TargetProjectId = edgeProject ?? project,
+                TargetId = target,
+                Purpose = "private-fixture",
+                CreatedAt = now
+            });
+        }
+
+        for (var index = 0; index < 103; index++) AddEdge($"invalid:{index}");
+        foreach (var file in new[] { denied, child, foreignProject, ownerMismatch, tenantMismatch, removed })
+            AddEdge(file.Id.ToString("D"));
+        AddEdge(second.Id.ToString("D"), "other-" + project);
+        AddEdge(first.Id.ToString("D"));
+        AddEdge(first.Id.ToString("D").ToUpperInvariant(), project.ToUpperInvariant());
+        AddEdge(second.Id.ToString("D"));
+        AddEdge("opaque-alias", kind: FileRelationKind.Alias);
+        await db.SaveChangesAsync();
+
+        var actor = new SummaryActor(new(tenant.Id, owner.Id, owner.Username, TenantUserRole.Admin, [SecurityScopes.MemoryRead], [project], true));
+        var rights = new MetadataRights(denied.Id);
+        await using var app = await ManagedFileReadEndpointTests.Host(new ManagedFileReadService(db, actor, rights), actor: actor);
+        using var client = app.GetTestClient();
+        string Parents(Guid id, int offset = 0) => $"/api/files/{id:D}/parents?projectId={project.ToUpperInvariant()}&limit=1&offset={offset}";
+        (await client.GetFromJsonAsync<ManagedFileParentPage>(Parents(child.Id)))
+            .Should().BeEquivalentTo(new ManagedFileParentPage(child.Id, project, 1, 0, true, [first.Id]));
+        (await client.GetFromJsonAsync<ManagedFileParentPage>(Parents(child.Id, 1)))
+            .Should().BeEquivalentTo(new ManagedFileParentPage(child.Id, project, 1, 1, false, [second.Id]));
+        (await client.GetFromJsonAsync<ManagedFileParentPage>(Parents(child.Id, 2)))
+            .Should().BeEquivalentTo(new ManagedFileParentPage(child.Id, project, 1, 2, false, []));
+        foreach (var hidden in new[] { denied.Id, tenantMismatch.Id, Guid.NewGuid() })
+        {
+            using var missing = await client.GetAsync(Parents(hidden));
+            missing.StatusCode.Should().Be(HttpStatusCode.NotFound);
+            missing.Headers.CacheControl!.NoStore.Should().BeTrue();
+            (await missing.Content.ReadAsStringAsync()).Should().BeEmpty();
+        }
+        using var defaultProject = await client.GetAsync($"/api/files/{child.Id:D}/parents?projectId=default");
+        defaultProject.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var detail = await client.GetFromJsonAsync<ManagedFileInventoryResult>($"/api/files/{child.Id:D}?projectId={project}");
+        detail!.RelationCount.Should().Be(1);
+    }
+
     [DockerRequiredFact]
     public async Task Name_inventory_search_matches_literal_names_before_authorized_visible_paging()
     {
