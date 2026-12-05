@@ -787,7 +787,8 @@ public sealed class SkillService(
                 scopedVersions.Any(version => version.Id == document.SkillVersionId))
             .ToListAsync(cancellationToken);
         var versionIds = documents.Select(document => document.SkillVersionId).ToArray();
-        var versions = await scopedVersions
+        // Ranking needs the serving version state even if this scope previously read it as a Draft.
+        var versions = await scopedVersions.AsNoTracking()
             .Include(version => version.Skill!)
                 .ThenInclude(skill => skill.Bindings)
             .Where(version => versionIds.Contains(version.Id))
