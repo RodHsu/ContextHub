@@ -14,14 +14,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 5e719be7bf2e2e378a9a91fcfa30bac11d86c2da
+          ref: 063daab685a627350f16573160054db4b77b4b71
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Verify exact code and isolated runtime prerequisites
         run: |
-          test "$(git rev-parse HEAD^{tree})" = ec35b630a7b1f8a3e8a4fe6fc3a6d94964f53e75
+          test "$(git rev-parse HEAD^{tree})" = 90b397afc625c42379e824e12309250a4a19edb8
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -58,14 +58,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 5e719be7bf2e2e378a9a91fcfa30bac11d86c2da
+          ref: 063daab685a627350f16573160054db4b77b4b71
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Verify exact code and isolated runtime prerequisites
         run: |
-          test "$(git rev-parse HEAD^{tree})" = ec35b630a7b1f8a3e8a4fe6fc3a6d94964f53e75
+          test "$(git rev-parse HEAD^{tree})" = 90b397afc625c42379e824e12309250a4a19edb8
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
