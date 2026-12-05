@@ -1,4 +1,4 @@
-name: Verify Dashboard Tag Quality observation windows
+name: Verify Operations projection coverage and Tag Quality windows
 
 on:
   push:
@@ -14,14 +14,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9e868868c2d18a11340e70cbdd8c3d25205fa86a
+          ref: 7adfa93d8a983a17b4b144b85a53525392a5347d
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Verify exact source and browser tools
         run: |
-          test "$(git rev-parse HEAD^{tree})" = fdeb6127af75cdf71e1900ab0c3c7471688caa0d
+          test "$(git rev-parse HEAD^{tree})" = c02653d701af00a964dee4cf850ed96e608e27a1
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -31,17 +31,18 @@ jobs:
       - name: Verify isolated Dashboard behaviors
         run: |
           dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj \
-            --filter 'FullyQualifiedName~CanonicalTagQualityTests|FullyQualifiedName~Project_workspace_should_pass_selected_project_to_quality_panel' \
-            --logger 'trx;LogFileName=dashboard-tag-quality-window.trx' --results-directory test-results
+            --filter 'FullyQualifiedName~CanonicalTagQualityTests|FullyQualifiedName~Project_workspace_should_pass_selected_project_to_quality_panel|FullyQualifiedName~OperationsAssessmentPanelTests|FullyQualifiedName~DashboardOperationsDeskBrowserTests' \
+            --logger 'trx;LogFileName=operations-and-tag-quality-dashboard.trx' --results-directory test-results
       - name: Verify all expected regressions executed
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
-          rows = ET.parse("test-results/dashboard-tag-quality-window.trx").findall(".//{*}UnitTestResult")
+          rows = ET.parse("test-results/operations-and-tag-quality-dashboard.trx").findall(".//{*}UnitTestResult")
           fixtures = {
               "Current_response_with_invalid_window_rows_should_fail_without_publishing_any_rows": 3,
               "Client_should_use_read_only_scoped_quality_window": 3,
-              "Project_workspace_should_pass_selected_project_to_quality_panel": 1,
+              "Project_workspace_should_pass_selected_project_to_quality_panel": 2,
+              "Operations_hides_totals_for_uncovered_or_truncated_projections_and_restores_them_after_refresh": 3,
           }
           if any(row.get("outcome") != "Passed" for row in rows):
               raise SystemExit("A reviewed Dashboard test did not pass")
@@ -55,7 +56,55 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: dashboard-tag-quality-window-linux
+          name: operations-and-tag-quality-dashboard-linux
+          path: test-results/*.trx
+          if-no-files-found: ignore
+          retention-days: 3
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7adfa93d8a983a17b4b144b85a53525392a5347d
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Verify exact source, SDK, and Linux Docker
+        run: |
+          test "$(git rev-parse HEAD^{tree})" = c02653d701af00a964dee4cf850ed96e608e27a1
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          test "$(docker info --format '{{.OSType}}')" = linux
+          docker pull --quiet pgvector/pgvector:pg17
+          docker pull --quiet redis:7.4-alpine
+      - name: Verify first projection failure, recovery, and scope in PostgreSQL
+        run: |
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj \
+            --filter 'FullyQualifiedName~PlatformProjectionRecoveryTests|FullyQualifiedName~ProjectionFreshnessAcceptanceTests' \
+            --logger 'trx;LogFileName=operations-projection-postgres.trx' --results-directory test-results
+      - name: Verify expected PostgreSQL cases executed
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          rows = ET.parse("test-results/operations-projection-postgres.trx").findall(".//{*}UnitTestResult")
+          expected = [
+              "Operations_reports_uncovered_authority_after_first_failure_until_the_same_run_recovers",
+              "Operations_marks_coverage_truncated_only_when_the_selected_scope_exceeds_the_projection_page",
+          ]
+          if any(row.get("outcome") != "Passed" for row in rows):
+              raise SystemExit("A reviewed PostgreSQL test did not pass")
+          for case in expected:
+              if sum(case in row.get("testName", "") for row in rows) != 1:
+                  raise SystemExit(f"Missing reviewed case {case}")
+          print(f"PostgreSQL cases passed: {len(rows)}")
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: operations-projection-postgres-linux
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
