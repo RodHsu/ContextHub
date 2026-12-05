@@ -1,4 +1,4 @@
-name: Verify Dashboard transport outage recovery
+name: Verify Files project discovery recovery
 
 on:
   push:
@@ -14,44 +14,40 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 41c86ef7a55553645af1a2f2f44d9cec967c6054
+          ref: 6624730dd24919c344f185154071e4a35a8b8da1
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Verify exact source and prepare isolated browsers
+      - name: Verify exact source and prepare isolated browser
         run: |
-          test "$(git rev-parse HEAD^{tree})" = cf9db7442239d92c3538580251b7c890ff5f6b41
+          test "$(git rev-parse HEAD^{tree})" = 9bae9e488ec0e7a43904eb4a52e01fb18d7184c1
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
-          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
-          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
           browser=$(command -v google-chrome)
           "$browser" --version
           printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
-      - name: Verify native transport recovery and Operations health rendering
+      - name: Verify file metadata and Dashboard browser authority surfaces
         run: |
-          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build \
-            --filter 'FullyQualifiedName~DashboardAuthenticationBrowserTests|FullyQualifiedName~OperationsAssessmentPanelTests' \
-            --logger 'trx;LogFileName=dashboard-transport-outage-linux.trx' --results-directory test-results
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj \
+            --filter 'FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~Wave6B_Domain_Surfaces_Should_Render_Authority_Rights_And_Server_Assurance' \
+            --logger 'trx;LogFileName=files-project-discovery-linux.trx' --results-directory test-results
       - name: Verify every required regression executed
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
-          rows = ET.parse("test-results/dashboard-transport-outage-linux.trx").findall(".//{*}UnitTestResult")
+          rows = ET.parse("test-results/files-project-discovery-linux.trx").findall(".//{*}UnitTestResult")
           required = {
-              "Login_Post_Should_Enter_Interactive_Graph_Without_Aborting_A_Login_Circuit": 2,
-              "Brief_Blazor_Transport_Interruption_Should_Resume_The_Same_Authenticated_Graph": 1,
-              "Extended_Blazor_Transport_Interruption_Should_Retry_Without_Replacing_The_Page": 1,
-              "Dashboard_Restart_With_The_Same_Keys_Should_Keep_The_Existing_Browser_Authenticated": 1,
-              "Operations_summarizes_both_run_modes_using_actual_completion_evidence": 9,
+              "Project_discovery_failure_can_be_retried_on_the_same_files_page": 1,
+              "Late_project_discovery_cannot_replace_the_current_accounts_files_scope": 2,
+              "Wave6B_Domain_Surfaces_Should_Render_Authority_Rights_And_Server_Assurance": 1,
           }
-          if any(x.get("outcome") != "Passed" for x in rows):
+          if any(row.get("outcome") != "Passed" for row in rows):
               raise SystemExit("A Dashboard regression did not pass")
           for case, count in required.items():
-              if sum(case in x.get("testName", "") for x in rows) != count:
-                  raise SystemExit(f"Missing expected case {case}")
+              if sum(case in row.get("testName", "") for row in rows) != count:
+                  raise SystemExit(f"Unexpected case count for {case}")
           print(f"Dashboard cases passed: {len(rows)}")
           PY
       - name: Verify full solution formatting
@@ -59,7 +55,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: dashboard-transport-outage-linux
+          name: files-project-discovery-linux
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
