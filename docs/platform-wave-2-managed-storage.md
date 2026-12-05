@@ -23,7 +23,7 @@ The REST-only binary path is rooted at `/api/transfers`:
 - `POST /api/transfers/{sessionId}/complete` atomically finalizes a complete chunk set.
 - `POST /api/transfers/downloads` creates a range-limited download capability for a ready logical object.
 - `GET /api/transfers/{sessionId}/content?offset=...&length=...` authenticates and streams only the requested logical plaintext range.
-- `DELETE /api/transfers/{sessionId}` revokes a session.
+- `DELETE /api/transfers/{sessionId}` revokes a session for an authenticated caller with `memory:write` and access to the session's tenant, owner scope, and project.
 
 Before a range response begins, a storage outage returns `503 StorageUnavailable`, a missing stored chunk returns `409 ContentMissing`, and verified content corruption returns `409 IntegrityFailure`. Each problem is uncacheable and omits provider details. If any of these failures occurs after bytes have started, the server aborts the stream. The failed range leaves the download receipt and byte accounting untouched.
 
