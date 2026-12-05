@@ -366,8 +366,8 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
                 {
                     var use = page.Locator(".rights-list article").Filter(new() { Has = page.GetByText("secret.use", new() { Exact = true }) });
                     var reveal = page.Locator(".rights-list article").Filter(new() { Has = page.GetByText("secret.reveal", new() { Exact = true }) });
-                    await Assertions.Expect(use.Locator(".status-badge")).ToHaveTextAsync("Allowed");
-                    await Assertions.Expect(reveal.Locator(".status-badge")).ToHaveTextAsync("Denied");
+                    await Assertions.Expect(use.Locator(".status-badge")).ToHaveTextAsync("Foundation 允許");
+                    await Assertions.Expect(reveal.Locator(".status-badge")).ToHaveTextAsync("Foundation 拒絕");
                 }
 
                 var layout = await AnalyzeLayoutAsync(
