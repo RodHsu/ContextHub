@@ -1,4 +1,4 @@
-name: Verify multi-GiB managed file transfers
+name: Verify Windows Skills queue receipt handling
 
 on:
   push:
@@ -8,46 +8,37 @@ permissions:
   contents: read
 
 jobs:
-  storage-transfer:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    env:
-      RUN_MANAGED_STORAGE_LARGE_OBJECT_TESTS: '1'
+  windows-skill-receipt:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 37ff66c6a54ac21d7917769b92185327523493bf
+          ref: c24b83a74ca207d6ca96db5cc9a9096f3437d9ea
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Verify exact candidate and Linux test host
+      - name: Verify exact candidate and Windows test host
         run: |
-          test "$(git rev-parse HEAD^{tree})" = a9bbe559399c99f4ccdc64b56ee6da96b3ad3ad9
-          git rev-parse HEAD HEAD^{tree}
-          test ! -e ../global.json
-          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
-          test "$(dotnet --version)" = 10.0.404
-          test "$(docker info --format '{{.OSType}}')" = linux
-          df -h .
-      - name: Exercise interrupted 2 GiB plus 17 byte upload and exact download digest
-        run: >-
-          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj
-          --filter 'FullyQualifiedName~Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest'
-          --logger 'trx;LogFileName=multigib.trx' --results-directory test-results
-      - name: Verify the fixture really executed
+          if (!$IsWindows -or (git rev-parse 'HEAD^{tree}') -cne 'a9bbe559399c99f4ccdc64b56ee6da96b3ad3ad9') { throw 'Unexpected candidate or OS.' }
+          if (Test-Path -LiteralPath '../global.json') { throw 'Unexpected pre-existing SDK policy.' }
+          '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' | Set-Content -LiteralPath '../global.json'
+          if ((dotnet --version) -cne '10.0.404') { throw 'Unexpected SDK.' }
+      - name: Test moved receipts while the Windows handle remains open
         run: |
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET
-          rows = ET.parse("test-results/multigib.trx").findall(".//{*}UnitTestResult")
-          if len(rows) != 1 or rows[0].get("outcome") != "Passed":
-              raise SystemExit("The opt-in multi-GiB test did not execute to success")
-          print(rows[0].get("testName"))
-          PY
+          dotnet test tests/Memory.UnitTests/Memory.UnitTests.csproj --filter 'FullyQualifiedName~Queue_runner_should_verify_the_receipt_while_the_rename_handle_remains_open' --logger 'trx;LogFileName=windows-skill-receipt.trx' --results-directory test-results
+          if ($LASTEXITCODE) { throw 'Skill receipt tests failed.' }
+          [xml]$report = Get-Content -LiteralPath 'test-results/windows-skill-receipt.trx' -Raw
+          $cases = @($report.TestRun.Results.UnitTestResult)
+          if ($cases.Count -ne 2 -or @($cases | Where-Object outcome -CNE 'Passed').Count) { throw 'Both Windows inputs must execute successfully.' }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: pending-managed-files-multigib-test-results
+          name: pending-managed-files-windows-skill-receipt-tests
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
