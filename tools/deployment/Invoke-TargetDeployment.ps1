@@ -1,9 +1,31 @@
 #requires -Version 7.4
-param([Parameter(Mandatory)][string]$ConfigPath)
+param(
+    [Parameter(Mandatory)][string]$ConfigPath,
+    [string]$GatewayRehearsalId,
+    [string]$ExpectedActiveGatewayImage,
+    [string]$ExpectedRetainedGatewayImage
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'TargetDeployment.Transaction.ps1')
+
+$gatewayRehearsal = $null
+$rehearsalOptions = @('GatewayRehearsalId', 'ExpectedActiveGatewayImage', 'ExpectedRetainedGatewayImage')
+if (@($rehearsalOptions | Where-Object { $PSBoundParameters.ContainsKey($_) }).Count) {
+    $id = [guid]::Empty
+    if (![guid]::TryParseExact($GatewayRehearsalId, 'D', [ref]$id) -or $id -eq [guid]::Empty -or
+        $ExpectedActiveGatewayImage -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+        $ExpectedRetainedGatewayImage -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+        $ExpectedActiveGatewayImage -ceq $ExpectedRetainedGatewayImage) {
+        throw 'A General Gateway rehearsal requires a request ID and distinct expected active and retained image IDs.'
+    }
+    $gatewayRehearsal = @{
+        id = $id.ToString('D')
+        activeImage = $ExpectedActiveGatewayImage
+        retainedImage = $ExpectedRetainedGatewayImage
+    }
+}
 
 $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json -AsHashtable
 if ($config.targetBranch -cnotmatch '^targets/[a-z0-9][a-z0-9-]{0,62}$' -or
@@ -77,6 +99,9 @@ if ($config.Contains('generalGatewayCutover')) {
     }
     $generalGatewayGroupIndex = $gatewayGroupIndexes[0]
     $generalGatewayScript = Join-Path $PSScriptRoot $generalGateway.script
+}
+if ($null -ne $gatewayRehearsal -and $null -eq $generalGateway) {
+    throw 'A General Gateway rehearsal requires protected cutover enrollment.'
 }
 
 function Invoke-StaleApplyRecovery {
@@ -422,6 +447,65 @@ $stageRelease = if ($null -ne $generalGateway) {
     { param($Release) Invoke-GeneralGatewayCutover Stage $Release ([int]$config.applySeconds) }
 }
 
+$validateGatewayRehearsal = if ($null -ne $generalGateway) {
+    {
+        param($Active, $Retained, [bool]$RestoringOriginal)
+
+        [void](Get-GeneralGatewayCutoverScript)
+        if (!$RestoringOriginal -and (Test-Path -LiteralPath $activePath)) {
+            throw 'A tracked deployment apply must settle before Gateway rehearsal.'
+        }
+        $approval = $generalGateway['rehearsalApproval']
+        $activeGateway = $Active['generalGateway']
+        $retainedGateway = $Retained['generalGateway']
+        if ($approval -isnot [Collections.IDictionary] -or
+            $activeGateway -isnot [Collections.IDictionary] -or $retainedGateway -isnot [Collections.IDictionary] -or
+            $activeGateway['imageId'] -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+            $retainedGateway['imageId'] -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+            $activeGateway['imageId'] -ceq $retainedGateway['imageId'] -or
+            $activeGateway.imageId -cne $approval['activeImage'] -or $retainedGateway.imageId -cne $approval['retainedImage'] -or
+            $activeGateway['controllerSha'] -cne $generalGateway.sha256 -or
+            $retainedGateway['controllerSha'] -cne $generalGateway.sha256 -or
+            $activeGateway['slot'] -cnotin @('Primary', 'Secondary') -or
+            $retainedGateway['slot'] -cnotin @('Primary', 'Secondary') -or $activeGateway.slot -ceq $retainedGateway.slot -or
+            $activeGateway['peerImageId'] -cne $retainedGateway.imageId -or
+            $retainedGateway['peerImageId'] -cne $activeGateway.imageId) {
+            throw 'The settled General Gateway pair does not match its protected rehearsal approval.'
+        }
+        $fingerprint = Get-ComposeFingerprint $config.groups[$generalGatewayGroupIndex]
+        foreach ($release in @($Active, $Retained)) {
+            if ($release['revision'] -cnotmatch '^[0-9a-f]{40}$' -or @($release['groups']).Count -ne $config.groups.Count) {
+                throw 'General Gateway rehearsal release inventory is invalid.'
+            }
+            $group = $release.groups[$generalGatewayGroupIndex]
+            $image = @($group['images'] | Where-Object { $_.service -ceq 'chatgpt-gateway' })
+            if ($image.Count -ne 1 -or $image[0].id -cne $release.generalGateway.imageId -or
+                (Get-ImageId $image[0].tag) -cne $image[0].id -or
+                $fingerprint -cne $group['fingerprint']) {
+                throw 'General Gateway rehearsal no longer matches the owned release inventory.'
+            }
+        }
+    }
+}
+
+$rehearseGateway = if ($null -ne $generalGateway) {
+    {
+        param($Desired, $Peer, [bool]$RestoringOriginal)
+
+        $destination = @{
+            revision = $Desired.revision
+            generalGateway = @{
+                slot = $Desired.generalGateway.slot
+                imageId = $Desired.generalGateway.imageId
+                peerImageId = $Peer.generalGateway.imageId
+            }
+        }
+        $operation = if ($RestoringOriginal) { 'Restore' } else { 'Switch' }
+        Invoke-GeneralGatewayCutover $operation $destination ([int]$config.rollbackSeconds)
+        Invoke-GeneralGatewayCutover Verify $destination
+    }
+}
+
 $apply = {
     param($Release)
     Invoke-StaleApplyRecovery
@@ -534,9 +618,12 @@ function Invoke-ReleaseRetention {
 }
 
 $result = Invoke-TargetDeploymentTransaction -StatePath $statePath -GetCandidate $getCandidate -Build $build `
-    -Capture $capture -Apply $apply -Verify $verify -PrepareRollback $prepareRollback -ValidateRecovery $validateRecovery -StageRelease $stageRelease
-if ($result.Status -cin @('Applied', 'Recovered', 'RolledBack', 'Rejected') -or
-    ($result.Status -ceq 'Busy' -and $result.Stage -ceq 'Stage')) {
+    -Capture $capture -Apply $apply -Verify $verify -PrepareRollback $prepareRollback -ValidateRecovery $validateRecovery `
+    -StageRelease $stageRelease -GatewayRehearsal $gatewayRehearsal -ValidateGatewayRehearsal $validateGatewayRehearsal `
+    -RehearseGateway $rehearseGateway
+if ($result.Stage -cnotlike 'GatewayRehearsal*' -and
+    ($result.Status -cin @('Applied', 'Recovered', 'RolledBack', 'Rejected') -or
+     ($result.Status -ceq 'Busy' -and $result.Stage -ceq 'Stage'))) {
     try { Invoke-ReleaseRetention }
     catch { Write-Verbose 'Deployment is settled, but some generated files or tags were retained.' }
 }
