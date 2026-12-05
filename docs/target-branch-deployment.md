@@ -200,6 +200,10 @@ the drain record with the release journal. A later Nginx master change
 requires reconciling the active route and workers before re-enrollment.
 The controller must run slot admission before staging and retain both
 containers while an earlier Nginx generation can still reach either.
+At first enrollment, the controller may stage an absent Secondary at
+its reserved, unoccupied address while workers that served Primary
+drain. This requires the original Primary generation and no recorded
+switch. Later staging retains the normal drain admission.
 Normal switches check HTTP 200, public resource identity, and the RSA
 public parameters on both slots.
 
