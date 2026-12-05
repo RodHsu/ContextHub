@@ -1,4 +1,4 @@
-name: Verify integrated ContextHub release behavior
+name: Verify complete managed download ranges
 
 on:
   push:
@@ -8,95 +8,59 @@ permissions:
   contents: read
 
 jobs:
-  postgres:
+  regressions:
+    name: PostgreSQL, transfer HTTP and full format
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 21a86ccb1b6d9788f63098fe29e256c1ec2dc2b9
+          ref: 73bc0d676209c65927706beeb704e4c676a1bf73
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Verify exact code and isolated runtime prerequisites
+      - name: Confirm the reviewed source and runtime
         run: |
-          test "$(git rev-parse HEAD^{tree})" = 90b397afc625c42379e824e12309250a4a19edb8
+          test "$(git rev-parse HEAD)" = 73bc0d676209c65927706beeb704e4c676a1bf73
+          test "$(git rev-parse HEAD^{tree})" = 4332db8c42726ee31a09f7cca5d3cf9c69a587c4
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           docker info --format '{{.ServerVersion}}'
-      - name: Run true PostgreSQL projection recovery tests
+      - name: Run the focused regressions
         run: |
-          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter 'FullyQualifiedName~PlatformProjectionRecoveryTests' --logger 'trx;LogFileName=skills-postgres-workflow.trx' --results-directory test-results
-      - name: Check actual test results and required regression counts
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-          paths = list(Path("test-results").glob("*.trx"))
-          cases = [row for path in paths for row in ET.parse(path).findall(".//{*}UnitTestResult")]
-          required = {"Operations_reports_uncovered_authority_after_first_failure_until_the_same_run_recovers":1,"Operations_marks_coverage_truncated_only_when_the_selected_scope_exceeds_the_projection_page":1}
-          if not paths or not cases or any(row.get("outcome") != "Passed" for row in cases):
-              raise SystemExit("A required test failed, skipped, or did not run")
-          for case, count in required.items():
-              if sum(case in row.get("testName", "") for row in cases) != count:
-                  raise SystemExit(f"Unexpected count for {case}")
-          print(f"Verified {len(cases)} executed cases in {len(paths)} test reports")
-          PY
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        if: always()
-        with:
-          name: contexthub-release-integrated-postgres-linux
-          path: test-results/*.trx
-          if-no-files-found: ignore
-          retention-days: 3
-  dashboard:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: 21a86ccb1b6d9788f63098fe29e256c1ec2dc2b9
-          persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
-        with:
-          dotnet-version: '10.0.404'
-      - name: Verify exact code and isolated runtime prerequisites
-        run: |
-          test "$(git rev-parse HEAD^{tree})" = 90b397afc625c42379e824e12309250a4a19edb8
-          test ! -e ../global.json
-          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
-          test "$(dotnet --version)" = 10.0.404
-          browser=$(command -v google-chrome)
-          "$browser" --version
-          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
-      - name: Install the two browsers required by the Dashboard suite
-        run: |
-          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
-          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
-      - name: Run the integrated Dashboard regression suite
-        run: |
-          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --filter 'FullyQualifiedName~DashboardAuthenticationBrowserTests|FullyQualifiedName~OperationsAssessmentPanelTests|FullyQualifiedName~CanonicalTagQualityTests|FullyQualifiedName~FileMetadataReadTests' --logger 'trx;LogFileName=skills-dashboard-conditional.trx' --results-directory test-results
-      - name: Check actual test results and required regression counts
+          dotnet test tests/Memory.UnitTests/Memory.UnitTests.csproj --filter 'FullyQualifiedName~ManagedStorageSecurityTests' --logger 'trx;LogFileName=managed-storage-unit.trx' --results-directory test-results
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --filter 'FullyQualifiedName~ManagedTransferContentEndpointTests|ManagedTransferUploadEndpointTests' --logger 'trx;LogFileName=managed-storage-http.trx' --results-directory test-results
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter 'FullyQualifiedName~SkillWorkflowTests|FullyQualifiedName~ManagedFileLogicalDownloadHttpTests' --logger 'trx;LogFileName=postgres-integration.trx' --results-directory test-results
+      - name: Confirm the required cases actually ran
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
-          paths = list(Path("test-results").glob("*.trx"))
-          cases = [row for path in paths for row in ET.parse(path).findall(".//{*}UnitTestResult")]
-          required = {"Extended_Blazor_Transport_Interruption_Should_Retry_Without_Replacing_The_Page":1,"Login_Post_Should_Enter_Interactive_Graph_Without_Aborting_A_Login_Circuit":2,"Operations_summarizes_both_run_modes_using_actual_completion_evidence":9,"Client_should_reject_missing_scope_and_unapproved_window_before_request":1,"Project_discovery_failure_can_be_retried_on_the_same_files_page":1}
-          if not paths or not cases or any(row.get("outcome") != "Passed" for row in cases):
-              raise SystemExit("A required test failed, skipped, or did not run")
-          for case, count in required.items():
-              if sum(case in row.get("testName", "") for row in cases) != count:
-                  raise SystemExit(f"Unexpected count for {case}")
-          print(f"Verified {len(cases)} executed cases in {len(paths)} signed artifacts")
+          paths = {
+              'managed-storage-unit.trx',
+              'managed-storage-http.trx',
+              'postgres-integration.trx',
+          }
+          required = {"Noncanonical_chunk_layout_rejects_the_whole_range_before_content_or_accounting":3,"Missing_chunk_metadata_retains_its_failure_type_before_any_part_of_the_range_is_read":1,"Complete_range_can_include_the_partial_last_chunk_and_exact_object_end":3,"Complete_range_does_not_read_or_validate_chunk_layout_outside_its_boundary":1,"Interrupted_logical_attachment_accounts_only_for_the_committed_first_range":1}
+          names = []
+          for path in sorted(paths):
+              results = ET.parse(Path('test-results') / path).findall('.//{*}UnitTestResult')
+              if not results or any(case.get('outcome') != 'Passed' for case in results):
+                  raise SystemExit(f'{path} contains a failed, skipped, or missing test')
+              names.extend(case.get('testName', '') for case in results)
+              print(f'{path}: {len(results)} passed')
+          for name, count in required.items():
+              if sum(name in test for test in names) != count:
+                  raise SystemExit(f'Unexpected number of passed cases for {name}')
           PY
+      - name: Check formatting for the full solution
+        run: dotnet format ContextHub.slnx --verify-no-changes
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: contexthub-release-integrated-dashboard-linux
+          name: contexthub-managed-storage-complete-range-linux
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
