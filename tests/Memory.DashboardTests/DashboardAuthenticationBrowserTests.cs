@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using FluentAssertions;
 using Microsoft.Playwright;
+using static Microsoft.Playwright.Assertions;
 
 namespace Memory.DashboardTests;
 
@@ -44,16 +46,7 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
         (await page.Locator("input[name='__RequestVerificationToken']").GetAttributeAsync("value"))
             .Should().NotBeNullOrWhiteSpace();
 
-        await page.Locator("input[name='Username']").FillAsync("admin");
-        await page.Locator("input[name='Password']").FillAsync("ContextHub!123");
-        await Task.WhenAll(
-            page.WaitForURLAsync(url => new Uri(url).AbsolutePath == "/graph", new PageWaitForURLOptions
-            {
-                WaitUntil = WaitUntilState.DOMContentLoaded
-            }),
-            page.GetByRole(AriaRole.Button, new PageGetByRoleOptions { Name = "登入", Exact = true }).ClickAsync());
-        await page.Locator(".dashboard-shell[data-dashboard-interactive='true']")
-            .WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
+        await SignInFromGraphLoginAsync(page);
 
         loginStatus.Should().Be(302);
         negotiations.Should().BeGreaterThan(0, "the protected Graph must retain interactive server rendering");
@@ -66,4 +59,153 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
             before);
         pageErrors.Should().Be(0, "login and the subsequent interactive refresh must not emit unhandled browser errors");
     }
+
+    [Fact]
+    public async Task Brief_Blazor_Transport_Interruption_Should_Resume_The_Same_Authenticated_Graph()
+    {
+        await fixture.EnsureDashboardRunningAsync();
+        await using var context = await fixture.CreateContextAsync(new("graph-transport-reconnect", 1366, 768));
+        var initialSocket = new TaskCompletionSource<IWebSocketRoute>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var replacementSocket = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rejectedAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rejectedSocketCloses = new ConcurrentQueue<Task>();
+        var blockTransport = false;
+        var transportRestored = false;
+        await context.RouteAsync(IsBlazorTransport, async route =>
+        {
+            if (!Volatile.Read(ref blockTransport))
+            {
+                await route.ContinueAsync();
+                return;
+            }
+
+            await route.AbortAsync();
+            rejectedAttempt.TrySetResult();
+        });
+        await context.RouteWebSocketAsync(IsBlazorTransport, socket =>
+        {
+            if (Volatile.Read(ref blockTransport))
+            {
+                rejectedSocketCloses.Enqueue(socket.CloseAsync());
+                rejectedAttempt.TrySetResult();
+                return;
+            }
+
+            socket.ConnectToServer();
+            if (!initialSocket.TrySetResult(socket) && Volatile.Read(ref transportRestored))
+                replacementSocket.TrySetResult();
+        });
+
+        var page = await context.NewPageAsync();
+        var loginPosts = 0;
+        page.Request += (_, request) =>
+        {
+            if (request.Method == "POST" && new Uri(request.Url).AbsolutePath == "/account/login")
+                Interlocked.Increment(ref loginPosts);
+        };
+        await OpenGraphThroughLoginAsync(page);
+        var socket = await initialSocket.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        await page.GetByRole(AriaRole.Button, new() { Name = "全螢幕", Exact = true }).ClickAsync();
+        var collapse = page.GetByRole(AriaRole.Button, new() { Name = "收合圖表", Exact = true });
+        await Expect(collapse).ToBeVisibleAsync();
+        var timeOrigin = await page.EvaluateAsync<double>("performance.timeOrigin");
+
+        var reconnectDialog = page.Locator("#components-reconnect-modal");
+        Volatile.Write(ref blockTransport, true);
+        try
+        {
+            // Let the real open socket close so the framework enters its own reconnection flow.
+            await socket.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await Expect(reconnectDialog).ToBeVisibleAsync(new() { Timeout = 15_000 });
+            await rejectedAttempt.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        finally
+        {
+            Volatile.Write(ref transportRestored, true);
+            Volatile.Write(ref blockTransport, false);
+            await Task.WhenAll(rejectedSocketCloses).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        await replacementSocket.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await Expect(reconnectDialog).ToBeHiddenAsync(new() { Timeout = 20_000 });
+        (await page.EvaluateAsync<double>("performance.timeOrigin")).Should().Be(timeOrigin);
+        new Uri(page.Url).AbsolutePath.Should().Be("/graph");
+        await Expect(page.Locator(".graph-canvas-panel-expanded")).ToBeVisibleAsync();
+        await collapse.ClickAsync();
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = "全螢幕", Exact = true })).ToBeVisibleAsync();
+        Volatile.Read(ref loginPosts).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Dashboard_Restart_With_The_Same_Keys_Should_Keep_The_Existing_Browser_Authenticated()
+    {
+        await fixture.EnsureDashboardRunningAsync();
+        await using var context = await fixture.CreateContextAsync(new("graph-authenticated-restart", 1366, 768));
+        var loginPosts = 0;
+        context.Request += (_, request) =>
+        {
+            if (request.Method == "POST" && new Uri(request.Url).AbsolutePath == "/account/login")
+                Interlocked.Increment(ref loginPosts);
+        };
+        var page = await context.NewPageAsync();
+        await OpenGraphThroughLoginAsync(page);
+        var originalCookie = await ReadDashboardCookieAsync();
+        await AssertSessionAcceptedAsync();
+        await page.CloseAsync();
+
+        await fixture.RestartOwnedDashboardAsync();
+
+        var retainedCookie = await ReadDashboardCookieAsync();
+        string.Equals(retainedCookie, originalCookie, StringComparison.Ordinal).Should().BeTrue("the browser kept the original cookie");
+        await AssertSessionAcceptedAsync();
+        var reopened = await context.NewPageAsync();
+        await reopened.GotoAsync(new Uri(fixture.BaseUri, "/graph").ToString());
+        await WaitForInteractiveShellAsync(reopened);
+        new Uri(reopened.Url).AbsolutePath.Should().Be("/graph");
+        await reopened.GetByRole(AriaRole.Button, new() { Name = "全螢幕", Exact = true }).ClickAsync();
+        await Expect(reopened.GetByRole(AriaRole.Button, new() { Name = "收合圖表", Exact = true })).ToBeVisibleAsync();
+        Volatile.Read(ref loginPosts).Should().Be(1);
+
+        async Task<string> ReadDashboardCookieAsync()
+        {
+            var cookies = await context.CookiesAsync([fixture.BaseUri.AbsoluteUri]);
+            return cookies.Single(cookie => cookie.Name == "contexthub.dashboard").Value;
+        }
+
+        async Task AssertSessionAcceptedAsync()
+        {
+            var response = await context.APIRequest.GetAsync(new Uri(fixture.BaseUri, "/account/session/refresh").ToString(),
+                new() { MaxRedirects = 0 });
+            response.Status.Should().Be(204, "this exact browser session should be accepted without a redirect to login");
+        }
+    }
+
+    private static bool IsBlazorTransport(string url)
+    {
+        var path = new Uri(url).AbsolutePath;
+        return path == "/_blazor" || path.StartsWith("/_blazor/", StringComparison.Ordinal);
+    }
+
+    private async Task OpenGraphThroughLoginAsync(IPage page)
+    {
+        await page.GotoAsync(new Uri(fixture.BaseUri, "/login?returnUrl=%2Fgraph").ToString());
+        await SignInFromGraphLoginAsync(page);
+    }
+
+    private static async Task SignInFromGraphLoginAsync(IPage page)
+    {
+        await page.Locator("input[name='Username']").FillAsync("admin");
+        await page.Locator("input[name='Password']").FillAsync("ContextHub!123");
+        await Task.WhenAll(
+            page.WaitForURLAsync(url => new Uri(url).AbsolutePath == "/graph", new PageWaitForURLOptions
+            {
+                WaitUntil = WaitUntilState.DOMContentLoaded
+            }),
+            page.GetByRole(AriaRole.Button, new PageGetByRoleOptions { Name = "登入", Exact = true }).ClickAsync());
+        await WaitForInteractiveShellAsync(page);
+    }
+
+    private static Task WaitForInteractiveShellAsync(IPage page)
+        => page.Locator(".dashboard-shell[data-dashboard-interactive='true']")
+            .WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
 }
