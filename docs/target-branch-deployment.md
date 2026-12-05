@@ -145,6 +145,42 @@ An interrupted transaction is recovered before the next
 promotion is considered. A rollback failure preserves the journal and latches the
 controller. Inspect the live images and the journal before operator recovery.
 
+### General Gateway cutover
+
+The runner supports an optional `generalGatewayCutover` with the Compose
+`project`, the protected controller `script` basename beside the runner, and its
+uppercase SHA-256 `sha256`. The group still lists `chatgpt-gateway` for image
+builds and retention. Once enrolled, its service is excluded from the generic
+Compose replacement. Keep the dedicated Automation Gateway on its existing route.
+
+The protected controller runs on the same host within the release lock:
+
+| Operation | Required behavior |
+| --- | --- |
+| `Observe` | Report `Primary\|sha256:…` or `Secondary\|sha256:…` from the active ingress generation and the owned container, including when that container is unhealthy. |
+| `Verify` | Confirm the expected slot and image, direct readiness and the ingress response from that slot. |
+| `Stage` | Retain the active peer and refuse to reuse a slot while an old ingress worker can still reach it. Start the inactive slot at the exact image and verify its routes and shared OAuth state. |
+| `Switch` | Verify the active peer is unchanged, switch the ingress after the candidate is ready, and confirm the live upstream. Keep the peer serving requests accepted by old workers. |
+| `Restore` | Verify the retained slot and switch back if the journaled peer became active. Treat the verified retained slot as an idempotent success when already active. Retain the peer while its requests drain. |
+
+The controller receives `-Operation` on every call, `-Slot` and `-ImageId`
+except on observation, and `-PeerImageId` and `-Revision` for mutations.
+Only observation returns the slot and image on stdout. The first enrollment
+requires the live ingress to match the owned primary Compose service. The
+runner journals both slots and the controller digest before staging and
+refuses recovery if the enrollment or controller digest changed mid-release.
+Recovery verifies the observed route and image against this journal before
+running any rollback preparation.
+If staging cannot proceed while the original slot is still verified as active,
+the target remains eligible and the runner reports `Busy` at `Stage`. Ordinary
+services and rollback preparation do not run during that deferral.
+
+Install and verify the protected host controller, both slot definitions, the
+ingress probe, and compatibility across the actual retained and candidate
+versions before enabling the setting. The public endpoint remains the same
+throughout. See [Nginx route ownership](context-hub-public-nginx.md) for the
+General and Automation route boundaries. Keep OAuth POST retries disabled.
+
 Use an isolated project to exercise process errors and timeouts. Verify production
 Compose inputs, a compatible source and schema, and the deployment account before
 enabling production. The automated rollback restores application images. It cannot

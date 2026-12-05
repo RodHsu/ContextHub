@@ -47,7 +47,7 @@ function Get-TargetDeploymentState {
 
     $pending = $state.pending
     if ($null -ne $pending -and (
-        $pending -isnot [Collections.IDictionary] -or $pending.phase -cnotin @('Applying', 'RollbackFailed') -or
+        $pending -isnot [Collections.IDictionary] -or $pending.phase -cnotin @('Staging', 'Applying', 'RollbackFailed') -or
         $pending.targetRevision -isnot [string] -or [string]::IsNullOrWhiteSpace($pending.targetRevision) -or
         $pending.previous -isnot [Collections.IDictionary] -or $pending.previous.Count -eq 0 -or
         $pending.candidate -isnot [Collections.IDictionary] -or $pending.candidate.Count -eq 0 -or
@@ -132,6 +132,7 @@ function Restore-TargetDeploymentRelease {
         [scriptblock]$Apply,
         [scriptblock]$Verify,
         [scriptblock]$PrepareRollback,
+        [scriptblock]$ValidateRecovery,
         [string]$Stage,
         [AllowNull()][object]$FailureKind,
         [switch]$Recovering
@@ -139,7 +140,24 @@ function Restore-TargetDeploymentRelease {
 
     $pending = $State.pending
     $rollbackStage = $null
-    if ($null -ne $PrepareRollback) {
+    if ($null -ne $ValidateRecovery) {
+        try { & $ValidateRecovery $pending *> $null }
+        catch { $rollbackStage = 'RollbackAdmission' }
+    }
+    if ($null -eq $rollbackStage -and $pending.phase -ceq 'Staging') {
+        if ($null -eq $ValidateRecovery) {
+            $rollbackStage = 'RollbackAdmission'
+        } else {
+            try {
+                $State.pending = $null
+                Write-TargetDeploymentState $StatePath $State
+                return Get-TargetDeploymentResult -Status 'Busy' -TargetRevision $pending.targetRevision -Stage 'Stage' -FailureKind $FailureKind
+            } catch {
+                return Get-TargetDeploymentResult -Status 'RollbackFailed' -TargetRevision $pending.targetRevision -Stage 'StageJournal'
+            }
+        }
+    }
+    if ($null -eq $rollbackStage -and $null -ne $PrepareRollback) {
         try { & $PrepareRollback $pending *> $null }
         catch { $rollbackStage = 'RollbackPrepare' }
     }
@@ -186,10 +204,13 @@ function Invoke-TargetDeploymentTransaction {
         [Parameter(Mandatory)][scriptblock]$Capture,
         [Parameter(Mandatory)][scriptblock]$Apply,
         [Parameter(Mandatory)][scriptblock]$Verify,
-        [scriptblock]$PrepareRollback
+        [scriptblock]$PrepareRollback,
+        [scriptblock]$ValidateRecovery,
+        [scriptblock]$StageRelease
     )
 
     $ErrorActionPreference = 'Stop'
+    if ($null -ne $StageRelease -and $null -eq $ValidateRecovery) { throw 'TARGET_DEPLOYMENT_STAGE_RECOVERY_ADMISSION_REQUIRED' }
     if (-not [IO.Path]::IsPathFullyQualified($StatePath)) { throw 'TARGET_DEPLOYMENT_STATE_PATH_NOT_ABSOLUTE' }
     $path = [IO.Path]::GetFullPath($StatePath)
     $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
@@ -214,7 +235,7 @@ function Invoke-TargetDeploymentTransaction {
                     -Stage 'RollbackLatched' -FailureKind $state.pending['failureKind']
             }
             return Restore-TargetDeploymentRelease -StatePath $path -State $state -Apply $Apply -Verify $Verify `
-                -PrepareRollback $PrepareRollback -Stage 'Recovery' -Recovering
+                -PrepareRollback $PrepareRollback -ValidateRecovery $ValidateRecovery -Stage 'Recovery' -Recovering
         }
 
         try { $candidate = Invoke-TargetDeploymentRecordCallback $GetCandidate $state.lastProcessedTargetRevision -AllowEmpty }
@@ -254,12 +275,23 @@ function Invoke-TargetDeploymentTransaction {
         }
 
         $state.pending = [ordered]@{
-            phase = 'Applying'
+            phase = if ($null -ne $StageRelease) { 'Staging' } else { 'Applying' }
             targetRevision = $revision
             previous = $previousRelease
             candidate = $candidateRelease
         }
         Write-TargetDeploymentState $path $state
+
+        if ($null -ne $StageRelease) {
+            try { & $StageRelease $candidateRelease *> $null }
+            catch {
+                return Restore-TargetDeploymentRelease -StatePath $path -State $state -Apply $Apply -Verify $Verify `
+                    -PrepareRollback $PrepareRollback -ValidateRecovery $ValidateRecovery -Stage 'Stage' `
+                    -FailureKind (Get-TargetDeploymentFailureKind -Exception $_.Exception)
+            }
+            $state.pending.phase = 'Applying'
+            Write-TargetDeploymentState $path $state
+        }
 
         $stage = 'Apply'
         try {
@@ -274,7 +306,7 @@ function Invoke-TargetDeploymentTransaction {
         } catch {
             $failureKind = if ($stage -cin @('Apply', 'Verify')) { Get-TargetDeploymentFailureKind -Exception $_.Exception }
             return Restore-TargetDeploymentRelease -StatePath $path -State $state -Apply $Apply -Verify $Verify `
-                -PrepareRollback $PrepareRollback -Stage $stage -FailureKind $failureKind
+                -PrepareRollback $PrepareRollback -ValidateRecovery $ValidateRecovery -Stage $stage -FailureKind $failureKind
         }
     } finally {
         $lock.Dispose()
