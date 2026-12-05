@@ -1,4 +1,4 @@
-name: Verify Skills Archive and Managed Files inventory guards
+name: Verify Dashboard Tag Quality observation windows
 
 on:
   push:
@@ -14,14 +14,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 81958620134247baa117321f9881e7dffdafab4d
+          ref: 9e868868c2d18a11340e70cbdd8c3d25205fa86a
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Verify exact source and browser tools
         run: |
-          test "$(git rev-parse HEAD^{tree})" = 32c7732e82556422021da679f7720ee8b3c7b0ea
+          test "$(git rev-parse HEAD^{tree})" = fdeb6127af75cdf71e1900ab0c3c7471688caa0d
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -31,18 +31,17 @@ jobs:
       - name: Verify isolated Dashboard behaviors
         run: |
           dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj \
-            --filter 'FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~Skill_Lifecycle_Should' \
-            --logger 'trx;LogFileName=skills-archive-and-file-inventory.trx' --results-directory test-results
+            --filter 'FullyQualifiedName~CanonicalTagQualityTests|FullyQualifiedName~Project_workspace_should_pass_selected_project_to_quality_panel' \
+            --logger 'trx;LogFileName=dashboard-tag-quality-window.trx' --results-directory test-results
       - name: Verify all expected regressions executed
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
-          rows = ET.parse("test-results/skills-archive-and-file-inventory.trx").findall(".//{*}UnitTestResult")
+          rows = ET.parse("test-results/dashboard-tag-quality-window.trx").findall(".//{*}UnitTestResult")
           fixtures = {
-              "Invalid_inventory_response_is_not_published_or_used_to_read_file_details": 5,
-              "Skill_Lifecycle_Should_Confirm_Pinned_Changes_And_Recover_The_Verified_Default": 2,
-              "Skill_Lifecycle_Should_Verify_Archive_And_The_Settled_Default": 2,
-              "Skill_Lifecycle_Should_Archive_Draft_And_Revoked_Versions_Without_Changing_The_Default": 1,
+              "Current_response_with_invalid_window_rows_should_fail_without_publishing_any_rows": 3,
+              "Client_should_use_read_only_scoped_quality_window": 3,
+              "Project_workspace_should_pass_selected_project_to_quality_panel": 1,
           }
           if any(row.get("outcome") != "Passed" for row in rows):
               raise SystemExit("A reviewed Dashboard test did not pass")
@@ -56,7 +55,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: dashboard-skills-archive-and-file-inventory-linux
+          name: dashboard-tag-quality-window-linux
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
