@@ -99,8 +99,10 @@
             @if (SelectedSkill is { } selected) {
                 <div class="subpanel"><div class="subpanel-title">@selected.Name details</div><div class="stack-item-copy">Owner: @(selected.OwnerUserId?.ToString("D") ?? "system") · Maintainers: @string.Join(", ", selected.Maintainers) · Risk: @selected.RiskLevel<br/>WhenToUse: @selected.WhenToUse</div>
                     <div class="table-scroll"><table class="data-table"><thead><tr><th>Version</th><th>Status</th><th>Hash / provenance</th><th>Trust</th><th>Actions</th></tr></thead><tbody>
-                    @foreach (var version in selected.Versions)
+                    @for (var position = 0; position < selected.Versions.Count; position++)
                     {
+                        var version = selected.Versions[position];
+                        var previous = position + 1 < selected.Versions.Count ? selected.Versions[position + 1] : null;
                         <tr>
                             <td>@version.Version @if (selected.DefaultVersionId == version.Id) { <span class="status-badge ok">Default</span> }</td>
                             <td><span class="status-badge @StatusClass(version.Status)">@version.Status</span></td>
@@ -108,9 +110,10 @@
                             <td>@version.TrustLevel @(version.SignatureVerified ? "✓" : "")</td>
                             <td>
                                 <button type="button" class="ghost-button" @onclick="() => ExportAsync(version.Id)">Export</button>
-                                @if (selected.Versions.Count > 1)
+                                @if (previous is not null)
                                 {
-                                    <button type="button" class="ghost-button" @onclick="() => CompareWithPreviousAsync(selected, version)">Diff previous</button>
+                                    <button type="button" class="ghost-button" aria-label="@($"Diff previous: {previous.Version} → {version.Version}")"
+                                            @onclick="() => CompareWithPreviousAsync(selected.Id, previous.Id, version.Id)" disabled="@_loading">Diff previous</button>
                                 }
                                 @if (version.Status == SkillLifecycleStatus.Draft)
                                 {
@@ -151,6 +154,7 @@
                                                  OnClose="CloseVersionChange" />
                     }
                     @if (_versionDiff is not null) { <div class="code-block">Version diff @_versionDiff.Left.Version → @_versionDiff.Right.Version<br/>added: @string.Join(", ", _versionDiff.AddedPaths)<br/>removed: @string.Join(", ", _versionDiff.RemovedPaths)<br/>changed: @string.Join(", ", _versionDiff.ChangedPaths)<br/>discovery contract changed: @_versionDiff.DiscoveryContractChanged · provenance changed: @_versionDiff.ProvenanceChanged</div> }
+                    <div role="status">@_versionDiffError</div>
                     @foreach (var version in selected.Versions) { <div class="code-block">@version.Version dependencies: @string.Join(", ", (version.Dependencies ?? []).Select(item => $"{item.Kind}:{item.TargetSkillId:D}@{item.VersionConstraint}"))<br/>publish checks: @string.Join(", ", version.PublishEvidence?.Checks ?? []) · self-test @(version.PublishEvidence?.SandboxSelfTestExecuted == true ? (version.PublishEvidence.SandboxSelfTestPassed ? "sandbox PASS" : $"sandbox FAIL ({version.PublishEvidence.SandboxFailureCode})") : version.PublishEvidence?.SelfTestExecuted == true ? (version.PublishEvidence.SelfTestPassed ? "declarative PASS" : "declarative FAIL") : "not executed") @if (!string.IsNullOrWhiteSpace(version.PublishEvidence?.SandboxReceiptId)) { <span> · receipt @version.PublishEvidence.SandboxReceiptId · @version.PublishEvidence.SandboxDurationMilliseconds ms</span> }</div> }
                     <div class="form-grid"><label>Binding scope<select @bind="_bindingScope">@foreach (var value in Enum.GetValues<SkillBindingScope>()) { <option value="@value">@value</option> }</select></label><label>Mode<select @bind="_bindingMode">@foreach (var value in Enum.GetValues<SkillBindingMode>()) { <option value="@value">@value</option> }</select></label><label>Scope value<input @bind="_bindingScopeValue" /></label><label>Version constraint<input @bind="_bindingVersionConstraint" /></label></div><button class="ghost-button" @onclick="() => UpsertBindingAsync(selected)">Upsert binding</button>
                     @foreach (var binding in selected.Bindings) { <span class="status-badge neutral">@binding.Scope:@binding.ScopeValue · @binding.Mode · @binding.VersionConstraint · r@binding.Revision</span> }
@@ -182,6 +186,8 @@
     private IReadOnlyList<SkillSourceObservationResult> _sourceObservations = [];
     private SkillMetadataGovernanceReviewResult? _governance;
     private SkillVersionDiffResult? _versionDiff;
+    private CancellationTokenSource? _versionDiffRequest;
+    private string _versionDiffError = string.Empty;
     private Guid? _selectedSkillId;
     private Guid? _publishVersionId;
     private SkillVersionChangePanel.ChangeSnapshot? _versionChange;
@@ -225,6 +231,7 @@
         _loading = true;
         ClosePublish();
         ClearIndexSwitch();
+        ClearVersionDiff();
         var indexReadGeneration = ++_indexReadGeneration;
         _error = _notice = string.Empty;
         _canonicalTagsRefreshGeneration++;
@@ -266,7 +273,7 @@
         CloseVersionChange();
         ClearIndexSwitch();
         _exportJson = string.Empty;
-        _versionDiff = null;
+        ClearVersionDiff();
         return LoadSourceObservationsAsync(id);
     }
 
@@ -348,6 +355,7 @@
             _indexReadGeneration++;
             _generations = [];
             ClearIndexSwitch();
+            ClearVersionDiff();
             _registryReadGeneration++;
             CancelImportRegistryRead();
             CloseVersionChange();
@@ -372,6 +380,7 @@
         _disposed = true;
         AuthenticationState.AuthenticationStateChanged -= OnAuthenticationStateChanged;
         ClearIndexSwitch();
+        ClearVersionDiff();
         CancelImportRegistryRead();
     }
 
@@ -442,7 +451,47 @@
         await account.EnsureCurrentAsync(AuthenticationState);
         _exportJson = JsonSerializer.Serialize(bundle, new JsonSerializerOptions { WriteIndented = true });
     });
-    private async Task CompareWithPreviousAsync(SkillSummaryResult skill, SkillVersionSummaryResult version) => await RunAsync(async () => { var ordered = skill.Versions.ToList(); var index = ordered.FindIndex(item => item.Id == version.Id); var previous = index >= 0 && index + 1 < ordered.Count ? ordered[index + 1] : ordered.First(item => item.Id != version.Id); _versionDiff = await ApiClient.DiffSkillVersionsAsync(skill.Id, previous.Id, version.Id, CancellationToken.None); });
+    private async Task CompareWithPreviousAsync(Guid skillId, Guid previousVersionId, Guid versionId)
+    {
+        if (_disposed || _loading || skillId != _selectedSkillId) return;
+        ClearVersionDiff();
+        using var request = new CancellationTokenSource();
+        _versionDiffRequest = request;
+        try
+        {
+            var result = await ApiClient.DiffSkillVersionsAsync(skillId, previousVersionId, versionId, request.Token);
+            if (!IsCurrentVersionDiff(skillId, request)) return;
+            if (result.SkillId != skillId || result.Left.SkillId != skillId || result.Right.SkillId != skillId ||
+                result.Left.Id != previousVersionId || result.Right.Id != versionId)
+            {
+                _versionDiffError = "無法確認回傳的比較版本。請重新比較。";
+                return;
+            }
+
+            _versionDiff = result;
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (IsCurrentVersionDiff(skillId, request)) _versionDiffError = "目前無法讀取版本差異。請重試。";
+        }
+        finally
+        {
+            if (ReferenceEquals(_versionDiffRequest, request)) _versionDiffRequest = null;
+        }
+    }
+
+    private bool IsCurrentVersionDiff(Guid skillId, CancellationTokenSource request)
+        => !_disposed && !request.IsCancellationRequested && skillId == _selectedSkillId && ReferenceEquals(_versionDiffRequest, request);
+
+    private void ClearVersionDiff()
+    {
+        var request = _versionDiffRequest;
+        _versionDiffRequest = null;
+        request?.Cancel();
+        _versionDiff = null;
+        _versionDiffError = string.Empty;
+    }
     private async Task ObserveSourceAsync(SkillSummaryResult skill) => await RunAsync(async () => { var source = skill.Versions.FirstOrDefault()?.SourceRef ?? "repository:skill"; await ApiClient.RecordSkillSourceObservationAsync(new(skill.Id, source, _observedRevision, _observedHash, _sourceAvailable, _signatureVerified, false, "dashboard:manual-refresh", $"dashboard-source-{Guid.NewGuid():N}"), CancellationToken.None); await LoadSourceObservationsAsync(skill.Id); });
     private sealed record IndexSwitchPreview(DashboardExportAccount Account, SkillSearchGenerationResult? Current,
         SkillSearchGenerationResult? Target, SkillReindexRequest? Rebuild, string RequestId);
