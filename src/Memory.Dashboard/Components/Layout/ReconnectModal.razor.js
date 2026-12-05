@@ -9,6 +9,7 @@ const resumeButton = document.getElementById("components-resume-button");
 resumeButton.addEventListener("click", resume);
 
 let recoveryTimerHandle = 0;
+let recoveryInProgress = false;
 
 function clearRecoveryTimer() {
     if (recoveryTimerHandle !== 0) {
@@ -17,14 +18,16 @@ function clearRecoveryTimer() {
     }
 }
 
-function scheduleRecoveryReload(delayMilliseconds = 3000) {
+function scheduleRecovery(action) {
     clearRecoveryTimer();
     recoveryTimerHandle = window.setTimeout(() => {
-        location.reload();
-    }, delayMilliseconds);
+        recoveryTimerHandle = 0;
+        void action();
+    }, 3000);
 }
 
 function handleReconnectStateChanged(event) {
+    document.removeEventListener("visibilitychange", retryWhenDocumentBecomesVisible);
     clearRecoveryTimer();
 
     if (event.detail.state === "show") {
@@ -36,7 +39,7 @@ function handleReconnectStateChanged(event) {
         if (document.visibilityState === "visible") {
             void retry();
         } else {
-            scheduleRecoveryReload();
+            scheduleRecovery(retry);
         }
     } else if (event.detail.state === "rejected") {
         location.reload();
@@ -44,6 +47,10 @@ function handleReconnectStateChanged(event) {
 }
 
 async function retry() {
+    if (recoveryInProgress) {
+        return;
+    }
+    recoveryInProgress = true;
     document.removeEventListener("visibilitychange", retryWhenDocumentBecomesVisible);
     clearRecoveryTimer();
 
@@ -65,23 +72,33 @@ async function retry() {
         } else {
             reconnectModal.close();
         }
-    } catch (err) {
-        // We got an exception, server is currently unavailable
+    } catch {
+        // Keep the document and its circuit while the server is unreachable.
         document.addEventListener("visibilitychange", retryWhenDocumentBecomesVisible);
-        scheduleRecoveryReload();
+        scheduleRecovery(retry);
+    } finally {
+        recoveryInProgress = false;
     }
 }
 
 async function resume() {
+    if (recoveryInProgress) {
+        return;
+    }
+    recoveryInProgress = true;
     clearRecoveryTimer();
     try {
         const successful = await Blazor.resumeCircuit();
         if (!successful) {
             location.reload();
+        } else {
+            reconnectModal.close();
         }
     } catch {
         reconnectModal.classList.replace("components-reconnect-paused", "components-reconnect-resume-failed");
-        scheduleRecoveryReload();
+        scheduleRecovery(resume);
+    } finally {
+        recoveryInProgress = false;
     }
 }
 
