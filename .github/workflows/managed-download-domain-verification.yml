@@ -1,4 +1,4 @@
-name: Verify integrated Dashboard recovery and Skills
+name: Verify immutable Skills version comparison
 
 on:
   push:
@@ -14,50 +14,43 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 4bb26ec34138c3e4da7b33d44f375c365125f733
+          ref: 08b3b110a05aa9cfa7d2c47ce1ac6fd44abc8cad
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Verify exact source and prepare isolated browsers
+      - name: Verify exact source and prepare isolated browser
         run: |
-          test "$(git rev-parse HEAD^{tree})" = a031ace4013cf359dd4524ac27a033a0a4a41c5f
+          test "$(git rev-parse HEAD^{tree})" = f5ea5db2329b6a9339bfbe26bca4956be54f7dbd
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
-          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
-          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
           browser=$(command -v google-chrome)
           "$browser" --version
           printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
-      - name: Verify native transport recovery and Operations health rendering
+      - name: Verify Skills browser and typed client cases
         run: |
-          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build \
-            --filter 'FullyQualifiedName~DashboardAuthenticationBrowserTests|FullyQualifiedName~OperationsAssessmentPanelTests|FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~Wave6B|FullyQualifiedName~Skill_Index_Switch_Should|FullyQualifiedName~SkillLifecycleClientTests' \
-            --logger 'trx;LogFileName=dashboard-files-skills-integrated-linux.trx' --results-directory test-results
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj \
+            --filter 'FullyQualifiedName~SkillVersionComparisonTests|FullyQualifiedName~Skill_Index_Switch_Should|FullyQualifiedName~SkillLifecycleClientTests|FullyQualifiedName~Wave6B' \
+            --logger 'trx;LogFileName=skills-version-diff-linux.trx' --results-directory test-results
       - name: Verify every required regression executed
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
-          rows = ET.parse("test-results/dashboard-files-skills-integrated-linux.trx").findall(".//{*}UnitTestResult")
+          rows = ET.parse("test-results/skills-version-diff-linux.trx").findall(".//{*}UnitTestResult")
           required = {
-              "Login_Post_Should_Enter_Interactive_Graph_Without_Aborting_A_Login_Circuit": 2,
-              "Brief_Blazor_Transport_Interruption_Should_Resume_The_Same_Authenticated_Graph": 1,
-              "Extended_Blazor_Transport_Interruption_Should_Retry_Without_Replacing_The_Page": 1,
-              "Dashboard_Restart_With_The_Same_Keys_Should_Keep_The_Existing_Browser_Authenticated": 1,
-              "Operations_summarizes_both_run_modes_using_actual_completion_evidence": 9,
-              "Project_discovery_failure_can_be_retried_on_the_same_files_page": 1,
-              "Late_project_discovery_cannot_replace_the_current_accounts_files_scope": 2,
-              "Wave6B_Domain_Surfaces_Should_Render_Authority_Rights_And_Server_Assurance": 2,
               "Skill_Index_Switch_Should_Require_Confirmation_And_Read_Back_Rebuild_And_Rollback": 1,
               "Skill_Index_Switch_Should_Distinguish_Denial_Unknown_And_Stale_Preview": 3,
-              "Index_switch_transport_carries_the_preview_account": 3,
+              "Wave6B_Domain_Surfaces_Should_Render_Authority_Rights_And_Server_Assurance": 2,
+              "Skills_only_compares_adjacent_versions_and_never_offers_a_comparison_for_the_oldest": 1,
+              "Skills_discards_an_older_comparison_after_the_version_skill_or_account_changes": 6,
+              "Skills_rejects_a_diff_for_a_reversed_version_pair": 1,
           }
-          if any(x.get("outcome") != "Passed" for x in rows):
+          if any(row.get("outcome") != "Passed" for row in rows):
               raise SystemExit("A Dashboard regression did not pass")
           for case, count in required.items():
-              if sum(case in x.get("testName", "") for x in rows) != count:
-                  raise SystemExit(f"Missing expected case {case}")
+              if sum(case in row.get("testName", "") for row in rows) != count:
+                  raise SystemExit(f"Unexpected case count for {case}")
           print(f"Dashboard cases passed: {len(rows)}")
           PY
       - name: Verify full solution formatting
@@ -65,7 +58,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: dashboard-files-skills-integrated-linux
+          name: skills-version-diff-linux
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
