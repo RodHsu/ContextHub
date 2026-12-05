@@ -219,38 +219,50 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
         var foreign = await PublishFixtureAsync("foreign");
         actors.Current = actor;
 
-        var definition = new CanonicalTagDefinition
+        CanonicalTagDefinition Definition(string name, string? definitionProject = null) => new()
         {
             TenantId = actor.TenantId,
             OwnerUserId = actor.UserId,
-            ProjectId = project,
-            CanonicalName = canonicalSlug,
-            NormalizedName = canonicalSlug,
+            ProjectId = definitionProject ?? project,
+            CanonicalName = name,
+            NormalizedName = CanonicalTagResolver.NormalizeTag(name),
             CreatedAt = now,
             UpdatedAt = now
         };
-        var collidingDefinition = new CanonicalTagDefinition
-        {
-            TenantId = actor.TenantId,
-            OwnerUserId = actor.UserId,
-            ProjectId = project,
-            CanonicalName = "Incident",
-            NormalizedName = "incident",
-            CreatedAt = now,
-            UpdatedAt = now
-        };
-        db.CanonicalTagDefinitions.AddRange(definition, collidingDefinition);
+        var definition = Definition(canonicalSlug);
+        var collidingDefinition = Definition("Incident");
+        var middle = Definition($"middle-{suffix}");
+        var old = Definition($"old-{suffix}");
+        var olderAlias = $"retained-alias-{suffix}";
+        var foreignRedirect = Definition($"external-{suffix}", project + "-other");
+        var crossScope = Definition($"cross-scope-{suffix}");
+        var deprecated = Definition($"deprecated-{suffix}");
+        deprecated.Status = CanonicalTagStatus.Deprecated;
+        var deprecatedRedirect = Definition($"deprecated-redirect-{suffix}");
+        var cycleStart = Definition($"cycle-start-{suffix}");
+        var cycleEnd = Definition($"cycle-end-{suffix}");
+        db.CanonicalTagDefinitions.AddRange(definition, collidingDefinition, middle, old, foreignRedirect, crossScope,
+            deprecated, deprecatedRedirect, cycleStart, cycleEnd);
         await db.SaveChangesAsync();
-        CanonicalTagAlias Alias(string key) => new()
+        foreach (var (source, target) in new[] { (middle, definition), (old, middle), (foreignRedirect, definition),
+                     (crossScope, foreignRedirect), (deprecatedRedirect, deprecated), (cycleStart, cycleEnd), (cycleEnd, cycleStart) })
+        {
+            source.Status = CanonicalTagStatus.Superseded;
+            source.RedirectToId = target.Id;
+        }
+        await db.SaveChangesAsync();
+        CanonicalTagAlias Alias(string key, Guid targetId) => new()
         {
             TenantId = actor.TenantId,
             OwnerUserId = actor.UserId,
             ProjectId = project,
-            DefinitionId = definition.Id,
+            DefinitionId = targetId,
             Alias = key,
             NormalizedAlias = key
         };
-        db.CanonicalTagAliases.AddRange(Alias(aliasSlug), Alias("incident"));
+        db.CanonicalTagAliases.AddRange(Alias(aliasSlug, definition.Id), Alias("incident", definition.Id),
+            Alias(olderAlias, old.Id), Alias(old.NormalizedName, middle.Id), Alias(middle.NormalizedName, definition.Id),
+            Alias(cycleStart.NormalizedName, definition.Id));
         CanonicalTagBinding Binding(SkillImportResult skill, string bindingProject, string status) => new()
         {
             TenantId = actor.TenantId,
@@ -279,7 +291,8 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
             CancellationToken.None);
 
         foreach (var result in new[] { await RankAsync(canonicalSlug), await RankAsync(aliasSlug),
-                     await RankAsync(canonicalSlug, aliasSlug, aliasSlug.ToUpperInvariant()) })
+                     await RankAsync(old.NormalizedName), await RankAsync(olderAlias),
+                     await RankAsync(canonicalSlug, aliasSlug, old.NormalizedName, olderAlias.ToUpperInvariant()) })
         {
             var matched = result.Candidates.Should().ContainSingle(candidate => candidate.SkillId == active.Skill.Id).Subject;
             matched.Score.Should().Be(0.10m);
@@ -291,6 +304,17 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
                 unbound.MatchReasons.Should().NotContain("canonical-tags");
             }
             result.Candidates.Should().NotContain(candidate => candidate.SkillId == disabled.Skill.Id || candidate.SkillId == foreign.Skill.Id);
+        }
+
+        var mixed = (await RankAsync(canonicalSlug, olderAlias, $"unknown-{suffix}"))
+            .Candidates.Single(candidate => candidate.SkillId == active.Skill.Id);
+        mixed.Score.Should().Be(0.05m);
+        mixed.MatchReasons.Should().Equal("tags", "canonical-tags");
+        foreach (var term in new[] { crossScope.NormalizedName, deprecatedRedirect.NormalizedName, cycleStart.NormalizedName })
+        {
+            var rejected = (await RankAsync(term)).Candidates.Single(candidate => candidate.SkillId == active.Skill.Id);
+            rejected.Score.Should().Be(0m);
+            rejected.MatchReasons.Should().NotContain("canonical-tags");
         }
 
         foreach (var term in new[] { "incident", "log" })
