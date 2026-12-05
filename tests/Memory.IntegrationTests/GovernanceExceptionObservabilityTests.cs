@@ -541,6 +541,126 @@ public sealed class GovernanceExceptionObservabilityTests(ContainerTestEnvironme
     }
 
     [DockerRequiredFact]
+    public async Task Knowledge_review_filters_insights_before_postgres_pagination_and_retains_legacy_results()
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var (tenant, owner) = CreateOtherOwner();
+        db.AddRange(tenant, owner);
+        await db.SaveChangesAsync();
+
+        var projectId = $"review-insight-filter-{Guid.NewGuid():N}";
+        var shared = ProjectContext.SharedProjectId;
+        var actor = new ContextHubRequestActor(tenant.Id, owner.Id, owner.Username, owner.Role,
+            [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite, SecurityScopes.PreferencesRead], [], true);
+        services.GetRequiredService<IRequestActorAccessor>().Current = actor;
+        var ordinaryTemplate = await SeedGovernanceInsightAsync(db, actor, projectId);
+        var sharedTemplate = await SeedGovernanceInsightAsync(db, actor, shared);
+        var timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        const int historicalCountPerProject = 401;
+        const int newerHighSignalCount = 200;
+
+        ConversationInsight AddInsight(ConversationInsight template, ConversationPromotionStatus status,
+            decimal importance, decimal confidence, int updatedAfterSeconds)
+        {
+            var row = new ConversationInsight
+            {
+                SessionId = template.SessionId,
+                CheckpointId = template.CheckpointId,
+                TenantId = template.TenantId,
+                OwnerUserId = template.OwnerUserId,
+                ConversationId = template.ConversationId,
+                TurnId = template.TurnId,
+                ProjectId = template.ProjectId,
+                ProjectName = template.ProjectName,
+                SourceSystem = template.SourceSystem,
+                SourceKind = template.SourceKind,
+                InsightType = ConversationInsightType.Episode,
+                Title = $"{status} insight {updatedAfterSeconds}",
+                Content = "PostgreSQL review projection fixture.",
+                Summary = "Seeded insight for the review.",
+                SourceRef = template.SourceRef,
+                Tags = ["review-insight-filter"],
+                Importance = importance,
+                Confidence = confidence,
+                DedupKey = $"review-insight-filter:{Guid.NewGuid():N}",
+                PromotionStatus = status,
+                GovernanceReason = "Fixture governance metadata",
+                GovernanceRunId = "fixture-previous-run",
+                GovernanceRetryCount = 2,
+                GovernanceUpdatedAt = timestamp,
+                CreatedAt = timestamp,
+                UpdatedAt = timestamp.AddSeconds(updatedAfterSeconds)
+            };
+            db.ConversationInsights.Add(row);
+            return row;
+        }
+
+        var atThreshold = AddInsight(ordinaryTemplate, ConversationPromotionStatus.Pending, .70m, .75m, 0);
+        var newerHighSignal = Enumerable.Range(1, newerHighSignalCount)
+            .Select(index => AddInsight(ordinaryTemplate, ConversationPromotionStatus.Pending, .71m, .76m, index)).ToArray();
+        var lowImportance = AddInsight(ordinaryTemplate, ConversationPromotionStatus.Pending, .69m, .75m, 501);
+        AddInsight(ordinaryTemplate, ConversationPromotionStatus.Pending, .70m, .74m, 502);
+        AddInsight(ordinaryTemplate, ConversationPromotionStatus.Failed, .71m, .76m, 503);
+        AddInsight(ordinaryTemplate, ConversationPromotionStatus.Promoted, .71m, .76m, 504);
+        var sharedHighSignal = AddInsight(sharedTemplate, ConversationPromotionStatus.Pending, .71m, .76m, 505);
+        var exceptionRows = new[]
+        {
+            ordinaryTemplate,
+            sharedTemplate,
+            AddInsight(ordinaryTemplate, ConversationPromotionStatus.RequiresUserDecision, .10m, .10m, -1),
+            AddInsight(ordinaryTemplate, ConversationPromotionStatus.HostBlocked, .10m, .10m, -2),
+            AddInsight(sharedTemplate, ConversationPromotionStatus.RequiresUserDecision, .10m, .10m, -1),
+            AddInsight(sharedTemplate, ConversationPromotionStatus.HostBlocked, .10m, .10m, -2)
+        };
+        for (var index = 0; index < historicalCountPerProject; index++)
+        {
+            AddInsight(ordinaryTemplate, ConversationPromotionStatus.Skipped, .71m, .76m, 1000 + index);
+            AddInsight(sharedTemplate, ConversationPromotionStatus.Skipped, .71m, .76m, 1000 + index);
+        }
+        await db.SaveChangesAsync();
+
+        var executedInsightQueries = 0;
+        var readOptions = new DbContextOptionsBuilder<MemoryDbContext>(services.GetRequiredService<DbContextOptions<MemoryDbContext>>())
+            .LogTo(_ => executedInsightQueries++, [RelationalEventId.CommandExecuted])
+            .Options;
+        await using var readDb = new MemoryDbContext(readOptions);
+        // Count only the legacy insight projection's queries, apart from the full governance plan.
+        var insights = ActivatorUtilities.CreateInstance<ConversationAutomationService>(services, readDb);
+        var knowledge = ActivatorUtilities.CreateInstance<KnowledgeReviewService>(services, insights);
+        var review = await knowledge.ReviewAsync(new KnowledgeReviewRequest([projectId, shared], LimitPerSection: 10, Offset: 199)
+        {
+            ReadOnlyPlan = true
+        }, default);
+
+        executedInsightQueries.Should().Be(3, "two pages cover the ordinary project and a single page covers the Shared exceptions");
+        review.HighSignalConversationInsights.Select(x => x.Id).Should().Equal(newerHighSignal[0].Id, atThreshold.Id);
+        review.Pagination.HighSignalConversationInsights.TotalCount.Should().Be(newerHighSignalCount + 1);
+        review.Pagination.HighSignalConversationInsights.HasMore.Should().BeFalse();
+        review.GovernanceCoverage!.InsightCoverage.TotalCount
+            .Should().Be(2 * historicalCountPerProject + newerHighSignalCount + exceptionRows.Length + 6);
+        review.GovernancePlan.Should().Contain(x => x.AuthorityResourceId == lowImportance.Id);
+        review.GovernancePlan.Should().Contain(x => x.AuthorityResourceId == sharedHighSignal.Id);
+        review.Convergence.DeferredCount.Should().Be(2);
+        review.Convergence.RequiresUserDecisionCount.Should().Be(2);
+        review.Convergence.HostBlockedCount.Should().Be(2);
+        var storedExceptions = review.GovernedExceptionStates.Where(x => x.Key.StartsWith("insight:", StringComparison.Ordinal));
+        storedExceptions.Select(x => (x.Key, x.Disposition)).Should().BeEquivalentTo(
+            exceptionRows.Select(x => ($"insight:{x.Id:D}", x.PromotionStatus.ToString())));
+        storedExceptions.Should().OnlyContain(x => x.EvidenceFingerprint != "");
+        var boundaryResult = review.HighSignalConversationInsights.Single(x => x.Id == atThreshold.Id);
+        boundaryResult.GovernanceReason.Should().Be(atThreshold.GovernanceReason);
+        boundaryResult.GovernanceRunId.Should().Be(atThreshold.GovernanceRunId);
+        boundaryResult.GovernanceRetryCount.Should().Be(atThreshold.GovernanceRetryCount);
+        boundaryResult.GovernanceUpdatedAt.Should().Be(atThreshold.GovernanceUpdatedAt);
+
+        var generalList = await insights.ListInsightsAsync(
+            new ConversationInsightListRequest(projectId, Limit: 1), default);
+        generalList.Should().ContainSingle().Which.PromotionStatus.Should().Be(ConversationPromotionStatus.Skipped);
+    }
+
+    [DockerRequiredFact]
     public async Task Read_only_analysis_detects_duplicates_without_linking_queueing_or_reopening_a_finding()
     {
         using var scope = environment.GetFactory().Services.CreateScope();
