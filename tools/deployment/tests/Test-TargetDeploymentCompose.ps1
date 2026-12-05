@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$Root,
     [string]$Branch = 'targets/example',
     [string]$FixtureImage = 'redis:7.4-alpine',
+    [switch]$ExerciseGeneralGateway,
     [string]$EvidencePath
 )
 
@@ -42,6 +43,8 @@ $compose = Join-Path $rootFull 'compose.yml'
 $config = Join-Path $rootFull 'runner.json'
 $runner = Join-Path $rootFull 'Invoke-TargetDeployment.ps1'
 $preparationLog = Join-Path $rootFull 'rollback-preparations.jsonl'
+$gatewayState = Join-Path $rootFull 'general-gateway.json'
+$gatewayLog = Join-Path $rootFull 'general-gateway.jsonl'
 [void][IO.Directory]::CreateDirectory($rootFull)
 
 function Get-FixtureLiveImage {
@@ -93,7 +96,7 @@ $ErrorActionPreference = 'Stop'
     [void](Invoke-FixtureNative git @('init', '--initial-branch=main', $source))
     [void](Invoke-FixtureNative git @('init', "--initial-branch=$Branch", $target))
     $approved = Push-FixtureSource 'healthy'
-    @"
+    $composeDefinition = @"
 services:
   canary:
     image: $FixtureImage
@@ -103,19 +106,101 @@ services:
       interval: 1s
       timeout: 1s
       retries: 60
-"@ | Set-Content -LiteralPath $compose
-    @{
+"@
+    $runnerConfig = @{
         repository = $remote; targetBranch = $Branch; stateDirectory = $state; schemaBaselineSha = $approved;
         rollbackContract = 'fixture-v1'; buildSeconds = 120; applySeconds = 20; rollbackSeconds = 50;
         beforeRollbackScript = 'PrepareRollback.ps1';
         groups = @(@{ project = $project; directory = $rootFull; files = @($compose);
             services = @(@{ name = 'canary'; dockerfile = 'Dockerfile' }) })
-    } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $config
+    }
+    if ($ExerciseGeneralGateway) {
+        $composeDefinition += "`n" + @"
+  chatgpt-gateway:
+    image: $FixtureImage
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 1s
+      retries: 20
+"@
+        $runnerConfig.groups[0].services += @{ name = 'chatgpt-gateway'; dockerfile = 'Dockerfile' }
+        $cutover = Join-Path $rootFull 'GeneralGatewayFixture.ps1'
+        @'
+param($Operation, $Slot, $ImageId, $PeerImageId, $Revision)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$path = Join-Path $PSScriptRoot 'general-gateway.json'
+$gateway = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+$journalSlot = $null
+if ($Operation -cin @('Stage', 'Switch', 'Restore')) {
+    $journal = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'state/transaction.json') -Raw | ConvertFrom-Json -AsHashtable
+    $side = if ($Operation -ceq 'Restore') { 'previous' } else { 'candidate' }
+    $record = $journal.pending[$side]
+    $phase = if ($Operation -ceq 'Stage') { 'Staging' } else { 'Applying' }
+    if ($journal.pending.phase -cne $phase -or $record.revision -cne $Revision -or $record.generalGateway.slot -cne $Slot -or
+        $record.generalGateway.imageId -cne $ImageId -or $record.generalGateway.peerImageId -cne $PeerImageId) {
+        throw 'The exact slot and image must be durable before a mutation.'
+    }
+    $journalSlot = $record.generalGateway.slot
+}
+@{operation=$Operation; slot=$Slot; journalSlot=$journalSlot} |
+    ConvertTo-Json -Compress | Add-Content -LiteralPath (Join-Path $PSScriptRoot 'general-gateway.jsonl')
+switch -CaseSensitive ($Operation) {
+    'Observe' { "$($gateway.slot)|$($gateway.imageId)" }
+    'Verify' {
+        if ($gateway.slot -cne $Slot -or $gateway.imageId -cne $ImageId) { throw 'Live Gateway drift.' }
+    }
+    'Stage' {
+        if ($gateway.slot -ceq $Slot -or $gateway.imageId -cne $PeerImageId) { throw 'Active slot must be retained.' }
+        if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'defer-stage')) { throw 'The old worker is still draining.' }
+    }
+    'Switch' {
+        if ($gateway.slot -ceq $Slot -or $gateway.imageId -cne $PeerImageId) { throw 'Active slot changed.' }
+        if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'drift-switch')) {
+            @{slot=$Slot; imageId=('sha256:' + ('f' * 64))} | ConvertTo-Json -Compress | Set-Content -LiteralPath $path
+            throw 'Unknown active image.'
+        }
+        @{slot=$Slot; imageId=$ImageId} | ConvertTo-Json -Compress | Set-Content -LiteralPath $path
+        if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'fail-switch')) { throw 'Live route verification failed.' }
+    }
+    'Restore' {
+        if ($gateway.slot -ceq $Slot) {
+            if ($gateway.imageId -cne $ImageId) { throw 'Retained slot identity changed.' }
+        } elseif ($gateway.imageId -cne $PeerImageId) {
+            throw 'Unknown active slot.'
+        }
+        @{slot=$Slot; imageId=$ImageId} | ConvertTo-Json -Compress | Set-Content -LiteralPath $path
+    }
+    default { throw 'Unexpected cutover operation.' }
+}
+'@ | Set-Content -LiteralPath $cutover
+        $runnerConfig.generalGatewayCutover = @{
+            project = $project; script = (Split-Path -Leaf $cutover); sha256 = (Get-FileHash -LiteralPath $cutover).Hash
+        }
+    }
+    $composeDefinition | Set-Content -LiteralPath $compose
+    $runnerConfig | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $config
     [void](Invoke-FixtureNative docker @('compose', '-p', $project, '-f', $compose, 'up', '--detach',
         '--pull', 'never', '--wait', '--wait-timeout', '25'))
     $bootstrap = Get-FixtureLiveImage
+    if ($ExerciseGeneralGateway) {
+        $gatewayContainer = Invoke-FixtureNative docker @('compose', '-p', $project, '-f', $compose, 'ps', '--quiet', 'chatgpt-gateway')
+        $gatewayImage = Invoke-FixtureNative docker @('inspect', '--format', '{{.Image}}', $gatewayContainer)
+        @{ slot = 'Primary'; imageId = $gatewayImage } | ConvertTo-Json | Set-Content -LiteralPath $gatewayState
+    }
 
     $goodRevision = Push-FixtureTarget $approved '1.0.0'
+    if ($ExerciseGeneralGateway) {
+        $deferMarker = Join-Path $rootFull 'defer-stage'
+        [IO.File]::WriteAllText($deferMarker, '')
+        $deferred = & $runner -ConfigPath $config
+        Assert-FixtureEqual $deferred.Status 'Busy' 'A draining slot defers the entire release'
+        Assert-FixtureEqual $deferred.Stage 'Stage' 'Drain deferral occurs before ordinary apply'
+        Assert-FixtureEqual (Get-FixtureLiveImage) $bootstrap 'Drain deferral leaves ordinary services unchanged'
+        Assert-FixtureEqual (Test-Path -LiteralPath $preparationLog) $false 'Drain deferral does not run rollback preparation'
+        Remove-Item -LiteralPath $deferMarker
+    }
     $good = & $runner -ConfigPath $config
     Assert-FixtureEqual $good.Status 'Applied' "Healthy push stage $($good.Stage)"
     Assert-FixtureEqual $good.TargetRevision $goodRevision 'Healthy target revision'
@@ -144,6 +229,31 @@ services:
     Assert-FixtureEqual ($preparations.candidate -join ',') "$failedSource,$timeoutSource" 'Preparation candidate identities'
     Assert-FixtureEqual ($preparations.target -join ',') "$failureRevision,$timeoutRevision" 'Preparation target revision identities'
 
+    $lastSource = $timeoutSource
+    $switchFailure = $null
+    $mutations = @()
+    if ($ExerciseGeneralGateway) {
+        $lastSource = Push-FixtureSource 'switch-failure'
+        $switchRevision = Push-FixtureTarget $lastSource '1.0.3'
+        [IO.File]::WriteAllText((Join-Path $rootFull 'fail-switch'), '')
+        $switchFailure = & $runner -ConfigPath $config
+        Assert-FixtureEqual $switchFailure.Status 'RolledBack' 'A failed ingress proof restores the prior slot'
+        Assert-FixtureEqual $switchFailure.Stage 'Apply' 'Ingress failure happens after candidate activation'
+        Assert-FixtureEqual $switchFailure.TargetRevision $switchRevision 'Failed switch target revision'
+        Assert-FixtureEqual (Get-FixtureLiveImage) $goodImage 'Failed switch restores ordinary services'
+        $originalGateway = Invoke-FixtureNative docker @('compose', '-p', $project, '-f', $compose, 'ps', '--quiet', 'chatgpt-gateway')
+        Assert-FixtureEqual $originalGateway $gatewayContainer 'Ordinary Compose did not replace the retained General Gateway'
+        $route = Get-Content -LiteralPath $gatewayState -Raw | ConvertFrom-Json
+        Assert-FixtureEqual $route.slot 'Secondary' 'Failures retained the first verified public slot'
+        $log = @(Get-Content -LiteralPath $gatewayLog | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+        $mutations = @($log | Where-Object journalSlot | ForEach-Object { "$($_.operation)/$($_.journalSlot)" })
+        $expected = @('Stage/Secondary', 'Stage/Secondary', 'Switch/Secondary', 'Stage/Primary', 'Restore/Secondary',
+            'Stage/Primary', 'Restore/Secondary', 'Stage/Primary', 'Switch/Primary', 'Restore/Secondary')
+        Assert-FixtureEqual ($mutations -join ',') ($expected -join ',') 'Runner slot journal and apply order'
+        $preparations = @(Get-Content -LiteralPath $preparationLog | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+        Assert-FixtureEqual $preparations.Count 3 'Ingress rollback preparation ran exactly once'
+    }
+
     $overlays = @(Get-ChildItem -LiteralPath $state -Filter 'images-*.json' -File)
     Assert-FixtureEqual $overlays.Count 1 'Only the active generated overlay is retained'
     $container = Invoke-FixtureNative docker @('compose', '-p', $project, '-f', $compose, 'ps', '--quiet', 'canary')
@@ -152,12 +262,26 @@ services:
         throw 'The retained overlay is not the one used by the running container.'
     }
 
-    [void](Invoke-FixtureGit $remote @('update-ref', '-d', 'refs/heads/main', $timeoutSource))
+    [void](Invoke-FixtureGit $remote @('update-ref', '-d', 'refs/heads/main', $lastSource))
     $same = & $runner -ConfigPath $config
     Assert-FixtureEqual $same.Status 'NoChange' 'Processed revision replay without authority lookup'
+    $drift = $null
+    if ($ExerciseGeneralGateway) {
+        $driftSource = Push-FixtureSource 'drift-during-switch'
+        $driftRevision = Push-FixtureTarget $driftSource '1.0.4'
+        [IO.File]::WriteAllText((Join-Path $rootFull 'drift-switch'), '')
+        $drift = & $runner -ConfigPath $config
+        Assert-FixtureEqual $drift.Status 'RollbackFailed' 'Unknown route identity latches recovery'
+        Assert-FixtureEqual $drift.Stage 'RollbackAdmission' 'Drift rejects before rollback preparation'
+        Assert-FixtureEqual $drift.TargetRevision $driftRevision 'Drift target revision'
+        Assert-FixtureEqual @(Get-Content -LiteralPath $preparationLog).Count $preparations.Count 'Drift invokes no rollback preparation'
+        $lastGatewayOperation = Get-Content -LiteralPath $gatewayLog -Tail 1 | ConvertFrom-Json
+        Assert-FixtureEqual $lastGatewayOperation.operation 'Observe' 'Drift invokes no rollback route mutation'
+    }
     $evidence = [ordered]@{
         branch = $Branch; isolatedCompose = $project;
         applied = $good; failedAndRolledBack = $failure; timedOutAndRolledBack = $timeout;
+        failedSwitchAndRolledBack = $switchFailure; unknownIngressLatched = $drift; gatewayOperations = $mutations;
         replay = $same.Status; recoveredImageAndHealth = $goodImage; rollbackPreparations = $preparations
     }
     if ($EvidencePath) { $evidence | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $EvidencePath }

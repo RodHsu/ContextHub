@@ -29,6 +29,7 @@ Set `TRUSTED_PROXY_NETWORK` to this reverse proxy's exact Docker-network CIDR. C
 | `/mcp-automation` | `automation-gateway:8083/mcp` | Scheduled Governance four-tool least-privilege gateway |
 | `/.well-known/*/mcp-chat` | `chatgpt-gateway:8083` | OAuth/OIDC metadata for chat-agent gateway |
 | `/.well-known/*/mcp-automation` | `automation-gateway:8083` | OAuth/OIDC metadata with the automation resource audience |
+| `/.well-known/jwks.json` | `chatgpt-gateway:8083` | Shared issuer public signing keys |
 | `/oauth/chat/*` | `chatgpt-gateway:8083` | Shared OAuth issuer; authorization is bound to the exact general or automation resource |
 | `/userinfo` | `chatgpt-gateway:8083` | Shared-issuer OIDC identity endpoint; it does not grant `/mcp-chat` resource authority |
 
@@ -38,6 +39,12 @@ The shared issuer can issue a token for either explicitly configured MCP resourc
 rewrite the `resource` value or route `/mcp-automation` to the general MCP upstream. Each gateway
 enforces its own exact audience again at the resource endpoint, so an automation token can use
 shared `/userinfo` but receives `401` from general `/mcp-chat` and `/api/status`.
+
+During a General Gateway cutover, move its MCP, discovery, JWKS, OAuth, and
+UserInfo routes together. Verify the new workers are routing to the candidate and
+keep the previous Gateway serving until workers with the old configuration exit.
+Verify the signing key's public parameters on both slots before switching. The
+published key identifier alone is insufficient to establish that the keys match.
 
 ## Cache Policy
 
@@ -138,6 +145,7 @@ server {
         proxy_cache off;
         proxy_buffering off;
         proxy_request_buffering off;
+        proxy_next_upstream off;
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
         proxy_set_header Authorization $http_authorization;
@@ -193,6 +201,14 @@ server {
         proxy_cache off;
         proxy_buffering off;
         proxy_request_buffering off;
+        proxy_next_upstream off;
+        proxy_pass http://contexthub_chat_gateway;
+    }
+
+    location = /.well-known/jwks.json {
+        add_header Cache-Control "no-store, no-cache, max-age=0, must-revalidate, no-transform" always;
+        add_header CDN-Cache-Control "no-store" always;
+        proxy_cache off;
         proxy_pass http://contexthub_chat_gateway;
     }
 

@@ -223,6 +223,42 @@ try {
         }
     }
 
+    $admission = Get-TestTarget (Join-Path $fixtureRoot 'admission.json') 'Apply'
+    $callbacks = $admission.Callbacks
+    $callbacks.ValidateRecovery = {
+        param($pending)
+        $admission.Fixture.Events.Add("Admit:$($pending.previous.Version)")
+        throw 'rollback admission failed'
+    }.GetNewClosure()
+    $callbacks.PrepareRollback = { throw 'preparation must not run after rejected admission' }
+    $result = Invoke-TargetDeploymentTransaction @callbacks
+    Assert-Equal $result.Status 'RollbackFailed' 'admission failure keeps the rollback latched'
+    Assert-Equal $result.Stage 'RollbackAdmission' 'admission failure is classified before preparation'
+    Assert-TestCallbackOrder $admission.Fixture 'Get:,Build:target-one,Capture:new,Verify:old,Apply:new,Admit:old'
+    Assert-Equal (Get-TargetDeploymentState $callbacks.StatePath).pending.rollbackStage 'RollbackAdmission' 'admission failure is durable'
+
+    $staging = Get-TestTarget (Join-Path $fixtureRoot 'interrupted-staging.json')
+    $callbacks = $staging.Callbacks
+    $before = Get-TargetDeploymentStateTemplate -TargetRevision 'prior-target' -Outcome 'Applied' -LastGood @{ Version = 'old' }
+    $before.pending = @{
+        phase = 'Staging'; targetRevision = 'target-one'
+        previous = @{ Version = 'old' }; candidate = @{ Version = 'new' }
+    }
+    Write-TargetDeploymentState $callbacks.StatePath $before
+    $callbacks.ValidateRecovery = {
+        param($pending)
+        $staging.Fixture.Events.Add("Admit:$($pending.phase)")
+    }.GetNewClosure()
+    $callbacks.PrepareRollback = { throw 'staging recovery must not prepare rollback' }
+    $result = Invoke-TargetDeploymentTransaction @callbacks
+    Assert-Equal $result.Status 'Busy' 'interrupted staging defers the same release'
+    Assert-Equal $result.TargetRevision 'target-one' 'staging deferral still identifies the interrupted target'
+    Assert-TestCallbackOrder $staging.Fixture 'Admit:Staging'
+    $after = Get-TargetDeploymentState $callbacks.StatePath
+    Assert-Equal $after.pending $null 'staging recovery clears the staging entry'
+    Assert-Equal $after.lastProcessedTargetRevision 'prior-target' 'staging recovery leaves target eligible'
+    Assert-Equal $after.lastGood.Version 'old' 'staging recovery preserves the previous release'
+
     $crashPath = Join-Path $fixtureRoot 'crash.json'
     $prior = Get-TargetDeploymentStateTemplate -TargetRevision 'prior-target' -Outcome 'Applied' `
         -LastGood @{ Version = 'old' } -PreviousGood @{ Version = 'older'; Images = @{ main = 'older-id' } }
