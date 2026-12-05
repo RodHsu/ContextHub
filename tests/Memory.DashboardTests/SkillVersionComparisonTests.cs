@@ -4,6 +4,7 @@ using Memory.Application;
 using Memory.Dashboard.Components.Pages;
 using Memory.Dashboard.Services;
 using Memory.Domain;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
@@ -139,7 +140,8 @@ public sealed class SkillVersionComparisonTests
                 _ => throw new InvalidOperationException(method)
             };
             services = new ServiceCollection().AddLogging().AddSingleton(api)
-                .AddSingleton<AuthenticationStateProvider>(Authentication).BuildServiceProvider();
+                .AddSingleton<AuthenticationStateProvider>(Authentication)
+                .AddSingleton<NavigationManager>(new TestNavigationManager()).BuildServiceProvider();
             Renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         }
 
@@ -169,5 +171,13 @@ public sealed class SkillVersionComparisonTests
             await Renderer.DisposeRendererAsync();
             services.Dispose();
         }
+    }
+
+    private sealed class TestNavigationManager : NavigationManager
+    {
+        public TestNavigationManager() => Initialize("https://context-hub.example.test/", "https://context-hub.example.test/skills");
+
+        protected override void NavigateToCore(string uri, bool forceLoad)
+            => throw new InvalidOperationException("Navigation is not supported by this rendering fixture.");
     }
 }
