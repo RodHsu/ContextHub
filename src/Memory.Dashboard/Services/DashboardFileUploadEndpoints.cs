@@ -34,6 +34,7 @@ internal static class DashboardFileUploadEndpoints
         uploads.MapPost("/admit", AdmitAsync);
         uploads.MapPut("/chunks/{index:int}", WriteChunkAsync);
         uploads.MapPost("/status", ReadStatusAsync);
+        uploads.MapPost("/cancel", CancelAsync);
         uploads.MapPost("/complete", CompleteAsync);
         return uploads;
     }
@@ -272,6 +273,17 @@ internal static class DashboardFileUploadEndpoints
                 => Results.Ok(new { outcome = result.Outcome.ToString() }),
             _ => Error(StatusCodes.Status503ServiceUnavailable, UploadUnavailable)
         };
+    }
+
+    private static async Task<IResult> CancelAsync(HttpContext context, IDashboardFileUploadClient client, IDataProtectionProvider dataProtection)
+    {
+        var account = DashboardExportAccount.Require(context.User);
+        var ticket = ReadTicket(context.Request, dataProtection, account);
+        if (ticket is null)
+            return Error(StatusCodes.Status404NotFound, UploadUnavailable);
+
+        await client.CancelAsync(ticket.SessionId, ticket.Capability, account, context.RequestAborted);
+        return Results.Ok(new { state = nameof(ManagedTransferSessionState.Revoked) });
     }
 
     private static bool IsValidStatus(UploadTicket ticket, ManagedUploadStatusResult status)

@@ -35,6 +35,31 @@ internal static class ManagedTransferContentEndpoints
             }
         });
 
+    public static RouteHandlerBuilder MapManagedUploadCancellationEndpoint(this RouteGroupBuilder transfers)
+        => transfers.MapPost("/{sessionId:guid}/cancel", async (
+            Guid sessionId, HttpContext context, IManagedTransferService service, CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            var capability = context.Request.Headers["X-ContextHub-Capability"];
+            if (capability.Count != 1 || string.IsNullOrWhiteSpace(capability[0]))
+                return Results.NotFound();
+
+            try
+            {
+                await service.CancelUploadAsync(sessionId, capability[0]!.Trim(), cancellationToken);
+                return Results.NoContent();
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return Results.NotFound();
+            }
+            catch (ManagedUploadAlreadyCompletedException ex)
+            {
+                return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: ex.Message,
+                    extensions: new Dictionary<string, object?> { ["code"] = "UploadAlreadyCompleted" });
+            }
+        });
+
     public static RouteHandlerBuilder MapManagedTransferCompletionEndpoint(this RouteGroupBuilder transfers)
         => transfers.MapPost("/{sessionId:guid}/complete", async (
             Guid sessionId, HttpRequest request, IManagedTransferService service, CancellationToken cancellationToken) =>

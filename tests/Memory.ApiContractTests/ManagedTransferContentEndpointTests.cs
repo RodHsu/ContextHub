@@ -295,6 +295,7 @@ public sealed class ManagedTransferContentEndpointTests
             return Task.FromException<ManagedTransferMutationResult>(completionFailure ?? new NotSupportedException());
         }
         public Task RevokeAsync(Guid sessionId, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task CancelUploadAsync(Guid sessionId, string capability, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task RewrapObjectKeyAsync(Guid objectId, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }

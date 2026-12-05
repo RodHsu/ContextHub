@@ -58,7 +58,7 @@ async function hashBlob(blob, signal) {
     return hash.hex();
 }
 
-async function send(path, token, signal, options) {
+async function send(path, token, signal, options, expectedStatus) {
     const response = await fetch(path, {
         ...options,
         credentials: "same-origin",
@@ -71,7 +71,9 @@ async function send(path, token, signal, options) {
             ...options.headers
         }
     });
-    if (!response.ok) throw new UploadHttpError(response.status);
+    if (!response.ok || (expectedStatus !== undefined && response.status !== expectedStatus)) {
+        throw new UploadHttpError(response.status);
+    }
     return response.json();
 }
 
@@ -127,10 +129,11 @@ export function attach(form) {
         if (signal.aborted || !form.isConnected) return;
         fields.disabled = Boolean(operation || attempt);
         start.disabled = !token || fields.disabled;
-        pause.hidden = !operation;
-        pause.disabled = operation?.signal.aborted === true;
+        pause.hidden = !operation?.canPause;
+        pause.disabled = operation?.controller.signal.aborted === true;
         recover.hidden = Boolean(operation) || !attempt?.ticket;
         reset.hidden = Boolean(operation) || !attempt;
+        reset.textContent = attempt?.ticket ? "取消上傳" : "清除本次上傳";
     }
 
     function clearAttempt() {
@@ -165,15 +168,13 @@ export function attach(form) {
         }
     }
 
-    async function run(action) {
+    async function run(action, canPause = true) {
         if (operation || signal.aborted) return;
         const current = new AbortController();
-        const abort = () => current.abort();
-        operation = current;
-        signal.addEventListener("abort", abort, { once: true });
+        operation = { controller: current, canPause };
         render();
         try {
-            await action(current.signal);
+            await action(AbortSignal.any([signal, current.signal]));
         } catch (error) {
             if (current.signal.aborted && !signal.aborted && !attempt?.admissionSent) {
                 clearAttempt();
@@ -182,7 +183,6 @@ export function attach(form) {
                 retainFailure(error);
             }
         } finally {
-            signal.removeEventListener("abort", abort);
             operation = undefined;
             render();
         }
@@ -298,6 +298,26 @@ export function attach(form) {
         await sendChunks(signal);
     }
 
+    async function cancel(signal) {
+        display("正在取消上傳。");
+        try {
+            const result = await send("/files/uploads/cancel", token, signal, {
+                method: "POST",
+                headers: { "X-Upload-Ticket": attempt.ticket }
+            }, 200);
+            if (result?.state !== "Revoked") throw new Error("Invalid upload cancellation receipt.");
+            clearAttempt();
+            display("已取消上傳。");
+        } catch (error) {
+            if (signal.aborted || !form.isConnected) return;
+            if (error instanceof UploadHttpError && error.status === 409) {
+                display("檔案已傳送完畢。請選擇「繼續上傳」確認登錄結果。");
+            } else {
+                display("尚未確認是否已取消。請重試「取消上傳」。");
+            }
+        }
+    }
+
     form.addEventListener("submit", event => {
         event.preventDefault();
         if (operation || attempt || !token) return;
@@ -321,7 +341,8 @@ export function attach(form) {
         void run(admit);
     }, { signal });
     pause.addEventListener("click", () => {
-        operation?.abort();
+        if (!operation?.canPause) return;
+        operation.controller.abort();
         render();
     }, { signal });
     recover.addEventListener("click", () => {
@@ -329,6 +350,10 @@ export function attach(form) {
     }, { signal });
     reset.addEventListener("click", () => {
         if (operation) return;
+        if (attempt?.ticket) {
+            void run(cancel, false);
+            return;
+        }
         clearAttempt();
         display("");
         render();
