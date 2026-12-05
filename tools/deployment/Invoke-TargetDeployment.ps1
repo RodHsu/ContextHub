@@ -19,6 +19,10 @@ $statePath = Join-Path $root 'transaction.json'
 $activePath = Join-Path $root 'apply-process.json'
 $git = (Get-Command git -CommandType Application | Select-Object -First 1).Source
 $docker = (Get-Command docker -CommandType Application | Select-Object -First 1).Source
+$pwsh = Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
+$generalGateway = $null
+$generalGatewayScript = $null
+$generalGatewayGroupIndex = -1
 $prepareRollback = $null
 if ($config.Contains('beforeRollbackScript')) {
     if ($config.beforeRollbackScript -isnot [string] -or
@@ -29,7 +33,6 @@ if ($config.Contains('beforeRollbackScript')) {
     if ($rollbackScript.PSIsContainer -or ($rollbackScript.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'The rollback preparation script must be a regular file.'
     }
-    $pwsh = Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
     $prepareRollback = {
         param($pending)
         $retained = $pending.previous['sourceSha']
@@ -54,6 +57,26 @@ foreach ($group in $config.groups) {
             throw 'Invalid release build path or service name.'
         }
     }
+}
+
+if ($config.Contains('generalGatewayCutover')) {
+    $generalGateway = $config.generalGatewayCutover
+    if ($generalGateway -isnot [Collections.IDictionary] -or
+        $generalGateway['script'] -cnotmatch '^[a-zA-Z0-9_-]+[.]ps1$' -or
+        $generalGateway['sha256'] -cnotmatch '^[A-F0-9]{64}$' -or
+        $generalGateway['project'] -cnotmatch '^[a-z0-9][a-z0-9_-]+$') {
+        throw 'Invalid protected General Gateway cutover configuration.'
+    }
+    $gatewayGroupIndexes = @(for ($index = 0; $index -lt $config.groups.Count; $index++) {
+        foreach ($service in $config.groups[$index].services) {
+            if ($service.name -ceq 'chatgpt-gateway') { $index }
+        }
+    })
+    if ($gatewayGroupIndexes.Count -ne 1 -or $config.groups[$gatewayGroupIndexes[0]].project -cne $generalGateway.project) {
+        throw 'Exactly one owned General Gateway must be declared for cutover.'
+    }
+    $generalGatewayGroupIndex = $gatewayGroupIndexes[0]
+    $generalGatewayScript = Join-Path $PSScriptRoot $generalGateway.script
 }
 
 function Invoke-StaleApplyRecovery {
@@ -110,6 +133,50 @@ function Invoke-Tool {
     }
 }
 
+function Test-GeneralGatewayService {
+    param($Group, [string]$Service)
+    return ($null -ne $generalGateway -and $Group.project -ceq $generalGateway.project -and $Service -ceq 'chatgpt-gateway')
+}
+
+function Get-GeneralGatewayCutoverScript {
+    $scriptItem = Get-Item -LiteralPath $generalGatewayScript
+    if ($scriptItem.PSIsContainer -or $scriptItem.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+        (Get-FileHash -LiteralPath $scriptItem.FullName -Algorithm SHA256).Hash -cne $generalGateway.sha256) {
+        throw 'General Gateway cutover script integrity check failed.'
+    }
+    return $scriptItem.FullName
+}
+
+function Invoke-GeneralGatewayCutover {
+    param(
+        [ValidateSet('Observe', 'Verify', 'Stage', 'Switch', 'Restore')][string]$Operation,
+        $Release,
+        [int]$Seconds = 30
+    )
+    $arguments = @('-NoProfile', '-NonInteractive', '-File', (Get-GeneralGatewayCutoverScript), '-Operation', $Operation)
+    if ($Operation -cne 'Observe') {
+        $gateway = $Release['generalGateway']
+        if ($gateway -isnot [Collections.IDictionary] -or $gateway['slot'] -cnotin @('Primary', 'Secondary') -or
+            $gateway['imageId'] -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+            ($Operation -cin @('Stage', 'Switch', 'Restore') -and
+                ($gateway['peerImageId'] -cnotmatch '^sha256:[0-9a-f]{64}$' -or $Release['revision'] -cnotmatch '^[0-9a-f]{40}$'))) {
+            throw 'General Gateway release identity is invalid.'
+        }
+        $arguments += @('-Slot', $gateway.slot, '-ImageId', $gateway.imageId)
+        if ($Operation -cin @('Stage', 'Switch', 'Restore')) {
+            $arguments += @('-PeerImageId', $gateway.peerImageId, '-Revision', $Release.revision)
+        }
+    }
+    $result = Invoke-Tool $pwsh $arguments $Seconds -TracksApply:($Operation -cin @('Stage', 'Switch', 'Restore'))
+    if ($Operation -ceq 'Observe') {
+        $observed = [regex]::Match($result, '^(Primary|Secondary)\|(sha256:[0-9a-f]{64})$')
+        if (!$observed.Success) {
+            throw 'General Gateway active slot could not be observed.'
+        }
+        return @{ slot = $observed.Groups[1].Value; imageId = $observed.Groups[2].Value }
+    }
+}
+
 function Invoke-Git {
     param([string[]]$Arguments, [switch]$ReturnsStatus)
     Invoke-Tool $git (@("--git-dir=$bare") + $Arguments) 90 -ReturnsStatus:$ReturnsStatus
@@ -150,7 +217,7 @@ function Get-ImageId {
 }
 
 function Invoke-ReleasePreparation {
-    param([string]$Revision, [switch]$Baseline, [string]$SourcePath, [string]$Version, [string]$SourceSha)
+    param([string]$Revision, [switch]$Baseline, [string]$SourcePath, [string]$Version, [string]$SourceSha, $ActiveGateway)
     $nonce = [guid]::NewGuid().ToString('N')
     $release = @{ revision = $Revision; sourceSha = $SourceSha; version = $Version; baseline = [bool]$Baseline; groups = @() }
     for ($i = 0; $i -lt $config.groups.Count; $i++) {
@@ -160,7 +227,8 @@ function Invoke-ReleasePreparation {
             $service = $group.services[$j]
             $tag = "localhost/contexthub-target-$($group.project):$nonce-$i-$j"
             if ($Baseline) {
-                $live = Get-LiveServiceImage $group $service.name
+                $live = if (Test-GeneralGatewayService $group $service.name) { $ActiveGateway.imageId }
+                else { Get-LiveServiceImage $group $service.name }
                 [void](Invoke-Tool $docker @('image', 'tag', $live, $tag) 30)
             }
             else {
@@ -257,7 +325,33 @@ $capture = {
     param($CandidateRelease)
     $known = (Get-TargetDeploymentState -Path $statePath).lastGood
     if ($null -ne $known) { & $verify $known }
-    $baseline = Invoke-ReleasePreparation -Revision $CandidateRelease.revision -Baseline -SourceSha $(if ($known) { $known['sourceSha'] }) -Version $(if ($known) { $known['version'] })
+    $activeGateway = $null
+    if ($null -ne $generalGateway) {
+        $activeGateway = Invoke-GeneralGatewayCutover Observe
+        if ($null -eq $known -or !$known.Contains('generalGateway')) {
+            $gatewayGroup = $config.groups[$generalGatewayGroupIndex]
+            if ($activeGateway.slot -cne 'Primary' -or
+                $activeGateway.imageId -cne (Get-LiveServiceImage $gatewayGroup 'chatgpt-gateway')) {
+                throw 'General Gateway bootstrap does not match the owned primary service.'
+            }
+        } elseif ($activeGateway.slot -cne $known.generalGateway.slot -or
+            $activeGateway.imageId -cne $known.generalGateway.imageId) {
+            throw 'General Gateway changed during capture.'
+        }
+        $candidateGateway = $CandidateRelease.groups[$generalGatewayGroupIndex].images |
+            Where-Object { $_.service -ceq 'chatgpt-gateway' }
+        $candidateSlot = if ($activeGateway.slot -ceq 'Primary') { 'Secondary' } else { 'Primary' }
+        $activeGateway.peerImageId = $candidateGateway.id
+        $activeGateway.controllerSha = $generalGateway.sha256
+        $CandidateRelease.generalGateway = @{
+            slot = $candidateSlot
+            imageId = $candidateGateway.id
+            peerImageId = $activeGateway.imageId
+            controllerSha = $generalGateway.sha256
+        }
+    }
+    $baseline = Invoke-ReleasePreparation -Revision $CandidateRelease.revision -Baseline -SourceSha $(if ($known) { $known['sourceSha'] }) -Version $(if ($known) { $known['version'] }) -ActiveGateway $activeGateway
+    if ($null -ne $activeGateway) { $baseline.generalGateway = $activeGateway }
     for ($i = 0; $i -lt $config.groups.Count; $i++) {
         if ($baseline.groups[$i].fingerprint -cne $CandidateRelease.groups[$i].fingerprint) {
             throw 'Compose settings changed while candidate images were built.'
@@ -268,23 +362,72 @@ $capture = {
 
 $verify = {
     param($Release)
+    if ($Release.Contains('generalGateway')) {
+        if ($null -eq $generalGateway) { throw 'The recorded General Gateway cutover configuration is missing.' }
+        Invoke-GeneralGatewayCutover Verify $Release
+    }
     for ($i = 0; $i -lt $config.groups.Count; $i++) {
         $group = $config.groups[$i]
         if ((Get-ComposeFingerprint $group) -cne $Release.groups[$i].fingerprint) {
             throw 'Compose configuration changed during the deployment.'
         }
         foreach ($image in $Release.groups[$i].images) {
-            if ((Get-ImageId $image.tag) -cne $image.id -or
-                (Get-LiveServiceImage $group $image.service) -cne $image.id) {
+            $liveImage = if ($Release.Contains('generalGateway') -and (Test-GeneralGatewayService $group $image.service)) {
+                $Release.generalGateway.imageId
+            } else { Get-LiveServiceImage $group $image.service }
+            if ((Get-ImageId $image.tag) -cne $image.id -or $liveImage -cne $image.id) {
                 throw "Live image identity check failed for $($image.service)."
             }
         }
     }
 }
 
+$validateRecovery = {
+    param($Pending)
+    $hasCutover = $null -ne $generalGateway
+    if ($Pending.previous.Contains('generalGateway') -ne $hasCutover -or
+        $Pending.candidate.Contains('generalGateway') -ne $hasCutover) {
+        throw 'General Gateway cutover enrollment changed while a release was pending.'
+    }
+    if (!$hasCutover) { return }
+    [void](Get-GeneralGatewayCutoverScript)
+    $previous = $Pending.previous.generalGateway
+    $candidate = $Pending.candidate.generalGateway
+    foreach ($release in @($Pending.previous, $Pending.candidate)) {
+        $image = @($release.groups[$generalGatewayGroupIndex].images |
+            Where-Object { $_.service -ceq 'chatgpt-gateway' })
+        if ($release.revision -cne $Pending.targetRevision -or $image.Count -ne 1 -or
+            $image[0].id -cne $release.generalGateway.imageId) {
+            throw 'General Gateway image does not match the pending release inventory.'
+        }
+    }
+    if ($previous['controllerSha'] -cne $generalGateway.sha256 -or
+        $candidate['controllerSha'] -cne $generalGateway.sha256 -or
+        $previous['slot'] -cnotin @('Primary', 'Secondary') -or $candidate['slot'] -cnotin @('Primary', 'Secondary') -or
+        $previous['imageId'] -cnotmatch '^sha256:[0-9a-f]{64}$' -or $candidate['imageId'] -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+        $previous['slot'] -ceq $candidate['slot'] -or
+        $previous['imageId'] -cne $candidate['peerImageId'] -or $candidate['imageId'] -cne $previous['peerImageId']) {
+        throw 'General Gateway recovery identities do not match the pending release.'
+    }
+    Invoke-StaleApplyRecovery
+    $active = Invoke-GeneralGatewayCutover Observe
+    $matchesPrevious = $active.slot -ceq $previous.slot -and $active.imageId -ceq $previous.imageId
+    $matchesCandidate = $active.slot -ceq $candidate.slot -and $active.imageId -ceq $candidate.imageId
+    if (!$matchesPrevious -and ($Pending.phase -ceq 'Staging' -or !$matchesCandidate)) {
+        throw 'General Gateway active slot does not match the pending release.'
+    }
+}
+
+$stageRelease = if ($null -ne $generalGateway) {
+    { param($Release) Invoke-GeneralGatewayCutover Stage $Release ([int]$config.applySeconds) }
+}
+
 $apply = {
     param($Release)
     Invoke-StaleApplyRecovery
+    if (($Release.Contains('generalGateway')) -ne ($null -ne $generalGateway)) {
+        throw 'The deployment journal and General Gateway cutover configuration do not match.'
+    }
     for ($i = 0; $i -lt $config.groups.Count; $i++) {
         $group = $config.groups[$i]
         if ((Get-ComposeFingerprint $group) -cne $Release.groups[$i].fingerprint) {
@@ -296,11 +439,19 @@ $apply = {
     }
     $seconds = if ($Release.baseline) { [int]$config.rollbackSeconds } else { [int]$config.applySeconds }
     $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    if ($Release.Contains('generalGateway') -and $Release.baseline) {
+        Invoke-GeneralGatewayCutover Restore $Release $seconds
+    }
     for ($i = 0; $i -lt $config.groups.Count; $i++) {
         $group = $config.groups[$i]
         $overlay = Join-Path $root ("images-" + [guid]::NewGuid().ToString('N') + '.json')
         $services = [ordered]@{}
-        foreach ($image in $Release.groups[$i].images) { $services[$image.service] = @{ image = $image.tag } }
+        foreach ($image in $Release.groups[$i].images) {
+            if (!(Test-GeneralGatewayService $group $image.service)) {
+                $services[$image.service] = @{ image = $image.tag }
+            }
+        }
+        if ($services.Count -eq 0) { continue }
         @{ services = $services } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $overlay
         # A canceled Compose client can leave an in-flight daemon rename. Retry only the
         # same rollback images, within one deadline, while the daemon settles.
@@ -319,6 +470,11 @@ $apply = {
                 Start-Sleep -Seconds 1
             }
         }
+    }
+    if ($Release.Contains('generalGateway') -and !$Release.baseline) {
+        $remaining = $seconds - [int][Math]::Floor($elapsed.Elapsed.TotalSeconds)
+        if ($remaining -lt 1) { throw [TimeoutException]::new('General Gateway switch deadline elapsed.') }
+        Invoke-GeneralGatewayCutover Switch $Release $remaining
     }
 }
 
@@ -378,8 +534,9 @@ function Invoke-ReleaseRetention {
 }
 
 $result = Invoke-TargetDeploymentTransaction -StatePath $statePath -GetCandidate $getCandidate -Build $build `
-    -Capture $capture -Apply $apply -Verify $verify -PrepareRollback $prepareRollback
-if ($result.Status -cin @('Applied', 'Recovered', 'RolledBack', 'Rejected')) {
+    -Capture $capture -Apply $apply -Verify $verify -PrepareRollback $prepareRollback -ValidateRecovery $validateRecovery -StageRelease $stageRelease
+if ($result.Status -cin @('Applied', 'Recovered', 'RolledBack', 'Rejected') -or
+    ($result.Status -ceq 'Busy' -and $result.Stage -ceq 'Stage')) {
     try { Invoke-ReleaseRetention }
     catch { Write-Verbose 'Deployment is settled, but some generated files or tags were retained.' }
 }
