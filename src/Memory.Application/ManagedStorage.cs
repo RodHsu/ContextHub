@@ -615,9 +615,18 @@ public sealed class ManagedTransferService(
             var end = request.Offset + request.Length;
             var firstChunk = checked((int)(request.Offset / managedObject.ChunkSize));
             var lastChunk = checked((int)((end - 1) / managedObject.ChunkSize));
+            if (lastChunk >= managedObject.ChunkCount)
+                throw new ManagedObjectContentIntegrityException();
+
             var chunks = await dbContext.ManagedObjectChunks.AsNoTracking()
                 .Where(chunk => chunk.ManagedObjectId == managedObject.Id && chunk.ChunkIndex >= firstChunk && chunk.ChunkIndex <= lastChunk)
                 .ToDictionaryAsync(chunk => chunk.ChunkIndex, transactionToken);
+            for (var index = firstChunk; index <= lastChunk; index++)
+            {
+                if (!chunks.TryGetValue(index, out var chunk))
+                    throw new CryptographicException("Managed object chunk metadata is incomplete.");
+                ValidateStoredChunkLayout(managedObject, chunk);
+            }
 
             // Existing streams continue under the request's cancellation token once admitted.
             var dek = Unwrap(managedObject);
@@ -628,8 +637,7 @@ public sealed class ManagedTransferService(
             {
                 for (var index = firstChunk; index <= lastChunk; index++)
                 {
-                    if (!chunks.TryGetValue(index, out var chunk))
-                        throw new CryptographicException("Managed object chunk metadata is incomplete.");
+                    var chunk = chunks[index];
                     var read = await ReadStoredChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk),
                         buffer.AsMemory(0, chunk.CiphertextLength), transactionToken);
                     if (read != chunk.CiphertextLength || !FixedEquals(chunk.CiphertextSha256, Convert.ToHexString(SHA256.HashData(buffer.AsSpan(0, read))).ToLowerInvariant()))
@@ -644,6 +652,9 @@ public sealed class ManagedTransferService(
                     copied += count;
                     CryptographicOperations.ZeroMemory(plaintext.AsSpan(0, chunk.PlaintextLength));
                 }
+                if (copied != request.Length)
+                    throw new ManagedObjectContentIntegrityException();
+
                 writable.UsedBytes = checked(session.UsedBytes + copied);
                 writable.Revision++;
                 writable.UpdatedAt = clock.UtcNow;
@@ -886,11 +897,7 @@ public sealed class ManagedTransferService(
                     if (chunk.ChunkIndex != nextIndex || nextIndex >= managedObject.ChunkCount)
                         throw new InvalidOperationException("Managed upload is incomplete.");
 
-                    var offset = (long)nextIndex * managedObject.ChunkSize;
-                    var length = Math.Min(managedObject.ChunkSize, managedObject.PlaintextLength - offset);
-                    if (length <= 0 || chunk.PlaintextOffset != offset ||
-                        chunk.PlaintextLength != length || chunk.CiphertextLength != length)
-                        throw new ManagedObjectContentIntegrityException();
+                    ValidateStoredChunkLayout(managedObject, chunk);
 
                     var read = await ReadStoredChunkAsync(ManagedChunkAddress.ForChunk(managedObject.StorageId, chunk),
                         ciphertext.AsMemory(0, chunk.CiphertextLength), cancellationToken);
@@ -913,6 +920,15 @@ public sealed class ManagedTransferService(
             ArrayPool<byte>.Shared.Return(ciphertext);
             ArrayPool<byte>.Shared.Return(plaintext);
         }
+    }
+
+    private static void ValidateStoredChunkLayout(ManagedObject managedObject, ManagedObjectChunk chunk)
+    {
+        var offset = (long)chunk.ChunkIndex * managedObject.ChunkSize;
+        var length = Math.Min(managedObject.ChunkSize, managedObject.PlaintextLength - offset);
+        if (length <= 0 || chunk.PlaintextOffset != offset ||
+            chunk.PlaintextLength != length || chunk.CiphertextLength != length)
+            throw new ManagedObjectContentIntegrityException();
     }
 
     private static void DecryptStoredChunk(

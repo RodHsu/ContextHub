@@ -16,6 +16,7 @@ public sealed class SkillService(
     ICanonicalTagResolver canonicalTagResolver,
     TimeProvider timeProvider) : ISkillService
 {
+    private const int MaxSearchTagRedirectHops = 16;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly SkillLifecycleStatus[] SearchableStatuses = [SkillLifecycleStatus.Published, SkillLifecycleStatus.Deprecated];
     private static readonly SkillRejectionReason[] RuntimeReasons =
@@ -919,24 +920,50 @@ public sealed class SkillService(
                 ProjectContext.Matches(alias.ProjectId, projectId) && keys.Contains(alias.NormalizedAlias))
             .ToArrayAsync(cancellationToken);
         var aliasIds = aliases.Select(alias => alias.DefinitionId).Distinct().ToArray();
-        var definitions = await dbContext.CanonicalTagDefinitions.AsNoTracking()
-            .Where(definition => definition.TenantId == actor.TenantId && definition.OwnerUserId == actor.UserId &&
-                ProjectContext.Matches(definition.ProjectId, projectId) && definition.Status == CanonicalTagStatus.Active &&
-                (keys.Contains(definition.NormalizedName) || aliasIds.Contains(definition.Id)))
+        var inScope = dbContext.CanonicalTagDefinitions.AsNoTracking().Where(definition =>
+            definition.TenantId == actor.TenantId && definition.OwnerUserId == actor.UserId &&
+            ProjectContext.Matches(definition.ProjectId, projectId));
+        var definitions = await inScope
+            .Where(definition => keys.Contains(definition.NormalizedName) || aliasIds.Contains(definition.Id))
             .ToArrayAsync(cancellationToken);
         if (definitions.Length == 0)
             return [];
 
+        var redirectDefinitions = definitions.ToDictionary(definition => definition.Id);
+        var queriedIds = redirectDefinitions.Keys.ToHashSet();
+        queriedIds.UnionWith(aliasIds);
+        var frontier = definitions;
+        // Load only reachable definitions and keep each batch inside the original authorization scope.
+        for (var hop = 0; hop < MaxSearchTagRedirectHops; hop++)
+        {
+            var nextIds = frontier.Where(definition => definition.Status == CanonicalTagStatus.Superseded &&
+                    definition.RedirectToId.HasValue)
+                .Select(definition => definition.RedirectToId.GetValueOrDefault())
+                .Where(id => id != Guid.Empty && queriedIds.Add(id)).ToArray();
+            if (nextIds.Length == 0) break;
+            frontier = await inScope.Where(definition => nextIds.Contains(definition.Id)).ToArrayAsync(cancellationToken);
+            foreach (var definition in frontier)
+                redirectDefinitions.Add(definition.Id, definition);
+        }
+
+        var aliasesByKey = aliases.ToLookup(alias => alias.NormalizedAlias, StringComparer.Ordinal);
         var definitionIds = new HashSet<Guid>();
         var unresolved = 0;
         var noAuthorizedResources = new HashSet<string>(StringComparer.Ordinal);
         foreach (var key in keys)
         {
+            if (aliasesByKey[key].Any(alias => !redirectDefinitions.ContainsKey(alias.DefinitionId)))
+            {
+                unresolved++;
+                continue;
+            }
+
             var matches = canonicalTagResolver.Resolve(key, definitions, aliases, [], noAuthorizedResources).Candidates
                 .Where(candidate => candidate.MatchKind is "Canonical" or "Alias")
-                .Select(candidate => candidate.DefinitionId).Distinct().Take(2).ToArray();
-            if (matches.Length == 1)
-                definitionIds.Add(matches[0]);
+                .Select(candidate => ResolveSearchTagRedirect(candidate.DefinitionId, redirectDefinitions))
+                .Distinct().Take(2).ToArray();
+            if (matches.Length == 1 && matches[0] is Guid activeId)
+                definitionIds.Add(activeId);
             else
                 unresolved++;
         }
@@ -948,13 +975,27 @@ public sealed class SkillService(
         var bindings = await dbContext.CanonicalTagBindings.AsNoTracking()
             .Where(binding => binding.TenantId == actor.TenantId && binding.OwnerUserId == actor.UserId &&
                 ProjectContext.Matches(binding.ProjectId, projectId) && binding.ResourceType == "Skill" && binding.Status == "Active" &&
-                resourceIds.Contains(binding.ResourceId) && resolvedIds.Contains(binding.DefinitionId))
+                resourceIds.Contains(binding.ResourceId) && resolvedIds.Contains(binding.DefinitionId) && inScope.Any(definition =>
+                    definition.Id == binding.DefinitionId && definition.Status == CanonicalTagStatus.Active && definition.RedirectToId == null))
             .Select(binding => new { binding.ResourceId, binding.DefinitionId })
             .ToArrayAsync(cancellationToken);
         var termCount = definitionIds.Count + unresolved;
         return bindings.GroupBy(binding => binding.ResourceId, StringComparer.Ordinal)
             .ToDictionary(group => Guid.ParseExact(group.Key, "D"), group =>
                 decimal.Divide(group.Select(binding => binding.DefinitionId).Distinct().Count(), termCount));
+    }
+
+    private static Guid? ResolveSearchTagRedirect(Guid id, IReadOnlyDictionary<Guid, CanonicalTagDefinition> definitions)
+    {
+        var seen = new HashSet<Guid>();
+        for (var hop = 0; hop <= MaxSearchTagRedirectHops && seen.Add(id); hop++)
+        {
+            if (!definitions.TryGetValue(id, out var definition)) return null;
+            if (definition.Status == CanonicalTagStatus.Active && definition.RedirectToId is null) return id;
+            if (definition.Status != CanonicalTagStatus.Superseded || definition.RedirectToId is not Guid nextId) return null;
+            id = nextId;
+        }
+        return null;
     }
 
     public async Task<IReadOnlyList<SkillResolutionDetailResult>> ListResolutionsAsync(
