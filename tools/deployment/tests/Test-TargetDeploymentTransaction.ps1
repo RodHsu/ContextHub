@@ -133,6 +133,35 @@ try {
     }
 
     foreach ($example in @(
+        @{ Kind = 'Timeout'; Cause = [TimeoutException]::new('synthetic timeout detail') },
+        @{ Kind = 'ComposeConfigurationDrift'; Cause = [InvalidOperationException]::new('Compose configuration changed during the deployment.') },
+        @{ Kind = 'LiveImageMismatch'; Cause = [InvalidOperationException]::new('Live image identity check failed for mcp-server-a.') },
+        @{ Kind = 'WorkerVerificationFailed'; Cause = [InvalidOperationException]::new('The running worker mode differs from the release descriptor.') },
+        @{ Kind = 'MigrationLedgerMismatch'; Cause = [InvalidOperationException]::new('The migration ledger differs from the locked production schema.') },
+        @{ Kind = 'Error'; Cause = [InvalidOperationException]::new('Live image identity check failed for token=synthetic-secret.') }
+    )) {
+        $test = Get-TestTarget (Join-Path $fixtureRoot "baseline-$($example.Kind).json")
+        $callbacks = $test.Callbacks
+        $prior = Get-TargetDeploymentStateTemplate -TargetRevision 'prior-target' -Outcome 'Applied' -LastGood @{ Version = 'old' }
+        Write-TargetDeploymentState $callbacks.StatePath $prior
+        $cause = $example.Cause
+        $callbacks.Verify = { throw [InvalidOperationException]::new('synthetic wrapper detail', $cause) }.GetNewClosure()
+
+        $result = Invoke-TargetDeploymentTransaction @callbacks
+        Assert-Equal -Actual $result.Status -Expected 'Rejected' -Case 'baseline failure rejects'
+        Assert-Equal -Actual $result.Stage -Expected 'BaselineVerify' -Case 'baseline failure reports stage'
+        Assert-Equal -Actual $result.FailureKind -Expected $example.Kind -Case 'baseline failure reports fixed classification'
+        $published = $result | ConvertTo-Json -Compress
+        Assert-Equal -Actual $published.Contains($cause.Message) -Expected $false -Case 'receipt omits original detail'
+        Assert-Equal -Actual $published.Contains('synthetic wrapper detail') -Expected $false -Case 'receipt omits wrapper detail'
+        $state = Get-TargetDeploymentState $callbacks.StatePath
+        Assert-Equal -Actual $state.pending -Expected $null -Case 'baseline failure leaves no apply pending'
+        Assert-Equal -Actual $state.lastGood.Version -Expected 'old' -Case 'baseline failure keeps last good'
+        Assert-TestCallbackOrder $test.Fixture 'Get:prior-target,Build:target-one,Capture:new'
+        Assert-Equal -Actual (Invoke-TargetDeploymentTransaction @callbacks).Status -Expected 'NoChange' -Case 'classified failure consumes target'
+    }
+
+    foreach ($example in @(
         @{ Failure = 'Apply'; Kind = 'Error'; Stage = 'Apply'; Events = 'Get:prior-target,Build:target-one,Capture:new,Verify:old,Apply:new,Apply:old,Verify:old' },
         @{ Failure = 'ApplyTimeout'; Kind = 'Timeout'; Stage = 'Apply'; Events = 'Get:prior-target,Build:target-one,Capture:new,Verify:old,Apply:new,Apply:old,Verify:old' },
         @{ Failure = 'Timeout'; Kind = 'Timeout'; Stage = 'Verify'; Events = 'Get:prior-target,Build:target-one,Capture:new,Verify:old,Apply:new,Verify:new,Apply:old,Verify:old' }

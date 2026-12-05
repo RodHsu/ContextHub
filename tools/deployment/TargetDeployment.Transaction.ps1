@@ -107,6 +107,24 @@ function Get-TargetDeploymentFailureKind {
     return 'Error'
 }
 
+function Get-TargetDeploymentBaselineFailureKind {
+    param([Exception]$Exception)
+
+    if ((Get-TargetDeploymentFailureKind -Exception $Exception) -ceq 'Timeout') { return 'Timeout' }
+
+    # These messages belong to the retained-release verifier. Only fixed codes leave the transaction.
+    while ($null -ne $Exception) {
+        switch -CaseSensitive -Regex ($Exception.Message) {
+            '\ACompose configuration changed during the deployment\.\z' { return 'ComposeConfigurationDrift' }
+            '\ALive image identity check failed for [a-z0-9][a-z0-9_.-]*\.\z' { return 'LiveImageMismatch' }
+            '\A(The unique worker is not healthy|The running worker mode differs from the release descriptor)\.\z' { return 'WorkerVerificationFailed' }
+            '\A(The migration ledger differs from the locked production schema|The migration ledger does not match an approved governance schema|Production migration ledger did not match the accepted 057/058 boundary)\.\z' { return 'MigrationLedgerMismatch' }
+        }
+        $Exception = $Exception.InnerException
+    }
+    return 'Error'
+}
+
 function Restore-TargetDeploymentRelease {
     param(
         [string]$StatePath,
@@ -226,10 +244,13 @@ function Invoke-TargetDeploymentTransaction {
             $stage = 'BaselineVerify'
             & $Verify $previousRelease *> $null
         } catch {
+            $failureKind = if ($stage -ceq 'BaselineVerify') {
+                Get-TargetDeploymentBaselineFailureKind -Exception $_.Exception
+            }
             $settled = Get-TargetDeploymentStateTemplate -TargetRevision $revision -Outcome 'Rejected' `
                 -LastGood $state.lastGood -PreviousGood $state.previousGood
             Write-TargetDeploymentState $path $settled
-            return Get-TargetDeploymentResult -Status 'Rejected' -TargetRevision $revision -Stage $stage
+            return Get-TargetDeploymentResult -Status 'Rejected' -TargetRevision $revision -Stage $stage -FailureKind $failureKind
         }
 
         $state.pending = [ordered]@{
