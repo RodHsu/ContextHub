@@ -319,13 +319,14 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
                     Error = "目前服務未提供專案檔名搜尋。可清除搜尋，返回檔案清單。";
                     return;
                 }
-                if (page.Offset != offset || page.Limit != PageSize || page.Items is null || page.Items.Count > PageSize ||
-                    page.Items.Any(item => !ProjectContext.Matches(item.ProjectId, project)))
-                    throw new InvalidOperationException("Unexpected managed file search page.");
             }
             if (!Current(request, _pageRequest)) return;
-            var files = page?.Items ?? await api.GetManagedFilesAsync(project, PageSize, token);
+            var files = page is null ? await api.GetManagedFilesAsync(project, PageSize, token) : page.Items;
             if (!Current(request, _pageRequest)) return;
+            if ((page is not null && (page.Offset != offset || page.Limit != PageSize)) ||
+                files is null || files.Count > PageSize || files.Any(item => item is null || !ProjectContext.Matches(item.ProjectId, project)))
+                throw new InvalidOperationException("Unexpected managed file inventory page.");
+
             Legacy = page is null;
             Offset = Legacy ? 0 : page!.Offset;
             HasMore = page?.HasMore ?? false;
