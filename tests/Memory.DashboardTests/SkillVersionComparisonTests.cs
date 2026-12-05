@@ -41,7 +41,9 @@ public sealed class SkillVersionComparisonTests
     [InlineData("skill", true)]
     [InlineData("account", false)]
     [InlineData("account", true)]
-    public async Task Skills_discards_an_older_comparison_after_the_version_skill_or_account_changes(string change, bool fail)
+    [InlineData("refresh", false)]
+    [InlineData("refresh", true)]
+    public async Task Skills_discards_an_older_comparison_after_the_version_skill_account_or_registry_changes(string change, bool fail)
     {
         var skill = Skill("First skill", "1.4.0", "1.3.0", "1.0.0");
         var other = Skill("Other skill", "2.0.0");
@@ -62,6 +64,7 @@ public sealed class SkillVersionComparisonTests
             {
                 case "version": await fixture.CompareAsync("1.0.0", "1.3.0"); break;
                 case "skill": await fixture.SelectAsync(other.Name); break;
+                case "refresh": await fixture.RefreshAsync(); break;
                 default:
                     await fixture.Renderer.Dispatcher.InvokeAsync(() => fixture.Authentication.ChangeAccount());
                     await fixture.Renderer.FlushAsync();
@@ -147,6 +150,8 @@ public sealed class SkillVersionComparisonTests
         }
 
         public Task SelectAsync(string skill) => ClickAsync(element => element.Text.Trim() == skill);
+
+        public Task RefreshAsync() => ClickAsync(element => element.Text.Trim() == "重新整理");
 
         public Task CompareAsync(string previous, string current)
             => ClickAsync(element => (string?)element.Attribute("aria-label") == $"Diff previous: {previous} → {current}");
