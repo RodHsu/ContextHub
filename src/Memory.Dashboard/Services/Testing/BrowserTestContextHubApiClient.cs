@@ -2938,19 +2938,40 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         if (request.Target is not { } target || !_lifecycleFixtureSkills.TryGetValue(target.SkillId, out var skill) ||
             skill.Versions.SingleOrDefault(version => version.Id == request.SkillVersionId) is not { } source ||
             target != new SkillVersionChangeTarget(skill.Id, source.ContentHash, source.Status, skill.MetadataVersion, skill.DefaultVersionId) ||
-            source.Id != BrowserLifecycleAlpha.Versions[0].Id || source.Status != SkillLifecycleStatus.Published ||
-            skill.DefaultVersionId != BrowserLifecycleAlpha.Versions[1].Id || request.TargetStatus != SkillLifecycleStatus.Deprecated ||
-            request.Reason != "Synthetic deprecation evidence" || string.IsNullOrWhiteSpace(request.IdempotencyKey))
+            string.IsNullOrWhiteSpace(request.IdempotencyKey))
         {
             throw new HttpRequestException("Synthetic fixture lifecycle target does not match.", null, HttpStatusCode.Conflict);
         }
 
-        var deprecated = source with { Status = SkillLifecycleStatus.Deprecated, DeprecatedAt = BrowserAuditTime.AddMinutes(5) };
+        var time = BrowserAuditTime.AddMinutes(5);
+        var changed = (source.Status, request.TargetStatus) switch
+        {
+            (SkillLifecycleStatus.Published, SkillLifecycleStatus.Deprecated) when
+                source.Id == BrowserLifecycleAlpha.Versions[0].Id && skill.DefaultVersionId == BrowserLifecycleAlpha.Versions[1].Id &&
+                request.Reason == "Synthetic deprecation evidence" =>
+                source with { Status = SkillLifecycleStatus.Deprecated, DeprecatedAt = time },
+            (SkillLifecycleStatus.Published, SkillLifecycleStatus.Deprecated) when
+                skill.DefaultVersionId == source.Id && request.Reason == "Synthetic archive preparation" =>
+                source with { Status = SkillLifecycleStatus.Deprecated, DeprecatedAt = time },
+            (SkillLifecycleStatus.Draft or SkillLifecycleStatus.Deprecated or SkillLifecycleStatus.Revoked,
+                SkillLifecycleStatus.Archived) when request.Reason == "Synthetic archive evidence" =>
+                source with { Status = SkillLifecycleStatus.Archived, ArchivedAt = time },
+            _ => throw new HttpRequestException("Synthetic fixture lifecycle transition does not match.", null, HttpStatusCode.Conflict)
+        };
+        var archivedDefault = changed.Status == SkillLifecycleStatus.Archived && skill.DefaultVersionId == source.Id;
+        var versions = skill.Versions.Select(version => version.Id == changed.Id ? changed : version).ToArray();
         _lifecycleFixtureSkills[skill.Id] = skill with
         {
-            Versions = skill.Versions.Select(version => version.Id == deprecated.Id ? deprecated : version).ToArray()
+            Versions = versions,
+            DefaultVersionId = archivedDefault
+                ? versions.SingleOrDefault(version => version.Status == SkillLifecycleStatus.Published)?.Id
+                : skill.DefaultVersionId,
+            MetadataVersion = archivedDefault ? skill.MetadataVersion + 1 : skill.MetadataVersion
         };
-        return Task.FromResult(deprecated);
+        if (archivedDefault && skill.Id == BrowserLifecycleAlpha.Id)
+            throw new HttpRequestException("Synthetic archive committed before losing its response.");
+
+        return Task.FromResult(changed);
     }
 
     public Task<SkillSummaryResult> SetSkillDefaultVersionAsync(SkillDefaultVersionRequest request, CancellationToken cancellationToken)
@@ -3148,9 +3169,25 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         "lifecycle-fixture-alpha", "Lifecycle fixture alpha", "1.0.0", '3',
         new Guid("3bd7a522-adc3-4bfb-8ec6-3868bb347cb2"));
 
-    private static readonly SkillSummaryResult BrowserLifecycleBeta = CreateLifecycleSkill(
-        new Guid("0565b018-86b1-4d77-b6cc-30da4342278e"), new Guid("fa87bb3d-8c7b-4adb-926a-0ef178f8f183"),
-        "lifecycle-fixture-beta", "Lifecycle fixture beta", "3.0.0", '5');
+    private static readonly SkillSummaryResult BrowserLifecycleBeta = CreateLifecycleBeta();
+
+    private static SkillSummaryResult CreateLifecycleBeta()
+    {
+        var skill = CreateLifecycleSkill(new Guid("0565b018-86b1-4d77-b6cc-30da4342278e"), new Guid("fa87bb3d-8c7b-4adb-926a-0ef178f8f183"),
+            "lifecycle-fixture-beta", "Lifecycle fixture beta", "3.0.0", '5');
+        var published = skill.Versions[0];
+        return skill with
+        {
+            Versions =
+            [
+                published,
+                published with { Id = new Guid("9a8eb7a3-ccec-4db7-a15e-a4ce8c5bae42"), Version = "4.0.0", ContentHash = new string('6', 64),
+                    Status = SkillLifecycleStatus.Draft, PublishedAt = null },
+                published with { Id = new Guid("bd2f923b-64b0-474d-9177-94c94600a4db"), Version = "2.0.0", ContentHash = new string('7', 64),
+                    Status = SkillLifecycleStatus.Revoked, RevokedAt = BrowserAuditTime }
+            ]
+        };
+    }
 
     private static SkillSummaryResult CreateLifecycleSkill(Guid skillId, Guid versionId, string stableKey, string name,
         string version, char hashCharacter, Guid? otherVersionId = null)

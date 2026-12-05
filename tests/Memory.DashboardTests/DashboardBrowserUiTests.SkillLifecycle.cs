@@ -71,4 +71,73 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(replacement).ToContainTextAsync("Published");
         await Expect(replacement).ToContainTextAsync("Default");
     }
+
+    [Theory]
+    [InlineData("alpha", "1.0.0", "2.0.0")]
+    [InlineData("beta", "3.0.0", "未設定")]
+    public async Task Skill_Lifecycle_Should_Verify_Archive_And_The_Settled_Default(
+        string fixture, string version, string expectedDefault)
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new($"skills-archive-{fixture}", 1366, 768));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/skills?skillLifecycleFixture=true");
+        await page.GetByRole(AriaRole.Button, new() { Name = $"Lifecycle fixture {fixture}", Exact = true }).ClickAsync();
+
+        var original = page.GetByRole(AriaRole.Row).Filter(new() { HasText = version });
+        var archiveButton = original.GetByRole(AriaRole.Button, new() { Name = "歸檔", Exact = true });
+        var panel = page.Locator("#skill-version-change-panel");
+        var reason = panel.GetByLabel("變更理由（不要輸入秘密）");
+        var status = panel.GetByRole(AriaRole.Status);
+        var observedDefault = panel.Locator("[data-skill-observed-default]");
+        await Expect(original).ToContainTextAsync("Published");
+        await Expect(archiveButton).ToHaveCountAsync(0);
+
+        await original.GetByRole(AriaRole.Button, new() { Name = "Deprecate", Exact = true }).ClickAsync();
+        await reason.FillAsync("Synthetic archive preparation");
+        await panel.GetByRole(AriaRole.Button, new() { Name = "確認標記為過時", Exact = true }).ClickAsync();
+        await Expect(original).ToContainTextAsync("Deprecated");
+        await Expect(original).ToContainTextAsync("Default");
+        await panel.GetByRole(AriaRole.Button, new() { Name = "完成", Exact = true }).ClickAsync();
+
+        await archiveButton.PressAsync("Enter");
+        await Expect(panel).ToContainTextAsync("歸檔版本");
+        await Expect(panel).ToContainTextAsync("清除預設");
+        await Expect(reason).ToHaveValueAsync(string.Empty);
+        await Expect(reason).ToHaveAttributeAsync("required", string.Empty);
+        await Expect(original).ToContainTextAsync("Deprecated");
+        await reason.FillAsync("Synthetic archive evidence");
+        await panel.GetByRole(AriaRole.Button, new() { Name = "確認歸檔", Exact = true }).ClickAsync();
+
+        var prefix = fixture == "alpha" ? "正式讀回顯示" : "已確認";
+        await Expect(status).ToContainTextAsync($"{prefix}版本 {version} 已歸檔。");
+        await Expect(observedDefault).ToHaveTextAsync(expectedDefault);
+        await Expect(original).ToContainTextAsync("Archived");
+        await Expect(original).Not.ToContainTextAsync("Default");
+        await Expect(archiveButton).ToHaveCountAsync(0);
+    }
+
+    [Fact]
+    public async Task Skill_Lifecycle_Should_Archive_Draft_And_Revoked_Versions_Without_Changing_The_Default()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new("skills-archive-nondefault", 390, 844));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/skills?skillLifecycleFixture=true");
+        await page.GetByRole(AriaRole.Button, new() { Name = "Lifecycle fixture beta", Exact = true }).ClickAsync();
+
+        var panel = page.Locator("#skill-version-change-panel");
+        foreach (var (version, initialStatus) in new[] { ("4.0.0", "Draft"), ("2.0.0", "Revoked") })
+        {
+            var row = page.GetByRole(AriaRole.Row).Filter(new() { HasText = version });
+            await Expect(row).ToContainTextAsync(initialStatus);
+            await row.GetByRole(AriaRole.Button, new() { Name = "歸檔", Exact = true }).ClickAsync();
+            await panel.GetByLabel("變更理由（不要輸入秘密）").FillAsync("Synthetic archive evidence");
+            await panel.GetByRole(AriaRole.Button, new() { Name = "確認歸檔", Exact = true }).ClickAsync();
+            await Expect(panel.GetByRole(AriaRole.Status)).ToHaveTextAsync($"已確認版本 {version} 已歸檔。");
+            await Expect(panel.Locator("[data-skill-observed-default]")).ToHaveTextAsync("3.0.0");
+            await Expect(row).ToContainTextAsync("Archived");
+            await panel.GetByRole(AriaRole.Button, new() { Name = "完成", Exact = true }).ClickAsync();
+        }
+    }
 }

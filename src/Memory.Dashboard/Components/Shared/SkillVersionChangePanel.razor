@@ -31,6 +31,14 @@
             <p>若此版本仍是預設版本，系統會另選適用版本，或在沒有適用版本時清除預設。</p>
         }
     }
+    else if (Snapshot.TargetStatus == SkillLifecycleStatus.Archived)
+    {
+        <p>歸檔後仍可查閱版本歷史。後續選取將排除此版本。</p>
+        @if (Snapshot.DefaultVersionId == Snapshot.Version.Id)
+        {
+            <p>若此版本仍是預設版本，系統會另選已發布版本，或在沒有適用版本時清除預設。</p>
+        }
+    }
 
     @if (!_finished)
     {
@@ -100,6 +108,7 @@
     {
         SkillLifecycleStatus.Deprecated => "將版本標記為過時",
         SkillLifecycleStatus.Revoked => "撤銷版本",
+        SkillLifecycleStatus.Archived => "歸檔版本",
         _ => "變更預設版本"
     };
 
@@ -107,6 +116,7 @@
     {
         SkillLifecycleStatus.Deprecated => "確認標記為過時",
         SkillLifecycleStatus.Revoked => "確認撤銷",
+        SkillLifecycleStatus.Archived => "確認歸檔",
         _ => "確認設為預設版本"
     };
 
@@ -287,8 +297,20 @@
         {
             SkillLifecycleStatus.Revoked => version.Status == SkillLifecycleStatus.Revoked && skill.DefaultVersionId != version.Id,
             SkillLifecycleStatus.Deprecated => version.Status == SkillLifecycleStatus.Deprecated,
+            SkillLifecycleStatus.Archived => version.Status == SkillLifecycleStatus.Archived && version.ArchivedAt.HasValue &&
+                HasValidDefaultAfterArchive(skill),
             _ => version.Status == SkillLifecycleStatus.Published && skill.DefaultVersionId == version.Id
         };
+
+    private bool HasValidDefaultAfterArchive(SkillSummaryResult skill)
+    {
+        if (skill.DefaultVersionId == Snapshot.Version.Id) return false;
+        if (Snapshot.DefaultVersionId != Snapshot.Version.Id) return true;
+
+        return skill.DefaultVersionId is { } defaultId
+            ? skill.Versions.Any(version => version.Id == defaultId && version.Status == SkillLifecycleStatus.Published)
+            : !skill.Versions.Any(version => version.Status == SkillLifecycleStatus.Published);
+    }
 
     private string ConfirmedStatus(bool verifiedReceipt)
     {
@@ -297,6 +319,7 @@
         {
             SkillLifecycleStatus.Deprecated => $"{prefix}版本 {Snapshot.Version.Version} 已標記為過時。",
             SkillLifecycleStatus.Revoked => $"{prefix}版本 {Snapshot.Version.Version} 已撤銷。",
+            SkillLifecycleStatus.Archived => $"{prefix}版本 {Snapshot.Version.Version} 已歸檔。",
             _ => $"{prefix}版本 {Snapshot.Version.Version} 為預設版本。"
         };
     }
