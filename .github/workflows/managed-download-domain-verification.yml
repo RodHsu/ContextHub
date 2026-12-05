@@ -1,4 +1,4 @@
-name: Managed file reconciliation boundary verification
+name: Verify deployed v234 Skills and Files source
 
 on:
   push:
@@ -8,52 +8,67 @@ permissions:
   contents: read
 
 jobs:
-  contracts:
+  acceptance:
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [browser, contracts]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 132c1022cecb3dbc92da6b92e829a45fd6c1ba13
+          ref: 3f1d9c54c58f5999b027f314a0930cdd397facb5
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Verify exact source and test host
+      - name: Verify deployed source tree
         run: |
-          test "$(git rev-parse HEAD^{tree})" = 79c37906678ec039c10a464c58b1e9a66275731b
+          test "$(git rev-parse HEAD^{tree})" = 0483412864540dc19559f6f22df9bdbb83ce4ff8
           git rev-parse HEAD HEAD^{tree}
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
+      - name: Run headless Skills and File workflows
+        if: matrix.suite == 'browser'
+        run: |
+          CONTEXTHUB_TEST_BROWSER_EXECUTABLE="$(command -v google-chrome)"
+          export CONTEXTHUB_TEST_BROWSER_EXECUTABLE
+          test -x "$CONTEXTHUB_TEST_BROWSER_EXECUTABLE"
+          "$CONTEXTHUB_TEST_BROWSER_EXECUTABLE" --version
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj \
+            --filter 'FullyQualifiedName~DashboardBrowserUiTests.Skill|FullyQualifiedName~DashboardBrowserUiTests.File_' \
+            --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
+      - name: Run authorized Skills and File workflow contracts
+        if: matrix.suite == 'contracts'
+        run: |
           test "$(docker info --format '{{.OSType}}')" = linux
-      - name: Test managed storage security
-        run: >-
-          dotnet test tests/Memory.UnitTests/Memory.UnitTests.csproj
-          --filter 'FullyQualifiedName~ManagedStorageSecurityTests'
-          --logger 'trx;LogFileName=unit.trx' --results-directory test-results
-      - name: Test presence, expiry, reclaim, and audit with PostgreSQL and Redis
-        run: >-
-          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj
-          --filter 'FullyQualifiedName~ManagedStorageReconciliationTests|FullyQualifiedName~ManagedCiphertextAuditServiceTests|FullyQualifiedName~ManagedObjectReclaimWorkerTests'
-          --logger 'trx;LogFileName=integration.trx' --results-directory test-results
-      - name: Check solution formatting
-        run: dotnet format ContextHub.slnx --verify-no-changes
-      - name: Verify all selected assertions executed
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj \
+            --filter 'FullyQualifiedName~SkillsAndAgentExecutionReadEndpointTests|FullyQualifiedName~ManagedFileReadEndpointTests|FullyQualifiedName~ManagedFileAssessmentEndpointTests|FullyQualifiedName~ManagedTransferUploadEndpointTests' \
+            --logger 'trx;LogFileName=api.trx' --results-directory test-results
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj \
+            --filter 'FullyQualifiedName~SkillWorkflowTests|FullyQualifiedName~ManagedFilesWave3WorkflowTests' \
+            --logger 'trx;LogFileName=integration.trx' --results-directory test-results
+      - name: Verify all selected tests executed
         run: |
           python3 - <<'PY'
+          from pathlib import Path
           import xml.etree.ElementTree as ET
-          for suite in ("unit", "integration"):
-              counts = ET.parse(f"test-results/{suite}.trx").find(".//{*}Counters").attrib
+          reports = sorted(Path("test-results").glob("*.trx"))
+          if not reports:
+              raise SystemExit("No TRX reports")
+          for report in reports:
+              counts = ET.parse(report).find(".//{*}Counters").attrib
               total, passed, failed = (int(counts[key]) for key in ("total", "passed", "failed"))
-              print(f"{suite} total={total} passed={passed} failed={failed}")
+              print(f"{report.name}: total={total}, passed={passed}, failed={failed}")
               if not total or total != passed or failed:
-                  raise SystemExit(f"The {suite} assertions did not execute fully")
+                  raise SystemExit(f"The {report.name} assertions did not execute fully")
           PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: managed-file-reconciliation-domain-test-results
+          name: v234-${{ matrix.suite }}-skills-files-results
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
