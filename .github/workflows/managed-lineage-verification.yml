@@ -1,0 +1,57 @@
+name: Managed file lineage verification
+
+on:
+  push:
+    branches: [dev-verify-managed-reuse-lineage-20261205]
+
+permissions:
+  contents: read
+
+jobs:
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b25169ce70731057a4f6d5c0684f2720c88d3c01
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.x'
+      - name: Verify checkout and Docker
+        run: |
+          test "$(git rev-parse HEAD^{tree})" = 215ab19e319a9ebdf288189656f18ff234ec283e
+          git rev-parse HEAD HEAD^{tree}
+          dotnet --version
+          test "$(docker info --format '{{.OSType}}')" = linux
+      - name: Test explicit reuse with PostgreSQL and Redis
+        run: >-
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj
+          --filter 'FullyQualifiedName~ManagedFileUploadAdmissionTests'
+          --logger 'trx;LogFileName=reuse.trx' --results-directory test-results
+      - name: Test parent lineage permissions with PostgreSQL
+        run: >-
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj
+          --filter 'FullyQualifiedName~Parent_lineage_pages_only_active_same_owner_targets_authorized_at_both_ends'
+          --logger 'trx;LogFileName=parents.trx' --results-directory test-results
+      - name: Require execution without skips
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          for suite in ("reuse", "parents"):
+              report = ET.parse(f"test-results/{suite}.trx")
+              counters = report.find(".//{*}Counters").attrib
+              total, passed, failed = (int(counters[name]) for name in ("total", "passed", "failed"))
+              print(f"{suite} total={total} passed={passed} failed={failed}")
+              if not total or total != passed or failed:
+                  raise SystemExit(f"{suite} did not execute fully")
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: managed-file-lineage-test-results
+          path: test-results/*.trx
+          if-no-files-found: ignore
+          retention-days: 3
