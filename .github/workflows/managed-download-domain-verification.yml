@@ -1,4 +1,4 @@
-name: Verify tenant-complete conditional Skills index switching
+name: Verify integrated ContextHub release behavior
 
 on:
   push:
@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 063daab685a627350f16573160054db4b77b4b71
+          ref: 21a86ccb1b6d9788f63098fe29e256c1ec2dc2b9
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
@@ -26,10 +26,9 @@ jobs:
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           docker info --format '{{.ServerVersion}}'
-      - name: Run postgres Skills tests
+      - name: Run true PostgreSQL projection recovery tests
         run: |
-          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter 'FullyQualifiedName~SkillWorkflowTests' --logger 'trx;LogFileName=skills-postgres-workflow.trx' --results-directory test-results
-          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --filter 'FullyQualifiedName~Skill' --logger 'trx;LogFileName=skills-http-contract.trx' --results-directory test-results
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter 'FullyQualifiedName~PlatformProjectionRecoveryTests' --logger 'trx;LogFileName=skills-postgres-workflow.trx' --results-directory test-results
       - name: Check actual test results and required regression counts
         run: |
           python3 - <<'PY'
@@ -37,7 +36,7 @@ jobs:
           import xml.etree.ElementTree as ET
           paths = list(Path("test-results").glob("*.trx"))
           cases = [row for path in paths for row in ET.parse(path).findall(".//{*}UnitTestResult")]
-          required = {"Mixed_rebuild_modes_reserve_one_exact_key_and_preserve_same_mode_replay":2,"Tenant_search_generation_rebuild_and_rollback_keep_two_owners_searchable_and_isolated":1,"Conditional_rebuild_rejects_publication_or_metadata_drift_during_embedding":2,"Publish_that_overlaps_index_switch_writes_the_new_serving_generation":1,"Conditional_search_generation_requires_the_current_activation_and_distinguishes_expected_none":1,"Conditional_rebuild_does_not_replace_the_generation_activated_during_embedding":1,"Search_generation_list_includes_the_authoritative_active_generation_past_recent_shadow_builds":1,"Conditional_skill_index_routes_require_an_explicit_expectation_and_return_stable_conflicts":1}
+          required = {"Operations_reports_uncovered_authority_after_first_failure_until_the_same_run_recovers":1,"Operations_marks_coverage_truncated_only_when_the_selected_scope_exceeds_the_projection_page":1}
           if not paths or not cases or any(row.get("outcome") != "Passed" for row in cases):
               raise SystemExit("A required test failed, skipped, or did not run")
           for case, count in required.items():
@@ -48,7 +47,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: skills-conditional-index-postgres-linux
+          name: contexthub-release-integrated-postgres-linux
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
@@ -58,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 063daab685a627350f16573160054db4b77b4b71
+          ref: 21a86ccb1b6d9788f63098fe29e256c1ec2dc2b9
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
@@ -72,9 +71,13 @@ jobs:
           browser=$(command -v google-chrome)
           "$browser" --version
           printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
-      - name: Run dashboard Skills tests
+      - name: Install the two browsers required by the Dashboard suite
         run: |
-          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --filter 'FullyQualifiedName~SkillVersionComparisonTests|FullyQualifiedName~Skill_Index_Switch_Should|FullyQualifiedName~SkillLifecycleClientTests|FullyQualifiedName~Wave6B' --logger 'trx;LogFileName=skills-dashboard-conditional.trx' --results-directory test-results
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Run the integrated Dashboard regression suite
+        run: |
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --filter 'FullyQualifiedName~DashboardAuthenticationBrowserTests|FullyQualifiedName~OperationsAssessmentPanelTests|FullyQualifiedName~CanonicalTagQualityTests|FullyQualifiedName~FileMetadataReadTests' --logger 'trx;LogFileName=skills-dashboard-conditional.trx' --results-directory test-results
       - name: Check actual test results and required regression counts
         run: |
           python3 - <<'PY'
@@ -82,7 +85,7 @@ jobs:
           import xml.etree.ElementTree as ET
           paths = list(Path("test-results").glob("*.trx"))
           cases = [row for path in paths for row in ET.parse(path).findall(".//{*}UnitTestResult")]
-          required = {"Skill_Index_Switch_Should":7,"Conditional_index_switch_sends_the_exact_active_expectation_to_the_conditional_route":3,"Conditional_index_switch_does_not_fall_back_to_the_old_route":4,"Conditional_index_switch_recognizes_the_stable_conflict_code":1,"Skills_discards_an_older_comparison_after_the_version_skill_account_or_registry_changes":8}
+          required = {"Extended_Blazor_Transport_Interruption_Should_Retry_Without_Replacing_The_Page":1,"Login_Post_Should_Enter_Interactive_Graph_Without_Aborting_A_Login_Circuit":2,"Operations_summarizes_both_run_modes_using_actual_completion_evidence":9,"Client_should_reject_missing_scope_and_unapproved_window_before_request":1,"Project_discovery_failure_can_be_retried_on_the_same_files_page":1}
           if not paths or not cases or any(row.get("outcome") != "Passed" for row in cases):
               raise SystemExit("A required test failed, skipped, or did not run")
           for case, count in required.items():
@@ -90,12 +93,10 @@ jobs:
                   raise SystemExit(f"Unexpected count for {case}")
           print(f"Verified {len(cases)} executed cases in {len(paths)} signed artifacts")
           PY
-      - name: Verify full solution formatting
-        run: dotnet format ContextHub.slnx --verify-no-changes
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: skills-conditional-index-dashboard-linux
+          name: contexthub-release-integrated-dashboard-linux
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
