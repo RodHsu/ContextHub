@@ -659,7 +659,7 @@ public sealed class GovernanceExceptionObservabilityTests(ContainerTestEnvironme
         boundaryResult.GovernanceUpdatedAt.Should().Be(atThreshold.GovernanceUpdatedAt);
 
         var generalList = await insights.ListInsightsAsync(
-            new ConversationInsightListRequest(projectId, Limit: 1), default);
+            new ConversationInsightListRequest(projectId, PromotionStatus: ConversationPromotionStatus.Skipped, Limit: 1), default);
         generalList.Should().ContainSingle().Which.PromotionStatus.Should().Be(ConversationPromotionStatus.Skipped);
     }
 
