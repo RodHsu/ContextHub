@@ -1,4 +1,4 @@
-name: Verify Windows Skills queue receipt handling
+name: Verify Dashboard Linux startup and browser regressions
 
 on:
   push:
@@ -8,37 +8,51 @@ permissions:
   contents: read
 
 jobs:
-  windows-skill-receipt:
-    runs-on: windows-latest
-    timeout-minutes: 18
-    defaults:
-      run:
-        shell: pwsh
+  dashboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: c24b83a74ca207d6ca96db5cc9a9096f3437d9ea
+          ref: e6d8158540928ac898855a0b6947b0d7fc587a90
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Verify exact candidate and Windows test host
+      - name: Verify candidate source and build browser tests
         run: |
-          if (!$IsWindows -or (git rev-parse 'HEAD^{tree}') -cne 'a9bbe559399c99f4ccdc64b56ee6da96b3ad3ad9') { throw 'Unexpected candidate or OS.' }
-          if (Test-Path -LiteralPath '../global.json') { throw 'Unexpected pre-existing SDK policy.' }
-          '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' | Set-Content -LiteralPath '../global.json'
-          if ((dotnet --version) -cne '10.0.404') { throw 'Unexpected SDK.' }
-      - name: Test moved receipts while the Windows handle remains open
+          test "$(git rev-parse HEAD^{tree})" = 19b04bf2f5d412b0ceb34ad1a02adcc341874bda
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+      - name: Provision the pinned Playwright browsers
+        run: pwsh -NoLogo -NoProfile -File tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Verify Dashboard startup and browser behavior
         run: |
-          dotnet test tests/Memory.UnitTests/Memory.UnitTests.csproj --filter 'FullyQualifiedName~Queue_runner_should_verify_the_receipt_while_the_rename_handle_remains_open' --logger 'trx;LogFileName=windows-skill-receipt.trx' --results-directory test-results
-          if ($LASTEXITCODE) { throw 'Skill receipt tests failed.' }
-          [xml]$report = Get-Content -LiteralPath 'test-results/windows-skill-receipt.trx' -Raw
-          $cases = @($report.TestRun.Results.UnitTestResult)
-          if ($cases.Count -ne 2 -or @($cases | Where-Object outcome -CNE 'Passed').Count) { throw 'Both Windows inputs must execute successfully.' }
+          CONTEXTHUB_TEST_BROWSER_EXECUTABLE="$(command -v google-chrome)"
+          export CONTEXTHUB_TEST_BROWSER_EXECUTABLE
+          test -x "$CONTEXTHUB_TEST_BROWSER_EXECUTABLE"
+          "$CONTEXTHUB_TEST_BROWSER_EXECUTABLE" --version
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build \
+            --filter 'FullyQualifiedName~Memory.DashboardTests.DashboardUiTests|FullyQualifiedName~DashboardAuthenticationBrowserTests|FullyQualifiedName~Graph_Filter_Toggles_Should_Keep_Checkbox|FullyQualifiedName~Discussions_Should_Keep_Filterable|FullyQualifiedName~Evaluation_Create_Suite_Form_Should|FullyQualifiedName~Project_Work_Item_Checklist_Can_Add' \
+            --logger 'trx;LogFileName=dashboard-review.trx' --results-directory test-results
+      - name: Check solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - name: Verify recorded browser and HTTP outcomes
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          result = ET.parse("test-results/dashboard-review.trx")
+          rows = result.findall(".//{*}UnitTestResult")
+          if len(rows) < 40 or any(row.attrib.get("outcome") != "Passed" for row in rows):
+              raise SystemExit("The selected Dashboard tests did not execute fully")
+          print(f"Dashboard cases passed: {len(rows)}")
+          PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: pending-managed-files-windows-skill-receipt-tests
+          name: dashboard-linux-startup-and-browser-tests
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
