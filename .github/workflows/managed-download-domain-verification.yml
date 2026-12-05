@@ -1,4 +1,4 @@
-name: Verify approval remains required for legacy quarantine
+name: Verify multi-GiB managed file transfers
 
 on:
   push:
@@ -8,9 +8,11 @@ permissions:
   contents: read
 
 jobs:
-  contracts:
+  storage-transfer:
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 35
+    env:
+      RUN_MANAGED_STORAGE_LARGE_OBJECT_TESTS: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -27,42 +29,25 @@ jobs:
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           test "$(docker info --format '{{.OSType}}')" = linux
-      - name: Execute DLP classification and download tests
-        run: >-
-          dotnet test tests/Memory.UnitTests/Memory.UnitTests.csproj
-          --filter 'FullyQualifiedName~ManagedFileSecurityTests|FullyQualifiedName~ManagedFileDownloadTests'
-          --logger 'trx;LogFileName=unit.trx' --results-directory test-results
-      - name: Execute PostgreSQL and Redis review contracts
-        run: >-
-          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj
-          --filter 'FullyQualifiedName~ManagedFileAssessmentEndpointTests|FullyQualifiedName~ManagedFileQuarantineReviewEndpointTests'
-          --logger 'trx;LogFileName=api.trx' --results-directory test-results
-      - name: Test content readiness and policy drift
+          df -h .
+      - name: Exercise interrupted 2 GiB plus 17 byte upload and exact download digest
         run: >-
           dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj
-          --filter 'FullyQualifiedName~ManagedFileScanPolicyDriftTests|FullyQualifiedName~File_readiness_gates_content_operations_and_representations_preserving_metadata_and_audit'
-          --logger 'trx;LogFileName=integration.trx' --results-directory test-results
-      - name: Check solution formatting
-        run: dotnet format ContextHub.slnx --verify-no-changes
-      - name: Verify individual executed results
+          --filter 'FullyQualifiedName~Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest'
+          --logger 'trx;LogFileName=multigib.trx' --results-directory test-results
+      - name: Verify the fixture really executed
         run: |
           python3 - <<'PY'
-          from collections import Counter
           import xml.etree.ElementTree as ET
-
-          for suite in ("unit", "api", "integration"):
-              report = ET.parse(f"test-results/{suite}.trx")
-              counters = report.find(".//{*}Counters").attrib
-              outcomes = Counter(row.attrib["outcome"] for row in report.findall(".//{*}UnitTestResult"))
-              total = int(counters["total"])
-              print(f"{suite}: {dict(outcomes)}")
-              if not total or outcomes != {"Passed": total} or int(counters["passed"]) != total:
-                  raise SystemExit(f"{suite} did not run every selected test to success")
+          rows = ET.parse("test-results/multigib.trx").findall(".//{*}UnitTestResult")
+          if len(rows) != 1 or rows[0].get("outcome") != "Passed":
+              raise SystemExit("The opt-in multi-GiB test did not execute to success")
+          print(rows[0].get("testName"))
           PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: dlp-legacy-quarantine-review-test-results
+          name: pending-managed-files-multigib-test-results
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
