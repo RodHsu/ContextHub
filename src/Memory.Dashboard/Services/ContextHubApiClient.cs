@@ -270,8 +270,14 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, CancellationToken cancellationToken);
     Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(CancellationToken cancellationToken);
     Task<SkillReindexResult> ReindexSkillsAsync(SkillReindexRequest request, CancellationToken cancellationToken);
+    Task<SkillReindexResult> ReindexSkillsAsync(SkillReindexRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => throw new NotSupportedException();
     Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(DashboardExportAccount account,
+        CancellationToken cancellationToken) => throw new NotSupportedException();
     Task<SkillReindexResult> ActivateSkillSearchGenerationAsync(SkillSearchGenerationActivateRequest request, CancellationToken cancellationToken);
+    Task<SkillReindexResult> ActivateSkillSearchGenerationAsync(SkillSearchGenerationActivateRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => throw new NotSupportedException();
     Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request, CancellationToken cancellationToken);
     Task<SkillImportPreviewResult> PreviewSkillImportAsync(SkillImportPreviewRequest request, CancellationToken cancellationToken);
     Task<SkillImportPreviewResult> PreviewSkillImportAsync(SkillImportPreviewRequest request, DashboardExportAccount account,
@@ -1097,14 +1103,29 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<SkillReindexResult>(response, cancellationToken);
     }
 
+    public Task<SkillReindexResult> ReindexSkillsAsync(SkillReindexRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<SkillReindexRequest, SkillReindexResult>("/api/skills/reindex", request, account, cancellationToken);
+
     public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(CancellationToken cancellationToken)
         => GetRequiredAsync<IReadOnlyList<SkillSearchGenerationResult>>("/api/skills/search-generations", cancellationToken);
+
+    public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return GetRequiredAsync<IReadOnlyList<SkillSearchGenerationResult>>("/api/skills/search-generations", cancellationToken,
+            FailureStatus.Direct, account);
+    }
 
     public async Task<SkillReindexResult> ActivateSkillSearchGenerationAsync(SkillSearchGenerationActivateRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync($"/api/skills/search-generations/{request.GenerationId:D}/activate", request, cancellationToken);
         return await ReadRequiredAsync<SkillReindexResult>(response, cancellationToken);
     }
+
+    public Task<SkillReindexResult> ActivateSkillSearchGenerationAsync(SkillSearchGenerationActivateRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<SkillSearchGenerationActivateRequest, SkillReindexResult>(
+            $"/api/skills/search-generations/{request.GenerationId:D}/activate", request, account, cancellationToken);
 
     public async Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request, CancellationToken cancellationToken)
     {

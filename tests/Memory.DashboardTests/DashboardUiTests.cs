@@ -772,7 +772,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         var skillsHtml = WebUtility.HtmlDecode(await skillsResponse.Content.ReadAsStringAsync());
         skillsHtml.Should().Contain("Agent Skills");
         skillsHtml.Should().Contain("Registry");
-        skillsHtml.Should().Contain("Shadow Reindex");
+        skillsHtml.Should().Contain("重建並啟用索引");
         skillsHtml.Should().Contain("7／30／90 日 Funnel");
         skillsHtml.Should().Contain("Portable import");
         skillsHtml.Should().Contain("Search index generations");

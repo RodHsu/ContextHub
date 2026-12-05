@@ -82,6 +82,58 @@ public sealed class SkillLifecycleClientTests
         Assert.Null(await new ContextHubApiClient(http).GetBoundSkillAsync(SkillId, Account, CancellationToken.None));
     }
 
+    [Theory]
+    [InlineData("rebuild")]
+    [InlineData("rollback")]
+    [InlineData("readback")]
+    public async Task Index_switch_transport_carries_the_preview_account(string operation)
+    {
+        using var handler = new RequestHandler(async (request, ct) =>
+        {
+            Assert.True(request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var account));
+            Assert.Equal(Account, account);
+            var expectedPath = operation switch
+            {
+                "rebuild" => "/api/skills/reindex",
+                "rollback" => $"/api/skills/search-generations/{VersionId:D}/activate",
+                _ => "/api/skills/search-generations"
+            };
+            Assert.Equal(expectedPath, request.RequestUri!.AbsolutePath);
+            Assert.Equal(operation == "readback" ? HttpMethod.Get : HttpMethod.Post, request.Method);
+            if (operation != "readback")
+            {
+                using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+                var body = document.RootElement;
+                Assert.Equal("synthetic-index-switch", body.GetProperty("idempotencyKey").GetString());
+                if (operation == "rebuild")
+                {
+                    Assert.True(body.GetProperty("fullRebuild").GetBoolean());
+                    Assert.True(body.GetProperty("activate").GetBoolean());
+                }
+                else
+                {
+                    Assert.Equal(VersionId, body.GetProperty("generationId").GetGuid());
+                    Assert.Equal("Synthetic rollback reason", body.GetProperty("reason").GetString());
+                }
+            }
+            return new(HttpStatusCode.Forbidden);
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new("https://dashboard.test") };
+        var client = new ContextHubApiClient(http);
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(async () =>
+        {
+            if (operation == "rebuild")
+                await client.ReindexSkillsAsync(new("skill-search-v1", "default", "1", 0.35m, true, true, "synthetic-index-switch"),
+                    Account, CancellationToken.None);
+            else if (operation == "rollback")
+                await client.ActivateSkillSearchGenerationAsync(new(VersionId, "Synthetic rollback reason", "synthetic-index-switch"),
+                    Account, CancellationToken.None);
+            else
+                await client.GetSkillSearchGenerationsAsync(Account, CancellationToken.None);
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, failure.StatusCode);
+    }
+
     private sealed class RequestHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

@@ -36,6 +36,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private readonly Dictionary<Guid, SkillVersionSummaryResult> _publishedSkillVersions = [];
     private (SkillImportRequest Request, SkillImportResult Result)? _importedSkillFixture;
     private DashboardExportAccount? _lifecycleFixtureAccount;
+    private DashboardExportAccount? _indexFixtureAccount;
+    private int _indexFixtureReads;
+    private bool _indexFixtureHasWritten;
+    private IReadOnlyList<SkillSearchGenerationResult> _indexFixtureGenerations =
+        [IndexFixtureGeneration(Guid.NewGuid(), "active-profile", SkillSearchGenerationStatus.Active),
+         IndexFixtureGeneration(Guid.NewGuid(), "rollback-profile", SkillSearchGenerationStatus.Retired)];
     private readonly Dictionary<Guid, SkillSummaryResult> _lifecycleFixtureSkills = new()
     {
         [BrowserLifecycleAlpha.Id] = BrowserLifecycleAlpha,
@@ -2821,10 +2827,83 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new SkillReindexResult(Guid.NewGuid(), SkillSearchGenerationStatus.Active, 0, "{}", true, false));
 
     public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>([]);
+        => Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>(IndexFixtureMode() is null ? [] : _indexFixtureGenerations);
+
+    public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        var mode = RequireIndexFixtureAccount(account, cancellationToken);
+        _indexFixtureReads++;
+        if (mode == "stale" && _indexFixtureReads == 2)
+        {
+            var target = _indexFixtureGenerations.Single(generation => generation.Status == SkillSearchGenerationStatus.Retired);
+            SwitchIndexFixture(target);
+        }
+        if (mode == "unknown" && _indexFixtureHasWritten)
+            throw new HttpRequestException("Synthetic index readback is unavailable.", null, HttpStatusCode.ServiceUnavailable);
+
+        return Task.FromResult(_indexFixtureGenerations);
+    }
+
+    public Task<SkillReindexResult> ReindexSkillsAsync(SkillReindexRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        var mode = RequireIndexFixtureAccount(account, cancellationToken);
+        if (!request.FullRebuild || !request.Activate || request.SearchProfileVersion != "skill-search-v1" ||
+            request.EmbeddingModelId != "context-hub-default" || request.EmbeddingModelVersion != "1" ||
+            request.Threshold != 0.35m || string.IsNullOrEmpty(request.IdempotencyKey))
+            throw new InvalidOperationException("The synthetic rebuild request differed from the preview.");
+
+        if (mode == "denied")
+            throw new HttpRequestException("Synthetic account cannot switch indexes.", null, HttpStatusCode.Forbidden);
+        if (mode == "stale")
+            throw new InvalidOperationException("A stale index preview must not be submitted.");
+
+        var generation = IndexFixtureGeneration(Guid.NewGuid(), request.SearchProfileVersion, SkillSearchGenerationStatus.Active);
+        return Task.FromResult(SwitchIndexFixture(generation));
+    }
 
     public Task<SkillReindexResult> ActivateSkillSearchGenerationAsync(SkillSearchGenerationActivateRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new SkillReindexResult(request.GenerationId, SkillSearchGenerationStatus.Active, 0, "{}", true, false));
+
+    public Task<SkillReindexResult> ActivateSkillSearchGenerationAsync(SkillSearchGenerationActivateRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        RequireIndexFixtureAccount(account, cancellationToken);
+        var target = _indexFixtureGenerations.Single(item => item.GenerationId == request.GenerationId);
+        if (target.Status is not (SkillSearchGenerationStatus.Retired or SkillSearchGenerationStatus.RolledBack) ||
+            request.Reason != "Synthetic rollback reason" || string.IsNullOrEmpty(request.IdempotencyKey))
+            throw new InvalidOperationException("The synthetic rollback request differed from the preview.");
+
+        return Task.FromResult(SwitchIndexFixture(target));
+    }
+
+    private string? IndexFixtureMode()
+        => QueryHelpers.ParseQuery(new Uri(_navigation.Uri).Query).TryGetValue("skillIndexFixture", out var mode)
+            ? mode.ToString() : null;
+
+    private string RequireIndexFixtureAccount(DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        var mode = IndexFixtureMode() ?? throw new NotSupportedException();
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_indexFixtureAccount is not null && _indexFixtureAccount != account)
+            throw new UnauthorizedAccessException("Synthetic index authentication changed.");
+        _indexFixtureAccount = account;
+        return mode;
+    }
+
+    private SkillReindexResult SwitchIndexFixture(SkillSearchGenerationResult target)
+    {
+        var active = target with { Status = SkillSearchGenerationStatus.Active, ActivatedAt = BrowserAuditTime };
+        _indexFixtureGenerations = [active, .. _indexFixtureGenerations.Where(item => item.GenerationId != target.GenerationId)
+            .Select(item => item.Status == SkillSearchGenerationStatus.Active ? item with { Status = SkillSearchGenerationStatus.Retired } : item)];
+        _indexFixtureHasWritten = true;
+        return new(active.GenerationId, active.Status, active.IndexedVersionCount, active.BenchmarkJson, true, false);
+    }
+
+    private static SkillSearchGenerationResult IndexFixtureGeneration(Guid id, string profile, SkillSearchGenerationStatus status)
+        => new(id, profile, "context-hub-default", "1", 0.35m, status, 3, "{}", BrowserAuditTime, BrowserAuditTime,
+            status == SkillSearchGenerationStatus.Active ? BrowserAuditTime : null);
 
     public Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new SkillTelemetryReconciliationResult(Guid.NewGuid(), 0, 0, 0, 0, 0, request.RawEventRetentionDays, request.AggregateRetentionDays, DateTimeOffset.UtcNow, false));
