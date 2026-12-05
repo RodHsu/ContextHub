@@ -494,7 +494,8 @@
     }
     private async Task ObserveSourceAsync(SkillSummaryResult skill) => await RunAsync(async () => { var source = skill.Versions.FirstOrDefault()?.SourceRef ?? "repository:skill"; await ApiClient.RecordSkillSourceObservationAsync(new(skill.Id, source, _observedRevision, _observedHash, _sourceAvailable, _signatureVerified, false, "dashboard:manual-refresh", $"dashboard-source-{Guid.NewGuid():N}"), CancellationToken.None); await LoadSourceObservationsAsync(skill.Id); });
     private sealed record IndexSwitchPreview(DashboardExportAccount Account, SkillSearchGenerationResult? Current,
-        SkillSearchGenerationResult? Target, SkillReindexRequest? Rebuild, string RequestId);
+        SkillSearchGenerationResult? Target, SkillReindexRequest? Rebuild, string RequestId,
+        SkillSearchGenerationExpectation ExpectedActive);
 
     private static bool CanRestoreGeneration(SkillSearchGenerationResult generation)
         => generation.Status is SkillSearchGenerationStatus.Retired or SkillSearchGenerationStatus.RolledBack;
@@ -520,10 +521,18 @@
                 return;
             }
 
+            var current = ActiveGeneration(generations);
+            if (current is not null && (current.GenerationId == Guid.Empty || current.ActivatedAt is null))
+            {
+                _indexStatus = "目前啟用的索引缺少可核對的版本資訊，暫無法切換。";
+                return;
+            }
+
+            var expectedActive = new SkillSearchGenerationExpectation(current?.GenerationId, current?.ActivatedAt);
             var requestId = $"dashboard-skill-index-{Guid.NewGuid():N}";
             var rebuild = target is null ? new SkillReindexRequest("skill-search-v1", "context-hub-default", "1", 0.35m,
-                FullRebuild: true, Activate: true, IdempotencyKey: requestId) : null;
-            _indexSwitch = new(account, ActiveGeneration(generations), target, rebuild, requestId);
+                FullRebuild: true, Activate: true, IdempotencyKey: requestId) { ExpectedActive = expectedActive } : null;
+            _indexSwitch = new(account, current, target, rebuild, requestId, expectedActive);
             _indexCanConfirm = true;
         });
     }
@@ -557,8 +566,9 @@
             try
             {
                 var receipt = change.Rebuild is { } rebuild
-                    ? await ApiClient.ReindexSkillsAsync(rebuild, account, token)
-                    : await ApiClient.ActivateSkillSearchGenerationAsync(new(change.Target!.GenerationId, reason, change.RequestId), account, token);
+                    ? await ApiClient.ReindexSkillsConditionallyAsync(rebuild, account, token)
+                    : await ApiClient.ActivateSkillSearchGenerationConditionallyAsync(
+                        new(change.Target!.GenerationId, reason, change.RequestId) { ExpectedActive = change.ExpectedActive }, account, token);
                 if (change.Rebuild is not null && receipt.Activated && receipt.Status == SkillSearchGenerationStatus.Active &&
                     receipt.GenerationId != Guid.Empty && receipt.GenerationId != change.Current?.GenerationId)
                 {
@@ -613,6 +623,14 @@
             await action(request);
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (ConditionalSkillIndexConflictException)
+        {
+            if (IsCurrentIndexRequest(request)) _indexStatus = "啟用索引已變更。請重新準備操作。";
+        }
+        catch (ConditionalSkillIndexUnavailableException)
+        {
+            if (IsCurrentIndexRequest(request)) _indexStatus = "目前無法使用條件式索引切換。請重新整理並核對目標。";
+        }
         catch (Exception ex) when (ex is UnauthorizedAccessException or
             HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
         {

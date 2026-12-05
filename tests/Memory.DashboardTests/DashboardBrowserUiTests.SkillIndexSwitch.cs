@@ -56,7 +56,9 @@ public sealed partial class DashboardBrowserUiTests
     [InlineData("denied", "目前帳號無權執行這項索引操作。")]
     [InlineData("unknown", "目前無法確認索引狀態。")]
     [InlineData("stale", "啟用狀態或目標索引已變更。")]
-    public async Task Skill_Index_Switch_Should_Distinguish_Denial_Unknown_And_Stale_Preview(string mode, string expectedMessage)
+    [InlineData("server-conflict", "啟用索引已變更。")]
+    [InlineData("unavailable", "目前無法使用條件式索引切換。")]
+    public async Task Skill_Index_Switch_Should_Report_Why_The_Change_Is_Not_Confirmed(string mode, string expectedMessage)
     {
         await _fixture.EnsureDashboardRunningAsync();
         await using var context = await _fixture.CreateContextAsync(new("skill-index-switch-outcomes", 390, 844));
@@ -77,6 +79,21 @@ public sealed partial class DashboardBrowserUiTests
             await page.GetByRole(AriaRole.Button, new() { Name = "重新整理", Exact = true }).ClickAsync();
             await Expect(rebuilt).ToContainTextAsync("Active");
         }
+    }
+
+    [Fact]
+    public async Task Skill_Index_Switch_Should_Submit_An_Explicit_No_Active_Expectation()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new("skill-index-switch-no-active", 1366, 768));
+        var page = await context.NewPageAsync();
+        await OpenSkillIndexFixtureAsync(page, "no-active");
+
+        await page.GetByRole(AriaRole.Button, new() { Name = "重建並啟用索引", Exact = true }).ClickAsync();
+        var preview = page.GetByRole(AriaRole.Region, new() { Name = "確認重建並啟用索引" });
+        await Expect(preview).ToContainTextAsync("未啟用索引");
+        await preview.GetByRole(AriaRole.Button, new() { Name = "確認切換索引", Exact = true }).ClickAsync();
+        await Expect(page.Locator("[data-skill-index-status]")).ToContainTextAsync("已讀回啟用索引");
     }
 
     private async Task OpenSkillIndexFixtureAsync(IPage page, string mode)

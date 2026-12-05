@@ -2827,7 +2827,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new SkillReindexResult(Guid.NewGuid(), SkillSearchGenerationStatus.Active, 0, "{}", true, false));
 
     public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>(IndexFixtureMode() is null ? [] : _indexFixtureGenerations);
+        => Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>(IndexFixtureMode() is { } mode ? ReadIndexFixtureGenerations(mode) : []);
 
     public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(DashboardExportAccount account,
         CancellationToken cancellationToken)
@@ -2842,7 +2842,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         if (mode == "unknown" && _indexFixtureHasWritten)
             throw new HttpRequestException("Synthetic index readback is unavailable.", null, HttpStatusCode.ServiceUnavailable);
 
-        return Task.FromResult(_indexFixtureGenerations);
+        return Task.FromResult(ReadIndexFixtureGenerations(mode));
+    }
+
+    public Task<SkillReindexResult> ReindexSkillsConditionallyAsync(SkillReindexRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        RequireIndexFixtureExpectation(request.ExpectedActive, RequireIndexFixtureAccount(account, cancellationToken));
+        return ReindexSkillsAsync(request, account, cancellationToken);
     }
 
     public Task<SkillReindexResult> ReindexSkillsAsync(SkillReindexRequest request, DashboardExportAccount account,
@@ -2866,6 +2873,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<SkillReindexResult> ActivateSkillSearchGenerationAsync(SkillSearchGenerationActivateRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new SkillReindexResult(request.GenerationId, SkillSearchGenerationStatus.Active, 0, "{}", true, false));
 
+    public Task<SkillReindexResult> ActivateSkillSearchGenerationConditionallyAsync(SkillSearchGenerationActivateRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        RequireIndexFixtureExpectation(request.ExpectedActive, RequireIndexFixtureAccount(account, cancellationToken));
+        return ActivateSkillSearchGenerationAsync(request, account, cancellationToken);
+    }
+
     public Task<SkillReindexResult> ActivateSkillSearchGenerationAsync(SkillSearchGenerationActivateRequest request,
         DashboardExportAccount account, CancellationToken cancellationToken)
     {
@@ -2881,6 +2895,28 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private string? IndexFixtureMode()
         => QueryHelpers.ParseQuery(new Uri(_navigation.Uri).Query).TryGetValue("skillIndexFixture", out var mode)
             ? mode.ToString() : null;
+
+    private IReadOnlyList<SkillSearchGenerationResult> ReadIndexFixtureGenerations(string mode)
+        => mode == "no-active" && !_indexFixtureHasWritten
+            ? _indexFixtureGenerations.Where(generation => generation.Status != SkillSearchGenerationStatus.Active).ToArray()
+            : _indexFixtureGenerations;
+
+    private void RequireIndexFixtureExpectation(SkillSearchGenerationExpectation? expectation, string mode)
+    {
+        var active = ReadIndexFixtureGenerations(mode).SingleOrDefault(item => item.Status == SkillSearchGenerationStatus.Active);
+        if (expectation != new SkillSearchGenerationExpectation(active?.GenerationId, active?.ActivatedAt))
+            throw new InvalidOperationException("The conditional request must retain the reviewed activation.");
+
+        if (mode == "unavailable")
+            throw new ConditionalSkillIndexUnavailableException(HttpStatusCode.MethodNotAllowed);
+        if (mode == "server-conflict")
+        {
+            // A concurrent rollback reactivated the same ID after the last Dashboard read.
+            _indexFixtureGenerations = _indexFixtureGenerations.Select(generation => generation.GenerationId == active?.GenerationId
+                ? generation with { ActivatedAt = BrowserAuditTime.AddSeconds(1) } : generation).ToArray();
+            throw new ConditionalSkillIndexConflictException();
+        }
+    }
 
     private string RequireIndexFixtureAccount(DashboardExportAccount account, CancellationToken cancellationToken)
     {
