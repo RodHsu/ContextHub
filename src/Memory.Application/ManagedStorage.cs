@@ -379,7 +379,11 @@ public sealed class ManagedTransferService(
         }, cancellationToken);
     }
 
-    public async Task<ManagedTransferMutationResult> UploadChunkAsync(ManagedChunkWriteRequest request, CancellationToken cancellationToken)
+    public Task<ManagedTransferMutationResult> UploadChunkAsync(ManagedChunkWriteRequest request, CancellationToken cancellationToken)
+        => ManagedTransferMetrics.MeasureAsync("upload_chunk", dbContext, () => UploadChunkCoreAsync(request, cancellationToken),
+            result => result.Replayed ? ("replayed", 0) : ("succeeded", result.BytesTransferred));
+
+    private async Task<ManagedTransferMutationResult> UploadChunkCoreAsync(ManagedChunkWriteRequest request, CancellationToken cancellationToken)
     {
         if (request.Plaintext is null) throw new InvalidOperationException("Chunk content is required.");
         try
@@ -559,6 +563,10 @@ public sealed class ManagedTransferService(
     }
 
     public Task<long> CopyRangeAsync(ManagedRangeReadRequest request, Stream destination, CancellationToken cancellationToken)
+        => ManagedTransferMetrics.MeasureAsync("download_range", dbContext, () => CopyRangeCoreAsync(request, destination, cancellationToken),
+            copied => copied == request.Length ? ("succeeded", copied) : ("failed", 0));
+
+    private Task<long> CopyRangeCoreAsync(ManagedRangeReadRequest request, Stream destination, CancellationToken cancellationToken)
         => dbContext.ExecuteInTransactionAsync(async transactionToken =>
         {
             await dbContext.AcquireTransactionLockAsync(SessionLockKey(request.SessionId), transactionToken);
