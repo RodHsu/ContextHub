@@ -578,6 +578,20 @@ public sealed class ManagedStorageSecurityTests
         fixture.Proxy.Saves.Should().Be(0);
     }
 
+    [Fact]
+    public async Task Revocation_requires_write_scope_before_opening_a_transaction()
+    {
+        var fixture = new UploadInitFixture();
+        fixture.Actor.Current = fixture.Actor.Current with { Scopes = [SecurityScopes.MemoryRead] };
+        Func<Task> operation = () => fixture.RevokeAsync(Guid.NewGuid());
+
+        await operation.Should().ThrowAsync<UnauthorizedAccessException>()
+            .WithMessage("Scope 'memory:write' is required.");
+        fixture.Proxy.Transactions.Should().Be(0);
+        fixture.Proxy.SessionReads.Should().Be(0);
+        fixture.Proxy.Saves.Should().Be(0);
+    }
+
     // Calls the real upload initializer and key authority. Persistence only links the
     // service-produced navigation records; it does not implement purpose/key matching.
     // These sources do not establish SQL translation, unique constraints or concurrency.
@@ -607,6 +621,8 @@ public sealed class ManagedStorageSecurityTests
 
         public Task<ManagedTransferSessionResult> CreateAsync(string purpose, string key, string project = "ContextHub", long length = 100)
             => service.CreateUploadAsync(new(project, length, purpose, key), CancellationToken.None);
+
+        public Task RevokeAsync(Guid sessionId) => service.RevokeAsync(sessionId, CancellationToken.None);
     }
 
     public class UploadInitDbProxy : DispatchProxy
@@ -615,6 +631,7 @@ public sealed class ManagedStorageSecurityTests
         public List<ManagedTransferSession> Sessions { get; } = [];
         public List<ManagedTransferOperationRecord> Records { get; } = [];
         public int SessionReads { get; private set; }
+        public int Transactions { get; private set; }
         public int Saves { get; private set; }
 
         protected override object? Invoke(MethodInfo? method, object?[]? args)
@@ -626,6 +643,7 @@ public sealed class ManagedStorageSecurityTests
                 case "get_ManagedTransferOperationRecords": return new RangeSet<ManagedTransferOperationRecord>(Records);
                 case "AcquireTransactionLockAsync": return Task.CompletedTask;
                 case "ExecuteInTransactionAsync":
+                    Transactions++;
                     return ((Func<CancellationToken, Task<ManagedTransferSessionResult>>)args![0]!)((CancellationToken)args[1]!);
                 case "SaveChangesAsync":
                     ((CancellationToken)args![0]!).ThrowIfCancellationRequested();

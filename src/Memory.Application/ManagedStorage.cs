@@ -688,6 +688,7 @@ public sealed class ManagedTransferService(
     public Task RevokeAsync(Guid sessionId, CancellationToken cancellationToken)
     {
         var actor = actorAccessor.Current;
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryWrite);
         return dbContext.ExecuteInTransactionAsync(async ct =>
         {
             await dbContext.AcquireTransactionLockAsync(SessionLockKey(sessionId), ct);
