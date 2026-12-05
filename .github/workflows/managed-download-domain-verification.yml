@@ -1,4 +1,4 @@
-name: Managed transfer revocation verification
+name: Managed file reconciliation boundary verification
 
 on:
   push:
@@ -14,41 +14,36 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: bc47810f2003eb2dc941dead80df0a2937acd898
+          ref: 132c1022cecb3dbc92da6b92e829a45fd6c1ba13
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Verify exact source and test host
         run: |
-          test "$(git rev-parse HEAD^{tree})" = 706253702f7fd4a4d37c5a7ab1ac8184e3bc2514
+          test "$(git rev-parse HEAD^{tree})" = 79c37906678ec039c10a464c58b1e9a66275731b
           git rev-parse HEAD HEAD^{tree}
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           test "$(docker info --format '{{.OSType}}')" = linux
-      - name: Test transfer authorization before persistence
+      - name: Test managed storage security
         run: >-
           dotnet test tests/Memory.UnitTests/Memory.UnitTests.csproj
           --filter 'FullyQualifiedName~ManagedStorageSecurityTests'
           --logger 'trx;LogFileName=unit.trx' --results-directory test-results
-      - name: Test authorized revocation and revision checks with PostgreSQL
+      - name: Test presence, expiry, reclaim, and audit with PostgreSQL and Redis
         run: >-
           dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj
-          --filter 'FullyQualifiedName~Revocation_uses_the_current_revision_and_rewrap_denies_a_durable_claim'
+          --filter 'FullyQualifiedName~ManagedStorageReconciliationTests|FullyQualifiedName~ManagedCiphertextAuditServiceTests|FullyQualifiedName~ManagedObjectReclaimWorkerTests'
           --logger 'trx;LogFileName=integration.trx' --results-directory test-results
-      - name: Test transfer HTTP contracts with PostgreSQL and Redis
-        run: >-
-          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj
-          --filter 'FullyQualifiedName~ManagedTransferUploadEndpointTests|FullyQualifiedName~ManagedTransferContentEndpointTests'
-          --logger 'trx;LogFileName=transfer.trx' --results-directory test-results
       - name: Check solution formatting
         run: dotnet format ContextHub.slnx --verify-no-changes
       - name: Verify all selected assertions executed
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
-          for suite in ("unit", "integration", "transfer"):
+          for suite in ("unit", "integration"):
               counts = ET.parse(f"test-results/{suite}.trx").find(".//{*}Counters").attrib
               total, passed, failed = (int(counts[key]) for key in ("total", "passed", "failed"))
               print(f"{suite} total={total} passed={passed} failed={failed}")
@@ -58,7 +53,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: managed-transfer-revocation-test-results
+          name: managed-file-reconciliation-domain-test-results
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
