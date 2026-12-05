@@ -1,12 +1,32 @@
 #Requires -Version 7.4
-param([Parameter(Mandatory)][string]$Root, [string]$EvidencePath)
+param([Parameter(Mandatory)][string]$Root, [string]$EvidencePath, [switch]$InterruptAfterSwitch)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $PSScriptRoot
 . (Join-Path $source 'TargetDeployment.GeneralGatewayNginx.ps1')
+. (Join-Path $source 'TargetDeployment.Transaction.ps1')
 
 $rootPath = [IO.Path]::GetFullPath($Root)
+$journal = Join-Path $rootPath 'transaction.json'
+$recoveryPlan = Join-Path $rootPath 'recovery-plan.json'
+if ($InterruptAfterSwitch) {
+    $plan = Get-Content -LiteralPath $recoveryPlan -Raw | ConvertFrom-Json -AsHashtable
+    $controller = Join-Path $rootPath 'Invoke-GeneralGatewayCutover.ps1'
+    Invoke-TargetDeploymentTransaction -StatePath $journal `
+        -GetCandidate { @{ targetRevision=$plan.candidate.revision; sourceSha=$plan.candidate.sourceSha; version=$plan.candidate.version } } `
+        -Build { $plan.candidate } -Capture { $plan.retained } `
+        -Apply {
+            param($release)
+            & $controller -Operation Switch -Slot $release.slot -ImageId $release.imageId `
+                -PeerImageId $release.peerImageId -Revision $release.revision
+            & $controller -Operation Verify -Slot $release.slot -ImageId $release.imageId
+            [Environment]::Exit(27)
+        } `
+        -Verify { param($release) & $controller -Operation Verify -Slot $release.slot -ImageId $release.imageId } | Out-Null
+    throw 'The host fixture did not interrupt after switching ingress.'
+}
+
 if (Test-Path -LiteralPath $rootPath) { throw 'Fixture directory already exists.' }
 [void][IO.Directory]::CreateDirectory($rootPath)
 $project = 'ctx-gateway-host-' + [guid]::NewGuid().ToString('N').Substring(0,10)
@@ -35,13 +55,56 @@ function Assert-HostFixtureRejection {
         if ($_.Exception.Message -cnotmatch $Expected) { throw }
         return
     }
-    throw 'The host fixture operation unexpectedly succeeded.'
+    throw "The host fixture operation did not reject with [$Expected]."
 }
 
 function Get-HostFixtureId {
     param([string]$Service)
     Invoke-GatewayNginxDocker @('ps','--all','--quiet','--no-trunc','--filter',"label=com.docker.compose.project=$project",
         '--filter',"label=com.docker.compose.service=$Service")
+}
+
+function Invoke-HostFixtureStream {
+    param([string]$OutputPath)
+
+    $docker = (Get-Command docker -CommandType Application | Select-Object -First 1).Source
+    $command = [Diagnostics.ProcessStartInfo]::new($docker)
+    $command.UseShellExecute = $false
+    $command.CreateNoWindow = $true
+    foreach ($argument in @('exec',$edgeId,'curl','--noproxy','*','--silent','--fail','--max-time','100',
+        '--include','--no-buffer','--output',$OutputPath,'http://127.0.0.1:8080/bootstrap-stream')) {
+        $command.ArgumentList.Add($argument)
+    }
+    [Diagnostics.Process]::Start($command)
+}
+
+function Wait-HostFixtureStreamHeader {
+    param([Diagnostics.Process]$Process, [string]$OutputPath)
+
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($Process.HasExited) { throw 'The fixture stream exited before the route changed.' }
+        $statusLine = Invoke-GatewayNginxDocker @('exec',$edgeId,'sh','-c',
+            'if test -f "$1"; then head -n 1 "$1"; fi','sh',$OutputPath)
+        if ($statusLine -match '^HTTP/1[.]1 200 ') { return }
+        if ($timer.Elapsed.TotalSeconds -gt 8) { throw 'The fixture stream did not send successful response headers.' }
+        Start-Sleep -Milliseconds 200
+    } while ($true)
+}
+
+function Assert-HostFixtureStream {
+    param([Diagnostics.Process]$Process, [string]$OutputPath, [string]$ReceivedFile, [byte[]]$Expected)
+
+    if (!$Process.WaitForExit(100000) -or $Process.ExitCode -ne 0) { throw 'The fixture response did not complete.' }
+    [void](Invoke-GatewayNginxDocker @('cp',"${edgeId}:$OutputPath",$ReceivedFile))
+    $response = [IO.File]::ReadAllBytes($ReceivedFile)
+    $headersEnd = [Text.Encoding]::Latin1.GetString($response).IndexOf("`r`n`r`n", [StringComparison]::Ordinal)
+    if ($headersEnd -lt 0) { throw 'The fixture stream response headers were incomplete.' }
+    $received = [byte[]]$response[($headersEnd + 4)..($response.Length - 1)]
+    $expectedHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Expected))
+    $actualHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($received))
+    Assert-HostFixtureEqual $actualHash $expectedHash 'The fixture response completed intact'
+    return $received.Length
 }
 
 try {
@@ -113,13 +176,15 @@ http {
     $model = @{ services = @{
         'chatgpt-gateway' = $gateway
         'automation-gateway' = @{ image=$image; networks=@{ data=@{} } }
+        'dashboard' = @{ image=$image; networks=@{ data=@{} } }
     }; networks = @{ data = @{ external=$true; name=$dataNetwork } } }
     [IO.File]::WriteAllText($compose, (ConvertTo-Json -InputObject $model -Depth 20))
     [void](Invoke-GatewayNginxDocker @('compose','--project-name',$project,'-f',$compose,
         'up','--detach','--no-deps','--pull','never','--wait'))
     $primaryId = Get-HostFixtureId 'chatgpt-gateway'
     $automationId = Get-HostFixtureId 'automation-gateway'
-    if ($primaryId -cnotmatch '^[0-9a-f]{64}$' -or $automationId -cnotmatch '^[0-9a-f]{64}$') {
+    $dashboardId = Get-HostFixtureId 'dashboard'
+    if (@($primaryId, $automationId, $dashboardId | Where-Object { $_ -cnotmatch '^[0-9a-f]{64}$' }).Count) {
         throw 'Fixture baseline services are missing.'
     }
     [void](Invoke-GatewayNginxDocker @('network','connect','--ip',$addresses.Primary,$network,$primaryId))
@@ -179,30 +244,14 @@ return ($result -join "`n").Trim()
     $blockerId = $null
     Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway-secondary') '' 'Address conflict created no secondary'
 
-    $bytes = [byte[]]::new(32768)
+    $bytes = [byte[]]::new(65536)
     [Random]::new(731).NextBytes($bytes)
     $streamFile = Join-Path $rootPath 'bootstrap-stream'
     [IO.File]::WriteAllBytes($streamFile, $bytes)
     [void](Invoke-GatewayNginxDocker @('cp',$streamFile,"${primaryId}:/usr/share/nginx/html/bootstrap-stream"))
-    $docker = (Get-Command docker -CommandType Application | Select-Object -First 1).Source
-    $streamCommand = [Diagnostics.ProcessStartInfo]::new($docker)
-    $streamCommand.UseShellExecute = $false
-    $streamCommand.CreateNoWindow = $true
-    foreach ($argument in @('exec',$edgeId,'curl','--noproxy','*','--silent','--fail','--max-time','50',
-        '--include','--no-buffer','--output','/tmp/bootstrap-stream.http',
-        'http://127.0.0.1:8080/bootstrap-stream')) {
-        $streamCommand.ArgumentList.Add($argument)
-    }
-    $stream = [Diagnostics.Process]::Start($streamCommand)
-    $timer = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        if ($stream.HasExited) { throw 'The bootstrap stream exited before the reload.' }
-        $statusLine = Invoke-GatewayNginxDocker @('exec',$edgeId,'sh','-c',
-            'if test -f /tmp/bootstrap-stream.http; then head -n 1 /tmp/bootstrap-stream.http; fi')
-        if ($statusLine -match '^HTTP/1[.]1 200 ') { break }
-        if ($timer.Elapsed.TotalSeconds -gt 8) { throw 'The bootstrap stream did not send successful response headers.' }
-        Start-Sleep -Milliseconds 200
-    } while ($true)
+    $bootstrapOutput = '/tmp/bootstrap-stream.http'
+    $stream = Invoke-HostFixtureStream $bootstrapOutput
+    Wait-HostFixtureStreamHeader $stream $bootstrapOutput
     [void](Invoke-GatewayNginxDocker @('exec',$edgeId,'nginx','-s','reload'))
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -225,16 +274,9 @@ return ($result -join "`n").Trim()
         & $controller -Operation Stage -Slot Secondary -ImageId $candidateId -PeerImageId $baselineId -Revision $revision
     } 'still has workers'
     Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway-secondary') $secondaryId 'Deferral did not replace the existing Secondary'
-    if (!$stream.WaitForExit(50000) -or $stream.ExitCode -ne 0) { throw 'The existing Primary response did not complete.' }
-    $receivedFile = Join-Path $rootPath 'received-bootstrap-stream'
-    [void](Invoke-GatewayNginxDocker @('cp',"${edgeId}:/tmp/bootstrap-stream.http",$receivedFile))
-    $response = [IO.File]::ReadAllBytes($receivedFile)
-    $headersEnd = [Text.Encoding]::Latin1.GetString($response).IndexOf("`r`n`r`n", [StringComparison]::Ordinal)
-    if ($headersEnd -lt 0) { throw 'The bootstrap stream response headers were incomplete.' }
-    $received = [byte[]]$response[($headersEnd + 4)..($response.Length - 1)]
-    $expectedHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
-    $actualHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($received))
-    Assert-HostFixtureEqual $actualHash $expectedHash 'Existing Primary response completed intact'
+    $bootstrapBytes = Assert-HostFixtureStream $stream $bootstrapOutput (Join-Path $rootPath 'received-bootstrap-stream') $bytes
+    $stream.Dispose()
+    $stream = $null
     $bindings = Invoke-GatewayNginxDocker @('inspect','--format','{{json .HostConfig.PortBindings}}',$secondaryId) |
         ConvertFrom-Json -AsHashtable
     if ($bindings.Count) { throw 'Secondary unexpectedly published a host port.' }
@@ -250,13 +292,71 @@ return ($result -join "`n").Trim()
         throw 'Secondary changed its inherited environment.'
     }
     Assert-HostFixtureEqual (& $controller -Operation Observe) "Primary|$baselineId" 'Stage kept Primary on ingress'
-    & $controller -Operation Switch -Slot Secondary -ImageId $candidateId -PeerImageId $baselineId -Revision $revision
-    & $controller -Operation Verify -Slot Secondary -ImageId $candidateId
-    Assert-HostFixtureEqual (& $controller -Operation Observe) "Secondary|$candidateId" 'Switch selected exact candidate'
-    & $controller -Operation Restore -Slot Primary -ImageId $baselineId -PeerImageId $candidateId -Revision $revision
-    & $controller -Operation Verify -Slot Primary -ImageId $baselineId
-    Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway') $primaryId 'Restore reused the retained container'
-    Assert-HostFixtureEqual (Get-HostFixtureId 'automation-gateway') $automationId 'Automation was untouched'
+    $retained = @{ slot='Primary'; imageId=$baselineId; peerImageId=$candidateId; revision=$revision;
+        sourceSha=('b' * 40); version='retained' }
+    $candidate = @{ slot='Secondary'; imageId=$candidateId; peerImageId=$baselineId; revision=$revision;
+        sourceSha=('c' * 40); version='candidate' }
+    $older = @{ sourceSha=('d' * 40); version='older' }
+    $priorRevision = 'e' * 40
+    $knownGood = $retained.Clone()
+    $knownGood.revision = $priorRevision
+    Write-TargetDeploymentState $journal (Get-TargetDeploymentStateTemplate $priorRevision 'Applied' $knownGood $older)
+    Write-TargetDeploymentState $recoveryPlan @{ retained=$retained; candidate=$candidate }
+    $pwsh = Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
+    & $pwsh -NoProfile -NonInteractive -File $PSCommandPath -Root $rootPath -InterruptAfterSwitch
+    Assert-HostFixtureEqual $LASTEXITCODE 27 'The release runner interrupted after switching ingress'
+    $interrupted = Get-TargetDeploymentState $journal
+    Assert-HostFixtureEqual $interrupted.pending.phase 'Applying' 'A switched release remains pending on disk'
+    Assert-HostFixtureEqual $interrupted.lastProcessedTargetRevision $priorRevision 'The interrupted run did not finalize'
+    Assert-HostFixtureEqual (& $controller -Operation Observe) "Secondary|$candidateId" 'The interrupted run switched live ingress'
+
+    [Random]::new(732).NextBytes($bytes)
+    [IO.File]::WriteAllBytes($streamFile, $bytes)
+    [void](Invoke-GatewayNginxDocker @('cp',$streamFile,"${secondaryId}:/usr/share/nginx/html/bootstrap-stream"))
+    $recoveryOutput = '/tmp/recovery-stream.http'
+    $stream = Invoke-HostFixtureStream $recoveryOutput
+    Wait-HostFixtureStreamHeader $stream $recoveryOutput
+    $secondaryWorkers = @(Get-GatewayNginxWorker $settings.Edge | Where-Object Kind -CEQ 'worker' | ForEach-Object Identity)
+
+    $callbacks = @{
+        StatePath = $journal
+        GetCandidate = { @{ targetRevision=$candidate.revision; sourceSha=$candidate.sourceSha; version=$candidate.version } }
+        Build = { throw 'Recovery must not build a new release.' }
+        Capture = { throw 'Recovery must not capture a new baseline.' }
+        ValidateRecovery = {
+            param($pending)
+            Assert-HostFixtureEqual $pending.targetRevision $revision 'Recovery consumes the interrupted target'
+            Assert-HostFixtureEqual $pending.previous.imageId $baselineId 'Recovery retained image'
+            Assert-HostFixtureEqual $pending.candidate.imageId $candidateId 'Recovery candidate image'
+            Assert-HostFixtureEqual (& $controller -Operation Observe) "Secondary|$candidateId" 'Recovery observes the interrupted route'
+        }
+        Apply = {
+            param($release)
+            & $controller -Operation Restore -Slot $release.slot -ImageId $release.imageId `
+                -PeerImageId $release.peerImageId -Revision $release.revision
+        }
+        Verify = { param($release) & $controller -Operation Verify -Slot $release.slot -ImageId $release.imageId }
+    }
+    $recovered = Invoke-TargetDeploymentTransaction @callbacks
+    Assert-HostFixtureEqual $recovered.Status 'Recovered' 'Restart completed the interrupted transaction'
+    Assert-HostFixtureEqual $recovered.Stage 'Recovery' 'Restart used the recovery path'
+    $settled = Get-TargetDeploymentState $journal
+    Assert-HostFixtureEqual $settled.pending $null 'Recovery clears the pending release'
+    Assert-HostFixtureEqual $settled.lastOutcome 'Recovered' 'Recovery outcome is recorded'
+    Assert-HostFixtureEqual $settled.lastProcessedTargetRevision $revision 'Recovery consumes the interrupted target'
+    Assert-HostFixtureEqual $settled.lastGood.imageId $baselineId 'The retained image remains last good'
+    Assert-HostFixtureEqual $settled.lastGood.slot 'Primary' 'The retained route remains last good'
+    Assert-HostFixtureEqual $settled.previousGood.sourceSha $older.sourceSha 'Recovery preserves the older settled release'
+    Assert-HostFixtureEqual (& $controller -Operation Observe) "Primary|$baselineId" 'Recovery restored the live route'
+    Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway') $primaryId 'Recovery reused the retained container'
+    Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway-secondary') $secondaryId 'Recovery retained the inactive container'
+    Assert-HostFixtureEqual (Get-HostFixtureId 'automation-gateway') $automationId 'Recovery preserved Automation'
+    Assert-HostFixtureEqual (Get-HostFixtureId 'dashboard') $dashboardId 'Recovery preserved the ordinary service'
+    Assert-HostFixtureEqual (Invoke-TargetDeploymentTransaction @callbacks).Status 'NoChange' 'A settled recovery does not replay the target'
+    $retiringSecondary = @(Get-GatewayNginxWorker $settings.Edge |
+        Where-Object { $_.Kind -ceq 'retiring' -and $_.Identity -cin $secondaryWorkers })
+    if ($stream.HasExited -or !$retiringSecondary.Count) { throw 'Recovery did not overlap a retiring Secondary worker and its stream.' }
+    $recoveryBytes = Assert-HostFixtureStream $stream $recoveryOutput (Join-Path $rootPath 'received-recovery-stream') $bytes
     [IO.File]::AppendAllText($manifest, "`n")
     Assert-HostFixtureRejection { & $controller -Operation Observe } 'enrollment pin'
     $passed = $true
@@ -280,8 +380,9 @@ finally {
     if ($candidateBuilt) { [void](Invoke-GatewayNginxDocker @('image','rm',$candidateTag)) }
     if ($passed) {
         $proof = [ordered]@{ passed=$true; network=$network; dataNetwork=$dataNetwork; addressConflictRejected=$true;
-            stagedWhilePrimaryDrained=$true; existingSecondaryDeferred=$true; drainedResponseBytes=$received.Length;
-            distinctPrivateAliases=$true; retainedContainerPreserved=$true; automationPreserved=$true; manifestTamperingRejected=$true }
+            stagedWhilePrimaryDrained=$true; existingSecondaryDeferred=$true; drainedResponseBytes=$bootstrapBytes;
+            distinctPrivateAliases=$true; retainedContainerPreserved=$true; automationPreserved=$true; manifestTamperingRejected=$true;
+            interruptedSwitchRecovered=$true; settlementIdempotent=$true; ordinaryServicePreserved=$true; recoveryResponseBytes=$recoveryBytes }
         $json = ConvertTo-Json -InputObject $proof -Compress
         if ($EvidencePath) { [IO.File]::WriteAllText($EvidencePath, $json) }
         $json
