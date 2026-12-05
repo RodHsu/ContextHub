@@ -1,4 +1,4 @@
-name: Verify conditional Skills index switching
+name: Verify conditional Skills client status handling
 
 on:
   push:
@@ -8,64 +8,20 @@ permissions:
   contents: read
 
 jobs:
-  postgres:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: 116b417a266eb513565304465b53138fb8b2e40b
-          persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
-        with:
-          dotnet-version: '10.0.404'
-      - name: Verify exact code and isolated runtime prerequisites
-        run: |
-          test "$(git rev-parse HEAD^{tree})" = c6b082a9eaaac190d4665612695398b28ce4b50d
-          test ! -e ../global.json
-          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
-          test "$(dotnet --version)" = 10.0.404
-          docker info --format '{{.ServerVersion}}'
-      - name: Run postgres Skills tests
-        run: |
-          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter 'FullyQualifiedName~SkillWorkflowTests' --logger 'trx;LogFileName=skills-postgres-workflow.trx' --results-directory test-results
-          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --filter 'FullyQualifiedName~Skill' --logger 'trx;LogFileName=skills-http-contract.trx' --results-directory test-results
-      - name: Check actual test results and required regression counts
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-          paths = list(Path("test-results").glob("*.trx"))
-          cases = [row for path in paths for row in ET.parse(path).findall(".//{*}UnitTestResult")]
-          required = {"Conditional_search_generation_requires_the_current_activation_and_distinguishes_expected_none":1,"Conditional_rebuild_does_not_replace_the_generation_activated_during_embedding":1,"Search_generation_list_includes_the_authoritative_active_generation_past_recent_shadow_builds":1,"Conditional_skill_index_routes_require_an_explicit_expectation_and_return_stable_conflicts":1}
-          if not paths or not cases or any(row.get("outcome") != "Passed" for row in cases):
-              raise SystemExit("A required test failed, skipped, or did not run")
-          for case, count in required.items():
-              if sum(case in row.get("testName", "") for row in cases) != count:
-                  raise SystemExit(f"Unexpected count for {case}")
-          print(f"Verified {len(cases)} executed cases in {len(paths)} test reports")
-          PY
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        if: always()
-        with:
-          name: skills-conditional-index-postgres-linux
-          path: test-results/*.trx
-          if-no-files-found: ignore
-          retention-days: 3
   dashboard:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 116b417a266eb513565304465b53138fb8b2e40b
+          ref: a18afcfac95fcd9625be4ceab901d28bbe690931
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Verify exact code and isolated runtime prerequisites
         run: |
-          test "$(git rev-parse HEAD^{tree})" = c6b082a9eaaac190d4665612695398b28ce4b50d
+          test "$(git rev-parse HEAD^{tree})" = af03bff87e21b41c728cf576293096eab5f744bf
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
