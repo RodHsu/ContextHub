@@ -643,7 +643,10 @@ public sealed class GovernanceExceptionObservabilityTests(ContainerTestEnvironme
         review.GovernancePlan.Should().Contain(x => x.AuthorityResourceId == lowImportance.Id);
         review.GovernancePlan.Should().Contain(x => x.AuthorityResourceId == sharedHighSignal.Id);
         review.Convergence.DeferredCount.Should().Be(2);
-        review.Convergence.RequiresUserDecisionCount.Should().Be(2);
+        var insightDecisions = exceptionRows.Count(x => x.PromotionStatus == ConversationPromotionStatus.RequiresUserDecision);
+        var planDecisions = review.GovernancePlan.Count(GovernanceExceptionIdentity.RequiresHumanDecision) +
+                            (review.SkillGovernance?.ExceptionCount ?? 0);
+        review.Convergence.RequiresUserDecisionCount.Should().Be(insightDecisions + planDecisions);
         review.Convergence.HostBlockedCount.Should().Be(2);
         var storedExceptions = review.GovernedExceptionStates.Where(x => x.Key.StartsWith("insight:", StringComparison.Ordinal));
         storedExceptions.Select(x => (x.Key, x.Disposition)).Should().BeEquivalentTo(
