@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -854,10 +855,15 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
         var first = new SecretUseRequest(lease.LeaseId, lease.Capability, lease.Revision, "canceled-use", purpose, target);
         using var cancellation = new CancellationTokenSource();
         var expected = new OperationCanceledException(cancellation.Token);
-        var consumer = new CancelingConsumer(cancellation, expected);
+        var consumer = new BorrowedMaterialConsumer(() =>
+        {
+            cancellation.Cancel();
+            return Task.FromException(expected);
+        });
         var use = () => service.UseAsync(first, consumer, cancellation.Token);
         var canceled = await use.Should().ThrowAsync<OperationCanceledException>();
         canceled.Which.Should().BeSameAs(expected);
+        consumer.AssertCleared(material.Length);
 
         var released = await db.SecretLeases.AsNoTracking().SingleAsync(item => item.Id == lease.LeaseId);
         released.ActiveUses.Should().Be(0);
@@ -879,6 +885,81 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
         finished.UsedCount.Should().Be(2);
         finished.Revision.Should().Be(lease.Revision + 2);
         (await useAudits.Select(item => item.RequestId).ToArrayAsync()).Should().BeEquivalentTo(new[] { first.RequestId, second.RequestId });
+    }
+
+    [DockerRequiredTheory]
+    [InlineData("success")]
+    [InlineData("consumer failure")]
+    [InlineData("authentication failure")]
+    public async Task Secret_use_keeps_one_exact_material_buffer_and_clears_it_after_use(string outcome)
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var accessor = scope.ServiceProvider.GetRequiredService<IRequestActorAccessor>();
+        var user = await db.TenantUsers.SingleAsync(item => item.Username == "contract-test-admin");
+        accessor.Current = Actor(user, interactive: true);
+        byte[]? unwrappedKey = null;
+        var keys = new TestSecretKeyAuthority { ObserveUnwrappedKey = key => unwrappedKey = key };
+        var options = new SecretManagementOptions();
+        var service = CreateSecretService(db, accessor, keys, new AllowApproval(), secretOptions: options);
+        var proof = Proof();
+        var secret = await service.CreateAsync(new("ContextHub", $"borrowed-material-{Guid.NewGuid():N}", SecretKind.Opaque, proof), default);
+        const int length = 73;
+        var material = RandomNumberGenerator.GetBytes(length);
+        var expectedDigest = Convert.ToHexString(SHA256.HashData(material));
+        SecretVersionResult version;
+        try
+        {
+            version = await service.AddVersionAsync(new(secret.Id, material, secret.Revision, "version", proof), default);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(material);
+        }
+        options.MaxSecretBytes = 32;
+        await SeedRulesAsync(db, user, secret.Id, user.Id.ToString("D"), SecretRight.Use, AuthorizationEffect.Allow);
+
+        const string purpose = "test:secret-material";
+        const string target = "https://example.test/material";
+        var lease = await service.CreateLeaseAsync(new(secret.Id, SecretLeaseKind.Use, purpose, target,
+            "lease", version.SecretRevision, 2, 1, TimeSpan.FromMinutes(5), null, proof), default);
+        var request = new SecretUseRequest(lease.LeaseId, lease.Capability, lease.Revision, "material-use", purpose, target);
+        var failure = new InvalidOperationException("Synthetic consumer failure.");
+        var consumer = new BorrowedMaterialConsumer(outcome == "consumer failure" ? () => Task.FromException(failure) : null);
+        var use = () => service.UseAsync(request, consumer, default);
+
+        if (outcome == "authentication failure")
+        {
+            keys.InvalidateNextUnwrappedKey = true;
+            var error = await use.Should().ThrowExactlyAsync<CryptographicException>();
+            error.Which.Message.Should().Be("Secret material could not be authenticated.");
+            error.Which.InnerException.Should().BeNull();
+            consumer.Calls.Should().Be(0);
+        }
+        else
+        {
+            if (outcome == "consumer failure")
+            {
+                var error = await use.Should().ThrowExactlyAsync<InvalidOperationException>();
+                error.Which.Should().BeSameAs(failure);
+            }
+            else
+            {
+                (await use()).Should().Be(new SecretUseResult(lease.Revision + 1, 1, 1, SecretLeaseState.Active));
+            }
+            consumer.Digest.Should().Be(expectedDigest);
+            consumer.AssertCleared(length);
+        }
+
+        unwrappedKey.Should().NotBeNull();
+        unwrappedKey!.Should().OnlyContain(value => value == 0);
+        var released = await db.SecretLeases.AsNoTracking().SingleAsync(item => item.Id == lease.LeaseId);
+        released.ActiveUses.Should().Be(0);
+        released.UsedCount.Should().Be(1);
+        released.Revision.Should().Be(lease.Revision + 1);
+        released.State.Should().Be(SecretLeaseState.Active);
+        (await db.SecretAccessEvents.AsNoTracking().Where(item => item.LeaseId == lease.LeaseId && item.Operation == SecretAccessOperation.Use)
+            .Select(item => item.RequestId).ToArrayAsync()).Should().Equal(request.RequestId);
     }
 
     [DockerRequiredFact]
@@ -1072,9 +1153,9 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
     }
 
     private static SecretManagementService CreateSecretService(MemoryDbContext db, IRequestActorAccessor actorAccessor,
-        ISecretEnvelopeKeyAuthority keys, IHighAssuranceApprovalVerifier approval, IClock? clock = null)
+        ISecretEnvelopeKeyAuthority keys, IHighAssuranceApprovalVerifier approval, IClock? clock = null, SecretManagementOptions? secretOptions = null)
         => new(db, actorAccessor, clock ?? new SystemClock(), new AllowFoundationStore(), new AllowStepUp(), approval, keys, new RsaSshBoundSigner(),
-            Options.Create(new SecretManagementOptions()));
+            Options.Create(secretOptions ?? new SecretManagementOptions()));
 
     [DockerRequiredFact]
     public async Task Secret_project_grants_use_frozen_unicode_identity_and_preserve_owner_isolation()
@@ -1200,12 +1281,28 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
         }
     }
 
-    private sealed class CancelingConsumer(CancellationTokenSource request, OperationCanceledException failure) : ISecretMaterialConsumer
+    private sealed class BorrowedMaterialConsumer(Func<Task>? complete = null) : ISecretMaterialConsumer
     {
+        private ReadOnlyMemory<byte> borrowed;
+        public int Calls { get; private set; }
+        public string? Digest { get; private set; }
+
         public Task ExecuteAsync(SecretUseContext context, ReadOnlyMemory<byte> material, CancellationToken cancellationToken)
         {
-            request.Cancel();
-            return Task.FromException(failure);
+            Calls++;
+            borrowed = material;
+            Digest = Convert.ToHexString(SHA256.HashData(material.Span));
+            return complete?.Invoke() ?? Task.CompletedTask;
+        }
+
+        public void AssertCleared(int length)
+        {
+            Calls.Should().Be(1);
+            borrowed.Length.Should().Be(length);
+            MemoryMarshal.TryGetArray(borrowed, out var backing).Should().BeTrue();
+            backing.Offset.Should().Be(0);
+            backing.Array!.Length.Should().Be(length);
+            borrowed.Span.IndexOfAnyExcept((byte)0).Should().Be(-1);
         }
     }
 
@@ -1251,6 +1348,8 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
 
         public string CurrentKeyId { get; set; } = "kek-v1";
         public bool FailNextUnwrap { get; set; }
+        public bool InvalidateNextUnwrappedKey { get; set; }
+        public Action<byte[]>? ObserveUnwrappedKey { get; set; }
         public void Remove(string keyId) { if (keys.Remove(keyId, out var key)) CryptographicOperations.ZeroMemory(key); }
 
         public WrappedSecretKey Wrap(Guid secretId, Guid versionId, ReadOnlySpan<byte> plaintextKey)
@@ -1275,6 +1374,12 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
             var plaintext = new byte[wrappedKey.Ciphertext.Length];
             using var aes = new AesGcm(key, 16);
             aes.Decrypt(wrappedKey.Nonce, wrappedKey.Ciphertext, wrappedKey.Tag, plaintext, Aad(secretId, versionId, wrappedKey.KeyId));
+            if (InvalidateNextUnwrappedKey)
+            {
+                InvalidateNextUnwrappedKey = false;
+                plaintext[0] ^= 1;
+            }
+            ObserveUnwrappedKey?.Invoke(plaintext);
             return plaintext;
         }
 

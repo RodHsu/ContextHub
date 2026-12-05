@@ -245,6 +245,8 @@ public sealed class StepUpAuthenticationService(
     IOptions<StepUpAuthenticationOptions> options,
     IMfaAuthorityCoordinator mfaAuthority) : IStepUpAuthenticationService, IStepUpAssertionIssuer
 {
+    private const string InvalidCredentialReason = "InvalidCredential";
+
     public async Task<StepUpAssertionResult> CreatePasswordAssertionAsync(PasswordStepUpRequest request, CancellationToken cancellationToken)
     {
         var actor = actorAccessor.Current;
@@ -266,7 +268,8 @@ public sealed class StepUpAuthenticationService(
         var now = clock.UtcNow;
         var failureWindow = now - options.Value.NormalizedFailureWindow;
         var failedAttempts = await dbContext.StepUpAuthenticationAttempts
-            .CountAsync(x => x.TenantId == actor.TenantId && x.ActorUserId == actor.UserId && !x.Succeeded && x.CreatedAt >= failureWindow, cancellationToken);
+            .CountAsync(x => x.TenantId == actor.TenantId && x.ActorUserId == actor.UserId && !x.Succeeded &&
+                x.ReasonCode == InvalidCredentialReason && x.CreatedAt >= failureWindow, cancellationToken);
         if (failedAttempts >= options.Value.NormalizedMaxFailures)
         {
             await RecordAttemptAsync(actor, sessionId, false, "RateLimited", cancellationToken);
@@ -281,7 +284,7 @@ public sealed class StepUpAuthenticationService(
         var verified = user is not null &&
             !string.IsNullOrWhiteSpace(user.PasswordHash) &&
             passwordVerifier.Verify(user.PasswordHash, request.Password);
-        await RecordAttemptAsync(actor, sessionId, verified, verified ? "Verified" : "InvalidCredential", cancellationToken);
+        await RecordAttemptAsync(actor, sessionId, verified, verified ? "Verified" : InvalidCredentialReason, cancellationToken);
         if (!verified)
         {
             await dbContext.SaveChangesAsync(cancellationToken);
