@@ -811,6 +811,130 @@ public sealed class FileMetadataReadTests
     }
 
     [Fact]
+    public async Task Project_discovery_failure_can_be_retried_on_the_same_files_page()
+    {
+        var discovered = new ProjectInformationListItem(new(Guid.NewGuid(), "other", "other", "", DateTimeOffset.UnixEpoch), 0);
+        var authentication = new TestFileAuthenticationState();
+        var account = await DashboardExportAccount.RequireAsync(authentication);
+        var accounts = new List<DashboardExportAccount>();
+        var inventoryScopes = new List<string>();
+        var api = Api((method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Discover((DashboardExportAccount)args[1]!),
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => ReadPage((string)args[0]!),
+            _ => null
+        });
+        using var services = await CreatePageServicesAsync(api, authentication);
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            await renderer.MountAsync<Files>();
+            renderer.Elements().Should().Contain(element => element.Text.Trim() == "無法載入專案清單");
+            renderer.Elements().Should().NotContain(element => element.Text.Trim() == "本頁沒有可見檔案");
+            renderer.Elements().Should().Contain(element => element.Tag == "select" && element.Disabled);
+            inventoryScopes.Should().BeEmpty();
+
+            var retry = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "重試");
+            await renderer.DispatchAsync(retry, "onclick", new MouseEventArgs());
+
+            accounts.Should().Equal(account, account);
+            inventoryScopes.Should().Equal("p");
+            renderer.Elements().Should().NotContain(element => element.Text.Trim() == "無法載入專案清單");
+            renderer.Elements().Should().Contain(element => element.Text.Trim() == "本頁沒有可見檔案");
+            renderer.Elements().Should().Contain(element => element.Tag == "option" && (string?)element.Attribute("value") == "other");
+            var select = renderer.Elements().Single(element => element.Tag == "select" && (string?)element.Attribute("value") == "p");
+            await renderer.DispatchAsync(select, "onchange", new ChangeEventArgs { Value = "other" });
+            var refresh = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "刷新");
+            await renderer.DispatchAsync(refresh, "onclick", new MouseEventArgs());
+            accounts.Should().HaveCount(2);
+            inventoryScopes.Should().Equal("p", "other", "other");
+        }
+        finally
+        {
+            await renderer.DisposeRendererAsync();
+        }
+
+        Task<IReadOnlyList<ProjectInformationListItem>> Discover(DashboardExportAccount requestAccount)
+        {
+            accounts.Add(requestAccount);
+            return accounts.Count == 1
+                ? Task.FromException<IReadOnlyList<ProjectInformationListItem>>(new HttpRequestException("Temporary failure.", null, HttpStatusCode.ServiceUnavailable))
+                : Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([discovered]);
+        }
+
+        Task<ManagedFileMetadataPage?> ReadPage(string projectId)
+        {
+            inventoryScopes.Add(projectId);
+            return Task.FromResult<ManagedFileMetadataPage?>(new([], 25, 0, false));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Late_project_discovery_cannot_replace_the_current_accounts_files_scope(bool fail)
+    {
+        var authentication = new TestFileAuthenticationState();
+        var firstAccount = await DashboardExportAccount.RequireAsync(authentication);
+        var firstReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var previousRead = new TaskCompletionSource<IReadOnlyList<ProjectInformationListItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var accounts = new List<DashboardExportAccount>();
+        var inventoryCalls = 0;
+        var api = Api((method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Discover((DashboardExportAccount)args[1]!),
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => ReadPage(),
+            _ => null
+        });
+        using var services = await CreatePageServicesAsync(api, authentication);
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            var mounted = renderer.MountAsync<Files>();
+            await firstReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await renderer.Dispatcher.InvokeAsync(authentication.SwitchAccount);
+            await renderer.FlushAsync();
+            var currentAccount = await DashboardExportAccount.RequireAsync(authentication);
+            accounts.Should().Equal(firstAccount, currentAccount);
+
+            if (fail)
+                previousRead.SetException(new HttpRequestException("Previous account failed."));
+            else
+                previousRead.SetResult([Project("previous-project")]);
+            await mounted.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var elements = renderer.Elements();
+            elements.Should().Contain(element => element.Tag == "option" && (string?)element.Attribute("value") == "current-project");
+            elements.Should().NotContain(element => (string?)element.Attribute("value") == "previous-project");
+            elements.Should().NotContain(element => element.Text.Trim() == "無法載入專案清單");
+            inventoryCalls.Should().Be(1);
+        }
+        finally
+        {
+            previousRead.TrySetCanceled();
+            await renderer.DisposeRendererAsync();
+        }
+
+        Task<IReadOnlyList<ProjectInformationListItem>> Discover(DashboardExportAccount account)
+        {
+            accounts.Add(account);
+            if (account != firstAccount)
+                return Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([Project("current-project")]);
+
+            firstReadStarted.TrySetResult();
+            return previousRead.Task;
+        }
+
+        Task<ManagedFileMetadataPage?> ReadPage()
+        {
+            inventoryCalls++;
+            return Task.FromResult<ManagedFileMetadataPage?>(new([], 25, 0, false));
+        }
+
+        static ProjectInformationListItem Project(string id) => new(new(Guid.NewGuid(), id, id, "", DateTimeOffset.UnixEpoch), 0);
+    }
+
+    [Fact]
     public async Task Rendered_files_page_should_show_authorized_page_and_history_without_total_or_active_release()
     {
         var file = File();
@@ -1332,6 +1456,13 @@ public sealed class FileMetadataReadTests
         private readonly Guid _tenantId = Guid.NewGuid();
         public Guid UserId { get; set; } = Guid.NewGuid();
         public Guid SessionId { get; set; } = Guid.NewGuid();
+
+        public void SwitchAccount()
+        {
+            UserId = Guid.NewGuid();
+            SessionId = Guid.NewGuid();
+            NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+        }
 
         public override Task<AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(new AuthenticationState(
             new ClaimsPrincipal(new ClaimsIdentity([new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", UserId.ToString("D")), new(DashboardExportAccount.SessionIdClaim, SessionId.ToString("D"))], "Test"))));
