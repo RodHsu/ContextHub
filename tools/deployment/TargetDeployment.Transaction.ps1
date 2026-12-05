@@ -107,15 +107,17 @@ function Get-TargetDeploymentFailureKind {
     return 'Error'
 }
 
-function Get-TargetDeploymentBaselineFailureKind {
+function Get-TargetDeploymentPreApplyFailureKind {
     param([Exception]$Exception)
 
     if ((Get-TargetDeploymentFailureKind -Exception $Exception) -ceq 'Timeout') { return 'Timeout' }
 
-    # These messages belong to the retained-release verifier. Only fixed codes leave the transaction.
+    # Only fixed classifications leave the capture and retained-release verification stages.
     while ($null -ne $Exception) {
         switch -CaseSensitive -Regex ($Exception.Message) {
-            '\ACompose configuration changed during the deployment\.\z' { return 'ComposeConfigurationDrift' }
+            '\A(Compose configuration changed during the deployment|Compose settings changed while candidate images were built)\.\z' { return 'ComposeConfigurationDrift' }
+            '\A(General Gateway (bootstrap no longer matches the retained Primary|changed during capture)|The protected General Gateway did not return an owned slot and image)\.\z' { return 'GatewayObservationMismatch' }
+            '\ATARGET_DEPLOYMENT_RECORD_(INVALID|EMPTY)\z' { return 'InvalidCaptureRecord' }
             '\ALive image identity check failed for [a-z0-9][a-z0-9_.-]*\.\z' { return 'LiveImageMismatch' }
             '\A(The unique worker is not healthy|The running worker mode differs from the release descriptor)\.\z' { return 'WorkerVerificationFailed' }
             '\A(The migration ledger differs from the locked production schema|The migration ledger does not match an approved governance schema|Production migration ledger did not match the accepted 057/058 boundary)\.\z' { return 'MigrationLedgerMismatch' }
@@ -410,8 +412,8 @@ function Invoke-TargetDeploymentTransaction {
             $stage = 'BaselineVerify'
             & $Verify $previousRelease *> $null
         } catch {
-            $failureKind = if ($stage -ceq 'BaselineVerify') {
-                Get-TargetDeploymentBaselineFailureKind -Exception $_.Exception
+            $failureKind = if ($stage -cin @('Capture', 'BaselineVerify')) {
+                Get-TargetDeploymentPreApplyFailureKind -Exception $_.Exception
             }
             $settled = Get-TargetDeploymentStateTemplate -TargetRevision $revision -Outcome 'Rejected' `
                 -LastGood $state.lastGood -PreviousGood $state.previousGood
