@@ -1,4 +1,4 @@
-name: Verify complete managed download ranges
+name: Verify Skill tag redirects and complete managed download ranges
 
 on:
   push:
@@ -15,15 +15,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 73bc0d676209c65927706beeb704e4c676a1bf73
+          ref: 13c9ac1fe970b67a4a1288a3b1547616c8a98c70
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm the reviewed source and runtime
         run: |
-          test "$(git rev-parse HEAD)" = 73bc0d676209c65927706beeb704e4c676a1bf73
-          test "$(git rev-parse HEAD^{tree})" = 4332db8c42726ee31a09f7cca5d3cf9c69a587c4
+          test "$(git rev-parse HEAD)" = 13c9ac1fe970b67a4a1288a3b1547616c8a98c70
+          test "$(git rev-parse HEAD^{tree})" = 0c784d5c46c78559042fdc249b638f4793c50064
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -43,7 +43,7 @@ jobs:
               'managed-storage-http.trx',
               'postgres-integration.trx',
           }
-          required = {"Noncanonical_chunk_layout_rejects_the_whole_range_before_content_or_accounting":3,"Missing_chunk_metadata_retains_its_failure_type_before_any_part_of_the_range_is_read":1,"Complete_range_can_include_the_partial_last_chunk_and_exact_object_end":3,"Complete_range_does_not_read_or_validate_chunk_layout_outside_its_boundary":1,"Interrupted_logical_attachment_accounts_only_for_the_committed_first_range":1}
+          required = {"Noncanonical_chunk_layout_rejects_the_whole_range_before_content_or_accounting":3,"Missing_chunk_metadata_retains_its_failure_type_before_any_part_of_the_range_is_read":1,"Complete_range_can_include_the_partial_last_chunk_and_exact_object_end":3,"Complete_range_does_not_read_or_validate_chunk_layout_outside_its_boundary":1,"Interrupted_logical_attachment_accounts_only_for_the_committed_first_range":1,"Skill_search_ranks_canonical_and_alias_tags_once_after_scope_and_policy_filters":1}
           names = []
           for path in sorted(paths):
               results = ET.parse(Path('test-results') / path).findall('.//{*}UnitTestResult')
@@ -60,7 +60,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: contexthub-managed-storage-complete-range-linux
+          name: contexthub-skills-redirect-storage-range-linux
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
