@@ -2779,6 +2779,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             ? _importedSkillFixture is { } imported ? [imported.Result.Skill] : []
             : UseSkillPublicationFixture()
             ? [ReadSkillPublicationFixture(BrowserOrdinaryPublicationSkill), ReadSkillPublicationFixture(BrowserRiskyPublicationSkill)]
+            : UseSkillCanonicalTagFixture() ? [BrowserSkill]
             : SkillsObservationFixtureOutcome() is not null
                 ? [BrowserSkill, BrowserOtherSkill]
                 : UseSkillsExecutionFixture(projectId) ? [BrowserSkill] : []);
