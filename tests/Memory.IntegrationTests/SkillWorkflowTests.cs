@@ -628,6 +628,114 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
     }
 
     [DockerRequiredFact]
+    public async Task Conditional_search_generation_requires_the_current_activation_and_distinguishes_expected_none()
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var actor = UseIsolatedIndexActor(scope.ServiceProvider);
+        var service = scope.ServiceProvider.GetRequiredService<ISkillService>();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var empty = new SkillSearchGenerationExpectation(null, null);
+        var firstRequest = new SkillReindexRequest("initial", "deterministic", "1", 0m, true, true, "index-initial", empty);
+        var first = await service.ReindexAsync(firstRequest, CancellationToken.None);
+        (await service.ReindexAsync(firstRequest, CancellationToken.None)).Replayed.Should().BeTrue();
+        var firstActive = await ActiveAsync();
+
+        var staleRebuild = () => service.ReindexAsync(firstRequest with { IdempotencyKey = "stale-none" }, CancellationToken.None);
+        await staleRebuild.Should().ThrowAsync<SkillSearchGenerationConflictException>();
+        var second = await service.ReindexAsync(firstRequest with { SearchProfileVersion = "second", IdempotencyKey = "legacy-second", ExpectedActive = null },
+            CancellationToken.None);
+        var secondActive = await ActiveAsync();
+        var restore = new SkillSearchGenerationActivateRequest(first.GenerationId, "Validated rollback fixture", "restore-first", Expect(secondActive));
+        var result = await service.ActivateSearchGenerationAsync(restore, CancellationToken.None);
+        result.Activated.Should().BeTrue();
+        result.Replayed.Should().BeFalse();
+        (await service.ActivateSearchGenerationAsync(restore, CancellationToken.None)).Replayed.Should().BeTrue();
+        var restored = await ActiveAsync();
+        restored.Id.Should().Be(firstActive.Id);
+        restored.ActivatedAt!.Value.Should().BeAfter(firstActive.ActivatedAt!.Value);
+
+        var staleRollback = () => service.ActivateSearchGenerationAsync(new(second.GenerationId, "Old confirmation", "stale-rollback", Expect(firstActive)),
+            CancellationToken.None);
+        await staleRollback.Should().ThrowAsync<SkillSearchGenerationConflictException>();
+        var unchanged = await ActiveAsync();
+        unchanged.Id.Should().Be(restored.Id);
+        unchanged.ActivatedAt.Should().Be(restored.ActivatedAt);
+        (await db.SkillSearchGenerations.AsNoTracking().CountAsync(item => item.TenantId == actor.TenantId)).Should().Be(2);
+
+        Task<SkillSearchGeneration> ActiveAsync() => db.SkillSearchGenerations.AsNoTracking().SingleAsync(
+            item => item.TenantId == actor.TenantId && item.Status == SkillSearchGenerationStatus.Active);
+    }
+
+    [DockerRequiredFact]
+    public async Task Conditional_rebuild_does_not_replace_the_generation_activated_during_embedding()
+    {
+        using var setup = environment.GetFactory().Services.CreateScope();
+        var actor = UseIsolatedIndexActor(setup.ServiceProvider);
+        var originalService = setup.ServiceProvider.GetRequiredService<ISkillService>();
+        await ImportAndPublishAsync(originalService, "conditional-index-fixture", "Conditional index fixture", "Compare activation after embedding", [], "conditional-index");
+        var first = await originalService.ReindexAsync(new("first", "deterministic", "1", 0m, true, true, "first-index"), CancellationToken.None);
+        var second = await originalService.ReindexAsync(new("second", "deterministic", "1", 0m, true, true, "second-index"), CancellationToken.None);
+        var before = (await originalService.ListSearchGenerationsAsync(CancellationToken.None)).Single(item => item.GenerationId == second.GenerationId);
+        var expectation = new SkillSearchGenerationExpectation(before.GenerationId, before.ActivatedAt);
+
+        using var build = environment.GetFactory().Services.CreateScope();
+        var services = build.ServiceProvider;
+        services.GetRequiredService<IRequestActorAccessor>().Current = actor;
+        var provider = new BlockingSearchEmbeddingProvider(services.GetRequiredService<IEmbeddingProvider>());
+        var rebuildingService = new SkillService(services.GetRequiredService<MemoryDbContext>(), services.GetRequiredService<IRequestActorAccessor>(),
+            provider, services.GetRequiredService<ISkillMaterializationStore>(), services.GetRequiredService<ISkillSandboxSelfTestRunner>(),
+            services.GetRequiredService<ICanonicalTagResolver>(), services.GetRequiredService<TimeProvider>());
+        var request = new SkillReindexRequest("stale-shadow", "deterministic", "1", 0m, true, true, "stale-shadow", expectation);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var rebuilding = rebuildingService.ReindexAsync(request, timeout.Token);
+        try
+        {
+            await provider.Entered.Task.WaitAsync(timeout.Token);
+            var rollback = await originalService.ActivateSearchGenerationAsync(
+                new(first.GenerationId, "Validated rollback while shadow is embedding", "concurrent-rollback", expectation), timeout.Token);
+            rollback.Activated.Should().BeTrue();
+        }
+        finally
+        {
+            provider.Release.TrySetResult();
+        }
+
+        var completion = () => rebuilding;
+        var replay = () => rebuildingService.ReindexAsync(request, timeout.Token);
+        await completion.Should().ThrowAsync<SkillSearchGenerationConflictException>();
+        await replay.Should().ThrowAsync<SkillSearchGenerationConflictException>();
+        var generations = await originalService.ListSearchGenerationsAsync(timeout.Token);
+        generations.Single(item => item.Status == SkillSearchGenerationStatus.Active).GenerationId.Should().Be(first.GenerationId);
+        generations.Single(item => item.SearchProfileVersion == "stale-shadow").Status.Should().Be(SkillSearchGenerationStatus.Failed);
+    }
+
+    [DockerRequiredFact]
+    public async Task Search_generation_list_includes_the_authoritative_active_generation_past_recent_shadow_builds()
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var actor = UseIsolatedIndexActor(scope.ServiceProvider);
+        var service = scope.ServiceProvider.GetRequiredService<ISkillService>();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var original = await service.ReindexAsync(new("old-active", "deterministic", "1", 0m, true, true, "old-active"), CancellationToken.None);
+        var later = DateTimeOffset.UtcNow.AddDays(1);
+        db.SkillSearchGenerations.AddRange(Enumerable.Range(0, 101).Select(index => new SkillSearchGeneration
+        {
+            TenantId = actor.TenantId,
+            SearchProfileVersion = $"shadow-{index}",
+            EmbeddingModelId = "deterministic",
+            EmbeddingModelVersion = "1",
+            Status = SkillSearchGenerationStatus.Validating,
+            CreatedAt = later.AddMinutes(index),
+            UpdatedAt = later.AddMinutes(index)
+        }));
+        await db.SaveChangesAsync();
+
+        var generations = await service.ListSearchGenerationsAsync(CancellationToken.None);
+        generations.Should().HaveCount(100);
+        generations.Single(item => item.Status == SkillSearchGenerationStatus.Active).GenerationId.Should().Be(original.GenerationId);
+    }
+
+    [DockerRequiredFact]
     public async Task Incremental_search_generation_should_reuse_unchanged_documents_and_rebuild_changed_metadata()
     {
         using var scope = environment.GetFactory().Services.CreateScope();
@@ -876,6 +984,40 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
             [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite, SecurityScopes.SkillsRead, SecurityScopes.SkillsExecute,
              SecurityScopes.SkillsManage, SecurityScopes.SkillsPublish, SecurityScopes.SkillsSecurity, SecurityScopes.SkillsBind, SecurityScopes.SkillsReindex],
             [], true);
+    }
+
+    private static ContextHubRequestActor UseIsolatedIndexActor(IServiceProvider services)
+    {
+        UseBootstrapActor(services);
+        var accessor = services.GetRequiredService<IRequestActorAccessor>();
+        return accessor.Current = accessor.Current with { TenantId = Guid.NewGuid(), UserId = Guid.NewGuid() };
+    }
+
+    private static SkillSearchGenerationExpectation Expect(SkillSearchGeneration generation) => new(generation.Id, generation.ActivatedAt);
+
+    private sealed class BlockingSearchEmbeddingProvider(IEmbeddingProvider inner) : IEmbeddingProvider
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string ProviderName => inner.ProviderName;
+        public string ExecutionProvider => inner.ExecutionProvider;
+        public string EmbeddingProfile => inner.EmbeddingProfile;
+        public string ModelKey => inner.ModelKey;
+        public int Dimensions => inner.Dimensions;
+        public int MaxTokens => inner.MaxTokens;
+        public int InferenceThreads => inner.InferenceThreads;
+        public int BatchSize => inner.BatchSize;
+        public bool BatchingEnabled => inner.BatchingEnabled;
+
+        public async Task<EmbeddingVector> EmbedAsync(string text, EmbeddingPurpose purpose, CancellationToken cancellationToken)
+        {
+            Entered.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+            return await inner.EmbedAsync(text, purpose, cancellationToken);
+        }
+
+        public Task<IReadOnlyList<EmbeddingVector>> EmbedBatchAsync(IReadOnlyList<BatchEmbeddingItem> items, CancellationToken cancellationToken)
+            => inner.EmbedBatchAsync(items, cancellationToken);
     }
 
     private sealed class PassingSandboxRunner : ISkillSandboxSelfTestRunner

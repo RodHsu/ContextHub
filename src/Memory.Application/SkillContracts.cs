@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Memory.Domain;
 
 namespace Memory.Application;
@@ -588,7 +589,18 @@ public sealed record SkillReindexRequest(
     decimal Threshold,
     bool FullRebuild,
     bool Activate,
-    string IdempotencyKey);
+    string IdempotencyKey,
+    SkillSearchGenerationExpectation? ExpectedActive = null);
+
+public sealed record SkillSearchGenerationExpectation(
+    [property: JsonRequired] Guid? GenerationId,
+    [property: JsonRequired] DateTimeOffset? ActivatedAt);
+
+public sealed class SkillSearchGenerationConflictException()
+    : InvalidOperationException("The confirmed Skill search generation is no longer current.")
+{
+    public const string Code = "skill-search-generation-conflict";
+}
 
 public sealed record SkillReindexResult(
     Guid GenerationId,
@@ -614,7 +626,8 @@ public sealed record SkillSearchGenerationResult(
 public sealed record SkillSearchGenerationActivateRequest(
     Guid GenerationId,
     string Reason,
-    string IdempotencyKey);
+    string IdempotencyKey,
+    SkillSearchGenerationExpectation? ExpectedActive = null);
 
 public sealed record SkillTelemetryAggregateResult(
     Guid SkillId,
