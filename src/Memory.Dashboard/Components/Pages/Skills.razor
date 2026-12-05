@@ -47,19 +47,19 @@
                 @foreach (var generation in _generations) { <tr><td>@generation.SearchProfileVersion<br/><span class="muted">@generation.EmbeddingModelId / @generation.EmbeddingModelVersion</span></td><td><span class="status-badge @StatusClass(generation.Status)">@generation.Status</span></td><td>@generation.IndexedVersionCount</td><td>@generation.Threshold</td><td>@generation.ActivatedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td><td>@if (CanRestoreGeneration(generation)) { <button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(generation)" disabled="@IndexSwitchBusy">回復此索引</button> }</td></tr> }
                 @if (_generations.Count == 0) { <tr><td colspan="6">尚無 index generation。</td></tr> }
             </tbody></table></div>
-            @if (_indexSwitch is { } change)
+            @if (_indexSwitch is { } indexPreview)
             {
                 <section class="subpanel" aria-labelledby="skill-index-switch-heading">
-                    <h2 class="subpanel-title" id="skill-index-switch-heading">@(change.Rebuild is null ? "確認回復索引" : "確認重建並啟用索引")</h2>
+                    <h2 class="subpanel-title" id="skill-index-switch-heading">@(indexPreview.Rebuild is null ? "確認回復索引" : "確認重建並啟用索引")</h2>
                     <dl class="definition-grid">
-                        <div><dt>目前啟用的索引</dt><dd>@IndexDescription(change.Current)</dd></div>
-                        <div><dt>目標索引</dt><dd>@(change.Rebuild is { } rebuild ? $"新索引 · {rebuild.SearchProfileVersion} · {rebuild.EmbeddingModelId}/{rebuild.EmbeddingModelVersion} · 門檻 {rebuild.Threshold}" : IndexDescription(change.Target))</dd></div>
+                        <div><dt>目前啟用的索引</dt><dd>@IndexDescription(indexPreview.Current)</dd></div>
+                        <div><dt>目標索引</dt><dd>@(indexPreview.Rebuild is { } rebuild ? $"新索引 · {rebuild.SearchProfileVersion} · {rebuild.EmbeddingModelId}/{rebuild.EmbeddingModelVersion} · 門檻 {rebuild.Threshold}" : IndexDescription(indexPreview.Target))</dd></div>
                     </dl>
                     <p>伺服器驗證通過後，目標索引會取代目前登入租戶用於 Skills 搜尋的啟用索引。此操作需要伺服器確認 Admin 角色或 <code>skills:reindex</code> 權限。</p>
                     @if (_indexCanConfirm)
                     {
                         <form method="post" @onsubmit="ConfirmIndexSwitchAsync" @onsubmit:preventDefault="true">
-                            @if (change.Target is not null)
+                            @if (indexPreview.Target is not null)
                             {
                                 <label for="skill-index-switch-reason">回復理由</label>
                                 <textarea id="skill-index-switch-reason" required maxlength="500" rows="2" @bind="_indexReason"></textarea>
