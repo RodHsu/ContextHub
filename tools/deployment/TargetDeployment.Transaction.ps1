@@ -47,7 +47,7 @@ function Get-TargetDeploymentState {
 
     $pending = $state.pending
     if ($null -ne $pending -and (
-        $pending -isnot [Collections.IDictionary] -or $pending.phase -cnotin @('Staging', 'Applying', 'RollbackFailed') -or
+        $pending -isnot [Collections.IDictionary] -or $pending.phase -cnotin @('Staging', 'Applying', 'RollbackFailed', 'GatewayRehearsal') -or
         $pending.targetRevision -isnot [string] -or [string]::IsNullOrWhiteSpace($pending.targetRevision) -or
         $pending.previous -isnot [Collections.IDictionary] -or $pending.previous.Count -eq 0 -or
         $pending.candidate -isnot [Collections.IDictionary] -or $pending.candidate.Count -eq 0 -or
@@ -123,6 +123,126 @@ function Get-TargetDeploymentBaselineFailureKind {
         $Exception = $Exception.InnerException
     }
     return 'Error'
+}
+
+function Test-GatewayRehearsalRequest {
+    param([Collections.IDictionary]$Request)
+
+    return $null -ne $Request -and $Request.Count -eq 3 -and
+        $Request['id'] -is [string] -and $Request['id'] -cmatch '\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z' -and
+        $Request['id'] -cne [guid]::Empty.ToString('D') -and
+        $Request['activeImage'] -is [string] -and $Request['retainedImage'] -is [string] -and
+        $Request['activeImage'] -cmatch '\Asha256:[0-9a-f]{64}\z' -and
+        $Request['retainedImage'] -cmatch '\Asha256:[0-9a-f]{64}\z' -and
+        $Request['activeImage'] -cne $Request['retainedImage']
+}
+
+function Get-GatewayRehearsalReceipt {
+    param([string]$Path, [Collections.IDictionary]$Request)
+
+    if (![IO.File]::Exists($Path)) { return $null }
+    $receipt = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($Path)) -AsHashtable
+    if ($receipt -isnot [Collections.IDictionary] -or $receipt['schemaVersion'] -ne 1 -or
+        $receipt['id'] -cne $Request.id -or $receipt['activeImage'] -cne $Request.activeImage -or
+        $receipt['retainedImage'] -cne $Request.retainedImage -or
+        $receipt['status'] -cnotin @('Rehearsed', 'RehearsalFailed', 'RehearsalRecovered') -or
+        $receipt['targetRevision'] -isnot [string]) {
+        throw 'TARGET_DEPLOYMENT_GATEWAY_REHEARSAL_RECEIPT_MISMATCH'
+    }
+    return $receipt
+}
+
+function Test-GatewayRehearsalPair {
+    param([Collections.IDictionary]$State, [Collections.IDictionary]$Request)
+
+    $active = $State.lastGood
+    $retained = $State.previousGood
+    return $null -ne $active -and $null -ne $retained -and
+        $active['generalGateway'] -is [Collections.IDictionary] -and $retained['generalGateway'] -is [Collections.IDictionary] -and
+        $active.generalGateway['slot'] -cin @('Primary', 'Secondary') -and
+        $retained.generalGateway['slot'] -cin @('Primary', 'Secondary') -and
+        $active.generalGateway.slot -cne $retained.generalGateway.slot -and
+        $active.generalGateway['imageId'] -ceq $Request.activeImage -and
+        $retained.generalGateway['imageId'] -ceq $Request.retainedImage
+}
+
+function Complete-TargetDeploymentGatewayRehearsal {
+    param(
+        [string]$Path, [Collections.IDictionary]$State, [scriptblock]$Verify,
+        [scriptblock]$Validate, [scriptblock]$Switch, [string]$Status
+    )
+
+    $pending = $State.pending
+    try {
+        $request = $pending['rehearsal']
+        if ($null -eq $Validate -or $null -eq $Switch -or $request -isnot [Collections.IDictionary] -or
+            !(Test-GatewayRehearsalRequest $request) -or !(Test-GatewayRehearsalPair $State $request) -or
+            $pending.previous['sourceSha'] -cne $State.lastGood['sourceSha'] -or
+            $pending.candidate['sourceSha'] -cne $State.previousGood['sourceSha'] -or
+            $pending.targetRevision -cne $State.lastProcessedTargetRevision) {
+            throw 'TARGET_DEPLOYMENT_GATEWAY_REHEARSAL_RECOVERY_INVALID'
+        }
+        $receiptPath = "$Path.gateway-rehearsal-$($request.id).json"
+        $receipt = Get-GatewayRehearsalReceipt $receiptPath $request
+        if ($null -ne $receipt -and $receipt.targetRevision -cne $pending.targetRevision) {
+            throw 'TARGET_DEPLOYMENT_GATEWAY_REHEARSAL_RECOVERY_RECEIPT_MISMATCH'
+        }
+        & $Validate $State.lastGood $State.previousGood $true *> $null
+        & $Switch $State.lastGood $State.previousGood $true *> $null
+        & $Verify $State.lastGood *> $null
+        if ($null -eq $receipt) {
+            $receipt = [ordered]@{
+                schemaVersion = 1; id = $request.id; status = $Status
+                activeImage = $request.activeImage; retainedImage = $request.retainedImage
+                targetRevision = $pending.targetRevision; finishedAt = [DateTimeOffset]::UtcNow.ToString('o')
+            }
+            Write-TargetDeploymentState $receiptPath $receipt
+        }
+        $State.pending = $null
+        Write-TargetDeploymentState $Path $State
+        return Get-TargetDeploymentResult -Status $receipt.status -TargetRevision $receipt.targetRevision -Stage 'GatewayRehearsal'
+    }
+    catch {
+        # Leave the pending record on disk. The next poll attempts only the same restoration.
+        return Get-TargetDeploymentResult -Status 'RollbackFailed' -TargetRevision $pending.targetRevision `
+            -Stage 'GatewayRehearsalRestore' -FailureKind (Get-TargetDeploymentFailureKind $_.Exception)
+    }
+}
+
+function Invoke-TargetDeploymentGatewayRehearsal {
+    param(
+        [string]$Path, [Collections.IDictionary]$State, [Collections.IDictionary]$Request,
+        [scriptblock]$Verify, [scriptblock]$Validate, [scriptblock]$Switch
+    )
+
+    try {
+        if (!(Test-GatewayRehearsalRequest $Request) -or !$State.lastProcessedTargetRevision) {
+            throw 'TARGET_DEPLOYMENT_GATEWAY_REHEARSAL_REQUEST_INVALID'
+        }
+        $receipt = Get-GatewayRehearsalReceipt "$Path.gateway-rehearsal-$($Request.id).json" $Request
+        if ($null -ne $receipt) {
+            return Get-TargetDeploymentResult -Status $receipt.status -TargetRevision $receipt.targetRevision -Stage 'GatewayRehearsal'
+        }
+        if ($null -eq $Validate -or $null -eq $Switch -or !(Test-GatewayRehearsalPair $State $Request)) {
+            throw 'TARGET_DEPLOYMENT_GATEWAY_REHEARSAL_PAIR_INVALID'
+        }
+        & $Validate $State.lastGood $State.previousGood $false *> $null
+        & $Verify $State.lastGood *> $null
+        $State.pending = [ordered]@{
+            phase = 'GatewayRehearsal'; targetRevision = $State.lastProcessedTargetRevision
+            previous = $State.lastGood; candidate = $State.previousGood; rehearsal = $Request
+        }
+        Write-TargetDeploymentState $Path $State
+    }
+    catch {
+        return Get-TargetDeploymentResult -Status 'Rejected' -TargetRevision $State.lastProcessedTargetRevision `
+            -Stage 'GatewayRehearsalAdmission' -FailureKind (Get-TargetDeploymentFailureKind $_.Exception)
+    }
+
+    $status = 'Rehearsed'
+    try { & $Switch $State.previousGood $State.lastGood $false *> $null }
+    catch { $status = 'RehearsalFailed' }
+    return Complete-TargetDeploymentGatewayRehearsal $Path $State $Verify $Validate $Switch $status
 }
 
 function Restore-TargetDeploymentRelease {
@@ -206,7 +326,10 @@ function Invoke-TargetDeploymentTransaction {
         [Parameter(Mandatory)][scriptblock]$Verify,
         [scriptblock]$PrepareRollback,
         [scriptblock]$ValidateRecovery,
-        [scriptblock]$StageRelease
+        [scriptblock]$StageRelease,
+        [Collections.IDictionary]$GatewayRehearsal,
+        [scriptblock]$ValidateGatewayRehearsal,
+        [scriptblock]$RehearseGateway
     )
 
     $ErrorActionPreference = 'Stop'
@@ -230,12 +353,34 @@ function Invoke-TargetDeploymentTransaction {
         catch { return Get-TargetDeploymentResult -Status 'RollbackFailed' -TargetRevision $null -Stage 'StateRead' }
 
         if ($null -ne $state.pending) {
+            if ($null -ne $GatewayRehearsal) {
+                if ($state.pending.phase -cne 'GatewayRehearsal' -or
+                    $state.pending['rehearsal'] -isnot [Collections.IDictionary] -or
+                    $GatewayRehearsal['id'] -cne $state.pending.rehearsal.id) {
+                    return Get-TargetDeploymentResult -Status 'Busy' -TargetRevision $state.pending.targetRevision `
+                        -Stage 'GatewayRehearsalAdmission'
+                }
+                if (!(Test-GatewayRehearsalRequest $GatewayRehearsal) -or
+                    $GatewayRehearsal.activeImage -cne $state.pending.rehearsal.activeImage -or
+                    $GatewayRehearsal.retainedImage -cne $state.pending.rehearsal.retainedImage) {
+                    return Get-TargetDeploymentResult -Status 'Rejected' -TargetRevision $state.pending.targetRevision `
+                        -Stage 'GatewayRehearsalAdmission'
+                }
+            }
+            if ($state.pending.phase -ceq 'GatewayRehearsal') {
+                return Complete-TargetDeploymentGatewayRehearsal $path $state $Verify $ValidateGatewayRehearsal `
+                    $RehearseGateway 'RehearsalRecovered'
+            }
             if ($state.pending.phase -ceq 'RollbackFailed') {
                 return Get-TargetDeploymentResult -Status 'RollbackFailed' -TargetRevision $state.pending.targetRevision `
                     -Stage 'RollbackLatched' -FailureKind $state.pending['failureKind']
             }
             return Restore-TargetDeploymentRelease -StatePath $path -State $state -Apply $Apply -Verify $Verify `
                 -PrepareRollback $PrepareRollback -ValidateRecovery $ValidateRecovery -Stage 'Recovery' -Recovering
+        }
+
+        if ($null -ne $GatewayRehearsal) {
+            return Invoke-TargetDeploymentGatewayRehearsal $path $state $GatewayRehearsal $Verify $ValidateGatewayRehearsal $RehearseGateway
         }
 
         try { $candidate = Invoke-TargetDeploymentRecordCallback $GetCandidate $state.lastProcessedTargetRevision -AllowEmpty }

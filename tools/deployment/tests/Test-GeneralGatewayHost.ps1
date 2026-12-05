@@ -357,6 +357,70 @@ return ($result -join "`n").Trim()
         Where-Object { $_.Kind -ceq 'retiring' -and $_.Identity -cin $secondaryWorkers })
     if ($stream.HasExited -or !$retiringSecondary.Count) { throw 'Recovery did not overlap a retiring Secondary worker and its stream.' }
     $recoveryBytes = Assert-HostFixtureStream $stream $recoveryOutput (Join-Path $rootPath 'received-recovery-stream') $bytes
+
+    $rehearsalJournal = Join-Path $rootPath 'rehearsal-transaction.json'
+    $controllerSha = (Get-FileHash -LiteralPath $controller).Hash
+    $rehearsalOriginal = [ordered]@{
+        revision = $revision; sourceSha = $retained.sourceSha; version = $retained.version
+        generalGateway = @{ slot = 'Primary'; imageId = $baselineId; peerImageId = $candidateId; controllerSha = $controllerSha }
+    }
+    $rehearsalRetained = [ordered]@{
+        revision = $revision; sourceSha = $candidate.sourceSha; version = $candidate.version
+        generalGateway = @{ slot = 'Secondary'; imageId = $candidateId; peerImageId = $baselineId; controllerSha = $controllerSha }
+    }
+    Write-TargetDeploymentState $rehearsalJournal (Get-TargetDeploymentStateTemplate $revision 'Applied' $rehearsalOriginal $rehearsalRetained)
+    $originalJournal = Get-Content -LiteralPath $rehearsalJournal -Raw
+    $originalRoute = Get-GatewayNginxRoute $settings.Edge
+    $routeGenerations = [Collections.Generic.List[string]]::new()
+    $rehearsalCallbacks = @{
+        StatePath = $rehearsalJournal
+        GatewayRehearsal = @{ id = [guid]::NewGuid().ToString('D'); activeImage = $baselineId; retainedImage = $candidateId }
+        GetCandidate = { throw 'A rehearsal must not read the next release.' }
+        Build = { throw 'A rehearsal must not build images.' }
+        Capture = { throw 'A rehearsal must not capture a new release.' }
+        Apply = { throw 'A rehearsal must not apply a full release.' }
+        ValidateGatewayRehearsal = {
+            param($original, $target)
+            Assert-HostFixtureEqual (Get-FileHash -LiteralPath $controller).Hash $controllerSha 'The controller pin is unchanged'
+            Assert-HostFixtureEqual $original.generalGateway.imageId $baselineId 'The rehearsal uses the original image'
+            Assert-HostFixtureEqual $target.generalGateway.imageId $candidateId 'The rehearsal uses the retained image'
+        }
+        RehearseGateway = {
+            param($desired, $peer, [bool]$restoringOriginal)
+            $operation = if ($restoringOriginal) { 'Restore' } else { 'Switch' }
+            $arguments = @{
+                Operation = $operation; Slot = $desired.generalGateway.slot; ImageId = $desired.generalGateway.imageId
+                PeerImageId = $peer.generalGateway.imageId; Revision = $desired.revision
+            }
+            & $controller @arguments
+            & $controller -Operation Verify -Slot $arguments.Slot -ImageId $arguments.ImageId
+            $route = Get-GatewayNginxRoute $settings.Edge
+            Assert-HostFixtureEqual $route.Slot $arguments.Slot 'Real ingress matches the selected rehearsal slot'
+            $routeGenerations.Add($route.Generation)
+        }
+        Verify = {
+            param($release)
+            & $controller -Operation Verify -Slot $release.generalGateway.slot -ImageId $release.generalGateway.imageId
+            Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway') $primaryId 'Rehearsal preserves Primary'
+            Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway-secondary') $secondaryId 'Rehearsal preserves Secondary'
+            Assert-HostFixtureEqual (Get-HostFixtureId 'automation-gateway') $automationId 'Rehearsal preserves Automation'
+            Assert-HostFixtureEqual (Get-HostFixtureId 'dashboard') $dashboardId 'Rehearsal preserves the ordinary service'
+        }
+    }
+    $rehearsed = Invoke-TargetDeploymentTransaction @rehearsalCallbacks
+    Assert-HostFixtureEqual $rehearsed.Status 'Rehearsed' 'The completed deployment rehearses a round trip'
+    Assert-HostFixtureEqual $rehearsed.TargetRevision $revision 'Rehearsal refers to the original deployment'
+    Assert-HostFixtureEqual $routeGenerations.Count 2 'Both real ingress transitions were executed'
+    if (@($originalRoute.Generation, $routeGenerations[0], $routeGenerations[1] | Sort-Object -Unique).Count -ne 3) {
+        throw 'Both rehearsal transitions must load distinct ingress generations.'
+    }
+    Assert-HostFixtureEqual (Get-Content -LiteralPath $rehearsalJournal -Raw) $originalJournal 'Rehearsal preserves the settled deployment journal'
+    Assert-HostFixtureEqual (Invoke-TargetDeploymentTransaction @rehearsalCallbacks).Status 'Rehearsed' 'The completed rehearsal request is replayable'
+    Assert-HostFixtureEqual $routeGenerations.Count 2 'Replay does not execute another transition'
+    $rehearsalRouteAfterReplay = Get-GatewayNginxRoute $settings.Edge
+    Assert-HostFixtureEqual $rehearsalRouteAfterReplay.Slot 'Primary' 'Replay leaves the original route selected'
+    Assert-HostFixtureEqual $rehearsalRouteAfterReplay.Generation $routeGenerations[1] 'Replay keeps the restored ingress generation'
+
     [IO.File]::AppendAllText($manifest, "`n")
     Assert-HostFixtureRejection { & $controller -Operation Observe } 'enrollment pin'
     $passed = $true
@@ -382,7 +446,8 @@ finally {
         $proof = [ordered]@{ passed=$true; network=$network; dataNetwork=$dataNetwork; addressConflictRejected=$true;
             stagedWhilePrimaryDrained=$true; existingSecondaryDeferred=$true; drainedResponseBytes=$bootstrapBytes;
             distinctPrivateAliases=$true; retainedContainerPreserved=$true; automationPreserved=$true; manifestTamperingRejected=$true;
-            interruptedSwitchRecovered=$true; settlementIdempotent=$true; ordinaryServicePreserved=$true; recoveryResponseBytes=$recoveryBytes }
+            interruptedSwitchRecovered=$true; settlementIdempotent=$true; ordinaryServicePreserved=$true; recoveryResponseBytes=$recoveryBytes;
+            settledRehearsal=$rehearsed.Status; rehearsalTransitions=$routeGenerations.Count; rehearsalReplayGenerationUnchanged=$true }
         $json = ConvertTo-Json -InputObject $proof -Compress
         if ($EvidencePath) { [IO.File]::WriteAllText($EvidencePath, $json) }
         $json
