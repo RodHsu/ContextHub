@@ -1,4 +1,4 @@
-name: Verify Files project discovery recovery
+name: Verify Skills index activation confirmation
 
 on:
   push:
@@ -14,33 +14,33 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: fdb98245f25598779f6b4933b8558d09db523c13
+          ref: ec2d692eb8ed1ca764c5c5c6509e88e0354b6f10
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Verify exact source and prepare isolated browser
         run: |
-          test "$(git rev-parse HEAD^{tree})" = b19f86d7591a102fb2caa860339e19a7c07dc563
+          test "$(git rev-parse HEAD^{tree})" = 6c027df793018ce241d0dc289efd3fcb7d649ec9
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           browser=$(command -v google-chrome)
           "$browser" --version
           printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
-      - name: Verify file metadata and Dashboard browser authority surfaces
+      - name: Verify Skills browser and typed client cases
         run: |
           dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj \
-            --filter 'FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~Wave6B_Domain_Surfaces_Should_Render_Authority_Rights_And_Server_Assurance' \
-            --logger 'trx;LogFileName=files-project-discovery-linux.trx' --results-directory test-results
+            --filter 'FullyQualifiedName~Skill_Index_Switch_Should|FullyQualifiedName~SkillLifecycleClientTests|FullyQualifiedName~Wave6B' \
+            --logger 'trx;LogFileName=skills-index-switch-linux.trx' --results-directory test-results
       - name: Verify every required regression executed
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
-          rows = ET.parse("test-results/files-project-discovery-linux.trx").findall(".//{*}UnitTestResult")
+          rows = ET.parse("test-results/skills-index-switch-linux.trx").findall(".//{*}UnitTestResult")
           required = {
-              "Project_discovery_failure_can_be_retried_on_the_same_files_page": 1,
-              "Late_project_discovery_cannot_replace_the_current_accounts_files_scope": 2,
+              "Skill_Index_Switch_Should_Require_Confirmation_And_Read_Back_Rebuild_And_Rollback": 1,
+              "Skill_Index_Switch_Should_Distinguish_Denial_Unknown_And_Stale_Preview": 3,
               "Wave6B_Domain_Surfaces_Should_Render_Authority_Rights_And_Server_Assurance": 2,
           }
           if any(row.get("outcome") != "Passed" for row in rows):
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: files-project-discovery-linux
+          name: skills-index-switch-linux
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
