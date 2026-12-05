@@ -11,6 +11,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Images;
 using FluentAssertions;
 using Memory.Application;
@@ -27,6 +29,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using Npgsql;
@@ -150,6 +153,179 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
         var receipt = lookup.GetProperty("result").GetProperty("structuredContent").GetProperty("receiptLookup");
         receipt.GetProperty("operationId").GetGuid().Should().Be(operationId);
         receipt.GetProperty("found").GetBoolean().Should().BeFalse();
+    }
+
+    [DockerRequiredFact]
+    public async Task General_OAuth_Nginx_Handoff_Should_Preserve_Work_Item_Through_Refresh_And_Rollback()
+    {
+        await using var retained = new ChatGptGatewayApplicationFactory(
+            environment.PostgresConnectionString, environment.RedisConnectionString, selfHostedOAuth: true);
+        retained.UseKestrel(0);
+        await ConfigureSelfHostedUserAsync(retained);
+        await using var candidate = new ChatGptGatewayApplicationFactory(
+            environment.PostgresConnectionString, environment.RedisConnectionString, selfHostedOAuth: true);
+        candidate.UseKestrel(0);
+        await using var automation = new ChatGptGatewayApplicationFactory(
+            environment.PostgresConnectionString, environment.RedisConnectionString, selfHostedOAuth: true,
+            surface: ChatGptGatewaySurface.Automation);
+        automation.UseKestrel(0);
+        using var retainedHost = retained.CreateClient();
+        using var candidateHost = candidate.CreateClient();
+        using var automationHost = automation.CreateClient();
+        var retainedPort = GetLoopbackPort(retainedHost);
+        var candidatePort = GetLoopbackPort(candidateHost);
+        var automationPort = GetLoopbackPort(automationHost);
+        new[] { retainedPort, candidatePort, automationPort }.Should().OnlyHaveUniqueItems();
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var ct = deadline.Token;
+        await TestcontainersSettings.ExposeHostPortsAsync(new[] { retainedPort, candidatePort, automationPort }, ct);
+        const string configPath = "/etc/nginx/nginx.conf";
+        const string nginxImage = "nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236";
+        await using var proxy = new ContainerBuilder(nginxImage)
+            .WithPortBinding(8080, true)
+            .WithCreateParameterModifier(parameters =>
+            {
+                var bindings = parameters.HostConfig?.PortBindings
+                    ?? throw new InvalidOperationException("The proxy fixture port binding is missing.");
+                bindings["8080/tcp"][0].HostIP = "127.0.0.1";
+            })
+            .WithResourceMapping(ProxyConfig(retainedPort, "retained"), configPath)
+            .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(8080))
+            .Build();
+        await proxy.StartAsync(ct);
+        using var client = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
+        {
+            BaseAddress = new UriBuilder("http", proxy.Hostname, proxy.GetMappedPublicPort(8080)).Uri,
+            Timeout = TimeSpan.FromSeconds(15)
+        };
+        client.DefaultRequestHeaders.ConnectionClose = true;
+
+        var generalTokens = await CompleteSelfHostedOAuthTokenFlowAsync(client, SelfHostedClientId,
+            "https://chatgpt.com/connector/oauth/gateway-handoff-general", PublicMcpUrl);
+        var automationTokens = await CompleteSelfHostedOAuthTokenFlowAsync(client, SelfHostedClientId,
+            "https://chatgpt.com/connector/oauth/gateway-handoff-automation", AutomationPublicMcpUrl,
+            "openid profile email offline_access governance:scheduled");
+        var automationToken = automationTokens.GetProperty("access_token").GetString()!;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", generalTokens.GetProperty("access_token").GetString());
+        var rpcId = 0;
+        var created = ExtractToolJson(await SendMcpAsync(client, null, ++rpcId, "tools/call", new
+        {
+            name = "project_work_item_create",
+            arguments = new
+            {
+                request = JsonSerializer.SerializeToElement(
+                    new ProjectWorkItemCreateRequest(ProjectId, "Synthetic Gateway handoff"), JsonSerializerOptions.Web)
+            }
+        }, "/mcp-chat"));
+        var workItemId = created.GetProperty("id").GetGuid();
+        var revision = created.GetProperty("revision").GetInt64();
+        await AssertGeneralReadAsync();
+        await AssertAutomationAsync();
+
+        await SwitchAsync(candidatePort, "candidate");
+        await AssertGeneralReadAsync();
+        generalTokens = await RefreshAsync(generalTokens.GetProperty("refresh_token").GetString()!);
+        await AssertGeneralReadAsync();
+        await AssertAutomationAsync();
+
+        await SwitchAsync(retainedPort, "retained");
+        await AssertGeneralReadAsync();
+        await RefreshAsync(generalTokens.GetProperty("refresh_token").GetString()!);
+        await AssertGeneralReadAsync();
+        await AssertAutomationAsync();
+
+        static ushort GetLoopbackPort(HttpClient gatewayClient)
+        {
+            var address = gatewayClient.BaseAddress!;
+            address.IsLoopback.Should().BeTrue();
+            address.IsDefaultPort.Should().BeFalse();
+            return checked((ushort)address.Port);
+        }
+
+        byte[] ProxyConfig(ushort generalPort, string slot) => Encoding.UTF8.GetBytes($$"""
+            events {}
+            http {
+              access_log off;
+              server {
+                listen 8080;
+                location = /fixture-slot { return 200 "{{slot}}"; }
+                location = /mcp-chat {
+                  proxy_next_upstream off;
+                  proxy_buffering off;
+                  proxy_pass http://host.testcontainers.internal:{{generalPort}}/mcp;
+                }
+                location = /mcp-automation {
+                  proxy_next_upstream off;
+                  proxy_buffering off;
+                  proxy_pass http://host.testcontainers.internal:{{automationPort}}/mcp;
+                }
+                location /oauth/chat/ {
+                  proxy_next_upstream off;
+                  proxy_pass http://host.testcontainers.internal:{{generalPort}};
+                }
+              }
+            }
+            """);
+
+        async Task SwitchAsync(ushort port, string slot)
+        {
+            var readiness = await proxy.ExecAsync(
+                ["wget", "-qO-", $"http://host.testcontainers.internal:{port}/health/ready"], ct);
+            readiness.ExitCode.Should().Be(0, readiness.Stderr);
+            await proxy.CopyAsync(ProxyConfig(port, slot), configPath, ct: ct);
+            var validate = await proxy.ExecAsync(["nginx", "-t"], ct);
+            validate.ExitCode.Should().Be(0, validate.Stderr);
+            var reload = await proxy.ExecAsync(["nginx", "-s", "reload"], ct);
+            reload.ExitCode.Should().Be(0, reload.Stderr);
+            for (var attempt = 0; attempt < 40; attempt++)
+            {
+                if (string.Equals(await client.GetStringAsync("/fixture-slot", ct), slot, StringComparison.Ordinal)) return;
+                await Task.Delay(TimeSpan.FromMilliseconds(100), ct);
+            }
+            throw new InvalidOperationException($"Nginx did not activate the {slot} slot.");
+        }
+
+        async Task AssertGeneralReadAsync()
+        {
+            var item = ExtractToolJson(await SendMcpAsync(client, null, ++rpcId, "tools/call",
+                new { name = "project_work_item_get", arguments = new { projectId = ProjectId, workItemId } }, "/mcp-chat"));
+            item.GetProperty("id").GetGuid().Should().Be(workItemId);
+            item.GetProperty("revision").GetInt64().Should().Be(revision);
+        }
+
+        async Task AssertAutomationAsync()
+        {
+            var generalAuthorization = client.DefaultRequestHeaders.Authorization;
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", automationToken);
+            try
+            {
+                var payload = await SendMcpAsync(client, null, ++rpcId, "tools/list", new { }, "/mcp-automation");
+                var names = ExtractSseJson(payload).GetProperty("result").GetProperty("tools").EnumerateArray()
+                    .Select(tool => tool.GetProperty("name").GetString());
+                names.Should().BeEquivalentTo(new[]
+                {
+                    "scheduled_governance_contract_get", "scheduled_governance_review",
+                    "scheduled_governance_execute", "scheduled_governance_run_get"
+                });
+            }
+            finally { client.DefaultRequestHeaders.Authorization = generalAuthorization; }
+        }
+
+        async Task<JsonElement> RefreshAsync(string refreshToken)
+        {
+            using var response = await client.PostAsync("/oauth/chat/token", new FormUrlEncodedContent(
+                new Dictionary<string, string>
+                {
+                    ["grant_type"] = "refresh_token",
+                    ["client_id"] = SelfHostedClientId,
+                    ["refresh_token"] = refreshToken
+                }), ct);
+            response.EnsureSuccessStatusCode();
+            var tokens = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", tokens.GetProperty("access_token").GetString());
+            return tokens;
+        }
     }
 
     [DockerRequiredFact]
@@ -5918,7 +6094,8 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
         return request;
     }
 
-    private static async Task<string> SendMcpAsync(HttpClient client, string? sessionId, int id, string method, object @params)
+    private static async Task<string> SendMcpAsync(HttpClient client, string? sessionId, int id, string method, object @params,
+        string endpoint = "/mcp")
     {
         var parameters = JsonSerializer.SerializeToNode(@params) as JsonObject ?? new JsonObject();
         if (string.IsNullOrWhiteSpace(sessionId))
@@ -5935,7 +6112,7 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
             };
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, "/mcp")
+        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
         {
             Content = JsonContent.Create(new JsonObject
             {
@@ -6163,6 +6340,11 @@ public sealed class ChatGptGatewayApplicationFactory(
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        builder.ConfigureLogging(logging =>
+        {
+            if (OperatingSystem.IsWindows())
+                logging.AddFilter<Microsoft.Extensions.Logging.EventLog.EventLogLoggerProvider>(_ => false);
+        });
         builder.UseSetting("ConnectionStrings:Postgres", postgresConnectionString);
         builder.UseSetting("ConnectionStrings:Redis", redisConnectionString);
         builder.UseSetting("Embeddings:Provider", "Deterministic");
