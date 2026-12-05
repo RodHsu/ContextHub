@@ -181,6 +181,28 @@ versions before enabling the setting. The public endpoint remains the same
 throughout. See [Nginx route ownership](context-hub-public-nginx.md) for the
 General and Automation route boundaries. Keep OAuth POST retries disabled.
 
+The protected host controller can use
+[`TargetDeployment.GeneralGatewayNginx.ps1`](../tools/deployment/TargetDeployment.GeneralGatewayNginx.ps1)
+for Nginx observation, slot admission, switching, and restoration. The
+controller supplies the full Nginx container ID, the private address of
+each verified General Gateway container, the expected public MCP URL,
+the bootstrap generation, and the absolute path of its durable drain
+record. Manage both slot addresses under the same host ownership as
+the gateway containers so that no unrelated container can take a live
+route's address.
+
+Load the single managed `/etc/nginx/contexthub-general-active.inc`
+from the HTTP context and route the General endpoints through the
+upstream it defines. The directory must support atomic replacement.
+The include provides a loopback-only observation listener on its
+configured port. Bootstrap from the verified Primary route. Retain
+the drain record with the release journal. A later Nginx master change
+requires reconciling the active route and workers before re-enrollment.
+The controller must run slot admission before staging and retain both
+containers while an earlier Nginx generation can still reach either.
+Normal switches check HTTP 200, public resource identity, and the RSA
+public parameters on both slots.
+
 Use an isolated project to exercise process errors and timeouts. Verify production
 Compose inputs, a compatible source and schema, and the deployment account before
 enabling production. The automated rollback restores application images. It cannot
