@@ -1028,8 +1028,9 @@ public sealed class ManagedObjectReconciliationService(
     private async Task<ManagedObjectReconciliationResult> RunLegacyReconciliationAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
         var candidates = await dbContext.ManagedObjects.Include(x => x.Chunks)
-            .Where(x => x.State == ManagedObjectState.Ready ||
-                (x.State == ManagedObjectState.Staged && x.StagedUntil <= now))
+            .Where(x => x.SecurityDomain == ManagedObjectSecurityDomain.ManagedFile &&
+                (x.State == ManagedObjectState.Ready ||
+                    (x.State == ManagedObjectState.Staged && x.StagedUntil <= now)))
             .ToArrayAsync(cancellationToken);
         var orphaned = 0;
         var missing = 0;
@@ -1053,7 +1054,8 @@ public sealed class ManagedObjectReconciliationService(
 
     private async Task<ManagedObjectReconciliationResult> ScanReadyObjectsAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
-        var ready = dbContext.ManagedObjects.AsNoTracking().Where(x => x.State == ManagedObjectState.Ready);
+        var ready = dbContext.ManagedObjects.AsNoTracking()
+            .Where(x => x.SecurityDomain == ManagedObjectSecurityDomain.ManagedFile && x.State == ManagedObjectState.Ready);
         var upper = await ready.OrderByDescending(x => x.Id).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(cancellationToken);
         if (upper is not Guid lastId) return new(0, 0, 0);
 
@@ -1121,7 +1123,8 @@ public sealed class ManagedObjectReconciliationService(
         {
             await ManagedObjectLifecycle.LockAsync(dbContext, objectId, ct);
             var ready = ManagedObjectLifecycle.Unclaimed(dbContext)
-                .Where(x => x.Id == objectId && x.State == ManagedObjectState.Ready);
+                .Where(x => x.Id == objectId && x.SecurityDomain == ManagedObjectSecurityDomain.ManagedFile &&
+                    x.State == ManagedObjectState.Ready);
             var item = await SelectPresenceCandidates(ready).SingleOrDefaultAsync(ct);
             if (item is null || !await HasMissingChunkAsync(item, ct)) return false;
             return await ready
