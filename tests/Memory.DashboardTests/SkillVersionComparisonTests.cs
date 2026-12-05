@@ -158,7 +158,9 @@ public sealed class SkillVersionComparisonTests
         public Task CompareAsync(string previous, string current)
             => ClickAsync(element => (string?)element.Attribute("aria-label") == $"Diff previous: {previous} → {current}");
 
-        public bool HasText(string value) => Renderer.Elements().Any(element => element.Text.Contains(value, StringComparison.Ordinal));
+        public bool HasText(string value)
+            => Renderer.Elements().Any(element => string.Join(' ', element.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                .Contains(value, StringComparison.Ordinal));
 
         private Task ClickAsync(Func<WorkItemEditorElement, bool> predicate)
             => Renderer.DispatchAsync(Renderer.Elements().Single(element => element.Tag == "button" && predicate(element)),
