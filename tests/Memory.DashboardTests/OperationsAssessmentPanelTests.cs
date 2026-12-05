@@ -26,6 +26,44 @@ public sealed class OperationsAssessmentPanelTests
     private const string Secondary = "dashboard-test-secondary";
     private static readonly DateTimeOffset EndUtc = new(2026, 12, 3, 8, 0, 0, TimeSpan.Zero);
 
+    [Theory]
+    [InlineData(false, "部分已有提交事件的範圍尚未讀到投影。")]
+    [InlineData(true, "投影資料超出本次讀取上限")]
+    [InlineData(null, "目前無法確認投影覆蓋範圍。")]
+    public async Task Operations_hides_totals_for_uncovered_or_truncated_projections_and_restores_them_after_refresh(
+        bool? truncated, string message)
+    {
+        var api = new OperationsApi();
+        var current = new DashboardProjectionStateResult(Primary, 2, 18, 18, 0, EndUtc, null, false);
+        api.ProjectOperations = result => result with
+        {
+            Projections = truncated == true ? [current] : [],
+            ProjectionCoverage = truncated is { } isTruncated
+                ? new DashboardProjectionCoverageResult(!isTruncated, isTruncated)
+                : null
+        };
+        using var services = Services(api.Client);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<Operations>();
+
+        ProjectionCardText(renderer).Should().Contain(message)
+            .And.MatchRegex(@"未確認\s+尚未同步的事件")
+            .And.MatchRegex(@"過期範圍\s+未確認")
+            .And.MatchRegex(@"最新重建版本\s+未確認");
+
+        api.ProjectOperations = result => result with
+        {
+            Projections = [current],
+            ProjectionCoverage = new DashboardProjectionCoverageResult(false, false)
+        };
+        await RefreshAsync(renderer);
+
+        ProjectionCardText(renderer).Should().NotContain("未確認").And.NotContain("投影覆蓋不完整")
+            .And.MatchRegex(@"0\s+尚未同步的事件")
+            .And.MatchRegex(@"過期範圍\s+0")
+            .And.MatchRegex(@"最新重建版本\s+2");
+    }
+
     [Fact]
     public async Task Refresh_and_scope_changes_clear_previous_counts_and_discard_late_results()
     {
@@ -154,6 +192,10 @@ public sealed class OperationsAssessmentPanelTests
     private static WorkItemEditorElement Panel(WorkItemEditorTestRenderer renderer)
         => renderer.Elements().Single(element => Equals(element.Attribute("id"), "managed-file-assessments"));
 
+    private static string ProjectionCardText(WorkItemEditorTestRenderer renderer)
+        => Regex.Replace(renderer.Elements().Single(element =>
+            Equals(element.Attribute("class"), "panel operations-authority-card operations-projection-card")).Text, "<[^>]+>", " ");
+
     private static Task SelectProjectAsync(WorkItemEditorTestRenderer renderer, string project)
     {
         var select = renderer.Elements().Single(element => element.Tag == "select" && element.Events.ContainsKey("onchange"));
@@ -208,6 +250,7 @@ public sealed class OperationsAssessmentPanelTests
         private readonly FakeContextHubApiClient _fallback = new();
         public Func<string, CancellationToken, Task<ManagedFileAssessmentMonitorResult>> Read { get; set; }
             = (_, _) => Task.FromResult(Result(45, 23, 17));
+        public Func<DashboardOperationsResult, DashboardOperationsResult> ProjectOperations { get; set; } = result => result;
         public List<string> AssessmentProjects { get; } = [];
         public IContextHubApiClient Client { get; }
 
@@ -223,7 +266,7 @@ public sealed class OperationsAssessmentPanelTests
         }
 
         private async Task<DashboardOperationsResult> ReadOperationsAsync(string? project, CancellationToken cancellationToken)
-            => (await _fallback.GetOperationsAsync(project, cancellationToken)) with { KnownProjectIds = [Primary, Secondary] };
+            => ProjectOperations((await _fallback.GetOperationsAsync(project, cancellationToken)) with { KnownProjectIds = [Primary, Secondary] });
 
         private Task<ManagedFileAssessmentMonitorResult> ReadAssessmentsAsync(string project, CancellationToken cancellationToken)
         {

@@ -61,13 +61,17 @@
                 <article class="panel operations-authority-card operations-projection-card">
                     <div class="operations-card-kicker">監控同步</div>
                     <div class="panel-title">監控資料落後量</div>
-                    <strong>@DashboardFormatting.Integer(ProjectionLag())</strong>
+                    <strong>@(HasCompleteProjectionCoverage ? DashboardFormatting.Integer(ProjectionLag()) : "未確認")</strong>
                     <span>尚未同步的事件</span>
                     <dl class="definition-grid">
-                        <div><dt>專案範圍</dt><dd>@DashboardFormatting.Integer(_operations.Projections.Count)</dd></div>
-                        <div><dt>過期範圍</dt><dd>@DashboardFormatting.Integer(_operations.Projections.Count(item => item.IsStale))</dd></div>
-                        <div><dt>最新重建版本</dt><dd>@DashboardFormatting.Integer(_operations.Projections.Count == 0 ? 0 : _operations.Projections.Max(item => item.Generation))</dd></div>
+                        <div><dt>已讀取投影</dt><dd>@DashboardFormatting.Integer(_operations.Projections.Count)</dd></div>
+                        <div><dt>過期範圍</dt><dd>@(HasCompleteProjectionCoverage ? DashboardFormatting.Integer(_operations.Projections.Count(item => item.IsStale)) : "未確認")</dd></div>
+                        <div><dt>最新重建版本</dt><dd>@(HasCompleteProjectionCoverage ? DashboardFormatting.Integer(_operations.Projections.Count == 0 ? 0 : _operations.Projections.Max(item => item.Generation)) : "未確認")</dd></div>
                     </dl>
+                    @if (!HasCompleteProjectionCoverage)
+                    {
+                        <p>@ProjectionCoverageMessage</p>
+                    }
                     <div class="authority-callout">監控投影（projection）可重建；資料落後或過期，不代表正式資料失效。</div>
                 </article>
             </section>
@@ -262,6 +266,15 @@
 
     private bool Matches(string value)
         => string.IsNullOrWhiteSpace(_searchText) || value.Contains(_searchText.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private bool HasCompleteProjectionCoverage => _operations?.ProjectionCoverage?.IsComplete == true;
+
+    private string ProjectionCoverageMessage => _operations?.ProjectionCoverage switch
+    {
+        { IsTruncated: true } => "投影覆蓋不完整。投影資料超出本次讀取上限，明細僅顯示已讀取的範圍。",
+        { HasUncoveredAuthorityScope: true } => "投影覆蓋不完整。部分已有提交事件的範圍尚未讀到投影。",
+        _ => "目前無法確認投影覆蓋範圍。"
+    };
 
     private long ProjectionLag() => _operations?.Projections.Sum(item => item.Lag) ?? 0;
 

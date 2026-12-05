@@ -182,6 +182,7 @@ public sealed class DashboardQueryService(
 
     public async Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, CancellationToken cancellationToken)
     {
+        const int projectionLimit = 100;
         var now = timeProvider.GetUtcNow();
         var actor = actorAccessor.Current;
         var normalizedProjectId = string.IsNullOrWhiteSpace(projectId) ||
@@ -237,10 +238,27 @@ public sealed class DashboardQueryService(
                 true))
             .SingleOrDefaultAsync(cancellationToken) ?? new DashboardAuthorityStateResult(0, 0, 0, null);
 
-        var storedProjectionStates = await projectionQuery
+        var projectionPage = await projectionQuery
             .OrderByDescending(item => item.UpdatedAt)
-            .Take(100)
+            .ThenBy(item => item.ProjectId)
+            .ThenBy(item => item.ProjectionName)
+            .ThenBy(item => item.TenantScopeKey)
+            .Take(projectionLimit + 1)
             .ToArrayAsync(cancellationToken);
+        var storedProjectionStates = projectionPage.Take(projectionLimit).ToArray();
+        var returnedScopes = storedProjectionStates
+            .Select(item => (item.TenantId, ProjectContext.IdentityKey(item.ProjectId)))
+            .ToHashSet();
+        // Compare visible authority scopes against the rows actually returned, even if a worker
+        // saves its first cursor while this request is in flight.
+        var authorityScopes = await authorityQuery
+            .Select(item => new { item.TenantId, ProjectKey = ProjectContext.IdentityKey(item.ProjectId) })
+            .Distinct()
+            .Take(projectionLimit + 1)
+            .ToArrayAsync(cancellationToken);
+        var projectionCoverage = new DashboardProjectionCoverageResult(
+            authorityScopes.Any(scope => !returnedScopes.Contains((scope.TenantId, scope.ProjectKey))),
+            projectionPage.Length > projectionLimit || authorityScopes.Length > projectionLimit);
         var projectionProjects = storedProjectionStates.Select(item => item.ProjectId).Distinct(ProjectContext.IdentityComparer).ToArray();
         var authorityBoundaries = await authorityQuery
             .Where(item => Memory.Application.ProjectContext.IdentityKeys(projectionProjects).Contains(Memory.Application.ProjectContext.IdentityKey(item.ProjectId)))
@@ -322,7 +340,10 @@ public sealed class DashboardQueryService(
             agentExecutions,
             logicalStorage,
             dependencyStatus.CapturedAtUtc == DateTimeOffset.MinValue ? now : dependencyStatus.CapturedAtUtc,
-            BuildPageSnapshotStatus([dependencyStatus], now));
+            BuildPageSnapshotStatus([dependencyStatus], now))
+        {
+            ProjectionCoverage = projectionCoverage
+        };
 
         long Count(AgentExecutionStatus status) => executionCounts.GetValueOrDefault(status);
         long ObjectCount(ManagedObjectState state) => objectCounts.GetValueOrDefault(state);
