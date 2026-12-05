@@ -314,10 +314,24 @@
     };
 
     private static string RunHealthText(IReadOnlyList<DashboardBackgroundRunResult> runs)
-        => runs.Count == 0 ? "No evidence" : runs.Any(run => run.Failed > 0 || run.Status is PlatformBackgroundRunStatus.DeadLetter or PlatformBackgroundRunStatus.FailedTerminal) ? "Attention" : "Healthy";
+    {
+        if (runs.Count == 0) return "No evidence";
+        if (runs.Any(run => run.Status is PlatformBackgroundRunStatus.DeadLetter or PlatformBackgroundRunStatus.FailedTerminal ||
+            (run.Failed > 0 && run.Status != PlatformBackgroundRunStatus.RetryScheduled))) return "Attention";
+        if (runs.Any(run => run.Status == PlatformBackgroundRunStatus.RetryScheduled)) return "Retry scheduled";
+        if (runs.Any(run => run.Status is PlatformBackgroundRunStatus.Pending or PlatformBackgroundRunStatus.Running)) return "In progress";
+        if (runs.Any(run => run.Status != PlatformBackgroundRunStatus.Completed || !run.CoverageComplete)) return "Incomplete";
+        return runs.All(run => run.IsAuthoritative) ? "Healthy" : "Unverified";
+    }
 
     private static string RunHealthClass(IReadOnlyList<DashboardBackgroundRunResult> runs)
-        => RunHealthText(runs) switch { "Healthy" => "ok", "Attention" => "bad", _ => "neutral" };
+        => RunHealthText(runs) switch
+        {
+            "Healthy" => "ok",
+            "Attention" => "bad",
+            "Retry scheduled" or "Incomplete" => "warn",
+            _ => "neutral"
+        };
 
     private static string StatusClass(string status) => status.ToLowerInvariant() switch
     {
