@@ -61,7 +61,14 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
     }
 
     [Fact]
-    public async Task Brief_Blazor_Transport_Interruption_Should_Resume_The_Same_Authenticated_Graph()
+    public Task Brief_Blazor_Transport_Interruption_Should_Resume_The_Same_Authenticated_Graph()
+        => AssertGraphRecoversFromTransportInterruptionAsync(waitForApplicationRetry: false);
+
+    [Fact]
+    public Task Extended_Blazor_Transport_Interruption_Should_Retry_Without_Replacing_The_Page()
+        => AssertGraphRecoversFromTransportInterruptionAsync(waitForApplicationRetry: true);
+
+    private async Task AssertGraphRecoversFromTransportInterruptionAsync(bool waitForApplicationRetry)
     {
         await fixture.EnsureDashboardRunningAsync();
         await using var context = await fixture.CreateContextAsync(new("graph-transport-reconnect", 1366, 768));
@@ -110,6 +117,20 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
         await Expect(collapse).ToBeVisibleAsync();
         var timeOrigin = await page.EvaluateAsync<double>("performance.timeOrigin");
 
+        if (waitForApplicationRetry)
+        {
+            await page.EvaluateAsync("""
+                () => {
+                    const reconnect = Blazor.reconnect.bind(Blazor);
+                    window.dashboardRecoveryAttempts = 0;
+                    Blazor.reconnect = (...args) => {
+                        window.dashboardRecoveryAttempts++;
+                        return reconnect(...args);
+                    };
+                }
+                """);
+        }
+
         var reconnectDialog = page.Locator("#components-reconnect-modal");
         Volatile.Write(ref blockTransport, true);
         try
@@ -118,6 +139,15 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
             await socket.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
             await Expect(reconnectDialog).ToBeVisibleAsync(new() { Timeout = 15_000 });
             await rejectedAttempt.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            if (waitForApplicationRetry)
+            {
+                // Enter the app's fallback after a real failed transport attempt without waiting for all of Blazor's built-in intervals.
+                await reconnectDialog.EvaluateAsync("""
+                    dialog => dialog.dispatchEvent(new CustomEvent('components-reconnect-state-changed', { detail: { state: 'failed' } }))
+                    """);
+                await page.WaitForFunctionAsync("() => window.dashboardRecoveryAttempts >= 2", null, new() { Timeout = 15_000 });
+                (await page.EvaluateAsync<double>("performance.timeOrigin")).Should().Be(timeOrigin);
+            }
         }
         finally
         {
