@@ -14,14 +14,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 08b3b110a05aa9cfa7d2c47ce1ac6fd44abc8cad
+          ref: a66e6059a3f332ca3c49d5f17d19d092d46380d5
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Verify exact source and prepare isolated browser
         run: |
-          test "$(git rev-parse HEAD^{tree})" = f5ea5db2329b6a9339bfbe26bca4956be54f7dbd
+          test "$(git rev-parse HEAD^{tree})" = 8dd3d90df08b974d42099c182dc4b3394ba8faa3
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -43,7 +43,7 @@ jobs:
               "Skill_Index_Switch_Should_Distinguish_Denial_Unknown_And_Stale_Preview": 3,
               "Wave6B_Domain_Surfaces_Should_Render_Authority_Rights_And_Server_Assurance": 2,
               "Skills_only_compares_adjacent_versions_and_never_offers_a_comparison_for_the_oldest": 1,
-              "Skills_discards_an_older_comparison_after_the_version_skill_or_account_changes": 6,
+              "Skills_discards_an_older_comparison_after_the_version_skill_account_or_registry_changes": 8,
               "Skills_rejects_a_diff_for_a_reversed_version_pair": 1,
           }
           if any(row.get("outcome") != "Passed" for row in rows):
