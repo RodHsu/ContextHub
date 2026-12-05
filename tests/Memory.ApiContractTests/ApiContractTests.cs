@@ -376,8 +376,13 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
         missing.StatusCode.Should().Be(System.Net.HttpStatusCode.BadRequest);
         using var missingExpectationFields = await client.PostAsJsonAsync(rebuildPath, new
         {
-            request.SearchProfileVersion, request.EmbeddingModelId, request.EmbeddingModelVersion,
-            request.Threshold, request.FullRebuild, request.Activate, request.IdempotencyKey,
+            request.SearchProfileVersion,
+            request.EmbeddingModelId,
+            request.EmbeddingModelVersion,
+            request.Threshold,
+            request.FullRebuild,
+            request.Activate,
+            request.IdempotencyKey,
             ExpectedActive = new { }
         });
         missingExpectationFields.StatusCode.Should().Be(System.Net.HttpStatusCode.BadRequest);
