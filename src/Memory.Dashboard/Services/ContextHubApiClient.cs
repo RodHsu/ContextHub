@@ -1173,7 +1173,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             }
         }
 
-        return await ReadRequiredAsync<SkillReindexResult>(response, cancellationToken);
+        return await ReadRequiredAsync<SkillReindexResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public async Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request, CancellationToken cancellationToken)
