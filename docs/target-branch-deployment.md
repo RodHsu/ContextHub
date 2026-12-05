@@ -242,6 +242,52 @@ and `SecondaryAlias`. The nested `Edge` values identify the Nginx
 `BootstrapGeneration`, and `PublicMcpUrl`. Use the current owned Primary
 to verify enrollment before enabling automatic staging.
 
+#### Rehearse restoring the retained Gateway
+
+Run a rehearsal only after a release has settled and both General Gateway
+slots are healthy. Review that the retained Gateway can serve the live
+database and current authorization contract during the rehearsal without
+rollback preparation, schema changes, or ordinary service rollback.
+
+The deployment owner records the approved pair in the protected controller
+configuration under `generalGatewayCutover.rehearsalApproval`. Set
+`activeImage` and `retainedImage` to the exact distinct `sha256:` image IDs
+in the settled `lastGood.generalGateway` and `previousGood.generalGateway`
+records. The runner verifies that both records and the installed cutover
+entry point match the current enrollment pin.
+
+Invoke the enrolled runner with the same configuration and deployment identity
+used by the scheduler. Supply a new UUID and both approved image IDs.
+
+```powershell
+./Invoke-TargetDeployment.ps1 -ConfigPath $ConfigPath `
+    -GatewayRehearsalId $RequestId `
+    -ExpectedActiveGatewayImage $ActiveImageId `
+    -ExpectedRetainedGatewayImage $RetainedImageId
+```
+
+The rehearsal records its intent before routing General Gateway traffic to
+the retained slot. It verifies the retained Gateway, restores the original
+active slot, and verifies the settled deployment. It leaves release selection,
+Compose service versions, the Automation route, and the database unchanged.
+The runner does not retry OAuth POSTs.
+
+If the procedure is interrupted, the next supported poll or rehearsal call
+uses the durable journal to restore the original slot before processing a
+promotion. Use the original request ID to read the outcome of a retry. Keep
+the approved pair and controller configuration available until the journal
+settles. Review the result before starting another rehearsal.
+
+When a protected installation wraps this runner or hosts its own runner,
+wire the rehearsal and recovery callbacks inside the same release lock used
+by the scheduler, before promotion processing and cleanup. Install the
+journal reader and runner while the deployment is settled. Preserve the
+settled journal and its enrollment pin. An installation can leave the pinned
+cutover dependencies in place and deploy the rehearsal-aware transaction
+module separately for the scheduler-facing runner. Every scheduled and manual
+entry point must recover an interrupted rehearsal before starting deployment
+work. Earlier runner versions may not be used while a rehearsal is pending.
+
 Use an isolated project to exercise process errors and timeouts. Verify production
 Compose inputs, a compatible source and schema, and the deployment account before
 enabling production. The automated rollback restores application images. It cannot
