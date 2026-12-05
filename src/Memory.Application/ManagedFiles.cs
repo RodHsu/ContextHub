@@ -219,7 +219,8 @@ public sealed class ManagedFileService(
                 .SingleOrDefaultAsync(version => version.Id == request.SourceFileVersionId && version.FileAssetId == request.SourceFileId &&
                     version.FileAsset!.TenantId == actor.TenantId && version.FileAsset.OwnerUserId == actor.UserId &&
                     version.FileAsset.State == FileAssetState.Active && ProjectContext.Matches(version.FileAsset.ProjectId, project), ct);
-            if (source?.FileAsset is not { } sourceAsset) throw new UnauthorizedAccessException("File reuse source is not available.");
+            if (source?.FileAsset is not { } sourceAsset || sourceAsset.ProjectId is not { } sourceProject)
+                throw new UnauthorizedAccessException("File reuse source is not available.");
 
             await ManagedObjectLifecycle.LockForAttachmentAsync(dbContext, source.ManagedObjectId, null, ct);
             await EnsureReuseMetadataAccessAsync(actorId, project, sourceAsset.Id, ct);
@@ -304,6 +305,14 @@ public sealed class ManagedFileService(
             };
             await dbContext.FileAssets.AddAsync(asset, ct);
             await dbContext.FileVersions.AddAsync(destination, ct);
+            await dbContext.FileRelations.AddAsync(new FileRelation
+            {
+                FileAssetId = asset.Id,
+                Kind = FileRelationKind.ParentFile,
+                TargetProjectId = sourceProject,
+                TargetId = sourceAsset.Id.ToString("D"),
+                CreatedAt = now
+            }, ct);
             await dbContext.FileAccessEvents.AddAsync(new FileAccessEvent
             {
                 Id = receiptId,
