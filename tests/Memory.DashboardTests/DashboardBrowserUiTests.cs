@@ -1825,19 +1825,25 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         await LoginAndOpenAsync(page, "/evaluation?uiProfile=normal");
 
         var layoutJson = await page.EvaluateAsync<string>(
-            @"() => JSON.stringify({
-                topRowCount: [...new Set(Array.from(document.querySelectorAll('.evaluation-form-grid > label'))
-                    .map(item => Math.round(item.getBoundingClientRect().top)))].length,
-                formScrollWidth: document.querySelector('.evaluation-form-grid')?.scrollWidth ?? 0,
-                formClientWidth: document.querySelector('.evaluation-form-grid')?.clientWidth ?? 0,
-                caseScrollWidth: document.querySelector('.evaluation-case-grid')?.scrollWidth ?? 0,
-                caseClientWidth: document.querySelector('.evaluation-case-grid')?.clientWidth ?? 0,
-                workspaceScrollWidth: document.querySelector('.evaluation-split-layout')?.scrollWidth ?? 0,
-                workspaceClientWidth: document.querySelector('.evaluation-split-layout')?.clientWidth ?? 0
-            })");
+            @"() => {
+                const bounds = Array.from(document.querySelectorAll('.evaluation-form-grid > label'),
+                    item => item.getBoundingClientRect());
+                return JSON.stringify({
+                    fieldCount: bounds.length,
+                    fieldsShareRow: bounds.length > 0 &&
+                        Math.max(...bounds.map(item => item.top)) < Math.min(...bounds.map(item => item.bottom)),
+                    formScrollWidth: document.querySelector('.evaluation-form-grid')?.scrollWidth ?? 0,
+                    formClientWidth: document.querySelector('.evaluation-form-grid')?.clientWidth ?? 0,
+                    caseScrollWidth: document.querySelector('.evaluation-case-grid')?.scrollWidth ?? 0,
+                    caseClientWidth: document.querySelector('.evaluation-case-grid')?.clientWidth ?? 0,
+                    workspaceScrollWidth: document.querySelector('.evaluation-split-layout')?.scrollWidth ?? 0,
+                    workspaceClientWidth: document.querySelector('.evaluation-split-layout')?.clientWidth ?? 0
+                });
+            }");
 
         using var document = JsonDocument.Parse(layoutJson);
-        document.RootElement.GetProperty("topRowCount").GetInt32().Should().Be(1);
+        document.RootElement.GetProperty("fieldCount").GetInt32().Should().Be(4);
+        document.RootElement.GetProperty("fieldsShareRow").GetBoolean().Should().BeTrue(layoutJson);
         document.RootElement.GetProperty("formScrollWidth").GetInt32().Should().BeLessThanOrEqualTo(document.RootElement.GetProperty("formClientWidth").GetInt32() + 1);
         document.RootElement.GetProperty("caseScrollWidth").GetInt32().Should().BeLessThanOrEqualTo(document.RootElement.GetProperty("caseClientWidth").GetInt32() + 1);
         document.RootElement.GetProperty("workspaceScrollWidth").GetInt32().Should().BeLessThanOrEqualTo(document.RootElement.GetProperty("workspaceClientWidth").GetInt32() + 1);
@@ -2304,12 +2310,10 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         }
 
         await page.GetByRole(AriaRole.Button, new() { Name = "下一頁" }).ClickAsync();
-        await page.WaitForTimeoutAsync(250);
-        (await listItems.CountAsync()).Should().Be(3);
+        await Expect(listItems).ToHaveCountAsync(3);
         await page.GetByLabel("搜尋討論").FillAsync("API contract 18");
-        await page.WaitForTimeoutAsync(250);
-        (await listItems.CountAsync()).Should().Be(1);
-        (await listItems.First.InnerTextAsync()).Should().Contain("API contract 18");
+        await Expect(listItems).ToHaveCountAsync(1);
+        await Expect(listItems.First).ToContainTextAsync("API contract 18");
     }
 
     [Fact]
@@ -2687,7 +2691,11 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
                     const label = Array.from(document.querySelectorAll('.graph-filter-stack > .toggle-field'))
                         .find(item => item.textContent?.includes(text));
                     const input = label?.querySelector('input[type=""checkbox""]')?.getBoundingClientRect();
-                    const caption = label?.querySelector('span')?.getBoundingClientRect();
+                    const captionElement = label?.querySelector('span');
+                    const caption = captionElement?.getBoundingClientRect();
+                    const range = document.createRange();
+                    if (captionElement) range.selectNodeContents(captionElement);
+                    const textRects = Array.from(range.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0);
                     return {
                         text,
                         display: label ? getComputedStyle(label).display : '',
@@ -2695,7 +2703,9 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
                         captionCenterY: caption ? caption.top + (caption.height / 2) : 0,
                         inputRight: input?.right ?? 0,
                         captionLeft: caption?.left ?? 0,
-                        captionWidth: caption?.width ?? 0
+                        captionFitsOnOneLine: textRects.length > 0 &&
+                            Math.max(...textRects.map(rect => rect.top)) < Math.min(...textRects.map(rect => rect.bottom)) &&
+                            textRects.every(rect => rect.right <= caption.right + 1)
                     };
                 });
 
@@ -2712,7 +2722,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
             Math.Abs(label.GetProperty("inputCenterY").GetDouble() - label.GetProperty("captionCenterY").GetDouble())
                 .Should().BeLessThanOrEqualTo(3d, $"toggle layout was {layoutJson}");
             label.GetProperty("captionLeft").GetDouble().Should().BeGreaterThan(label.GetProperty("inputRight").GetDouble());
-            label.GetProperty("captionWidth").GetDouble().Should().BeGreaterThan(60d);
+            label.GetProperty("captionFitsOnOneLine").GetBoolean().Should().BeTrue(layoutJson);
         }
     }
 
