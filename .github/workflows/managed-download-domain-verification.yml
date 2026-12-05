@@ -1,4 +1,4 @@
-name: Verify integrated governance, scan policy, and Dashboard
+name: Verify governance and scan policy on the exact combined release tree
 
 on:
   push:
@@ -14,14 +14,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 695daa3e9764c3d8b93157b20ed7686bb70baf11
+          ref: 1ff89714456bc97d575474f9aca62ff05aaa66ea
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Verify exact source and Linux test dependencies
         run: |
-          test "$(git rev-parse HEAD^{tree})" = 0f2a9c65fa1c2ece7710392f49b60043b020a60d
+          test "$(git rev-parse HEAD^{tree})" = 5e3fb336980c3b8a9ec3b02bcb5de374291edf0d
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -57,58 +57,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: governance-and-scan-policy-integrated-linux
-          path: test-results/*.trx
-          if-no-files-found: ignore
-          retention-days: 3
-  dashboard:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: 026d8c8c1d46d32829ea81850778a47a8a564a61
-          persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
-        with:
-          dotnet-version: '10.0.404'
-      - name: Verify exact Dashboard source and tools
-        run: |
-          test "$(git rev-parse HEAD^{tree})" = 5e3fb336980c3b8a9ec3b02bcb5de374291edf0d
-          test ! -e ../global.json
-          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
-          test "$(dotnet --version)" = 10.0.404
-          browser=$(command -v google-chrome)
-          "$browser" --version
-          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
-      - name: Verify Dashboard rendering and isolated browser scenarios
-        run: |
-          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj \
-            --filter 'FullyQualifiedName~AgentExecutionsScopeTests|FullyQualifiedName~Skills_And_Executions_Should_Read_Back_The_Same_Execution_In_Audit_Details|FullyQualifiedName~Login_Page_Should_Keep_Form_And_Footer_Reachable_In_Short_Desktop|FullyQualifiedName~Login_Page_Highlights_Should_Stack_And_Center_In_Narrow_Desktop' \
-            --logger 'trx;LogFileName=dashboard-short-login-and-execution-scope.trx' --results-directory test-results
-      - name: Verify exact Dashboard cases executed
-        run: |
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET
-          rows = ET.parse("test-results/dashboard-short-login-and-execution-scope.trx").findall(".//{*}UnitTestResult")
-          expected = {
-              "Project_change_discards_late_execution_summary_and_detail": 2,
-              "Skills_And_Executions_Should_Read_Back_The_Same_Execution_In_Audit_Details": 1,
-              "Login_Page_Should_Keep_Form_And_Footer_Reachable_In_Short_Desktop": 1,
-              "Login_Page_Highlights_Should_Stack_And_Center_In_Narrow_Desktop": 1,
-          }
-          if len(rows) != sum(expected.values()) or any(row.get("outcome") != "Passed" for row in rows):
-              raise SystemExit("The reviewed Dashboard cases did not execute successfully")
-          for name, count in expected.items():
-              if sum(name in row.get("testName", "") for row in rows) != count:
-                  raise SystemExit(f"Missing Dashboard case {name}")
-          PY
-      - name: Verify full solution formatting
-        run: dotnet format ContextHub.slnx --verify-no-changes
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        if: always()
-        with:
-          name: dashboard-short-login-and-execution-scope-linux
+          name: governance-and-scan-policy-combined-release-linux
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
