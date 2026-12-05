@@ -10,6 +10,9 @@ public sealed record ManagedFileMetadataPage(
     int Offset,
     bool HasMore);
 
+public sealed record ManagedFileParentPage(
+    Guid FileId, string ProjectId, int Limit, int Offset, bool HasMore, IReadOnlyList<Guid> ParentFileIds);
+
 public sealed record ManagedFileNameSearchRequest(string ProjectId, string Name, int Limit = 25, int Offset = 0)
 {
     public const int MaxNameLength = 250;
@@ -46,6 +49,7 @@ public interface IManagedFileReadService
     Task<ManagedFileDlpSummary> GetDlpSummaryAsync(string? projectId, CancellationToken cancellationToken);
     Task<ManagedFileInventoryResult?> GetAsync(string projectId, Guid fileId, CancellationToken cancellationToken);
     Task<ManagedFileMetadataPage?> ListVersionsAsync(string projectId, Guid fileId, int limit, int offset, CancellationToken cancellationToken);
+    Task<ManagedFileParentPage?> ListParentsAsync(string? projectId, Guid fileId, int limit, int offset, CancellationToken cancellationToken);
     Task<ManagedFileInventoryResult?> GetVersionAsync(string projectId, Guid fileId, Guid versionId, CancellationToken cancellationToken);
     Task<ManagedFileQuarantineReviewResult?> GetQuarantineReviewAsync(string? projectId, Guid fileId, Guid versionId, CancellationToken cancellationToken)
         => throw new NotSupportedException();
@@ -219,6 +223,70 @@ public sealed class ManagedFileReadService(
         return await Versions(actor, project)
             .Where(version => version.FileAssetId == fileId && version.Id == versionId)
             .Select(MetadataProjection).SingleOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task<ManagedFileParentPage?> ListParentsAsync(string? projectId, Guid fileId, int limit, int offset,
+        CancellationToken cancellationToken)
+    {
+        var project = projectId?.Trim();
+        if (string.IsNullOrEmpty(project) || ProjectContext.Matches(project, ProjectContext.DefaultProjectId) ||
+            project.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal) || project.Contains('\0'))
+            throw new ArgumentException("An explicit project is required.", nameof(projectId));
+
+        var (actor, _) = RequireActor(project);
+        if (!actor.IsAuthenticated || actor.TenantId is not Guid tenantId || tenantId == Guid.Empty ||
+            actor.UserId is not Guid userId || userId == Guid.Empty)
+            throw new UnauthorizedAccessException("An active tenant user is required.");
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15), timeProvider ?? TimeProvider.System);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        cancellationToken = deadline.Token;
+        var activeFiles = Assets(actor, project).Where(asset => asset.TenantId == tenantId &&
+            asset.State == FileAssetState.Active && asset.DeletedAt == null &&
+            asset.Versions.Any(version => version.Lifecycle != FileVersionLifecycle.LogicalDeleted));
+        var child = await activeFiles.Where(asset => asset.Id == fileId && asset.OwnerUserId != Guid.Empty)
+            .Select(asset => new { asset.OwnerUserId, asset.ProjectId }).SingleOrDefaultAsync(cancellationToken);
+        if (child?.OwnerUserId is not Guid ownerId || !await CanReadMetadataAsync(actor, project, fileId, cancellationToken))
+            return null;
+
+        var pageLimit = Math.Clamp(limit, 1, 100);
+        var pageOffset = Math.Max(0, offset);
+        var result = new List<Guid>(pageLimit + 1);
+        var seen = new HashSet<Guid>();
+        var visible = 0;
+        Guid? cursor = null;
+        var relations = dbContext.FileRelations.AsNoTracking().Where(relation => relation.FileAssetId == fileId &&
+            relation.Kind == FileRelationKind.ParentFile && ProjectContext.Matches(relation.TargetProjectId, project));
+        while (result.Count <= pageLimit)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var page = cursor is Guid after ? relations.Where(relation => relation.Id.CompareTo(after) > 0) : relations;
+            var batch = await page.OrderBy(relation => relation.Id).Take(CandidateBatchSize)
+                .Select(relation => new { relation.Id, relation.TargetId }).ToArrayAsync(cancellationToken);
+            var targetIds = new List<Guid>(batch.Length);
+            foreach (var relation in batch)
+            {
+                if (Guid.TryParseExact(relation.TargetId, "D", out var id) && id != Guid.Empty && id != fileId && seen.Add(id))
+                    targetIds.Add(id);
+            }
+            if (targetIds.Count != 0)
+            {
+                var inScope = (await activeFiles.Where(asset => asset.OwnerUserId == ownerId && targetIds.Contains(asset.Id))
+                    .Select(asset => asset.Id).ToArrayAsync(cancellationToken)).ToHashSet();
+                foreach (var id in targetIds)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!inScope.Contains(id) || !await CanReadMetadataAsync(actor, project, id, cancellationToken)) continue;
+                    if (visible++ < pageOffset) continue;
+                    result.Add(id);
+                    if (result.Count > pageLimit) break;
+                }
+            }
+            if (batch.Length < CandidateBatchSize) break;
+            cursor = batch[^1].Id;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return new(fileId, child.ProjectId!, pageLimit, pageOffset, result.Count > pageLimit, result.Take(pageLimit).ToArray());
     }
 
     public async Task<ManagedFileQuarantineReviewResult?> GetQuarantineReviewAsync(string? projectId, Guid fileId, Guid versionId,
@@ -421,5 +489,5 @@ public sealed class ManagedFileReadService(
                     : finding.Severity == SecurityFindingSeverity.High ? 3
                     : finding.Severity == SecurityFindingSeverity.Medium ? 2
                     : finding.Severity == SecurityFindingSeverity.Low ? 1 : 0),
-            version.FileAsset.Relations.Count, version.UpdatedAt);
+            version.FileAsset.Relations.Count(relation => relation.Kind != FileRelationKind.ParentFile), version.UpdatedAt);
 }

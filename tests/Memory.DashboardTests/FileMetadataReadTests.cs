@@ -1105,6 +1105,81 @@ public sealed class FileMetadataReadTests
             "onclick", new MouseEventArgs());
     }
 
+    [Fact]
+    public async Task File_parent_panel_requests_authorized_pages_and_distinguishes_unavailable_from_empty()
+    {
+        var row = File();
+        var parentIds = Enumerable.Range(0, 25).Select(_ => Guid.NewGuid()).ToArray();
+        var authentication = new TestFileAuthenticationState();
+        var account = await DashboardExportAccount.RequireAsync(authentication);
+        var offsets = new List<int>();
+        var api = DisclosureApi(row, (method, args) =>
+        {
+            method.Should().Be(nameof(IContextHubApiClient.GetManagedFileParentsAsync));
+            args.Take(3).Should().Equal("p", row.FileId, 25);
+            args[4].Should().Be(account);
+            var offset = (int)args[3]!;
+            offsets.Add(offset);
+            return Task.FromResult<ManagedFileParentPage?>(offsets.Count switch
+            {
+                1 => new(row.FileId, "P", 25, 0, true, parentIds),
+                2 => new(row.FileId, "other", 25, 25, false, [Guid.NewGuid()]),
+                _ => new(row.FileId, "P", 25, 0, false, [])
+            });
+        });
+        using var services = await CreatePageServicesAsync(api, authentication);
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            await renderer.MountAsync<Files>(ParameterView.Empty);
+            offsets.Should().BeEmpty();
+            await Click("讀取沿革");
+            renderer.Elements().Should().Contain(element => element.Tag == "code" && element.Text == parentIds[0].ToString("D"));
+            await Click("下一頁沿革");
+            renderer.Elements().Should().NotContain(element => element.Tag == "code" && element.Text == parentIds[0].ToString("D"));
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains("目前無法取得檔案沿革"));
+            await Click("讀取沿革");
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains("本頁沒有可讀取的來源檔案"));
+            offsets.Should().Equal(0, 25, 0);
+        }
+        finally { await renderer.DisposeRendererAsync(); }
+
+        Task Click(string text) => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text),
+            "onclick", new MouseEventArgs());
+    }
+
+    [Theory]
+    [InlineData("project")]
+    [InlineData("pin")]
+    [InlineData("account")]
+    [InlineData("dispose")]
+    public async Task File_parent_success_cannot_outlive_its_project_latest_version_or_circuit_account(string change)
+    {
+        var file = File();
+        var authentication = new TestFileAuthenticationState();
+        var source = new TaskCompletionSource<ManagedFileParentPage?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = DisclosureApi(file, (_, args) =>
+        {
+            entered.TrySetResult((CancellationToken)args[^1]!);
+            return source.Task;
+        });
+        using var state = new FileMetadataReadState(api);
+        await state.LoadAsync("p");
+        var operation = state.ReadParentsAsync(authentication);
+        var token = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (change == "project") await state.LoadAsync("other");
+        if (change == "pin") await state.SelectAsync(state.Selected!, file.FileVersionId);
+        if (change == "account") authentication.UserId = Guid.NewGuid();
+        if (change == "dispose") state.Dispose();
+        source.SetResult(new(file.FileId, "p", 25, 0, false, [Guid.NewGuid()]));
+        await operation;
+        state.Parents.Should().BeNull();
+        state.ParentsLoading.Should().BeFalse();
+        token.IsCancellationRequested.Should().Be(change != "account");
+        if (change == "pin") state.CanReadParents.Should().BeFalse();
+    }
+
     [Theory]
     [InlineData("project")]
     [InlineData("pin")]
@@ -1146,7 +1221,8 @@ public sealed class FileMetadataReadTests
             nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([], 25, 0, false)),
             nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
             nameof(IContextHubApiClient.ReadFileContentMetadataAsync) or nameof(IContextHubApiClient.ReadFileAuditAsync)
-                or nameof(IContextHubApiClient.GetManagedFileCanonicalTagsAsync) => disclosure(method, args),
+                or nameof(IContextHubApiClient.GetManagedFileCanonicalTagsAsync)
+                or nameof(IContextHubApiClient.GetManagedFileParentsAsync) => disclosure(method, args),
             _ => null
         });
 

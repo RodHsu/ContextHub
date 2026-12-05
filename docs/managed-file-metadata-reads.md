@@ -19,6 +19,12 @@ To look across the selected project, use **專案檔名** in the Files workspace
 
 `POST /api/files/inventory/search` is a read-only operation. Send `projectId`, `name`, `limit`, and `offset` in the body. The name is required and limited to 250 characters after trimming. The result uses the same metadata fields, ordering, and authorized pagination as the inventory. It matches logical filenames, with no extraction or content search. The response uses `Cache-Control: no-store`. If the server lacks this endpoint, the Dashboard shows that project search is unavailable and lets you return to the inventory.
 
+## File-level parent lineage
+
+`GET /api/files/{fileId}/parents?projectId=...&limit=25&offset=0` returns `fileId`, `projectId`, `limit`, `offset`, `hasMore`, and `parentFileIds`. Each parent identifier represents a current file-level relationship. The supplied project is required, and the source and each parent must be active, have a surviving version, belong to the same tenant, owner and project, and independently pass metadata authorization.
+
+Only distinct, visible parent identifiers affect the offset and next-page marker. An unavailable source returns an empty 404 response. All parent responses use `Cache-Control: no-store`. The `relationCount` field on inventory and version responses counts other relationship kinds.
+
 ## Protected size/hash and masked audit reads
 
 Ordinary inventory and history responses still omit size and content hash. A separate mutation-free `POST /api/files/{fileId}/versions/{versionId}/content-metadata` takes `{ "projectId": "...", "purpose": "..." }`. Purpose must be explicit, nonblank and at most 200 characters; keep secret material out of this field. It is sent in the body rather than the URL. The exact logical pin is resolved in the existing tenant/owner/admin/service and project scope, then the same download checks used by transfer initialization validate the object/project, Ready/NeedsRescan, classification, purpose, effective `download` right and unassigned-uploader rule. This read never creates a transfer session or invokes the access-recording authorization mutation.
