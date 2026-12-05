@@ -270,8 +270,18 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, CancellationToken cancellationToken);
     Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(CancellationToken cancellationToken);
     Task<SkillReindexResult> ReindexSkillsAsync(SkillReindexRequest request, CancellationToken cancellationToken);
+    Task<SkillReindexResult> ReindexSkillsAsync(SkillReindexRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => throw new NotSupportedException();
+    Task<SkillReindexResult> ReindexSkillsConditionallyAsync(SkillReindexRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => throw new NotSupportedException();
     Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(DashboardExportAccount account,
+        CancellationToken cancellationToken) => throw new NotSupportedException();
     Task<SkillReindexResult> ActivateSkillSearchGenerationAsync(SkillSearchGenerationActivateRequest request, CancellationToken cancellationToken);
+    Task<SkillReindexResult> ActivateSkillSearchGenerationAsync(SkillSearchGenerationActivateRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => throw new NotSupportedException();
+    Task<SkillReindexResult> ActivateSkillSearchGenerationConditionallyAsync(SkillSearchGenerationActivateRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken) => throw new NotSupportedException();
     Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request, CancellationToken cancellationToken);
     Task<SkillImportPreviewResult> PreviewSkillImportAsync(SkillImportPreviewRequest request, CancellationToken cancellationToken);
     Task<SkillImportPreviewResult> PreviewSkillImportAsync(SkillImportPreviewRequest request, DashboardExportAccount account,
@@ -1097,13 +1107,73 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<SkillReindexResult>(response, cancellationToken);
     }
 
+    public Task<SkillReindexResult> ReindexSkillsAsync(SkillReindexRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<SkillReindexRequest, SkillReindexResult>("/api/skills/reindex", request, account, cancellationToken);
+
+    public Task<SkillReindexResult> ReindexSkillsConditionallyAsync(SkillReindexRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request.ExpectedActive);
+        return PostConditionalIndexSwitchAsync("/api/skills/reindex/conditional", request, account, cancellationToken);
+    }
+
     public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(CancellationToken cancellationToken)
         => GetRequiredAsync<IReadOnlyList<SkillSearchGenerationResult>>("/api/skills/search-generations", cancellationToken);
+
+    public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return GetRequiredAsync<IReadOnlyList<SkillSearchGenerationResult>>("/api/skills/search-generations", cancellationToken,
+            FailureStatus.Direct, account);
+    }
 
     public async Task<SkillReindexResult> ActivateSkillSearchGenerationAsync(SkillSearchGenerationActivateRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync($"/api/skills/search-generations/{request.GenerationId:D}/activate", request, cancellationToken);
         return await ReadRequiredAsync<SkillReindexResult>(response, cancellationToken);
+    }
+
+    public Task<SkillReindexResult> ActivateSkillSearchGenerationAsync(SkillSearchGenerationActivateRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<SkillSearchGenerationActivateRequest, SkillReindexResult>(
+            $"/api/skills/search-generations/{request.GenerationId:D}/activate", request, account, cancellationToken);
+
+    public Task<SkillReindexResult> ActivateSkillSearchGenerationConditionallyAsync(SkillSearchGenerationActivateRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request.ExpectedActive);
+        return PostConditionalIndexSwitchAsync($"/api/skills/search-generations/{request.GenerationId:D}/activate/conditional",
+            request, account, cancellationToken);
+    }
+
+    private async Task<SkillReindexResult> PostConditionalIndexSwitchAsync<TRequest>(string path, TRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        using var message = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(request) };
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
+            throw new ConditionalSkillIndexUnavailableException(response.StatusCode);
+
+        if (response.StatusCode == HttpStatusCode.Conflict)
+        {
+            var payload = await response.Content.ReadAsStringAsync(cancellationToken);
+            try
+            {
+                using var problem = JsonDocument.Parse(payload);
+                if (problem.RootElement.ValueKind == JsonValueKind.Object &&
+                    problem.RootElement.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String &&
+                    code.GetString() == "skill-search-generation-conflict")
+                    throw new ConditionalSkillIndexConflictException();
+            }
+            catch (JsonException)
+            {
+                // An unrelated conflict is still returned as an HTTP error.
+            }
+        }
+
+        return await ReadRequiredAsync<SkillReindexResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public async Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request, CancellationToken cancellationToken)
@@ -2325,3 +2395,9 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return QueryHelpers.AddQueryString("/api/actions", query);
     }
 }
+
+internal sealed class ConditionalSkillIndexConflictException()
+    : HttpRequestException("The active Skill search generation changed.", null, HttpStatusCode.Conflict);
+
+internal sealed class ConditionalSkillIndexUnavailableException(HttpStatusCode statusCode)
+    : HttpRequestException("Conditional Skill search generation switch is unavailable.", null, statusCode);

@@ -367,6 +367,55 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
     }
 
     [DockerRequiredFact]
+    public async Task Conditional_skill_index_routes_require_an_explicit_expectation_and_return_stable_conflicts()
+    {
+        using var client = environment.GetFactory().CreateClient();
+        const string rebuildPath = "/api/skills/reindex/conditional";
+        var request = new SkillReindexRequest("conditional-api", "deterministic", "1", 0m, true, true, $"conditional-{Guid.NewGuid():N}");
+        using var missing = await client.PostAsJsonAsync(rebuildPath, request);
+        missing.StatusCode.Should().Be(System.Net.HttpStatusCode.BadRequest);
+        using var missingExpectationFields = await client.PostAsJsonAsync(rebuildPath, new
+        {
+            request.SearchProfileVersion,
+            request.EmbeddingModelId,
+            request.EmbeddingModelVersion,
+            request.Threshold,
+            request.FullRebuild,
+            request.Activate,
+            request.IdempotencyKey,
+            ExpectedActive = new { }
+        });
+        missingExpectationFields.StatusCode.Should().Be(System.Net.HttpStatusCode.BadRequest);
+        using var incomplete = await client.PostAsJsonAsync(rebuildPath,
+            request with { ExpectedActive = new(Guid.NewGuid(), null) });
+        incomplete.StatusCode.Should().Be(System.Net.HttpStatusCode.BadRequest);
+
+        var stale = request with { ExpectedActive = new(Guid.NewGuid(), DateTimeOffset.UnixEpoch) };
+        using var conflict = await client.PostAsJsonAsync(rebuildPath, stale);
+        await AssertIndexConflictAsync(conflict);
+        using var wrongRoute = await client.PostAsJsonAsync("/api/skills/reindex", stale);
+        wrongRoute.StatusCode.Should().Be(System.Net.HttpStatusCode.BadRequest);
+
+        using var legacy = await client.PostAsJsonAsync("/api/skills/reindex", request with { Activate = false });
+        legacy.EnsureSuccessStatusCode();
+        var shadow = await legacy.Content.ReadFromJsonAsync<SkillReindexResult>();
+        shadow!.Activated.Should().BeFalse();
+        var rollback = new SkillSearchGenerationActivateRequest(shadow.GenerationId, "Conditional API fixture", $"rollback-{Guid.NewGuid():N}");
+        var activatePath = $"/api/skills/search-generations/{shadow.GenerationId:D}/activate/conditional";
+        using var missingActivation = await client.PostAsJsonAsync(activatePath, rollback);
+        missingActivation.StatusCode.Should().Be(System.Net.HttpStatusCode.BadRequest);
+        using var rollbackConflict = await client.PostAsJsonAsync(activatePath, rollback with { ExpectedActive = stale.ExpectedActive });
+        await AssertIndexConflictAsync(rollbackConflict);
+    }
+
+    private static async Task AssertIndexConflictAsync(HttpResponseMessage response)
+    {
+        response.StatusCode.Should().Be(System.Net.HttpStatusCode.Conflict);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("code").GetString().Should().Be(SkillSearchGenerationConflictException.Code);
+    }
+
+    [DockerRequiredFact]
     public async Task Status_And_Search_Endpoints_Should_Return_Expected_Payloads()
     {
         using (var scope = environment.GetFactory().Services.CreateScope())

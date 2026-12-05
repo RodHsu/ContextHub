@@ -4836,6 +4836,7 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
     private IPlaywright? _playwright;
     private IBrowser? _browser;
     private Process? _process;
+    private string? _dataProtectionPath;
     private int _listeningPort;
     private readonly int _port = GetFreeTcpPort();
     private readonly TimeSpan _dashboardReadinessTimeout = ReadDashboardReadinessTimeout();
@@ -4944,6 +4945,17 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
             _currentStartupDiagnostics?.TryPersist(ArtifactDirectory);
             throw;
         }
+    }
+
+    internal async Task RestartOwnedDashboardAsync()
+    {
+        if (_process is not { HasExited: false } process || _dataProtectionPath is null)
+            throw new InvalidOperationException("A running Dashboard started by this fixture is required.");
+
+        process.Kill(entireProcessTree: true);
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        Interlocked.Exchange(ref _listeningPort, 0);
+        await EnsureDashboardRunningAsync();
     }
 
     public async Task DisposeAsync()
@@ -5113,8 +5125,7 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
             throw new FileNotFoundException("Dashboard project for browser tests was not found.", dashboardProject);
         }
 
-        var dataProtectionPath = CreateRepoTestDataPath("browser-dataprotection", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dataProtectionPath);
+        var dataProtectionPath = _dataProtectionPath ??= CreateRepoTestDataPath("browser-dataprotection", Guid.NewGuid().ToString("N"));
 
         var configuration = AppContext.BaseDirectory.Contains(
             $"{Path.DirectorySeparatorChar}Release{Path.DirectorySeparatorChar}",

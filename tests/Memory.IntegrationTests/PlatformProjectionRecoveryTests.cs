@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Net.Http.Json;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Domain;
@@ -13,6 +14,86 @@ namespace Memory.IntegrationTests;
 
 public sealed class PlatformProjectionRecoveryTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
+    [DockerRequiredFact]
+    public async Task Operations_reports_uncovered_authority_after_first_failure_until_the_same_run_recovers()
+    {
+        var factory = environment.GetFactory();
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var owner = await db.TenantUsers.AsNoTracking().SingleAsync(item => item.Username == "contract-test-admin");
+        var project = Project();
+        var clock = new TestClock();
+        var events = await SeedAsync(project, 3, owner.TenantId);
+        await SeedAsync(project, 1, Guid.NewGuid());
+        using var client = factory.CreateClient();
+        var path = "/api/dashboard/operations?projectId=" + project.ToUpperInvariant();
+
+        var before = (await client.GetFromJsonAsync<DashboardOperationsResult>(path))!;
+        before.Authority.EventCount.Should().Be(3);
+        before.Projections.Should().BeEmpty();
+        before.ProjectionCoverage.Should().Be(new DashboardProjectionCoverageResult(true, false));
+
+        await using var fault = await MonitoringWriteFailure.CreateAsync(environment, project);
+        await Assert.ThrowsAsync<DbUpdateException>(() => RunAsync(project, PlatformBackgroundMode.Incremental, clock, tenantId: owner.TenantId));
+        var retried = await RetryRunAsync(project);
+        (await db.MonitoringProjectionStates.AsNoTracking().AnyAsync(item => item.ProjectId == project && item.TenantId == owner.TenantId))
+            .Should().BeFalse();
+        var failed = (await client.GetFromJsonAsync<DashboardOperationsResult>(path))!;
+        failed.Authority.EventCount.Should().Be(3);
+        failed.Projections.Should().BeEmpty();
+        failed.ProjectionCoverage.Should().Be(new DashboardProjectionCoverageResult(true, false));
+        failed.IncrementalRuns.Should().ContainSingle().Which.Should().Match<DashboardBackgroundRunResult>(
+            item => item.RunId == retried.Id && item.Status == PlatformBackgroundRunStatus.RetryScheduled && !item.CoverageComplete);
+
+        await fault.RemoveAsync();
+        clock.UtcNow = retried.EligibleAt.AddSeconds(1);
+        var partial = await RunAsync(project, PlatformBackgroundMode.Incremental, clock, tenantId: owner.TenantId);
+        partial.Status.Should().Be(PlatformBackgroundRunStatus.Running);
+        var inProgress = (await client.GetFromJsonAsync<DashboardOperationsResult>(path))!;
+        inProgress.ProjectionCoverage.Should().Be(new DashboardProjectionCoverageResult(false, false));
+        inProgress.Projections.Should().ContainSingle().Which.Lag.Should().BePositive();
+
+        var settled = await RunAsync(project, PlatformBackgroundMode.Incremental, clock, tenantId: owner.TenantId);
+        settled.RunId.Should().Be(retried.Id);
+        settled.Status.Should().Be(PlatformBackgroundRunStatus.Completed);
+        var recovered = (await client.GetFromJsonAsync<DashboardOperationsResult>(path))!;
+        recovered.ProjectionCoverage.Should().Be(new DashboardProjectionCoverageResult(false, false));
+        var state = recovered.Projections.Should().ContainSingle().Subject;
+        state.Cursor.Should().Be(events.Max(item => item.Sequence));
+        state.Lag.Should().Be(0);
+        state.IsStale.Should().BeFalse();
+    }
+
+    [DockerRequiredFact]
+    public async Task Operations_marks_coverage_truncated_only_when_the_selected_scope_exceeds_the_projection_page()
+    {
+        var factory = environment.GetFactory();
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var owner = await db.TenantUsers.AsNoTracking().SingleAsync(item => item.Username == "contract-test-admin");
+        var project = Project();
+        var now = DateTimeOffset.UtcNow;
+        db.MonitoringProjectionStates.AddRange(Enumerable.Range(0, 101).Select(index => new MonitoringProjectionState
+        {
+            ProjectionName = PlatformProjectionContract.ProjectionName,
+            TenantScopeKey = owner.TenantId.ToString("D"),
+            TenantId = owner.TenantId,
+            ProjectId = $"{project}-{index}",
+            LastSuccessAt = now,
+            UpdatedAt = now
+        }));
+        await db.SaveChangesAsync();
+
+        using var client = factory.CreateClient();
+        var all = (await client.GetFromJsonAsync<DashboardOperationsResult>("/api/dashboard/operations"))!;
+        all.Projections.Should().HaveCount(100);
+        all.ProjectionCoverage.Should().NotBeNull().And.Match<DashboardProjectionCoverageResult>(coverage => coverage.IsTruncated && !coverage.IsComplete);
+
+        var selected = (await client.GetFromJsonAsync<DashboardOperationsResult>("/api/dashboard/operations?projectId=" + project + "-0"))!;
+        selected.Projections.Should().ContainSingle().Which.ProjectId.Should().Be(project + "-0");
+        selected.ProjectionCoverage.Should().Be(new DashboardProjectionCoverageResult(false, false));
+    }
+
     [DockerRequiredTheory]
     [InlineData(PlatformBackgroundMode.Incremental, false)]
     [InlineData(PlatformBackgroundMode.Incremental, true)]
@@ -281,19 +362,20 @@ public sealed class PlatformProjectionRecoveryTests(ContainerTestEnvironment env
     private static string Project() => $"projection-recovery-{Guid.NewGuid():N}";
 
     private async Task<PlatformProjectionRunResult> RunAsync(
-        string project, PlatformBackgroundMode mode, TestClock clock, string ownerId = "recovery-test-owner")
+        string project, PlatformBackgroundMode mode, TestClock clock, string ownerId = "recovery-test-owner", Guid? tenantId = null)
     {
         await using var scope = environment.GetFactory().Services.CreateAsyncScope();
         var service = new PlatformProjectionService(scope.ServiceProvider.GetRequiredService<MemoryDbContext>(), clock);
-        return await service.RunAsync(new(null, project, mode, ownerId, BatchSize: 2), CancellationToken.None);
+        return await service.RunAsync(new(tenantId, project, mode, ownerId, BatchSize: 2), CancellationToken.None);
     }
 
-    private async Task<AuthorityOutboxEvent[]> SeedAsync(string project, int count)
+    private async Task<AuthorityOutboxEvent[]> SeedAsync(string project, int count, Guid? tenantId = null)
     {
         await using var scope = environment.GetFactory().Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
         var events = Enumerable.Range(0, count).Select(_ => new AuthorityOutboxEvent
         {
+            TenantId = tenantId,
             ProjectId = project,
             Category = "Connections",
             AggregateType = "RecoveryFixture",

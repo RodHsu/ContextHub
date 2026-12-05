@@ -7,6 +7,7 @@ using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Components.Pages;
 using Memory.Dashboard.Services;
+using Memory.Domain;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
@@ -25,6 +26,80 @@ public sealed class OperationsAssessmentPanelTests
     private const string Primary = "ContextHub";
     private const string Secondary = "dashboard-test-secondary";
     private static readonly DateTimeOffset EndUtc = new(2026, 12, 3, 8, 0, 0, TimeSpan.Zero);
+
+    [Theory]
+    [InlineData(PlatformBackgroundRunStatus.Pending, false, true, 0, "In progress")]
+    [InlineData(PlatformBackgroundRunStatus.Running, false, true, 0, "In progress")]
+    [InlineData(PlatformBackgroundRunStatus.RetryScheduled, false, true, 1, "Retry scheduled")]
+    [InlineData(PlatformBackgroundRunStatus.Cancelled, false, true, 0, "Incomplete")]
+    [InlineData(PlatformBackgroundRunStatus.Completed, false, true, 0, "Incomplete")]
+    [InlineData(PlatformBackgroundRunStatus.Completed, true, false, 0, "Unverified")]
+    [InlineData(PlatformBackgroundRunStatus.Completed, true, true, 0, "Healthy")]
+    [InlineData(PlatformBackgroundRunStatus.Completed, true, true, 1, "Attention")]
+    [InlineData(PlatformBackgroundRunStatus.DeadLetter, false, true, 0, "Attention")]
+    public async Task Operations_summarizes_both_run_modes_using_actual_completion_evidence(
+        PlatformBackgroundRunStatus status, bool coverageComplete, bool authoritative, long failed, string summary)
+    {
+        var run = new DashboardBackgroundRunResult(Guid.NewGuid(), Primary, "activity-v1", PlatformBackgroundMode.Incremental, status,
+            Generation: 1, AuthoritySequenceBoundary: 18, Cursor: coverageComplete ? 18 : 10, Expected: 18,
+            Scanned: coverageComplete ? 18 : 10, CoverageComplete: coverageComplete, Stale: 0, Drift: 0, Repaired: 0,
+            Rebuilt: 0, Failed: failed, Attempt: 1, MaxAttempts: 3, UpdatedAtUtc: EndUtc,
+            CompletedAtUtc: status == PlatformBackgroundRunStatus.Completed ? EndUtc : null, FailureCode: string.Empty,
+            IsAuthoritative: authoritative);
+        var api = new OperationsApi
+        {
+            ProjectOperations = response => response with
+            {
+                IncrementalRuns = [run],
+                FullReconciliationRuns = [run with { Mode = PlatformBackgroundMode.Full }]
+            }
+        };
+        using var services = Services(api.Client);
+        await using var renderer = Renderer(services);
+
+        await renderer.MountAsync<Operations>();
+
+        var cards = renderer.Elements().Where(element => Equals(element.Attribute("class"), "panel operations-path-card"));
+        cards.Should().HaveCount(2).And.OnlyContain(card => card.Text.Contains(summary, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false, "部分已有提交事件的範圍尚未讀到投影。")]
+    [InlineData(true, "投影資料超出本次讀取上限")]
+    [InlineData(null, "目前無法確認投影覆蓋範圍。")]
+    public async Task Operations_hides_totals_for_uncovered_or_truncated_projections_and_restores_them_after_refresh(
+        bool? truncated, string message)
+    {
+        var api = new OperationsApi();
+        var current = new DashboardProjectionStateResult(Primary, 2, 18, 18, 0, EndUtc, null, false);
+        api.ProjectOperations = result => result with
+        {
+            Projections = truncated == true ? [current] : [],
+            ProjectionCoverage = truncated is { } isTruncated
+                ? new DashboardProjectionCoverageResult(!isTruncated, isTruncated)
+                : null
+        };
+        using var services = Services(api.Client);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<Operations>();
+
+        ProjectionCardText(renderer).Should().Contain(message)
+            .And.MatchRegex(@"未確認\s+尚未同步的事件")
+            .And.MatchRegex(@"過期範圍\s+未確認")
+            .And.MatchRegex(@"最新重建版本\s+未確認");
+
+        api.ProjectOperations = result => result with
+        {
+            Projections = [current],
+            ProjectionCoverage = new DashboardProjectionCoverageResult(false, false)
+        };
+        await RefreshAsync(renderer);
+
+        ProjectionCardText(renderer).Should().NotContain("未確認").And.NotContain("投影覆蓋不完整")
+            .And.MatchRegex(@"0\s+尚未同步的事件")
+            .And.MatchRegex(@"過期範圍\s+0")
+            .And.MatchRegex(@"最新重建版本\s+2");
+    }
 
     [Fact]
     public async Task Refresh_and_scope_changes_clear_previous_counts_and_discard_late_results()
@@ -154,6 +229,10 @@ public sealed class OperationsAssessmentPanelTests
     private static WorkItemEditorElement Panel(WorkItemEditorTestRenderer renderer)
         => renderer.Elements().Single(element => Equals(element.Attribute("id"), "managed-file-assessments"));
 
+    private static string ProjectionCardText(WorkItemEditorTestRenderer renderer)
+        => Regex.Replace(renderer.Elements().Single(element =>
+            Equals(element.Attribute("class"), "panel operations-authority-card operations-projection-card")).Text, "<[^>]+>", " ");
+
     private static Task SelectProjectAsync(WorkItemEditorTestRenderer renderer, string project)
     {
         var select = renderer.Elements().Single(element => element.Tag == "select" && element.Events.ContainsKey("onchange"));
@@ -208,6 +287,7 @@ public sealed class OperationsAssessmentPanelTests
         private readonly FakeContextHubApiClient _fallback = new();
         public Func<string, CancellationToken, Task<ManagedFileAssessmentMonitorResult>> Read { get; set; }
             = (_, _) => Task.FromResult(Result(45, 23, 17));
+        public Func<DashboardOperationsResult, DashboardOperationsResult> ProjectOperations { get; set; } = result => result;
         public List<string> AssessmentProjects { get; } = [];
         public IContextHubApiClient Client { get; }
 
@@ -223,7 +303,7 @@ public sealed class OperationsAssessmentPanelTests
         }
 
         private async Task<DashboardOperationsResult> ReadOperationsAsync(string? project, CancellationToken cancellationToken)
-            => (await _fallback.GetOperationsAsync(project, cancellationToken)) with { KnownProjectIds = [Primary, Secondary] };
+            => ProjectOperations((await _fallback.GetOperationsAsync(project, cancellationToken)) with { KnownProjectIds = [Primary, Secondary] });
 
         private Task<ManagedFileAssessmentMonitorResult> ReadAssessmentsAsync(string project, CancellationToken cancellationToken)
         {

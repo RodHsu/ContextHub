@@ -1784,14 +1784,42 @@ skills.MapPost("/{skillId:guid}/source-observations", async (Guid skillId, Skill
     return Results.Ok(await service.RecordSourceObservationAsync(request, cancellationToken));
 });
 skills.MapPost("/reindex", async (SkillReindexRequest request, ISkillService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.ReindexAsync(request, cancellationToken)));
+    => request.ExpectedActive is null
+        ? Results.Ok(await service.ReindexAsync(request, cancellationToken))
+        : Results.BadRequest("Use the conditional route to supply an active generation expectation."));
+skills.MapPost("/reindex/conditional", (SkillReindexRequest request, ISkillService service, CancellationToken cancellationToken)
+    => RunConditionalSkillIndexSwitchAsync(request.ExpectedActive, () => service.ReindexAsync(request, cancellationToken)));
 skills.MapGet("/search-generations", async (ISkillService service, CancellationToken cancellationToken)
     => Results.Ok(await service.ListSearchGenerationsAsync(cancellationToken)));
 skills.MapPost("/search-generations/{generationId:guid}/activate", async (Guid generationId, SkillSearchGenerationActivateRequest request, ISkillService service, CancellationToken cancellationToken) =>
 {
     if (generationId != request.GenerationId) return Results.BadRequest("Route and body GenerationId must match.");
+    if (request.ExpectedActive is not null) return Results.BadRequest("Use the conditional route to supply an active generation expectation.");
     return Results.Ok(await service.ActivateSearchGenerationAsync(request, cancellationToken));
 });
+skills.MapPost("/search-generations/{generationId:guid}/activate/conditional", async (
+    Guid generationId, SkillSearchGenerationActivateRequest request, ISkillService service, CancellationToken cancellationToken) =>
+{
+    if (generationId != request.GenerationId) return Results.BadRequest("Route and body GenerationId must match.");
+    return await RunConditionalSkillIndexSwitchAsync(request.ExpectedActive, () => service.ActivateSearchGenerationAsync(request, cancellationToken));
+});
+
+static async Task<IResult> RunConditionalSkillIndexSwitchAsync(SkillSearchGenerationExpectation? expected, Func<Task<SkillReindexResult>> action)
+{
+    if (expected is null) return Results.BadRequest("An explicit active generation expectation is required.");
+    try
+    {
+        return Results.Ok(await action());
+    }
+    catch (SkillSearchGenerationConflictException exception)
+    {
+        return Results.Conflict(new { code = SkillSearchGenerationConflictException.Code, detail = exception.Message });
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(exception.Message);
+    }
+}
 skills.MapPost("/analytics", async (SkillAnalyticsRequest request, ISkillService service, CancellationToken cancellationToken)
     => Results.Ok(await service.GetAnalyticsAsync(request, cancellationToken)));
 skills.MapPost("/analytics/trend", async (SkillAnalyticsRequest request, ISkillService service, CancellationToken cancellationToken)

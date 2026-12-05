@@ -339,6 +339,11 @@ public sealed record DashboardProjectionStateResult(
     bool IsAuthoritative = false,
     long? ObservedAuthoritySequence = null);
 
+public sealed record DashboardProjectionCoverageResult(bool HasUncoveredAuthorityScope, bool IsTruncated)
+{
+    public bool IsComplete => !HasUncoveredAuthorityScope && !IsTruncated;
+}
+
 public sealed record DashboardBackgroundRunResult(
     Guid RunId,
     string ProjectId,
@@ -399,7 +404,10 @@ public sealed record DashboardOperationsResult(
     DashboardAgentExecutionQueueResult AgentExecutions,
     DashboardLogicalStorageHealthResult LogicalStorage,
     DateTimeOffset SnapshotAtUtc,
-    DashboardPageSnapshotStatusResult? SnapshotStatus = null);
+    DashboardPageSnapshotStatusResult? SnapshotStatus = null)
+{
+    public DashboardProjectionCoverageResult? ProjectionCoverage { get; init; }
+}
 
 public sealed record RuntimeConfigurationResult(
     string Namespace,
