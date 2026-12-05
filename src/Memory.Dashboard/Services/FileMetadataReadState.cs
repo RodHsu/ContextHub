@@ -382,8 +382,8 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
             if (!Current(request, _selectionRequest)) return;
             Selected = selected;
             Version = version;
-            Versions = versions;
-            VersionsOffset = versions?.Offset ?? 0;
+            Versions = MatchesVersionPage(versions, project, file.FileId, versionsOffset) ? versions : null;
+            VersionsOffset = Versions?.Offset ?? 0;
             Rights = rights;
             ReleaseRequirement = requirement;
         }
@@ -401,6 +401,12 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
 
     private static bool MatchesFile(ManagedFileInventoryResult result, string projectId, Guid fileId)
         => result.FileId == fileId && ProjectContext.Matches(result.ProjectId, projectId);
+
+    private static bool MatchesVersionPage(ManagedFileMetadataPage? page, string projectId, Guid fileId, int offset)
+        => page is { Limit: PageSize, Items: not null } && page.Offset == offset && page.Items.Count <= PageSize &&
+            page.Items.All(version => version is not null && MatchesFile(version, projectId, fileId) &&
+                version.FileVersionId != Guid.Empty && version.VersionNumber > 0) &&
+            page.Items.Select(version => version.FileVersionId).Distinct().Count() == page.Items.Count;
 
     private bool Current(CancellationTokenSource request, CancellationTokenSource? active)
         => !_disposed && ReferenceEquals(request, active);
