@@ -247,6 +247,33 @@
                                         <p role="status">目前無法顯示版本歷史。</p>
                                     }
                                 </section>
+                                @if (_state.CanReadParents)
+                                {
+                                    <section class="file-version-panel" aria-label="檔案層級沿革">
+                                        <div class="subpanel-title">檔案層級沿革</div>
+                                        <button type="button" class="ghost-button" disabled="@_state.ParentsLoading"
+                                                @onclick="() => _state.ReadParentsAsync(Authentication)">讀取沿革</button>
+                                        <p role="status">@(_state.ParentsLoading ? "正在讀取檔案沿革…" :
+                                            _state.ParentsError ?? (_state.Parents is { } parents
+                                                ? parents.ParentFileIds.Count == 0 ? "本頁沒有可讀取的來源檔案。" : $"本頁有 {parents.ParentFileIds.Count} 個來源檔案。"
+                                                : null))</p>
+                                        @if (_state.Parents is { ParentFileIds.Count: > 0 } parentPage)
+                                        {
+                                            <ul aria-label="本頁來源檔案">
+                                                @foreach (var parentId in parentPage.ParentFileIds)
+                                                {
+                                                    <li><code>@parentId.ToString("D")</code></li>
+                                                }
+                                            </ul>
+                                        }
+                                        <nav class="file-pagination" aria-label="檔案沿革分頁">
+                                            <button type="button" class="ghost-button" disabled="@(_state.Parents is not { Offset: > 0 })"
+                                                    @onclick="PreviousParentsAsync">上一頁沿革</button>
+                                            <button type="button" class="ghost-button" disabled="@(!CanReadNextParents)"
+                                                    @onclick="NextParentsAsync">下一頁沿革</button>
+                                        </nav>
+                                    </section>
+                                }
                                 @if (_state.CanReadCanonicalTags)
                                 {
                                     <section class="file-version-panel" aria-label="目前檔案標籤">
@@ -409,6 +436,15 @@
 </PageViewport>
 
 @code {
+    private bool CanReadNextParents => _state.Parents is { HasMore: true } page &&
+        page.Offset <= int.MaxValue - FileMetadataReadState.PageSize;
+
+    private Task PreviousParentsAsync() => _state.Parents is { Offset: > 0 } page
+        ? _state.ReadParentsAsync(Authentication, Math.Max(0, page.Offset - FileMetadataReadState.PageSize)) : Task.CompletedTask;
+
+    private Task NextParentsAsync() => CanReadNextParents && _state.Parents is { } page
+        ? _state.ReadParentsAsync(Authentication, page.Offset + FileMetadataReadState.PageSize) : Task.CompletedTask;
+
     private bool CanReadNextCanonicalTags => _state.CanonicalTags is { HasMore: true } page &&
         page.Offset <= FileMetadataReadState.MaxCanonicalTagOffset - FileMetadataReadState.PageSize;
 

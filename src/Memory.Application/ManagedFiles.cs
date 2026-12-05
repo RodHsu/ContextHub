@@ -1280,7 +1280,7 @@ public sealed class ManagedFileService(
                 version.LastScanAt,
                 openFindings.Length,
                 openFindings.Length == 0 ? null : openFindings.Max(x => x.Severity),
-                asset.Relations.Count,
+                asset.Relations.Count(relation => relation.Kind != FileRelationKind.ParentFile),
                 version.UpdatedAt));
             if (results.Count == boundedLimit) break;
         }

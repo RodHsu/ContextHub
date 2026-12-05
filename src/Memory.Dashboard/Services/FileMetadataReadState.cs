@@ -16,6 +16,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
     private CancellationTokenSource? _auditRequest;
     private CancellationTokenSource? _quarantineReviewRequest;
     private CancellationTokenSource? _tagRequest;
+    private CancellationTokenSource? _parentRequest;
     private bool _disposed;
     public string ProjectId { get; private set; } = string.Empty;
     public string? SearchName { get; private set; }
@@ -56,6 +57,53 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
     public string? CanonicalTagsError { get; private set; }
     public bool CanReadCanonicalTags => !Legacy && !PinnedVersion && !SelectionLoading && !DetailUnavailable &&
         SelectionError is null && Version is { Lifecycle: FileVersionLifecycle.Ready, Classification: FileClassification.Normal, NeedsRescan: false };
+    public ManagedFileParentPage? Parents { get; private set; }
+    public bool ParentsLoading { get; private set; }
+    public string? ParentsError { get; private set; }
+    public bool CanReadParents => !Legacy && !PinnedVersion && !SelectionLoading && !DetailUnavailable &&
+        SelectionError is null && Version is { State: FileAssetState.Active } &&
+        !string.IsNullOrWhiteSpace(ProjectId) && !ProjectContext.Matches(ProjectId, ProjectContext.DefaultProjectId);
+
+    public async Task ReadParentsAsync(AuthenticationStateProvider authentication, int offset = 0)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        if (!CanReadParents || Version is not { } version) return;
+
+        ClearParents();
+        var request = _parentRequest = new();
+        var token = request.Token;
+        var project = ProjectId;
+        var selection = _selectionRequest;
+        ParentsLoading = true;
+        bool IsCurrent() => CurrentDisclosure(request, _parentRequest, selection, project, version);
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(authentication);
+            if (!IsCurrent()) return;
+            var page = await api.GetManagedFileParentsAsync(project, version.FileId, PageSize, offset, account, token);
+            if (!IsCurrent()) return;
+            await account.EnsureCurrentAsync(authentication);
+            if (!IsCurrent()) return;
+            if (page is null || page.FileId != version.FileId || !ProjectContext.Matches(page.ProjectId, project) ||
+                page.Limit != PageSize || page.Offset != offset || page.ParentFileIds is null ||
+                page.ParentFileIds.Count > PageSize || (page.HasMore && page.ParentFileIds.Count != PageSize) ||
+                page.ParentFileIds.Any(id => id == Guid.Empty || id == version.FileId) ||
+                page.ParentFileIds.Distinct().Count() != page.ParentFileIds.Count)
+                ParentsError = "目前無法取得檔案沿革。";
+            else
+                Parents = page;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (IsCurrent()) ParentsError = "檔案沿革讀取未完成，請重試。";
+        }
+        finally
+        {
+            if (IsCurrent()) ParentsLoading = false;
+        }
+    }
 
     public async Task ReadCanonicalTagsAsync(AuthenticationStateProvider authentication, int offset = 0)
     {
@@ -465,6 +513,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
 
     private void ClearSelection()
     {
+        ClearParents();
         ClearCanonicalTags();
         ClearQuarantineReview();
         Cancel(ref _contentRequest);
@@ -480,6 +529,14 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         SelectionLoading = DetailUnavailable = PinnedVersion = false;
         VersionsOffset = 0;
         RequestedVersionId = null;
+    }
+
+    private void ClearParents()
+    {
+        Cancel(ref _parentRequest);
+        Parents = null;
+        ParentsError = null;
+        ParentsLoading = false;
     }
 
     internal void ClearCanonicalTags()
