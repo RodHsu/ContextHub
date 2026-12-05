@@ -97,6 +97,10 @@
                                 {
                                     <button type="button" class="danger-button" @onclick="() => PrepareVersionChange(selected, version, SkillLifecycleStatus.Revoked)">Revoke</button>
                                 }
+                                @if (version.Status is SkillLifecycleStatus.Draft or SkillLifecycleStatus.Deprecated or SkillLifecycleStatus.Revoked)
+                                {
+                                    <button type="button" class="ghost-button" @onclick="() => PrepareVersionChange(selected, version, SkillLifecycleStatus.Archived)">歸檔</button>
+                                }
                             </td>
                         </tr>
                     }
