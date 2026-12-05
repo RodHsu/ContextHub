@@ -326,34 +326,58 @@ internal sealed class SelfHostedOAuthService(
             return OAuthTokenResult.Fail("Invalid OAuth client.");
         }
 
-        var payload = string.IsNullOrWhiteSpace(refreshToken)
-            ? null
-            : await tokenStateStore.TakeRefreshTokenAsync(refreshToken, clientId, CancellationToken.None);
-        if (payload is null && !string.IsNullOrWhiteSpace(refreshToken))
+        string? issuedResource = null;
+        var lifetime = RefreshTokenLifetime(options);
+        if (!string.IsNullOrWhiteSpace(refreshToken))
         {
+            var durable = await tokenStateStore.ReadRefreshTokenAsync(refreshToken, clientId, CancellationToken.None);
+            if (durable is not null)
+            {
+                var result = await IssueAsync(durable);
+                if (!await tokenStateStore.RotateRefreshTokenAsync(
+                        refreshToken, clientId, result.RefreshToken, lifetime, CancellationToken.None))
+                {
+                    LogOAuthToken(clientId, "refresh_token", null, "failed", "invalid_refresh_token");
+                    return OAuthTokenResult.Fail("Invalid refresh token.");
+                }
+                if (result.Success) LogOAuthToken(clientId, "refresh_token", issuedResource, "success", string.Empty);
+                return result;
+            }
+
             // Compatibility bridge: rotate existing Redis-backed connections into the durable store.
-            payload = await stateStore.TakeRefreshTokenAsync(refreshToken);
+            var legacy = await stateStore.TakeRefreshTokenAsync(refreshToken);
+            if (legacy is not null)
+            {
+                var result = await IssueAsync(legacy);
+                if (result.Success)
+                {
+                    if (result.RefreshToken is { } replacement)
+                        await tokenStateStore.SetRefreshTokenAsync(replacement, legacy, lifetime, CancellationToken.None);
+                    LogOAuthToken(clientId, "refresh_token", issuedResource, "success", string.Empty);
+                }
+                return result;
+            }
         }
-        if (payload is null)
-        {
-            LogOAuthToken(clientId, "refresh_token", null, "failed", "invalid_refresh_token");
-            return OAuthTokenResult.Fail("Invalid refresh token.");
-        }
+        LogOAuthToken(clientId, "refresh_token", null, "failed", "invalid_refresh_token");
+        return OAuthTokenResult.Fail("Invalid refresh token.");
 
-        if (!string.Equals(payload.ClientId, clientId, StringComparison.Ordinal))
+        async Task<OAuthTokenResult> IssueAsync(AuthorizationCodePayload payload)
         {
-            LogOAuthToken(clientId, "refresh_token", null, "failed", "refresh_binding_mismatch");
-            return OAuthTokenResult.Fail("Refresh token binding mismatch.");
-        }
+            if (!string.Equals(payload.ClientId, clientId, StringComparison.Ordinal))
+            {
+                LogOAuthToken(clientId, "refresh_token", null, "failed", "refresh_binding_mismatch");
+                return OAuthTokenResult.Fail("Refresh token binding mismatch.");
+            }
 
-        if (!await HasCurrentScheduledGovernanceAuthorityAsync(payload, CancellationToken.None))
-        {
-            LogOAuthToken(clientId, "refresh_token", payload.Resource, "failed", "scheduled_governance_role_required");
-            return OAuthTokenResult.Fail("Scheduled governance requires a current ContextHub tenant owner or administrator account.");
-        }
+            if (!await HasCurrentScheduledGovernanceAuthorityAsync(payload, CancellationToken.None))
+            {
+                LogOAuthToken(clientId, "refresh_token", payload.Resource, "failed", "scheduled_governance_role_required");
+                return OAuthTokenResult.Fail("Scheduled governance requires a current ContextHub tenant owner or administrator account.");
+            }
 
-        LogOAuthToken(clientId, "refresh_token", payload.Resource, "success", string.Empty);
-        return await CreateTokenResultAsync(payload, options);
+            issuedResource = payload.Resource;
+            return CreateTokenResult(payload, options);
+        }
     }
 
     public static string ResolveIssuer(HttpContext context, ChatGptGatewayOptions options)
@@ -390,19 +414,25 @@ internal sealed class SelfHostedOAuthService(
 
     private async Task<OAuthTokenResult> CreateTokenResultAsync(AuthorizationCodePayload payload, OAuthOptions options)
     {
+        var result = CreateTokenResult(payload, options);
+        if (result.RefreshToken is { } refreshToken)
+            await tokenStateStore.SetRefreshTokenAsync(refreshToken, payload, RefreshTokenLifetime(options), CancellationToken.None);
+        return result;
+    }
+
+    private OAuthTokenResult CreateTokenResult(AuthorizationCodePayload payload, OAuthOptions options)
+    {
         var token = CreateAccessToken(payload, options);
         var requestedScopes = payload.Scope
             .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var idToken = requestedScopes.Contains("openid", StringComparer.Ordinal)
             ? CreateIdToken(payload, options)
             : string.Empty;
-        var refreshToken = requestedScopes.Contains("offline_access", StringComparer.Ordinal)
-            ? await CreateRefreshTokenAsync(payload, options)
-            : string.Empty;
+        var refreshToken = requestedScopes.Contains("offline_access", StringComparer.Ordinal) ? CreateTokenValue(32) : null;
         return OAuthTokenResult.Ok(
             token,
             idToken,
-            string.IsNullOrWhiteSpace(refreshToken) ? null : refreshToken,
+            refreshToken,
             Math.Max(1, options.AccessTokenLifetimeMinutes) * 60,
             payload.Scope);
     }
@@ -471,16 +501,8 @@ internal sealed class SelfHostedOAuthService(
         return TokenHandler.WriteToken(token);
     }
 
-    private async Task<string> CreateRefreshTokenAsync(AuthorizationCodePayload payload, OAuthOptions options)
-    {
-        var refreshToken = CreateTokenValue(32);
-        await tokenStateStore.SetRefreshTokenAsync(
-            refreshToken,
-            payload,
-            TimeSpan.FromDays(Math.Max(1, options.RefreshTokenLifetimeDays)),
-            CancellationToken.None);
-        return refreshToken;
-    }
+    private static TimeSpan RefreshTokenLifetime(OAuthOptions options)
+        => TimeSpan.FromDays(Math.Max(1, options.RefreshTokenLifetimeDays));
 
     private async Task<bool> HasCurrentScheduledGovernanceAuthorityAsync(
         AuthorizationCodePayload payload,

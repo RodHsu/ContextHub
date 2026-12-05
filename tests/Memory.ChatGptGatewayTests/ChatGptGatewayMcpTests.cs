@@ -1432,7 +1432,36 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
         using var refreshClient = thirdFactory.CreateClient();
         refreshClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
         await AssertWorkItemAsync(refreshClient);
-        using var refreshResponse = await refreshClient.PostAsync(
+        await using (var connection = new NpgsqlConnection(environment.PostgresConnectionString))
+        {
+            await connection.OpenAsync();
+            await using (var rejectWrites = new NpgsqlCommand("""
+                ALTER TABLE chatgpt_oauth_token_state ADD CONSTRAINT fixture_reject_refresh_write
+                    CHECK (token_kind <> 'refresh_token') NOT VALID;
+                """, connection))
+                await rejectWrites.ExecuteNonQueryAsync();
+            try
+            {
+                using var failedRefresh = await RefreshAsync();
+                failedRefresh.StatusCode.Should().Be(System.Net.HttpStatusCode.InternalServerError);
+            }
+            finally
+            {
+                await using var restoreWrites = new NpgsqlCommand("""
+                    ALTER TABLE chatgpt_oauth_token_state DROP CONSTRAINT fixture_reject_refresh_write;
+                    """, connection);
+                await restoreWrites.ExecuteNonQueryAsync();
+            }
+        }
+
+        using var refreshResponse = await RefreshAsync();
+        refreshResponse.StatusCode.Should().Be(System.Net.HttpStatusCode.OK);
+        var refreshed = await refreshResponse.Content.ReadFromJsonAsync<JsonElement>();
+        refreshClient.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", refreshed.GetProperty("access_token").GetString());
+        await AssertWorkItemAsync(refreshClient);
+
+        Task<HttpResponseMessage> RefreshAsync() => refreshClient.PostAsync(
             "/oauth/chat/token",
             new FormUrlEncodedContent(new Dictionary<string, string>
             {
@@ -1440,11 +1469,6 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
                 ["refresh_token"] = refreshToken,
                 ["client_id"] = clientId
             }));
-        refreshResponse.StatusCode.Should().Be(System.Net.HttpStatusCode.OK);
-        var refreshed = await refreshResponse.Content.ReadFromJsonAsync<JsonElement>();
-        refreshClient.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", refreshed.GetProperty("access_token").GetString());
-        await AssertWorkItemAsync(refreshClient);
 
         async Task AssertWorkItemAsync(HttpClient client)
         {
