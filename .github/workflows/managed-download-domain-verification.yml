@@ -1,4 +1,4 @@
-name: Verify the remaining Dashboard test cases
+name: Verify Gateway database unavailability handling
 
 on:
   push:
@@ -8,44 +8,48 @@ permissions:
   contents: read
 
 jobs:
-  dashboard:
+  gateway:
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: e6d8158540928ac898855a0b6947b0d7fc587a90
+          ref: 2c919860d299d4c0f46a0d2ec816116d505dda5d
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Verify exact candidate and run remaining Dashboard cases
+      - name: Verify exact source and Linux test dependencies
         run: |
-          test "$(git rev-parse HEAD^{tree})" = 19b04bf2f5d412b0ceb34ad1a02adcc341874bda
+          test "$(git rev-parse HEAD^{tree})" = 5b9c6e49b479633edaab44f0b99e53a55fd06b6d
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
-          CONTEXTHUB_TEST_BROWSER_EXECUTABLE="$(command -v google-chrome)"
-          export CONTEXTHUB_TEST_BROWSER_EXECUTABLE
-          test -x "$CONTEXTHUB_TEST_BROWSER_EXECUTABLE"
-          "$CONTEXTHUB_TEST_BROWSER_EXECUTABLE" --version
-          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj \
-            --filter 'FullyQualifiedName!~Memory.DashboardTests.DashboardUiTests&FullyQualifiedName!~DashboardAuthenticationBrowserTests&FullyQualifiedName!~Graph_Filter_Toggles_Should_Keep_Checkbox&FullyQualifiedName!~Discussions_Should_Keep_Filterable&FullyQualifiedName!~Evaluation_Create_Suite_Form_Should&FullyQualifiedName!~Project_Work_Item_Checklist_Can_Add' \
-            --logger 'trx;LogFileName=dashboard-remaining.trx' --results-directory test-results
-      - name: Verify executed Dashboard outcomes
+          test "$(docker info --format '{{.OSType}}')" = linux
+          docker pull --quiet pgvector/pgvector:pg17
+          docker pull --quiet redis:7.4-alpine
+          docker pull --quiet nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
+      - name: Run the full Gateway tests
+        run: |
+          dotnet test tests/Memory.ChatGptGatewayTests/Memory.ChatGptGatewayTests.csproj \
+            --logger 'trx;LogFileName=gateway-linux.trx' --results-directory test-results
+      - name: Verify full solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - name: Verify every Gateway case executed
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
-          report = ET.parse("test-results/dashboard-remaining.trx")
+          report = ET.parse("test-results/gateway-linux.trx")
           rows = report.findall(".//{*}UnitTestResult")
-          if not rows or any(row.get("outcome") != "Passed" for row in rows):
-              raise SystemExit("A remaining Dashboard case did not pass")
-          print(f"Remaining Dashboard cases passed: {len(rows)}")
+          focused = [row for row in rows if "GatewayRequestFailureTests" in row.get("testName", "")]
+          if len(rows) != 164 or len(focused) != 5 or any(row.get("outcome") != "Passed" for row in rows):
+              raise SystemExit("Gateway test coverage or result differs from the reviewed suite")
+          print(f"Gateway tests passed: {len(rows)}, including {len(focused)} database failure cases")
           PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: dashboard-linux-remaining-tests
+          name: gateway-linux-database-failure
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
