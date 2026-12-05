@@ -217,11 +217,85 @@ public sealed class ManagedStorageWorkflowTests(ContainerTestEnvironment environ
             persisted.State.Should().Be(ManagedObjectState.Ready);
             persisted.Chunks.Select(x => Convert.ToHexString(x.Nonce)).Should().OnlyHaveUniqueItems();
             persisted.WrappedDek.Should().NotEqual(original.AsSpan(0, 32).ToArray());
-            var firstChunkMetadata = persisted.Chunks.Single(chunk => chunk.ChunkIndex == 0);
-            var firstCiphertextPath = Path.Combine(root, persisted.StorageId[..2], persisted.StorageId,
-                $"{firstChunkMetadata.ChunkIndex:D10}.{firstChunkMetadata.Id:N}.bin");
-            var firstCiphertext = await File.ReadAllBytesAsync(firstCiphertextPath);
-            firstCiphertext.Should().NotEqual(original.AsSpan(0, firstCiphertext.Length).ToArray());
+            var storedChunks = persisted.Chunks.OrderBy(chunk => chunk.ChunkIndex).ToArray();
+            storedChunks.Select(chunk => chunk.ChunkIndex).Should().Equal(0, 1, 2);
+            var ciphertextPaths = storedChunks.Select(chunk => Path.Combine(root, persisted.StorageId[..2], persisted.StorageId,
+                $"{chunk.ChunkIndex:D10}.{chunk.Id:N}.bin")).ToArray();
+            Directory.GetFiles(root, "*", SearchOption.AllDirectories).Should().BeEquivalentTo(ciphertextPaths);
+            var ciphertexts = new byte[storedChunks.Length][];
+            foreach (var chunk in storedChunks)
+            {
+                var ciphertext = await File.ReadAllBytesAsync(ciphertextPaths[chunk.ChunkIndex]);
+                ciphertext.Should().HaveCount(chunk.CiphertextLength);
+                Convert.ToHexStringLower(SHA256.HashData(ciphertext)).Should().Be(chunk.CiphertextSha256);
+                ciphertext.Should().NotEqual(original.AsSpan((int)chunk.PlaintextOffset, chunk.PlaintextLength).ToArray());
+                ciphertexts[chunk.ChunkIndex] = ciphertext;
+            }
+
+            var source = storedChunks[0];
+            var target = storedChunks[1];
+            target.PlaintextLength.Should().Be(source.PlaintextLength);
+            target.CiphertextLength.Should().Be(source.CiphertextLength);
+            var sourceEnvelope = (Nonce: source.Nonce.ToArray(), AuthenticationTag: source.AuthenticationTag.ToArray(),
+                source.CiphertextSha256, source.PlaintextSha256);
+            var targetEnvelope = (target.Nonce.ToArray(), target.AuthenticationTag.ToArray(), target.CiphertextSha256, target.PlaintextSha256);
+            var swappedDownload = await service.CreateDownloadAsync(new CreateManagedDownloadRequest(
+                persisted.ProjectId, persisted.Id, "aad-swap", Guid.NewGuid().ToString("N")), CancellationToken.None);
+            var targetRead = new ManagedRangeReadRequest(swappedDownload.SessionId, swappedDownload.Capability,
+                swappedDownload.Revision, "range-aad-swap", target.PlaintextOffset, target.PlaintextLength);
+            var swapReceipts = db.ManagedTransferOperationRecords.AsNoTracking()
+                .Where(record => record.SessionId == swappedDownload.SessionId && record.RequestId == targetRead.RequestId);
+            async Task CopyChunkMetadataAsync(
+                Guid chunkId, (byte[] Nonce, byte[] AuthenticationTag, string CiphertextSha256, string PlaintextSha256) envelope)
+            {
+                var changed = await db.ManagedObjectChunks.Where(chunk => chunk.Id == chunkId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(chunk => chunk.Nonce, envelope.Nonce)
+                        .SetProperty(chunk => chunk.AuthenticationTag, envelope.AuthenticationTag)
+                        .SetProperty(chunk => chunk.CiphertextSha256, envelope.CiphertextSha256)
+                        .SetProperty(chunk => chunk.PlaintextSha256, envelope.PlaintextSha256));
+                changed.Should().Be(1);
+            }
+
+            await using (var swap = await db.Database.BeginTransactionAsync())
+            {
+                try
+                {
+                    // Free the source nonce, move it to the target, then reuse the vacated target nonce.
+                    var temporaryNonce = RandomNumberGenerator.GetBytes(source.Nonce.Length);
+                    (await db.ManagedObjectChunks.Where(chunk => chunk.Id == source.Id)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(chunk => chunk.Nonce, temporaryNonce))).Should().Be(1);
+                    await CopyChunkMetadataAsync(target.Id, sourceEnvelope);
+                    await CopyChunkMetadataAsync(source.Id, targetEnvelope);
+                    await File.WriteAllBytesAsync(ciphertextPaths[source.ChunkIndex], ciphertexts[target.ChunkIndex]);
+                    await File.WriteAllBytesAsync(ciphertextPaths[target.ChunkIndex], ciphertexts[source.ChunkIndex]);
+
+                    var swappedTarget = await db.ManagedObjectChunks.AsNoTracking().SingleAsync(chunk => chunk.Id == target.Id);
+                    swappedTarget.ChunkIndex.Should().Be(target.ChunkIndex);
+                    swappedTarget.Nonce.Should().Equal(sourceEnvelope.Nonce);
+                    swappedTarget.AuthenticationTag.Should().Equal(sourceEnvelope.AuthenticationTag);
+                    var swappedCiphertext = await File.ReadAllBytesAsync(ciphertextPaths[target.ChunkIndex]);
+                    Convert.ToHexStringLower(SHA256.HashData(swappedCiphertext)).Should().Be(swappedTarget.CiphertextSha256);
+
+                    await using var rejectedOutput = new MemoryStream();
+                    var readSwappedTarget = () => service.CopyRangeAsync(targetRead, rejectedOutput, CancellationToken.None);
+                    await readSwappedTarget.Should().ThrowExactlyAsync<ManagedObjectContentIntegrityException>();
+                    rejectedOutput.Length.Should().Be(0);
+                    (await swapReceipts.AnyAsync()).Should().BeFalse();
+                }
+                finally
+                {
+                    await swap.RollbackAsync();
+                    await File.WriteAllBytesAsync(ciphertextPaths[source.ChunkIndex], ciphertexts[source.ChunkIndex]);
+                    await File.WriteAllBytesAsync(ciphertextPaths[target.ChunkIndex], ciphertexts[target.ChunkIndex]);
+                    db.ChangeTracker.Clear();
+                }
+            }
+
+            await using var restoredOutput = new MemoryStream();
+            (await service.CopyRangeAsync(targetRead, restoredOutput, CancellationToken.None)).Should().Be(target.PlaintextLength);
+            restoredOutput.ToArray().Should().Equal(original.AsSpan((int)target.PlaintextOffset, target.PlaintextLength).ToArray());
+            (await swapReceipts.CountAsync()).Should().Be(1);
 
             var download = await service.CreateDownloadAsync(new CreateManagedDownloadRequest(
                 persisted.ProjectId, persisted.Id, "range-test", Guid.NewGuid().ToString("N"), AgentId: "another-agent"), CancellationToken.None);
@@ -242,8 +316,8 @@ public sealed class ManagedStorageWorkflowTests(ContainerTestEnvironment environ
                 afterRotation.SessionId, afterRotation.Capability, afterRotation.Revision, "range-rotation", 0, 1024), rotatedOutput, CancellationToken.None);
             rotatedOutput.ToArray().Should().Equal(original.AsSpan(0, 1024).ToArray());
 
-            firstCiphertext[0] ^= 0x80;
-            await File.WriteAllBytesAsync(firstCiphertextPath, firstCiphertext);
+            ciphertexts[0][0] ^= 0x80;
+            await File.WriteAllBytesAsync(ciphertextPaths[0], ciphertexts[0]);
             var tampered = await service.CreateDownloadAsync(new CreateManagedDownloadRequest(
                 persisted.ProjectId, persisted.Id, "tamper", Guid.NewGuid().ToString("N")), CancellationToken.None);
             await using var sink = new MemoryStream();

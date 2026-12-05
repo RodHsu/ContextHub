@@ -261,12 +261,14 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
     }
 
     [Theory]
-    [InlineData("/files", "受管檔案", "File inventory")]
-    [InlineData("/secrets", "Secrets 與 MFA", "Credential inventory")]
+    [InlineData("/files", "受管檔案", "File inventory", "Effective rights", "server")]
+    [InlineData("/secrets", "Secrets 與 MFA", "Credential inventory", "Foundation 權限判定與來源", "伺服器會依操作另行核對 Secret 授權、驗證強度及執行租約")]
     public async Task Wave6B_Domain_Surfaces_Should_Render_Authority_Rights_And_Server_Assurance(
         string route,
         string heading,
-        string inventoryLabel)
+        string inventoryLabel,
+        string rightsLabel,
+        string assuranceLabel)
     {
         using var client = _factory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -281,8 +283,8 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
 
         html.Should().Contain(heading);
         html.Should().Contain(inventoryLabel);
-        html.Should().Contain("Effective rights");
-        html.Should().Contain("server");
+        html.Should().Contain(rightsLabel);
+        html.Should().Contain(assuranceLabel);
         html.Should().Contain("domain-surface-nav");
         AssertProviderOpaque(html);
     }

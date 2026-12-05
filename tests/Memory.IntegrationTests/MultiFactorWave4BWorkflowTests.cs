@@ -880,6 +880,144 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
         object VerificationBody(string code) => new { Code = code, Purpose = purpose, ResourceType = "User", ResourceId = user.Id.ToString("D") };
     }
 
+    [DockerRequiredTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Factor_removal_rejects_invalid_reasons_without_consuming_the_same_session_proof(bool totp)
+    {
+        var clock = new MutableClock(DateTimeOffset.UtcNow);
+        using var factory = CreatePersonalUpgradeFactory(clock);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        var user = await CreateDashboardMemberAsync(services, password);
+        var cookie = Guid.NewGuid();
+        var authenticatedToken = await services.GetRequiredService<ITenantSecurityService>()
+            .AuthenticateTokenAsync(MemoryApplicationFactory.TestBootstrapToken, string.Empty, string.Empty, default);
+        authenticatedToken.Succeeded.Should().BeTrue();
+        authenticatedToken.ApiTokenId.Should().NotBeNull();
+        // The generic removal routes retain the bearer session on authorized act-as requests.
+        var actor = new ContextHubRequestActor(user.TenantId, user.Id, user.Username, user.Role,
+            authenticatedToken.Scopes ?? [], authenticatedToken.AllowedProjectIds ?? [], IsAuthenticated: true,
+            IsInteractiveUser: true, AuthenticationSessionId: authenticatedToken.ApiTokenId!.Value.ToString("D"));
+        services.GetRequiredService<IRequestActorAccessor>().Current = actor;
+        var mfa = services.GetRequiredService<IMultiFactorAuthenticationService>();
+        var requiredAssurance = totp ? AssuranceLevel.Aal2 : AssuranceLevel.Aal3;
+        Guid factorId;
+        if (totp)
+        {
+            var enrollmentAssertion = await services.GetRequiredService<IStepUpAuthenticationService>()
+                .CreatePasswordAssertionAsync(new(password, "mfa:totp:enroll", "User", user.Id.ToString("D")), default);
+            var enrollment = await mfa.StartTotpEnrollmentAsync(new(
+                new(enrollmentAssertion.AssertionId, enrollmentAssertion.Nonce, enrollmentAssertion.Revision)), default);
+            factorId = enrollment.FactorId;
+            var seed = Base32Decode(enrollment.Secret);
+            try
+            {
+                var period = services.GetRequiredService<IOptions<StepUpAuthenticationOptions>>().Value.NormalizedTotpPeriodSeconds;
+                var code = ComputeTotp(seed, clock.UtcNow.ToUnixTimeSeconds() / period);
+                await mfa.ConfirmTotpEnrollmentAsync(new(factorId, code, "fixture-enrollment"), default);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(seed);
+            }
+        }
+        else
+        {
+            var credential = new WebAuthnCredential
+            {
+                TenantId = user.TenantId,
+                ActorUserId = user.Id,
+                UserHandle = user.Id.ToByteArray(),
+                CredentialId = RandomNumberGenerator.GetBytes(32),
+                PublicKey = RandomNumberGenerator.GetBytes(32),
+                Kind = WebAuthnCredentialKind.Passkey,
+                CreatedAt = clock.UtcNow,
+                LastUsedAt = clock.UtcNow
+            };
+            db.WebAuthnCredentials.Add(credential);
+            await db.SaveChangesAsync();
+            factorId = credential.Id;
+        }
+
+        var kind = totp ? "totp" : "webauthn";
+        var assertion = await services.GetRequiredService<IStepUpAssertionIssuer>()
+            .IssueFactorAssertionAsync(totp ? AuthenticationMethod.Totp : AuthenticationMethod.Passkey,
+                $"mfa:{kind}:remove", totp ? "TotpFactor" : "WebAuthnCredential", factorId.ToString("D"), 1, clock.UtcNow, default);
+        assertion.AssuranceLevel.Should().Be(requiredAssurance);
+        var proof = new StepUpProof(assertion.AssertionId, assertion.Nonce, assertion.Revision);
+        var path = $"/api/step-up/{kind}/{factorId:D}/remove";
+        var assertions = db.StepUpAssertions.AsNoTracking().Where(item => item.Id == proof.AssertionId);
+        var authority = db.MfaAuthorityStates.AsNoTracking().Where(item => item.TenantId == user.TenantId && item.ActorUserId == user.Id);
+        var events = db.MfaSecurityEvents.AsNoTracking().Where(item => item.TenantId == user.TenantId && item.ActorUserId == user.Id);
+        var originalFactor = await ReadFactorAsync();
+        var originalAuthority = await authority.SingleAsync();
+        var originalEvents = await events.CountAsync();
+
+        using var dashboard = CreateBoundClient(factory, user, cookie);
+        using var serviceActor = factory.CreateClient();
+        using var anonymous = factory.CreateClient();
+        anonymous.DefaultRequestHeaders.Authorization = null;
+        var blank = new { StepUp = proof, Reason = "  \t  " };
+        using var forbidden = await serviceActor.PostAsJsonAsync(path, blank);
+        AssertStatus(forbidden, HttpStatusCode.Forbidden);
+        using var unsigned = await anonymous.PostAsJsonAsync(path, blank);
+        AssertStatus(unsigned, HttpStatusCode.Unauthorized);
+
+        object[] invalidBodies = [new { StepUp = proof }, blank, new { StepUp = proof, Reason = $"  {new string('x', 501)}  " }];
+        foreach (var body in invalidBodies)
+        {
+            using var invalid = await dashboard.PostAsJsonAsync(path, body);
+            AssertStatus(invalid, HttpStatusCode.BadRequest);
+            var error = await invalid.Content.ReadFromJsonAsync<JsonElement>();
+            error.EnumerateObject().Select(property => property.Name).Should().Equal("code");
+            error.GetProperty("code").GetString().Should().Be("InvalidMfaFactorRemovalReason");
+        }
+
+        var reason = new string('a', 500);
+        using var unapproved = await dashboard.PostAsJsonAsync(path, new { Reason = reason, ExternalApprovalReference = "unverified-fixture-approval" });
+        AssertStatus(unapproved, HttpStatusCode.OK);
+        (await unapproved.Content.ReadFromJsonAsync<FactorMutationResult>()).Should().Be(
+            new FactorMutationResult(false, StepUpRequirementOutcome.RequiresExternalApproval, requiredAssurance, "ExternalRecoveryApprovalRequired"));
+
+        (await ReadFactorAsync()).Should().Be(originalFactor);
+        (await authority.SingleAsync()).Should().BeEquivalentTo(originalAuthority);
+        (await events.CountAsync()).Should().Be(originalEvents);
+        (await assertions.SingleAsync()).UsedCount.Should().Be(0);
+        (await assertions.SingleAsync()).Revision.Should().Be(proof.ExpectedRevision);
+
+        var valid = new { StepUp = proof, Reason = $"  {reason}  " };
+        using var removed = await dashboard.PostAsJsonAsync(path, valid);
+        AssertStatus(removed, HttpStatusCode.OK);
+        (await removed.Content.ReadFromJsonAsync<FactorMutationResult>()).Should().Be(
+            new FactorMutationResult(true, StepUpRequirementOutcome.Allowed, requiredAssurance, "FactorRemoved"));
+        using var replay = await dashboard.PostAsJsonAsync(path, valid);
+        AssertStatus(replay, HttpStatusCode.OK);
+        (await replay.Content.ReadFromJsonAsync<FactorMutationResult>()).Should().Be(
+            new FactorMutationResult(false, StepUpRequirementOutcome.RequiresExternalApproval, requiredAssurance, "ExternalRecoveryApprovalRequired"));
+
+        var currentFactor = await ReadFactorAsync();
+        currentFactor.State.Should().Be(MfaFactorState.Removed);
+        currentFactor.Revision.Should().Be(originalFactor.Revision + 1);
+        (await authority.SingleAsync()).Revision.Should().Be(originalAuthority.Revision + 1);
+        (await assertions.SingleAsync()).UsedCount.Should().Be(1);
+        (await events.CountAsync()).Should().Be(originalEvents + 1);
+        var audit = await events.SingleAsync(item => item.FactorId == factorId && item.Action == MfaSecurityAction.FactorRemoved);
+        audit.ReasonCode.Should().Be(reason);
+
+        async Task<(MfaFactorState State, long Revision, DateTimeOffset? RemovedAt)> ReadFactorAsync()
+        {
+            var state = totp
+                ? await db.TotpFactors.AsNoTracking().Where(item => item.Id == factorId)
+                    .Select(item => new { item.State, item.Revision, item.RemovedAt }).SingleAsync()
+                : await db.WebAuthnCredentials.AsNoTracking().Where(item => item.Id == factorId)
+                    .Select(item => new { item.State, item.Revision, item.RemovedAt }).SingleAsync();
+            return (state.State, state.Revision, state.RemovedAt);
+        }
+    }
+
     private WebApplicationFactory<Program> CreatePersonalUpgradeFactory(MutableClock clock, Action<StepUpAuthenticationOptions>? configure = null)
         => environment.GetFactory().WithWebHostBuilder(builder =>
         {

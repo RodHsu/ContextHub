@@ -2528,10 +2528,10 @@ stepUpAuthentication.MapPost("/webauthn/authentication/complete", async (WebAuth
     catch (MfaAuthorityStaleException exception) { return MfaAuthorityFailure(exception); }
     catch (UnauthorizedAccessException) { return MfaFailure(AssuranceLevel.Aal3, "WebAuthnAuthenticationFailed"); }
 });
-stepUpAuthentication.MapPost("/totp/{factorId:guid}/remove", async (Guid factorId, FactorRemovalBody request, IMultiFactorAuthenticationService service, CancellationToken cancellationToken) =>
-    Results.Ok(await service.RemoveTotpFactorAsync(new FactorRemovalRequest(factorId, request.StepUp, request.ExternalApprovalReference, request.Reason), cancellationToken)));
-stepUpAuthentication.MapPost("/webauthn/{credentialId:guid}/remove", async (Guid credentialId, FactorRemovalBody request, IMultiFactorAuthenticationService service, CancellationToken cancellationToken) =>
-    Results.Ok(await service.RemoveWebAuthnCredentialAsync(new FactorRemovalRequest(credentialId, request.StepUp, request.ExternalApprovalReference, request.Reason), cancellationToken)));
+stepUpAuthentication.MapPost("/totp/{factorId:guid}/remove", (Guid factorId, FactorRemovalBody request, IMultiFactorAuthenticationService service, CancellationToken cancellationToken) =>
+    RemoveMfaFactorAsync(factorId, request, service.RemoveTotpFactorAsync, cancellationToken));
+stepUpAuthentication.MapPost("/webauthn/{credentialId:guid}/remove", (Guid credentialId, FactorRemovalBody request, IMultiFactorAuthenticationService service, CancellationToken cancellationToken) =>
+    RemoveMfaFactorAsync(credentialId, request, service.RemoveWebAuthnCredentialAsync, cancellationToken));
 
 var secrets = app.MapGroup("/api/secrets");
 secrets.MapSecretManagementReadEndpoints(requireAuthentication);
@@ -3104,6 +3104,19 @@ static IResult MfaAuthorityFailure(MfaAuthorityStaleException exception)
     => Results.Json(new StepUpAuthorizationResult(StepUpRequirementOutcome.RequiresStepUp, exception.RequiredAssurance, exception.ReasonCode),
         statusCode: StatusCodes.Status428PreconditionRequired);
 
+static async Task<IResult> RemoveMfaFactorAsync(Guid factorId, FactorRemovalBody request,
+    Func<FactorRemovalRequest, CancellationToken, Task<FactorMutationResult>> remove, CancellationToken cancellationToken)
+{
+    try
+    {
+        return Results.Ok(await remove(new(factorId, request.StepUp, request.ExternalApprovalReference, request.Reason), cancellationToken));
+    }
+    catch (InvalidMfaFactorRemovalReasonException)
+    {
+        return Results.BadRequest(new { code = "InvalidMfaFactorRemovalReason" });
+    }
+}
+
 static long RequireLongHeader(HttpRequest request, string name)
     => long.TryParse(request.Headers[name].FirstOrDefault(), out var value) && value >= 0
         ? value
@@ -3295,7 +3308,7 @@ internal sealed record WebAuthnRegistrationStartBody(WebAuthnCredentialKind Kind
 internal sealed record WebAuthnCompleteBody(Guid CeremonyId, JsonElement Credential);
 internal sealed record WebAuthnAuthenticationStartBody(string Purpose, string? ResourceType = null, string? ResourceId = null);
 internal sealed record WebAuthnAuthenticationCompleteBody(Guid CeremonyId, JsonElement Credential, int MaxUses = 1);
-internal sealed record FactorRemovalBody(StepUpProof? StepUp, string? ExternalApprovalReference, string Reason);
+internal sealed record FactorRemovalBody(StepUpProof? StepUp, string? ExternalApprovalReference, string? Reason = null);
 internal sealed record SecretCreateBody(string ProjectId, string Name, SecretKind Kind, StepUpProof StepUp);
 internal sealed record SecretLeaseCreateBody(SecretLeaseKind Kind, string Purpose, string Target, string RequestId, long ExpectedSecretRevision, int MaxUses, int MaxConcurrency, int? TtlSeconds, Guid? ExecutionId, StepUpProof StepUp);
 internal sealed record SecretRevokeBody(long ExpectedRevision, string ExternalApprovalReference, string RequestId);
