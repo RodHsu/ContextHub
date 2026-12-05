@@ -814,18 +814,85 @@ public sealed class ManagedStorageSecurityTests
         metrics.Committed.Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task Transfer_metrics_do_not_count_a_short_range_as_complete()
+    [Theory]
+    [InlineData(51, 33, 33)]
+    [InlineData(50, 32, 32)]
+    [InlineData(50, 33, 32)]
+    public async Task Noncanonical_chunk_layout_rejects_the_whole_range_before_content_or_accounting(
+        long plaintextOffset, int plaintextLength, int ciphertextLength)
     {
-        var fixture = new RangeFixture();
-        fixture.Object.Chunks.Single().PlaintextOffset = 10;
+        var fixture = new RangeFixture(twoChunks: true, contentLength: 83);
+        var chunk = fixture.Object.Chunks.Single(item => item.ChunkIndex == 1);
+        chunk.PlaintextOffset = plaintextOffset;
+        chunk.PlaintextLength = plaintextLength;
+        chunk.CiphertextLength = ciphertextLength;
+        var updatedAt = fixture.Session.UpdatedAt;
         using var metrics = new TransferMeasurements();
         using var destination = new MemoryStream();
 
-        (await fixture.CopyAsync(0, fixture.Content.Length, destination)).Should().Be(fixture.Content.Length - 10);
+        var read = () => fixture.CopyAsync(0, fixture.Content.Length, destination);
+        await read.Should().ThrowExactlyAsync<ManagedObjectContentIntegrityException>();
 
+        destination.Length.Should().Be(0);
+        fixture.Keys.Unwraps.Should().Be(0);
+        fixture.Store.Reads.Should().Be(0);
+        fixture.Proxy.Saves.Should().Be(0);
+        fixture.Operations.Should().BeEmpty();
+        fixture.Session.UsedBytes.Should().Be(0);
+        fixture.Session.Revision.Should().Be(1);
+        fixture.Session.UpdatedAt.Should().Be(updatedAt);
         metrics.AssertAttempts("operation=download_range,outcome=failed");
         metrics.Committed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Missing_chunk_metadata_retains_its_failure_type_before_any_part_of_the_range_is_read()
+    {
+        var fixture = new RangeFixture(twoChunks: true);
+        fixture.Proxy.ChunkSet = new RangeSet<ManagedObjectChunk>([fixture.Object.Chunks.Single(item => item.ChunkIndex == 0)]);
+        using var destination = new MemoryStream();
+
+        var read = () => fixture.CopyAsync(0, fixture.Content.Length, destination);
+        await read.Should().ThrowExactlyAsync<CryptographicException>()
+            .WithMessage("Managed object chunk metadata is incomplete.");
+
+        destination.Length.Should().Be(0);
+        fixture.Keys.Unwraps.Should().Be(0);
+        fixture.Store.Reads.Should().Be(0);
+        fixture.Proxy.Saves.Should().Be(0);
+        fixture.Operations.Should().BeEmpty();
+        fixture.Session.UsedBytes.Should().Be(0);
+        fixture.Session.Revision.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(43, 40, 2)]
+    [InlineData(50, 33, 1)]
+    [InlineData(82, 1, 1)]
+    public async Task Complete_range_can_include_the_partial_last_chunk_and_exact_object_end(int offset, int length, int expectedReads)
+    {
+        var fixture = new RangeFixture(twoChunks: true, contentLength: 83);
+        using var destination = new MemoryStream();
+
+        (await fixture.CopyAsync(offset, length, destination)).Should().Be(length);
+        destination.ToArray().Should().Equal(fixture.Content.Skip(offset).Take(length));
+        fixture.Store.Reads.Should().Be(expectedReads);
+        fixture.Session.UsedBytes.Should().Be(length);
+        fixture.Session.Revision.Should().Be(2);
+        fixture.Operations.Should().ContainSingle().Which.BytesTransferred.Should().Be(length);
+    }
+
+    [Fact]
+    public async Task Complete_range_does_not_read_or_validate_chunk_layout_outside_its_boundary()
+    {
+        var fixture = new RangeFixture(twoChunks: true, contentLength: 83);
+        fixture.Object.Chunks.Single(item => item.ChunkIndex == 1).PlaintextOffset++;
+        using var destination = new MemoryStream();
+
+        (await fixture.CopyAsync(0, fixture.Object.ChunkSize, destination)).Should().Be(fixture.Object.ChunkSize);
+        destination.ToArray().Should().Equal(fixture.Content.Take(fixture.Object.ChunkSize));
+        fixture.Store.Reads.Should().Be(1);
+        fixture.Operations.Should().ContainSingle().Which.BytesTransferred.Should().Be(fixture.Object.ChunkSize);
     }
 
     [Fact]
@@ -903,7 +970,7 @@ public sealed class ManagedStorageSecurityTests
     private sealed class RangeFixture
     {
         private const string Bearer = "synthetic-range-capability";
-        public byte[] Content { get; } = Enumerable.Range(0, 100).Select(value => (byte)value).ToArray();
+        public byte[] Content { get; }
         public ManagedObject Object { get; }
         public ManagedTransferSession Session { get; }
         public List<ManagedTransferOperationRecord> Operations { get; } = [];
@@ -913,8 +980,9 @@ public sealed class ManagedStorageSecurityTests
         public RangeClock Clock { get; } = new();
         private readonly ManagedTransferService service;
 
-        public RangeFixture(ManagedTransferOperation operation = ManagedTransferOperation.Download, bool twoChunks = false)
+        public RangeFixture(ManagedTransferOperation operation = ManagedTransferOperation.Download, bool twoChunks = false, int contentLength = 100)
         {
+            Content = Enumerable.Range(0, contentLength).Select(value => (byte)value).ToArray();
             var actor = new RequestActorAccessor
             {
                 Current = new(Guid.NewGuid(), Guid.NewGuid(), "synthetic-range-reader", TenantUserRole.Member,
