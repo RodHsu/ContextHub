@@ -291,6 +291,17 @@ public sealed class ConversationAutomationService(
             query = query.Where(x => x.InsightType == request.InsightType.Value);
         }
 
+        if (request.ReviewFilter != KnowledgeReviewInsightFilter.None)
+        {
+            var includeHighSignal = request.ReviewFilter == KnowledgeReviewInsightFilter.HighSignalAndExceptions;
+            query = query.Where(x => x.PromotionStatus == ConversationPromotionStatus.Deferred ||
+                                     x.PromotionStatus == ConversationPromotionStatus.RequiresUserDecision ||
+                                     x.PromotionStatus == ConversationPromotionStatus.HostBlocked ||
+                                     (includeHighSignal && x.PromotionStatus == ConversationPromotionStatus.Pending &&
+                                      x.Importance >= KnowledgeReviewService.MinimumInsightImportance &&
+                                      x.Confidence >= KnowledgeReviewService.MinimumInsightConfidence));
+        }
+
         return await query
             .OrderByDescending(x => x.UpdatedAt)
             .Skip(Math.Max(0, request.Offset))

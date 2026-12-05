@@ -18,6 +18,8 @@ public sealed class KnowledgeReviewService(
     IClock clock) : IKnowledgeReviewService
 {
     private const int PageSize = 200;
+    internal const decimal MinimumInsightImportance = .70m;
+    internal const decimal MinimumInsightConfidence = .75m;
 
     public async Task<KnowledgeReviewResult> ReviewAsync(KnowledgeReviewRequest request, CancellationToken cancellationToken)
     {
@@ -61,11 +63,15 @@ public sealed class KnowledgeReviewService(
                 continue;
             }
 
+            var reviewFilter = isShared ? KnowledgeReviewInsightFilter.ExceptionsOnly : KnowledgeReviewInsightFilter.HighSignalAndExceptions;
             var projectInsights = await LoadAllAsync((pageOffset, pageLimit) => conversationService.ListInsightsAsync(
-                new ConversationInsightListRequest(projectId, Limit: pageLimit, Offset: pageOffset), cancellationToken));
+                new ConversationInsightListRequest(projectId, Limit: pageLimit, Offset: pageOffset)
+                {
+                    ReviewFilter = reviewFilter
+                }, cancellationToken));
             if (isShared)
             {
-                // Shared contributes persisted exceptions when resolved in this review's readable scope.
+                // Shared contributes only persisted exceptions in this review's readable scope.
                 insightResults.AddRange(projectInsights.Where(IsStoredInsightException));
                 continue;
             }
@@ -108,7 +114,7 @@ public sealed class KnowledgeReviewService(
             .ThenByDescending(x => x.Priority).ThenBy(x => x.DueAt).ThenByDescending(x => x.UpdatedAt).ToArray();
         var orderedInsights = insightResults
             .Where(x => x.PromotionStatus == ConversationPromotionStatus.Pending)
-            .Where(x => x.Importance >= .70m && x.Confidence >= .75m)
+            .Where(x => x.Importance >= MinimumInsightImportance && x.Confidence >= MinimumInsightConfidence)
             .OrderByDescending(x => x.UpdatedAt)
             .ToArray();
         var orderedActions = actionResults.OrderByDescending(x => x.UpdatedAt).ToArray();

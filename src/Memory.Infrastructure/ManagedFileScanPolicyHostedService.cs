@@ -12,6 +12,8 @@ public sealed class ManagedFileScanPolicyHostedService(
     IOptions<ManagedTransferOptions> transferOptions,
     ILogger<ManagedFileScanPolicyHostedService> logger) : BackgroundService
 {
+    private ManagedFileScanPolicyCursor? continuation;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!scanPolicy.Value.Enabled) return;
@@ -34,8 +36,10 @@ public sealed class ManagedFileScanPolicyHostedService(
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
-            var marked = await scope.ServiceProvider.GetRequiredService<ManagedFileScanPolicyReconciler>().RunAsync(stoppingToken);
-            logger.LogInformation("Managed file scan policy marked {Count} versions for reassessment.", marked);
+            var result = await scope.ServiceProvider.GetRequiredService<ManagedFileScanPolicyReconciler>()
+                .RunBatchAsync(continuation, stoppingToken);
+            continuation = result.Continuation;
+            logger.LogInformation("Managed file scan policy marked {Count} versions for reassessment.", result.Marked);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {

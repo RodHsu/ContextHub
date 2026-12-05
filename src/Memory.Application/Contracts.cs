@@ -1104,7 +1104,17 @@ public sealed record ConversationInsightListRequest(
     ConversationPromotionStatus? PromotionStatus = null,
     ConversationInsightType? InsightType = null,
     int Limit = 100,
-    int Offset = 0);
+    int Offset = 0)
+{
+    internal KnowledgeReviewInsightFilter ReviewFilter { get; init; }
+}
+
+internal enum KnowledgeReviewInsightFilter
+{
+    None,
+    HighSignalAndExceptions,
+    ExceptionsOnly
+}
 
 public sealed record ConversationInsightResult(
     Guid Id,

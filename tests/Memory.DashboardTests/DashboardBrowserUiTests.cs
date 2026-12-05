@@ -2076,6 +2076,35 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
     }
 
     [Fact]
+    public async Task Login_Page_Should_Keep_Form_And_Footer_Reachable_In_Short_Desktop()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        var viewport = new DashboardViewport("login-short-desktop", 1188, 761);
+        await using var context = await _fixture.CreateContextAsync(viewport);
+        var page = await context.NewPageAsync();
+
+        await page.GotoAsync(new Uri(_fixture.BaseUri, "/login").ToString());
+
+        var username = page.Locator(".login-form input[name='Username']");
+        var password = page.Locator(".login-form input[name='Password']");
+        var submit = page.Locator(".login-form button[type='submit']");
+        await Expect(username).ToBeFocusedAsync();
+        await Expect(username).ToBeInViewportAsync(new() { Ratio = 1 });
+        await page.Keyboard.PressAsync("Tab");
+        await Expect(password).ToBeFocusedAsync();
+        await Expect(password).ToBeInViewportAsync(new() { Ratio = 1 });
+        await page.Keyboard.PressAsync("Tab");
+        await Expect(submit).ToBeFocusedAsync();
+        await Expect(submit).ToBeInViewportAsync(new() { Ratio = 1 });
+
+        await page.Keyboard.PressAsync("Control+End");
+        await Expect(page.Locator(".login-footer")).ToBeInViewportAsync(new() { Ratio = 1 });
+        var hasHorizontalOverflow = await page.EvaluateAsync<bool>(
+            "() => document.documentElement.scrollWidth > window.innerWidth + 1");
+        hasHorizontalOverflow.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Memories_Project_Suggestions_Should_Hide_When_Field_Loses_Focus()
     {
         await _fixture.EnsureDashboardRunningAsync();
