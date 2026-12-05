@@ -1358,6 +1358,8 @@ public sealed class DashboardApplicationFactory : WebApplicationFactory<Program>
     protected override void ConfigureWebHost(Microsoft.AspNetCore.Hosting.IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        // Program reads the key directory before the app configuration callback runs.
+        builder.UseSetting("Dashboard:DataProtectionPath", CreateRepoTestDataPath("dataprotection", Guid.NewGuid().ToString("N")));
         builder.ConfigureAppConfiguration((_, config) =>
         {
             config.AddInMemoryCollection(new Dictionary<string, string?>
@@ -1369,7 +1371,6 @@ public sealed class DashboardApplicationFactory : WebApplicationFactory<Program>
                 ["Dashboard:ApiToken"] = DashboardUiTests.DashboardApiToken,
                 ["Dashboard:SessionTimeoutMinutes"] = "720",
                 ["Dashboard:ComposeProject"] = "contexthub",
-                ["Dashboard:DataProtectionPath"] = CreateRepoTestDataPath("dataprotection", Guid.NewGuid().ToString("N")),
                 ["Memory:Namespace"] = "context-hub-test",
                 ["ConnectionStrings:Postgres"] = "Host=127.0.0.1;Port=5432;Database=contexthub;Username=contexthub;Password=ContextHub_TestFixture_Only"
             });
