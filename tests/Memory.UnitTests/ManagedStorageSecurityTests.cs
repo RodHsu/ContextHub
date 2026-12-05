@@ -147,6 +147,26 @@ public sealed class ManagedStorageSecurityTests
         options.NormalizedMaxBytesPerSecond.Should().Be(32L * 1024 * 1024);
     }
 
+    [Fact]
+    public async Task Non_file_domain_is_unavailable_to_an_existing_download_session()
+    {
+        var fixture = new RangeFixture();
+        fixture.Object.SecurityDomain = ManagedObjectSecurityDomain.Secret;
+        using var output = new MemoryStream();
+        Func<Task> operation = () => fixture.CopyAsync(0, 1, output);
+
+        await operation.Should().ThrowAsync<KeyNotFoundException>()
+            .WithMessage("Managed object was not found.");
+        fixture.Keys.Unwraps.Should().Be(0);
+        fixture.Store.Reads.Should().Be(0);
+        output.Length.Should().Be(0);
+        fixture.Proxy.OperationReads.Should().Be(0);
+        fixture.Proxy.Saves.Should().Be(0);
+        fixture.Operations.Should().BeEmpty();
+        fixture.Session.UsedBytes.Should().Be(0);
+        fixture.Session.Revision.Should().Be(1);
+    }
+
     [Theory]
     [InlineData(long.MaxValue, 1)]
     [InlineData(long.MaxValue - 5, 10)]

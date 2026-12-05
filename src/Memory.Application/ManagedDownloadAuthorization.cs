@@ -10,7 +10,8 @@ internal static class ManagedDownloadAuthorization
         ContextHubRequestActor actor, string projectId, Guid objectId, CancellationToken cancellationToken)
     {
         var snapshot = await Scope(dbContext.ManagedObjects.AsNoTracking(), actor)
-            .Where(item => item.Id == objectId && ProjectContext.Matches(item.ProjectId, projectId))
+            .Where(item => item.Id == objectId && item.SecurityDomain == ManagedObjectSecurityDomain.ManagedFile &&
+                ProjectContext.Matches(item.ProjectId, projectId))
             .Select(item => new
             {
                 Object = item,
