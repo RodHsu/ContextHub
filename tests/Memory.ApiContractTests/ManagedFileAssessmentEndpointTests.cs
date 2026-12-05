@@ -35,6 +35,7 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
         Guid deletedVersion;
         Guid actorId;
         Guid quarantineWithoutApproval;
+        Guid quarantineWithoutScanTimestamp;
         Guid approvedQuarantine;
         Guid previouslyAssessedVersion;
         string memoryOnlyToken;
@@ -68,6 +69,8 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
             deletedVersion = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.LogicalDeleted);
 
             quarantineWithoutApproval = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.Quarantined);
+            quarantineWithoutScanTimestamp = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active,
+                FileVersionLifecycle.Quarantined, needsRescan: false);
             approvedQuarantine = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.Quarantined);
             previouslyAssessedVersion = await SeedVersionAsync(db, actor, now, project, FileAssetState.Active, FileVersionLifecycle.Ready, previouslyAssessed: true);
             var approved = await db.FileVersions.AsNoTracking().SingleAsync(row => row.Id == approvedQuarantine);
@@ -113,7 +116,8 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
 
         using var verification = factory.Services.CreateScope();
         var readback = verification.ServiceProvider.GetRequiredService<MemoryDbContext>();
-        var rejectionIds = new[] { allowed, forbidden, deletedAsset, deletedVersion, quarantineWithoutApproval, previouslyAssessedVersion, approvedQuarantine };
+        Guid[] rejectionIds = [allowed, forbidden, deletedAsset, deletedVersion, quarantineWithoutApproval,
+            quarantineWithoutScanTimestamp, previouslyAssessedVersion, approvedQuarantine];
         var versionsBefore = await readback.FileVersions.AsNoTracking().Where(row => rejectionIds.Contains(row.Id)).ToArrayAsync();
         var findingsBefore = await readback.FileSecurityFindings.AsNoTracking().Where(row => rejectionIds.Contains(row.FileVersionId)).ToArrayAsync();
         var eventsBefore = await readback.FileAccessEvents.AsNoTracking().Where(row =>
@@ -151,6 +155,8 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
         await AssertProblemAsync(allowed, invalidFindings with { ExpectedClassificationRevision = 2 },
             HttpStatusCode.Conflict, "FileClassificationConflict");
         await AssertProblemAsync(quarantineWithoutApproval, invalidFindings with { ExpectedClassificationRevision = 1 },
+            HttpStatusCode.Conflict, "FileSecurityAssessmentConflict");
+        await AssertProblemAsync(quarantineWithoutScanTimestamp, report with { Findings = [], ExpectedClassificationRevision = 1 },
             HttpStatusCode.Conflict, "FileSecurityAssessmentConflict");
         await AssertProblemAsync(previouslyAssessedVersion, report with { Findings = [], ExpectedClassificationRevision = 1 },
             HttpStatusCode.Conflict, "FileSecurityAssessmentConflict");
@@ -596,7 +602,7 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
     }
 
     private static async Task<Guid> SeedVersionAsync(MemoryDbContext db, TenantUser actor, DateTimeOffset now,
-        string projectId, FileAssetState assetState, FileVersionLifecycle lifecycle, bool previouslyAssessed = false)
+        string projectId, FileAssetState assetState, FileVersionLifecycle lifecycle, bool previouslyAssessed = false, bool? needsRescan = null)
     {
         var file = new FileAsset
         {
@@ -643,7 +649,7 @@ public sealed class ManagedFileAssessmentEndpointTests(ContainerTestEnvironment 
             DeduplicationScopeKey = RandomNumberGenerator.GetHexString(64, lowercase: true),
             Lifecycle = lifecycle,
             Classification = lifecycle == FileVersionLifecycle.Quarantined ? FileClassification.Quarantined : FileClassification.Restricted,
-            NeedsRescan = !previouslyAssessed,
+            NeedsRescan = needsRescan ?? !previouslyAssessed,
             LastScanAt = previouslyAssessed ? now : null,
             ScannerSetVersion = "fixture-scanner",
             SecurityPolicyVersion = "fixture-policy",
