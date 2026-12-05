@@ -203,6 +203,41 @@ containers while an earlier Nginx generation can still reach either.
 Normal switches check HTTP 200, public resource identity, and the RSA
 public parameters on both slots.
 
+#### Enrolling the host controller
+
+Provision a dedicated internal ingress bridge with a nonoverlapping
+IPv4 subnet and an explicit dynamic allocation range. Reserve the two
+General Gateway addresses outside that range. Attach the retained
+General Gateway and Nginx without recreating either, and verify that the
+attachment preserves their default routes and trusted proxy behavior.
+Record the bridge and Nginx full container identities. Automation
+continues using its existing endpoint and network.
+
+Install [`Invoke-GeneralGatewayCutover.ps1`](../tools/deployment/Invoke-GeneralGatewayCutover.ps1)
+beside the protected deployment runner and its three controller modules.
+Supply a protected `general-gateway-host.json` containing `settings`,
+the `composeAdapter` script basename and `pinnedScripts` SHA-256 entries
+for the adapter and the three modules. Replace the enrollment placeholder
+in the installed entry point with the exact JSON hash. Pin the resulting
+entry-point hash in the runner's `generalGatewayCutover` setting.
+
+The Compose adapter receives `Command`, optional `OverlayJson`,
+and `Revision`. Preserve the existing runner's Compose authority and
+tracked client lifecycle. Support the uninterpolated, unresolved
+`config` command, the exact scoped `ps` inspection, and the single
+inactive service `up` with the pinned image. Keep the ordinary Compose
+inputs unchanged. Materialize an overlay only within the protected
+workspace, and retain it while a live Compose container still refers to it.
+Do not log the rendered model or resolve environment files when cloning
+the Secondary definition.
+
+The host settings identify the Compose project, network key, actual
+network name and ID, reserved `Addresses` for `Primary` and `Secondary`,
+and `SecondaryAlias`. The nested `Edge` values identify the Nginx
+`ContainerId`, include and fence paths, `ProbePort`, `BackendPort`,
+`BootstrapGeneration`, and `PublicMcpUrl`. Use the current owned Primary
+to verify enrollment before enabling automatic staging.
+
 Use an isolated project to exercise process errors and timeouts. Verify production
 Compose inputs, a compatible source and schema, and the deployment account before
 enabling production. The automated rollback restores application images. It cannot
