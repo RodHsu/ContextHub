@@ -459,7 +459,7 @@ public sealed class FileMetadataReadTests
     [Fact]
     public async Task Unsupported_page_should_fallback_explicitly_without_claiming_pagination()
     {
-        var file = File();
+        var file = File() with { ProjectId = "P" };
         using var state = new FileMetadataReadState(Api((method, _) => method switch
         {
             nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(null),
@@ -472,6 +472,54 @@ public sealed class FileMetadataReadTests
         state.Offset.Should().Be(0);
         state.Files.Should().ContainSingle();
         state.Versions.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("project")]
+    [InlineData("offset")]
+    [InlineData("limit")]
+    [InlineData("oversized")]
+    [InlineData("legacy-project")]
+    public async Task Invalid_inventory_response_is_not_published_or_used_to_read_file_details(string mismatch)
+    {
+        const int pageSize = FileMetadataReadState.PageSize;
+        const int offset = pageSize;
+        var file = File();
+        var wrongProject = file with { ProjectId = "other-project", FileName = "synthetic-other-project.txt" };
+        var validPage = new ManagedFileMetadataPage([file], pageSize, offset, true);
+        var page = mismatch switch
+        {
+            "project" => validPage with { Items = [wrongProject] },
+            "offset" => validPage with { Offset = 0 },
+            "limit" => validPage with { Limit = pageSize + 1 },
+            "oversized" => validPage with { Items = Enumerable.Repeat(file, pageSize + 1).ToArray() },
+            "legacy-project" => null,
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch))
+        };
+        var calls = new List<string>();
+        var api = Api((method, _) => method switch
+        {
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(page),
+            nameof(IContextHubApiClient.GetManagedFilesAsync) => Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>([wrongProject]),
+            _ => throw new InvalidOperationException($"Unexpected file client method {method}.")
+        });
+        ((FileReadApiProxy)(object)api).Observe = (method, _) => calls.Add(method);
+        using var state = new FileMetadataReadState(api);
+
+        await state.LoadAsync("p", offset, refreshDlpSummary: true);
+
+        state.Error.Should().NotBeNull().And.NotContain(wrongProject.FileName).And.NotContain(wrongProject.ProjectId);
+        state.Files.Should().BeEmpty();
+        state.Selected.Should().BeNull();
+        state.LastUpdatedAt.Should().BeNull();
+        state.HasMore.Should().BeFalse();
+        state.Offset.Should().Be(offset);
+        state.PermissionDenied.Should().BeFalse();
+        state.Loading.Should().BeFalse();
+        var expected = page is null
+            ? new[] { nameof(IContextHubApiClient.GetManagedFilePageAsync), nameof(IContextHubApiClient.GetManagedFilesAsync) }
+            : new[] { nameof(IContextHubApiClient.GetManagedFilePageAsync) };
+        calls.Should().Equal(expected);
     }
 
     [Fact]
