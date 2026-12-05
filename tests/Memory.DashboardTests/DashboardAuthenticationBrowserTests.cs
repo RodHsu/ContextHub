@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
 using FluentAssertions;
 using Microsoft.Playwright;
 using static Microsoft.Playwright.Assertions;
@@ -75,9 +76,26 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
         var initialSocket = new TaskCompletionSource<IWebSocketRoute>(TaskCreationOptions.RunContinuationsAsynchronously);
         var replacementSocket = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var rejectedAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var applicationRetry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var rejectedSocketCloses = new ConcurrentQueue<Task>();
+        var rejectedNegotiations = 0;
+        var captureGraphSocket = !waitForApplicationRetry;
         var blockTransport = false;
         var transportRestored = false;
+        var testGraphUri = new Uri(fixture.BaseUri, "/graph?transportTest=extended");
+        if (waitForApplicationRetry)
+        {
+            await context.RouteAsync(url => url == testGraphUri.AbsoluteUri, async route =>
+            {
+                var response = await route.FetchAsync();
+                var original = await response.TextAsync();
+                var html = Regex.Replace(original, """<script\s+src="[^"\r\n]*blazor\.web[^"\r\n]*\.js"[^>]*>""",
+                    match => match.Value.Insert(match.Length - 1, " autostart=\"false\""));
+                html.Should().NotBe(original, "only this fixture must supply the built-in reconnect options");
+                await route.FulfillAsync(new() { Response = response, Body = html });
+            });
+        }
+
         await context.RouteAsync(IsBlazorTransport, async route =>
         {
             if (!Volatile.Read(ref blockTransport))
@@ -88,6 +106,8 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
 
             await route.AbortAsync();
             rejectedAttempt.TrySetResult();
+            if (new Uri(route.Request.Url).AbsolutePath == "/_blazor/negotiate" && Interlocked.Increment(ref rejectedNegotiations) >= 3)
+                applicationRetry.TrySetResult();
         });
         await context.RouteWebSocketAsync(IsBlazorTransport, socket =>
         {
@@ -99,7 +119,7 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
             }
 
             socket.ConnectToServer();
-            if (!initialSocket.TrySetResult(socket) && Volatile.Read(ref transportRestored))
+            if (Volatile.Read(ref captureGraphSocket) && !initialSocket.TrySetResult(socket) && Volatile.Read(ref transportRestored))
                 replacementSocket.TrySetResult();
         });
 
@@ -111,25 +131,21 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
                 Interlocked.Increment(ref loginPosts);
         };
         await OpenGraphThroughLoginAsync(page);
+        if (waitForApplicationRetry)
+        {
+            Volatile.Write(ref captureGraphSocket, true);
+            await page.GotoAsync(testGraphUri.ToString());
+            await page.EvaluateAsync("""
+                () => Blazor.start({ circuit: { reconnectionOptions: { maxRetries: 1, retryIntervalMilliseconds: 0 } } })
+                """);
+            await WaitForInteractiveShellAsync(page);
+        }
+
         var socket = await initialSocket.Task.WaitAsync(TimeSpan.FromSeconds(15));
         await page.GetByRole(AriaRole.Button, new() { Name = "全螢幕", Exact = true }).ClickAsync();
         var collapse = page.GetByRole(AriaRole.Button, new() { Name = "收合圖表", Exact = true });
         await Expect(collapse).ToBeVisibleAsync();
         var timeOrigin = await page.EvaluateAsync<double>("performance.timeOrigin");
-
-        if (waitForApplicationRetry)
-        {
-            await page.EvaluateAsync("""
-                () => {
-                    const reconnect = Blazor.reconnect.bind(Blazor);
-                    window.dashboardRecoveryAttempts = 0;
-                    Blazor.reconnect = (...args) => {
-                        window.dashboardRecoveryAttempts++;
-                        return reconnect(...args);
-                    };
-                }
-                """);
-        }
 
         var reconnectDialog = page.Locator("#components-reconnect-modal");
         Volatile.Write(ref blockTransport, true);
@@ -141,11 +157,9 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
             await rejectedAttempt.Task.WaitAsync(TimeSpan.FromSeconds(15));
             if (waitForApplicationRetry)
             {
-                // Enter the app's fallback after a real failed transport attempt without waiting for all of Blazor's built-in intervals.
-                await reconnectDialog.EvaluateAsync("""
-                    dialog => dialog.dispatchEvent(new CustomEvent('components-reconnect-state-changed', { detail: { state: 'failed' } }))
-                    """);
-                await page.WaitForFunctionAsync("() => window.dashboardRecoveryAttempts >= 2", null, new() { Timeout = 15_000 });
+                await Expect(reconnectDialog).ToHaveClassAsync(new Regex("components-reconnect-failed"), new() { Timeout = 15_000 });
+                // The real framework attempt, the immediate application attempt, and the application timer all hit the gated transport.
+                await applicationRetry.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 (await page.EvaluateAsync<double>("performance.timeOrigin")).Should().Be(timeOrigin);
             }
         }
