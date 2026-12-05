@@ -679,12 +679,7 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
         var expectation = new SkillSearchGenerationExpectation(before.GenerationId, before.ActivatedAt);
 
         using var build = environment.GetFactory().Services.CreateScope();
-        var services = build.ServiceProvider;
-        services.GetRequiredService<IRequestActorAccessor>().Current = actor;
-        var provider = new BlockingSearchEmbeddingProvider(services.GetRequiredService<IEmbeddingProvider>());
-        var rebuildingService = new SkillService(services.GetRequiredService<MemoryDbContext>(), services.GetRequiredService<IRequestActorAccessor>(),
-            provider, services.GetRequiredService<ISkillMaterializationStore>(), services.GetRequiredService<ISkillSandboxSelfTestRunner>(),
-            services.GetRequiredService<ICanonicalTagResolver>(), services.GetRequiredService<TimeProvider>());
+        var (rebuildingService, provider) = WithBlockingEmbedding(build.ServiceProvider, actor);
         var request = new SkillReindexRequest("stale-shadow", "deterministic", "1", 0m, true, true, "stale-shadow", expectation);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var rebuilding = rebuildingService.ReindexAsync(request, timeout.Token);
@@ -707,6 +702,152 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
         var generations = await originalService.ListSearchGenerationsAsync(timeout.Token);
         generations.Single(item => item.Status == SkillSearchGenerationStatus.Active).GenerationId.Should().Be(first.GenerationId);
         generations.Single(item => item.SearchProfileVersion == "stale-shadow").Status.Should().Be(SkillSearchGenerationStatus.Failed);
+    }
+
+    [DockerRequiredFact]
+    public async Task Tenant_search_generation_rebuild_and_rollback_keep_two_owners_searchable_and_isolated()
+    {
+        using var firstScope = environment.GetFactory().Services.CreateScope();
+        var actor = await CreateIndexTenantActorAsync(firstScope.ServiceProvider);
+        var firstService = firstScope.ServiceProvider.GetRequiredService<ISkillService>();
+        var first = await ImportAndPublishAsync(firstService, "first-index-owner", "First index owner", "First owner fixture", [], "first-index-owner");
+
+        using var secondScope = environment.GetFactory().Services.CreateScope();
+        await CreateIndexTenantActorAsync(secondScope.ServiceProvider, actor);
+        var secondService = secondScope.ServiceProvider.GetRequiredService<ISkillService>();
+        var second = await ImportAndPublishAsync(secondService, "second-index-owner", "Second index owner", "Second owner fixture", [], "second-index-owner");
+
+        using var otherTenantScope = environment.GetFactory().Services.CreateScope();
+        await CreateIndexTenantActorAsync(otherTenantScope.ServiceProvider);
+        var otherTenant = otherTenantScope.ServiceProvider.GetRequiredService<ISkillService>();
+        var other = await ImportAndPublishAsync(otherTenant, "other-index-tenant", "Other index tenant", "Other tenant fixture", [], "other-index-tenant");
+        var otherActive = (await otherTenant.ListSearchGenerationsAsync(CancellationToken.None))
+            .Single(item => item.Status == SkillSearchGenerationStatus.Active);
+
+        var old = await firstService.ReindexAsync(new("tenant-first", "deterministic", "1", 0m, true, true, "tenant-first"), CancellationToken.None);
+        var oldActive = (await firstService.ListSearchGenerationsAsync(CancellationToken.None)).Single(item => item.GenerationId == old.GenerationId);
+        var rebuilt = await secondService.ReindexAsync(new("tenant-second", "deterministic", "1", 0m, true, true, "tenant-second",
+            new(oldActive.GenerationId, oldActive.ActivatedAt)), CancellationToken.None);
+        await AssertServingAsync(rebuilt.GenerationId);
+        var newActive = (await secondService.ListSearchGenerationsAsync(CancellationToken.None)).Single(item => item.GenerationId == rebuilt.GenerationId);
+
+        await firstService.ActivateSearchGenerationAsync(new(old.GenerationId, "Validated shared index rollback", "tenant-rollback",
+            new(newActive.GenerationId, newActive.ActivatedAt)), CancellationToken.None);
+        await AssertServingAsync(old.GenerationId);
+        (await firstService.GetAsync(second.Skill.Id, CancellationToken.None)).Should().BeNull();
+        (await secondService.GetAsync(first.Skill.Id, CancellationToken.None)).Should().BeNull();
+        var unrelatedSearch = await SearchAsync(otherTenant, Guid.NewGuid(), [], [], "other-tenant-search");
+        unrelatedSearch.SearchGenerationId.Should().Be(otherActive.GenerationId);
+        unrelatedSearch.Candidates.Select(item => item.SkillVersionId).Should().Equal(other.Version.Id);
+
+        async Task AssertServingAsync(Guid generationId)
+        {
+            var db = firstScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var documents = await db.SkillSearchDocuments.AsNoTracking().Where(item => item.GenerationId == generationId)
+                .Select(item => item.SkillVersionId).ToArrayAsync();
+            documents.Should().BeEquivalentTo(new[] { first.Version.Id, second.Version.Id });
+            var firstSearch = await SearchAsync(firstService, Guid.NewGuid(), [], [], "first-owner-search");
+            var secondSearch = await SearchAsync(secondService, Guid.NewGuid(), [], [], "second-owner-search");
+            firstSearch.SearchGenerationId.Should().Be(generationId);
+            secondSearch.SearchGenerationId.Should().Be(generationId);
+            firstSearch.Candidates.Select(item => item.SkillVersionId).Should().Equal(first.Version.Id);
+            secondSearch.Candidates.Select(item => item.SkillVersionId).Should().Equal(second.Version.Id);
+        }
+    }
+
+    [DockerRequiredTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Conditional_rebuild_rejects_publication_or_metadata_drift_during_embedding(bool metadataOnly)
+    {
+        using var setup = environment.GetFactory().Services.CreateScope();
+        var actor = await CreateIndexTenantActorAsync(setup.ServiceProvider);
+        var originalService = setup.ServiceProvider.GetRequiredService<ISkillService>();
+        var first = await ImportAndPublishAsync(originalService, "index-current", "Current index owner", "Current discovery text", [], "index-current");
+        var active = (await originalService.ListSearchGenerationsAsync(CancellationToken.None)).Single(item => item.Status == SkillSearchGenerationStatus.Active);
+
+        using var secondScope = environment.GetFactory().Services.CreateScope();
+        await CreateIndexTenantActorAsync(secondScope.ServiceProvider, actor);
+        var secondService = secondScope.ServiceProvider.GetRequiredService<ISkillService>();
+        var pending = metadataOnly ? null : await ImportSkillFixtureAsync(secondService, "index-pending", "Pending skill", "Pending discovery text", [], "index-pending");
+
+        using var build = environment.GetFactory().Services.CreateScope();
+        var (rebuildingService, provider) = WithBlockingEmbedding(build.ServiceProvider, actor);
+        var request = new SkillReindexRequest("stale-documents", "deterministic", "1", 0m, true, true, "stale-documents",
+            new(active.GenerationId, active.ActivatedAt));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var rebuilding = rebuildingService.ReindexAsync(request, timeout.Token);
+        try
+        {
+            await provider.Entered.Task.WaitAsync(timeout.Token);
+            if (pending is null)
+            {
+                await ImportSkillFixtureAsync(originalService, "index-current", "Current index owner", "Changed discovery text", [],
+                    "index-current-updated", version: "2.0.0");
+            }
+            else
+            {
+                await secondService.PublishAsync(new(pending.Version.Id, pending.Version.ContentHash, false, "publish-pending"), timeout.Token);
+            }
+        }
+        finally
+        {
+            provider.Release.TrySetResult();
+        }
+
+        var completion = () => rebuilding;
+        var replay = () => rebuildingService.ReindexAsync(request, timeout.Token);
+        await completion.Should().ThrowAsync<SkillSearchGenerationConflictException>();
+        await replay.Should().ThrowAsync<SkillSearchGenerationConflictException>();
+        var observed = await originalService.ListSearchGenerationsAsync(timeout.Token);
+        var stillActive = observed.Single(item => item.Status == SkillSearchGenerationStatus.Active);
+        stillActive.GenerationId.Should().Be(active.GenerationId);
+        stillActive.ActivatedAt.Should().Be(active.ActivatedAt);
+        observed.Single(item => item.SearchProfileVersion == request.SearchProfileVersion).Status.Should().Be(SkillSearchGenerationStatus.Failed);
+        var firstSearch = await SearchAsync(originalService, Guid.NewGuid(), [], [], "current-owner-search");
+        firstSearch.Candidates.Select(item => item.SkillVersionId).Should().Equal(first.Version.Id);
+        if (pending is not null)
+        {
+            var secondSearch = await SearchAsync(secondService, Guid.NewGuid(), [], [], "new-owner-search");
+            secondSearch.SearchGenerationId.Should().Be(active.GenerationId);
+            secondSearch.Candidates.Select(item => item.SkillVersionId).Should().Equal(pending.Version.Id);
+        }
+    }
+
+    [DockerRequiredFact]
+    public async Task Publish_that_overlaps_index_switch_writes_the_new_serving_generation()
+    {
+        using var setup = environment.GetFactory().Services.CreateScope();
+        var actor = await CreateIndexTenantActorAsync(setup.ServiceProvider);
+        var service = setup.ServiceProvider.GetRequiredService<ISkillService>();
+        var previous = await service.ReindexAsync(new("before-publish", "deterministic", "1", 0m, true, true, "before-publish"), CancellationToken.None);
+        var active = (await service.ListSearchGenerationsAsync(CancellationToken.None)).Single(item => item.GenerationId == previous.GenerationId);
+        var draft = await ImportSkillFixtureAsync(service, "publishing-index", "Publishing index", "Publish overlapping switch", [], "publishing-index");
+        using var publishingScope = environment.GetFactory().Services.CreateScope();
+        var (publisher, provider) = WithBlockingEmbedding(publishingScope.ServiceProvider, actor);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var publish = publisher.PublishAsync(new(draft.Version.Id, draft.Version.ContentHash, false, "overlapping-publish"), timeout.Token);
+        SkillReindexResult rebuilt;
+        try
+        {
+            await provider.Entered.Task.WaitAsync(timeout.Token);
+            rebuilt = await service.ReindexAsync(new("during-publish", "deterministic", "1", 0m, true, true, "during-publish",
+                new(active.GenerationId, active.ActivatedAt)), timeout.Token);
+            rebuilt.IndexedVersionCount.Should().Be(0);
+        }
+        finally
+        {
+            provider.Release.TrySetResult();
+        }
+        (await publish).Status.Should().Be(SkillLifecycleStatus.Published);
+
+        var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var documentGenerations = await db.SkillSearchDocuments.AsNoTracking().Where(item => item.SkillVersionId == draft.Version.Id)
+            .Select(item => item.GenerationId).ToArrayAsync(timeout.Token);
+        documentGenerations.Should().Equal(rebuilt.GenerationId);
+        var search = await SearchAsync(service, Guid.NewGuid(), [], [], "overlapping-publish-search");
+        search.SearchGenerationId.Should().Be(rebuilt.GenerationId);
+        search.Candidates.Select(item => item.SkillVersionId).Should().Equal(draft.Version.Id);
     }
 
     [DockerRequiredFact]
@@ -937,6 +1078,17 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
         string version = "1.0.0",
         IReadOnlyList<string>? requiredCapabilities = null)
     {
+        var imported = await ImportSkillFixtureAsync(service, stableKey, name, description, dependencies, unique, version, requiredCapabilities);
+        await service.PublishAsync(new(imported.Version.Id, imported.Version.ContentHash, false, $"publish-{unique}-{Guid.NewGuid():N}"), CancellationToken.None);
+        var current = await service.GetAsync(imported.Skill.Id, CancellationToken.None);
+        return imported with { Skill = current!, Version = current!.Versions.Single(x => x.Id == imported.Version.Id) };
+    }
+
+    private static Task<SkillImportResult> ImportSkillFixtureAsync(
+        ISkillService service, string stableKey, string name, string description,
+        IReadOnlyList<SkillDependencyInput> dependencies, string unique, string version = "1.0.0",
+        IReadOnlyList<string>? requiredCapabilities = null)
+    {
         var markdown = $"---\nname: {name}\ndescription: {description}\n---\n# {name}\nUse bounded evidence.";
         var preview = new SkillImportPreviewRequest(
             stableKey, name, description, $"Use when {description.ToLowerInvariant()}", version,
@@ -944,10 +1096,7 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
             SkillSourceKind.Repository, $"https://example.test/{unique}", "commit-1", "MIT", ["incident", "log", "analysis"], [], ["tests"],
             RequiredCapabilities: requiredCapabilities,
             Dependencies: dependencies, TrustLevel: SkillTrustLevel.SourceVerified);
-        var imported = await service.ImportAsync(new(preview, $"import-{unique}-{Guid.NewGuid():N}"), CancellationToken.None);
-        await service.PublishAsync(new(imported.Version.Id, imported.Version.ContentHash, false, $"publish-{unique}-{Guid.NewGuid():N}"), CancellationToken.None);
-        var current = await service.GetAsync(imported.Skill.Id, CancellationToken.None);
-        return imported with { Skill = current!, Version = current!.Versions.Single(x => x.Id == imported.Version.Id) };
+        return service.ImportAsync(new(preview, $"import-{unique}-{Guid.NewGuid():N}"), CancellationToken.None);
     }
 
     private static SkillTelemetryEvent Telemetry(
@@ -994,6 +1143,59 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
     }
 
     private static SkillSearchGenerationExpectation Expect(SkillSearchGeneration generation) => new(generation.Id, generation.ActivatedAt);
+
+    private static async Task<ContextHubRequestActor> CreateIndexTenantActorAsync(
+        IServiceProvider services, ContextHubRequestActor? existingTenant = null)
+    {
+        UseBootstrapActor(services);
+        var accessor = services.GetRequiredService<IRequestActorAccessor>();
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var now = DateTimeOffset.UtcNow;
+        var tenantId = existingTenant?.TenantId ?? Guid.NewGuid();
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        if (existingTenant is null)
+        {
+            db.Tenants.Add(new Tenant
+            {
+                Id = tenantId,
+                Slug = $"skills-index-{suffix}",
+                DisplayName = "Skills index fixture",
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+        }
+
+        var owner = new TenantUser
+        {
+            TenantId = tenantId,
+            Username = $"skills-owner-{suffix}",
+            DisplayName = "Index fixture owner",
+            Role = existingTenant is null ? TenantUserRole.Admin : TenantUserRole.Member,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.TenantUsers.Add(owner);
+        await db.SaveChangesAsync();
+        return accessor.Current = accessor.Current with
+        {
+            TenantId = tenantId,
+            UserId = owner.Id,
+            Username = owner.Username,
+            Role = owner.Role
+        };
+    }
+
+    private static (SkillService Service, BlockingSearchEmbeddingProvider Provider) WithBlockingEmbedding(
+        IServiceProvider services, ContextHubRequestActor actor)
+    {
+        var accessor = services.GetRequiredService<IRequestActorAccessor>();
+        accessor.Current = actor;
+        var provider = new BlockingSearchEmbeddingProvider(services.GetRequiredService<IEmbeddingProvider>());
+        var service = new SkillService(services.GetRequiredService<MemoryDbContext>(), accessor, provider,
+            services.GetRequiredService<ISkillMaterializationStore>(), services.GetRequiredService<ISkillSandboxSelfTestRunner>(),
+            services.GetRequiredService<ICanonicalTagResolver>(), services.GetRequiredService<TimeProvider>());
+        return (service, provider);
+    }
 
     private sealed class BlockingSearchEmbeddingProvider(IEmbeddingProvider inner) : IEmbeddingProvider
     {
