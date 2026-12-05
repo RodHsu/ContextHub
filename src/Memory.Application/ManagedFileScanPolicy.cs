@@ -19,6 +19,10 @@ public sealed class ManagedFileScanPolicyOptions
         => !string.IsNullOrWhiteSpace(value) && value.Length <= 100 && value == value.Trim() && !value.Any(char.IsControl);
 }
 
+public sealed record ManagedFileScanPolicyCursor(Guid UpperBound, Guid After);
+
+public sealed record ManagedFileScanPolicyBatchResult(int Marked, ManagedFileScanPolicyCursor? Continuation);
+
 public sealed class ManagedFileScanPolicyReconciler(
     IApplicationDbContext dbContext,
     IClock clock,
@@ -28,9 +32,13 @@ public sealed class ManagedFileScanPolicyReconciler(
     public const string AuditReason = "CurrentAssessmentRequired";
 
     public async Task<int> RunAsync(CancellationToken cancellationToken)
+        => (await RunBatchAsync(null, cancellationToken)).Marked;
+
+    public async Task<ManagedFileScanPolicyBatchResult> RunBatchAsync(
+        ManagedFileScanPolicyCursor? cursor, CancellationToken cancellationToken)
     {
         var policy = options.Value;
-        if (!policy.Enabled) return 0;
+        if (!policy.Enabled) return new(0, null);
         if (!policy.IsValid()) throw new InvalidOperationException("The managed file scan policy is incomplete.");
 
         var stale = dbContext.FileVersions.Where(version =>
@@ -39,27 +47,31 @@ public sealed class ManagedFileScanPolicyReconciler(
             version.FileAsset!.State != FileAssetState.LogicalDeleted &&
             (version.ScannerSetVersion != policy.ScannerSetVersion || version.SecurityPolicyVersion != policy.SecurityPolicyVersion));
         var staleIds = stale.Select(version => version.Id);
-        var upper = await staleIds.OrderByDescending(id => id).Select(id => (Guid?)id).FirstOrDefaultAsync(cancellationToken);
-        if (upper is not Guid lastId) return 0;
+        var upper = cursor?.UpperBound ??
+            await staleIds.OrderByDescending(id => id).Select(id => (Guid?)id).FirstOrDefaultAsync(cancellationToken);
+        if (upper is not Guid upperBound) return new(0, null);
 
-        var candidates = staleIds.Where(id => id.CompareTo(lastId) <= 0);
-        Guid? cursor = null;
-        var marked = 0;
-        while (marked < policy.BatchSize)
+        var candidates = staleIds.Where(id => id.CompareTo(upperBound) <= 0);
+        if (cursor is not null)
         {
-            var remaining = cursor is Guid after ? candidates.Where(id => id.CompareTo(after) > 0) : candidates;
-            var page = await remaining.OrderBy(id => id).Take(policy.BatchSize).ToArrayAsync(cancellationToken);
-            foreach (var id in page)
-            {
-                marked += await MarkAsync(id);
-                if (marked == policy.BatchSize) return marked;
-            }
-
-            if (page.Length < policy.BatchSize) break;
-            cursor = page[^1];
+            var after = cursor.After;
+            candidates = candidates.Where(id => id.CompareTo(after) > 0);
         }
 
-        return marked;
+        var candidateLimit = 2 * policy.BatchSize;
+        var page = await candidates.OrderBy(id => id).Take(candidateLimit).ToArrayAsync(cancellationToken);
+        var marked = 0;
+        var examined = 0;
+        while (examined < page.Length && marked < policy.BatchSize)
+        {
+            marked += await MarkAsync(page[examined]);
+            examined++;
+        }
+
+        if (examined == 0) return new(0, null);
+        var lastExamined = page[examined - 1];
+        var reachedEnd = lastExamined == upperBound || (examined == page.Length && page.Length < candidateLimit);
+        return new(marked, reachedEnd ? null : new(upperBound, lastExamined));
 
         Task<int> MarkAsync(Guid id)
             => dbContext.ExecuteInTransactionAsync(async ct =>

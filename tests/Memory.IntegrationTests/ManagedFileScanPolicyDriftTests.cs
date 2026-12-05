@@ -212,6 +212,64 @@ public sealed class ManagedFileScanPolicyDriftTests(ContainerTestEnvironment env
         var afterRescan = await db.FileRepresentations.AsNoTracking().SingleAsync(row => row.Id == derived.Id, ct);
         afterRescan.InvalidatedAt.Should().NotBeNull();
 
+        await AssertBoundedSweepAsync();
+
+        async Task AssertBoundedSweepAsync()
+        {
+            var ids = Enumerable.Range(1, 3).Select(index =>
+                Seed($"backlog-{index}.txt", 1, FileVersionLifecycle.Ready, FileClassification.Normal, oldScanner, oldPolicy).Id).ToArray();
+            await db.SaveChangesAsync(ct);
+            var ordered = await db.FileVersions.AsNoTracking().Where(version => ids.Contains(version.Id))
+                .OrderBy(version => version.Id).Select(version => version.Id).ToArrayAsync(ct);
+
+            Guid lateId;
+            using (var lockScope = factory.Services.CreateScope())
+            {
+                var lockDb = lockScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+                await using var held = await lockDb.Database.BeginTransactionAsync(ct);
+                await lockDb.AcquireTransactionLockAsync($"file-security:{ordered[0]}", ct);
+                await lockDb.AcquireTransactionLockAsync($"file-security:{ordered[1]}", ct);
+
+                var first = await RunBatchAsync(null);
+                first.Should().Be(new ManagedFileScanPolicyBatchResult(0, new(ordered[2], ordered[1])));
+                (await ReadMarkedAsync(ids)).Should().BeEmpty();
+
+                lateId = Seed("late-sweep.txt", 1, FileVersionLifecycle.Ready, FileClassification.Normal, oldScanner, oldPolicy,
+                    id: new Guid("ffffffff-ffff-ffff-ffff-ffffffffffff")).Id;
+                await db.SaveChangesAsync(ct);
+                var second = await RunBatchAsync(first.Continuation);
+                second.Should().Be(new ManagedFileScanPolicyBatchResult(1, null));
+                (await ReadMarkedAsync([.. ids, lateId])).Should().Equal(ordered[2]);
+            }
+
+            Guid[] allIds = [.. ids, lateId];
+            var resumed = await RunBatchAsync(null);
+            resumed.Should().Be(new ManagedFileScanPolicyBatchResult(1, new(lateId, ordered[0])));
+            var next = await RunBatchAsync(resumed.Continuation);
+            next.Should().Be(new ManagedFileScanPolicyBatchResult(1, new(lateId, ordered[1])));
+            (await RunBatchAsync(next.Continuation)).Should().Be(new ManagedFileScanPolicyBatchResult(1, null));
+            (await ReadMarkedAsync(allIds)).Should().BeEquivalentTo(allIds);
+
+            var audited = await db.FileAccessEvents.AsNoTracking()
+                .Where(row => row.FileVersionId.HasValue && allIds.Contains(row.FileVersionId.Value) &&
+                    row.Purpose == ManagedFileScanPolicyReconciler.AuditPurpose)
+                .Select(row => row.FileVersionId!.Value).ToArrayAsync(ct);
+            audited.Should().BeEquivalentTo(allIds);
+        }
+
+        Task<Guid[]> ReadMarkedAsync(Guid[] ids)
+            => db.FileVersions.AsNoTracking().Where(version => ids.Contains(version.Id) && version.NeedsRescan)
+                .Select(version => version.Id).ToArrayAsync(ct);
+
+        async Task<ManagedFileScanPolicyBatchResult> RunBatchAsync(ManagedFileScanPolicyCursor? cursor)
+        {
+            using var workerScope = factory.Services.CreateScope();
+            var worker = workerScope.ServiceProvider;
+            var reconciler = new ManagedFileScanPolicyReconciler(worker.GetRequiredService<MemoryDbContext>(),
+                worker.GetRequiredService<IClock>(), Options.Create(policyOptions));
+            return await reconciler.RunBatchAsync(cursor, ct);
+        }
+
         async Task<int> RunAsync(IOptions<ManagedFileScanPolicyOptions> options)
         {
             using var workerScope = factory.Services.CreateScope();
@@ -222,7 +280,7 @@ public sealed class ManagedFileScanPolicyDriftTests(ContainerTestEnvironment env
         }
 
         FileVersion Seed(string name, int number, FileVersionLifecycle lifecycle, FileClassification classification,
-            string scannerVersion, string policyVersion, FileAsset? existingAsset = null)
+            string scannerVersion, string policyVersion, FileAsset? existingAsset = null, Guid? id = null)
         {
             var asset = existingAsset ?? new FileAsset
             {
@@ -240,6 +298,7 @@ public sealed class ManagedFileScanPolicyDriftTests(ContainerTestEnvironment env
             var ready = lifecycle == FileVersionLifecycle.Ready;
             var version = new FileVersion
             {
+                Id = id ?? Guid.NewGuid(),
                 FileAsset = asset,
                 FileAssetId = asset.Id,
                 ManagedObjectId = storage.Id,
