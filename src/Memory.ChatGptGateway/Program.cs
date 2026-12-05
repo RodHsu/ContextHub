@@ -286,25 +286,7 @@ app.Use(async (context, next) =>
     await next();
 });
 app.UseExceptionHandler();
-app.Use(async (context, next) =>
-{
-    try
-    {
-        await next();
-    }
-    catch (UnauthorizedAccessException ex) when (!context.Response.HasStarted)
-    {
-        context.Response.Clear();
-        context.Response.StatusCode = StatusCodes.Status403Forbidden;
-        await Results.Problem("Forbidden", ex.Message, StatusCodes.Status403Forbidden).ExecuteAsync(context);
-    }
-    catch (InvalidOperationException ex) when (!context.Response.HasStarted)
-    {
-        context.Response.Clear();
-        context.Response.StatusCode = StatusCodes.Status400BadRequest;
-        await Results.Problem("Invalid request", ex.Message, StatusCodes.Status400BadRequest).ExecuteAsync(context);
-    }
-});
+app.UseMiddleware<GatewayRequestFailureMiddleware>();
 app.Use(CloudflareCacheHeaders.ApplyNoStorePolicyAsync);
 app.Use(async (context, next) =>
 {

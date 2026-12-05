@@ -162,6 +162,31 @@ try {
     }
 
     foreach ($example in @(
+        @{ Kind = 'Timeout'; Capture = { throw [TimeoutException]::new('synthetic capture detail') } },
+        @{ Kind = 'ComposeConfigurationDrift'; Capture = { throw 'Compose settings changed while candidate images were built.' } },
+        @{ Kind = 'GatewayObservationMismatch'; Capture = { throw 'General Gateway changed during capture.' } },
+        @{ Kind = 'InvalidCaptureRecord'; Capture = { 'synthetic capture detail'; @{ Version = 'old' } } },
+        @{ Kind = 'Error'; Capture = { throw 'synthetic capture detail' } }
+    )) {
+        $test = Get-TestTarget (Join-Path $fixtureRoot "capture-$($example.Kind).json")
+        $callbacks = $test.Callbacks
+        Write-TargetDeploymentState $callbacks.StatePath (Get-TargetDeploymentStateTemplate `
+                -TargetRevision 'prior-target' -Outcome 'Applied' -LastGood @{ Version = 'old' })
+        $callbacks.Capture = $example.Capture
+
+        $result = Invoke-TargetDeploymentTransaction @callbacks
+        Assert-Equal -Actual $result.Status -Expected 'Rejected' -Case 'capture failure rejects'
+        Assert-Equal -Actual $result.Stage -Expected 'Capture' -Case 'capture failure reports stage'
+        Assert-Equal -Actual $result.FailureKind -Expected $example.Kind -Case 'capture failure reports fixed classification'
+        Assert-Equal -Actual ($result | ConvertTo-Json -Compress).Contains('synthetic capture detail') -Expected $false -Case 'receipt omits capture detail'
+        $state = Get-TargetDeploymentState $callbacks.StatePath
+        Assert-Equal -Actual $state.pending -Expected $null -Case 'capture failure leaves no apply pending'
+        Assert-Equal -Actual $state.lastGood.Version -Expected 'old' -Case 'capture failure keeps last good'
+        Assert-TestCallbackOrder $test.Fixture 'Get:prior-target,Build:target-one'
+        Assert-Equal -Actual (Invoke-TargetDeploymentTransaction @callbacks).Status -Expected 'NoChange' -Case 'capture failure consumes target'
+    }
+
+    foreach ($example in @(
         @{ Failure = 'Apply'; Kind = 'Error'; Stage = 'Apply'; Events = 'Get:prior-target,Build:target-one,Capture:new,Verify:old,Apply:new,Apply:old,Verify:old' },
         @{ Failure = 'ApplyTimeout'; Kind = 'Timeout'; Stage = 'Apply'; Events = 'Get:prior-target,Build:target-one,Capture:new,Verify:old,Apply:new,Apply:old,Verify:old' },
         @{ Failure = 'Timeout'; Kind = 'Timeout'; Stage = 'Verify'; Events = 'Get:prior-target,Build:target-one,Capture:new,Verify:old,Apply:new,Verify:new,Apply:old,Verify:old' }
