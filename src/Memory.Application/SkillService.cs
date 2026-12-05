@@ -1491,47 +1491,48 @@ public sealed class SkillService(
             throw new InvalidOperationException("Skill search threshold must be between zero and one.");
         }
 
-        var actor = actorAccessor.Current;
-        if (request.ExpectedActive is not null)
+        var tenantId = actorAccessor.Current.TenantId;
+        var expectedActive = request.ExpectedActive;
+        if (expectedActive is not null)
         {
-            ValidateSearchGenerationExpectation(request.ExpectedActive);
+            ValidateSearchGenerationExpectation(expectedActive);
             if (!request.Activate) throw new ArgumentException("Conditional reindex must activate the completed generation.", nameof(request));
-
-            var reservation = await dbContext.ExecuteInTransactionAsync<(SkillSearchGeneration Generation, SkillReindexResult? Replay)>(async ct =>
-            {
-                await dbContext.AcquireTransactionLockAsync(SearchGenerationActivationLock(actor.TenantId), ct);
-                var generations = await dbContext.SkillSearchGenerations.AsNoTracking()
-                    .Where(item => item.TenantId == actor.TenantId).ToListAsync(ct);
-                foreach (var candidate in generations)
-                {
-                    using var benchmark = ReadReindexBenchmark(candidate.BenchmarkJson);
-                    if (!benchmark.RootElement.TryGetProperty("idempotencyKey", out var key) || key.GetString() != request.IdempotencyKey) continue;
-                    if (!benchmark.RootElement.TryGetProperty("conditionalRequest", out var previous) ||
-                        previous.Deserialize<SkillReindexRequest>(JsonOptions) != request ||
-                        benchmark.RootElement.TryGetProperty("activationConflict", out _))
-                        throw new SkillSearchGenerationConflictException();
-
-                    var indexed = await dbContext.SkillSearchDocuments.CountAsync(item => item.GenerationId == candidate.Id, ct);
-                    return (candidate, new SkillReindexResult(candidate.Id, candidate.Status, indexed,
-                        candidate.BenchmarkJson, candidate.Status == SkillSearchGenerationStatus.Active, true));
-                }
-
-                var active = generations.SingleOrDefault(item => item.Status == SkillSearchGenerationStatus.Active);
-                EnsureExpectedSearchGeneration(request.ExpectedActive, active);
-                return (await CreateBuildingGenerationAsync(request, ct), null);
-            }, cancellationToken);
-            return reservation.Replay ?? await BuildGenerationAsync(request, reservation.Generation, cancellationToken);
         }
 
-        var existing = (await dbContext.SkillSearchGenerations.Where(item => item.TenantId == actor.TenantId).ToListAsync(cancellationToken))
-            .SingleOrDefault(item => item.BenchmarkJson.Contains(request.IdempotencyKey, StringComparison.Ordinal));
-        if (existing is not null)
+        var reservation = await dbContext.ExecuteInTransactionAsync<(SkillSearchGeneration Generation, SkillReindexResult? Replay)>(async ct =>
         {
-            var count = await dbContext.SkillSearchDocuments.CountAsync(item => item.GenerationId == existing.Id, cancellationToken);
-            return new(existing.Id, existing.Status, count, existing.BenchmarkJson, existing.Status == SkillSearchGenerationStatus.Active, true);
-        }
+            await dbContext.AcquireTransactionLockAsync(SearchGenerationActivationLock(tenantId), ct);
+            var generations = await dbContext.SkillSearchGenerations.AsNoTracking()
+                .Where(item => item.TenantId == tenantId).ToListAsync(ct);
+            SkillSearchGeneration? existing = null;
+            foreach (var candidate in generations)
+            {
+                using var benchmark = ReadReindexBenchmark(candidate.BenchmarkJson);
+                var receipt = benchmark.RootElement;
+                if (!receipt.TryGetProperty("idempotencyKey", out var key) || key.GetString() != request.IdempotencyKey) continue;
 
-        return await BuildGenerationAsync(request, await CreateBuildingGenerationAsync(request, cancellationToken), cancellationToken);
+                var wasConditional = receipt.TryGetProperty("conditionalRequest", out var previous) && previous.ValueKind != JsonValueKind.Null;
+                if (existing is not null || wasConditional != (expectedActive is not null) ||
+                    (wasConditional && (previous.ValueKind != JsonValueKind.Object ||
+                        previous.Deserialize<SkillReindexRequest>(JsonOptions) != request ||
+                        receipt.TryGetProperty("activationConflict", out _))))
+                    throw new SkillSearchGenerationConflictException();
+
+                existing = candidate;
+            }
+
+            if (existing is not null)
+            {
+                var count = await dbContext.SkillSearchDocuments.CountAsync(item => item.GenerationId == existing.Id, ct);
+                return (existing, new(existing.Id, existing.Status, count, existing.BenchmarkJson,
+                    existing.Status == SkillSearchGenerationStatus.Active, true));
+            }
+
+            var active = generations.SingleOrDefault(item => item.Status == SkillSearchGenerationStatus.Active);
+            EnsureExpectedSearchGeneration(expectedActive, active);
+            return (await CreateBuildingGenerationAsync(request, tenantId, ct), null);
+        }, cancellationToken);
+        return reservation.Replay ?? await BuildGenerationAsync(request, reservation.Generation, cancellationToken);
     }
 
     public async Task<IReadOnlyList<SkillSearchGenerationResult>> ListSearchGenerationsAsync(CancellationToken cancellationToken)
@@ -2269,12 +2270,13 @@ public sealed class SkillService(
         return generation;
     }
 
-    private async Task<SkillSearchGeneration> CreateBuildingGenerationAsync(SkillReindexRequest request, CancellationToken cancellationToken)
+    private async Task<SkillSearchGeneration> CreateBuildingGenerationAsync(SkillReindexRequest request, Guid? tenantId,
+        CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
         var generation = new SkillSearchGeneration
         {
-            TenantId = actorAccessor.Current.TenantId,
+            TenantId = tenantId,
             SearchProfileVersion = request.SearchProfileVersion.Trim(),
             EmbeddingModelId = request.EmbeddingModelId.Trim(),
             EmbeddingModelVersion = request.EmbeddingModelVersion.Trim(),
