@@ -34,6 +34,7 @@ public sealed class ArrivalRequestClassificationTests
     [InlineData("POST", "/api/discussions/threads", "discussion-write")]
     [InlineData("GET", "/api/security/tenants", "security-read")]
     [InlineData("POST", "/api/agent-executions/prepare", "agent-write")]
+    [InlineData("POST", "/api/transfers/{sessionId:guid}/cancel", "other-api-write")]
     [InlineData("POST", "/api/projects/information/{projectId}", "unknown")]
     [InlineData("GET", "/api/projects/information/SECRET_PROJECT", "unknown")]
     [InlineData("GET", "/api/memories/search?query=SECRET_QUERY", "unknown")]

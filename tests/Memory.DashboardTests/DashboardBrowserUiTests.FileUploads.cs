@@ -157,9 +157,134 @@ public sealed partial class DashboardBrowserUiTests
         Assert.Equal("7", posted[^1].Headers["x-upload-revision"]);
     }
 
-    private static Task ReplyAsync(IRoute route, object payload) => route.FulfillAsync(new()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(202)]
+    [InlineData(409)]
+    public async Task File_Upload_Cancel_Should_Retry_The_Same_Ticket_Or_Recover_A_Completed_Upload(int firstCancelStatus)
     {
-        Status = 200,
+        const string projectId = "dashboard-test";
+        const string ticket = "opaque-cancellation-fixture";
+        const string fileName = "取消上傳驗證.txt";
+        const string purpose = "驗證上傳取消";
+        var content = "managed upload cancellation fixture"u8.ToArray();
+        var posted = new List<ObservedUploadRequest>();
+        var firstCancelSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sendFirstCancelResponse = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelRequests = 0;
+
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new("file-upload-cancel", 1366, 768));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/files?fileUploadFixture=true");
+        var origin = new Uri(page.Url).GetLeftPart(UriPartial.Authority);
+        await page.RouteAsync($"{origin}/files/uploads/**", async route =>
+        {
+            var request = route.Request;
+            var path = new Uri(request.Url).AbsolutePath;
+            posted.Add(new(path, request.Method, request.Headers, request.PostDataBuffer));
+
+            switch (path)
+            {
+                case "/files/uploads/admit":
+                    await ReplyAsync(route, new
+                    {
+                        outcome = "UploadRequired",
+                        ticket,
+                        chunkBytes = 64 * 1024,
+                        maxBytesPerSecond = 32 * 1024 * 1024,
+                        revision = 4
+                    });
+                    break;
+                case "/files/uploads/chunks/0":
+                    await route.AbortAsync();
+                    break;
+                case "/files/uploads/cancel":
+                    if (++cancelRequests == 1)
+                    {
+                        firstCancelSeen.SetResult();
+                        await sendFirstCancelResponse.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                        if (firstCancelStatus == 0)
+                            await route.AbortAsync();
+                        else
+                            await ReplyAsync(route, new { state = "Revoked" }, firstCancelStatus);
+                    }
+                    else
+                        await ReplyAsync(route, new { state = "Revoked" });
+                    break;
+                case "/files/uploads/status":
+                    await ReplyAsync(route, new { state = "Completed", revision = 6, usedBytes = content.Length, totalBytes = content.Length });
+                    break;
+                case "/files/uploads/complete":
+                    await ReplyAsync(route, new { outcome = "Created" });
+                    break;
+                default:
+                    await route.FulfillAsync(new() { Status = 404 });
+                    break;
+            }
+        });
+
+        await page.Locator(".dashboard-scope-bar select").SelectOptionAsync(projectId);
+        var form = page.Locator("#managed-file-upload");
+        var input = form.Locator("input[name=UploadFile]");
+        var purposeInput = form.Locator("input[name=Purpose]");
+        var start = form.GetByRole(AriaRole.Button, new() { Name = "開始上傳", Exact = true });
+        var resume = form.GetByRole(AriaRole.Button, new() { Name = "繼續上傳", Exact = true });
+        var cancel = form.GetByRole(AriaRole.Button, new() { Name = "取消上傳", Exact = true });
+        var status = form.GetByRole(AriaRole.Status);
+        await input.SetInputFilesAsync(new FilePayload { Name = fileName, MimeType = "text/plain", Buffer = content });
+        await purposeInput.FillAsync(purpose);
+        await start.ClickAsync();
+        await Expect(cancel).ToBeVisibleAsync();
+        await cancel.ClickAsync();
+        try
+        {
+            await firstCancelSeen.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Expect(status).ToContainTextAsync("正在取消上傳");
+            await Expect(form.Locator("[data-upload-pause]")).ToBeHiddenAsync();
+            await Expect(start).ToBeDisabledAsync();
+        }
+        finally
+        {
+            sendFirstCancelResponse.TrySetResult();
+        }
+
+        var isCompleted = firstCancelStatus == 409;
+        await Expect(status).ToContainTextAsync(isCompleted ? "請選擇「繼續上傳」" : "尚未確認是否已取消");
+        Assert.Equal(fileName, await input.EvaluateAsync<string>("element => element.files[0]?.name"));
+        await Expect(purposeInput).ToHaveValueAsync(purpose);
+        await Expect(start).ToBeDisabledAsync();
+        if (isCompleted)
+        {
+            await resume.ClickAsync();
+            await Expect(status).ToHaveAttributeAsync("data-upload-outcome", "Created");
+        }
+        else
+        {
+            await cancel.ClickAsync();
+            await Expect(status).ToHaveTextAsync("已取消上傳。");
+            await Expect(start).ToBeEnabledAsync();
+            await Expect(input).ToHaveValueAsync("");
+            await Expect(purposeInput).ToHaveValueAsync("");
+        }
+
+        string[] expectedPaths = isCompleted
+            ? ["/files/uploads/admit", "/files/uploads/chunks/0", "/files/uploads/cancel", "/files/uploads/status", "/files/uploads/complete"]
+            : ["/files/uploads/admit", "/files/uploads/chunks/0", "/files/uploads/cancel", "/files/uploads/cancel"];
+        Assert.Equal(expectedPaths, posted.Select(request => request.Path));
+        foreach (var request in posted.Where(request => request.Path == "/files/uploads/cancel"))
+        {
+            Assert.Equal("POST", request.Method);
+            Assert.Equal(ticket, request.Headers["x-upload-ticket"]);
+            Assert.Equal(posted[0].Headers["requestverificationtoken"], request.Headers["requestverificationtoken"]);
+            Assert.False(request.Headers.ContainsKey("x-contexthub-capability"));
+            Assert.False(request.Headers.ContainsKey("x-upload-revision"));
+        }
+    }
+
+    private static Task ReplyAsync(IRoute route, object payload, int status = 200) => route.FulfillAsync(new()
+    {
+        Status = status,
         ContentType = "application/json",
         Body = JsonSerializer.Serialize(payload)
     });

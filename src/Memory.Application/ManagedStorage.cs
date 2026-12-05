@@ -112,6 +112,9 @@ public sealed class ManagedUploadInitializationConsumedException : InvalidOperat
 public sealed class ManagedUploadQuotaExceededException()
     : InvalidOperationException("The active upload quota has been reached.");
 
+public sealed class ManagedUploadAlreadyCompletedException()
+    : InvalidOperationException("Managed upload is already complete.");
+
 public sealed record ManagedRangeReadRequest(
     Guid SessionId,
     string Capability,
@@ -171,6 +174,7 @@ public interface IManagedTransferService
     Task<ManagedUploadStatusResult> GetUploadStatusAsync(ManagedUploadStatusRequest request, CancellationToken cancellationToken);
     Task<ManagedTransferMutationResult> UploadChunkAsync(ManagedChunkWriteRequest request, CancellationToken cancellationToken);
     Task<ManagedTransferMutationResult> CompleteUploadAsync(Guid sessionId, string capability, long expectedRevision, string requestId, CancellationToken cancellationToken);
+    Task CancelUploadAsync(Guid sessionId, string capability, CancellationToken cancellationToken);
     Task<long> CopyRangeAsync(ManagedRangeReadRequest request, Stream destination, CancellationToken cancellationToken);
     Task RevokeAsync(Guid sessionId, CancellationToken cancellationToken);
     Task RewrapObjectKeyAsync(Guid objectId, CancellationToken cancellationToken);
@@ -701,6 +705,23 @@ public sealed class ManagedTransferService(
         }, cancellationToken);
     }
 
+    public Task CancelUploadAsync(Guid sessionId, string capability, CancellationToken cancellationToken)
+        => dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await dbContext.AcquireTransactionLockAsync(SessionLockKey(sessionId), ct);
+            var session = await LoadSessionAsync(sessionId, capability, ManagedTransferOperation.Upload, null,
+                ct, track: false, includeChunks: false, forUploadCancellation: true);
+            if (session.State == ManagedTransferSessionState.Revoked) return true;
+            if (session.State == ManagedTransferSessionState.Completed) throw new ManagedUploadAlreadyCompletedException();
+
+            var writable = await LoadWritableUploadAsync(session, ct);
+            writable.State = ManagedTransferSessionState.Revoked;
+            writable.Revision++;
+            writable.UpdatedAt = clock.UtcNow;
+            await dbContext.SaveChangesAsync(ct);
+            return true;
+        }, cancellationToken);
+
     public Task RewrapObjectKeyAsync(Guid objectId, CancellationToken cancellationToken)
     {
         var actor = actorAccessor.Current;
@@ -729,12 +750,16 @@ public sealed class ManagedTransferService(
     }
 
     private async Task<ManagedTransferSession> LoadSessionAsync(Guid id, string capability, ManagedTransferOperation operation,
-        long? expectedRevision, CancellationToken cancellationToken, int? onlyChunkIndex = null, bool track = true, bool includeChunks = true)
+        long? expectedRevision, CancellationToken cancellationToken, int? onlyChunkIndex = null, bool track = true, bool includeChunks = true,
+        bool forUploadCancellation = false)
     {
         var actor = actorAccessor.Current;
         ActorAuthorization.EnsureScopeAllowed(actor, operation == ManagedTransferOperation.Upload ? SecurityScopes.MemoryWrite : SecurityScopes.MemoryRead);
         var sessions = track ? dbContext.ManagedTransferSessions : dbContext.ManagedTransferSessions.AsNoTracking();
-        var scoped = Scope(sessions, actor).Include(x => x.ManagedObject);
+        var ownerScoped = forUploadCancellation
+            ? sessions.Where(x => x.TenantId == actor.TenantId && x.OwnerUserId == actor.UserId)
+            : Scope(sessions, actor);
+        var scoped = ownerScoped.Include(x => x.ManagedObject);
         var query = includeChunks
             ? scoped.ThenInclude(x => x!.Chunks.Where(chunk => onlyChunkIndex == null || chunk.ChunkIndex == onlyChunkIndex))
             : (IQueryable<ManagedTransferSession>)scoped;
@@ -743,9 +768,10 @@ public sealed class ManagedTransferService(
             ?? throw new UnauthorizedAccessException("Transfer capability is invalid.");
         ActorAuthorization.EnsureProjectAllowed(actor, session.ProjectId, operation == ManagedTransferOperation.Upload);
         var mayReplayUpload = operation == ManagedTransferOperation.Upload && !expectedRevision.HasValue;
+        var replayable = mayReplayUpload && (session.State == ManagedTransferSessionState.Completed ||
+            (forUploadCancellation && session.State == ManagedTransferSessionState.Revoked));
         if (session.Operation != operation || session.ExpiresAt <= clock.UtcNow ||
-            (session.State != ManagedTransferSessionState.Active &&
-             !(mayReplayUpload && session.State == ManagedTransferSessionState.Completed)))
+            (session.State != ManagedTransferSessionState.Active && !replayable))
         {
             throw new UnauthorizedAccessException("Transfer capability is not active.");
         }
