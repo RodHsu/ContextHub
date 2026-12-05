@@ -747,7 +747,8 @@ public sealed class ManagedFileService(
 
             var escalation = next > version.Classification;
             FileSecurityFinding[] resolvedScanFailures = [];
-            if (next < version.Classification && version.LastScanAt.HasValue && !isQuarantineRescan)
+            if (next < version.Classification && !isQuarantineRescan &&
+                (version.LastScanAt.HasValue || version.Classification == FileClassification.Quarantined))
             {
                 if (assessment.ScannerAvailable && assessment.ParserSupported && version.Classification == FileClassification.Restricted &&
                     version.Lifecycle == FileVersionLifecycle.NeedsRescan && version.NeedsRescan)

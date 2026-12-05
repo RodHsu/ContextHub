@@ -1,4 +1,4 @@
-name: Verify the pending Managed Files release batch
+name: Verify approval remains required for legacy quarantine
 
 on:
   push:
@@ -8,95 +8,61 @@ permissions:
   contents: read
 
 jobs:
-  release-checks:
+  contracts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [unit, api-and-mcp, integration, dashboard, compose]
-    env:
-      TEST_SUITE: ${{ matrix.suite }}
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: d508c05e2349c04fb68bc16fb0bdcf0a07d841ba
+          ref: 37ff66c6a54ac21d7917769b92185327523493bf
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Verify exact candidate and Linux test host
         run: |
-          test "$(git rev-parse HEAD^{tree})" = 822f62715ebafc7e5f096b298816a0852e5f7d8a
+          test "$(git rev-parse HEAD^{tree})" = a9bbe559399c99f4ccdc64b56ee6da96b3ad3ad9
           git rev-parse HEAD HEAD^{tree}
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           test "$(docker info --format '{{.OSType}}')" = linux
-      - name: Execute solution test projects
-        run: |
-          run_test() {
-            dotnet test "tests/$1/$1.csproj" \
-              --logger "trx;LogFileName=$1.trx" --results-directory test-results
-          }
-          case "$TEST_SUITE" in
-            unit)
-              run_test Memory.UnitTests
-              ;;
-            api-and-mcp)
-              run_test Memory.ApiContractTests
-              run_test Memory.ChatGptGatewayTests
-              run_test Memory.McpProtocolTests
-              ;;
-            integration)
-              run_test Memory.IntegrationTests
-              ;;
-            dashboard)
-              CONTEXTHUB_TEST_BROWSER_EXECUTABLE="$(command -v google-chrome)"
-              export CONTEXTHUB_TEST_BROWSER_EXECUTABLE
-              test -x "$CONTEXTHUB_TEST_BROWSER_EXECUTABLE"
-              "$CONTEXTHUB_TEST_BROWSER_EXECUTABLE" --version
-              run_test Memory.DashboardTests
-              ;;
-            compose)
-              export RUN_COMPOSE_SMOKE_TESTS=1
-              run_test Memory.ComposeSmokeTests
-              ;;
-          esac
+      - name: Execute DLP classification and download tests
+        run: >-
+          dotnet test tests/Memory.UnitTests/Memory.UnitTests.csproj
+          --filter 'FullyQualifiedName~ManagedFileSecurityTests|FullyQualifiedName~ManagedFileDownloadTests'
+          --logger 'trx;LogFileName=unit.trx' --results-directory test-results
+      - name: Execute PostgreSQL and Redis review contracts
+        run: >-
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj
+          --filter 'FullyQualifiedName~ManagedFileAssessmentEndpointTests|FullyQualifiedName~ManagedFileQuarantineReviewEndpointTests'
+          --logger 'trx;LogFileName=api.trx' --results-directory test-results
+      - name: Test content readiness and policy drift
+        run: >-
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj
+          --filter 'FullyQualifiedName~ManagedFileScanPolicyDriftTests|FullyQualifiedName~File_readiness_gates_content_operations_and_representations_preserving_metadata_and_audit'
+          --logger 'trx;LogFileName=integration.trx' --results-directory test-results
       - name: Check solution formatting
-        if: matrix.suite == 'unit'
         run: dotnet format ContextHub.slnx --verify-no-changes
-      - name: Summarize executed tests and explicit skips
+      - name: Verify individual executed results
         run: |
           python3 - <<'PY'
-          import os
-          from pathlib import Path
+          from collections import Counter
           import xml.etree.ElementTree as ET
 
-          expected = {
-              "unit": {"Memory.UnitTests"},
-              "api-and-mcp": {"Memory.ApiContractTests", "Memory.ChatGptGatewayTests", "Memory.McpProtocolTests"},
-              "integration": {"Memory.IntegrationTests"},
-              "dashboard": {"Memory.DashboardTests"},
-              "compose": {"Memory.ComposeSmokeTests"},
-          }[os.environ["TEST_SUITE"]]
-          reports = sorted(Path("test-results").glob("*.trx"))
-          if {report.stem for report in reports} != expected:
-              raise SystemExit("Expected one report from each selected test project")
-          for report in reports:
-              results = ET.parse(report)
-              counters = results.find(".//{*}Counters").attrib
-              total, passed, failed, skipped = (int(counters[k]) for k in ("total", "passed", "failed", "notExecuted"))
-              print(f"{report.stem}: {passed} passed, {failed} failed, {skipped} skipped")
-              if failed or not passed or total != passed + skipped:
-                  raise SystemExit("Unexpected test outcomes")
-              if report.stem == "Memory.ComposeSmokeTests" and skipped:
-                  raise SystemExit("Compose smoke did not execute")
+          for suite in ("unit", "api", "integration"):
+              report = ET.parse(f"test-results/{suite}.trx")
+              counters = report.find(".//{*}Counters").attrib
+              outcomes = Counter(row.attrib["outcome"] for row in report.findall(".//{*}UnitTestResult"))
+              total = int(counters["total"])
+              print(f"{suite}: {dict(outcomes)}")
+              if not total or outcomes != {"Passed": total} or int(counters["passed"]) != total:
+                  raise SystemExit(f"{suite} did not run every selected test to success")
           PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: pending-managed-files-${{ matrix.suite }}-tests
+          name: dlp-legacy-quarantine-review-test-results
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
