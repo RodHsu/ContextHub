@@ -1,4 +1,4 @@
-name: Managed download domain verification
+name: Managed download response verification
 
 on:
   push:
@@ -8,54 +8,46 @@ permissions:
   contents: read
 
 jobs:
-  authorize:
+  contracts:
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 04a3d3f153831d63fd5786b43b4b7f0671e6074e
+          ref: 9a7adab3eb6eb411d10d71c93a3cd51252572472
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Verify checkout and PostgreSQL fixture requirements
+      - name: Verify exact source and test host
         run: |
-          test "$(git rev-parse HEAD^{tree})" = 5ab430153768811a0afd7fda83f2ed8f04a82c90
+          test "$(git rev-parse HEAD^{tree})" = 79d12c888148529bc358c770f5d9fffed6308877
           git rev-parse HEAD HEAD^{tree}
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
-          dotnet --version
           test "$(dotnet --version)" = 10.0.404
           test "$(docker info --format '{{.OSType}}')" = linux
-      - name: Test file download policy
+      - name: Test transfer HTTP contracts with PostgreSQL and Redis
         run: >-
-          dotnet test tests/Memory.UnitTests/Memory.UnitTests.csproj
-          --filter 'FullyQualifiedName~ManagedFileDownloadTests|FullyQualifiedName~ManagedStorageSecurityTests'
-          --logger 'trx;LogFileName=unit.trx' --results-directory test-results
-      - name: Test logical file download with PostgreSQL and Redis
-        run: >-
-          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj
-          --filter 'FullyQualifiedName~ManagedFileLogicalDownloadHttpTests'
-          --logger 'trx;LogFileName=postgres.trx' --results-directory test-results
-      - name: Verify solution formatting
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj
+          --filter 'FullyQualifiedName~ManagedTransferUploadEndpointTests|FullyQualifiedName~ManagedTransferContentEndpointTests'
+          --logger 'trx;LogFileName=transfer.trx' --results-directory test-results
+      - name: Check solution formatting
         run: dotnet format ContextHub.slnx --verify-no-changes
-      - name: Require execution without skips
+      - name: Check the suite executed without skips
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
-          for suite in ("unit", "postgres"):
-              report = ET.parse(f"test-results/{suite}.trx")
-              counters = report.find(".//{*}Counters").attrib
-              total, passed, failed = (int(counters[name]) for name in ("total", "passed", "failed"))
-              print(f"{suite} total={total} passed={passed} failed={failed}")
-              if not total or total != passed or failed:
-                  raise SystemExit(f"{suite} did not execute fully")
+          counts = ET.parse("test-results/transfer.trx").find(".//{*}Counters").attrib
+          total, passed, failed = (int(counts[key]) for key in ("total", "passed", "failed"))
+          print(f"transfer total={total} passed={passed} failed={failed}")
+          if not total or total != passed or failed:
+              raise SystemExit("The transfer assertions did not execute fully")
           PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: managed-download-domain-test-results
+          name: managed-download-cache-test-results
           path: test-results/*.trx
           if-no-files-found: ignore
           retention-days: 3
