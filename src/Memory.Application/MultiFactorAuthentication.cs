@@ -26,8 +26,11 @@ public sealed record WebAuthnRegistrationCompleteRequest(Guid CeremonyId, string
 public sealed record WebAuthnRegistrationResult(Guid CredentialId, WebAuthnCredentialKind Kind, IReadOnlyList<string> Transports, uint SignCount, bool IsBackupEligible, bool IsBackedUp);
 public sealed record WebAuthnAuthenticationStartRequest(string Purpose, string? ResourceType = null, string? ResourceId = null);
 public sealed record WebAuthnAuthenticationCompleteRequest(Guid CeremonyId, string CredentialJson, int MaxUses = 1);
-public sealed record FactorRemovalRequest(Guid FactorId, StepUpProof? StepUp, string? ExternalApprovalReference, string Reason);
+public sealed record FactorRemovalRequest(Guid FactorId, StepUpProof? StepUp, string? ExternalApprovalReference, string? Reason);
 public sealed record FactorMutationResult(bool Applied, StepUpRequirementOutcome Outcome, AssuranceLevel RequiredAssurance, string ReasonCode);
+
+public sealed class InvalidMfaFactorRemovalReasonException()
+    : ArgumentException("The factor removal reason must be between 1 and 500 characters.", "reason");
 
 public sealed record WebAuthnRegistrationVerification(
     byte[] CredentialId,
@@ -668,6 +671,10 @@ public sealed class MultiFactorAuthenticationService(
     private async Task<FactorMutationResult> RemoveFactorAsync(FactorRemovalRequest request, AssuranceLevel requiredAssurance, bool totp, CancellationToken cancellationToken)
     {
         var actor = RequireInteractiveActor();
+        var reason = request.Reason?.Trim() ?? string.Empty;
+        if (reason.Length is < 1 or > 500)
+            throw new InvalidMfaFactorRemovalReasonException();
+
         var purpose = totp ? "mfa:totp:remove" : "mfa:webauthn:remove";
         await using var transaction = await dbContext.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         var authority = await mfaAuthority.LockCurrentAsync(actor, cancellationToken);
@@ -705,7 +712,7 @@ public sealed class MultiFactorAuthenticationService(
             credential.Revision++;
         }
         await AddEventAsync(actor, request.FactorId, decision.Outcome == StepUpRequirementOutcome.Allowed ? MfaSecurityAction.FactorRemoved : MfaSecurityAction.RecoveryApproved,
-            null, requiredAssurance, purpose, request.FactorId.ToString("D"), true, RequireText(request.Reason, nameof(request.Reason), 500), cancellationToken);
+            null, requiredAssurance, purpose, request.FactorId.ToString("D"), true, reason, cancellationToken);
         mfaAuthority.Advance(authority);
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
