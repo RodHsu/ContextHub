@@ -1424,6 +1424,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         ]);
     }
 
+    public Task<ProjectInformationResult?> GetProjectInformationAsync(
+        string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetProjectInformationAsync(projectId, cancellationToken);
+
     public Task<ProjectInformationResult?> GetProjectInformationAsync(string projectId, CancellationToken cancellationToken)
         => Task.FromResult(_projectInformation is not null && string.Equals(_projectInformation.ProjectId, projectId, StringComparison.OrdinalIgnoreCase)
             ? _projectInformation
@@ -1451,6 +1455,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         return Task.FromResult(projects);
     }
 
+    public Task<ProjectInformationResult> UpsertProjectInformationAsync(
+        ProjectInformationUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => UpsertProjectInformationAsync(request, cancellationToken);
+
     public Task<ProjectInformationResult> UpsertProjectInformationAsync(ProjectInformationUpdateRequest request, CancellationToken cancellationToken)
     {
         _projectInformation = new ProjectInformationResult(
@@ -1461,6 +1469,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             DateTimeOffset.UtcNow);
         return Task.FromResult(_projectInformation);
     }
+
+    public Task<ProjectInformationResult> UpdateProjectLifecycleAsync(
+        ProjectLifecycleUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => UpdateProjectLifecycleAsync(request, cancellationToken);
 
     public Task<ProjectInformationResult> UpdateProjectLifecycleAsync(ProjectLifecycleUpdateRequest request, CancellationToken cancellationToken)
     {
@@ -1490,6 +1502,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         };
         return Task.FromResult(new ProjectHierarchyResult(parentProjectId, children, DateTimeOffset.UtcNow));
     }
+
+    public Task<ProjectHierarchyResult> SetProjectChildrenAsync(
+        ProjectHierarchySetChildrenRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => SetProjectChildrenAsync(request, cancellationToken);
 
     public Task<ProjectHierarchyResult> SetProjectChildrenAsync(ProjectHierarchySetChildrenRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new ProjectHierarchyResult(request.ParentProjectId, request.ChildProjectIds, DateTimeOffset.UtcNow));
