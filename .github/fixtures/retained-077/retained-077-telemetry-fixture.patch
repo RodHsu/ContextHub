@@ -1,0 +1,145 @@
+diff --git a/tests/Memory.IntegrationTests/RetainedSkillTagAppTests.cs b/tests/Memory.IntegrationTests/RetainedSkillTagAppTests.cs
+index 812b237..e7fcd77 100644
+--- a/tests/Memory.IntegrationTests/RetainedSkillTagAppTests.cs
++++ b/tests/Memory.IntegrationTests/RetainedSkillTagAppTests.cs
+@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
+ using System.Net.Http.Json;
+ using System.Net.Sockets;
+ using System.Security.Cryptography;
++using System.Text;
+ using System.Text.Json;
+ using FluentAssertions;
+ using Memory.Application;
+@@ -51,14 +52,27 @@ public sealed class RetainedCanonicalTagMergeAppFactAttribute : FactAttribute
+     }
+ }
+ 
++public sealed class RetainedTagTelemetry077AppFactAttribute : FactAttribute
++{
++    public RetainedTagTelemetry077AppFactAttribute()
++    {
++        if (Environment.GetEnvironmentVariable(RetainedSkillTagAppTests.Telemetry077ReceiptVariable) is null)
++            Skip = "The retained v253 source bundle and its fixture receipt are required.";
++        else if (!DockerTestGate.Current.IsAvailable)
++            Skip = DockerTestGate.Current.Reason;
++    }
++}
++
+ public sealed class RetainedSkillTagAppTests
+ {
+     public const string ReceiptVariable = "CONTEXTHUB_SKILL_TAG_RETAINED_RECEIPT";
+     public const string BindingReceiptVariable = "CONTEXTHUB_SKILL_TAG_BINDING_RETAINED_RECEIPT";
+     public const string MergeReceiptVariable = "CONTEXTHUB_CANONICAL_TAG_MERGE_RETAINED_RECEIPT";
++    public const string Telemetry077ReceiptVariable = "CONTEXTHUB_TAG_TELEMETRY_077_RETAINED_RECEIPT";
+     private const string ReceiptHashVariable = "CONTEXTHUB_SKILL_TAG_RETAINED_RECEIPT_SHA256";
+     private const string BindingReceiptHashVariable = "CONTEXTHUB_SKILL_TAG_BINDING_RETAINED_RECEIPT_SHA256";
+     private const string MergeReceiptHashVariable = "CONTEXTHUB_CANONICAL_TAG_MERGE_RETAINED_RECEIPT_SHA256";
++    private const string Telemetry077ReceiptHashVariable = "CONTEXTHUB_TAG_TELEMETRY_077_RETAINED_RECEIPT_SHA256";
+     private const string DotnetVariable = "CONTEXTHUB_SKILL_TAG_RETAINED_DOTNET";
+     private const string RetainedSource = "b0517c19943b95f0c36688862915b2430d1a1956";
+     private const string RetainedTree = "40742eb72ae2502617b0794d57287a8d6b78cc25";
+@@ -268,6 +282,104 @@ public sealed class RetainedSkillTagAppTests
+         finally { await environment.DisposeAsync(); }
+     }
+ 
++    [RetainedTagTelemetry077AppFact]
++    public async Task Retained_v253_app_writes_legacy_telemetry_on_077_and_roll_forward_preserves_metadata()
++    {
++        using var retained = await RetainedBundle.OpenAsync(Telemetry077ReceiptVariable, Telemetry077ReceiptHashVariable,
++            "c500f1786b361ff0aade622a0dcaa638918d9e9a", "dae45f41cd2ca4b8d0e644caadbc79c88065b9a1", 1012);
++        var environment = new ContainerTestEnvironment();
++        try
++        {
++            await environment.InitializeAsync();
++            var current = environment.GetFactory();
++            var seed = await SeedAsync(current);
++            var connection = environment.PostgresConnectionString!;
++            var ledger = await LoadLedgerAsync(connection);
++            ledger.Should().HaveCount(80).And.ContainSingle(row => row.Name == "077_canonical_tag_telemetry_event_metadata.sql");
++            (await ReadTelemetryAsync(connection, seed)).Should().BeEmpty();
++
++            const string route = "/api/canonical-tags/telemetry";
++            const string beforeQuery = "synthetic telemetry before rollback";
++            const string legacyQuery = "synthetic telemetry during rollback";
++            const string afterQuery = "synthetic telemetry after roll forward";
++            var impression = new RecordTagTelemetryRequest(
++                seed.TagId, seed.ProjectId, CanonicalTagTelemetryKind.SearchImpression,
++                CanonicalTagReasonCodes.SearchCandidateShown, beforeQuery, "File", "Agent");
++            using (var client = current.CreateClient())
++            using (var response = await client.PostAsJsonAsync(route, impression with { ResultCount = 0, Locale = "zh-tw" }))
++            {
++                response.StatusCode.Should().Be(HttpStatusCode.NoContent);
++            }
++            var committed = (await ReadTelemetryAsync(connection, seed)).Should().ContainSingle().Which;
++            committed.QueryHash.Should().Be(TelemetryFixtureQueryHash(beforeQuery));
++            committed.ResultCount.Should().Be(0);
++            committed.Locale.Should().Be("zh-TW");
++
++            var start = CreateRetainedStart(retained.Directory, current.Services.GetRequiredService<IConfiguration>(), out var address);
++            await current.DisposeAsync();
++            await WithRetainedClientAsync(start, address, async client =>
++            {
++                client.DefaultRequestHeaders.Authorization =
++                    new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
++                // Match the old public request shape. The two nullable columns are absent from the HTTP payload and from the retained EF model.
++                using var response = await client.PostAsJsonAsync(route, new
++                {
++                    impression.DefinitionId,
++                    impression.ProjectId,
++                    Kind = CanonicalTagTelemetryKind.Selection,
++                    ReasonCode = CanonicalTagReasonCodes.ResultSelected,
++                    RawQuery = legacyQuery,
++                    impression.ResourceType,
++                    impression.ActorType
++                });
++                response.StatusCode.Should().Be(HttpStatusCode.NoContent);
++            });
++            (await LoadLedgerAsync(connection)).Should().Equal(ledger);
++            var rolledBackRows = await ReadTelemetryAsync(connection, seed);
++            rolledBackRows.Should().HaveCount(2).And.Contain(committed);
++            var legacy = rolledBackRows.Should().ContainSingle(row => row.QueryHash == TelemetryFixtureQueryHash(legacyQuery)).Which;
++            legacy.Kind.Should().Be(CanonicalTagTelemetryKind.Selection);
++            legacy.ReasonCode.Should().Be(CanonicalTagReasonCodes.ResultSelected);
++            legacy.ResourceType.Should().Be("File");
++            legacy.ActorType.Should().Be("Agent");
++            legacy.ResultCount.Should().BeNull();
++            legacy.Locale.Should().BeNull();
++
++            await environment.RestartApplicationAsync();
++            var rollForward = impression with { RawQuery = afterQuery, ResultCount = 7, Locale = "en-us" };
++            using (var client = environment.GetFactory().CreateClient())
++            using (var response = await client.PostAsJsonAsync(route, rollForward))
++            {
++                response.StatusCode.Should().Be(HttpStatusCode.NoContent);
++            }
++            var rolledForwardRows = await ReadTelemetryAsync(connection, seed);
++            rolledForwardRows.Should().HaveCount(3).And.Contain(committed).And.Contain(legacy);
++            var rolledForward = rolledForwardRows.Should().ContainSingle(row => row.QueryHash == TelemetryFixtureQueryHash(afterQuery)).Which;
++            rolledForward.ResultCount.Should().Be(7);
++            rolledForward.Locale.Should().Be("en-US");
++            (await LoadLedgerAsync(connection)).Should().Equal(ledger);
++        }
++        finally { await environment.DisposeAsync(); }
++    }
++
++    private static async Task<TelemetryFixtureRow[]> ReadTelemetryAsync(string connection, Seed seed)
++    {
++        await using var db = new MemoryDbContext(new DbContextOptionsBuilder<MemoryDbContext>()
++            .UseNpgsql(connection, options => options.UseVector()).Options);
++        return await db.CanonicalTagTelemetryEvents.AsNoTracking()
++            .Where(row => row.DefinitionId == seed.TagId && row.ProjectId == seed.ProjectId &&
++                          row.TenantId == seed.TenantId && row.OwnerUserId == seed.OwnerId)
++            .Select(row => new TelemetryFixtureRow(row.Id, row.Kind, row.ReasonCode, row.QueryHash,
++                row.ResourceType, row.ActorType, row.ResultCount, row.Locale, row.CreatedAt))
++            .ToArrayAsync();
++    }
++
++    private static string TelemetryFixtureQueryHash(string literal)
++        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(literal))).ToLowerInvariant();
++
++    private sealed record TelemetryFixtureRow(Guid Id, CanonicalTagTelemetryKind Kind, string ReasonCode,
++        string QueryHash, string ResourceType, string ActorType, int? ResultCount, string? Locale, DateTimeOffset CreatedAt);
++
+     private static async Task<Seed> SeedAsync(MemoryApplicationFactory factory)
+     {
+         using var scope = factory.Services.CreateScope();

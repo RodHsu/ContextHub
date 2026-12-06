@@ -1,0 +1,43 @@
+name: Verify tag telemetry 077 with the retained v253 application
+
+on:
+  push:
+    branches: [dev-verify-tag-077-retained-exact-20261207]
+
+permissions:
+  contents: read
+
+jobs:
+  retained-writer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm the public source revisions and runtime
+        run: |
+          test "$(git rev-parse 'c500f1786b361ff0aade622a0dcaa638918d9e9a^{tree}')" = dae45f41cd2ca4b8d0e644caadbc79c88065b9a1
+          test "$(git rev-parse '2edb7b28f94dacdd8182ae1e819d7149d37a4a60^{tree}')" = 1693c09742a4e7fca20439cfe5da12a176f63a15
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Check old writer and roll-forward against the same migrated PostgreSQL
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:GITHUB_WORKSPACE '.github/fixtures/retained-077'
+          & (Join-Path $package 'Invoke-Retained077GitHubFixture.ps1') `
+            -Repository $env:GITHUB_WORKSPACE `
+            -Patch (Join-Path $package 'retained-077-telemetry-fixture.patch') `
+            -PatchSha256 'AAC3809B3FB4D2794299E2341B48690663B023ACE38403E64987ECDE96E0990E' `
+            -ResultsDirectory (Join-Path $env:RUNNER_TEMP 'retained-077-results')
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-retained-077-compatibility
+          path: ${{ runner.temp }}/retained-077-results
+          if-no-files-found: warn
+          retention-days: 3
