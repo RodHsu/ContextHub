@@ -56,6 +56,11 @@ const preamble = Buffer.from(beforeDdl);
 const envelope = Buffer.concat([preamble, migrationBytes, Buffer.from(afterDdl)]);
 assert.equal(hash(envelope.subarray(preamble.length, preamble.length + migrationBytes.length)), migrationSha);
 
+const reviewedEnvelope = readFileSync(new URL('./TagTelemetry077ReviewedEnvelope.sql', import.meta.url));
+const reviewedEnvelopeSha = hash(reviewedEnvelope);
+assert.equal(reviewedEnvelopeSha, 'c24186e6c446743cc92165379d8342a3e0c3e37f1dfcb89c5476f8166a78310b');
+assert.ok(reviewedEnvelope.includes(migrationBytes) && !reviewedEnvelope.includes('inject_failure'));
+
 const oldMigration = checked('git', [
     'show', baseline + ':' + directory + '/047_managed_files_dlp_tag_governance.sql',
 ]).toString();
@@ -108,7 +113,7 @@ function sql(database, input) {
 }
 
 function apply(database, injectFailure = false) {
-    return psql(database, envelope, [
+    return psql(database, injectFailure ? envelope : reviewedEnvelope, [
         '-v', 'retained_fingerprint=' + retainedFingerprint,
         '-v', 'inject_failure=' + (injectFailure ? 'on' : 'off'),
     ]);
@@ -130,7 +135,7 @@ function reject(database, mutation, message, injectFailure = false) {
     console.log(database + ': PASS');
 }
 
-const summary = { baseline, candidate, retainedMigrations: retained.length, migrationSha, retainedFingerprint };
+const summary = { baseline, candidate, retainedMigrations: retained.length, migrationSha, retainedFingerprint, reviewedEnvelopeSha };
 if (process.argv[2] === '--verify-source') {
     console.log(JSON.stringify({ ...summary, sourceOnly: true }));
 } else {
