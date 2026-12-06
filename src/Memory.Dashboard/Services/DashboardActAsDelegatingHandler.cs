@@ -47,6 +47,19 @@ public sealed record DashboardExportAccount
 
 internal sealed record DashboardProjectAccount(DashboardExportAccount? Account, string? LegacyOwner)
 {
+    internal static async Task<DashboardProjectAccount?> TryReadAsync(AuthenticationStateProvider authentication, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var state = await authentication.GetAuthenticationStateAsync().WaitAsync(cancellationToken);
+            return Read(state.User);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     internal static DashboardProjectAccount Read(ClaimsPrincipal user)
     {
         if (user.Identity is { IsAuthenticated: true, Name: { Length: > 0 } name } &&

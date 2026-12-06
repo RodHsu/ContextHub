@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Security.Claims;
 using System.Net;
 using FluentAssertions;
 using Memory.Application;
@@ -7,7 +8,7 @@ using Memory.Dashboard.Services;
 using Memory.Domain;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
-using Microsoft.AspNetCore.Components.Server;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -30,7 +31,11 @@ public sealed class SecretMetadataReadTests
             _ => null
         });
         var page = new Secrets();
-        typeof(Secrets).GetProperty("ApiClient", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(page, api);
+        Set(page, "ApiClient", api);
+        var authentication = new SecretDashboardAuthenticationFixture();
+        Set(page, "Authentication", authentication);
+        typeof(Secrets).GetField("_account", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(page, DashboardProjectAccount.Read((await authentication.GetAuthenticationStateAsync()).User));
         var first = Call(page, "ChangeProjectAsync", "old");
         await Call(page, "ChangeProjectAsync", "current");
         late.SetResult([old]);
@@ -58,7 +63,7 @@ public sealed class SecretMetadataReadTests
             if (method == nameof(IContextHubApiClient.GetSecretsAsync) && (string)args[0]! == "old") inventory = (CancellationToken)args[^1]!;
             if (method == nameof(IContextHubApiClient.GetEffectiveRightsAsync)) selection = (CancellationToken)args[^1]!;
         };
-        using var state = new SecretMetadataReadState(api);
+        using var state = new SecretMetadataReadState(api, new SecretDashboardAuthenticationFixture());
         await state.LoadAsync("old");
         state.Rights.Should().NotBeNull(); state.RevealRequirement.Should().NotBeNull(); state.RevokeRequirement.Should().NotBeNull();
         var next = state.LoadAsync("current");
@@ -79,7 +84,7 @@ public sealed class SecretMetadataReadTests
         var current = new TaskCompletionSource<IReadOnlyList<SecretSummary>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var api = Api((method, args) => method == nameof(IContextHubApiClient.GetSecretsAsync)
             ? (string)args[0]! == "old" ? old.Task : current.Task : null);
-        using var state = new SecretMetadataReadState(api);
+        using var state = new SecretMetadataReadState(api, new SecretDashboardAuthenticationFixture());
         var first = state.LoadAsync("old"); var next = state.LoadAsync("current");
         if (error) old.SetException(new HttpRequestException("synthetic-private-error")); else old.SetResult([Row("old")]);
         await first;
@@ -117,7 +122,7 @@ public sealed class SecretMetadataReadTests
             return method == nameof(IContextHubApiClient.GetEffectiveRightsAsync)
                 ? (object)Task.FromResult(Rights((string)args[0]!)) : Task.FromResult(Requirement(resource));
         });
-        using var state = new SecretMetadataReadState(api);
+        using var state = new SecretMetadataReadState(api, new SecretDashboardAuthenticationFixture());
         await state.LoadAsync("p"); delay = true;
         var old = state.SelectAsync(first.Id);
         state.Rights.Should().BeNull(); state.RevealRequirement.Should().BeNull(); state.RevokeRequirement.Should().BeNull();
@@ -150,7 +155,7 @@ public sealed class SecretMetadataReadTests
             ? mismatch ? Task.FromResult<IReadOnlyList<SecretSummary>>([Row("other")])
                 : Task.FromException<IReadOnlyList<SecretSummary>>(new UnauthorizedAccessException("synthetic-private-value"))
             : throw new InvalidOperationException("No authority request is allowed for hidden or wrong-scope metadata."));
-        using var state = new SecretMetadataReadState(api);
+        using var state = new SecretMetadataReadState(api, new SecretDashboardAuthenticationFixture());
         await state.LoadAsync("p");
         state.Error.Should().NotBeNull().And.NotContain("synthetic-private-value");
         state.Secrets.Should().BeEmpty(); state.Selected.Should().BeNull(); state.Loading.Should().BeFalse();
@@ -170,7 +175,7 @@ public sealed class SecretMetadataReadTests
                 _ => Task.FromResult(Requirement())
             };
         });
-        using var state = new SecretMetadataReadState(api);
+        using var state = new SecretMetadataReadState(api, new SecretDashboardAuthenticationFixture());
         await state.LoadAsync("p"); var before = calls;
         await state.SelectAsync(Guid.NewGuid());
         calls.Should().Be(before); state.Selected!.Id.Should().Be(row.Id); state.Rights.Should().NotBeNull();
@@ -184,7 +189,7 @@ public sealed class SecretMetadataReadTests
         var gate = new TaskCompletionSource<IReadOnlyList<SecretSummary>>(TaskCreationOptions.RunContinuationsAsynchronously);
         CancellationToken token = default;
         var api = Api((_, args) => { token = (CancellationToken)args[^1]!; return gate.Task; });
-        var state = new SecretMetadataReadState(api);
+        var state = new SecretMetadataReadState(api, new SecretDashboardAuthenticationFixture());
         var load = state.LoadAsync("p"); state.Dispose();
         token.IsCancellationRequested.Should().BeTrue();
         if (error) gate.SetException(new HttpRequestException("private")); else gate.SetResult([Row("p")]);
@@ -198,7 +203,7 @@ public sealed class SecretMetadataReadTests
     public async Task Blank_scope_clears_state_without_requesting_a_default_or_all_project_scope()
     {
         var calls = 0;
-        using var state = new SecretMetadataReadState(Api((_, _) => { calls++; throw new InvalidOperationException(); }));
+        using var state = new SecretMetadataReadState(Api((_, _) => { calls++; throw new InvalidOperationException(); }), new SecretDashboardAuthenticationFixture());
         await state.LoadAsync(" ");
         calls.Should().Be(0); state.ProjectId.Should().BeEmpty(); state.Secrets.Should().BeEmpty();
         state.Loading.Should().BeFalse(); state.Error.Should().BeNull();
@@ -220,7 +225,7 @@ public sealed class SecretMetadataReadTests
             if (id == old.Id.ToString("D")) oldRevokeCalls++;
             return Task.FromResult(Requirement(id));
         });
-        using var state = new SecretMetadataReadState(api);
+        using var state = new SecretMetadataReadState(api, new SecretDashboardAuthenticationFixture());
         var pending = state.LoadAsync("old"); await state.LoadAsync("current");
         token.IsCancellationRequested.Should().BeTrue();
         gate.SetResult(Requirement(old.Id.ToString("D"))); await pending;
@@ -245,7 +250,7 @@ public sealed class SecretMetadataReadTests
             }
             return Task.FromResult(Requirement());
         });
-        var state = new SecretMetadataReadState(api);
+        var state = new SecretMetadataReadState(api, new SecretDashboardAuthenticationFixture());
         await state.LoadAsync("p");
         state.SelectionError.Should().NotBeNull().And.NotContain("synthetic-private-error");
         state.Rights.Should().BeNull(); state.RevealRequirement.Should().BeNull(); state.RevokeRequirement.Should().BeNull();
@@ -268,7 +273,7 @@ public sealed class SecretMetadataReadTests
             nameof(IContextHubApiClient.GetEffectiveRightsAsync) => delay ? (string)args[3]! == first.Id.ToString("D") ? oldGate.Task : newGate.Task : Task.FromResult(Rights("p")),
             _ => Task.FromResult(Requirement())
         });
-        using var state = new SecretMetadataReadState(api);
+        using var state = new SecretMetadataReadState(api, new SecretDashboardAuthenticationFixture());
         await state.LoadAsync("p"); delay = true;
         var old = state.SelectAsync(first.Id); var current = state.SelectAsync(second.Id);
         oldGate.SetResult(Rights("p")); await old;
@@ -289,7 +294,9 @@ public sealed class SecretMetadataReadTests
             token = (CancellationToken)args[^1]!; return gate.Task;
         });
         var page = new Secrets();
-        Set(page, "ApiClient", api); Set(page, "RuntimeSettingsAccessor", await Settings());
+        Set(page, "ApiClient", api);
+        Set(page, "Authentication", new SecretDashboardAuthenticationFixture());
+        Set(page, "RuntimeSettingsAccessor", await Settings());
         var init = Call(page, "OnInitializedAsync");
         await page.DisposeAsync(); token.IsCancellationRequested.Should().BeTrue();
         if (error) gate.SetException(new HttpRequestException("private")); else gate.SetResult([]);
@@ -314,7 +321,7 @@ public sealed class SecretMetadataReadTests
             nameof(IContextHubApiClient.GetEffectiveRightsAsync) => Task.FromResult(Rights("p")),
             nameof(IContextHubApiClient.GetStepUpRequirementAsync) => Task.FromResult(new StepUpAuthorizationResult(StepUpRequirementOutcome.Allowed, AssuranceLevel.Aal2, "synthetic-only")),
             _ => throw new InvalidOperationException(method)
-        }));
+        }), new SecretDashboardAuthenticationFixture());
         await state.LoadAsync("p");
         state.Rights.Should().NotBeNull();
         failed = true;
@@ -372,7 +379,7 @@ public sealed class SecretMetadataReadTests
         });
         using var services = new ServiceCollection().AddLogging().AddSingleton(api)
             .AddSingleton<NavigationManager>(new TestNavigationManager())
-            .AddSingleton<AuthenticationStateProvider, ServerAuthenticationStateProvider>()
+            .AddSingleton<AuthenticationStateProvider, SecretDashboardAuthenticationFixture>()
             .AddSingleton(await Settings()).BuildServiceProvider();
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         var html = WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(async () =>
@@ -413,7 +420,7 @@ public sealed class SecretMetadataReadTests
             authorityReads++;
             return method == nameof(IContextHubApiClient.GetEffectiveRightsAsync) ? (object)Task.FromResult(Rights((string)args[0]!)) : Task.FromResult(Requirement((string)args[3]!));
         });
-        using var state = new SecretMetadataReadState(api);
+        using var state = new SecretMetadataReadState(api, new SecretDashboardAuthenticationFixture());
         await state.LoadAsync("p"); await state.SelectAsync(selected.Id); refresh = true;
         await state.LoadAsync(project);
         state.Selected!.Id.Should().Be(sameScope && exists ? selected.Id : first.Id);
@@ -421,6 +428,201 @@ public sealed class SecretMetadataReadTests
         state.Rights!.ProjectId.Should().Be(project);
         state.RevealRequirement!.ReasonCode.Should().Be(state.Selected.Id.ToString("D"));
         authorityReads.Should().Be(9, "a refresh rechecks all authority instead of keeping old previews");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Same_project_account_change_ignores_old_inventory_replies(bool oldFails)
+    {
+        var auth = new SecretDashboardAuthenticationFixture();
+        var original = SecretDashboardAuthenticationFixture.TenantUser();
+        var next = SecretDashboardAuthenticationFixture.TenantUser();
+        var oldAccount = DashboardExportAccount.Require(original);
+        var newAccount = DashboardExportAccount.Require(next);
+        auth.Set(original);
+        var previousRow = Row("p", "first-account-fixture");
+        var nextRow = Row("p", "second-account-fixture");
+        var old = new TaskCompletionSource<IReadOnlyList<SecretSummary>>();
+        var calls = new List<(string Method, DashboardExportAccount? Account)>();
+        var api = Api((method, args) =>
+        {
+            var account = args[^2] as DashboardExportAccount;
+            calls.Add((method, account));
+            return method switch
+            {
+                nameof(IContextHubApiClient.GetSecretsAsync) when account == newAccount => Task.FromResult<IReadOnlyList<SecretSummary>>([nextRow]),
+                nameof(IContextHubApiClient.GetSecretsAsync) when calls.Count == 1 => Task.FromResult<IReadOnlyList<SecretSummary>>([previousRow]),
+                nameof(IContextHubApiClient.GetSecretsAsync) => old.Task,
+                nameof(IContextHubApiClient.GetEffectiveRightsAsync) => Task.FromResult(Rights("p")),
+                _ => Task.FromResult(Requirement())
+            };
+        });
+        using var state = new SecretMetadataReadState(api, auth);
+        await state.LoadAsync("p");
+        var pending = state.LoadAsync("p");
+        auth.Set(next);
+        await state.LoadAsync("p");
+
+        if (oldFails) old.SetException(new HttpRequestException("synthetic stale failure", null, HttpStatusCode.ServiceUnavailable));
+        else old.SetResult([previousRow]);
+        await pending;
+
+        state.Secrets.Should().ContainSingle().Which.Should().Be(nextRow);
+        state.Selected.Should().Be(nextRow);
+        state.Error.Should().BeNull();
+        calls.Take(5).Should().OnlyContain(call => call.Account == oldAccount);
+        calls.Skip(5).Should().HaveCount(4).And.OnlyContain(call => call.Account == newAccount);
+    }
+
+    [Fact]
+    public async Task Silent_account_change_during_rights_read_clears_inventory_and_prevents_assurance_reads()
+    {
+        var auth = new SecretDashboardAuthenticationFixture();
+        var original = SecretDashboardAuthenticationFixture.TenantUser();
+        auth.Set(original);
+        var account = DashboardExportAccount.Require(original);
+        var read = new TaskCompletionSource<EffectiveRightsResult>();
+        var calls = new List<string>();
+        var api = Api((method, args) =>
+        {
+            calls.Add(method);
+            args[^2].Should().Be(account);
+            return method == nameof(IContextHubApiClient.GetSecretsAsync) ? Task.FromResult<IReadOnlyList<SecretSummary>>([Row("p")]) : read.Task;
+        });
+        using var state = new SecretMetadataReadState(api, auth);
+        var pending = state.LoadAsync("p");
+        auth.Set(SecretDashboardAuthenticationFixture.TenantUser());
+        read.SetResult(Rights("p"));
+        await pending;
+
+        calls.Should().Equal(nameof(IContextHubApiClient.GetSecretsAsync), nameof(IContextHubApiClient.GetEffectiveRightsAsync));
+        state.Secrets.Should().BeEmpty();
+        state.Selected.Should().BeNull();
+        state.Rights.Should().BeNull();
+        state.RevealRequirement.Should().BeNull();
+        state.PermissionDenied.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Mounted_page_reloads_project_discovery_and_inventory_for_the_new_account()
+    {
+        var auth = new SecretDashboardAuthenticationFixture();
+        var original = SecretDashboardAuthenticationFixture.TenantUser();
+        var next = SecretDashboardAuthenticationFixture.TenantUser();
+        var originalAccount = DashboardExportAccount.Require(original);
+        var nextAccount = DashboardExportAccount.Require(next);
+        auth.Set(original);
+        var nextProjects = new TaskCompletionSource<IReadOnlyList<ProjectInformationListItem>>();
+        var calls = new List<(string Method, DashboardExportAccount? Account)>();
+        var api = Api((method, args) =>
+        {
+            var account = args[^2] as DashboardExportAccount;
+            calls.Add((method, account));
+            return method switch
+            {
+                nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => account == nextAccount ? nextProjects.Task : Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
+                nameof(IContextHubApiClient.GetSecretsAsync) => Task.FromResult<IReadOnlyList<SecretSummary>>([Row("p", account == nextAccount ? "second-account-fixture" : "first-account-fixture")]),
+                nameof(IContextHubApiClient.GetEffectiveRightsAsync) => Task.FromResult(Rights("p")),
+                _ => Task.FromResult(Requirement())
+            };
+        });
+        using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<NavigationManager>(new TestNavigationManager())
+            .AddSingleton<AuthenticationStateProvider>(auth)
+            .AddSingleton(await Settings()).BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Secrets>();
+        renderer.Elements().Should().Contain(element => element.Text.Contains("first-account-fixture", StringComparison.Ordinal));
+        try
+        {
+            await renderer.Dispatcher.InvokeAsync(() => auth.Set(next, notify: true));
+            await renderer.FlushAsync();
+            renderer.Elements().Should().NotContain(element => element.Text.Contains("first-account-fixture", StringComparison.Ordinal));
+            await renderer.Dispatcher.InvokeAsync(() => nextProjects.SetResult([]));
+            await renderer.FlushAsync();
+            renderer.Elements().Should().Contain(element => element.Text.Contains("second-account-fixture", StringComparison.Ordinal));
+            renderer.Elements().Should().NotContain(element => element.Text.Contains("first-account-fixture", StringComparison.Ordinal));
+            calls.Take(5).Should().OnlyContain(call => call.Account == originalAccount);
+            calls.Skip(5).Should().HaveCount(5).And.OnlyContain(call => call.Account == nextAccount);
+        }
+        finally
+        {
+            await renderer.Dispatcher.InvokeAsync(() => nextProjects.TrySetCanceled());
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Same_project_transient_failure_reuses_metadata_only_for_the_same_identified_account(bool sameAccount)
+    {
+        var auth = new SecretDashboardAuthenticationFixture();
+        var original = SecretDashboardAuthenticationFixture.TenantUser();
+        var next = sameAccount ? original : SecretDashboardAuthenticationFixture.TenantUser();
+        auth.Set(original);
+        var row = Row("p");
+        var reads = new List<DashboardExportAccount?>();
+        var api = Api((method, args) =>
+        {
+            if (method == nameof(IContextHubApiClient.GetSecretsAsync))
+            {
+                reads.Add(args[^2] as DashboardExportAccount);
+                return reads.Count == 1
+                    ? Task.FromResult<IReadOnlyList<SecretSummary>>([row])
+                    : Task.FromException<IReadOnlyList<SecretSummary>>(new HttpRequestException("synthetic", null, HttpStatusCode.ServiceUnavailable));
+            }
+
+            return method == nameof(IContextHubApiClient.GetEffectiveRightsAsync)
+                ? (object)Task.FromResult(Rights("p"))
+                : Task.FromResult(Requirement());
+        });
+        using var state = new SecretMetadataReadState(api, auth);
+        await state.LoadAsync("p");
+        auth.Set(next);
+        await state.LoadAsync("p");
+
+        reads.Should().Equal(DashboardExportAccount.Require(original), DashboardExportAccount.Require(next));
+        state.Secrets.Should().HaveCount(sameAccount ? 1 : 0);
+        state.Selected.Should().Be(sameAccount ? row : null);
+        state.Rights.Should().BeNull();
+        state.Error.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task Page_hides_metadata_during_unconfirmed_identity_and_restores_same_account_snapshot()
+    {
+        var auth = new SecretDashboardAuthenticationFixture();
+        var principal = SecretDashboardAuthenticationFixture.TenantUser();
+        auth.Set(principal);
+        var pending = new TaskCompletionSource<AuthenticationState>();
+        var api = Api((method, _) => method switch
+        {
+            nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
+            nameof(IContextHubApiClient.GetSecretsAsync) => Task.FromResult<IReadOnlyList<SecretSummary>>([Row("p", "authorized-fixture")]),
+            nameof(IContextHubApiClient.GetEffectiveRightsAsync) => Task.FromResult(Rights("p")),
+            _ => Task.FromResult(Requirement())
+        });
+        using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<NavigationManager>(new TestNavigationManager())
+            .AddSingleton<AuthenticationStateProvider>(auth)
+            .AddSingleton(await Settings()).BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Secrets>();
+        try
+        {
+            await renderer.Dispatcher.InvokeAsync(() => auth.Set(pending.Task, notify: true));
+            await renderer.FlushAsync();
+            renderer.Elements().Should().NotContain(element => element.Text.Contains("authorized-fixture", StringComparison.Ordinal));
+            renderer.Elements().Should().NotContain(element => element.Tag == "option" && Equals(element.Attribute("value"), "p"));
+            await renderer.Dispatcher.InvokeAsync(() => pending.SetResult(new(principal)));
+            await renderer.FlushAsync();
+            renderer.Elements().Should().Contain(element => element.Text.Contains("authorized-fixture", StringComparison.Ordinal));
+        }
+        finally
+        {
+            await renderer.Dispatcher.InvokeAsync(() => pending.TrySetCanceled());
+        }
     }
 
     private static SecretSummary Row(string project, string name = "synthetic") => new(Guid.NewGuid(), project, name,
@@ -471,5 +673,25 @@ public sealed class SecretMetadataReadTests
             return Handler(method!.Name, args!) ?? typeof(Task).GetMethod(nameof(Task.FromResult))!
                 .MakeGenericMethod(method.ReturnType.GenericTypeArguments[0]).Invoke(null, [null]);
         }
+    }
+}
+
+internal sealed class SecretDashboardAuthenticationFixture : AuthenticationStateProvider
+{
+    private Task<AuthenticationState> _state = Task.FromResult(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity(
+        [new(ClaimTypes.Name, "named-secret-owner"), new(ClaimTypes.Role, nameof(TenantUserRole.Owner))], "Synthetic"))));
+
+    internal static ClaimsPrincipal TenantUser() => new(new ClaimsIdentity(
+        [new("contexthub:tenant_id", Guid.NewGuid().ToString("D")),
+         new("contexthub:user_id", Guid.NewGuid().ToString("D"))], "Synthetic"));
+
+    public override Task<AuthenticationState> GetAuthenticationStateAsync() => _state;
+
+    internal void Set(ClaimsPrincipal user, bool notify = false) => Set(Task.FromResult(new AuthenticationState(user)), notify);
+
+    internal void Set(Task<AuthenticationState> state, bool notify)
+    {
+        _state = state;
+        if (notify) NotifyAuthenticationStateChanged(state);
     }
 }
