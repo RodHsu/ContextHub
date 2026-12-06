@@ -102,6 +102,59 @@ public sealed class OperationsAssessmentPanelTests
     }
 
     [Fact]
+    public async Task Operations_keeps_the_current_project_snapshot_on_refresh_failure_and_hides_it_on_scope_change()
+    {
+        var api = new OperationsApi();
+        using var services = Services(api.Client);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<Operations>();
+        await SelectProjectAsync(renderer, Primary);
+
+        var failure = new HttpRequestException("Synthetic Operations failure.", null, HttpStatusCode.ServiceUnavailable);
+        api.CompleteOperations = (_, _) => Task.FromException<DashboardOperationsResult>(failure);
+        await RefreshAsync(renderer);
+        renderer.Elements().Should().Contain(element => Equals(element.Attribute("class"), "panel dashboard-async-state dashboard-async-state-degraded"));
+        renderer.Elements().Should().Contain(element => Equals(element.Attribute("class"), "operations-authority-grid"));
+
+        var oldResponse = new TaskCompletionSource<DashboardOperationsResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loadNewProject = new TaskCompletionSource<DashboardOperationsResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        DashboardOperationsResult? priorSnapshot = null;
+        api.CompleteOperations = (project, snapshot) =>
+        {
+            if (project == Secondary) return loadNewProject.Task;
+            priorSnapshot = snapshot;
+            return oldResponse.Task;
+        };
+        // Capture the enabled selector to simulate a queued project change racing with refresh.
+        var selector = ProjectSelector(renderer);
+        var oldRefresh = RefreshAsync(renderer);
+        Task newRefresh = Task.CompletedTask;
+        try
+        {
+            await renderer.FlushAsync();
+            newRefresh = renderer.DispatchAsync(selector, "onchange", new ChangeEventArgs { Value = Secondary });
+            await renderer.FlushAsync();
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("class"), "panel dashboard-async-state dashboard-async-state-loading"));
+            renderer.Elements().Should().NotContain(element => Equals(element.Attribute("class"), "operations-authority-grid"));
+
+            loadNewProject.SetException(failure);
+            await newRefresh;
+            priorSnapshot.Should().NotBeNull();
+            oldResponse.SetResult(priorSnapshot!);
+            await oldRefresh;
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("class"), "panel dashboard-async-state dashboard-async-state-error"));
+            renderer.Elements().Should().NotContain(element => Equals(element.Attribute("class"), "operations-authority-grid"));
+            renderer.Elements().Should().Contain(element => element.Tag == "option" && Equals(element.Attribute("value"), Primary));
+        }
+        finally
+        {
+            loadNewProject.TrySetCanceled();
+            oldResponse.TrySetCanceled();
+            await Task.WhenAll(oldRefresh, newRefresh);
+        }
+    }
+
+    [Fact]
     public async Task Refresh_and_scope_changes_clear_previous_counts_and_discard_late_results()
     {
         var pendingRefresh = new TaskCompletionSource<ManagedFileAssessmentMonitorResult>();
@@ -233,11 +286,11 @@ public sealed class OperationsAssessmentPanelTests
         => Regex.Replace(renderer.Elements().Single(element =>
             Equals(element.Attribute("class"), "panel operations-authority-card operations-projection-card")).Text, "<[^>]+>", " ");
 
+    private static WorkItemEditorElement ProjectSelector(WorkItemEditorTestRenderer renderer)
+        => renderer.Elements().Single(element => element.Tag == "select" && element.Events.ContainsKey("onchange"));
+
     private static Task SelectProjectAsync(WorkItemEditorTestRenderer renderer, string project)
-    {
-        var select = renderer.Elements().Single(element => element.Tag == "select" && element.Events.ContainsKey("onchange"));
-        return renderer.DispatchAsync(select, "onchange", new ChangeEventArgs { Value = project });
-    }
+        => renderer.DispatchAsync(ProjectSelector(renderer), "onchange", new ChangeEventArgs { Value = project });
 
     private static Task RefreshAsync(WorkItemEditorTestRenderer renderer)
     {
@@ -288,6 +341,8 @@ public sealed class OperationsAssessmentPanelTests
         public Func<string, CancellationToken, Task<ManagedFileAssessmentMonitorResult>> Read { get; set; }
             = (_, _) => Task.FromResult(Result(45, 23, 17));
         public Func<DashboardOperationsResult, DashboardOperationsResult> ProjectOperations { get; set; } = result => result;
+        public Func<string?, DashboardOperationsResult, Task<DashboardOperationsResult>> CompleteOperations { get; set; }
+            = (_, result) => Task.FromResult(result);
         public List<string> AssessmentProjects { get; } = [];
         public IContextHubApiClient Client { get; }
 
@@ -303,7 +358,10 @@ public sealed class OperationsAssessmentPanelTests
         }
 
         private async Task<DashboardOperationsResult> ReadOperationsAsync(string? project, CancellationToken cancellationToken)
-            => ProjectOperations((await _fallback.GetOperationsAsync(project, cancellationToken)) with { KnownProjectIds = [Primary, Secondary] });
+        {
+            var result = await _fallback.GetOperationsAsync(project, cancellationToken);
+            return await CompleteOperations(project, ProjectOperations(result with { KnownProjectIds = [Primary, Secondary] }));
+        }
 
         private Task<ManagedFileAssessmentMonitorResult> ReadAssessmentsAsync(string project, CancellationToken cancellationToken)
         {
