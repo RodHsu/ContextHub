@@ -2539,6 +2539,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     public Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId, CancellationToken cancellationToken)
         => throw new NotSupportedException();
 
+    public Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => DiffSkillVersionsAsync(skillId, leftVersionId, rightVersionId, cancellationToken);
+
     public Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, DashboardExportAccount account,
         CancellationToken cancellationToken)
         => GetSkillSourceObservationsAsync(skillId, cancellationToken);

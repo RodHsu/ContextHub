@@ -323,6 +323,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, CancellationToken cancellationToken);
     Task<PortableSkillBundle> ExportSkillVersionAsync(Guid skillVersionId, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId, CancellationToken cancellationToken);
+    Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId,
+        DashboardExportAccount account, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request, CancellationToken cancellationToken);
@@ -1347,11 +1349,22 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     public Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId, CancellationToken cancellationToken)
-        => GetRequiredAsync<SkillVersionDiffResult>(QueryHelpers.AddQueryString($"/api/skills/{skillId:D}/versions/diff", new Dictionary<string, string?>
+        => GetRequiredAsync<SkillVersionDiffResult>(SkillVersionDiffUrl(skillId, leftVersionId, rightVersionId), cancellationToken);
+
+    public Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return GetRequiredAsync<SkillVersionDiffResult>(SkillVersionDiffUrl(skillId, leftVersionId, rightVersionId),
+            cancellationToken, exportAccount: account);
+    }
+
+    private static string SkillVersionDiffUrl(Guid skillId, Guid leftVersionId, Guid rightVersionId)
+        => QueryHelpers.AddQueryString($"/api/skills/{skillId:D}/versions/diff", new Dictionary<string, string?>
         {
             ["leftVersionId"] = leftVersionId.ToString("D"),
             ["rightVersionId"] = rightVersionId.ToString("D")
-        }), cancellationToken);
+        });
 
     public Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, CancellationToken cancellationToken)
         => GetRequiredAsync<IReadOnlyList<SkillSourceObservationResult>>(SkillSourceObservationsUrl(skillId), cancellationToken);
