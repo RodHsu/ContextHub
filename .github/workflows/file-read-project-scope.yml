@@ -1,0 +1,51 @@
+name: Verify file metadata project scope
+
+on:
+  push:
+    branches: [dev-verify-file-read-project-scope-20261206]
+
+permissions:
+  contents: read
+
+jobs:
+  api-contract:
+    name: Linux API contracts and solution format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c2795addff5725427c6f92e83c67de4752d4aa91
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm the exact source and runtime
+        run: |
+          test "$(git rev-parse HEAD)" = c2795addff5725427c6f92e83c67de4752d4aa91
+          test "$(git rev-parse HEAD^{tree})" = 3a40cf435c49d9424eaf70b8a2471c8e6dc740c5
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          test "$(docker info --format '{{.OSType}}')" = linux
+      - name: Run the complete API contract suite
+        run: dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --logger 'trx;LogFileName=api.trx' --results-directory test-results
+      - name: Confirm project scope regressions ran
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          results = ET.parse('test-results/api.trx').findall('.//{*}UnitTestResult')
+          selected = [item for item in results if 'Metadata_reads_require_a_nonblank_project_before_calling_the_service' in item.get('testName', '')]
+          if len(selected) != 3 or any(item.get('outcome') != 'Passed' for item in selected):
+              raise SystemExit('Missing or failed project scope regression')
+          print(f'All three project scope regressions passed ({len(results)} total tests).')
+          PY
+      - name: Check formatting for the full solution
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-file-project-scope-linux
+          path: test-results/*.trx
+          if-no-files-found: ignore
+          retention-days: 3
