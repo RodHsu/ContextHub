@@ -1,0 +1,72 @@
+name: Compare preference browser timing on exact sources
+on:
+  push:
+    branches: [dev-verify-preference-browser-timing-20261207]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: earlier
+            ref: ce7ba3663ae283f469a747d3ce84d9c0c357474c
+            tree: c2fd761a33d42abd9c8ddfb99161b0b622670344
+          - lane: combined
+            ref: ebe7d4b0f84899c4e149eb943863b347e6f0dfb9
+            tree: 4e7121ba4f4e353baba47792cc87a8298497597c
+    env:
+      EXPECTED_SOURCE: ${{ matrix.ref }}
+      EXPECTED_TREE: ${{ matrix.tree }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Verify checkout and select Chrome
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = "$EXPECTED_TREE"
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+          mkdir preference-browser-evidence
+          printf '{"source":"%s","tree":"%s"}\n' "$EXPECTED_SOURCE" "$EXPECTED_TREE" > preference-browser-evidence/source.json
+      - name: Build the browser test harness
+        run: |
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Compare both viewport assertions across eight independent runs
+        run: |
+          failures=0
+          for n in $(seq 1 8); do
+            dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build --filter 'FullyQualifiedName~Preferences_Content_Edit_Should_Preserve_Loaded_Scores_And_Tags_While_New_Items_Use_Defaults' --logger "trx;LogFileName=run-$n.trx" --results-directory preference-browser-evidence || failures=$((failures+1))
+          done
+          printf '{"runs":8,"failedRuns":%s}\n' "$failures" > preference-browser-evidence/outcome.json
+          python - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          files = glob.glob('preference-browser-evidence/*.trx')
+          assert len(files) == 8
+          for f in files:
+              assertions = ET.parse(f).getroot().findall('.//{*}UnitTestResult')
+              if len(assertions) != 2 or any('Preferences_Content_Edit' not in x.attrib['testName'] for x in assertions):
+                  raise SystemExit(f'{f}: expected both viewport assertions')
+          PY
+          test "$failures" = 0
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: preference-browser-timing-${{ matrix.lane }}
+          path: preference-browser-evidence/*
+          if-no-files-found: warn
+          retention-days: 3
