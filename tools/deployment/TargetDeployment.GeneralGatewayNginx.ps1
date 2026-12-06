@@ -21,7 +21,13 @@ function Invoke-GatewayNginxDocker {
 
 function Invoke-GatewayNginxGet {
     param($Edge, [string]$Url, [string[]]$Headers, [switch]$ResponseHeaders)
-    $options = @('exec', $Edge.ContainerId, 'curl', '--noproxy', '*', '--silent', '--fail',
+    $endpoint = $null
+    if (![uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$endpoint) -or
+        $endpoint.Scheme -cnotin @('http', 'https') -or !$endpoint.IdnHost) {
+        throw 'Gateway Nginx probe requires an absolute HTTP URL with a host.'
+    }
+    # Bypass the proxy for this host without a wildcard that native argv can expand on Unix.
+    $options = @('exec', $Edge.ContainerId, 'curl', '--noproxy', $endpoint.IdnHost, '--silent', '--fail',
         '--max-time', '4', '--header', 'Connection: close', '--write-out', '\n%{http_code}')
     foreach ($header in $Headers) { $options += @('--header', $header) }
     if ($ResponseHeaders) { $options += @('--output', '/dev/null', '--dump-header', '-') }
