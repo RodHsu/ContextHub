@@ -1219,6 +1219,7 @@ public sealed class ManagedFileService(
     public async Task<IReadOnlyList<ManagedFileSearchResult>> SearchAsync(string projectId, string query, int limit, CancellationToken cancellationToken)
     {
         var actor = RequireActor(SecurityScopes.MemoryRead);
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
         var normalizedProject = ProjectContext.Normalize(projectId);
         ActorAuthorization.EnsureProjectAllowed(actor, normalizedProject, write: false);
         var term = RequireText(query, nameof(query), 500);
@@ -1253,6 +1254,7 @@ public sealed class ManagedFileService(
     public async Task<IReadOnlyList<ManagedFileInventoryResult>> ListAsync(string projectId, int limit, CancellationToken cancellationToken)
     {
         var actor = RequireActor(SecurityScopes.MemoryRead);
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
         var normalizedProject = ProjectContext.Normalize(projectId);
         ActorAuthorization.EnsureProjectAllowed(actor, normalizedProject, write: false);
         var boundedLimit = Math.Clamp(limit, 1, 100);

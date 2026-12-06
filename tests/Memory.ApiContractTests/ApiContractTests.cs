@@ -121,20 +121,23 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
             };
             db.ManagedObjects.Add(managedObject);
             db.FileAssets.AddRange(file, otherFile);
-            db.ProjectAuthorizationPolicies.AddRange(new[] { file.Id, otherFile.Id }.Select(id => new ProjectAuthorizationPolicy
-            {
-                TenantId = actor.TenantId,
-                OwnerUserId = actor.UserId,
-                ProjectId = projectId,
-                PrincipalId = actor.UserId!.Value.ToString("D"),
-                Right = "metadata",
-                Effect = AuthorizationEffect.Allow,
-                ResourceType = "File",
-                ResourceId = id.ToString("D"),
-                EvidenceRef = "api-contract:file-metadata",
-                CreatedAt = now,
-                UpdatedAt = now
-            }));
+            db.ProjectAuthorizationPolicies.AddRange(
+                from id in new[] { file.Id, otherFile.Id }
+                from right in new[] { "metadata", "searchindex" }
+                select new ProjectAuthorizationPolicy
+                {
+                    TenantId = actor.TenantId,
+                    OwnerUserId = actor.UserId,
+                    ProjectId = projectId,
+                    PrincipalId = actor.UserId!.Value.ToString("D"),
+                    Right = right,
+                    Effect = AuthorizationEffect.Allow,
+                    ResourceType = "File",
+                    ResourceId = id.ToString("D"),
+                    EvidenceRef = "api-contract:file-metadata",
+                    CreatedAt = now,
+                    UpdatedAt = now
+                });
             await db.SaveChangesAsync();
             var version = AddVersion(file.Id, 1);
             var otherVersion = AddVersion(file.Id, 2);
@@ -183,6 +186,26 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
         inventoryJson.Should().NotContain("managedObjectId").And.NotContain("storageId").And.NotContain("provider")
             .And.NotContain("endpoint").And.NotContain("bucket").And.NotContain("objectKey").And.NotContain("directUrl")
             .And.NotContain("wrappedDek");
+
+        using var searchResponse = await client.GetAsync($"/api/files/search?projectId={Uri.EscapeDataString(projectId)}&query=contract");
+        searchResponse.EnsureSuccessStatusCode();
+        (await searchResponse.Content.ReadFromJsonAsync<ManagedFileSearchResult[]>())
+            .Should().ContainSingle(result => result.FileId == fileId && result.ProjectId == projectId);
+
+        foreach (var path in new[] { "/api/files?", "/api/files/search?query=contract&" })
+        {
+            foreach (var invalidProject in new[] { "", "projectId=", "projectId=%20%09%20" })
+            {
+                using var rejected = await client.GetAsync(path + invalidProject);
+                rejected.StatusCode.Should().Be(System.Net.HttpStatusCode.BadRequest);
+                rejected.Headers.CacheControl!.NoStore.Should().BeTrue();
+                (await rejected.Content.ReadAsStringAsync()).Should().NotContain("contract.txt");
+            }
+
+            using var legacyScopeResponse = await client.GetAsync(path + "projectId=default");
+            legacyScopeResponse.EnsureSuccessStatusCode();
+            (await legacyScopeResponse.Content.ReadAsStringAsync()).Should().NotContain("contract.txt");
+        }
 
         using var artifactScope = environment.GetFactory().Services.CreateScope();
         UseBootstrapActor(artifactScope.ServiceProvider);
