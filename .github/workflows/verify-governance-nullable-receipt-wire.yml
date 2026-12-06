@@ -1,0 +1,63 @@
+name: Verify the dedicated governance receipt wire contract
+
+on:
+  push:
+    branches: [dev-verify-governance-nullable-receipt-wire-20261207]
+
+permissions:
+  contents: read
+
+jobs:
+  transport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 3373cf5dbc09bac8fb1ab391bb991c2e4ffdac4d
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Verify the exact source and isolated test dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = 3373cf5dbc09bac8fb1ab391bb991c2e4ffdac4d
+          test "$(git rev-parse HEAD^{tree})" = c552bf81fed7882e6511dd4dcbba18bf84fe0300
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Read the native MCP result across the real HTTP transport
+        run: >-
+          dotnet test tests/Memory.ChatGptGatewayTests/Memory.ChatGptGatewayTests.csproj
+          --filter 'FullyQualifiedName~ScheduledGovernanceSchemaTests|FullyQualifiedName~Automation_Review_Should_Reach_Handler_And_Publish_Recoverable_Receipt'
+          --logger 'trx;LogFileName=governance-nullable-receipt-wire.trx'
+          --logger 'console;verbosity=normal' --results-directory results
+      - name: Require the exact regression and retain its evidence
+        run: |
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+
+          path = Path("results/governance-nullable-receipt-wire.trx")
+          tests = ET.parse(path).findall(".//{*}UnitTestResult")
+          outcomes = Counter(test.get("outcome") for test in tests)
+          required = ("Automation_Review_Should_Reach_Handler_And_Publish_Recoverable_Receipt",
+                      "Clr_And_Mcp_Scalar_Proof_Schema_Should_Survive_Complex_Host_Collapse")
+          if any(sum(name in (test.get("testName") or "") and test.get("outcome") == "Passed"
+                     for test in tests) != 1 for name in required):
+              raise SystemExit("The raw receipt and discovery schema checks must both execute")
+          if not tests or outcomes != {"Passed": len(tests)}:
+              raise SystemExit(f"Unexpected outcomes: {outcomes}")
+          print(f"{len(tests)} transport tests passed, with no failures or skips.")
+          PY
+      - name: Verify the full solution formatter
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-governance-nullable-receipt-wire-linux
+          path: results/*.trx
+          if-no-files-found: error
+          retention-days: 3
