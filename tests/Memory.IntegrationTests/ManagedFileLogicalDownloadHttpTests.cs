@@ -188,6 +188,7 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
     [DockerRequiredFact]
     public async Task Logical_download_uses_the_requested_historical_version_through_the_registered_http_routes()
     {
+        const int maxRangeBytes = 64 * 1024;
         var storage = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "managed-storage-tests", Guid.NewGuid().ToString("N")));
         try
         {
@@ -203,6 +204,7 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
                     options.CurrentKeyId = "logical-download-fixture";
                     options.Keys[options.CurrentKeyId] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
                 });
+                services.PostConfigure<ManagedTransferOptions>(options => options.MaxRangeBytes = maxRangeBytes);
             }));
             using var client = factory.CreateClient();
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
@@ -210,9 +212,10 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             var projectId = $"logical-download-{Guid.NewGuid():N}";
             var otherProjectId = $"{projectId}-other";
             var historicalBytes = "historical fixture content"u8.ToArray();
-            var latestBytes = "separate latest fixture content"u8.ToArray();
+            var latestBytes = Enumerable.Repeat((byte)' ', maxRangeBytes + 1).ToArray();
             Guid fileId;
             Guid historicalVersionId;
+            Guid latestVersionId;
             Guid historicalObjectId;
             string otherAdminToken;
             using (var seed = factory.Services.CreateScope())
@@ -240,6 +243,7 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
                 latest.FileId.Should().Be(fileId);
                 latest.VersionNumber.Should().Be(2);
                 latest.FileVersionId.Should().NotBe(historicalVersionId);
+                latestVersionId = latest.FileVersionId!.Value;
 
                 var scanner = new ManagedFileContentScanner();
                 var historicalAssessment = scanner.Scan(historicalBytes, "text/plain", "fixture-scanner", "fixture-policy");
@@ -328,6 +332,19 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             var deniedBody = await denied.Content.ReadAsStringAsync();
             deniedBody.Contains(session.Capability, StringComparison.Ordinal).Should().BeFalse();
             deniedBody.Contains(Encoding.UTF8.GetString(historicalBytes), StringComparison.Ordinal).Should().BeFalse();
+            using var invalidCrossOwnerRange = CreateRange(session, "historical-range", offset: -1);
+            using var invalidCrossOwner = await otherClient.SendAsync(invalidCrossOwnerRange);
+            invalidCrossOwner.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+            foreach (var (offset, length) in new (long Offset, int Length)[]
+            {
+                (-1, 1), (0, 0), (0, -1), (long.MaxValue, 1),
+                (historicalBytes.LongLength, 1), (historicalBytes.LongLength - 1, 2)
+            })
+            {
+                await AssertInvalidRangeAsync(session, "historical-range", offset, length);
+            }
+
             var afterDenial = await ownerSession.SingleAsync();
             afterDenial.State.Should().Be(before.State);
             afterDenial.Revision.Should().Be(before.Revision);
@@ -365,6 +382,22 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             var expectedPinnedHash = Convert.ToHexStringLower(SHA256.HashData(pinnedInput));
             persisted.CapabilityHash.Should().Be(expectedPinnedHash).And.NotBe(legacyHash);
 
+            var latestEndpoint = $"/api/files/{fileId:D}/versions/{latestVersionId:D}/downloads";
+            using var limitCreated = await client.PostAsJsonAsync(latestEndpoint, request with { IdempotencyKey = "download-range-limit" });
+            limitCreated.StatusCode.Should().Be(HttpStatusCode.OK);
+            var limited = (await limitCreated.Content.ReadFromJsonAsync<LogicalFileDownloadSessionResult>())!;
+            await AssertInvalidRangeAsync(limited, "range-limit", 0, maxRangeBytes + 1);
+            var limitedAfterRejection = await database.ManagedTransferSessions.AsNoTracking().SingleAsync(row => row.Id == limited.SessionId);
+            limitedAfterRejection.Revision.Should().Be(limited.Revision);
+            limitedAfterRejection.UsedBytes.Should().Be(0);
+            (await database.ManagedTransferOperationRecords.AsNoTracking()
+                .Where(row => row.SessionId == limited.SessionId)
+                .Select(row => row.RequestId).ToArrayAsync()).Should().Equal("download-range-limit");
+            using var atLimit = CreateRange(limited, "range-limit", length: maxRangeBytes);
+            using var atLimitResponse = await client.SendAsync(atLimit);
+            atLimitResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+            (await atLimitResponse.Content.ReadAsByteArrayAsync()).Should().Equal(latestBytes.Take(maxRangeBytes));
+
             using var retryCreated = await client.PostAsJsonAsync(endpoint, request with { IdempotencyKey = "download-before-content-loss" });
             retryCreated.StatusCode.Should().Be(HttpStatusCode.OK);
             var retry = (await retryCreated.Content.ReadFromJsonAsync<LogicalFileDownloadSessionResult>())!;
@@ -390,9 +423,26 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             (await database.ManagedTransferOperationRecords.AsNoTracking()
                 .AnyAsync(row => row.SessionId == retry.SessionId && row.RequestId == "missing-range")).Should().BeFalse();
 
-            HttpRequestMessage CreateRange(LogicalFileDownloadSessionResult download, string requestId)
+            async Task AssertInvalidRangeAsync(LogicalFileDownloadSessionResult download, string requestId, long offset, int length)
             {
-                var message = new HttpRequestMessage(HttpMethod.Get, $"{download.ResourcePath}/content?offset=0&length={historicalBytes.Length}");
+                using var invalid = CreateRange(download, requestId, offset, length);
+                using var response = await client.SendAsync(invalid);
+                response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+                response.Headers.CacheControl!.NoStore.Should().BeTrue();
+                response.Headers.Location.Should().BeNull();
+                response.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
+                var payload = await response.Content.ReadAsStringAsync();
+                payload.Contains(download.Capability, StringComparison.Ordinal).Should().BeFalse();
+                payload.Contains(Encoding.UTF8.GetString(historicalBytes), StringComparison.Ordinal).Should().BeFalse();
+                using var problem = JsonDocument.Parse(payload);
+                problem.RootElement.GetProperty("code").GetString().Should().Be("InvalidRange");
+                problem.RootElement.TryGetProperty("detail", out _).Should().BeFalse();
+            }
+
+            HttpRequestMessage CreateRange(LogicalFileDownloadSessionResult download, string requestId, long offset = 0, int? length = null)
+            {
+                var path = FormattableString.Invariant($"{download.ResourcePath}/content?offset={offset}&length={length ?? historicalBytes.Length}");
+                var message = new HttpRequestMessage(HttpMethod.Get, path);
                 message.Headers.Add("X-ContextHub-Capability", download.Capability);
                 message.Headers.Add("X-Transfer-Revision", download.Revision.ToString(CultureInfo.InvariantCulture));
                 message.Headers.Add("X-Request-Id", requestId);

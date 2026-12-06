@@ -1,5 +1,4 @@
 @implements IDisposable
-@inject IContextHubApiClient ApiClient
 
 <section class="panel tag-quality-panel" aria-label="標籤品質" aria-busy="@_state.Loading">
     <div class="tag-quality-heading">
@@ -67,6 +66,7 @@
 
 @code {
     [Parameter] public string ProjectId { get; set; } = string.Empty;
+    [Parameter] public Func<int, CancellationToken, Task<IReadOnlyList<CanonicalTagQualityWindow>?>>? ReadQualityAsync { get; set; }
     private readonly CanonicalTagQualityState _state = new();
     private readonly string _windowId = $"tag-quality-window-{Guid.NewGuid():N}";
     private string? _loadedProject;
@@ -79,7 +79,12 @@
         return LoadAsync();
     }
 
-    private Task LoadAsync() => _state.LoadAsync(ProjectId, _days, ApiClient.GetCanonicalTagQualityAsync);
+    private Task LoadAsync()
+    {
+        var read = ReadQualityAsync;
+        return _state.LoadAsync(ProjectId, _days, (_, days, token) =>
+            read is not null ? read(days, token) : Task.FromException<IReadOnlyList<CanonicalTagQualityWindow>?>(new UnauthorizedAccessException()));
+    }
 
     private Task ChangeWindowAsync(ChangeEventArgs args)
     {

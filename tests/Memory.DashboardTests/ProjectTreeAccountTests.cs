@@ -126,7 +126,7 @@ public sealed class ProjectTreeAccountTests
         var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
         ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) =>
         {
-            if (method == nameof(IContextHubApiClient.GetCanonicalTagQualityAsync))
+            if (method is nameof(IContextHubApiClient.GetCanonicalTagQualityAsync) or nameof(IContextHubApiClient.GetBoundCanonicalTagQualityAsync))
                 return Task.FromResult<IReadOnlyList<CanonicalTagQualityWindow>?>([]);
 
             var account = (DashboardExportAccount)args[1]!;
