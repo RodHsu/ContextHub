@@ -24,6 +24,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<ManagedFileUsageResult?> GetManagedFileUsageAsync(string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileUsageResult?>(null);
     Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, CancellationToken cancellationToken);
+    Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, DashboardExportAccount account,
+        CancellationToken cancellationToken);
     Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, CancellationToken cancellationToken);
     Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, DashboardExportAccount account,
         CancellationToken cancellationToken);
@@ -494,11 +496,22 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         }
     }
 
-    public async Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, CancellationToken cancellationToken)
+    public Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, CancellationToken cancellationToken)
+        => ReadManagedFileAssessmentMonitorAsync(projectId, null, cancellationToken);
+
+    public Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return ReadManagedFileAssessmentMonitorAsync(projectId, account, cancellationToken);
+    }
+
+    private async Task<ManagedFileAssessmentMonitorResult> ReadManagedFileAssessmentMonitorAsync(string projectId, DashboardExportAccount? account,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
         var url = QueryHelpers.AddQueryString("/api/dashboard/operations/managed-file-assessments", "projectId", projectId);
-        var payload = await GetRequiredAsync<JsonElement>(url, cancellationToken, FailureStatus.Direct);
+        var payload = await GetRequiredAsync<JsonElement>(url, cancellationToken, FailureStatus.Direct, account);
         var result = payload.Deserialize<ManagedFileAssessmentMonitorResult>(AssessmentMonitorJsonOptions);
         if (result is null || result.FromUtc.Offset != TimeSpan.Zero || result.ToUtc.Offset != TimeSpan.Zero ||
             result.ToUtc - result.FromUtc != TimeSpan.FromHours(24) ||
