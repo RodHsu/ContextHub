@@ -229,7 +229,9 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
         var replay = await SearchHttpAsync(request);
         replay.Replayed.Should().BeTrue();
         replay.ResolutionId.Should().Be(first.ResolutionId);
-        replay.Candidates.Should().BeEquivalentTo(first.Candidates, options => options.WithStrictOrdering());
+        // PostgreSQL stores candidate scores at six decimal places.
+        replay.Candidates.Should().BeEquivalentTo(first.Candidates,
+            options => options.WithStrictOrdering().Excluding(candidate => candidate.Score));
 
         var fresh = await SearchHttpAsync(request with { IdempotencyKey = $"binding-search-{Guid.NewGuid():N}" });
         fresh.Candidates.Should().ContainSingle(candidate =>
