@@ -122,6 +122,9 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromException<CanonicalTagLifecycleResult>(new NotSupportedException());
     Task<IReadOnlyList<CanonicalTagQualityWindow>?> GetCanonicalTagQualityAsync(string projectId, int days, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<CanonicalTagQualityWindow>?>(null);
+    Task<IReadOnlyList<CanonicalTagQualityWindow>?> GetBoundCanonicalTagQualityAsync(string projectId, int days,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<IReadOnlyList<CanonicalTagQualityWindow>?>(null);
     Task<CanonicalTagMergePreview?> GetCanonicalTagMergePreviewAsync(string projectId, Guid sourceId, Guid targetId, CancellationToken cancellationToken)
         => Task.FromResult<CanonicalTagMergePreview?>(null);
     Task<CanonicalTagMergePreview?> GetBoundCanonicalTagMergePreviewAsync(string projectId, Guid sourceId, Guid targetId,
@@ -768,16 +771,22 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             });
 
     public Task<IReadOnlyList<CanonicalTagQualityWindow>?> GetCanonicalTagQualityAsync(string projectId, int days, CancellationToken cancellationToken)
+        => GetOptionalTelemetryAsync<IReadOnlyList<CanonicalTagQualityWindow>>(CanonicalTagQualityUrl(projectId, days), cancellationToken);
+
+    public Task<IReadOnlyList<CanonicalTagQualityWindow>?> GetBoundCanonicalTagQualityAsync(string projectId, int days,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<IReadOnlyList<CanonicalTagQualityWindow>>(CanonicalTagQualityUrl(projectId, days), account, cancellationToken);
+
+    private static string CanonicalTagQualityUrl(string projectId, int days)
     {
         if (string.IsNullOrWhiteSpace(projectId)) throw new ArgumentException("A project is required.", nameof(projectId));
         if (days is not 7 and not 30 and not 90) throw new ArgumentOutOfRangeException(nameof(days));
-        return GetOptionalTelemetryAsync<IReadOnlyList<CanonicalTagQualityWindow>>(QueryHelpers.AddQueryString(
-            $"/api/canonical-tags/{Uri.EscapeDataString(projectId.Trim())}/quality",
+        return QueryHelpers.AddQueryString($"/api/canonical-tags/{Uri.EscapeDataString(projectId.Trim())}/quality",
             new Dictionary<string, string?>
             {
                 ["days"] = days.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 ["minimumSamples"] = "20"
-            }), cancellationToken);
+            });
     }
 
     public Task<CanonicalTagMergePreview?> GetCanonicalTagMergePreviewAsync(string projectId, Guid sourceId, Guid targetId, CancellationToken cancellationToken)
