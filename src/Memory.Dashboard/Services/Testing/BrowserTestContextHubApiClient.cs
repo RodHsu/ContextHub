@@ -569,6 +569,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileDlpSummary?>(null);
 
+    public Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetManagedFileAssessmentMonitorAsync(projectId, cancellationToken);
+
     public Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
