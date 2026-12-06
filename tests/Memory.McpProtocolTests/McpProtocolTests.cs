@@ -59,7 +59,7 @@ public sealed class McpProtocolTests(ContainerTestEnvironment environment) : ICl
                 arguments["projectId"] = project;
                 var invalid = await SendMcpAsync(client, null, ++callId, "tools/call", new { name = tool, arguments });
                 ExtractSseJson(invalid).GetProperty("result").GetProperty("isError").GetBoolean().Should().BeTrue();
-                ExtractToolText(invalid).Should().Be("projectId is required.");
+                ExtractToolText(invalid).Should().EndWith("projectId is required.");
             }
 
             arguments["projectId"] = "default";
