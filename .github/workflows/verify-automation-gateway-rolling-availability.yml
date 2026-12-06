@@ -1,0 +1,56 @@
+name: Verify native Automation Gateway rolling availability
+
+on:
+  push:
+    branches: [dev-verify-automation-gateway-rolling-availability-20261206]
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 92ef6e55edcb1d91bec7a53b0fb4b284bdf70e04
+          persist-credentials: false
+      - name: Confirm the exact source and Docker environment
+        run: |
+          test "$(git rev-parse HEAD)" = 92ef6e55edcb1d91bec7a53b0fb4b284bdf70e04
+          test "$(git rev-parse 'HEAD^{tree}')" = 3dd5c97eab9f36b8f6c03be62d0d402e4376de2d
+          docker info --format '{{.ServerVersion}}'
+          docker compose version
+          docker pull nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
+      - name: Run admission, Nginx contract and transaction regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $parent = Join-Path $env:GITHUB_WORKSPACE 'gateway-verification-evidence'
+          [void][IO.Directory]::CreateDirectory($parent)
+          & ./tools/deployment/tests/Test-GatewaySurfaceAdmission.ps1 | Tee-Object -FilePath (Join-Path $parent 'surface-admission.txt')
+          & ./tools/deployment/tests/Test-GeneralGatewayNginx.ps1 | Tee-Object -FilePath (Join-Path $parent 'nginx-contract.txt')
+          & ./tools/deployment/tests/Test-TargetDeploymentTransaction.ps1 | Tee-Object -FilePath (Join-Path $parent 'transaction.txt')
+          & ./tools/deployment/tests/Test-GeneralGatewayRehearsal.ps1 | Tee-Object -FilePath (Join-Path $parent 'general-rehearsal.txt')
+      - name: Verify native Automation slot handoff and interrupted recovery
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $parent = Join-Path $env:GITHUB_WORKSPACE 'gateway-verification-evidence'
+          & ./tools/deployment/tests/Test-GeneralGatewayHost.ps1 -Root (Join-Path $env:RUNNER_TEMP 'contexthub-automation-slot-fixture') -EvidencePath (Join-Path $parent 'automation-native.json') -Surface Automation
+          if (!(Test-Path -LiteralPath (Join-Path $parent 'automation-native.json'))) { throw 'Native Automation evidence was not produced.' }
+      - name: Verify native General slot behavior is preserved
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $parent = Join-Path $env:GITHUB_WORKSPACE 'gateway-verification-evidence'
+          & ./tools/deployment/tests/Test-GeneralGatewayHost.ps1 -Root (Join-Path $env:RUNNER_TEMP 'contexthub-general-slot-fixture') -EvidencePath (Join-Path $parent 'general-native.json')
+          if (!(Test-Path -LiteralPath (Join-Path $parent 'general-native.json'))) { throw 'Native General evidence was not produced.' }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-automation-gateway-rolling-availability-linux
+          path: gateway-verification-evidence/*
+          if-no-files-found: warn
+          retention-days: 3
