@@ -34,6 +34,7 @@ jobs:
           & ./tools/deployment/tests/Test-TargetDeploymentTransaction.ps1 | Tee-Object -FilePath (Join-Path $parent 'transaction.txt')
           & ./tools/deployment/tests/Test-GeneralGatewayRehearsal.ps1 | Tee-Object -FilePath (Join-Path $parent 'general-rehearsal.txt')
       - name: Verify native Automation slot handoff and interrupted recovery
+        if: always()
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -41,6 +42,7 @@ jobs:
           & ./tools/deployment/tests/Test-GeneralGatewayHost.ps1 -Root (Join-Path $env:RUNNER_TEMP 'contexthub-automation-slot-fixture') -EvidencePath (Join-Path $parent 'automation-native.json') -Surface Automation
           if (!(Test-Path -LiteralPath (Join-Path $parent 'automation-native.json'))) { throw 'Native Automation evidence was not produced.' }
       - name: Verify native General slot behavior is preserved
+        if: always()
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -54,3 +56,22 @@ jobs:
           path: gateway-verification-evidence/*
           if-no-files-found: warn
           retention-days: 3
+
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 9ea62795ad9bb5a80e46593845c553f4bff49d86
+          persist-credentials: false
+      - name: Confirm the baseline and Docker environment
+        run: |
+          test "$(git rev-parse HEAD)" = 9ea62795ad9bb5a80e46593845c553f4bff49d86
+          docker info --format '{{.ServerVersion}}'
+          docker pull nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
+      - name: Reproduce the existing General Nginx fixture on its baseline source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tools/deployment/tests/Test-GeneralGatewayNginx.ps1 -Root (Join-Path $env:RUNNER_TEMP 'contexthub-gateway-baseline-fixture')
