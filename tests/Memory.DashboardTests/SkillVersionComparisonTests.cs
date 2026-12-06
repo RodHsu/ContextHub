@@ -18,8 +18,10 @@ namespace Memory.DashboardTests;
 
 public sealed class SkillVersionComparisonTests
 {
-    [Fact]
-    public async Task Skills_only_compares_adjacent_versions_and_never_offers_a_comparison_for_the_oldest()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Skills_only_compares_adjacent_versions_using_the_active_account_or_named_legacy_route(bool legacy)
     {
         var skill = Skill("First skill", "1.4.0", "1.3.0", "1.0.0");
         var calls = new List<(Guid Skill, Guid Left, Guid Right)>();
@@ -27,7 +29,7 @@ public sealed class SkillVersionComparisonTests
         {
             calls.Add((id, left, right));
             return Task.FromResult(Diff(skill, left, right, "expected-new-file.md"));
-        });
+        }, authentication: legacy ? new NamedLegacyOwnerAuthentication() : null);
         await fixture.OpenAsync(skill.Name);
 
         fixture.Renderer.Elements().Where(element => element.Tag == "button" && element.Text.Trim() == "Diff previous")
@@ -35,6 +37,7 @@ public sealed class SkillVersionComparisonTests
             .Should().Equal("Diff previous: 1.3.0 → 1.4.0", "Diff previous: 1.0.0 → 1.3.0");
         await fixture.CompareAsync("1.0.0", "1.3.0");
         calls.Should().Equal((skill.Id, skill.Versions[2].Id, skill.Versions[1].Id));
+        fixture.DiffAccounts.Should().Equal(legacy ? null : fixture.Authentication.Account);
         fixture.HasText("Version diff 1.0.0 → 1.3.0").Should().BeTrue();
         fixture.HasText("expected-new-file.md").Should().BeTrue();
     }
@@ -107,11 +110,13 @@ public sealed class SkillVersionComparisonTests
     }
 
     [Fact]
-    public async Task Registry_and_source_observations_send_the_supplied_account_without_ambient_http_context()
+    public async Task Registry_source_observations_and_version_comparison_send_the_supplied_account_without_ambient_http_context()
     {
         var account = new SkillCanonicalTagPanelTests.TagAuthenticationState().Account;
-        var skill = Skill("Bound skill", "1.0.0");
-        var transport = new RegistryTransport();
+        var skill = Skill("Bound skill", "2.0.0", "1.0.0");
+        var left = skill.Versions[1].Id;
+        var right = skill.Versions[0].Id;
+        var transport = new RegistryTransport(Diff(skill, left, right, "changed-file.md"));
         using var http = new HttpClient(new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = transport })
         {
             BaseAddress = new Uri("https://context-hub.example.test")
@@ -120,12 +125,17 @@ public sealed class SkillVersionComparisonTests
 
         await api.GetSkillsAsync("Team/One", false, account, CancellationToken.None);
         await api.GetSkillSourceObservationsAsync(skill.Id, account, CancellationToken.None);
+        var comparison = await api.DiffSkillVersionsAsync(skill.Id, left, right, account, CancellationToken.None);
 
         transport.Requests.Select(call => call.Uri.AbsolutePath).Should().Equal(
-            "/api/skills", $"/api/skills/{skill.Id:D}/source-observations");
+            "/api/skills", $"/api/skills/{skill.Id:D}/source-observations", $"/api/skills/{skill.Id:D}/versions/diff");
         transport.Requests[0].Uri.Query.Should().Contain("projectId=Team%2FOne").And.Contain("includeArchived=False");
+        transport.Requests[2].Uri.Query.Should().Contain($"leftVersionId={left:D}").And.Contain($"rightVersionId={right:D}");
         transport.Requests.Should().OnlyContain(call => call.Tenant == account.TenantId.ToString("D") &&
             call.User == account.UserId.ToString("D"));
+        comparison.SkillId.Should().Be(skill.Id);
+        comparison.Left.Id.Should().Be(left);
+        comparison.Right.Id.Should().Be(right);
     }
 
     [Fact]
@@ -283,6 +293,7 @@ public sealed class SkillVersionComparisonTests
         private readonly CaptureSkillsActivator activator;
         public WorkItemEditorTestRenderer Renderer { get; }
         public SkillCanonicalTagPanelTests.TagAuthenticationState Authentication { get; } = new();
+        public List<DashboardExportAccount?> DiffAccounts { get; } = [];
 
         public Fixture(IReadOnlyList<SkillSummaryResult> skills,
             Func<Guid, Guid, Guid, CancellationToken, Task<SkillVersionDiffResult>> readDiff,
@@ -305,7 +316,7 @@ public sealed class SkillVersionComparisonTests
                     readSource?.Invoke((Guid)args[0]!, args.Length == 3 ? (DashboardExportAccount)args[1]! : null, (CancellationToken)args[^1]!)
                     ?? Empty<SkillSourceObservationResult>(),
                 nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Empty<ProjectInformationListItem>(),
-                nameof(IContextHubApiClient.DiffSkillVersionsAsync) => readDiff((Guid)args[0]!, (Guid)args[1]!, (Guid)args[2]!, (CancellationToken)args[3]!),
+                nameof(IContextHubApiClient.DiffSkillVersionsAsync) => ReadDiff(args),
                 _ => throw new InvalidOperationException(method)
             };
             services = new ServiceCollection().AddLogging().AddSingleton(api)
@@ -316,6 +327,12 @@ public sealed class SkillVersionComparisonTests
                 .BuildServiceProvider();
             activator = services.GetRequiredService<CaptureSkillsActivator>();
             Renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+
+            Task<SkillVersionDiffResult> ReadDiff(object?[] args)
+            {
+                DiffAccounts.Add(args.Length == 5 ? (DashboardExportAccount)args[3]! : null);
+                return readDiff((Guid)args[0]!, (Guid)args[1]!, (Guid)args[2]!, (CancellationToken)args[^1]!);
+            }
         }
 
         public async Task OpenAsync(string skill)
@@ -384,7 +401,7 @@ public sealed class SkillVersionComparisonTests
                 [new(ClaimTypes.Name, "LegacyOwner"), new(ClaimTypes.Role, TenantUserRole.Owner.ToString())], "Cookies"))));
     }
 
-    private sealed class RegistryTransport : HttpMessageHandler
+    private sealed class RegistryTransport(SkillVersionDiffResult comparison) : HttpMessageHandler
     {
         public List<(Uri Uri, string? Tenant, string? User)> Requests { get; } = [];
 
@@ -393,7 +410,10 @@ public sealed class SkillVersionComparisonTests
             var tenant = request.Headers.TryGetValues("X-ContextHub-Act-As-TenantId", out var tenants) ? tenants.Single() : null;
             var user = request.Headers.TryGetValues("X-ContextHub-Act-As-UserId", out var users) ? users.Single() : null;
             Requests.Add((request.RequestUri!, tenant, user));
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<object>()) });
+            var content = request.RequestUri!.AbsolutePath.EndsWith("/versions/diff", StringComparison.Ordinal)
+                ? JsonContent.Create(comparison)
+                : JsonContent.Create(Array.Empty<object>());
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
         }
     }
 
