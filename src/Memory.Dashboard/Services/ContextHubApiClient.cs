@@ -299,8 +299,11 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         TopologyImpactApplyRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<TopologyImpactApplyResult>(new NotSupportedException());
     Task<IReadOnlyList<SkillTelemetryAggregateResult>> GetSkillAnalyticsAsync(string? projectId, int windowDays, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SkillTelemetryAggregateResult>> GetSkillAnalyticsAsync(string? projectId, int windowDays, DashboardExportAccount account,
+        CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, CancellationToken cancellationToken);
     Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(CancellationToken cancellationToken);
+    Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SkillReindexResult> ReindexSkillsAsync(SkillReindexRequest request, CancellationToken cancellationToken);
     Task<SkillReindexResult> ReindexSkillsAsync(SkillReindexRequest request, DashboardExportAccount account,
         CancellationToken cancellationToken) => throw new NotSupportedException();
@@ -1208,6 +1211,12 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<IReadOnlyList<SkillTelemetryAggregateResult>>(response, cancellationToken);
     }
 
+    public Task<IReadOnlyList<SkillTelemetryAggregateResult>> GetSkillAnalyticsAsync(string? projectId, int windowDays, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => PostAccountBoundAsync<SkillAnalyticsRequest, IReadOnlyList<SkillTelemetryAggregateResult>>("/api/skills/analytics",
+            new(projectId, WindowDays: windowDays), account, cancellationToken,
+            static (response, token) => ReadRequiredAsync<IReadOnlyList<SkillTelemetryAggregateResult>>(response, token));
+
     public async Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/skills/analytics/trend", new SkillAnalyticsRequest(projectId, WindowDays: windowDays), cancellationToken);
@@ -1219,6 +1228,10 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         using var response = await httpClient.PostAsJsonAsync("/api/skills/governance/review", new SkillMetadataGovernancePolicy(), cancellationToken);
         return await ReadRequiredAsync<SkillMetadataGovernanceReviewResult>(response, cancellationToken);
     }
+
+    public Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<SkillMetadataGovernancePolicy, SkillMetadataGovernanceReviewResult>("/api/skills/governance/review",
+            new(), account, cancellationToken, static (response, token) => ReadRequiredAsync<SkillMetadataGovernanceReviewResult>(response, token));
 
     public async Task<SkillReindexResult> ReindexSkillsAsync(SkillReindexRequest request, CancellationToken cancellationToken)
     {

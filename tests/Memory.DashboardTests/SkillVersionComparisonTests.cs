@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Claims;
+using System.Text.Json;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Components.Pages;
@@ -214,6 +215,136 @@ public sealed class SkillVersionComparisonTests
     }
 
     [Fact]
+    public async Task Skills_management_reads_preserve_account_and_contract_without_ambient_http_context()
+    {
+        var account = new SkillCanonicalTagPanelTests.TagAuthenticationState().Account;
+        var transport = new ManagementReadTransport();
+        using var http = new HttpClient(new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = transport })
+        {
+            BaseAddress = new Uri("https://context-hub.example.test")
+        };
+        var api = new ContextHubApiClient(http);
+        int[] windows = [7, 30, 90];
+        foreach (var window in windows)
+            await api.GetSkillAnalyticsAsync(null, window, account, CancellationToken.None);
+        await api.GetSkillGovernanceAsync(account, CancellationToken.None);
+        await api.GetSkillSearchGenerationsAsync(account, CancellationToken.None);
+
+        transport.Requests.Select(request => (request.Method, request.Path)).Should().Equal(
+            (HttpMethod.Post, "/api/skills/analytics"), (HttpMethod.Post, "/api/skills/analytics"), (HttpMethod.Post, "/api/skills/analytics"),
+            (HttpMethod.Post, "/api/skills/governance/review"), (HttpMethod.Get, "/api/skills/search-generations"));
+        transport.Requests.Should().OnlyContain(request => request.Tenant == account.TenantId.ToString("D") &&
+            request.User == account.UserId.ToString("D"));
+        var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        transport.Requests.Take(3).Select(request => JsonSerializer.Deserialize<SkillAnalyticsRequest>(request.Body, json))
+            .Should().Equal(windows.Select(window => new SkillAnalyticsRequest(WindowDays: window)));
+        JsonSerializer.Deserialize<SkillMetadataGovernancePolicy>(transport.Requests[3].Body, json)
+            .Should().BeEquivalentTo(new SkillMetadataGovernancePolicy());
+        transport.Requests[4].Body.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Skills_management_post_reads_preserve_the_legacy_failure_contract(bool governance)
+    {
+        var account = new SkillCanonicalTagPanelTests.TagAuthenticationState().Account;
+        var transport = new ManagementReadTransport(HttpStatusCode.Forbidden);
+        using var http = new HttpClient(new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = transport })
+        {
+            BaseAddress = new Uri("https://context-hub.example.test")
+        };
+        var api = new ContextHubApiClient(http);
+
+        var legacy = await FluentActions.Awaiting(() => Read(null)).Should().ThrowAsync<InvalidOperationException>();
+        var bound = await FluentActions.Awaiting(() => Read(account)).Should().ThrowAsync<InvalidOperationException>();
+
+        bound.Which.Message.Should().Be(legacy.Which.Message);
+        legacy.Which.Message.Should().Contain("403");
+
+        Task Read(DashboardExportAccount? owner)
+        {
+            if (governance)
+                return owner is null ? api.GetSkillGovernanceAsync(default) : api.GetSkillGovernanceAsync(owner, default);
+            return owner is null ? api.GetSkillAnalyticsAsync(null, 7, default) : api.GetSkillAnalyticsAsync(null, 7, owner, default);
+        }
+    }
+
+    [Fact]
+    public async Task Skills_management_discards_an_older_accounts_reads_after_refreshing_the_same_page()
+    {
+        var skill = Skill("Fixture skill", "1.0.0");
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stale = new TaskCompletionSource<IReadOnlyList<SkillSearchGenerationResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = new List<(string Lane, DashboardExportAccount? Account)>();
+        DashboardExportAccount? previousAccount = null;
+        var delayPrevious = false;
+        await using var fixture = new Fixture([skill], (_, _, _, _) => throw new InvalidOperationException(),
+            readAnalytics: (window, account, _) =>
+            {
+                reads.Add(($"analytics-{window}", account));
+                var label = account != previousAccount ? "matrix-current-account" :
+                    delayPrevious ? "matrix-late-previous-account" : "matrix-before-account-change";
+                return Task.FromResult<IReadOnlyList<SkillTelemetryAggregateResult>>([Telemetry(window, label)]);
+            },
+            readGovernance: (account, _) =>
+            {
+                reads.Add(("governance", account));
+                return Task.FromResult(Governance(account != previousAccount ? 57 : delayPrevious ? 83 : 41));
+            },
+            readGenerations: (account, token) =>
+            {
+                reads.Add(("generations", account));
+                if (account != previousAccount)
+                    return Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>([Generation("index-current-account")]);
+                if (!delayPrevious)
+                    return Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>([Generation("index-before-account-change")]);
+
+                started.TrySetResult(token);
+                return stale.Task;
+            });
+        previousAccount = fixture.Authentication.Account;
+        await fixture.OpenAsync(skill.Name);
+        fixture.HasText("matrix-before-account-change").Should().BeTrue();
+        fixture.HasText("index-before-account-change").Should().BeTrue();
+        HasCandidateCount("41").Should().BeTrue();
+        delayPrevious = true;
+        var pending = fixture.RefreshAsync();
+        try
+        {
+            var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await fixture.Renderer.Dispatcher.InvokeAsync(() => fixture.Authentication.ChangeAccount());
+            await fixture.Renderer.FlushAsync();
+            fixture.HasText("matrix-before-account-change").Should().BeFalse();
+            fixture.HasText("index-before-account-change").Should().BeFalse();
+            HasCandidateCount("41").Should().BeFalse();
+            token.IsCancellationRequested.Should().BeTrue();
+            await fixture.RefreshAsync();
+
+            stale.SetResult([Generation("index-late-previous-account")]);
+            await pending.WaitAsync(TimeSpan.FromSeconds(5));
+
+            string[] lanes = ["analytics-7", "analytics-30", "analytics-90", "governance", "generations"];
+            reads.Should().Equal(lanes.Select(lane => (lane, previousAccount))
+                .Concat(lanes.Select(lane => (lane, previousAccount)))
+                .Concat(lanes.Select(lane => (lane, (DashboardExportAccount?)fixture.Authentication.Account))));
+            fixture.HasText("matrix-current-account").Should().BeTrue();
+            fixture.HasText("index-current-account").Should().BeTrue();
+            HasCandidateCount("57").Should().BeTrue();
+            fixture.HasText("matrix-late-previous-account").Should().BeFalse();
+            fixture.HasText("index-late-previous-account").Should().BeFalse();
+            HasCandidateCount("83").Should().BeFalse();
+        }
+        finally
+        {
+            stale.TrySetCanceled();
+        }
+
+        bool HasCandidateCount(string count)
+            => fixture.Renderer.Elements().Any(element => element.Tag == "span" && element.Text.Trim() == count);
+    }
+
+    [Fact]
     public async Task Named_legacy_owner_preserves_the_existing_registry_and_source_routes()
     {
         var skill = Skill("Legacy skill", "1.0.0");
@@ -234,12 +365,29 @@ public sealed class SkillVersionComparisonTests
             {
                 accounts.Add(account);
                 return Task.FromResult<IReadOnlyList<SkillResolutionDetailResult>>([Resolution("audit-legacy-owner")]);
+            },
+            readAnalytics: (window, account, _) =>
+            {
+                accounts.Add(account);
+                return Task.FromResult<IReadOnlyList<SkillTelemetryAggregateResult>>([Telemetry(window, "matrix-legacy-owner")]);
+            },
+            readGovernance: (account, _) =>
+            {
+                accounts.Add(account);
+                return Task.FromResult(Governance(0));
+            },
+            readGenerations: (account, _) =>
+            {
+                accounts.Add(account);
+                return Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>([Generation("index-legacy-owner")]);
             });
 
         await fixture.OpenAsync(skill.Name);
         fixture.HasText("legacy observation").Should().BeTrue();
         fixture.HasText("audit-legacy-owner").Should().BeTrue();
-        accounts.Should().HaveCount(3).And.OnlyContain(account => account == null);
+        fixture.HasText("matrix-legacy-owner").Should().BeTrue();
+        fixture.HasText("index-legacy-owner").Should().BeTrue();
+        accounts.Should().HaveCount(8).And.OnlyContain(account => account == null);
     }
 
     [Fact]
@@ -358,6 +506,17 @@ public sealed class SkillVersionComparisonTests
         => new(Guid.NewGuid(), Guid.NewGuid(), null, project, "fixture-repository", "fixture-agent", 1, 2,
             SkillResolutionStatus.Completed, new string('a', 64), Guid.NewGuid(), [], [], DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch);
 
+    private static SkillTelemetryAggregateResult Telemetry(int window, string label)
+        => new(Guid.NewGuid(), null, 1, 0, 1, 0, 0, 0, 0m, 1m, 0m, 0m, new Dictionary<string, int> { [label] = 1 },
+            null, null, null, null, "fixture", "fixture", "fixture", window);
+
+    private static SkillMetadataGovernanceReviewResult Governance(int count)
+        => new(count, count, count, 0, 0, true, false, []);
+
+    private static SkillSearchGenerationResult Generation(string profile)
+        => new(Guid.NewGuid(), profile, "fixture", "1", 0.5m, SkillSearchGenerationStatus.Active, 1, "{}",
+            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch);
+
     private static SkillSummaryResult Skill(string name, params string[] versions)
     {
         var id = Guid.NewGuid();
@@ -385,7 +544,10 @@ public sealed class SkillVersionComparisonTests
             Func<DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillSummaryResult>>>? readRegistry = null,
             Func<Guid, DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillSourceObservationResult>>>? readSource = null,
             AuthenticationStateProvider? authentication = null,
-            Func<DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillResolutionDetailResult>>>? readResolution = null)
+            Func<DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillResolutionDetailResult>>>? readResolution = null,
+            Func<int, DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillTelemetryAggregateResult>>>? readAnalytics = null,
+            Func<DashboardExportAccount?, CancellationToken, Task<SkillMetadataGovernanceReviewResult>>? readGovernance = null,
+            Func<DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillSearchGenerationResult>>>? readGenerations = null)
         {
             var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
             ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
@@ -393,10 +555,16 @@ public sealed class SkillVersionComparisonTests
                 nameof(IContextHubApiClient.GetSkillsAsync) =>
                     readRegistry?.Invoke(args.Length == 4 ? (DashboardExportAccount)args[2]! : null, (CancellationToken)args[^1]!)
                     ?? Task.FromResult(skills),
-                nameof(IContextHubApiClient.GetSkillAnalyticsAsync) => Empty<SkillTelemetryAggregateResult>(),
+                nameof(IContextHubApiClient.GetSkillAnalyticsAsync) =>
+                    readAnalytics?.Invoke((int)args[1]!, args.Length == 4 ? (DashboardExportAccount)args[2]! : null, (CancellationToken)args[^1]!)
+                    ?? Empty<SkillTelemetryAggregateResult>(),
                 nameof(IContextHubApiClient.GetSkillAnalyticsTrendAsync) => Empty<SkillTelemetryTrendPointResult>(),
-                nameof(IContextHubApiClient.GetSkillGovernanceAsync) => Task.FromResult<SkillMetadataGovernanceReviewResult>(null!),
-                nameof(IContextHubApiClient.GetSkillSearchGenerationsAsync) => Empty<SkillSearchGenerationResult>(),
+                nameof(IContextHubApiClient.GetSkillGovernanceAsync) =>
+                    readGovernance?.Invoke(args.Length == 2 ? (DashboardExportAccount)args[0]! : null, (CancellationToken)args[^1]!)
+                    ?? Task.FromResult<SkillMetadataGovernanceReviewResult>(null!),
+                nameof(IContextHubApiClient.GetSkillSearchGenerationsAsync) =>
+                    readGenerations?.Invoke(args.Length == 2 ? (DashboardExportAccount)args[0]! : null, (CancellationToken)args[^1]!)
+                    ?? Empty<SkillSearchGenerationResult>(),
                 nameof(IContextHubApiClient.GetSkillResolutionsAsync) =>
                     readResolution?.Invoke(args.Length == 4 ? (DashboardExportAccount)args[2]! : null, (CancellationToken)args[^1]!)
                     ?? Empty<SkillResolutionDetailResult>(),
@@ -506,6 +674,24 @@ public sealed class SkillVersionComparisonTests
                 _ => JsonContent.Create(Array.Empty<object>())
             };
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }
+    }
+
+    private sealed class ManagementReadTransport(HttpStatusCode status = HttpStatusCode.OK) : HttpMessageHandler
+    {
+        public List<(HttpMethod Method, string Path, string Body, string? Tenant, string? User)> Requests { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var tenant = request.Headers.TryGetValues("X-ContextHub-Act-As-TenantId", out var tenants) ? tenants.Single() : null;
+            var user = request.Headers.TryGetValues("X-ContextHub-Act-As-UserId", out var users) ? users.Single() : null;
+            var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
+            var path = request.RequestUri!.PathAndQuery;
+            Requests.Add((request.Method, path, body, tenant, user));
+            var content = path == "/api/skills/governance/review"
+                ? JsonContent.Create(Governance(0))
+                : JsonContent.Create(Array.Empty<object>());
+            return new(status) { Content = content };
         }
     }
 

@@ -268,24 +268,29 @@
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
             if (generation == _registryReadGeneration) _skills = skills;
 
-            // Keep the existing analytics routes, but publish their results only while
-            // this load still belongs to the displayed account.
+            var owner = account.Account;
             var analytics = new Dictionary<int, IReadOnlyList<SkillTelemetryAggregateResult>>();
             foreach (var window in new[] { 7, 30, 90 })
             {
                 token.ThrowIfCancellationRequested();
-                analytics[window] = await ApiClient.GetSkillAnalyticsAsync(null, window, token);
+                analytics[window] = owner is null
+                    ? await ApiClient.GetSkillAnalyticsAsync(null, window, token)
+                    : await ApiClient.GetSkillAnalyticsAsync(null, window, owner, token);
             }
             token.ThrowIfCancellationRequested();
             var trend = await ApiClient.GetSkillAnalyticsTrendAsync(null, 90, token);
             token.ThrowIfCancellationRequested();
-            var governance = await ApiClient.GetSkillGovernanceAsync(token);
+            var governance = owner is null
+                ? await ApiClient.GetSkillGovernanceAsync(token)
+                : await ApiClient.GetSkillGovernanceAsync(owner, token);
             token.ThrowIfCancellationRequested();
-            var generations = await ApiClient.GetSkillSearchGenerationsAsync(token);
+            var generations = owner is null
+                ? await ApiClient.GetSkillSearchGenerationsAsync(token)
+                : await ApiClient.GetSkillSearchGenerationsAsync(owner, token);
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
-            var resolutions = account.Account is { } owner
-                ? await ApiClient.GetSkillResolutionsAsync(null, 50, owner, token)
-                : await ApiClient.GetSkillResolutionsAsync(null, 50, token);
+            var resolutions = owner is null
+                ? await ApiClient.GetSkillResolutionsAsync(null, 50, token)
+                : await ApiClient.GetSkillResolutionsAsync(null, 50, owner, token);
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
 
             foreach (var entry in analytics) _analytics[entry.Key] = entry.Value;
