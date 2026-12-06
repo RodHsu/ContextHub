@@ -18,4 +18,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Verify exact SQL and PostgreSQL rollback
-        run: node tools/deployment/tests/Test-TagTelemetry077AtomicEnvelope.mjs
+        shell: bash
+        run: |
+          set -o pipefail
+          node tools/deployment/tests/Test-TagTelemetry077AtomicEnvelope.mjs | tee tag-077-atomic-envelope.log
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-tag-077-atomic-envelope
+          path: tag-077-atomic-envelope.log
+          if-no-files-found: error
+          retention-days: 3
