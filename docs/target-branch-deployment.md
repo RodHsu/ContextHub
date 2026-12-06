@@ -214,8 +214,8 @@ IPv4 subnet and an explicit dynamic allocation range. Reserve the two
 General Gateway addresses outside that range. Attach the retained
 General Gateway and Nginx without recreating either, and verify that the
 attachment preserves their default routes and trusted proxy behavior.
-Record the bridge and Nginx full container identities. Automation
-continues using its existing endpoint and network.
+Record the bridge and Nginx full container identities. General-only
+enrollment retains the existing dedicated Automation endpoint and network.
 
 Install [`Invoke-GeneralGatewayCutover.ps1`](../tools/deployment/Invoke-GeneralGatewayCutover.ps1)
 beside the protected deployment runner and its three controller modules.
@@ -241,6 +241,23 @@ and `SecondaryAlias`. The nested `Edge` values identify the Nginx
 `ContainerId`, include and fence paths, `ProbePort`, `BackendPort`,
 `BootstrapGeneration`, and `PublicMcpUrl`. Use the current owned Primary
 to verify enrollment before enabling automatic staging.
+
+#### Enrolling Automation alongside General
+
+Install a separate pinned copy of the cutover entry point for Automation,
+using the hash of `automation-gateway-host.json`. Set that manifest's
+`Edge.Surface` to `Automation` and its public resource path to
+`/mcp-automation`. Give it distinct slot addresses, include and fence
+paths, and a probe port on the same Nginx container as General.
+
+Set `automationGatewayCutover` with the installed script basename,
+SHA-256 and Compose project. Both installed controllers must report the
+same versioned slot contract and Nginx identity. Enroll during a settled
+release with a verified owned Automation Primary. The runner journals both
+routes before staging, verifies both before settling, and checks both
+journaled identities before restoring either. A release that uses enrolled
+Automation slots requires its enrollment for recovery. General-only
+rehearsal remains available on General-only enrollment.
 
 #### Rehearse restoring the retained Gateway
 

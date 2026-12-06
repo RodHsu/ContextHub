@@ -1,5 +1,17 @@
 #Requires -Version 7.4
 
+function Get-GatewayCutoverTarget {
+    param($Edge)
+    $surface = $Edge['Surface']
+    if (!$surface -or $surface -ceq 'General') {
+        return @{ Surface='General'; Service='chatgpt-gateway'; Upstream='contexthub_chat_gateway'; ResourcePath='/mcp-chat'; ProbePrefix='' }
+    }
+    if ($surface -ceq 'Automation') {
+        return @{ Surface='Automation'; Service='automation-gateway'; Upstream='contexthub_automation_gateway'; ResourcePath='/mcp-automation'; ProbePrefix='Automation|' }
+    }
+    throw 'Invalid protected Gateway surface.'
+}
+
 function Invoke-GatewayNginxDocker {
     param([string[]]$Arguments)
     $result = & docker @Arguments 2>$null
@@ -9,7 +21,13 @@ function Invoke-GatewayNginxDocker {
 
 function Invoke-GatewayNginxGet {
     param($Edge, [string]$Url, [string[]]$Headers, [switch]$ResponseHeaders)
-    $options = @('exec', $Edge.ContainerId, 'curl', '--noproxy', '*', '--silent', '--fail',
+    $endpoint = $null
+    if (![uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$endpoint) -or
+        $endpoint.Scheme -cnotin @('http', 'https') -or !$endpoint.IdnHost) {
+        throw 'Gateway Nginx probe requires an absolute HTTP URL with a host.'
+    }
+    # Bypass the proxy for this host without a wildcard that native argv can expand on Unix.
+    $options = @('exec', $Edge.ContainerId, 'curl', '--noproxy', $endpoint.IdnHost, '--silent', '--fail',
         '--max-time', '4', '--header', 'Connection: close', '--write-out', '\n%{http_code}')
     foreach ($header in $Headers) { $options += @('--header', $header) }
     if ($ResponseHeaders) { $options += @('--output', '/dev/null', '--dump-header', '-') }
@@ -39,6 +57,7 @@ function Assert-GatewayNginxSetting {
 function Format-GatewayNginxInclude {
     param($Edge, $Route)
     Assert-GatewayNginxSetting $Edge
+    $target = Get-GatewayCutoverTarget $Edge
     $address = $null
     if ($Route.Slot -cnotin @('Primary', 'Secondary') -or $Route.Generation -cnotmatch '^[0-9a-f]{32}$' -or
         ![Net.IPAddress]::TryParse([string]$Route.Address, [ref]$address) -or
@@ -48,7 +67,7 @@ function Format-GatewayNginxInclude {
     }
     $template = @'
 # ContextHub managed route
-upstream contexthub_chat_gateway {
+upstream @UPSTREAM@ {
     server @ADDRESS@:@BACKEND_PORT@;
 }
 server {
@@ -58,7 +77,7 @@ server {
 
     location = /active {
         default_type text/plain;
-        return 200 "@SLOT@|@ADDRESS@|@GENERATION@|$pid";
+        return 200 "@PREFIX@@SLOT@|@ADDRESS@|@GENERATION@|$pid";
     }
 
     location = /ready {
@@ -69,21 +88,23 @@ server {
         proxy_hide_header X-ContextHub-Generation;
         add_header X-ContextHub-Upstream $upstream_addr always;
         add_header X-ContextHub-Generation @GENERATION@ always;
-        proxy_pass http://contexthub_chat_gateway/health/ready;
+        proxy_pass http://@UPSTREAM@/health/ready;
     }
 
     location / { return 404; }
 }
 '@
     return $template.Replace("`r", '').Replace('@ADDRESS@', $Route.Address).Replace('@BACKEND_PORT@', [string]$Edge.BackendPort).
-        Replace('@PROBE_PORT@', [string]$Edge.ProbePort).Replace('@SLOT@', $Route.Slot).Replace('@GENERATION@', $Route.Generation)
+        Replace('@PROBE_PORT@', [string]$Edge.ProbePort).Replace('@SLOT@', $Route.Slot).Replace('@GENERATION@', $Route.Generation).
+        Replace('@UPSTREAM@', $target.Upstream).Replace('@PREFIX@', $target.ProbePrefix)
 }
 
 function Get-GatewayNginxRoute {
     param($Edge)
     Assert-GatewayNginxSetting $Edge
+    $prefix = [regex]::Escape((Get-GatewayCutoverTarget $Edge).ProbePrefix)
     $active = Invoke-GatewayNginxGet $Edge "http://127.0.0.1:$($Edge.ProbePort)/active"
-    $match = [regex]::Match($active, '^(Primary|Secondary)\|([0-9.]+)\|([0-9a-f]{32})\|([0-9]+)$')
+    $match = [regex]::Match($active, '^' + $prefix + '(Primary|Secondary)\|([0-9.]+)\|([0-9a-f]{32})\|([0-9]+)$')
     if (!$match.Success) { throw 'Unrecognized live General Gateway Nginx generation.' }
     return @{
         Slot = $match.Groups[1].Value
@@ -95,8 +116,9 @@ function Get-GatewayNginxRoute {
 
 function Get-GatewayNginxDiskRoute {
     param($Edge)
+    $prefix = [regex]::Escape((Get-GatewayCutoverTarget $Edge).ProbePrefix)
     $include = Invoke-GatewayNginxDocker @('exec', $Edge.ContainerId, 'cat', $Edge.IncludePath)
-    $match = [regex]::Match($include, 'return 200 "(Primary|Secondary)\|([0-9.]+)\|([0-9a-f]{32})\|\$pid";')
+    $match = [regex]::Match($include, 'return 200 "' + $prefix + '(Primary|Secondary)\|([0-9.]+)\|([0-9a-f]{32})\|\$pid";')
     if (!$match.Success) { throw 'Unrecognized managed General Gateway Nginx include.' }
     $disk = @{ Slot = $match.Groups[1].Value; Address = $match.Groups[2].Value; Generation = $match.Groups[3].Value }
     if ((Format-GatewayNginxInclude $Edge $disk).Trim() -cne $include) {
@@ -117,24 +139,26 @@ function Assert-GatewayNginxReady {
 
 function Get-GatewayNginxOAuthIdentity {
     param($Edge, [string]$Address)
+    $target = Get-GatewayCutoverTarget $Edge
     $publicResource = $null
     if (![uri]::TryCreate([string]$Edge.PublicMcpUrl, [UriKind]::Absolute, [ref]$publicResource) -or
-        $publicResource.Scheme -cne 'https' -or $publicResource.AbsolutePath -cne '/mcp-chat' -or
+        $publicResource.Scheme -cne 'https' -or $publicResource.AbsolutePath -cne $target.ResourcePath -or
         $publicResource.UserInfo -or $publicResource.Query -or $publicResource.Fragment) {
-        throw 'The expected General Gateway OAuth resource must be an HTTPS /mcp-chat URL.'
+        throw "The expected Gateway OAuth resource must be an HTTPS $($target.ResourcePath) URL."
     }
     $issuer = $publicResource.GetLeftPart([UriPartial]::Authority)
     $endpoint = "http://${Address}:$($Edge.BackendPort)"
     $headers = @("Host: $($publicResource.Authority)", 'X-Forwarded-Proto: https')
-    $resource = (Invoke-GatewayNginxGet $Edge "$endpoint/.well-known/oauth-protected-resource/mcp-chat" -Headers $headers) |
+    $resource = (Invoke-GatewayNginxGet $Edge "$endpoint/.well-known/oauth-protected-resource$($target.ResourcePath)" -Headers $headers) |
         ConvertFrom-Json -AsHashtable -ErrorAction Stop
-    $oidc = (Invoke-GatewayNginxGet $Edge "$endpoint/.well-known/openid-configuration/mcp-chat" -Headers $headers) |
+    $oidc = (Invoke-GatewayNginxGet $Edge "$endpoint/.well-known/openid-configuration$($target.ResourcePath)" -Headers $headers) |
         ConvertFrom-Json -AsHashtable -ErrorAction Stop
     $jwks = (Invoke-GatewayNginxGet $Edge "$endpoint/.well-known/jwks.json" -Headers $headers) |
         ConvertFrom-Json -AsHashtable -ErrorAction Stop
     $servers = @($resource['authorization_servers'])
     $keys = @($jwks['keys'])
     if ($resource['resource'] -cne $publicResource.AbsoluteUri -or $servers.Count -ne 1 -or $servers[0] -cne $issuer -or
+        ($target.Surface -ceq 'Automation' -and 'governance:scheduled' -cnotin @($resource['scopes_supported'])) -or
         $oidc['issuer'] -cne $issuer -or $oidc['jwks_uri'] -cne "$issuer/.well-known/jwks.json" -or
         $oidc['authorization_endpoint'] -cne "$issuer/oauth/chat/authorize" -or $oidc['token_endpoint'] -cne "$issuer/oauth/chat/token" -or
         $oidc['userinfo_endpoint'] -cne "$issuer/userinfo" -or
@@ -187,14 +211,19 @@ done
 
 function Get-GatewayNginxFence {
     param($Edge, $Active)
+    $target = Get-GatewayCutoverTarget $Edge
     if (![IO.File]::Exists($Edge.StatePath)) {
         if ($Active.Slot -cne 'Primary' -or $Active.Generation -cne $Edge.BootstrapGeneration) {
             throw 'The durable Nginx drain fence is missing after enrollment.'
         }
-        return @{ Container = $Edge.ContainerId; Master = $null; Draining = @{} }
+        $bootstrap = @{ Container = $Edge.ContainerId; Master = $null; Draining = @{} }
+        if ($target.Surface -ceq 'Automation') { $bootstrap['Surface'] = 'Automation' }
+        return $bootstrap
     }
     $fence = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($Edge.StatePath)) -AsHashtable -ErrorAction Stop
-    if ($fence.Container -cne $Edge.ContainerId -or $fence['Master'] -cnotmatch '^[0-9]+:[0-9]+$' -or
+    $surface = if ($fence.Contains('Surface')) { $fence['Surface'] } else { 'General' }
+    if ($surface -cne $target.Surface -or
+        $fence.Container -cne $Edge.ContainerId -or $fence['Master'] -cnotmatch '^[0-9]+:[0-9]+$' -or
         $fence.Draining -isnot [Collections.IDictionary]) {
         throw 'Nginx container differs from the durable drain fence.'
     }
@@ -224,8 +253,9 @@ while [ "$attempts" -gt 0 ]; do
 done
 exit 1
 '@
+    $prefix = (Get-GatewayCutoverTarget $Edge).ProbePrefix
     [void](Invoke-GatewayNginxDocker @('exec', $Edge.ContainerId, 'sh', '-c', $probe.Replace("`r", ''), '_gateway_probe',
-        "http://127.0.0.1:$($Edge.ProbePort)/active", "$($Route.Slot)|$($Route.Address)|$($Route.Generation)|",
+        "http://127.0.0.1:$($Edge.ProbePort)/active", "$prefix$($Route.Slot)|$($Route.Address)|$($Route.Generation)|",
         ($ids -join ' '), [string](32 + 8 * $ids.Count)))
     $before = @($Workers | ForEach-Object Identity | Sort-Object)
     $after = @(Get-GatewayNginxWorker $Edge | ForEach-Object Identity | Sort-Object)
@@ -296,7 +326,8 @@ function Invoke-GatewayNginxSwitch {
     $fence.Draining[$active.Slot] = @(@($fence.Draining[$active.Slot]) + $identities | Where-Object { $_ } | Sort-Object -Unique)
     Write-TargetDeploymentState $Edge.StatePath $fence
 
-    $name = ".contexthub-general-$($route.Generation).tmp"
+    $surface = (Get-GatewayCutoverTarget $Edge).Surface.ToLowerInvariant()
+    $name = ".contexthub-$surface-$($route.Generation).tmp"
     $local = Join-Path ([IO.Path]::GetDirectoryName($Edge.StatePath)) $name
     $remote = "/etc/nginx/$name"
     [IO.File]::WriteAllText($local, $next + "`n")
