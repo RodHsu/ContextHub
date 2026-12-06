@@ -367,11 +367,15 @@ public sealed class ChatGptGatewayTools(
 
     [McpServerTool(UseStructuredContent = true), Description("List authorized logical managed files for one ProjectId without exposing storage-provider details.")]
     public Task<IReadOnlyList<ManagedFileInventoryResult>> managed_files_list(string projectId, int limit = 50, CancellationToken cancellationToken = default)
-        => managedFileService.ListAsync(projectId, limit, cancellationToken);
+        => string.IsNullOrWhiteSpace(projectId)
+            ? throw new McpException("projectId is required.")
+            : managedFileService.ListAsync(projectId, limit, cancellationToken);
 
     [McpServerTool(UseStructuredContent = true), Description("Search authorized logical managed files for one ProjectId and return provider-neutral file/version identities and safe snippets.")]
     public Task<IReadOnlyList<ManagedFileSearchResult>> managed_files_search(string projectId, string query, int limit = 20, CancellationToken cancellationToken = default)
-        => managedFileService.SearchAsync(projectId, query, limit, cancellationToken);
+        => string.IsNullOrWhiteSpace(projectId)
+            ? throw new McpException("projectId is required.")
+            : managedFileService.SearchAsync(projectId, query, limit, cancellationToken);
 
     [McpServerTool(UseStructuredContent = true), Description("Search runtime logs by text, service, level, or identifiers.")]
     public Task<IReadOnlyList<LogEntryResult>> log_search(LogQueryRequest request, CancellationToken cancellationToken = default)
