@@ -319,6 +319,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<SkillReindexResult> ActivateSkillSearchGenerationConditionallyAsync(SkillSearchGenerationActivateRequest request,
         DashboardExportAccount account, CancellationToken cancellationToken) => throw new NotSupportedException();
     Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request, CancellationToken cancellationToken);
+    Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SkillImportPreviewResult> PreviewSkillImportAsync(SkillImportPreviewRequest request, CancellationToken cancellationToken);
     Task<SkillImportPreviewResult> PreviewSkillImportAsync(SkillImportPreviewRequest request, DashboardExportAccount account,
         CancellationToken cancellationToken) => Task.FromException<SkillImportPreviewResult>(new NotSupportedException());
@@ -337,6 +338,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<SkillSummaryResult?> GetBoundSkillAsync(Guid skillId, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<SkillSummaryResult?>(new NotSupportedException());
     Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, CancellationToken cancellationToken);
+    Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<PortableSkillBundle> ExportSkillVersionAsync(Guid skillVersionId, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId, CancellationToken cancellationToken);
     Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId,
@@ -344,6 +346,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request, CancellationToken cancellationToken);
+    Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, DashboardExportAccount account,
         CancellationToken cancellationToken);
@@ -1168,7 +1171,8 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
     private async Task<TResult> PostAccountBoundAsync<TRequest, TResult>(
         string path, TRequest request, DashboardExportAccount account, CancellationToken cancellationToken,
-        Func<HttpResponseMessage, CancellationToken, Task<TResult>>? readResponse = null, bool requireCookieSession = false)
+        Func<HttpResponseMessage, CancellationToken, Task<TResult>>? readResponse = null, bool requireCookieSession = false,
+        FailureStatus failureStatus = FailureStatus.Direct)
     {
         ArgumentNullException.ThrowIfNull(account);
         using var message = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(request) };
@@ -1180,7 +1184,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             throw new HttpRequestException($"API 回應 {(int)response.StatusCode} {response.StatusCode}。", null, response.StatusCode);
         if (readResponse is not null)
             return await readResponse(response, cancellationToken);
-        return await ReadRequiredAsync<TResult>(response, cancellationToken, FailureStatus.Direct);
+        return await ReadRequiredAsync<TResult>(response, cancellationToken, failureStatus);
     }
 
     public Task<AgentExecutionDashboardResult> GetAgentExecutionDashboardAsync(string projectId, CancellationToken cancellationToken)
@@ -1321,6 +1325,11 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<SkillTelemetryReconciliationResult>(response, cancellationToken);
     }
 
+    public Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<SkillTelemetryReconciliationRequest, SkillTelemetryReconciliationResult>(
+            "/api/skills/analytics/reconcile", request, account, cancellationToken, failureStatus: FailureStatus.None);
+
     public async Task<SkillImportPreviewResult> PreviewSkillImportAsync(SkillImportPreviewRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/skills/import/preview", request, cancellationToken);
@@ -1426,6 +1435,19 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<SkillBindingResult>(response, cancellationToken);
     }
 
+    public async Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        using var message = new HttpRequestMessage(HttpMethod.Put, $"/api/skills/{request.SkillId:D}/bindings")
+        {
+            Content = JsonContent.Create(request)
+        };
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        return await ReadRequiredAsync<SkillBindingResult>(response, cancellationToken);
+    }
+
     public Task<PortableSkillBundle> ExportSkillVersionAsync(Guid skillVersionId, DashboardExportAccount account, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(account);
@@ -1467,6 +1489,11 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         using var response = await httpClient.PostAsJsonAsync($"/api/skills/{request.SkillId:D}/source-observations", request, cancellationToken);
         return await ReadRequiredAsync<SkillSourceObservationResult>(response, cancellationToken);
     }
+
+    public Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<SkillSourceObservationRequest, SkillSourceObservationResult>(
+            SkillSourceObservationsUrl(request.SkillId), request, account, cancellationToken, failureStatus: FailureStatus.None);
 
     public Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, CancellationToken cancellationToken)
         => GetRequiredAsync<IReadOnlyList<SkillResolutionDetailResult>>(SkillResolutionsUrl(projectId, limit), cancellationToken);

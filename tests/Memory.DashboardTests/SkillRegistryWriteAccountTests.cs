@@ -1,0 +1,373 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Reflection;
+using System.Security.Claims;
+using System.Text.Json;
+using FluentAssertions;
+using Memory.Application;
+using Memory.Dashboard.Components.Pages;
+using Memory.Dashboard.Services;
+using Memory.Domain;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace Memory.DashboardTests;
+
+public sealed class SkillRegistryWriteAccountTests
+{
+    public enum WriteOperation { Binding, ObserveSource, Reconcile }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Skill_writes_preserve_method_body_and_act_as_route(bool legacy)
+    {
+        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState();
+        var account = legacy ? null : authentication.Account;
+        using var transport = new WriteTransport(request => Task.FromResult(Success(request)));
+        using var http = CreateHttp(transport, legacy ? new DefaultHttpContext { User = LegacyOwner() } : null);
+        var api = new ContextHubApiClient(http);
+        var skill = Skill("Fixture skill");
+
+        await SendWritesAsync(api, skill.Id, account);
+
+        transport.Calls.Select(call => (call.Method, call.Path)).Should().Equal(
+            (HttpMethod.Put, $"/api/skills/{skill.Id:D}/bindings"),
+            (HttpMethod.Post, $"/api/skills/{skill.Id:D}/source-observations"),
+            (HttpMethod.Post, "/api/skills/analytics/reconcile"));
+        transport.Calls.Should().OnlyContain(call => call.Account == account &&
+            call.Tenant == (account == null ? "" : account.TenantId.ToString("D")) &&
+            call.User == (account == null ? "" : account.UserId.ToString("D")) &&
+            call.Username == (legacy ? "LegacyOwner" : "") && call.SessionId == "");
+        Read<SkillBindingUpsertRequest>(transport.Calls[0]).Should().Be(Binding(skill.Id));
+        Read<SkillSourceObservationRequest>(transport.Calls[1]).Should().Be(Observation(skill.Id));
+        Read<SkillTelemetryReconciliationRequest>(transport.Calls[2]).Should().Be(Reconciliation);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.Conflict)]
+    public async Task Scoped_and_legacy_writes_preserve_original_http_error_path(HttpStatusCode status)
+    {
+        using var transport = new WriteTransport(_ => Task.FromResult(Failure(status)));
+        using var http = CreateHttp(transport);
+        var api = new ContextHubApiClient(http);
+        var account = new SkillCanonicalTagPanelTests.TagAuthenticationState().Account;
+        var skillId = Guid.NewGuid();
+        var text = $"API 回應 {(int)status} {status}：fixture server detail";
+
+        foreach (var actor in new DashboardExportAccount?[] { account, null })
+        {
+            foreach (var operation in Enum.GetValues<WriteOperation>())
+            {
+                var send = () => SendAsync(api, operation, skillId, actor);
+                var error = await send.Should().ThrowExactlyAsync<InvalidOperationException>();
+                error.Which.Message.Should().Be(text);
+                error.Which.InnerException.Should().BeNull();
+            }
+        }
+
+        transport.Calls.Select(call => call.Account).Should().Equal(account, account, account, null, null, null);
+    }
+
+    [Fact]
+    public async Task Captured_skill_writes_reject_a_stale_ambient_account_before_sending()
+    {
+        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState();
+        var captured = authentication.Account;
+        authentication.ChangeAccount(notify: false);
+        var ambient = new DefaultHttpContext { User = (await authentication.GetAuthenticationStateAsync()).User };
+        using var transport = new WriteTransport(request => Task.FromResult(Success(request)));
+        using var http = CreateHttp(transport, ambient);
+        var api = new ContextHubApiClient(http);
+
+        foreach (var operation in Enum.GetValues<WriteOperation>())
+        {
+            var send = () => SendAsync(api, operation, Guid.NewGuid(), captured);
+            await send.Should().ThrowAsync<UnauthorizedAccessException>();
+        }
+
+        transport.Calls.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Skills_page_uses_captured_account_or_named_legacy_and_preserves_user_inputs(bool legacy)
+    {
+        var skill = Skill("Fixture skill");
+        await using var fixture = new PageFixture(skill, _ => Task.FromResult(skill), request => Task.FromResult(Success(request)), legacy);
+        await fixture.OpenAsync();
+
+        await fixture.InvokeAsync(WriteOperation.Binding);
+        await fixture.InvokeAsync(WriteOperation.ObserveSource);
+        await fixture.InvokeAsync(WriteOperation.Reconcile);
+
+        var calls = fixture.Transport.Calls;
+        calls.Should().HaveCount(3).And.OnlyContain(call => call.Account == fixture.Account);
+        var binding = Read<SkillBindingUpsertRequest>(calls[0]);
+        binding.Should().BeEquivalentTo(new SkillBindingUpsertRequest(skill.Id, SkillBindingScope.Project, "ContextHub",
+            SkillBindingMode.Recommended, "*", 17, binding.IdempotencyKey));
+        binding.IdempotencyKey.Should().MatchRegex("^dashboard-binding-[0-9a-f]{32}$");
+        var observation = Read<SkillSourceObservationRequest>(calls[1]);
+        observation.Should().Be(new SkillSourceObservationRequest(skill.Id, skill.Versions[0].SourceRef, "", "", true, false, false,
+            "dashboard:manual-refresh", observation.IdempotencyKey));
+        observation.IdempotencyKey.Should().MatchRegex("^dashboard-source-[0-9a-f]{32}$");
+        var reconciliation = Read<SkillTelemetryReconciliationRequest>(calls[2]);
+        reconciliation.Should().Be(new SkillTelemetryReconciliationRequest(90, 1095, reconciliation.IdempotencyKey));
+        reconciliation.IdempotencyKey.Should().MatchRegex("^dashboard-reconcile-[0-9a-f]{32}$");
+    }
+
+    [Theory]
+    [InlineData(WriteOperation.Binding, false)]
+    [InlineData(WriteOperation.ObserveSource, false)]
+    [InlineData(WriteOperation.Reconcile, false)]
+    [InlineData(WriteOperation.Binding, true)]
+    [InlineData(WriteOperation.ObserveSource, true)]
+    [InlineData(WriteOperation.Reconcile, true)]
+    public async Task An_old_accounts_write_completion_cannot_refresh_or_set_an_error_on_the_new_account(WriteOperation operation, bool fail)
+    {
+        var original = Skill("Original account skill");
+        var current = Skill("Current account skill");
+        var started = new TaskCompletionSource<WriteCall>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stale = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        DashboardExportAccount? originalAccount = null;
+        await using var fixture = new PageFixture(original, account => Task.FromResult(account == originalAccount ? original : current),
+            call =>
+            {
+                started.TrySetResult(call);
+                return stale.Task;
+            });
+        originalAccount = fixture.Account;
+        await fixture.OpenAsync();
+        var pending = fixture.InvokeAsync(operation);
+        try
+        {
+            var call = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            call.Account.Should().Be(originalAccount);
+            call.User.Should().Be(originalAccount!.UserId.ToString("D"));
+
+            await fixture.ChangeAccountAsync();
+            await fixture.RefreshAsync();
+            fixture.HasText(current.Name).Should().BeTrue();
+            var baselineReads = (fixture.RegistryAccounts.Count, fixture.ObservationAccounts.Count);
+
+            stale.SetResult(fail ? Failure(HttpStatusCode.Forbidden) : Success(call));
+            await pending.WaitAsync(TimeSpan.FromSeconds(5));
+
+            (fixture.RegistryAccounts.Count, fixture.ObservationAccounts.Count).Should().Be(baselineReads);
+            fixture.Transport.Calls.Should().ContainSingle();
+            fixture.HasText(current.Name).Should().BeTrue();
+            fixture.HasText(original.Name).Should().BeFalse();
+            fixture.HasText("fixture server detail").Should().BeFalse();
+        }
+        finally
+        {
+            stale.TrySetCanceled();
+        }
+    }
+
+    private static readonly SkillTelemetryReconciliationRequest Reconciliation = new(90, 1095, "fixture-reconcile");
+    private static SkillBindingUpsertRequest Binding(Guid id) => new(id, SkillBindingScope.Project, "Team/One",
+        SkillBindingMode.Recommended, "^1", 17, "fixture-binding");
+    private static SkillSourceObservationRequest Observation(Guid id) => new(id, "repository:skill", "fixture-revision",
+        "fixture-hash", true, false, false, "fixture-evidence", "fixture-observation");
+
+    private static async Task SendWritesAsync(ContextHubApiClient api, Guid id, DashboardExportAccount? account)
+    {
+        foreach (var operation in Enum.GetValues<WriteOperation>())
+            await SendAsync(api, operation, id, account);
+    }
+
+    private static Task SendAsync(ContextHubApiClient api, WriteOperation operation, Guid id, DashboardExportAccount? account)
+        => (operation, account) switch
+        {
+            (WriteOperation.Binding, { } actor) => api.UpsertSkillBindingAsync(Binding(id), actor, default),
+            (WriteOperation.Binding, null) => api.UpsertSkillBindingAsync(Binding(id), default),
+            (WriteOperation.ObserveSource, { } actor) => api.RecordSkillSourceObservationAsync(Observation(id), actor, default),
+            (WriteOperation.ObserveSource, null) => api.RecordSkillSourceObservationAsync(Observation(id), default),
+            (WriteOperation.Reconcile, { } actor) => api.ReconcileSkillTelemetryAsync(Reconciliation, actor, default),
+            (WriteOperation.Reconcile, null) => api.ReconcileSkillTelemetryAsync(Reconciliation, default),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation))
+        };
+
+    private static HttpClient CreateHttp(WriteTransport transport, HttpContext? context = null)
+        => new(new DashboardActAsDelegatingHandler(new HttpContextAccessor { HttpContext = context }) { InnerHandler = transport })
+        {
+            BaseAddress = new Uri("https://context-hub.example.test")
+        };
+
+    private static HttpResponseMessage Success(WriteCall call)
+    {
+        object payload = call.Path.Split('/')[^1] switch
+        {
+            "bindings" => SkillBinding(Read<SkillBindingUpsertRequest>(call).SkillId),
+            "source-observations" => new SkillSourceObservationResult(Guid.NewGuid(), Read<SkillSourceObservationRequest>(call).SkillId,
+                SkillSourceDriftStatus.InSync, "fixture", "", "", true, false, false, false, "{}", DateTimeOffset.UnixEpoch, false),
+            "reconcile" => new SkillTelemetryReconciliationResult(Guid.NewGuid(), 0, 0, 0, 0, 0, 90, 1095, DateTimeOffset.UnixEpoch, false),
+            _ => throw new InvalidOperationException(call.Path)
+        };
+        return new(HttpStatusCode.OK) { Content = JsonContent.Create(payload) };
+    }
+
+    private static HttpResponseMessage Failure(HttpStatusCode status)
+        => new(status) { Content = JsonContent.Create(new { detail = "fixture server detail" }) };
+
+    private static T Read<T>(WriteCall call) => JsonSerializer.Deserialize<T>(call.Body, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+
+    private static SkillBindingResult SkillBinding(Guid id)
+        => new(Guid.NewGuid(), id, SkillBindingScope.Project, "ContextHub", SkillBindingMode.Recommended, "*", 17, DateTimeOffset.UnixEpoch);
+
+    private static SkillSummaryResult Skill(string name)
+    {
+        var id = Guid.NewGuid();
+        var version = new SkillVersionSummaryResult(Guid.NewGuid(), id, "1.0.0", SkillLifecycleStatus.Published, "fixture",
+            [], [], [], SkillSourceKind.Repository, "repository:fixture", "revision", SkillTrustLevel.SourceVerified, false,
+            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, null, null, null);
+        return new(id, name, name, "Fixture skill", "", [], [], "MIT", [], SkillRiskLevel.Low, 1, "fixture", version.Id,
+            [SkillBinding(id)], [version], DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, null);
+    }
+
+    private static ClaimsPrincipal LegacyOwner()
+        => new(new ClaimsIdentity([new(ClaimTypes.Name, "LegacyOwner"), new(ClaimTypes.Role, TenantUserRole.Owner.ToString())], "Cookies"));
+
+    private sealed record WriteCall(HttpMethod Method, string Path, string Body, DashboardExportAccount? Account,
+        string Tenant, string User, string Username, string SessionId);
+
+    private sealed class WriteTransport(Func<WriteCall, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        public List<WriteCall> Calls { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var account);
+            var call = new WriteCall(request.Method, request.RequestUri!.AbsolutePath,
+                await request.Content!.ReadAsStringAsync(cancellationToken), account,
+                Header("TenantId"), Header("UserId"), Header("Username"), Header("Dashboard-Session-Id"));
+            Calls.Add(call);
+            return await respond(call);
+
+            string Header(string name) => request.Headers.TryGetValues($"X-ContextHub-Act-As-{name}", out var values)
+                ? values.Single()
+                : "";
+        }
+    }
+
+    private sealed class PageFixture : IAsyncDisposable
+    {
+        private readonly SkillSummaryResult original;
+        private readonly ServiceProvider services;
+        private readonly WorkItemEditorTestRenderer renderer;
+        private readonly SkillCanonicalTagPanelTests.TagAuthenticationState authentication = new();
+        private readonly bool legacy;
+        private readonly HttpClient http;
+        public DashboardExportAccount? Account => legacy ? null : authentication.Account;
+        public WriteTransport Transport { get; }
+        public List<DashboardExportAccount?> RegistryAccounts { get; } = [];
+        public List<DashboardExportAccount?> ObservationAccounts { get; } = [];
+
+        public PageFixture(SkillSummaryResult original, Func<DashboardExportAccount?, Task<SkillSummaryResult>> readRegistry,
+            Func<WriteCall, Task<HttpResponseMessage>> respond, bool legacy = false)
+        {
+            this.original = original;
+            this.legacy = legacy;
+            Transport = new WriteTransport(respond);
+            http = CreateHttp(Transport, legacy ? new DefaultHttpContext { User = LegacyOwner() } : null);
+            var writes = new ContextHubApiClient(http);
+            var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+            ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
+            {
+                nameof(IContextHubApiClient.GetSkillsAsync) => ReadRegistryAsync(AccountArg(args, 2)),
+                nameof(IContextHubApiClient.GetSkillSourceObservationsAsync) => ReadObservations(AccountArg(args, 1)),
+                nameof(IContextHubApiClient.GetSkillAnalyticsAsync) => Empty<SkillTelemetryAggregateResult>(),
+                nameof(IContextHubApiClient.GetSkillAnalyticsTrendAsync) => Empty<SkillTelemetryTrendPointResult>(),
+                nameof(IContextHubApiClient.GetSkillGovernanceAsync) => Task.FromResult<SkillMetadataGovernanceReviewResult>(null!),
+                nameof(IContextHubApiClient.GetSkillSearchGenerationsAsync) => Empty<SkillSearchGenerationResult>(),
+                nameof(IContextHubApiClient.GetSkillResolutionsAsync) => Empty<SkillResolutionDetailResult>(),
+                nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Empty<ProjectInformationListItem>(),
+                nameof(IContextHubApiClient.UpsertSkillBindingAsync) => AccountArg(args, 1) is { } bindingAccount
+                    ? writes.UpsertSkillBindingAsync((SkillBindingUpsertRequest)args[0]!, bindingAccount, (CancellationToken)args[^1]!)
+                    : writes.UpsertSkillBindingAsync((SkillBindingUpsertRequest)args[0]!, (CancellationToken)args[^1]!),
+                nameof(IContextHubApiClient.RecordSkillSourceObservationAsync) => AccountArg(args, 1) is { } observationAccount
+                    ? writes.RecordSkillSourceObservationAsync((SkillSourceObservationRequest)args[0]!, observationAccount, (CancellationToken)args[^1]!)
+                    : writes.RecordSkillSourceObservationAsync((SkillSourceObservationRequest)args[0]!, (CancellationToken)args[^1]!),
+                nameof(IContextHubApiClient.ReconcileSkillTelemetryAsync) => AccountArg(args, 1) is { } telemetryAccount
+                    ? writes.ReconcileSkillTelemetryAsync((SkillTelemetryReconciliationRequest)args[0]!, telemetryAccount, (CancellationToken)args[^1]!)
+                    : writes.ReconcileSkillTelemetryAsync((SkillTelemetryReconciliationRequest)args[0]!, (CancellationToken)args[^1]!),
+                _ => throw new InvalidOperationException(method)
+            };
+            services = new ServiceCollection().AddLogging().AddSingleton(api)
+                .AddSingleton<AuthenticationStateProvider>(legacy ? new LegacyAuthentication() : authentication)
+                .AddSingleton<NavigationManager>(new TestNavigationManager())
+                .BuildServiceProvider();
+            renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+
+            async Task<IReadOnlyList<SkillSummaryResult>> ReadRegistryAsync(DashboardExportAccount? account)
+            {
+                RegistryAccounts.Add(account);
+                return [await readRegistry(account)];
+            }
+        }
+
+        public async Task OpenAsync()
+        {
+            await renderer.MountAsync<Skills>();
+            await ClickAsync(original.Name);
+        }
+
+        public Task InvokeAsync(WriteOperation operation) => ClickAsync(operation switch
+        {
+            WriteOperation.Binding => "Upsert binding",
+            WriteOperation.ObserveSource => "Record source observation",
+            WriteOperation.Reconcile => "彙總 Telemetry",
+            _ => throw new ArgumentOutOfRangeException(nameof(operation))
+        });
+
+        public async Task ChangeAccountAsync()
+        {
+            await renderer.Dispatcher.InvokeAsync(() => authentication.ChangeAccount());
+            await renderer.FlushAsync();
+        }
+
+        public Task RefreshAsync() => ClickAsync("重新整理");
+
+        public bool HasText(string value)
+            => renderer.Elements().Any(element => element.Text.Contains(value, StringComparison.Ordinal));
+
+        private Task ClickAsync(string text)
+            => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text),
+                "onclick", new MouseEventArgs());
+
+        private Task<IReadOnlyList<SkillSourceObservationResult>> ReadObservations(DashboardExportAccount? account)
+        {
+            ObservationAccounts.Add(account);
+            return Empty<SkillSourceObservationResult>();
+        }
+
+        private static DashboardExportAccount? AccountArg(object?[] args, int index) => args[index] as DashboardExportAccount;
+        private static Task<IReadOnlyList<T>> Empty<T>() => Task.FromResult<IReadOnlyList<T>>([]);
+
+        public async ValueTask DisposeAsync()
+        {
+            await renderer.DisposeRendererAsync();
+            services.Dispose();
+            http.Dispose();
+        }
+    }
+
+    private sealed class LegacyAuthentication : AuthenticationStateProvider
+    {
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+            => Task.FromResult(new AuthenticationState(LegacyOwner()));
+    }
+
+    private sealed class TestNavigationManager : NavigationManager
+    {
+        public TestNavigationManager() => Initialize("http://localhost/", "http://localhost/skills");
+        protected override void NavigateToCore(string uri, bool forceLoad) => Uri = ToAbsoluteUri(uri).AbsoluteUri;
+    }
+}
