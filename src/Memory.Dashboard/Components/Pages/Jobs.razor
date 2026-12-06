@@ -399,9 +399,20 @@
 
     private async Task RunReindexAsync()
     {
+        Guid? memoryItemId = null;
+        if (!string.IsNullOrWhiteSpace(_memoryItemId))
+        {
+            if (!Guid.TryParse(_memoryItemId, out var parsed) || parsed == Guid.Empty)
+            {
+                ShowMessage("請輸入有效的記憶項目 Id，或留空以重建全量記憶。");
+                return;
+            }
+
+            memoryItemId = parsed;
+        }
+
         try
         {
-            Guid? memoryItemId = Guid.TryParse(_memoryItemId, out var parsed) ? parsed : null;
             var result = await ApiClient.EnqueueReindexAsync(new EnqueueReindexRequest(_modelKey, memoryItemId), _cts.Token);
             ShowMessage($"已建立 reindex job: {result.JobId}");
             await LoadAsync();
