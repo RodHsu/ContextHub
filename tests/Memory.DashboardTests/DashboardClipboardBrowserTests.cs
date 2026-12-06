@@ -104,7 +104,7 @@ public sealed partial class DashboardBrowserUiTests
             await page.GetByRole(AriaRole.Button, new() { Name = "產生整理清單", Exact = true }).ClickAsync();
             var commandPanel = page.Locator(".retention-command-panel");
             await commandPanel.GetByRole(AriaRole.Button, new() { Name = "複製整理計畫", Exact = true }).ClickAsync();
-            await AssertClipboardToastAsync(page, "已複製整理計畫，可交給 agent 或人工審核後套用。");
+            await AssertClipboardToastAsync(page, "已複製整理計畫，可供人工或 agent 審核。");
             await commandPanel.GetByRole(AriaRole.Button, new() { Name = "複製原始結果", Exact = true }).ClickAsync();
             await AssertClipboardToastAsync(page, "已複製 retention 原始結果。");
         }
