@@ -1,0 +1,21 @@
+name: Verify Tag 077 atomic envelope
+
+on:
+  push:
+    branches:
+      - dev-verify-tag-077-atomic-envelope-20261207
+
+permissions:
+  contents: read
+
+jobs:
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact SQL and PostgreSQL rollback
+        run: node tools/deployment/tests/Test-TagTelemetry077AtomicEnvelope.mjs
