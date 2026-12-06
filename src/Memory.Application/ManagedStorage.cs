@@ -115,6 +115,13 @@ public sealed class ManagedUploadQuotaExceededException()
 public sealed class ManagedUploadAlreadyCompletedException()
     : InvalidOperationException("Managed upload is already complete.");
 
+public sealed class ManagedRangeOutsideBoundaryException : InvalidOperationException
+{
+    internal const string BoundaryMessage = "Requested range is outside the authorized managed object boundary.";
+
+    public ManagedRangeOutsideBoundaryException() : base(BoundaryMessage) { }
+}
+
 public sealed record ManagedRangeReadRequest(
     Guid SessionId,
     string Capability,
@@ -588,9 +595,12 @@ public sealed class ManagedTransferService(
             if (current.EncryptionGeneration != session.EncryptionGeneration)
                 throw new UnauthorizedAccessException("Transfer capability revision is stale.");
             var managedObject = session.ManagedObject!;
-            if (request.Offset < 0 || request.Length <= 0 || request.Length > options.Value.NormalizedMaxRangeBytes || request.Offset > managedObject.PlaintextLength || request.Length > managedObject.PlaintextLength - request.Offset)
+            if (managedObject.PlaintextLength < 0)
+                throw new InvalidOperationException(ManagedRangeOutsideBoundaryException.BoundaryMessage);
+            if (request.Offset < 0 || request.Length <= 0 || request.Length > options.Value.NormalizedMaxRangeBytes ||
+                request.Offset > managedObject.PlaintextLength || request.Length > managedObject.PlaintextLength - request.Offset)
             {
-                throw new InvalidOperationException("Requested range is outside the authorized managed object boundary.");
+                throw new ManagedRangeOutsideBoundaryException();
             }
             ValidateRequestId(request.RequestId);
             var requestId = request.RequestId.Trim();

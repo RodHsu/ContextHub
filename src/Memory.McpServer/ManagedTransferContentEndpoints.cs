@@ -96,7 +96,8 @@ internal static class ManagedTransferContentEndpoints
             ILoggerFactory loggerFactory, CancellationToken cancellationToken) =>
         {
             context.Response.ContentType = "application/octet-stream";
-            context.Response.ContentLength = length;
+            if (length > 0)
+                context.Response.ContentLength = length;
             context.Response.Headers.CacheControl = "no-store";
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             try
@@ -108,6 +109,13 @@ internal static class ManagedTransferContentEndpoints
                     RequireTransferHeader(context.Request, "X-Request-Id"),
                     offset,
                     length), context.Response.Body, cancellationToken);
+            }
+            catch (ManagedRangeOutsideBoundaryException)
+            {
+                await WriteContentProblemAsync(context, Results.Problem(
+                    statusCode: StatusCodes.Status400BadRequest,
+                    title: "Requested managed file range is invalid.",
+                    extensions: new Dictionary<string, object?> { ["code"] = "InvalidRange" }));
             }
             catch (ManagedObjectReadUnavailableException)
             {
