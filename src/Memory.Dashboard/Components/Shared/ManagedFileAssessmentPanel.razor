@@ -1,10 +1,11 @@
 @using System.Net
 @implements IDisposable
 @inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
 
 <section class="panel" id="managed-file-assessments" aria-labelledby="managed-file-assessments-title">
     <div class="panel-title" id="managed-file-assessments-title">檔案安全評估</div>
-    @if (_loading)
+    @if (_activeRequest is not null)
     {
         <div class="empty-inline">正在載入檔案安全評估。</div>
     }
@@ -30,65 +31,130 @@
     private CancellationTokenSource? _activeRequest;
     private ManagedFileAssessmentMonitorResult? _result;
     private string? _status;
-    private bool _loading;
+    private long _authenticationVersion;
+    private bool _disposed;
 
-    protected override async Task OnParametersSetAsync()
+    protected override void OnInitialized()
+        => Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
+
+    protected override Task OnParametersSetAsync()
     {
         var scope = (ProjectId: ProjectContext.Normalize(ProjectId), RefreshVersion);
-        if (_requestedScope == scope)
-            return;
+        if (_requestedScope == scope) return Task.CompletedTask;
 
         _requestedScope = scope;
+        return ReadAssessmentAsync(scope.ProjectId);
+    }
+
+    private async Task ReadAssessmentAsync(string projectId)
+    {
         CancelRequest();
         _result = null;
         _status = null;
-        _loading = false;
 
-        if (ProjectContext.Matches(scope.ProjectId, ProjectContext.AllProjectIdsSentinel) ||
-            ProjectContext.Matches(scope.ProjectId, ProjectContext.DefaultProjectId) ||
-            ProjectContext.IsShared(scope.ProjectId) || ProjectContext.IsUser(scope.ProjectId))
+        if (ProjectContext.Matches(projectId, ProjectContext.AllProjectIdsSentinel) ||
+            ProjectContext.Matches(projectId, ProjectContext.DefaultProjectId) ||
+            ProjectContext.IsShared(projectId) || ProjectContext.IsUser(projectId))
         {
             _status = "選擇專案以查看近 24 小時的評估紀錄。";
             return;
         }
 
         using var request = new CancellationTokenSource();
+        var token = request.Token;
+        var authenticationVersion = Volatile.Read(ref _authenticationVersion);
         _activeRequest = request;
-        _loading = true;
         try
         {
-            var result = await ApiClient.GetManagedFileAssessmentMonitorAsync(scope.ProjectId, request.Token);
-            if (_activeRequest == request)
-                _result = result;
-        }
-        catch (Exception error)
-        {
-            if (_activeRequest == request)
+            var account = await ReadAccountAsync(token);
+            if (!IsCurrent()) return;
+            if (account is null)
             {
-                _status = error switch
+                _status = "沒有檢視此專案檔案安全評估的權限。";
+                return;
+            }
+
+            ManagedFileAssessmentMonitorResult? result = null;
+            string? status = null;
+            try
+            {
+                result = account.Account is { } owner
+                    ? await ApiClient.GetManagedFileAssessmentMonitorAsync(projectId, owner, token)
+                    : await ApiClient.GetManagedFileAssessmentMonitorAsync(projectId, token);
+            }
+            catch (Exception error)
+            {
+                status = error switch
                 {
-                    HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } => "沒有檢視此專案檔案安全評估的權限。",
+                    UnauthorizedAccessException or HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden }
+                        => "沒有檢視此專案檔案安全評估的權限。",
                     HttpRequestException { StatusCode: HttpStatusCode.NotFound } => "目前無法取得此專案的檔案安全評估。",
                     _ => "無法載入檔案安全評估，請刷新後再試。"
                 };
             }
+
+            if (!IsCurrent()) return;
+            var current = await ReadAccountAsync(token);
+            if (!IsCurrent()) return;
+
+            if (current == account)
+            {
+                _result = result;
+                _status = status;
+            }
+            else
+            {
+                _status = "沒有檢視此專案檔案安全評估的權限。";
+            }
         }
         finally
         {
-            if (_activeRequest == request)
-            {
-                _activeRequest = null;
-                _loading = false;
-            }
+            if (ReferenceEquals(_activeRequest, request)) _activeRequest = null;
+        }
+
+        bool IsCurrent() => !_disposed && ReferenceEquals(_activeRequest, request) &&
+            !token.IsCancellationRequested && authenticationVersion == Volatile.Read(ref _authenticationVersion);
+    }
+
+    private async Task<DashboardProjectAccount?> ReadAccountAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var authentication = await Authentication.GetAuthenticationStateAsync().WaitAsync(cancellationToken);
+            return DashboardProjectAccount.Read(authentication.User);
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 
-    public void Dispose() => CancelRequest();
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> authentication)
+    {
+        var authenticationVersion = Interlocked.Increment(ref _authenticationVersion);
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed || authenticationVersion != Volatile.Read(ref _authenticationVersion) ||
+                _requestedScope is not { } scope) return;
+
+            var read = ReadAssessmentAsync(scope.ProjectId);
+            StateHasChanged();
+            await read;
+            if (!_disposed) StateHasChanged();
+        });
+    }
 
     private void CancelRequest()
     {
         var request = _activeRequest;
         _activeRequest = null;
         request?.Cancel();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        CancelRequest();
     }
 }
