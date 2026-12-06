@@ -2174,6 +2174,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
             archivedAt?.AddDays(7)));
     }
 
+    public Task<ProjectHierarchyResult> GetProjectChildrenAsync(
+        string parentProjectId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetProjectChildrenAsync(parentProjectId, cancellationToken);
+
     public Task<ProjectHierarchyResult> GetProjectChildrenAsync(string parentProjectId, CancellationToken cancellationToken)
         => Task.FromResult(new ProjectHierarchyResult(
             parentProjectId,

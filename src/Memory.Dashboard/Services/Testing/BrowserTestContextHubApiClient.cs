@@ -1476,6 +1476,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         return Task.FromResult(_projectInformation);
     }
 
+    public Task<ProjectHierarchyResult> GetProjectChildrenAsync(
+        string parentProjectId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetProjectChildrenAsync(parentProjectId, cancellationToken);
+
     public Task<ProjectHierarchyResult> GetProjectChildrenAsync(string parentProjectId, CancellationToken cancellationToken)
     {
         IReadOnlyList<string> children = parentProjectId switch
