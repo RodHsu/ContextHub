@@ -214,6 +214,7 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             Guid fileId;
             Guid historicalVersionId;
             Guid historicalObjectId;
+            string otherAdminToken;
             using (var seed = factory.Services.CreateScope())
             {
                 var db = seed.ServiceProvider.GetRequiredService<MemoryDbContext>();
@@ -250,6 +251,23 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
                 var rights = seed.ServiceProvider.GetRequiredService<IPlatformFoundationStore>();
                 await rights.UpsertExplicitGrantAsync(new(null, projectId, owner.Id.ToString("D"), "download", AuthorizationEffect.Allow,
                     "integration-fixture", 0, "File", fileId.ToString("D")), CancellationToken.None);
+
+                var otherAdmin = new TenantUser
+                {
+                    TenantId = owner.TenantId,
+                    Username = $"other-download-admin-{Guid.NewGuid():N}",
+                    DisplayName = "Other download test administrator",
+                    Role = TenantUserRole.Admin,
+                    Status = TenantUserStatus.Active
+                };
+                db.TenantUsers.Add(otherAdmin);
+                await db.SaveChangesAsync();
+                await rights.UpsertExplicitGrantAsync(new(null, projectId, otherAdmin.Id.ToString("D"), "download",
+                    AuthorizationEffect.Allow, "integration-fixture", 0, "File", fileId.ToString("D")), CancellationToken.None);
+                var security = seed.ServiceProvider.GetRequiredService<ITenantSecurityService>();
+                var issued = await security.CreateTokenAsync(new(owner.TenantId, otherAdmin.Id, "Synthetic download boundary",
+                    Scopes: [SecurityScopes.MemoryRead], AllowedProjectIds: [projectId]), CancellationToken.None);
+                otherAdminToken = issued.PlainToken;
             }
 
             var request = new CreateLogicalFileDownloadRequest(projectId, "review", "historical-download");
@@ -273,6 +291,29 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             session.Operation.Should().Be(ManagedTransferOperation.Download);
             session.ResourcePath.Should().Be($"/api/transfers/{session.SessionId:D}");
 
+            using var otherClient = factory.CreateClient();
+            otherClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", otherAdminToken);
+            using var verification = factory.Services.CreateScope();
+            var database = verification.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var ownerSession = database.ManagedTransferSessions.AsNoTracking().Where(row => row.Id == session.SessionId);
+            var before = await ownerSession.SingleAsync();
+            var ownerOperations = database.ManagedTransferOperationRecords.AsNoTracking()
+                .Where(row => row.SessionId == session.SessionId);
+            var originalReceipt = await ownerOperations.SingleAsync();
+
+            using var crossOwnerRange = CreateRange(session, "historical-range");
+            using var denied = await otherClient.SendAsync(crossOwnerRange);
+            denied.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            var deniedBody = await denied.Content.ReadAsStringAsync();
+            deniedBody.Contains(session.Capability, StringComparison.Ordinal).Should().BeFalse();
+            deniedBody.Contains(Encoding.UTF8.GetString(historicalBytes), StringComparison.Ordinal).Should().BeFalse();
+            var afterDenial = await ownerSession.SingleAsync();
+            afterDenial.State.Should().Be(before.State);
+            afterDenial.Revision.Should().Be(before.Revision);
+            afterDenial.UsedBytes.Should().Be(before.UsedBytes);
+            afterDenial.UpdatedAt.Should().Be(before.UpdatedAt);
+            (await ownerOperations.ToArrayAsync()).Should().ContainSingle().Which.Id.Should().Be(originalReceipt.Id);
+
             using var range = CreateRange(session, "historical-range");
             using var content = await client.SendAsync(range);
             content.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -288,8 +329,6 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             missingPin.StatusCode.Should().Be(HttpStatusCode.NotFound);
             (await missingPin.Content.ReadAsByteArrayAsync()).Should().BeEmpty();
 
-            using var verification = factory.Services.CreateScope();
-            var database = verification.ServiceProvider.GetRequiredService<MemoryDbContext>();
             var sessions = await database.ManagedTransferSessions.AsNoTracking()
                 .Where(row => row.Operation == ManagedTransferOperation.Download && (row.ProjectId == projectId || row.ProjectId == otherProjectId))
                 .ToArrayAsync();
@@ -304,6 +343,16 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             byte[] pinnedInput = [0xff, .. Encoding.ASCII.GetBytes(versionHash)];
             var expectedPinnedHash = Convert.ToHexStringLower(SHA256.HashData(pinnedInput));
             persisted.CapabilityHash.Should().Be(expectedPinnedHash).And.NotBe(legacyHash);
+
+            using var independentlyCreated = await otherClient.PostAsJsonAsync(endpoint,
+                request with { IdempotencyKey = "other-admin-download" });
+            independentlyCreated.StatusCode.Should().Be(HttpStatusCode.OK);
+            var otherSession = (await independentlyCreated.Content.ReadFromJsonAsync<LogicalFileDownloadSessionResult>())!;
+            otherSession.SessionId.Should().NotBe(session.SessionId);
+            using var otherRange = CreateRange(otherSession, "other-admin-range");
+            using var otherContent = await otherClient.SendAsync(otherRange);
+            otherContent.StatusCode.Should().Be(HttpStatusCode.OK);
+            (await otherContent.Content.ReadAsByteArrayAsync()).Should().Equal(historicalBytes);
 
             using var retryCreated = await client.PostAsJsonAsync(endpoint, request with { IdempotencyKey = "download-before-content-loss" });
             retryCreated.StatusCode.Should().Be(HttpStatusCode.OK);
