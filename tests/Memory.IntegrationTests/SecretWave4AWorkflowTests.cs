@@ -958,8 +958,15 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
         released.UsedCount.Should().Be(1);
         released.Revision.Should().Be(lease.Revision + 1);
         released.State.Should().Be(SecretLeaseState.Active);
-        (await db.SecretAccessEvents.AsNoTracking().Where(item => item.LeaseId == lease.LeaseId && item.Operation == SecretAccessOperation.Use)
-            .Select(item => item.RequestId).ToArrayAsync()).Should().Equal(request.RequestId);
+        var useAudit = await db.SecretAccessEvents.AsNoTracking()
+            .Where(item => item.LeaseId == lease.LeaseId && item.Operation == SecretAccessOperation.Use)
+            .Select(item => new { item.RequestId, item.ReasonCode, item.Allowed })
+            .ToArrayAsync();
+        useAudit.Should().BeEquivalentTo(new[]
+        {
+            new { RequestId = "lease", ReasonCode = "LeaseCreated", Allowed = true },
+            new { RequestId = request.RequestId, ReasonCode = "UseStarted", Allowed = true }
+        });
     }
 
     [DockerRequiredFact]
