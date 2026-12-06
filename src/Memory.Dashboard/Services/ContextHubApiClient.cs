@@ -251,6 +251,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<AgentConnectivitySummaryResult>> GetAgentConnectivitySummariesAsync(AgentConnectivitySummaryQuery request, CancellationToken cancellationToken);
     Task<IReadOnlyList<AgentConnectivityRecentObservationResult>> GetRecentAgentConnectivityObservationsAsync(string? projectId, string? agentId, int limit, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SkillCanonicalTagBindingsResult?> GetSkillCanonicalTagsAsync(
         Guid skillId, string projectId, int offset, int limit, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<SkillCanonicalTagBindingsResult?>(null);
@@ -316,6 +317,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<PortableSkillBundle> ExportSkillVersionAsync(Guid skillVersionId, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, CancellationToken cancellationToken);
 }
@@ -884,11 +886,21 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         }), cancellationToken);
 
     public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, CancellationToken cancellationToken)
-        => GetRequiredAsync<IReadOnlyList<SkillSummaryResult>>(QueryHelpers.AddQueryString("/api/skills", new Dictionary<string, string?>
+        => GetRequiredAsync<IReadOnlyList<SkillSummaryResult>>(SkillsUrl(projectId, includeArchived), cancellationToken);
+
+    public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return GetRequiredAsync<IReadOnlyList<SkillSummaryResult>>(SkillsUrl(projectId, includeArchived), cancellationToken, exportAccount: account);
+    }
+
+    private static string SkillsUrl(string? projectId, bool includeArchived)
+        => QueryHelpers.AddQueryString("/api/skills", new Dictionary<string, string?>
         {
             ["projectId"] = projectId,
             ["includeArchived"] = includeArchived.ToString()
-        }), cancellationToken);
+        });
 
     public Task<SkillCanonicalTagBindingsResult?> GetSkillCanonicalTagsAsync(
         Guid skillId, string projectId, int offset, int limit, DashboardExportAccount account, CancellationToken cancellationToken)
@@ -1313,7 +1325,16 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         }), cancellationToken);
 
     public Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, CancellationToken cancellationToken)
-        => GetRequiredAsync<IReadOnlyList<SkillSourceObservationResult>>($"/api/skills/{skillId:D}/source-observations", cancellationToken);
+        => GetRequiredAsync<IReadOnlyList<SkillSourceObservationResult>>(SkillSourceObservationsUrl(skillId), cancellationToken);
+
+    public Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return GetRequiredAsync<IReadOnlyList<SkillSourceObservationResult>>(SkillSourceObservationsUrl(skillId), cancellationToken, exportAccount: account);
+    }
+
+    private static string SkillSourceObservationsUrl(Guid skillId) => $"/api/skills/{skillId:D}/source-observations";
 
     public async Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request, CancellationToken cancellationToken)
     {
