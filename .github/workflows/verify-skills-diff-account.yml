@@ -1,0 +1,85 @@
+name: Verify Skills version-comparison account and Dashboard scope
+
+on:
+  push:
+    branches: [dev-verify-skills-diff-account-20261206]
+
+permissions:
+  contents: read
+
+jobs:
+  solution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7cd669e5fc6d0b8be32aef161cdae2f8a8098fb0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm the exact source and test prerequisites
+        run: |
+          test "$(git rev-parse HEAD)" = 7cd669e5fc6d0b8be32aef161cdae2f8a8098fb0
+          test "$(git rev-parse HEAD^{tree})" = c0b2d043ff6d8e38341cc3d9acfbd3f2e037011a
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Install Chromium and Firefox for existing Dashboard regressions
+        run: |
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Verify Skills version-comparison account and Dashboard scope
+        run: dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build --filter 'FullyQualifiedName~EvaluationResultScopeTests|FullyQualifiedName~JobsReindexScopeTests|FullyQualifiedName~RetentionMemoryDeepLinkTests|FullyQualifiedName~RetentionGovernedActionsTests|FullyQualifiedName~Clipboard_Existing_Consumers_Should_Report_Each_Successful_Copy|FullyQualifiedName~SkillVersionComparisonTests' --logger trx --results-directory focused-results
+      - name: Run the complete solution test suite
+        run: dotnet test ContextHub.slnx -m:1 --logger trx --results-directory test-results
+      - name: Check all seven suites and the exact Dashboard regressions
+        run: |
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          cases = []
+          suites = set()
+          for path in Path('test-results').glob('*.trx'):
+              root = ET.parse(path)
+              cases.extend(root.findall('.//{*}UnitTestResult'))
+              suites.update(Path(row.get('codeBase', '').replace('\\', '/')).name
+                            for row in root.findall('.//{*}TestMethod'))
+          suites.discard('')
+          expected = {'Memory.ApiContractTests.dll', 'Memory.ChatGptGatewayTests.dll',
+                      'Memory.ComposeSmokeTests.dll', 'Memory.DashboardTests.dll',
+                      'Memory.IntegrationTests.dll', 'Memory.McpProtocolTests.dll', 'Memory.UnitTests.dll'}
+          if not expected.issubset(suites) or not cases:
+              raise SystemExit(f'Missing solution suites: {sorted(expected - suites)}')
+          allowed = ('ComposeSmokeTests.', 'Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest',
+                     'MemoryEditRetainedAppCompatibilityTests.', 'MemoryManifestRollbackIntegrationTests.',
+                     'ProjectIdentityWorkerRollbackTests.', 'RetainedSkillTagAppTests.', 'SkillSandboxQueueTests.')
+          for case in cases:
+              outcome, name = case.get('outcome'), case.get('testName', '')
+              if outcome == 'Passed':
+                  continue
+              if outcome not in {'NotExecuted', 'Skipped'} or not any(item in name for item in allowed):
+                  raise SystemExit(f'Unexpected outcome {outcome}: {name}')
+              print(f'Environment-specific case: {name}')
+          for name, expected_count in {"Eligible_preview_only_exports_the_edited_local_review_plan":1,"Jobs_retention_quick_action_still_classifies_without_direct_delete":1,"Skills_only_compares_adjacent_versions_using_the_active_account_or_named_legacy_route":2,"Registry_source_observations_and_version_comparison_send_the_supplied_account_without_ambient_http_context":1,"Selecting_another_suite_clears_the_previous_suites_result":1,"Late_run_cannot_replace_the_newly_selected_suites_result":2,"Unexpected_response_cannot_replace_the_current_suites_last_result":1,"Jobs_reindex_preserves_explicit_scope":5,"Retention_link_opens_exact_project_details_as_the_dashboard_account":1,"An_unavailable_or_mismatched_target_never_falls_back_to_listing":4,"Invalid_links_do_not_search_or_read":6,"A_link_requires_an_identifiable_signed_in_account":1,"An_older_link_response_cannot_replace_the_new_target_or_survive_an_account_change":1,"The_normal_memories_route_still_lists_and_offers_project_selection":1}.items():
+              if sum(name in row.get('testName', '') and row.get('outcome') == 'Passed' for row in cases) != expected_count:
+                  raise SystemExit(f'Missing required passed case: {name}')
+          print(Counter(row.get('outcome') for row in cases))
+          PY
+      - name: Check formatting for the full solution
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-skills-diff-account-linux
+          path: |
+            test-results/*.trx
+            focused-results/*.trx
+          if-no-files-found: warn
+          retention-days: 3
