@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -33,7 +34,14 @@ public sealed record RecordTagTelemetryRequest(
     string ReasonCode,
     string? RawQuery,
     string ResourceType,
-    string ActorType);
+    string ActorType)
+{
+    public int? ResultCount { get; init; }
+    public string? Locale { get; init; }
+}
+
+public sealed class InvalidCanonicalTagTelemetryMetadataException()
+    : ArgumentException("The canonical tag telemetry result count or locale is invalid.");
 
 public sealed record CanonicalTagQualityWindow(
     Guid DefinitionId,
@@ -159,6 +167,8 @@ public sealed partial class CanonicalTagGovernanceService(
         var projectId = ProjectContext.Normalize(request.ProjectId);
         ActorAuthorization.EnsureProjectAllowed(actor, projectId, write: true);
         if (!CanonicalTagReasonCodes.IsValid(request.ReasonCode)) throw new InvalidOperationException("Tag telemetry reason code is not supported.");
+        if (request.ResultCount is < 0) throw new InvalidCanonicalTagTelemetryMetadataException();
+        var locale = NormalizeTelemetryLocale(request.Locale);
         var definition = await Scope(dbContext.CanonicalTagDefinitions, actor).SingleOrDefaultAsync(x => x.Id == request.DefinitionId && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId), cancellationToken)
             ?? throw new UnauthorizedAccessException("Canonical tag is not available.");
         var now = clock.UtcNow;
@@ -173,11 +183,31 @@ public sealed partial class CanonicalTagGovernanceService(
             QueryHash = string.IsNullOrWhiteSpace(request.RawQuery) ? string.Empty : HashQuery(request.RawQuery),
             ResourceType = RequireText(request.ResourceType, nameof(request.ResourceType), 100),
             ActorType = RequireText(request.ActorType, nameof(request.ActorType), 100),
+            ResultCount = request.ResultCount,
+            Locale = locale,
             CreatedAt = now
         }, cancellationToken);
         definition.LastUsedAt = now;
         definition.UpdatedAt = now;
         await dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    private static string? NormalizeTelemetryLocale(string? locale)
+    {
+        if (locale is null) return null;
+        if (locale.Length is 0 or > 64 || locale.Any(character => !char.IsAsciiLetterOrDigit(character) && character != '-'))
+        {
+            throw new InvalidCanonicalTagTelemetryMetadataException();
+        }
+
+        try
+        {
+            return CultureInfo.GetCultureInfo(locale, predefinedOnly: true).Name;
+        }
+        catch (CultureNotFoundException)
+        {
+            throw new InvalidCanonicalTagTelemetryMetadataException();
+        }
     }
 
     public Task<int> ReconcileAsync(string projectId, DateOnly? day, CancellationToken cancellationToken)

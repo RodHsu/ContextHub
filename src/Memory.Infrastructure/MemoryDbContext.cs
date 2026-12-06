@@ -2696,6 +2696,8 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
             entity.Property(x => x.QueryHash).HasColumnName("query_hash");
             entity.Property(x => x.ResourceType).HasColumnName("resource_type");
             entity.Property(x => x.ActorType).HasColumnName("actor_type");
+            entity.Property(x => x.ResultCount).HasColumnName("result_count");
+            entity.Property(x => x.Locale).HasColumnName("locale").HasMaxLength(64);
             entity.Property(x => x.CreatedAt).HasColumnName("created_at");
             entity.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.ProjectId, x.DefinitionId, x.CreatedAt });
         });
