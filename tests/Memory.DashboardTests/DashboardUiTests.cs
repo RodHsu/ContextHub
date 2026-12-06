@@ -2130,6 +2130,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
         ]);
     }
 
+    public Task<ProjectInformationResult?> GetProjectInformationAsync(
+        string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetProjectInformationAsync(projectId, cancellationToken);
+
     public Task<ProjectInformationResult?> GetProjectInformationAsync(string projectId, CancellationToken cancellationToken)
         => Task.FromResult<ProjectInformationResult?>(new ProjectInformationResult(
             Guid.Parse("cccccccc-0000-0000-0000-000000000001"),
@@ -2152,6 +2156,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
         return Task.FromResult(projects);
     }
 
+    public Task<ProjectInformationResult> UpsertProjectInformationAsync(
+        ProjectInformationUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => UpsertProjectInformationAsync(request, cancellationToken);
+
     public Task<ProjectInformationResult> UpsertProjectInformationAsync(ProjectInformationUpdateRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new ProjectInformationResult(
             Guid.Parse("cccccccc-0000-0000-0000-000000000001"),
@@ -2159,6 +2167,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
             string.IsNullOrWhiteSpace(request.DisplayName) ? request.ProjectId : request.DisplayName.Trim(),
               request.Description,
               DateTimeOffset.UtcNow));
+
+    public Task<ProjectInformationResult> UpdateProjectLifecycleAsync(
+        ProjectLifecycleUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => UpdateProjectLifecycleAsync(request, cancellationToken);
 
     public Task<ProjectInformationResult> UpdateProjectLifecycleAsync(ProjectLifecycleUpdateRequest request, CancellationToken cancellationToken)
     {
@@ -2174,6 +2186,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
             archivedAt?.AddDays(7)));
     }
 
+    public Task<ProjectHierarchyResult> GetProjectChildrenAsync(
+        string parentProjectId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetProjectChildrenAsync(parentProjectId, cancellationToken);
+
     public Task<ProjectHierarchyResult> GetProjectChildrenAsync(string parentProjectId, CancellationToken cancellationToken)
         => Task.FromResult(new ProjectHierarchyResult(
             parentProjectId,
@@ -2181,6 +2197,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
                 ? ["dashboard-test-secondary"]
                 : [],
             DateTimeOffset.UtcNow));
+
+    public Task<ProjectHierarchyResult> SetProjectChildrenAsync(
+        ProjectHierarchySetChildrenRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => SetProjectChildrenAsync(request, cancellationToken);
 
     public Task<ProjectHierarchyResult> SetProjectChildrenAsync(ProjectHierarchySetChildrenRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new ProjectHierarchyResult(request.ParentProjectId, request.ChildProjectIds, DateTimeOffset.UtcNow));

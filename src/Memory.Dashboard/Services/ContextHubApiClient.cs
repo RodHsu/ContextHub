@@ -155,12 +155,21 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(
         bool includeInactive, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<ProjectInformationResult?> GetProjectInformationAsync(string projectId, CancellationToken cancellationToken);
+    Task<ProjectInformationResult?> GetProjectInformationAsync(string projectId, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<ProjectWorkItemCounts?> GetProjectWorkItemCountsAsync(string projectId, CancellationToken cancellationToken)
         => Task.FromResult<ProjectWorkItemCounts?>(null);
     Task<ProjectInformationResult> UpsertProjectInformationAsync(ProjectInformationUpdateRequest request, CancellationToken cancellationToken);
+    Task<ProjectInformationResult> UpsertProjectInformationAsync(
+        ProjectInformationUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<ProjectInformationResult> UpdateProjectLifecycleAsync(ProjectLifecycleUpdateRequest request, CancellationToken cancellationToken);
+    Task<ProjectInformationResult> UpdateProjectLifecycleAsync(
+        ProjectLifecycleUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<ProjectHierarchyResult> GetProjectChildrenAsync(string parentProjectId, CancellationToken cancellationToken);
+    Task<ProjectHierarchyResult> GetProjectChildrenAsync(
+        string parentProjectId, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<ProjectHierarchyResult> SetProjectChildrenAsync(ProjectHierarchySetChildrenRequest request, CancellationToken cancellationToken);
+    Task<ProjectHierarchyResult> SetProjectChildrenAsync(
+        ProjectHierarchySetChildrenRequest request, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<IReadOnlyList<DiscussionThreadResult>> GetDiscussionThreadsAsync(DiscussionThreadListRequest request, CancellationToken cancellationToken);
     Task<DiscussionThreadDetailResult?> GetDiscussionThreadAsync(Guid threadId, string readerProjectId, CancellationToken cancellationToken);
     Task<DiscussionThreadResult?> CloseDiscussionThreadAsync(Guid threadId, CancellationToken cancellationToken);
@@ -1374,15 +1383,29 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return GetRequiredAsync<IReadOnlyList<ProjectSuggestionResult>>(QueryHelpers.AddQueryString("/api/memories/projects", queryString), cancellationToken);
     }
 
-    public async Task<ProjectInformationResult?> GetProjectInformationAsync(string projectId, CancellationToken cancellationToken)
+    public Task<ProjectInformationResult?> GetProjectInformationAsync(string projectId, CancellationToken cancellationToken)
+        => GetProjectInformationCoreAsync(projectId, null, cancellationToken);
+
+    public Task<ProjectInformationResult?> GetProjectInformationAsync(
+        string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
     {
-        using var response = await httpClient.GetAsync($"/api/projects/information/{Uri.EscapeDataString(projectId)}", cancellationToken);
+        ArgumentNullException.ThrowIfNull(account);
+        return GetProjectInformationCoreAsync(projectId, account, cancellationToken);
+    }
+
+    private async Task<ProjectInformationResult?> GetProjectInformationCoreAsync(
+        string projectId, DashboardExportAccount? account, CancellationToken cancellationToken)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Get, $"/api/projects/information/{Uri.EscapeDataString(projectId)}");
+        if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             return null;
         }
 
-        return await ReadRequiredAsync<ProjectInformationResult>(response, cancellationToken);
+        return await ReadRequiredAsync<ProjectInformationResult>(response, cancellationToken,
+            account is null ? FailureStatus.None : FailureStatus.Direct);
     }
 
     public async Task<ProjectWorkItemCounts?> GetProjectWorkItemCountsAsync(string projectId, CancellationToken cancellationToken)
@@ -1431,6 +1454,11 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<ProjectInformationResult>(response, cancellationToken);
     }
 
+    public Task<ProjectInformationResult> UpsertProjectInformationAsync(
+        ProjectInformationUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PutAccountBoundAsync<ProjectInformationUpdateRequest, ProjectInformationResult>(
+            $"/api/projects/information/{Uri.EscapeDataString(request.ProjectId)}", request, account, cancellationToken);
+
     public async Task<ProjectInformationResult> UpdateProjectLifecycleAsync(ProjectLifecycleUpdateRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync(
@@ -1440,13 +1468,42 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<ProjectInformationResult>(response, cancellationToken);
     }
 
+    public Task<ProjectInformationResult> UpdateProjectLifecycleAsync(
+        ProjectLifecycleUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<ProjectLifecycleUpdateRequest, ProjectInformationResult>(
+            $"/api/projects/information/{Uri.EscapeDataString(request.ProjectId)}/lifecycle", request, account, cancellationToken);
+
     public Task<ProjectHierarchyResult> GetProjectChildrenAsync(string parentProjectId, CancellationToken cancellationToken)
         => GetRequiredAsync<ProjectHierarchyResult>($"/api/projects/hierarchy/{Uri.EscapeDataString(parentProjectId)}", cancellationToken);
+
+    public Task<ProjectHierarchyResult> GetProjectChildrenAsync(
+        string parentProjectId, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return GetRequiredAsync<ProjectHierarchyResult>($"/api/projects/hierarchy/{Uri.EscapeDataString(parentProjectId)}",
+            cancellationToken, FailureStatus.Direct, account);
+    }
 
     public async Task<ProjectHierarchyResult> SetProjectChildrenAsync(ProjectHierarchySetChildrenRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PutAsJsonAsync($"/api/projects/hierarchy/{Uri.EscapeDataString(request.ParentProjectId)}", new { childProjectIds = request.ChildProjectIds }, cancellationToken);
         return await ReadRequiredAsync<ProjectHierarchyResult>(response, cancellationToken);
+    }
+
+    public Task<ProjectHierarchyResult> SetProjectChildrenAsync(
+        ProjectHierarchySetChildrenRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PutAccountBoundAsync<object, ProjectHierarchyResult>(
+            $"/api/projects/hierarchy/{Uri.EscapeDataString(request.ParentProjectId)}",
+            new { childProjectIds = request.ChildProjectIds }, account, cancellationToken);
+
+    private async Task<TResult> PutAccountBoundAsync<TRequest, TResult>(
+        string path, TRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        using var message = new HttpRequestMessage(HttpMethod.Put, path) { Content = JsonContent.Create(request) };
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        return await ReadRequiredAsync<TResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public Task<IReadOnlyList<DiscussionThreadResult>> GetDiscussionThreadsAsync(DiscussionThreadListRequest request, CancellationToken cancellationToken)

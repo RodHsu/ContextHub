@@ -1,5 +1,7 @@
 @page "/project-tree"
+@implements IDisposable
 @inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
 
 <PageTitle>Context Hub | 專案樹狀圖</PageTitle>
 
@@ -170,44 +172,130 @@
 </PageViewport>
 
 @code {
+    private readonly CancellationTokenSource _lifetime = new();
     private IReadOnlyList<ProjectInformationListItem> _projects = [];
     private IReadOnlyDictionary<string, IReadOnlyList<string>> _childrenByProjectId = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+    private DashboardProjectAccount? _identity;
     private string _query = string.Empty;
     private string? _selectedProjectId;
     private string? _error;
     private bool _loading;
     private bool _includeInactive;
+    private bool _disposed;
+    private int _loadGeneration;
 
     protected override async Task OnInitializedAsync()
-        => await LoadAsync();
+    {
+        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        await LoadAsync();
+    }
 
     private async Task LoadAsync()
     {
+        if (_disposed || _loading) return;
+        var generation = ++_loadGeneration;
+        var token = _lifetime.Token;
+        bool IsCurrent() => !_disposed && generation == _loadGeneration;
         _loading = true;
         _error = null;
         try
         {
-            _projects = await ApiClient.GetProjectInformationProjectsAsync(_includeInactive, CancellationToken.None);
-            var hierarchyResults = await Task.WhenAll(_projects.Select(project =>
-                ApiClient.GetProjectChildrenAsync(project.Information.ProjectId, CancellationToken.None)));
-            _childrenByProjectId = hierarchyResults.ToDictionary(
+            var identity = DashboardProjectAccount.Read((await Authentication.GetAuthenticationStateAsync()).User);
+            if (!IsCurrent()) return;
+            if (_identity != identity) ClearProjects();
+            _identity = identity;
+
+            var account = identity.Account;
+            var projects = account is null
+                ? await ApiClient.GetProjectInformationProjectsAsync(_includeInactive, token)
+                : await ApiClient.GetProjectInformationProjectsAsync(_includeInactive, account, token);
+            if (!await CanPublishAsync(identity)) return;
+
+            var hierarchyResults = await Task.WhenAll(projects.Select(project => account is null
+                ? ApiClient.GetProjectChildrenAsync(project.Information.ProjectId, token)
+                : ApiClient.GetProjectChildrenAsync(project.Information.ProjectId, account, token)));
+            if (!await CanPublishAsync(identity)) return;
+
+            var projectIds = projects.Select(project => project.Information.ProjectId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var children = hierarchyResults.ToDictionary(
                 hierarchy => hierarchy.ParentProjectId,
                 hierarchy => (IReadOnlyList<string>)hierarchy.ChildProjectIds
-                    .Where(childProjectId => _projects.Any(project => string.Equals(project.Information.ProjectId, childProjectId, StringComparison.OrdinalIgnoreCase)))
+                    .Where(projectIds.Contains)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .OrderBy(childProjectId => childProjectId, StringComparer.OrdinalIgnoreCase)
                     .ToArray(),
                 StringComparer.OrdinalIgnoreCase);
+            _projects = projects;
+            _childrenByProjectId = children;
             _selectedProjectId = ResolveSelectedProjectId();
         }
-        catch (Exception ex)
+        catch (UnauthorizedAccessException)
         {
-            _error = $"專案樹載入失敗：{ex.Message}";
+            if (IsCurrent()) InvalidateAccount();
+        }
+        catch (Exception)
+        {
+            if (IsCurrent())
+            {
+                ClearProjects();
+                _error = "無法載入專案樹，請重新載入。";
+            }
         }
         finally
         {
-            _loading = false;
+            if (IsCurrent()) _loading = false;
         }
+
+        async Task<bool> CanPublishAsync(DashboardProjectAccount identity)
+        {
+            if (!IsCurrent()) return false;
+            var current = DashboardProjectAccount.Read((await Authentication.GetAuthenticationStateAsync()).User);
+            if (!IsCurrent()) return false;
+            if (current == identity) return true;
+            InvalidateAccount();
+            return false;
+        }
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
+        => _ = InvokeAsync(async () =>
+        {
+            if (_disposed || _identity is not { } previous) return;
+            try
+            {
+                if (DashboardProjectAccount.Read((await state).User) == previous) return;
+            }
+            catch (Exception) { }
+
+            if (!_disposed && _identity == previous)
+            {
+                InvalidateAccount();
+                StateHasChanged();
+            }
+        });
+
+    private void InvalidateAccount()
+    {
+        _loadGeneration++;
+        _identity = null;
+        ClearProjects();
+        _loading = false;
+        _error = "登入帳號已變更或無法驗證，請重新載入專案樹。";
+    }
+
+    private void ClearProjects()
+    {
+        _projects = [];
+        _childrenByProjectId = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        _selectedProjectId = null;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
     }
 
     private IReadOnlyList<ProjectTreeRow> FilteredRows

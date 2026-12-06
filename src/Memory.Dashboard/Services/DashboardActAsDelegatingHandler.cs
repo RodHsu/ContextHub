@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Memory.Domain;
 using Microsoft.AspNetCore.Components.Authorization;
 
 namespace Memory.Dashboard.Services;
@@ -41,6 +42,21 @@ public sealed record DashboardExportAccount
             ? session
             : (Guid?)null;
         return new(tenantId, userId, sessionId);
+    }
+}
+
+internal sealed record DashboardProjectAccount(DashboardExportAccount? Account, string? LegacyOwner)
+{
+    internal static DashboardProjectAccount Read(ClaimsPrincipal user)
+    {
+        if (user.Identity is { IsAuthenticated: true, Name: { Length: > 0 } name } &&
+            user.IsInRole(TenantUserRole.Owner.ToString()) &&
+            !user.HasClaim(claim => claim.Type is "contexthub:tenant_id" or "contexthub:user_id" or DashboardExportAccount.SessionIdClaim))
+        {
+            return new(null, name);
+        }
+
+        return new(DashboardExportAccount.Require(user), null);
     }
 }
 
