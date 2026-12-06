@@ -1,0 +1,64 @@
+name: Verify the default managed-file MCP and transfer boundary
+
+on:
+  push:
+    branches: [dev-verify-inline-download-default-boundary-20261207]
+
+permissions:
+  contents: read
+
+jobs:
+  transport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 09e47f84a0ee3f8876f3f81aafbd492c4b01b7a8
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Verify the exact source and isolated test dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = 09e47f84a0ee3f8876f3f81aafbd492c4b01b7a8
+          test "$(git rev-parse HEAD^{tree})" = c3dcf82967c2ac5cc7788aa7a0306b66d51e92e8
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify managed-file MCP, HTTP, PostgreSQL, and Redis
+        run: >-
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj
+          --filter 'FullyQualifiedName~ManagedFileLogicalDownloadHttpTests'
+          --logger 'trx;LogFileName=managed-file-logical-download.trx'
+          --logger 'console;verbosity=detailed' --results-directory results
+      - name: Require the exact regression and retain its evidence
+        run: |
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+
+          path = Path("results/managed-file-logical-download.trx")
+          tests = ET.parse(path).findall(".//{*}UnitTestResult")
+          outcomes = Counter(test.get("outcome") for test in tests)
+          required = ("Default_inline_boundary_hands_off_the_same_exact_version_to_the_transfer_gateway",
+                      "Mcp_resource_returns_only_verified_bounded_file_content_with_transfer_policy",
+                      "Logical_download_uses_the_requested_historical_version_through_the_registered_http_routes")
+          if any(sum(name in (test.get("testName") or "") and test.get("outcome") == "Passed"
+                     for test in tests) != 1 for name in required):
+              raise SystemExit("The default boundary, bounded resource, and historical version checks must all execute")
+          if not tests or outcomes != {"Passed": len(tests)}:
+              raise SystemExit(f"Unexpected outcomes: {outcomes}")
+          print(f"{len(tests)} transport tests passed, with no failures or skips.")
+          PY
+      - name: Verify the full solution formatter
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-inline-download-default-boundary-linux
+          path: results/*.trx
+          if-no-files-found: error
+          retention-days: 3
