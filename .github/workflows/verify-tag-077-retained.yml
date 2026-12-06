@@ -1,0 +1,50 @@
+name: Verify tag telemetry 077 with the retained v254 application
+
+on:
+  push:
+    branches: [dev-verify-tag-077-retained-v254-20261207]
+
+permissions:
+  contents: read
+
+jobs:
+  retained-writer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm the public source revisions and runtime
+        run: |
+          retained=$(git rev-parse '93262610d8903efa17702a75aaabd5e41e8356be^{tree}')
+          candidate=$(git rev-parse 'bdf270d91f4fa6175ceea68192ec6c3039dd9ec5^{tree}')
+          printf 'Retained tree: %s\nCandidate tree: %s\n' "$retained" "$candidate"
+          test "$retained" = ebee1763e391be81d629c06b78d93c06e032a239
+          test "$candidate" = 41faa0fc2cac39fbaecbd2f1174d9943ba77f57e
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          sdk=$(dotnet --version)
+          printf 'Resolved SDK: %s\n' "$sdk"
+          test "$sdk" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Check old writer and roll-forward against the same migrated PostgreSQL
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:GITHUB_WORKSPACE '.github/fixtures/retained-077'
+          & (Join-Path $package 'Invoke-Retained077GitHubFixture.ps1') `
+            -Repository $env:GITHUB_WORKSPACE `
+            -Patch (Join-Path $package 'retained-077-telemetry-fixture.patch') `
+            -PatchSha256 '0E6230C3053B5AB53345379999EC944F2F95DB073C24836B59F5CDA9A02F4666' `
+            -ResultsDirectory (Join-Path $env:RUNNER_TEMP 'retained-077-results')
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-retained-v254-077-compatibility
+          path: ${{ runner.temp }}/retained-077-results
+          if-no-files-found: warn
+          retention-days: 3
