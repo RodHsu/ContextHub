@@ -748,6 +748,73 @@ public sealed class ManagedStorageSecurityTests
     }
 
     [Fact]
+    public async Task The_issuing_account_can_read_upload_progress_and_retry_an_accepted_chunk()
+    {
+        var fixture = new RangeFixture(ManagedTransferOperation.Upload);
+        fixture.Object.State = ManagedObjectState.Staged;
+        fixture.Object.Chunks.Clear();
+        fixture.Proxy.ChunkSet = new RangeSet<ManagedObjectChunk>([]);
+        var revision = fixture.Session.Revision;
+
+        var initial = await fixture.ReadStatusAsync();
+        initial.Revision.Should().Be(revision);
+        initial.CommittedChunkIndexes.Should().BeEmpty();
+
+        var first = await fixture.UploadAsync(complete: false, "synthetic-owner-chunk", initial.Revision);
+        var resumed = await fixture.ReadStatusAsync();
+        resumed.Revision.Should().Be(first.Revision);
+        resumed.UsedBytes.Should().Be(fixture.Content.Length);
+        resumed.CommittedChunkIndexes.Should().Equal(0);
+
+        var replay = await fixture.UploadAsync(complete: false, "synthetic-owner-chunk", initial.Revision);
+        replay.Should().Be(first with { Replayed = true });
+        fixture.Proxy.Saves.Should().Be(1);
+        fixture.Store.Writes.Should().Be(1);
+        fixture.Operations.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData("other-owner")]
+    [InlineData("other-admin")]
+    [InlineData("other-service")]
+    [InlineData("other-tenant")]
+    public async Task Upload_capability_operations_require_the_issuing_tenant_and_user(string actorChange)
+    {
+        var fixture = new RangeFixture(ManagedTransferOperation.Upload);
+        fixture.Object.State = ManagedObjectState.Staged;
+        var issuer = fixture.Actor.Current;
+        fixture.Actor.Current = actorChange switch
+        {
+            "other-owner" => issuer with { UserId = Guid.NewGuid(), Role = TenantUserRole.Owner },
+            "other-admin" => issuer with { UserId = Guid.NewGuid(), Role = TenantUserRole.Admin },
+            "other-service" => issuer with { UserId = Guid.NewGuid(), IsServiceActor = true },
+            "other-tenant" => issuer with { TenantId = Guid.NewGuid() },
+            _ => throw new ArgumentOutOfRangeException(nameof(actorChange))
+        };
+        var revision = fixture.Session.Revision;
+        const string unavailable = "Transfer capability is invalid.";
+
+        await FluentActions.Awaiting(() => fixture.ReadStatusAsync())
+            .Should().ThrowExactlyAsync<UnauthorizedAccessException>().WithMessage(unavailable);
+        await FluentActions.Awaiting(() => fixture.UploadAsync(complete: false, "synthetic-denied-write", revision))
+            .Should().ThrowExactlyAsync<UnauthorizedAccessException>().WithMessage(unavailable);
+        await FluentActions.Awaiting(() => fixture.UploadAsync(complete: true, "synthetic-denied-complete", revision))
+            .Should().ThrowExactlyAsync<UnauthorizedAccessException>().WithMessage(unavailable);
+
+        fixture.Session.State.Should().Be(ManagedTransferSessionState.Active);
+        fixture.Session.Revision.Should().Be(revision);
+        fixture.Session.UsedBytes.Should().Be(0);
+        fixture.Object.State.Should().Be(ManagedObjectState.Staged);
+        fixture.Object.PlaintextSha256.Should().BeNull();
+        fixture.Operations.Should().BeEmpty();
+        fixture.Proxy.OperationReads.Should().Be(0);
+        fixture.Proxy.Saves.Should().Be(0);
+        fixture.Keys.Unwraps.Should().Be(0);
+        fixture.Store.Reads.Should().Be(0);
+        fixture.Store.Writes.Should().Be(0);
+    }
+
+    [Fact]
     public async Task Transfer_metrics_count_new_upload_bytes_once_and_record_the_replay()
     {
         var fixture = new RangeFixture(ManagedTransferOperation.Upload);
@@ -978,16 +1045,14 @@ public sealed class ManagedStorageSecurityTests
         public RangeKeys Keys { get; }
         public RangeStore Store { get; }
         public RangeClock Clock { get; } = new();
+        public RequestActorAccessor Actor { get; } = new();
         private readonly ManagedTransferService service;
 
         public RangeFixture(ManagedTransferOperation operation = ManagedTransferOperation.Download, bool twoChunks = false, int contentLength = 100)
         {
             Content = Enumerable.Range(0, contentLength).Select(value => (byte)value).ToArray();
-            var actor = new RequestActorAccessor
-            {
-                Current = new(Guid.NewGuid(), Guid.NewGuid(), "synthetic-range-reader", TenantUserRole.Member,
-                    [operation == ManagedTransferOperation.Upload ? SecurityScopes.MemoryWrite : SecurityScopes.MemoryRead], ["ContextHub"], true)
-            };
+            Actor.Current = new(Guid.NewGuid(), Guid.NewGuid(), "synthetic-range-reader", TenantUserRole.Member,
+                [operation == ManagedTransferOperation.Upload ? SecurityScopes.MemoryWrite : SecurityScopes.MemoryRead], ["ContextHub"], true);
             var authority = new AesGcmManagedFileKeyAuthority(Options.Create(new ManagedFileKeyAuthorityOptions
             {
                 CurrentKeyId = "synthetic-range-key",
@@ -996,8 +1061,8 @@ public sealed class ManagedStorageSecurityTests
             Keys = new RangeKeys(authority);
             Object = new ManagedObject
             {
-                TenantId = actor.Current.TenantId,
-                OwnerUserId = actor.Current.UserId,
+                TenantId = Actor.Current.TenantId,
+                OwnerUserId = Actor.Current.UserId,
                 ProjectId = "ContextHub",
                 State = ManagedObjectState.Ready,
                 PlaintextLength = Content.Length,
@@ -1045,8 +1110,8 @@ public sealed class ManagedStorageSecurityTests
             {
                 ManagedObjectId = Object.Id,
                 ManagedObject = Object,
-                TenantId = actor.Current.TenantId,
-                OwnerUserId = actor.Current.UserId,
+                TenantId = Actor.Current.TenantId,
+                OwnerUserId = Actor.Current.UserId,
                 ProjectId = "ContextHub",
                 Operation = operation,
                 CapabilityHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Bearer))).ToLowerInvariant(),
@@ -1062,7 +1127,7 @@ public sealed class ManagedStorageSecurityTests
             Proxy.ChunkSet = new RangeSet<ManagedObjectChunk>(Object.Chunks.ToList());
             Proxy.SessionSet = new RangeSet<ManagedTransferSession>([Session]);
             Proxy.OperationSet = new RangeSet<ManagedTransferOperationRecord>(Operations);
-            service = new ManagedTransferService(db, actor, Clock, Store, Keys, null!,
+            service = new ManagedTransferService(db, Actor, Clock, Store, Keys, null!,
                 Options.Create(new ManagedTransferOptions { MaxRangeBytes = 65536 }));
         }
 
@@ -1085,6 +1150,9 @@ public sealed class ManagedStorageSecurityTests
             Operations.Add(operation);
             return operation;
         }
+
+        public Task<ManagedUploadStatusResult> ReadStatusAsync()
+            => service.GetUploadStatusAsync(new(Session.Id, Bearer), default);
 
         public Task<ManagedTransferMutationResult> UploadAsync(bool complete, string requestId, long? expectedRevision = null)
             => complete
@@ -1126,6 +1194,7 @@ public sealed class ManagedStorageSecurityTests
                     {
                         Func<CancellationToken, Task<long>> range => range((CancellationToken)args[1]!),
                         Func<CancellationToken, Task<ManagedTransferMutationResult>> mutation => mutation((CancellationToken)args[1]!),
+                        Func<CancellationToken, Task<ManagedUploadStatusResult>> status => status((CancellationToken)args[1]!),
                         _ => throw new NotSupportedException("Unexpected synthetic transaction result type.")
                     };
                 case "SaveChangesAsync": Saves++; return Task.FromResult(1);

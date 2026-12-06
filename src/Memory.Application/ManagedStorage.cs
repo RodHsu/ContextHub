@@ -778,11 +778,9 @@ public sealed class ManagedTransferService(
         var actor = actorAccessor.Current;
         ActorAuthorization.EnsureScopeAllowed(actor, operation == ManagedTransferOperation.Upload ? SecurityScopes.MemoryWrite : SecurityScopes.MemoryRead);
         var sessions = track ? dbContext.ManagedTransferSessions : dbContext.ManagedTransferSessions.AsNoTracking();
-        // Redeem download capabilities as the issuing user, even for tenant administrators.
-        var ownerScoped = forUploadCancellation || operation == ManagedTransferOperation.Download
-            ? sessions.Where(x => x.TenantId == actor.TenantId && x.OwnerUserId == actor.UserId)
-            : Scope(sessions, actor);
-        var scoped = ownerScoped.Include(x => x.ManagedObject);
+        // Capability redemption uses the issuing account. Administrative revocation has a separate path.
+        var scoped = sessions.Where(x => x.TenantId == actor.TenantId && x.OwnerUserId == actor.UserId)
+            .Include(x => x.ManagedObject);
         var query = includeChunks
             ? scoped.ThenInclude(x => x!.Chunks.Where(chunk => onlyChunkIndex == null || chunk.ChunkIndex == onlyChunkIndex))
             : (IQueryable<ManagedTransferSession>)scoped;

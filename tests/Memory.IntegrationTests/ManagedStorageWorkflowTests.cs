@@ -138,6 +138,33 @@ public sealed class ManagedStorageWorkflowTests(ContainerTestEnvironment environ
             await foreignTenant.Should().ThrowAsync<UnauthorizedAccessException>();
             actorAccessor.Current = actor;
 
+            var statusRequest = new ManagedUploadStatusRequest(upload.SessionId, upload.Capability);
+            var priorStatus = await service.GetUploadStatusAsync(statusRequest, CancellationToken.None);
+            var transferReceipts = db.ManagedTransferOperationRecords.Where(item => item.SessionId == upload.SessionId);
+            var priorReceiptCount = await transferReceipts.CountAsync();
+            var persistedParts = Directory.GetFiles(root, "*", SearchOption.AllDirectories);
+            actorAccessor.Current = actor with { UserId = Guid.NewGuid(), Role = TenantUserRole.Admin };
+            try
+            {
+                await FluentActions.Awaiting(() => service.GetUploadStatusAsync(statusRequest, CancellationToken.None))
+                    .Should().ThrowExactlyAsync<UnauthorizedAccessException>();
+                var retryChunk = original[..transferSettings.NormalizedChunkBytes];
+                var retryHash = Convert.ToHexString(SHA256.HashData(retryChunk)).ToLowerInvariant();
+                await FluentActions.Awaiting(() => service.UploadChunkAsync(
+                        new(upload.SessionId, upload.Capability, upload.Revision, "chunk-0", 0, retryChunk, retryHash), CancellationToken.None))
+                    .Should().ThrowExactlyAsync<UnauthorizedAccessException>();
+                await FluentActions.Awaiting(() => service.CompleteUploadAsync(
+                        upload.SessionId, upload.Capability, revision, "complete", CancellationToken.None))
+                    .Should().ThrowExactlyAsync<UnauthorizedAccessException>();
+            }
+            finally
+            {
+                actorAccessor.Current = actor;
+            }
+            (await service.GetUploadStatusAsync(statusRequest, CancellationToken.None)).Should().BeEquivalentTo(priorStatus);
+            (await transferReceipts.CountAsync()).Should().Be(priorReceiptCount);
+            Directory.GetFiles(root, "*", SearchOption.AllDirectories).Should().BeEquivalentTo(persistedParts);
+
             var complete = () => service.CompleteUploadAsync(upload.SessionId, upload.Capability, revision, "complete", CancellationToken.None);
             async Task AssertUploadUnchangedAsync()
             {
