@@ -1,0 +1,85 @@
+name: Retest Dashboard inventory account isolation
+
+on:
+  push:
+    branches: [dev-verify-files-inventory-account-retest-20261206]
+
+permissions:
+  contents: read
+
+jobs:
+  solution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 339c91429e99ff35af1b9fa40e9b30815433f900
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm the exact source and test prerequisites
+        run: |
+          test "$(git rev-parse HEAD)" = 339c91429e99ff35af1b9fa40e9b30815433f900
+          test "$(git rev-parse HEAD^{tree})" = 67f669c4f7e4da4330d95b484da54041cf031782
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Install Chromium and Firefox for existing Dashboard regressions
+        run: |
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Verify the touched Files and inventory permission paths
+        run: dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build --filter 'FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~InventoryPermissionHttpContractTests' --logger trx --results-directory focused-results
+      - name: Run the complete solution test suite
+        run: dotnet test ContextHub.slnx -m:1 --logger trx --results-directory test-results
+      - name: Check all seven suites and the exact Files regressions
+        run: |
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          cases = []
+          suites = set()
+          for path in Path('test-results').glob('*.trx'):
+              root = ET.parse(path)
+              cases.extend(root.findall('.//{*}UnitTestResult'))
+              suites.update(Path(row.get('codeBase', '').replace('\\', '/')).name
+                            for row in root.findall('.//{*}TestMethod'))
+          suites.discard('')
+          expected = {'Memory.ApiContractTests.dll', 'Memory.ChatGptGatewayTests.dll',
+                      'Memory.ComposeSmokeTests.dll', 'Memory.DashboardTests.dll',
+                      'Memory.IntegrationTests.dll', 'Memory.McpProtocolTests.dll', 'Memory.UnitTests.dll'}
+          if not expected.issubset(suites) or not cases:
+              raise SystemExit(f'Missing solution suites: {sorted(expected - suites)}')
+          allowed = ('ComposeSmokeTests.', 'Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest',
+                     'MemoryEditRetainedAppCompatibilityTests.', 'MemoryManifestRollbackIntegrationTests.',
+                     'ProjectIdentityWorkerRollbackTests.', 'RetainedSkillTagAppTests.', 'SkillSandboxQueueTests.')
+          for case in cases:
+              outcome, name = case.get('outcome'), case.get('testName', '')
+              if outcome == 'Passed':
+                  continue
+              if outcome not in {'NotExecuted', 'Skipped'} or not any(item in name for item in allowed):
+                  raise SystemExit(f'Unexpected outcome {outcome}: {name}')
+              print(f'Environment-specific case: {name}')
+          for name, expected_count in {"Inventory_and_legacy_fallback_gets_carry_the_same_account":2,"Late_inventory_cannot_replace_the_current_accounts_same_project_or_start_a_legacy_read":2,"Inventory_refresh_retains_rows_after_a_server_error_only_for_the_same_account":2}.items():
+              if sum(name in row.get('testName', '') and row.get('outcome') == 'Passed' for row in cases) != expected_count:
+                  raise SystemExit(f'Missing required passed case: {name}')
+          print(Counter(row.get('outcome') for row in cases))
+          PY
+      - name: Check formatting for the full solution
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-files-inventory-account-retest-linux
+          path: |
+            test-results/*.trx
+            focused-results/*.trx
+          if-no-files-found: warn
+          retention-days: 3
