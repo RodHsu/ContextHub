@@ -1269,7 +1269,7 @@ public sealed class FileMetadataReadTests
             nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([], 25, 0, false)),
             nameof(IContextHubApiClient.GetManagedFileDlpSummaryAsync) => (string)args[0]! == "p"
                 ? Task.FromResult<ManagedFileDlpSummary?>(new(121, 1, 2, 1))
-                : client.GetManagedFileDlpSummaryAsync((string)args[0]!, (CancellationToken)args[1]!),
+                : client.GetManagedFileDlpSummaryAsync((string)args[0]!, (DashboardExportAccount)args[1]!, (CancellationToken)args[2]!),
             _ => null
         });
         using var services = await CreatePageServicesAsync(api);
@@ -1325,6 +1325,118 @@ public sealed class FileMetadataReadTests
         {
             staleToken = token;
             return stale.Task;
+        }
+    }
+
+    [Theory]
+    [InlineData("inventory")]
+    [InlineData("search")]
+    [InlineData("legacy-owner")]
+    public async Task Dlp_summary_uses_the_inventory_account_without_ambient_http_context(string entryPoint)
+    {
+        var legacy = entryPoint == "legacy-owner";
+        var signedIn = new TestFileAuthenticationState();
+        AuthenticationStateProvider authentication = legacy ? new NamedFileOwnerAuthenticationState() : signedIn;
+        var account = legacy ? null : await DashboardExportAccount.RequireAsync(signedIn);
+        var summary = new ManagedFileDlpSummary(7, 1, 2, 1);
+        using var responses = new MetadataHandler(request =>
+        {
+            request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var supplied).Should().Be(!legacy);
+            supplied.Should().Be(account);
+            request.Headers.Contains("X-ContextHub-Act-As-TenantId").Should().Be(!legacy);
+            request.Headers.Contains("X-ContextHub-Act-As-UserId").Should().Be(!legacy);
+            if (account is not null)
+            {
+                request.Headers.GetValues("X-ContextHub-Act-As-TenantId").Should().Equal(account.TenantId.ToString("D"));
+                request.Headers.GetValues("X-ContextHub-Act-As-UserId").Should().Equal(account.UserId.ToString("D"));
+            }
+            return request.RequestUri!.AbsolutePath == "/api/files/dlp-summary"
+                ? JsonContent.Create(summary)
+                : JsonContent.Create(new ManagedFileMetadataPage([], 25, 0, false));
+        });
+        using var actAs = new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = responses };
+        using var http = new HttpClient(actAs) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var state = new FileMetadataReadState(new ContextHubApiClient(http), authentication);
+
+        if (entryPoint == "search")
+            await state.SearchAsync("team/one", "Synthetic", authentication, refreshDlpSummary: true);
+        else
+            await state.LoadAsync("team/one", refreshDlpSummary: true);
+
+        state.DlpSummary.Should().Be(summary);
+        responses.Requests.Should().HaveCount(2);
+        responses.Requests[1].Method.Should().Be(HttpMethod.Get);
+        responses.Requests[1].Uri.PathAndQuery.Should().Be("/api/files/dlp-summary?projectId=team%2Fone");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dlp_summary_rejects_an_old_account_reply_in_the_same_project(bool reload)
+    {
+        var authentication = new TestFileAuthenticationState();
+        var previousAccount = await DashboardExportAccount.RequireAsync(authentication);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<ManagedFileDlpSummary?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var expected = new ManagedFileDlpSummary(7, 1, 2, 1);
+        var accounts = new List<DashboardExportAccount>();
+        CancellationToken previousToken = default;
+        using var state = new FileMetadataReadState(Api((method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([], 25, 0, false)),
+            nameof(IContextHubApiClient.GetManagedFileDlpSummaryAsync) => ReadSummary((DashboardExportAccount)args[1]!, (CancellationToken)args[2]!),
+            _ => null
+        }), authentication);
+        var prior = state.LoadAsync("p", refreshDlpSummary: true);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        authentication.SwitchAccount();
+        var nextAccount = await DashboardExportAccount.RequireAsync(authentication);
+
+        if (reload) await state.LoadAsync("p", refreshDlpSummary: true);
+        pending.SetResult(new(88, 2, 4, 2));
+        await prior.WaitAsync(TimeSpan.FromSeconds(5));
+
+        state.DlpSummary.Should().Be(reload ? expected : null);
+        state.DlpSummaryLoading.Should().BeFalse();
+        previousToken.IsCancellationRequested.Should().Be(reload);
+        DashboardExportAccount[] expectedAccounts = reload ? [previousAccount, nextAccount] : [previousAccount];
+        accounts.Should().Equal(expectedAccounts);
+
+        Task<ManagedFileDlpSummary?> ReadSummary(DashboardExportAccount account, CancellationToken token)
+        {
+            accounts.Add(account);
+            if (account != previousAccount) return Task.FromResult<ManagedFileDlpSummary?>(expected);
+            previousToken = token;
+            started.TrySetResult();
+            return pending.Task;
+        }
+    }
+
+    [Fact]
+    public async Task Same_project_inventory_without_summary_refresh_drops_the_previous_accounts_summary()
+    {
+        var authentication = new TestFileAuthenticationState();
+        var summaryReads = 0;
+        using var state = new FileMetadataReadState(Api((method, _) => method switch
+        {
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([], 25, 0, false)),
+            nameof(IContextHubApiClient.GetManagedFileDlpSummaryAsync) => Summary(),
+            _ => null
+        }), authentication);
+        await state.LoadAsync("p", refreshDlpSummary: true);
+        state.DlpSummary.Should().NotBeNull();
+        authentication.SwitchAccount();
+
+        await state.LoadAsync("p");
+
+        state.DlpSummary.Should().BeNull();
+        state.DlpSummaryLoading.Should().BeFalse();
+        summaryReads.Should().Be(1);
+
+        Task<ManagedFileDlpSummary?> Summary()
+        {
+            summaryReads++;
+            return Task.FromResult<ManagedFileDlpSummary?>(new(7, 1, 2, 1));
         }
     }
 
