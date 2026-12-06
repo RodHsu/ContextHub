@@ -1454,6 +1454,14 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     }
 
 
+    public Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetManagedFilesAsync(projectId, limit, cancellationToken);
+
+    public Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => Task.FromResult<ManagedFileMetadataPage?>(null);
+
     public Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>
         ([

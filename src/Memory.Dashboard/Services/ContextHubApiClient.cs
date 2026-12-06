@@ -25,8 +25,12 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromResult<ManagedFileUsageResult?>(null);
     Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, CancellationToken cancellationToken);
     Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, DashboardExportAccount account,
+        CancellationToken cancellationToken);
     Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileMetadataPage?>(null);
+    Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, DashboardExportAccount account,
+        CancellationToken cancellationToken);
     Task<ManagedFileMetadataPage?> SearchFileMetadataPageAsync(string projectId, string name, int limit, int offset,
         DashboardExportAccount account, CancellationToken cancellationToken = default)
         => Task.FromResult<ManagedFileMetadataPage?>(null);
@@ -484,14 +488,30 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     public Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, CancellationToken cancellationToken)
+        => ReadLegacyManagedFilesAsync(projectId, limit, null, cancellationToken);
+
+    public Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return ReadLegacyManagedFilesAsync(projectId, limit, account, cancellationToken);
+    }
+
+    private Task<IReadOnlyList<ManagedFileInventoryResult>> ReadLegacyManagedFilesAsync(string projectId, int limit, DashboardExportAccount? account,
+        CancellationToken cancellationToken)
         => GetRequiredAsync<IReadOnlyList<ManagedFileInventoryResult>>(QueryHelpers.AddQueryString("/api/files", new Dictionary<string, string?>
         {
             ["projectId"] = projectId,
             ["limit"] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture)
-        }), cancellationToken, FailureStatus.LegacyInventory);
+        }), cancellationToken, FailureStatus.LegacyInventory, account);
 
     public Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, CancellationToken cancellationToken)
         => GetOptionalTelemetryAsync<ManagedFileMetadataPage>(FileMetadataUrl("/api/files/inventory", projectId, limit, offset), cancellationToken, preserveFailureStatusCode: true);
+
+    public Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<ManagedFileMetadataPage>(FileMetadataUrl("/api/files/inventory", projectId, limit, offset),
+            account, cancellationToken, FailureStatus.Direct);
 
     public Task<ManagedFileMetadataPage?> SearchFileMetadataPageAsync(string projectId, string name, int limit, int offset,
         DashboardExportAccount account, CancellationToken cancellationToken = default)
