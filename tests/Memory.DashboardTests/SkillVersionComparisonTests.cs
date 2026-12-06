@@ -325,9 +325,8 @@ public sealed class SkillVersionComparisonTests
             await pending.WaitAsync(TimeSpan.FromSeconds(5));
 
             string[] lanes = ["analytics-7", "analytics-30", "analytics-90", "governance", "generations"];
-            reads.Should().Equal(lanes.Select(lane => (lane, previousAccount))
-                .Concat(lanes.Select(lane => (lane, previousAccount)))
-                .Concat(lanes.Select(lane => (lane, (DashboardExportAccount?)fixture.Authentication.Account))));
+            DashboardExportAccount?[] expectedAccounts = [previousAccount, previousAccount, fixture.Authentication.Account];
+            reads.Should().Equal(expectedAccounts.SelectMany(account => lanes.Select(lane => (lane, account))));
             fixture.HasText("matrix-current-account").Should().BeTrue();
             fixture.HasText("index-current-account").Should().BeTrue();
             HasCandidateCount("57").Should().BeTrue();
@@ -688,6 +687,7 @@ public sealed class SkillVersionComparisonTests
             var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
             var path = request.RequestUri!.PathAndQuery;
             Requests.Add((request.Method, path, body, tenant, user));
+            if (status != HttpStatusCode.OK) return new(status) { Content = new StringContent("") };
             var content = path == "/api/skills/governance/review"
                 ? JsonContent.Create(Governance(0))
                 : JsonContent.Create(Array.Empty<object>());
