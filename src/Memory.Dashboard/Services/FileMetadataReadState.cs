@@ -10,7 +10,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     public const int PageSize = 25;
     public const int MaxCanonicalTagOffset = 10_000;
     private CancellationTokenSource? _pageRequest;
-    private DashboardProjectAccount? _inventoryAccount;
+    private InventoryScope? _inventoryScope;
     private CancellationTokenSource? _dlpSummaryRequest;
     private CancellationTokenSource? _selectionRequest;
     private CancellationTokenSource? _contentRequest;
@@ -19,6 +19,8 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     private CancellationTokenSource? _tagRequest;
     private CancellationTokenSource? _parentRequest;
     private bool _disposed;
+
+    private sealed record InventoryScope(DashboardProjectAccount Identity, AuthenticationStateProvider Authentication);
     public string ProjectId { get; private set; } = string.Empty;
     public string? SearchName { get; private set; }
     public IReadOnlyList<ManagedFileInventoryResult> Files { get; private set; } = [];
@@ -289,7 +291,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         var samePage = name is null && SearchName is null && string.Equals(ProjectId, project, StringComparison.Ordinal) && Offset == offset;
         var cachedFiles = samePage ? Files : [];
         var cachedAt = samePage ? LastUpdatedAt : null;
-        var cachedAccount = _inventoryAccount;
+        var cachedScope = _inventoryScope;
         var cachedHasMore = HasMore;
         var cachedLegacy = Legacy;
         var selectedId = samePage ? Selected?.FileId : null;
@@ -301,27 +303,27 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         Error = null;
         if (string.IsNullOrWhiteSpace(ProjectId)) return;
         Loading = true;
-        DashboardProjectAccount? inventoryAccount = null;
+        InventoryScope? inventoryScope = null;
         try
         {
             ManagedFileMetadataPage? page;
             if (name is null)
             {
                 if (inventoryAuthentication is not null)
-                    inventoryAccount = DashboardProjectAccount.Read((await inventoryAuthentication.GetAuthenticationStateAsync()).User);
+                    inventoryScope = new(DashboardProjectAccount.Read((await inventoryAuthentication.GetAuthenticationStateAsync()).User),
+                        inventoryAuthentication);
                 if (!Current(request, _pageRequest)) return;
-                page = inventoryAccount?.Account is { } account
+                page = inventoryScope?.Identity.Account is { } account
                     ? await api.GetManagedFilePageAsync(project, PageSize, offset, account, token)
                     : await api.GetManagedFilePageAsync(project, PageSize, offset, token);
             }
             else
             {
                 var account = await DashboardExportAccount.RequireAsync(authentication!);
+                inventoryScope = new(new(account, null), authentication!);
                 if (!Current(request, _pageRequest)) return;
                 page = await api.SearchFileMetadataPageAsync(project, name, PageSize, offset, account, token);
-                if (!Current(request, _pageRequest)) return;
-                await account.EnsureCurrentAsync(authentication!);
-                if (!Current(request, _pageRequest)) return;
+                if (!await InventoryRequestIsCurrentAsync()) return;
                 if (page is null)
                 {
                     Error = "目前服務未提供專案檔名搜尋。可清除搜尋，返回檔案清單。";
@@ -332,7 +334,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
             if (page is null)
             {
                 if (!await InventoryRequestIsCurrentAsync()) return;
-                files = inventoryAccount?.Account is { } fallbackAccount
+                files = inventoryScope?.Identity.Account is { } fallbackAccount
                     ? await api.GetManagedFilesAsync(project, PageSize, fallbackAccount, token)
                     : await api.GetManagedFilesAsync(project, PageSize, token);
             }
@@ -345,7 +347,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
             Offset = Legacy ? 0 : page!.Offset;
             HasMore = page?.HasMore ?? false;
             Files = files;
-            _inventoryAccount = inventoryAccount;
+            _inventoryScope = inventoryScope;
             LastUpdatedAt = DateTimeOffset.UtcNow;
             var dlpRead = refreshDlpSummary ? ReadDlpSummaryAsync(project, cancellationToken) : Task.CompletedTask;
             var selected = Files.FirstOrDefault(file => file.FileId == selectedId) ?? Files.FirstOrDefault();
@@ -361,11 +363,11 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         {
             if (!await InventoryRequestIsCurrentAsync()) return;
             var httpFailure = ContextHubApiClient.GetInventoryHttpFailure(exception);
-            if (cachedAt.HasValue && cachedAccount == inventoryAccount &&
+            if (cachedAt.HasValue && cachedScope == inventoryScope &&
                 httpFailure?.StatusCode is { } status && (int)status is >= 500 and <= 599)
             {
                 Files = cachedFiles;
-                _inventoryAccount = cachedAccount;
+                _inventoryScope = cachedScope;
                 Selected = Files.FirstOrDefault(file => file.FileId == selectedId);
                 LastUpdatedAt = cachedAt;
                 Legacy = cachedLegacy;
@@ -381,13 +383,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         async Task<bool> InventoryRequestIsCurrentAsync()
         {
             if (!Current(request, _pageRequest)) return false;
-            if (inventoryAuthentication is null || name is not null || inventoryAccount is null) return true;
-            try
-            {
-                var current = DashboardProjectAccount.Read((await inventoryAuthentication.GetAuthenticationStateAsync()).User);
-                return Current(request, _pageRequest) && current == inventoryAccount;
-            }
-            catch (UnauthorizedAccessException) { return false; }
+            return await IsInventoryScopeCurrentAsync(inventoryScope) && Current(request, _pageRequest);
         }
     }
 
@@ -425,39 +421,60 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         var request = _selectionRequest = CreateRequest(cancellationToken);
         var token = request.Token;
         var project = ProjectId;
+        var scope = _inventoryScope;
+        var account = scope?.Identity.Account;
         ClearSelection();
-        Selected = file;
         SelectionLoading = true;
         VersionsOffset = versionsOffset;
         PinnedVersion = versionId.HasValue;
         RequestedVersionId = versionId;
         try
         {
-            var latest = await api.GetManagedFileMetadataAsync(project, file.FileId, token);
-            if (!Current(request, _selectionRequest)) return;
+            if (!await SelectionIsCurrentAsync()) return;
+            Selected = file;
+            var latest = account is null
+                ? await api.GetManagedFileMetadataAsync(project, file.FileId, token)
+                : await api.GetManagedFileMetadataAsync(project, file.FileId, account, token);
+            if (!await SelectionIsCurrentAsync()) return;
             var selected = latest ?? file;
             if ((latest is null && !Legacy) || !MatchesFile(selected, project, file.FileId))
             {
                 DetailUnavailable = true;
                 return;
             }
-            var version = versionId.HasValue
-                ? await api.GetManagedFileVersionAsync(project, file.FileId, versionId.Value, token)
-                : selected;
-            if (!Current(request, _selectionRequest)) return;
+            ManagedFileInventoryResult? version = selected;
+            if (versionId is { } pin)
+            {
+                version = account is null
+                    ? await api.GetManagedFileVersionAsync(project, file.FileId, pin, token)
+                    : await api.GetManagedFileVersionAsync(project, file.FileId, pin, account, token);
+                if (!await SelectionIsCurrentAsync()) return;
+            }
             if (versionId.HasValue && version is not null &&
                 (!MatchesFile(version, project, file.FileId) || version.FileVersionId != versionId.Value))
             {
                 DetailUnavailable = true;
                 return;
             }
-            var versions = await api.GetManagedFileVersionsAsync(project, file.FileId, PageSize, versionsOffset, token);
-            if (!Current(request, _selectionRequest)) return;
-            var rights = await api.GetEffectiveRightsAsync(project, ["metadata", "read", "download", "searchindex", "securityrelease", "delete"], "File", file.FileId.ToString("D"), token);
-            if (!Current(request, _selectionRequest)) return;
-            StepUpAuthorizationResult? requirement = version is null ? null : await api.GetStepUpRequirementAsync(
-                StepUpOperationClass.RestrictedRelease, "file:quarantine-release", "FileVersion", version.FileVersionId.ToString("D"), token);
-            if (!Current(request, _selectionRequest)) return;
+            var versions = account is null
+                ? await api.GetManagedFileVersionsAsync(project, file.FileId, PageSize, versionsOffset, token)
+                : await api.GetManagedFileVersionsAsync(project, file.FileId, PageSize, versionsOffset, account, token);
+            if (!await SelectionIsCurrentAsync()) return;
+            string[] requestedRights = ["metadata", "read", "download", "searchindex", "securityrelease", "delete"];
+            var resourceId = file.FileId.ToString("D");
+            var rights = account is null
+                ? await api.GetEffectiveRightsAsync(project, requestedRights, "File", resourceId, token)
+                : await api.GetEffectiveRightsAsync(project, requestedRights, "File", resourceId, account, token);
+            if (!await SelectionIsCurrentAsync()) return;
+            StepUpAuthorizationResult? requirement = null;
+            if (version is not null)
+            {
+                var versionResourceId = version.FileVersionId.ToString("D");
+                requirement = account is null
+                    ? await api.GetStepUpRequirementAsync(StepUpOperationClass.RestrictedRelease, "file:quarantine-release", "FileVersion", versionResourceId, token)
+                    : await api.GetStepUpRequirementAsync(StepUpOperationClass.RestrictedRelease, "file:quarantine-release", "FileVersion", versionResourceId, account, token);
+                if (!await SelectionIsCurrentAsync()) return;
+            }
             Selected = selected;
             Version = version;
             Versions = MatchesVersionPage(versions, project, file.FileId, versionsOffset) ? versions : null;
@@ -466,15 +483,35 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
             ReleaseRequirement = requirement;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception exception) when (IsAccessDenied(exception))
+        catch (Exception exception) when (IsAccessDenied(exception) || exception is UnauthorizedAccessException)
         {
-            if (Current(request, _selectionRequest)) DenyInventory();
+            if (await SelectionIsCurrentAsync()) DenyInventory();
         }
         catch (Exception)
         {
-            if (Current(request, _selectionRequest)) SelectionError = "無法載入檔案詳情或權限；請重新選取以重試。";
+            if (await SelectionIsCurrentAsync()) SelectionError = "無法載入檔案詳情或權限；請重新選取以重試。";
         }
         finally { if (ReferenceEquals(request, _selectionRequest)) SelectionLoading = false; }
+
+        async Task<bool> SelectionIsCurrentAsync()
+        {
+            if (!Current(request, _selectionRequest) || token.IsCancellationRequested) return false;
+            var sameAccount = await IsInventoryScopeCurrentAsync(scope);
+            if (!Current(request, _selectionRequest) || token.IsCancellationRequested) return false;
+            if (!sameAccount) ResetAccount();
+            return sameAccount;
+        }
+    }
+
+    private static async Task<bool> IsInventoryScopeCurrentAsync(InventoryScope? scope)
+    {
+        if (scope is null) return true;
+        try
+        {
+            var user = (await scope.Authentication.GetAuthenticationStateAsync()).User;
+            return DashboardProjectAccount.Read(user) == scope.Identity;
+        }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     private static bool MatchesFile(ManagedFileInventoryResult result, string projectId, Guid fileId)
@@ -536,7 +573,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     private void ClearInventory()
     {
         Files = [];
-        _inventoryAccount = null;
+        _inventoryScope = null;
         HasMore = Legacy = false;
         LastUpdatedAt = null;
         ClearSelection();
