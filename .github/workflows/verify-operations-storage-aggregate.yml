@@ -1,0 +1,36 @@
+name: Verify the Operations managed storage aggregate
+on:
+  push:
+    branches: [dev-verify-operations-storage-aggregate-20261206]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c0c825803ab7fdf35215ff68ceec86af4bb61602
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Verify the tested product tree
+        run: |
+          test "$(git rev-parse HEAD)" = 'c0c825803ab7fdf35215ff68ceec86af4bb61602'
+          test "$(git rev-parse HEAD^{tree})" = '589ec9a3f7da8ffe7519be52f9dc42019b2ee236'
+          docker info --format '{{.ServerVersion}}'
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+      - name: Run API contract tests
+        run: dotnet test tests/Memory.ApiContractTests --logger trx --results-directory test-results/api
+      - name: Check the full solution format
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-operations-storage-aggregate-linux
+          path: test-results/**/*.trx
+          if-no-files-found: warn
+          retention-days: 3
