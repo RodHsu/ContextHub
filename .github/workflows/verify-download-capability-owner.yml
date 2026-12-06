@@ -1,0 +1,53 @@
+name: Verify owner-bound managed download capabilities
+on:
+  push:
+    branches: [dev-verify-download-capability-owner-20261206]
+permissions:
+  contents: read
+jobs:
+  skill-authorization:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e6a8c28c83b0ada14abd2121f133bdea57c45284
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Validate exact source and prerequisites
+        run: |
+          test "$(git rev-parse HEAD)" = e6a8c28c83b0ada14abd2121f133bdea57c45284
+          test "$(git rev-parse 'HEAD^{tree}')" = f9cf18e926aae0ef524bab797dd5f1d171a83767
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify full HTTP contract suite
+        run: dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --logger 'trx;LogFileName=api.trx' --results-directory test-results
+      - name: Verify managed download, admission and lifecycle on PostgreSQL
+        run: dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter '(FullyQualifiedName~ManagedFileLogicalDownloadHttpTests|FullyQualifiedName~ManagedDownloadClaimAdmissionTests|FullyQualifiedName~ManagedStorageWorkflowTests)&FullyQualifiedName!~Multi_gib' --logger 'trx;LogFileName=download-integration.trx' --results-directory test-results
+      - name: Require that the new PostgreSQL regression actually passed
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          root = ET.parse('test-results/download-integration.trx')
+          cases = root.findall('.//{*}UnitTestResult')
+          new_case = 'Logical_download_uses_the_requested_historical_version_through_the_registered_http_routes'
+          matches = [case for case in cases if new_case in case.get('testName', '')]
+          assert len(matches) == 1 and matches[0].get('outcome') == 'Passed'
+          root = ET.parse('test-results/download-integration.trx')
+          cases = root.findall('.//{*}UnitTestResult')
+          assert cases and all(case.get('outcome') == 'Passed' for case in cases)
+          PY
+      - name: Check formatting for the full solution
+        if: always()
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-download-capability-owner-linux
+          path: test-results/*.trx
+          if-no-files-found: warn
+          retention-days: 3
