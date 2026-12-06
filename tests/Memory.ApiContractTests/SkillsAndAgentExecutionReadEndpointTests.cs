@@ -17,6 +17,99 @@ public sealed class SkillsAndAgentExecutionReadEndpointTests(ContainerTestEnviro
     : IClassFixture<ContainerTestEnvironment>
 {
     [DockerRequiredFact]
+    public async Task Skill_binding_write_checks_project_scope_before_changing_skill_or_binding()
+    {
+        var fixture = Guid.NewGuid().ToString("N");
+        var project = $"Allowed-Skill-{fixture}";
+        var otherProject = $"Other-Skill-{fixture}";
+        var factory = environment.GetFactory();
+        await using var setup = factory.Services.CreateAsyncScope();
+        var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var security = setup.ServiceProvider.GetRequiredService<ITenantSecurityService>();
+        var admin = await db.TenantUsers.SingleAsync(user => user.Username == "contract-test-admin");
+        var owner = new TenantUser
+        {
+            TenantId = admin.TenantId,
+            Username = $"binding-owner-{fixture}",
+            DisplayName = "Synthetic Skill binding owner",
+            Email = $"{fixture}@example.test",
+            PasswordHash = "synthetic-only",
+            Status = TenantUserStatus.Active,
+            Role = TenantUserRole.Member
+        };
+        var skill = new Skill
+        {
+            TenantId = owner.TenantId,
+            OwnerUserId = owner.Id,
+            StableKey = $"scope-{fixture}",
+            Name = "Synthetic binding authority",
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        db.TenantUsers.Add(owner);
+        await db.SaveChangesAsync();
+        skill.OwnerUserId = owner.Id;
+        db.Skills.Add(skill);
+        await db.SaveChangesAsync();
+
+        var wideToken = await security.CreateTokenAsync(new(owner.TenantId, owner.Id, "Synthetic unrestricted binding token",
+            Scopes: [SecurityScopes.SkillsBind]), default);
+        var limitedToken = await security.CreateTokenAsync(new(owner.TenantId, owner.Id, "Synthetic project binding token",
+            Scopes: [SecurityScopes.SkillsBind], AllowedProjectIds: [project]), default);
+        using var wide = factory.CreateClient();
+        wide.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", wideToken.PlainToken);
+        using var limited = factory.CreateClient();
+        limited.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", limitedToken.PlainToken);
+
+        var path = $"/api/skills/{skill.Id:D}/bindings";
+        var existing = await PutAsync(wide, SkillBindingScope.Project, otherProject);
+        await PutAsync(wide, SkillBindingScope.Tenant, null);
+        var allowed = await PutAsync(limited, SkillBindingScope.Project, project);
+        var allowedUpdate = await PutAsync(limited, SkillBindingScope.Project, $" {project.ToLowerInvariant()} ", allowed.Revision);
+        allowedUpdate.Id.Should().Be(allowed.Id);
+        allowedUpdate.ScopeValue.Should().Be(project);
+        allowedUpdate.Revision.Should().Be(allowed.Revision + 1);
+
+        db.ChangeTracker.Clear();
+        var metadataVersion = await db.Skills.Where(row => row.Id == skill.Id).Select(row => row.MetadataVersion).SingleAsync();
+        var bindingIds = await db.SkillBindings.Where(row => row.SkillId == skill.Id)
+            .Select(row => row.Id).ToArrayAsync();
+        var aggregateIds = bindingIds.Append(skill.Id).Select(id => id.ToString()).ToArray();
+        var outboxCount = await db.AuthorityOutboxEvents.CountAsync(row => aggregateIds.Contains(row.AggregateId));
+        var deniedScopes = new (SkillBindingScope Scope, string? Value, long? Revision)[]
+        {
+            (SkillBindingScope.Project, $"New-Skill-{fixture}", null),
+            (SkillBindingScope.Project, otherProject, existing.Revision),
+            (SkillBindingScope.Tenant, null, null),
+            (SkillBindingScope.Repository, "fixture-repository", null),
+            (SkillBindingScope.AgentType, "fixture-agent", null),
+            (SkillBindingScope.Execution, fixture, null)
+        };
+        foreach (var (scope, value, revision) in deniedScopes)
+        {
+            using var response = await limited.PutAsJsonAsync(path, NewRequest(scope, value, revision));
+            response.StatusCode.Should().Be(HttpStatusCode.Forbidden, $"the token cannot write {scope} binding {value}");
+        }
+
+        (await db.SkillBindings.CountAsync(row => row.SkillId == skill.Id)).Should().Be(3);
+        var unchanged = await db.SkillBindings.SingleAsync(row => row.Id == existing.Id);
+        unchanged.Revision.Should().Be(existing.Revision);
+        unchanged.Mode.Should().Be(SkillBindingMode.Required);
+        (await db.Skills.Where(row => row.Id == skill.Id).Select(row => row.MetadataVersion).SingleAsync()).Should().Be(metadataVersion);
+        (await db.AuthorityOutboxEvents.CountAsync(row => aggregateIds.Contains(row.AggregateId))).Should().Be(outboxCount);
+
+        SkillBindingUpsertRequest NewRequest(SkillBindingScope scope, string? value, long? revision)
+            => new(skill.Id, scope, value ?? string.Empty, SkillBindingMode.Required, "*", revision, Guid.NewGuid().ToString("N"));
+
+        async Task<SkillBindingResult> PutAsync(HttpClient client, SkillBindingScope scope, string? value, long? revision = null)
+        {
+            using var response = await client.PutAsJsonAsync(path, NewRequest(scope, value, revision));
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<SkillBindingResult>())!;
+        }
+    }
+
+    [DockerRequiredFact]
     public async Task Skill_canonical_tags_list_is_bounded_and_scoped_to_current_project_and_owner()
     {
         var fixture = Guid.NewGuid();
