@@ -36,6 +36,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromResult<ManagedFileMetadataPage?>(null);
     Task<ManagedFileDlpSummary?> GetManagedFileDlpSummaryAsync(string projectId, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileDlpSummary?>(null);
+    Task<ManagedFileDlpSummary?> GetManagedFileDlpSummaryAsync(string projectId, DashboardExportAccount account,
+        CancellationToken cancellationToken);
     Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileInventoryResult?>(null);
     Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, DashboardExportAccount account,
@@ -533,7 +535,18 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
                 ? null
                 : await ReadRequiredAsync<ManagedFileMetadataPage>(response, token, FailureStatus.Direct));
 
-    public async Task<ManagedFileDlpSummary?> GetManagedFileDlpSummaryAsync(string projectId, CancellationToken cancellationToken)
+    public Task<ManagedFileDlpSummary?> GetManagedFileDlpSummaryAsync(string projectId, CancellationToken cancellationToken)
+        => ReadManagedFileDlpSummaryAsync(projectId, null, cancellationToken);
+
+    public Task<ManagedFileDlpSummary?> GetManagedFileDlpSummaryAsync(string projectId, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return ReadManagedFileDlpSummaryAsync(projectId, account, cancellationToken);
+    }
+
+    private async Task<ManagedFileDlpSummary?> ReadManagedFileDlpSummaryAsync(string projectId, DashboardExportAccount? account,
+        CancellationToken cancellationToken)
     {
         var project = ProjectContext.Normalize(projectId);
         if (ProjectContext.Matches(project, ProjectContext.DefaultProjectId) ||
@@ -542,8 +555,10 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             throw new ArgumentException("An explicit project is required.", nameof(projectId));
         }
 
-        var payload = await GetOptionalTelemetryAsync<DlpSummaryPayload>(FileMetadataUrl("/api/files/dlp-summary", project),
-            cancellationToken, preserveFailureStatusCode: true);
+        var path = FileMetadataUrl("/api/files/dlp-summary", project);
+        var payload = account is null
+            ? await GetOptionalTelemetryAsync<DlpSummaryPayload>(path, cancellationToken, preserveFailureStatusCode: true)
+            : await GetAccountBoundTelemetryAsync<DlpSummaryPayload>(path, account, cancellationToken, FailureStatus.Direct);
         if (payload is not { VisibleLatestVersions: long visible, Quarantined: long quarantined, NeedsRescan: long rescan, InitialPending: long pending } ||
             visible < 0 || quarantined < 0 || rescan < 0 || pending < 0 ||
             quarantined > visible || rescan > visible || pending > visible)
