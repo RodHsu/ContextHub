@@ -12,6 +12,7 @@ using Memory.Dashboard.Components.Shared;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -224,6 +225,114 @@ public sealed class FileMetadataReadTests
         request.Method.Should().Be(HttpMethod.Post);
         request.Uri.AbsolutePath.Should().Be("/api/files/inventory/search");
         request.Uri.Query.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("inventory")]
+    [InlineData("search")]
+    [InlineData("legacy-owner")]
+    public async Task Selected_file_reads_keep_the_inventory_account_without_ambient_http_context(string entryPoint)
+    {
+        var legacy = entryPoint == "legacy-owner";
+        var file = File();
+        var history = file with { FileVersionId = Guid.NewGuid(), VersionNumber = 1 };
+        var signedIn = new TestFileAuthenticationState();
+        AuthenticationStateProvider authentication = legacy ? new NamedFileOwnerAuthenticationState() : signedIn;
+        var account = legacy ? null : await DashboardExportAccount.RequireAsync(signedIn);
+        var accessor = new HttpContextAccessor();
+        using var responses = new MetadataHandler(request =>
+        {
+            request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var supplied).Should().Be(!legacy);
+            supplied.Should().Be(account);
+            request.Headers.Contains("X-ContextHub-Act-As-TenantId").Should().Be(!legacy);
+            request.Headers.Contains("X-ContextHub-Act-As-UserId").Should().Be(!legacy);
+            request.Headers.Contains("X-ContextHub-Act-As-Dashboard-Session-Id").Should().BeFalse();
+            if (account is not null)
+            {
+                request.Headers.GetValues("X-ContextHub-Act-As-TenantId").Should().Equal(account.TenantId.ToString("D"));
+                request.Headers.GetValues("X-ContextHub-Act-As-UserId").Should().Equal(account.UserId.ToString("D"));
+            }
+            return request.RequestUri!.AbsolutePath switch
+            {
+                "/api/files/inventory" or "/api/files/inventory/search" => JsonContent.Create(new ManagedFileMetadataPage([file], 25, 0, false)),
+                var path when path.EndsWith($"/versions/{history.FileVersionId:D}", StringComparison.Ordinal) => JsonContent.Create(history),
+                var path when path.EndsWith("/versions", StringComparison.Ordinal) => JsonContent.Create(new ManagedFileMetadataPage([file, history], 25, 0, false)),
+                var path when path.EndsWith("/effective-rights", StringComparison.Ordinal) =>
+                    JsonContent.Create(new EffectiveRightsResult(file.ProjectId, account?.UserId.ToString("D") ?? "LegacyOwner", new(0, 0, 0, 0), [])),
+                "/api/step-up/requirements" => JsonContent.Create(StepUpRiskPolicy.Describe(StepUpOperationClass.RestrictedRelease)),
+                _ => JsonContent.Create(file)
+            };
+        });
+        using var actAs = new DashboardActAsDelegatingHandler(accessor) { InnerHandler = responses };
+        using var http = new HttpClient(actAs) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var state = new FileMetadataReadState(new ContextHubApiClient(http), authentication);
+
+        if (entryPoint == "search")
+            await state.SearchAsync(file.ProjectId, "Synthetic", authentication);
+        else
+            await state.LoadAsync(file.ProjectId);
+        state.Version!.FileVersionId.Should().Be(file.FileVersionId);
+        state.Versions!.Items.Should().HaveCount(2);
+        state.Rights.Should().NotBeNull();
+        state.ReleaseRequirement.Should().NotBeNull();
+
+        await state.SelectAsync(state.Selected!, history.FileVersionId);
+
+        state.Version!.FileVersionId.Should().Be(history.FileVersionId);
+        responses.Requests.Should().HaveCount(10);
+        responses.Requests.Skip(1).Should().OnlyContain(request => request.Method == HttpMethod.Get);
+        responses.Requests.Should().ContainSingle(request => request.Uri.AbsolutePath.EndsWith($"/versions/{history.FileVersionId:D}", StringComparison.Ordinal));
+        responses.Requests.Last().Uri.Query.Should().Contain($"resourceId={history.FileVersionId:D}");
+    }
+
+    [Fact]
+    public async Task Selection_clears_previous_inventory_when_a_file_reply_arrives_after_account_drift()
+    {
+        var authentication = new TestFileAuthenticationState();
+        var previousAccount = await DashboardExportAccount.RequireAsync(authentication);
+        var file = File();
+        var pending = new TaskCompletionSource<ManagedFileInventoryResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delay = false;
+        var historyReads = 0;
+        using var state = new FileMetadataReadState(Api((method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false)),
+            nameof(IContextHubApiClient.GetManagedFileMetadataAsync) => ReadDetail((DashboardExportAccount)args[^2]!),
+            nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => ReadHistory(),
+            _ => null
+        }), authentication);
+        await state.LoadAsync(file.ProjectId);
+        state.Version.Should().NotBeNull();
+        historyReads.Should().Be(1);
+
+        delay = true;
+        var selection = state.SelectAsync(file);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        authentication.UserId = Guid.NewGuid();
+        pending.SetResult(file);
+        await selection.WaitAsync(TimeSpan.FromSeconds(5));
+
+        state.Files.Should().BeEmpty();
+        state.Selected.Should().BeNull();
+        state.Version.Should().BeNull();
+        state.Rights.Should().BeNull();
+        state.SelectionLoading.Should().BeFalse();
+        historyReads.Should().Be(1);
+
+        Task<ManagedFileInventoryResult?> ReadDetail(DashboardExportAccount account)
+        {
+            account.Should().Be(previousAccount);
+            if (!delay) return Task.FromResult<ManagedFileInventoryResult?>(file);
+            started.TrySetResult();
+            return pending.Task;
+        }
+
+        Task<ManagedFileMetadataPage?> ReadHistory()
+        {
+            historyReads++;
+            return Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false));
+        }
     }
 
     [Theory]
@@ -1597,6 +1706,13 @@ public sealed class FileMetadataReadTests
 
         public override Task<AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(new AuthenticationState(
             new ClaimsPrincipal(new ClaimsIdentity([new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", UserId.ToString("D")), new(DashboardExportAccount.SessionIdClaim, SessionId.ToString("D"))], "Test"))));
+    }
+
+    private sealed class NamedFileOwnerAuthenticationState : AuthenticationStateProvider
+    {
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+            => Task.FromResult(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity(
+                [new(ClaimTypes.Name, "LegacyOwner"), new(ClaimTypes.Role, TenantUserRole.Owner.ToString())], "Test"))));
     }
 
     private sealed class TestNavigationManager : NavigationManager

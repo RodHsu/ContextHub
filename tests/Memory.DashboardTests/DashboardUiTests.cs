@@ -1462,6 +1462,18 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
         CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileMetadataPage?>(null);
 
+    public Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => Task.FromResult<ManagedFileInventoryResult?>(null);
+
+    public Task<ManagedFileMetadataPage?> GetManagedFileVersionsAsync(string projectId, Guid fileId, int limit, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<ManagedFileMetadataPage?>(null);
+
+    public Task<ManagedFileInventoryResult?> GetManagedFileVersionAsync(string projectId, Guid fileId, Guid versionId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<ManagedFileInventoryResult?>(null);
+
     public Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>
         ([
@@ -1516,6 +1528,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
                     ? "Explicit deny keeps secret material non-observable."
                     : "The current project policy grants this right.")).ToArray()));
 
+    public Task<EffectiveRightsResult> GetEffectiveRightsAsync(string projectId, IReadOnlyList<string> rights, string? resourceType, string? resourceId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetEffectiveRightsAsync(projectId, rights, resourceType, resourceId, cancellationToken);
+
     public Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(
         StepUpOperationClass operation,
         string purpose,
@@ -1523,6 +1539,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
         string? resourceId,
         CancellationToken cancellationToken)
         => Task.FromResult(StepUpRiskPolicy.Describe(operation));
+
+    public Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(StepUpOperationClass operation, string purpose, string? resourceType, string? resourceId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetStepUpRequirementAsync(operation, purpose, resourceType, resourceId, cancellationToken);
 
     public Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(ProjectWorkItemListRequest request, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>
