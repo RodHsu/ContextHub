@@ -209,7 +209,9 @@ public sealed class DashboardQueryService(
 
         var knownAuthorityProjects = await authorityQuery.Select(item => item.ProjectId).Distinct().ToArrayAsync(cancellationToken);
         var knownProjectionProjects = await projectionQuery.Select(item => item.ProjectId).Distinct().ToArrayAsync(cancellationToken);
-        var knownRunProjects = await runQuery.Select(item => item.ProjectId).Distinct().ToArrayAsync(cancellationToken);
+        var knownRunProjects = actor is { HasUser: true, TenantId: { } tenantId }
+            ? await dbContext.GetTenantBackgroundRunProjectIdsAsync(tenantId, cancellationToken)
+            : await runQuery.Select(item => item.ProjectId).Distinct().ToArrayAsync(cancellationToken);
         var knownProjects = knownAuthorityProjects
             .Concat(knownProjectionProjects)
             .Concat(knownRunProjects)
