@@ -139,6 +139,81 @@ public sealed class SkillVersionComparisonTests
     }
 
     [Fact]
+    public async Task Resolution_audit_uses_the_supplied_account_without_ambient_http_context()
+    {
+        var account = new SkillCanonicalTagPanelTests.TagAuthenticationState().Account;
+        var expected = Resolution("Team/One");
+        var transport = new RegistryTransport(resolutions: [expected]);
+        using var http = new HttpClient(new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = transport })
+        {
+            BaseAddress = new Uri("https://context-hub.example.test")
+        };
+        var api = new ContextHubApiClient(http);
+
+        var scoped = await api.GetSkillResolutionsAsync("Team/One", 17, account, CancellationToken.None);
+        await api.GetSkillResolutionsAsync(null, 50, account, CancellationToken.None);
+
+        transport.Requests.Select(call => call.Uri.PathAndQuery).Should().Equal(
+            "/api/skills/resolutions?projectId=Team%2FOne&limit=17", "/api/skills/resolutions?limit=50");
+        transport.Requests.Should().OnlyContain(call => call.Method == HttpMethod.Get &&
+            call.Tenant == account.TenantId.ToString("D") && call.User == account.UserId.ToString("D"));
+        scoped.Should().ContainSingle().Which.ResolutionId.Should().Be(expected.ResolutionId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Resolution_audit_discards_an_older_accounts_reply_after_refreshing_the_same_page(bool fail)
+    {
+        var skill = Skill("Fixture skill", "1.0.0");
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stale = new TaskCompletionSource<IReadOnlyList<SkillResolutionDetailResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var accounts = new List<DashboardExportAccount?>();
+        DashboardExportAccount? previousAccount = null;
+        var delayPrevious = false;
+        await using var fixture = new Fixture([skill], (_, _, _, _) => throw new InvalidOperationException(),
+            readResolution: (account, token) =>
+            {
+                accounts.Add(account);
+                if (account != previousAccount)
+                    return Task.FromResult<IReadOnlyList<SkillResolutionDetailResult>>([Resolution("audit-current-account")]);
+                if (!delayPrevious)
+                    return Task.FromResult<IReadOnlyList<SkillResolutionDetailResult>>([Resolution("audit-before-account-change")]);
+                started.TrySetResult(token);
+                return stale.Task;
+            });
+        previousAccount = fixture.Authentication.Account;
+        await fixture.OpenAsync(skill.Name);
+        fixture.HasText("audit-before-account-change").Should().BeTrue();
+
+        delayPrevious = true;
+        var pending = fixture.RefreshAsync();
+        try
+        {
+            var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await fixture.Renderer.Dispatcher.InvokeAsync(() => fixture.Authentication.ChangeAccount());
+            await fixture.Renderer.FlushAsync();
+            fixture.HasText("audit-before-account-change").Should().BeFalse();
+            token.IsCancellationRequested.Should().BeTrue();
+            await fixture.RefreshAsync();
+            fixture.HasText("audit-current-account").Should().BeTrue();
+
+            if (fail) stale.SetException(new HttpRequestException("prior account audit response failed"));
+            else stale.SetResult([Resolution("audit-late-previous-account")]);
+            await pending.WaitAsync(TimeSpan.FromSeconds(5));
+
+            accounts.Should().Equal(previousAccount, previousAccount, fixture.Authentication.Account);
+            fixture.HasText("audit-current-account").Should().BeTrue();
+            fixture.HasText("audit-late-previous-account").Should().BeFalse();
+            fixture.HasText("prior account audit response failed").Should().BeFalse();
+        }
+        finally
+        {
+            stale.TrySetCanceled();
+        }
+    }
+
+    [Fact]
     public async Task Named_legacy_owner_preserves_the_existing_registry_and_source_routes()
     {
         var skill = Skill("Legacy skill", "1.0.0");
@@ -154,11 +229,17 @@ public sealed class SkillVersionComparisonTests
                 accounts.Add(account);
                 return Task.FromResult<IReadOnlyList<SkillSourceObservationResult>>([Source(id, "legacy observation")]);
             },
-            authentication: new NamedLegacyOwnerAuthentication());
+            authentication: new NamedLegacyOwnerAuthentication(),
+            readResolution: (account, _) =>
+            {
+                accounts.Add(account);
+                return Task.FromResult<IReadOnlyList<SkillResolutionDetailResult>>([Resolution("audit-legacy-owner")]);
+            });
 
         await fixture.OpenAsync(skill.Name);
         fixture.HasText("legacy observation").Should().BeTrue();
-        accounts.Should().HaveCount(2).And.OnlyContain(account => account == null);
+        fixture.HasText("audit-legacy-owner").Should().BeTrue();
+        accounts.Should().HaveCount(3).And.OnlyContain(account => account == null);
     }
 
     [Fact]
@@ -273,6 +354,10 @@ public sealed class SkillVersionComparisonTests
         => new(Guid.NewGuid(), skillId, SkillSourceDriftStatus.InSync, "fixture", revision, "fixture",
             true, true, false, false, "{}", DateTimeOffset.UnixEpoch, false);
 
+    private static SkillResolutionDetailResult Resolution(string project)
+        => new(Guid.NewGuid(), Guid.NewGuid(), null, project, "fixture-repository", "fixture-agent", 1, 2,
+            SkillResolutionStatus.Completed, new string('a', 64), Guid.NewGuid(), [], [], DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch);
+
     private static SkillSummaryResult Skill(string name, params string[] versions)
     {
         var id = Guid.NewGuid();
@@ -299,7 +384,8 @@ public sealed class SkillVersionComparisonTests
             Func<Guid, Guid, Guid, CancellationToken, Task<SkillVersionDiffResult>> readDiff,
             Func<DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillSummaryResult>>>? readRegistry = null,
             Func<Guid, DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillSourceObservationResult>>>? readSource = null,
-            AuthenticationStateProvider? authentication = null)
+            AuthenticationStateProvider? authentication = null,
+            Func<DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillResolutionDetailResult>>>? readResolution = null)
         {
             var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
             ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
@@ -311,7 +397,9 @@ public sealed class SkillVersionComparisonTests
                 nameof(IContextHubApiClient.GetSkillAnalyticsTrendAsync) => Empty<SkillTelemetryTrendPointResult>(),
                 nameof(IContextHubApiClient.GetSkillGovernanceAsync) => Task.FromResult<SkillMetadataGovernanceReviewResult>(null!),
                 nameof(IContextHubApiClient.GetSkillSearchGenerationsAsync) => Empty<SkillSearchGenerationResult>(),
-                nameof(IContextHubApiClient.GetSkillResolutionsAsync) => Empty<SkillResolutionDetailResult>(),
+                nameof(IContextHubApiClient.GetSkillResolutionsAsync) =>
+                    readResolution?.Invoke(args.Length == 4 ? (DashboardExportAccount)args[2]! : null, (CancellationToken)args[^1]!)
+                    ?? Empty<SkillResolutionDetailResult>(),
                 nameof(IContextHubApiClient.GetSkillSourceObservationsAsync) =>
                     readSource?.Invoke((Guid)args[0]!, args.Length == 3 ? (DashboardExportAccount)args[1]! : null, (CancellationToken)args[^1]!)
                     ?? Empty<SkillSourceObservationResult>(),
@@ -401,18 +489,22 @@ public sealed class SkillVersionComparisonTests
                 [new(ClaimTypes.Name, "LegacyOwner"), new(ClaimTypes.Role, TenantUserRole.Owner.ToString())], "Cookies"))));
     }
 
-    private sealed class RegistryTransport(SkillVersionDiffResult comparison) : HttpMessageHandler
+    private sealed class RegistryTransport(SkillVersionDiffResult? comparison = null,
+        IReadOnlyList<SkillResolutionDetailResult>? resolutions = null) : HttpMessageHandler
     {
-        public List<(Uri Uri, string? Tenant, string? User)> Requests { get; } = [];
+        public List<(Uri Uri, string? Tenant, string? User, HttpMethod Method)> Requests { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var tenant = request.Headers.TryGetValues("X-ContextHub-Act-As-TenantId", out var tenants) ? tenants.Single() : null;
             var user = request.Headers.TryGetValues("X-ContextHub-Act-As-UserId", out var users) ? users.Single() : null;
-            Requests.Add((request.RequestUri!, tenant, user));
-            var content = request.RequestUri!.AbsolutePath.EndsWith("/versions/diff", StringComparison.Ordinal)
-                ? JsonContent.Create(comparison)
-                : JsonContent.Create(Array.Empty<object>());
+            Requests.Add((request.RequestUri!, tenant, user, request.Method));
+            var content = request.RequestUri!.AbsolutePath switch
+            {
+                "/api/skills/resolutions" => JsonContent.Create(resolutions ?? []),
+                var path when path.EndsWith("/versions/diff", StringComparison.Ordinal) => JsonContent.Create(comparison),
+                _ => JsonContent.Create(Array.Empty<object>())
+            };
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
         }
     }

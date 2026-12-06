@@ -282,8 +282,10 @@
             var governance = await ApiClient.GetSkillGovernanceAsync(token);
             token.ThrowIfCancellationRequested();
             var generations = await ApiClient.GetSkillSearchGenerationsAsync(token);
-            token.ThrowIfCancellationRequested();
-            var resolutions = await ApiClient.GetSkillResolutionsAsync(null, 50, token);
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
+            var resolutions = account.Account is { } owner
+                ? await ApiClient.GetSkillResolutionsAsync(null, 50, owner, token)
+                : await ApiClient.GetSkillResolutionsAsync(null, 50, token);
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
 
             foreach (var entry in analytics) _analytics[entry.Key] = entry.Value;
