@@ -304,22 +304,31 @@ public sealed class DashboardQueryService(
             Count(AgentExecutionStatus.Completed),
             expiredLeaseCount);
 
-        var objectCounts = await objectQuery
-            .GroupBy(item => item.State)
-            .Select(group => new { State = group.Key, Count = group.LongCount() })
-            .ToDictionaryAsync(item => item.State, item => item.Count, cancellationToken);
+        var objectTotals = await objectQuery
+            .GroupBy(_ => 1)
+            .Select(group => new
+            {
+                Count = group.LongCount(),
+                LogicalBytes = group.Sum(item => (long?)item.PlaintextLength),
+                Ready = group.LongCount(item => item.State == ManagedObjectState.Ready),
+                Staged = group.LongCount(item => item.State == ManagedObjectState.Staged),
+                Orphaned = group.LongCount(item => item.State == ManagedObjectState.Orphaned),
+                Missing = group.LongCount(item => item.State == ManagedObjectState.Missing),
+                Corrupt = group.LongCount(item => item.State == ManagedObjectState.Corrupt)
+            })
+            .SingleOrDefaultAsync(cancellationToken);
         var transferCounts = await transferQuery
             .GroupBy(item => item.State)
             .Select(group => new { State = group.Key, Count = group.LongCount() })
             .ToDictionaryAsync(item => item.State, item => item.Count, cancellationToken);
         var logicalStorage = new DashboardLogicalStorageHealthResult(
-            await objectQuery.LongCountAsync(cancellationToken),
-            await objectQuery.SumAsync(item => (long?)item.PlaintextLength, cancellationToken) ?? 0,
-            ObjectCount(ManagedObjectState.Ready),
-            ObjectCount(ManagedObjectState.Staged),
-            ObjectCount(ManagedObjectState.Orphaned),
-            ObjectCount(ManagedObjectState.Missing),
-            ObjectCount(ManagedObjectState.Corrupt),
+            objectTotals?.Count ?? 0,
+            objectTotals?.LogicalBytes ?? 0,
+            objectTotals?.Ready ?? 0,
+            objectTotals?.Staged ?? 0,
+            objectTotals?.Orphaned ?? 0,
+            objectTotals?.Missing ?? 0,
+            objectTotals?.Corrupt ?? 0,
             TransferCount(ManagedTransferSessionState.Active),
             TransferCount(ManagedTransferSessionState.Completed),
             TransferCount(ManagedTransferSessionState.Revoked) + TransferCount(ManagedTransferSessionState.Expired));
@@ -346,7 +355,6 @@ public sealed class DashboardQueryService(
         };
 
         long Count(AgentExecutionStatus status) => executionCounts.GetValueOrDefault(status);
-        long ObjectCount(ManagedObjectState state) => objectCounts.GetValueOrDefault(state);
         long TransferCount(ManagedTransferSessionState state) => transferCounts.GetValueOrDefault(state);
 
         Task<DashboardBackgroundRunResult[]> ReadRecentRunsAsync(PlatformBackgroundMode mode)
