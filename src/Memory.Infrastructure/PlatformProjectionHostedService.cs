@@ -52,6 +52,9 @@ public sealed class PlatformProjectionHostedService(
             var projects = await dbContext.AuthorityOutboxEvents.AsNoTracking()
                 .Select(x => new { x.TenantId, x.ProjectId })
                 .Distinct()
+                .GroupBy(x => new { x.TenantId, ProjectKey = ProjectContext.IdentityKey(x.ProjectId) })
+                // Keep the first original spelling in the same database order used for dispatch.
+                .Select(group => new { group.Key.TenantId, ProjectId = group.Min(x => x.ProjectId)! })
                 .OrderBy(x => x.TenantId)
                 .ThenBy(x => x.ProjectId)
                 .Skip(offset)
