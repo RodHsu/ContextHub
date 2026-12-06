@@ -1,0 +1,42 @@
+name: Verify Dashboard tag quality account isolation
+on:
+  push:
+    branches: [dev-verify-dashboard-tag-quality-account-20261206]
+permissions:
+  contents: read
+jobs:
+  dashboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6dbf2df1d4b7da9e5b3265cade9aca0a7f9b433a
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Verify the tested product tree
+        run: |
+          test "$(git rev-parse HEAD)" = '6dbf2df1d4b7da9e5b3265cade9aca0a7f9b433a'
+          test "$(git rev-parse HEAD^{tree})" = 'b7552f5bd5437dcd68b715f6923518311eb6c63e'
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Install the existing browser fixtures
+        run: |
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Run tag quality and project account tests
+        run: dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --filter 'FullyQualifiedName~CanonicalTagQualityTests|FullyQualifiedName~Project_workspace_should_pass_selected_project_to_quality_panel|FullyQualifiedName~Project_workspace_discards_a_delayed_background_after_the_account_changes' --logger trx --results-directory test-results
+      - name: Check the full solution format
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-tag-quality-account-linux
+          path: test-results/*.trx
+          if-no-files-found: warn
+          retention-days: 3
