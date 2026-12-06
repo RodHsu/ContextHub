@@ -1734,17 +1734,42 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
         await db.SaveChangesAsync();
 
         const string sensitiveQuery = "customer secret query must not persist";
-        for (var index = 0; index < 25; index++)
+        const string telemetryEndpoint = "/api/canonical-tags/telemetry";
+        using var client = environment.GetFactory().CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+        var impression = new RecordTagTelemetryRequest(source.Id, projectId, CanonicalTagTelemetryKind.SearchImpression,
+            CanonicalTagReasonCodes.SearchCandidateShown, sensitiveQuery, "File", "Agent");
+        using var recorded = await client.PostAsJsonAsync(telemetryEndpoint, impression with { ResultCount = 0, Locale = "zh-tw" });
+        recorded.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        foreach (var invalid in new[]
         {
-            await service.RecordAsync(new(source.Id, projectId, CanonicalTagTelemetryKind.SearchImpression, CanonicalTagReasonCodes.SearchCandidateShown, sensitiveQuery, "File", "Agent"), CancellationToken.None);
+            impression with { ResultCount = -1 },
+            impression with { Locale = sensitiveQuery },
+            impression with { Locale = new string('a', 65) }
+        })
+        {
+            using var rejected = await client.PostAsJsonAsync(telemetryEndpoint, invalid);
+            rejected.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            using var payload = JsonDocument.Parse(await rejected.Content.ReadAsStringAsync());
+            payload.RootElement.GetProperty("code").GetString().Should().Be("InvalidCanonicalTagTelemetryMetadata");
+        }
+
+        for (var index = 1; index < 25; index++)
+        {
+            await service.RecordAsync(impression, CancellationToken.None);
         }
         await service.RecordAsync(new(source.Id, projectId, CanonicalTagTelemetryKind.Selection, CanonicalTagReasonCodes.ResultSelected, sensitiveQuery, "File", "Agent"), CancellationToken.None);
         await service.RecordAsync(new(source.Id, projectId, CanonicalTagTelemetryKind.Rejection, CanonicalTagReasonCodes.UserRejected, sensitiveQuery, "File", "Agent"), CancellationToken.None);
         await service.RecordAsync(new(source.Id, projectId, CanonicalTagTelemetryKind.Mismatch, CanonicalTagReasonCodes.IntentMismatch, sensitiveQuery, "File", "Agent"), CancellationToken.None);
         await service.ReconcileAsync(projectId, DateOnly.FromDateTime(DateTime.UtcNow), CancellationToken.None);
 
-        var telemetry = await db.CanonicalTagTelemetryEvents.Where(x => x.DefinitionId == source.Id).ToArrayAsync();
+        var telemetry = await db.CanonicalTagTelemetryEvents.AsNoTracking().Where(x => x.DefinitionId == source.Id).ToArrayAsync();
+        telemetry.Should().HaveCount(28);
         telemetry.Should().OnlyContain(x => x.QueryHash.Length == 64);
+        var observed = telemetry.Should().ContainSingle(x => x.ResultCount != null).Subject;
+        observed.ResultCount.Should().Be(0);
+        observed.Locale.Should().Be("zh-TW");
+        telemetry.Should().ContainSingle(x => x.Locale != null);
         JsonSerializer.Serialize(telemetry).Should().NotContain(sensitiveQuery);
         var quality = (await service.GetQualityAsync(projectId, 7, 20, CancellationToken.None)).Single(x => x.DefinitionId == source.Id);
         quality.MeetsGovernanceThreshold.Should().BeTrue();

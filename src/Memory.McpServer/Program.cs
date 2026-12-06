@@ -2725,8 +2725,15 @@ static bool HasExplicitCanonicalTagProject(string? projectId, HttpContext contex
 
 canonicalTags.MapPost("/telemetry", async (RecordTagTelemetryRequest request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
 {
-    await service.RecordAsync(request, cancellationToken);
-    return Results.NoContent();
+    try
+    {
+        await service.RecordAsync(request, cancellationToken);
+        return Results.NoContent();
+    }
+    catch (InvalidCanonicalTagTelemetryMetadataException)
+    {
+        return Results.BadRequest(new { code = "InvalidCanonicalTagTelemetryMetadata" });
+    }
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
 canonicalTags.MapPost("/{projectId}/reconcile", async (string projectId, DateOnly? day, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
     Results.Ok(new { processed = await service.ReconcileAsync(projectId, day, cancellationToken) }))

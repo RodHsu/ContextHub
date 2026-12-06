@@ -304,6 +304,8 @@ public sealed class CanonicalTagTelemetryEvent
     public string QueryHash { get; set; } = string.Empty;
     public string ResourceType { get; set; } = string.Empty;
     public string ActorType { get; set; } = string.Empty;
+    public int? ResultCount { get; set; }
+    public string? Locale { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
 }
 
