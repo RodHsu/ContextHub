@@ -1,0 +1,124 @@
+name: Verify integrated Skills registry, Files DLP, Operations, and Gateway
+
+on:
+  push:
+    branches: [dev-verify-skills-registry-browser-fence-20261207]
+
+permissions:
+  contents: read
+
+jobs:
+  solution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 37db4f3e9b8e58d4df21085951ed5e45a5c086c4
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm the exact source and test prerequisites
+        run: |
+          test "$(git rev-parse HEAD)" = 37db4f3e9b8e58d4df21085951ed5e45a5c086c4
+          test "$(git rev-parse HEAD^{tree})" = dae45f41cd2ca4b8d0e644caadbc79c88065b9a1
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Install Chromium and Firefox for existing Dashboard regressions
+        run: |
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Verify integrated Skills registry, Files DLP, Operations, and Gateway
+        run: dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build --filter 'FullyQualifiedName~EvaluationResultScopeTests|FullyQualifiedName~JobsReindexScopeTests|FullyQualifiedName~RetentionMemoryDeepLinkTests|FullyQualifiedName~RetentionGovernedActionsTests|FullyQualifiedName~Clipboard_Existing_Consumers_Should_Report_Each_Successful_Copy|FullyQualifiedName~SkillVersionComparisonTests|FullyQualifiedName~SkillRegistryWriteAccountTests|FullyQualifiedName~Preferences_Content_Edit_Should_Preserve_Loaded_Scores_And_Tags_While_New_Items_Use_Defaults|FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~Skills_Should_Ignore_Superseded_Source_Observation_Results|FullyQualifiedName~Skill_Index_Switch_Should_' --logger trx --results-directory focused-results
+      - name: Verify the exact Operations history scope on PostgreSQL
+        run: dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter 'FullyQualifiedName~DashboardBackgroundRunProjectDiscoveryTests' --logger trx --results-directory focused-results
+      - name: Verify Gateway failure statuses and safe diagnostics
+        run: dotnet test tests/Memory.ChatGptGatewayTests/Memory.ChatGptGatewayTests.csproj --filter 'FullyQualifiedName~GatewayRequestFailureTests' --logger trx --results-directory focused-results
+      - name: Run the complete solution test suite
+        run: dotnet test ContextHub.slnx -m:1 --logger trx --results-directory test-results
+      - name: Check all seven suites and the exact integration regressions
+        run: |
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          cases = []
+          suites = set()
+          for path in Path('test-results').glob('*.trx'):
+              root = ET.parse(path)
+              cases.extend(root.findall('.//{*}UnitTestResult'))
+              suites.update(Path(row.get('codeBase', '').replace('\\', '/')).name
+                            for row in root.findall('.//{*}TestMethod'))
+          suites.discard('')
+          expected = {'Memory.ApiContractTests.dll', 'Memory.ChatGptGatewayTests.dll',
+                      'Memory.ComposeSmokeTests.dll', 'Memory.DashboardTests.dll',
+                      'Memory.IntegrationTests.dll', 'Memory.McpProtocolTests.dll', 'Memory.UnitTests.dll'}
+          if not expected.issubset(suites) or not cases:
+              raise SystemExit(f'Missing solution suites: {sorted(expected - suites)}')
+          allowed = ('ComposeSmokeTests.', 'Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest',
+                     'MemoryEditRetainedAppCompatibilityTests.', 'MemoryManifestRollbackIntegrationTests.',
+                     'ProjectIdentityWorkerRollbackTests.', 'RetainedSkillTagAppTests.', 'SkillSandboxQueueTests.')
+          for case in cases:
+              outcome, name = case.get('outcome'), case.get('testName', '')
+              if outcome == 'Passed':
+                  continue
+              if outcome not in {'NotExecuted', 'Skipped'} or not any(item in name for item in allowed):
+                  raise SystemExit(f'Unexpected outcome {outcome}: {name}')
+              print(f'Environment-specific case: {name}')
+          for name, expected_count in {"Request_failure_preserves_status_and_hides_dependency_details":10,"Eligible_preview_only_exports_the_edited_local_review_plan":1,"Jobs_retention_quick_action_still_classifies_without_direct_delete":1,"Skills_only_compares_adjacent_versions_using_the_active_account_or_named_legacy_route":2,"Registry_source_observations_and_version_comparison_send_the_supplied_account_without_ambient_http_context":1,"Selected_file_reads_keep_the_inventory_account_without_ambient_http_context":3,"Selection_clears_previous_inventory_when_a_file_reply_arrives_after_account_drift":1,"Operations_seeks_raw_history_projects_with_the_original_tenant_and_picker_scope":1,"Selecting_another_suite_clears_the_previous_suites_result":1,"Late_run_cannot_replace_the_newly_selected_suites_result":2,"Unexpected_response_cannot_replace_the_current_suites_last_result":1,"Jobs_reindex_preserves_explicit_scope":5,"Retention_link_opens_exact_project_details_as_the_dashboard_account":1,"An_unavailable_or_mismatched_target_never_falls_back_to_listing":4,"Invalid_links_do_not_search_or_read":6,"A_link_requires_an_identifiable_signed_in_account":1,"An_older_link_response_cannot_replace_the_new_target_or_survive_an_account_change":1,"The_normal_memories_route_still_lists_and_offers_project_selection":1}.items():
+              if sum(name in row.get('testName', '') and row.get('outcome') == 'Passed' for row in cases) != expected_count:
+                  raise SystemExit(f'Missing required passed case: {name}')
+          account_scope_expected = {
+              'Skill_writes_preserve_method_body_and_act_as_route': 2,
+              'Preferences_Content_Edit_Should_Preserve_Loaded_Scores_And_Tags_While_New_Items_Use_Defaults': 2,
+              'Scoped_and_legacy_writes_preserve_original_http_error_path': 2,
+              'Captured_skill_writes_reject_a_stale_ambient_account_before_sending': 1,
+              'Skills_page_uses_captured_account_or_named_legacy_and_preserves_user_inputs': 2,
+              'An_old_accounts_write_completion_cannot_refresh_or_set_an_error_on_the_new_account': 6,
+              'Dlp_summary_uses_the_inventory_account_without_ambient_http_context': 3,
+              'Dlp_summary_rejects_an_old_account_reply_in_the_same_project': 2,
+              'Same_project_inventory_without_summary_refresh_drops_the_previous_accounts_summary': 1,
+              'Resolution_audit_uses_the_supplied_account_without_ambient_http_context': 1,
+              'Resolution_audit_discards_an_older_accounts_reply_after_refreshing_the_same_page': 2,
+              'Skills_management_reads_preserve_account_and_contract_without_ambient_http_context': 1,
+              'Skills_management_post_reads_preserve_the_legacy_failure_contract': 3,
+              'Skills_trend_ignores_a_previous_accounts_delayed_result': 2,
+              'Skills_management_discards_an_older_accounts_reads_after_refreshing_the_same_page': 1,
+              'Skills_Should_Ignore_Superseded_Source_Observation_Results': 4,
+              'Skill_Index_Switch_Should_Report_Why_The_Change_Is_Not_Confirmed': 5,
+              'Skill_Index_Switch_Should_Require_Confirmation_And_Read_Back_Rebuild_And_Rollback': 1,
+              'Skill_Index_Switch_Should_Submit_An_Explicit_No_Active_Expectation': 1,
+              'Named_legacy_owner_preserves_the_existing_registry_and_source_routes': 1,
+          }
+          focused_cases = [
+              case
+              for path in Path('focused-results').glob('*.trx')
+              for case in ET.parse(path).findall('.//{*}UnitTestResult')
+          ]
+          for suite_name, results in [('focused', focused_cases), ('full', cases)]:
+              for name, expected_count in account_scope_expected.items():
+                  passed_count = sum(
+                      name in row.get('testName', '') and row.get('outcome') == 'Passed'
+                      for row in results
+                  )
+                  if passed_count != expected_count:
+                      raise SystemExit(f'{suite_name}: expected {expected_count} passed {name}, got {passed_count}')
+          print(Counter(row.get('outcome') for row in cases))
+          PY
+      - name: Check formatting for the full solution
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-skills-registry-browser-fence-linux
+          path: |
+            test-results/*.trx
+            focused-results/*.trx
+          if-no-files-found: warn
+          retention-days: 3
