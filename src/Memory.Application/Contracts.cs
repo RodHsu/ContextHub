@@ -2210,6 +2210,9 @@ public interface IApplicationDbContext
     DbSet<MonitoringActivityProjection> MonitoringActivityProjections { get; }
     DbSet<MonitoringProjectionState> MonitoringProjectionStates { get; }
     DbSet<PlatformBackgroundRun> PlatformBackgroundRuns { get; }
+    Task<string[]> GetTenantBackgroundRunProjectIdsAsync(Guid tenantId, CancellationToken cancellationToken)
+        => PlatformBackgroundRuns.AsNoTracking().Where(run => run.TenantId == tenantId)
+            .Select(run => run.ProjectId).Distinct().ToArrayAsync(cancellationToken);
     DbSet<PlatformBackgroundEvent> PlatformBackgroundEvents { get; }
     DbSet<Skill> Skills { get; }
     DbSet<SkillVersion> SkillVersions { get; }
