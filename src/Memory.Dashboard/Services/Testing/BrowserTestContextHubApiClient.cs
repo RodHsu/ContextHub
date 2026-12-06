@@ -701,6 +701,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             : null;
     }
 
+    public Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetManagedFileMetadataAsync(projectId, fileId, cancellationToken);
+
     private static ManagedFileMetadataPage FileNameFixturePage(IReadOnlyList<ManagedFileInventoryResult> files, int limit, int offset)
         => new(files.Skip(offset).Take(limit).ToArray(), limit, offset, (long)offset + limit < files.Count);
 
@@ -741,6 +745,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         if (versionId == DownloadFixtureHistoricalVersionId) return HistoricalDownloadFixture(file);
         return versionId == file.FileVersionId ? file : null;
     }
+
+    public Task<ManagedFileMetadataPage?> GetManagedFileVersionsAsync(string projectId, Guid fileId, int limit, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetManagedFileVersionsAsync(projectId, fileId, limit, offset, cancellationToken);
+
+    public Task<ManagedFileInventoryResult?> GetManagedFileVersionAsync(string projectId, Guid fileId, Guid versionId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetManagedFileVersionAsync(projectId, fileId, versionId, cancellationToken);
 
     private static ManagedFileInventoryResult HistoricalDownloadFixture(ManagedFileInventoryResult latest)
         => latest with { FileVersionId = DownloadFixtureHistoricalVersionId, VersionNumber = 1, ClassificationRevision = 2 };
@@ -978,6 +990,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         return Task.FromResult<EffectiveRightsResult?>(new(projectId, account.UserId.ToString("D"), new(41, 57, 69, 83), decisions));
     }
 
+    public Task<EffectiveRightsResult> GetEffectiveRightsAsync(string projectId, IReadOnlyList<string> rights, string? resourceType, string? resourceId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetEffectiveRightsAsync(projectId, rights, resourceType, resourceId, cancellationToken);
+
     public Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(
         StepUpOperationClass operation,
         string purpose,
@@ -985,6 +1001,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         string? resourceId,
         CancellationToken cancellationToken)
         => Task.FromResult(StepUpRiskPolicy.Describe(operation));
+
+    public Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(StepUpOperationClass operation, string purpose, string? resourceType, string? resourceId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetStepUpRequirementAsync(operation, purpose, resourceType, resourceId, cancellationToken);
 
     public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken)
     {

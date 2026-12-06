@@ -38,10 +38,16 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromResult<ManagedFileDlpSummary?>(null);
     Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileInventoryResult?>(null);
+    Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, DashboardExportAccount account,
+        CancellationToken cancellationToken);
     Task<ManagedFileMetadataPage?> GetManagedFileVersionsAsync(string projectId, Guid fileId, int limit, int offset, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileMetadataPage?>(null);
+    Task<ManagedFileMetadataPage?> GetManagedFileVersionsAsync(string projectId, Guid fileId, int limit, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken);
     Task<ManagedFileInventoryResult?> GetManagedFileVersionAsync(string projectId, Guid fileId, Guid versionId, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileInventoryResult?>(null);
+    Task<ManagedFileInventoryResult?> GetManagedFileVersionAsync(string projectId, Guid fileId, Guid versionId,
+        DashboardExportAccount account, CancellationToken cancellationToken);
     Task<ManagedFileQuarantineReviewResult?> GetManagedFileQuarantineReviewAsync(string projectId, Guid fileId, Guid versionId,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileQuarantineReviewResult?>(null);
@@ -147,10 +153,14 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<CanonicalTagSplitConfirmationResult>(new NotSupportedException());
     Task<EffectiveRightsResult> GetEffectiveRightsAsync(string projectId, IReadOnlyList<string> rights, string? resourceType, string? resourceId, CancellationToken cancellationToken);
+    Task<EffectiveRightsResult> GetEffectiveRightsAsync(string projectId, IReadOnlyList<string> rights, string? resourceType, string? resourceId,
+        DashboardExportAccount account, CancellationToken cancellationToken);
     Task<EffectiveRightsResult?> GetCurrentProjectRightsAsync(string projectId, IReadOnlyList<string> rights,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<EffectiveRightsResult?>(null);
     Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(StepUpOperationClass operation, string purpose, string? resourceType, string? resourceId, CancellationToken cancellationToken);
+    Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(StepUpOperationClass operation, string purpose, string? resourceType, string? resourceId,
+        DashboardExportAccount account, CancellationToken cancellationToken);
     Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken);
@@ -549,6 +559,11 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, CancellationToken cancellationToken)
         => GetOptionalTelemetryAsync<ManagedFileInventoryResult>(FileMetadataUrl($"/api/files/{fileId:D}", projectId), cancellationToken, preserveFailureStatusCode: true);
 
+    public Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<ManagedFileInventoryResult>(FileMetadataUrl($"/api/files/{fileId:D}", projectId),
+            account, cancellationToken, FailureStatus.Direct);
+
     public Task<ManagedFileParentPage?> GetManagedFileParentsAsync(string projectId, Guid fileId, int limit, int offset,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => GetAccountBoundTelemetryAsync<ManagedFileParentPage>(FileMetadataUrl($"/api/files/{fileId:D}/parents", projectId, limit, offset),
@@ -568,8 +583,18 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public Task<ManagedFileMetadataPage?> GetManagedFileVersionsAsync(string projectId, Guid fileId, int limit, int offset, CancellationToken cancellationToken)
         => GetOptionalTelemetryAsync<ManagedFileMetadataPage>(FileMetadataUrl($"/api/files/{fileId:D}/versions", projectId, limit, offset), cancellationToken, preserveFailureStatusCode: true);
 
+    public Task<ManagedFileMetadataPage?> GetManagedFileVersionsAsync(string projectId, Guid fileId, int limit, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<ManagedFileMetadataPage>(FileMetadataUrl($"/api/files/{fileId:D}/versions", projectId, limit, offset),
+            account, cancellationToken, FailureStatus.Direct);
+
     public Task<ManagedFileInventoryResult?> GetManagedFileVersionAsync(string projectId, Guid fileId, Guid versionId, CancellationToken cancellationToken)
         => GetOptionalTelemetryAsync<ManagedFileInventoryResult>(FileMetadataUrl($"/api/files/{fileId:D}/versions/{versionId:D}", projectId), cancellationToken, preserveFailureStatusCode: true);
+
+    public Task<ManagedFileInventoryResult?> GetManagedFileVersionAsync(string projectId, Guid fileId, Guid versionId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAccountBoundTelemetryAsync<ManagedFileInventoryResult>(FileMetadataUrl($"/api/files/{fileId:D}/versions/{versionId:D}", projectId),
+            account, cancellationToken, FailureStatus.Direct);
 
     public async Task<ManagedFileQuarantineReviewResult?> GetManagedFileQuarantineReviewAsync(string projectId, Guid fileId, Guid versionId,
         DashboardExportAccount account, CancellationToken cancellationToken)
@@ -886,14 +911,25 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         string? resourceType,
         string? resourceId,
         CancellationToken cancellationToken)
-        => GetRequiredAsync<EffectiveRightsResult>(QueryHelpers.AddQueryString(
+        => GetRequiredAsync<EffectiveRightsResult>(EffectiveRightsUrl(projectId, rights, resourceType, resourceId), cancellationToken);
+
+    public Task<EffectiveRightsResult> GetEffectiveRightsAsync(string projectId, IReadOnlyList<string> rights, string? resourceType, string? resourceId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return GetRequiredAsync<EffectiveRightsResult>(EffectiveRightsUrl(projectId, rights, resourceType, resourceId),
+            cancellationToken, FailureStatus.Direct, account);
+    }
+
+    private static string EffectiveRightsUrl(string projectId, IReadOnlyList<string> rights, string? resourceType, string? resourceId)
+        => QueryHelpers.AddQueryString(
             $"/api/projects/hierarchy/{Uri.EscapeDataString(projectId)}/effective-rights",
             new Dictionary<string, string?>
             {
                 ["rights"] = string.Join(',', rights),
                 ["resourceType"] = resourceType,
                 ["resourceId"] = resourceId
-            }), cancellationToken);
+            });
 
     public Task<EffectiveRightsResult?> GetCurrentProjectRightsAsync(string projectId, IReadOnlyList<string> rights,
         DashboardExportAccount account, CancellationToken cancellationToken)
@@ -908,13 +944,24 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         string? resourceType,
         string? resourceId,
         CancellationToken cancellationToken)
-        => GetRequiredAsync<StepUpAuthorizationResult>(QueryHelpers.AddQueryString("/api/step-up/requirements", new Dictionary<string, string?>
+        => GetRequiredAsync<StepUpAuthorizationResult>(StepUpRequirementUrl(operation, purpose, resourceType, resourceId), cancellationToken);
+
+    public Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(StepUpOperationClass operation, string purpose, string? resourceType, string? resourceId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return GetRequiredAsync<StepUpAuthorizationResult>(StepUpRequirementUrl(operation, purpose, resourceType, resourceId),
+            cancellationToken, FailureStatus.Direct, account);
+    }
+
+    private static string StepUpRequirementUrl(StepUpOperationClass operation, string purpose, string? resourceType, string? resourceId)
+        => QueryHelpers.AddQueryString("/api/step-up/requirements", new Dictionary<string, string?>
         {
             ["operation"] = operation.ToString(),
             ["purpose"] = purpose,
             ["resourceType"] = resourceType,
             ["resourceId"] = resourceId
-        }), cancellationToken);
+        });
 
     public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, CancellationToken cancellationToken)
         => GetRequiredAsync<IReadOnlyList<SkillSummaryResult>>(SkillsUrl(projectId, includeArchived), cancellationToken);
