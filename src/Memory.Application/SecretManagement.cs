@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Data;
 using System.Security.Cryptography;
 using System.Text;
@@ -304,7 +303,12 @@ public sealed class SecretManagementService(
         var requestCanceled = false;
         try
         {
-            plaintext = Decrypt(version, secret.Id);
+            if (version.PlaintextLength <= 0 || version.Ciphertext.Length != version.PlaintextLength)
+                throw new CryptographicException("Secret material could not be authenticated.");
+
+            // Match the stored envelope, even when the upload limit has changed since registration.
+            plaintext = new byte[version.PlaintextLength];
+            Decrypt(version, secret.Id, plaintext);
             var context = new SecretUseContext(secret.Id, version.Id, lease.Id, secret.ProjectId, lease.Purpose, lease.Target, lease.ExecutionId);
             await consumer.ExecuteAsync(context, plaintext, cancellationToken);
         }
@@ -316,7 +320,7 @@ public sealed class SecretManagementService(
         finally
         {
             if (plaintext is not null)
-                CryptographicOperations.ZeroMemory(plaintext);
+                ClearPlaintext(plaintext);
             try
             {
                 await ReleaseActiveUseAsync(lease, actor);
@@ -482,28 +486,37 @@ public sealed class SecretManagementService(
         }
     }
 
-    private byte[] Decrypt(SecretVersion version, Guid secretId)
+    private void Decrypt(SecretVersion version, Guid secretId, Span<byte> plaintext)
     {
         var dek = keyAuthority.Unwrap(secretId, version.Id, Wrapped(version));
-        var plaintext = ArrayPool<byte>.Shared.Rent(version.PlaintextLength);
         try
         {
             using var aes = new AesGcm(dek, TagBytes);
-            aes.Decrypt(version.CiphertextNonce, version.Ciphertext, version.CiphertextTag, plaintext.AsSpan(0, version.PlaintextLength), BuildAad(secretId, version.Id));
-            var bounded = plaintext.AsSpan(0, version.PlaintextLength).ToArray();
-            CryptographicOperations.ZeroMemory(plaintext);
-            ArrayPool<byte>.Shared.Return(plaintext);
-            return bounded;
+            aes.Decrypt(version.CiphertextNonce, version.Ciphertext, version.CiphertextTag, plaintext, BuildAad(secretId, version.Id));
         }
         catch
         {
-            CryptographicOperations.ZeroMemory(plaintext);
-            ArrayPool<byte>.Shared.Return(plaintext);
             throw new CryptographicException("Secret material could not be authenticated.");
         }
         finally
         {
             CryptographicOperations.ZeroMemory(dek);
+        }
+    }
+
+    private static void ClearPlaintext(Span<byte> plaintext)
+    {
+        try
+        {
+            RandomNumberGenerator.Fill(plaintext);
+        }
+        catch (Exception)
+        {
+            // The randomized overwrite is best-effort. Zeroing remains mandatory.
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
         }
     }
 
