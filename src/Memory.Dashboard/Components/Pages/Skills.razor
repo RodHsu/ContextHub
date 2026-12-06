@@ -278,7 +278,9 @@
                     : await ApiClient.GetSkillAnalyticsAsync(null, window, owner, token);
             }
             token.ThrowIfCancellationRequested();
-            var trend = await ApiClient.GetSkillAnalyticsTrendAsync(null, 90, token);
+            var trend = owner is null
+                ? await ApiClient.GetSkillAnalyticsTrendAsync(null, 90, token)
+                : await ApiClient.GetSkillAnalyticsTrendAsync(null, 90, owner, token);
             token.ThrowIfCancellationRequested();
             var governance = owner is null
                 ? await ApiClient.GetSkillGovernanceAsync(token)

@@ -302,6 +302,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<SkillTelemetryAggregateResult>> GetSkillAnalyticsAsync(string? projectId, int windowDays, DashboardExportAccount account,
         CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(CancellationToken cancellationToken);
     Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SkillReindexResult> ReindexSkillsAsync(SkillReindexRequest request, CancellationToken cancellationToken);
@@ -1222,6 +1223,12 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         using var response = await httpClient.PostAsJsonAsync("/api/skills/analytics/trend", new SkillAnalyticsRequest(projectId, WindowDays: windowDays), cancellationToken);
         return await ReadRequiredAsync<IReadOnlyList<SkillTelemetryTrendPointResult>>(response, cancellationToken);
     }
+
+    public Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => PostAccountBoundAsync<SkillAnalyticsRequest, IReadOnlyList<SkillTelemetryTrendPointResult>>("/api/skills/analytics/trend",
+            new(projectId, WindowDays: windowDays), account, cancellationToken,
+            static (response, token) => ReadRequiredAsync<IReadOnlyList<SkillTelemetryTrendPointResult>>(response, token));
 
     public async Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(CancellationToken cancellationToken)
     {

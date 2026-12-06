@@ -227,26 +227,32 @@ public sealed class SkillVersionComparisonTests
         int[] windows = [7, 30, 90];
         foreach (var window in windows)
             await api.GetSkillAnalyticsAsync(null, window, account, CancellationToken.None);
+        var trend = await api.GetSkillAnalyticsTrendAsync(null, 90, account, CancellationToken.None);
         await api.GetSkillGovernanceAsync(account, CancellationToken.None);
         await api.GetSkillSearchGenerationsAsync(account, CancellationToken.None);
 
+        trend.Should().Equal(Trend(83));
         transport.Requests.Select(request => (request.Method, request.Path)).Should().Equal(
             (HttpMethod.Post, "/api/skills/analytics"), (HttpMethod.Post, "/api/skills/analytics"), (HttpMethod.Post, "/api/skills/analytics"),
-            (HttpMethod.Post, "/api/skills/governance/review"), (HttpMethod.Get, "/api/skills/search-generations"));
+            (HttpMethod.Post, "/api/skills/analytics/trend"), (HttpMethod.Post, "/api/skills/governance/review"),
+            (HttpMethod.Get, "/api/skills/search-generations"));
         transport.Requests.Should().OnlyContain(request => request.Tenant == account.TenantId.ToString("D") &&
             request.User == account.UserId.ToString("D"));
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         transport.Requests.Take(3).Select(request => JsonSerializer.Deserialize<SkillAnalyticsRequest>(request.Body, json))
             .Should().Equal(windows.Select(window => new SkillAnalyticsRequest(WindowDays: window)));
-        JsonSerializer.Deserialize<SkillMetadataGovernancePolicy>(transport.Requests[3].Body, json)
+        JsonSerializer.Deserialize<SkillAnalyticsRequest>(transport.Requests[3].Body, json)
+            .Should().Be(new SkillAnalyticsRequest(WindowDays: 90));
+        JsonSerializer.Deserialize<SkillMetadataGovernancePolicy>(transport.Requests[4].Body, json)
             .Should().BeEquivalentTo(new SkillMetadataGovernancePolicy());
-        transport.Requests[4].Body.Should().BeEmpty();
+        transport.Requests[5].Body.Should().BeEmpty();
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Skills_management_post_reads_preserve_the_legacy_failure_contract(bool governance)
+    [InlineData("analytics")]
+    [InlineData("trend")]
+    [InlineData("governance")]
+    public async Task Skills_management_post_reads_preserve_the_legacy_failure_contract(string lane)
     {
         var account = new SkillCanonicalTagPanelTests.TagAuthenticationState().Account;
         var transport = new ManagementReadTransport(HttpStatusCode.Forbidden);
@@ -262,12 +268,12 @@ public sealed class SkillVersionComparisonTests
         bound.Which.Message.Should().Be(legacy.Which.Message);
         legacy.Which.Message.Should().Contain("403");
 
-        Task Read(DashboardExportAccount? owner)
+        Task Read(DashboardExportAccount? owner) => lane switch
         {
-            if (governance)
-                return owner is null ? api.GetSkillGovernanceAsync(default) : api.GetSkillGovernanceAsync(owner, default);
-            return owner is null ? api.GetSkillAnalyticsAsync(null, 7, default) : api.GetSkillAnalyticsAsync(null, 7, owner, default);
-        }
+            "governance" => owner is null ? api.GetSkillGovernanceAsync(default) : api.GetSkillGovernanceAsync(owner, default),
+            "trend" => owner is null ? api.GetSkillAnalyticsTrendAsync(null, 90, default) : api.GetSkillAnalyticsTrendAsync(null, 90, owner, default),
+            _ => owner is null ? api.GetSkillAnalyticsAsync(null, 7, default) : api.GetSkillAnalyticsAsync(null, 7, owner, default)
+        };
     }
 
     [Fact]
@@ -370,6 +376,12 @@ public sealed class SkillVersionComparisonTests
                 accounts.Add(account);
                 return Task.FromResult<IReadOnlyList<SkillTelemetryAggregateResult>>([Telemetry(window, "matrix-legacy-owner")]);
             },
+            readTrend: (window, account, _) =>
+            {
+                window.Should().Be(90);
+                accounts.Add(account);
+                return Task.FromResult<IReadOnlyList<SkillTelemetryTrendPointResult>>([Trend(86421)]);
+            },
             readGovernance: (account, _) =>
             {
                 accounts.Add(account);
@@ -386,7 +398,62 @@ public sealed class SkillVersionComparisonTests
         fixture.HasText("audit-legacy-owner").Should().BeTrue();
         fixture.HasText("matrix-legacy-owner").Should().BeTrue();
         fixture.HasText("index-legacy-owner").Should().BeTrue();
-        accounts.Should().HaveCount(8).And.OnlyContain(account => account == null);
+        fixture.HasText("86421").Should().BeTrue();
+        accounts.Should().HaveCount(9).And.OnlyContain(account => account == null);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Skills_trend_ignores_a_previous_accounts_delayed_result(bool fail)
+    {
+        var skill = Skill("Fixture skill", "1.0.0");
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stale = new TaskCompletionSource<IReadOnlyList<SkillTelemetryTrendPointResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = new List<(int Window, DashboardExportAccount? Account)>();
+        DashboardExportAccount? previous = null;
+        var delayPrevious = false;
+        await using var fixture = new Fixture([skill], (_, _, _, _) => throw new InvalidOperationException(),
+            readTrend: (window, account, token) =>
+            {
+                reads.Add((window, account));
+                if (account != previous)
+                    return Task.FromResult<IReadOnlyList<SkillTelemetryTrendPointResult>>([Trend(70002)]);
+                if (!delayPrevious)
+                    return Task.FromResult<IReadOnlyList<SkillTelemetryTrendPointResult>>([Trend(70001)]);
+
+                started.SetResult(token);
+                return stale.Task;
+            });
+        previous = fixture.Authentication.Account;
+        await fixture.OpenAsync(skill.Name);
+        fixture.HasText("70001").Should().BeTrue();
+
+        delayPrevious = true;
+        var pending = fixture.RefreshAsync();
+        try
+        {
+            var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await fixture.Renderer.Dispatcher.InvokeAsync(() => fixture.Authentication.ChangeAccount());
+            await fixture.Renderer.FlushAsync();
+            fixture.HasText("70001").Should().BeFalse();
+            token.IsCancellationRequested.Should().BeTrue();
+            await fixture.RefreshAsync();
+            fixture.HasText("70002").Should().BeTrue();
+
+            if (fail) stale.SetException(new HttpRequestException("prior trend refused"));
+            else stale.SetResult([Trend(70003)]);
+            await pending.WaitAsync(TimeSpan.FromSeconds(5));
+
+            reads.Should().Equal((90, previous), (90, previous), (90, fixture.Authentication.Account));
+            fixture.HasText("70002").Should().BeTrue();
+            fixture.HasText("70003").Should().BeFalse();
+            fixture.HasText("prior trend refused").Should().BeFalse();
+        }
+        finally
+        {
+            stale.TrySetCanceled();
+        }
     }
 
     [Fact]
@@ -530,6 +597,9 @@ public sealed class SkillVersionComparisonTests
         => new(skill.Id, skill.Versions.Single(row => row.Id == left), skill.Versions.Single(row => row.Id == right),
             [path], [], [], false, false);
 
+    private static SkillTelemetryTrendPointResult Trend(int impressions)
+        => new(new DateOnly(2026, 1, 1), impressions, 0, 0, 0, 0, 0);
+
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly ServiceProvider services;
@@ -546,7 +616,8 @@ public sealed class SkillVersionComparisonTests
             Func<DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillResolutionDetailResult>>>? readResolution = null,
             Func<int, DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillTelemetryAggregateResult>>>? readAnalytics = null,
             Func<DashboardExportAccount?, CancellationToken, Task<SkillMetadataGovernanceReviewResult>>? readGovernance = null,
-            Func<DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillSearchGenerationResult>>>? readGenerations = null)
+            Func<DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillSearchGenerationResult>>>? readGenerations = null,
+            Func<int, DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillTelemetryTrendPointResult>>>? readTrend = null)
         {
             var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
             ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
@@ -557,7 +628,9 @@ public sealed class SkillVersionComparisonTests
                 nameof(IContextHubApiClient.GetSkillAnalyticsAsync) =>
                     readAnalytics?.Invoke((int)args[1]!, args.Length == 4 ? (DashboardExportAccount)args[2]! : null, (CancellationToken)args[^1]!)
                     ?? Empty<SkillTelemetryAggregateResult>(),
-                nameof(IContextHubApiClient.GetSkillAnalyticsTrendAsync) => Empty<SkillTelemetryTrendPointResult>(),
+                nameof(IContextHubApiClient.GetSkillAnalyticsTrendAsync) =>
+                    readTrend?.Invoke((int)args[1]!, args.Length == 4 ? (DashboardExportAccount)args[2]! : null, (CancellationToken)args[^1]!)
+                    ?? Empty<SkillTelemetryTrendPointResult>(),
                 nameof(IContextHubApiClient.GetSkillGovernanceAsync) =>
                     readGovernance?.Invoke(args.Length == 2 ? (DashboardExportAccount)args[0]! : null, (CancellationToken)args[^1]!)
                     ?? Task.FromResult<SkillMetadataGovernanceReviewResult>(null!),
@@ -688,9 +761,12 @@ public sealed class SkillVersionComparisonTests
             var path = request.RequestUri!.PathAndQuery;
             Requests.Add((request.Method, path, body, tenant, user));
             if (status != HttpStatusCode.OK) return new(status) { Content = new StringContent("") };
-            var content = path == "/api/skills/governance/review"
-                ? JsonContent.Create(Governance(0))
-                : JsonContent.Create(Array.Empty<object>());
+            var content = path switch
+            {
+                "/api/skills/governance/review" => JsonContent.Create(Governance(0)),
+                "/api/skills/analytics/trend" => JsonContent.Create(new[] { Trend(83) }),
+                _ => JsonContent.Create(Array.Empty<object>())
+            };
             return new(status) { Content = content };
         }
     }

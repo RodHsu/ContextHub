@@ -2525,6 +2525,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     public Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<SkillTelemetryTrendPointResult>>([]);
 
+    public Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetSkillAnalyticsTrendAsync(projectId, windowDays, cancellationToken);
+
     public Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(CancellationToken cancellationToken)
         => Task.FromResult(new SkillMetadataGovernanceReviewResult(0, 0, 0, 0, 0, true, false, []));
 
