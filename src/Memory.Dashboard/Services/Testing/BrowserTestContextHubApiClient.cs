@@ -496,6 +496,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             BuildContextSavings(now)));
     }
 
+    public Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetOperationsAsync(projectId, cancellationToken);
+
     public Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;

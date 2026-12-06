@@ -1,6 +1,8 @@
 @page "/operations"
 @implements IAsyncDisposable
+@using System.Net
 @inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
 
 <PageTitle>Context Hub | 營運中心</PageTitle>
 
@@ -10,24 +12,24 @@
               BodyClass="page-viewport-body operations-page-body">
     <Actions>
         <div class="page-actions-status">
-            <RefreshStatus LastUpdatedAt="_lastUpdatedAt"
-                           SnapshotAtUtc="_operations?.SnapshotAtUtc"
+            <RefreshStatus LastUpdatedAt="@(_confirmingAccount ? null : _lastUpdatedAt)"
+                           SnapshotAtUtc="@(_confirmingAccount ? null : _operations?.SnapshotAtUtc)"
                            IsRefreshing="_loading"
-                           WarningText="@_operations?.SnapshotStatus?.Warning" />
+                           WarningText="@(_confirmingAccount ? null : _operations?.SnapshotStatus?.Warning)" />
         </div>
         <div class="page-actions-primary">
             <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">刷新</button>
         </div>
     </Actions>
     <ChildContent>
-        <DashboardScopeBar ProjectId="@_projectId"
+        <DashboardScopeBar ProjectId="@DisplayedProjectId"
                            ProjectIdChanged="ChangeProjectAsync"
-                           ProjectIds="@_knownProjectIds"
-                           SearchText="@_searchText"
+                           ProjectIds="@(_confirmingAccount ? Array.Empty<string>() : _knownProjectIds)"
+                           SearchText="@(_confirmingAccount ? string.Empty : _searchText)"
                            SearchTextChanged="ChangeSearch"
                            Disabled="@_loading" />
 
-        @if (_operations is null && _loading)
+        @if ((_operations is null || _confirmingAccount) && _loading)
         {
             <DashboardAsyncState State="loading" Title="載入營運狀態" Message="正在讀取正式資料狀態與監控快照。" />
         }
@@ -170,11 +172,11 @@
 
         }
 
-        <ManagedFileUsagePanel ProjectId="@_projectId" RefreshVersion="_refreshVersion" />
+        <ManagedFileUsagePanel ProjectId="@DisplayedProjectId" RefreshVersion="_refreshVersion" />
 
-        @if (_operations is not null)
+        @if (_operations is not null && !_confirmingAccount)
         {
-            <ManagedFileAssessmentPanel ProjectId="@_projectId" RefreshVersion="_refreshVersion" />
+            <ManagedFileAssessmentPanel ProjectId="@DisplayedProjectId" RefreshVersion="_refreshVersion" />
 
             <section class="panel operations-services-panel">
                 <div class="panel-title">服務與執行環境</div>
@@ -209,17 +211,28 @@
 </PageViewport>
 
 @code {
-    private readonly CancellationTokenSource _cts = new();
+    private const string AccountUnavailable = "沒有檢視營運資料的權限。";
+    private CancellationTokenSource? _activeRequest;
+    private DashboardProjectAccount? _account;
+    private long _authenticationVersion;
+    private bool _disposed;
     private DashboardOperationsResult? _operations;
     private IReadOnlyList<string> _knownProjectIds = [];
     private string _projectId = ProjectContext.AllProjectIdsSentinel;
     private string _searchText = string.Empty;
     private bool _loading;
+    private bool _confirmingAccount;
     private string? _loadError;
     private DateTimeOffset? _lastUpdatedAt;
     private int _refreshVersion;
 
-    protected override async Task OnInitializedAsync() => await LoadAsync();
+    private string DisplayedProjectId => _confirmingAccount ? ProjectContext.AllProjectIdsSentinel : _projectId;
+
+    protected override Task OnInitializedAsync()
+    {
+        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        return LoadAsync();
+    }
 
     private async Task ChangeProjectAsync(string projectId)
     {
@@ -241,33 +254,136 @@
 
     private async Task LoadAsync()
     {
-        var requestVersion = ++_refreshVersion;
-        var cancellationToken = _cts.Token;
+        CancelRequest();
+        using var request = new CancellationTokenSource();
+        var token = request.Token;
+        var authenticationVersion = Volatile.Read(ref _authenticationVersion);
+        _activeRequest = request;
+        _refreshVersion++;
         _loading = true;
+
         try
         {
-            var operations = await ApiClient.GetOperationsAsync(_projectId, cancellationToken);
+            var account = await StartAccountRead();
             if (!IsCurrentRequest()) return;
 
+            var wasConfirmingAccount = _confirmingAccount;
+            _confirmingAccount = false;
+            var accountChanged = _account != account;
+            if (accountChanged)
+            {
+                ClearAccountScope();
+                _account = account;
+            }
+            if (wasConfirmingAccount || accountChanged) StateHasChanged();
+
+            if (account is null)
+            {
+                _loadError = AccountUnavailable;
+                return;
+            }
+
+            DashboardOperationsResult? operations = null;
+            Exception? failure = null;
+            try
+            {
+                operations = account.Account is { } owner
+                    ? await ApiClient.GetOperationsAsync(_projectId, owner, token)
+                    : await ApiClient.GetOperationsAsync(_projectId, token);
+            }
+            catch (Exception error)
+            {
+                failure = error;
+            }
+
+            if (!IsCurrentRequest()) return;
+            var current = await StartAccountRead();
+            if (!IsCurrentRequest()) return;
+            if (current != account || failure is UnauthorizedAccessException or
+                HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
+            {
+                ClearAccountScope();
+                _loadError = AccountUnavailable;
+                return;
+            }
+
+            if (failure is not null)
+            {
+                _loadError = DashboardUiErrorFormatter.BuildLoadError("營運中心", failure, _operations is not null);
+                return;
+            }
+
+            if (operations is null) return;
             _operations = operations;
             _knownProjectIds = operations.KnownProjectIds;
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _loadError = null;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            if (IsCurrentRequest())
-                _loadError = DashboardUiErrorFormatter.BuildLoadError("營運中心", ex, _operations is not null);
-        }
         finally
         {
-            if (IsCurrentRequest()) _loading = false;
+            if (ReferenceEquals(_activeRequest, request))
+            {
+                _activeRequest = null;
+                _confirmingAccount = false;
+                _loading = false;
+            }
         }
 
-        bool IsCurrentRequest() => requestVersion == _refreshVersion && !cancellationToken.IsCancellationRequested;
+        Task<DashboardProjectAccount?> StartAccountRead()
+        {
+            var read = ReadAccountAsync(token);
+            _confirmingAccount = !read.IsCompleted;
+            if (_confirmingAccount) StateHasChanged();
+            return read;
+        }
+
+        bool IsCurrentRequest() => !_disposed && ReferenceEquals(_activeRequest, request) &&
+            !token.IsCancellationRequested && authenticationVersion == Volatile.Read(ref _authenticationVersion);
+    }
+
+    private async Task<DashboardProjectAccount?> ReadAccountAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var authentication = await Authentication.GetAuthenticationStateAsync().WaitAsync(cancellationToken);
+            return DashboardProjectAccount.Read(authentication.User);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> authentication)
+    {
+        var authenticationVersion = Interlocked.Increment(ref _authenticationVersion);
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed || authenticationVersion != Volatile.Read(ref _authenticationVersion)) return;
+
+            var load = LoadAsync();
+            StateHasChanged();
+            await load;
+            if (!_disposed) StateHasChanged();
+        });
+    }
+
+    private void ClearAccountScope()
+    {
+        _account = null;
+        _operations = null;
+        _knownProjectIds = [];
+        _projectId = ProjectContext.AllProjectIdsSentinel;
+        _searchText = string.Empty;
+        _loadError = null;
+        _lastUpdatedAt = null;
+    }
+
+    private void CancelRequest()
+    {
+        var request = _activeRequest;
+        _activeRequest = null;
+        request?.Cancel();
     }
 
     private IReadOnlyList<DashboardProjectionStateResult> FilteredProjections()
@@ -358,8 +474,9 @@
 
     public ValueTask DisposeAsync()
     {
-        _cts.Cancel();
-        _cts.Dispose();
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        CancelRequest();
         return ValueTask.CompletedTask;
     }
 }
