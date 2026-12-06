@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Components.Pages;
+using Memory.Dashboard.Components.Shared;
 using Memory.Dashboard.Services;
 using Memory.Domain;
 using Microsoft.AspNetCore.Components;
@@ -231,8 +232,7 @@ public sealed class OperationsAssessmentPanelTests
         var api = new OperationsApi();
         using var services = Services(api.Client, authentication);
         await using var renderer = Renderer(services);
-        await renderer.MountAsync<Operations>();
-        await SelectProjectAsync(renderer, Primary);
+        await renderer.MountAsync<ManagedFileAssessmentPanel>(AssessmentParameters(0));
         api.AssessmentProjects.Should().ContainSingle().Which.Should().Be(Primary);
         api.AssessmentAccounts.Should().ContainSingle().Which.Should().BeNull();
         AssertCounts(renderer, 45, 23, 17);
@@ -270,11 +270,10 @@ public sealed class OperationsAssessmentPanelTests
             : api.AssessmentProjects.Count == 1 ? Task.FromResult(Result(45, 23, 17)) : priorResponse.Task;
         using var services = Services(api.Client, authentication);
         await using var renderer = Renderer(services);
-        await renderer.MountAsync<Operations>();
-        await SelectProjectAsync(renderer, Primary);
+        await renderer.MountAsync<ManagedFileAssessmentPanel>(AssessmentParameters(0));
         AssertCounts(renderer, 45, 23, 17);
 
-        var refresh = RefreshAsync(renderer);
+        var refresh = renderer.UpdateAsync(AssessmentParameters(1));
         try
         {
             await renderer.FlushAsync();
@@ -345,8 +344,7 @@ public sealed class OperationsAssessmentPanelTests
         using var services = Services(api.Client, authentication);
         await using var renderer = Renderer(services);
 
-        await renderer.MountAsync<Operations>();
-        await SelectProjectAsync(renderer, Primary);
+        await renderer.MountAsync<ManagedFileAssessmentPanel>(AssessmentParameters(0));
 
         api.AssessmentAccounts.Should().ContainSingle().Which.Should().Be(originalAccount);
         Panel(renderer).Text.Should().Contain(DeniedText).And.NotContain("已套用").And.NotContain("99");
@@ -416,6 +414,259 @@ public sealed class OperationsAssessmentPanelTests
             path == "/api/dashboard/operations/managed-file-assessments?projectId=Team%2FOne");
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Operations_clears_the_previous_account_scope_and_ignores_old_completions(bool previousFinishesFirst, bool previousFails)
+    {
+        var previous = TestPrincipal();
+        var next = TestPrincipal();
+        var previousAccount = DashboardExportAccount.Require(previous);
+        var nextAccount = DashboardExportAccount.Require(next);
+        var awaitingAuthentication = new TaskCompletionSource<AuthenticationState>();
+        var previousRead = new TaskCompletionSource<DashboardOperationsResult>();
+        var nextRead = new TaskCompletionSource<DashboardOperationsResult>();
+        var authentication = new FixtureAuthentication(previous);
+        var api = new OperationsApi();
+        var previousOnly = "previous-account-project";
+        var nextOnly = "next-account-project";
+        DashboardOperationsResult? oldResult = null;
+        DashboardOperationsResult? newResult = null;
+        api.CompleteScopedOperations = (_, account, standard) =>
+        {
+            if (account == nextAccount)
+            {
+                newResult = standard with { KnownProjectIds = [Primary, nextOnly] };
+                return nextRead.Task;
+            }
+
+            oldResult = standard with { KnownProjectIds = [Primary, previousOnly] };
+            return api.OperationReads.Count == 3 ? previousRead.Task : Task.FromResult(oldResult);
+        };
+        using var services = Services(api.Client, authentication);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<Operations>();
+        await SelectProjectAsync(renderer, Primary);
+
+        ProjectSelector(renderer).Attribute("value").Should().Be(Primary);
+        ProjectOptions(renderer).Should().Contain(previousOnly);
+        RefreshStatusText(renderer).Should().Contain("資料快照");
+        var refresh = RefreshAsync(renderer);
+        try
+        {
+            await renderer.FlushAsync();
+            api.OperationReads.Should().Equal(
+                (ProjectContext.AllProjectIdsSentinel, previousAccount), (Primary, previousAccount), (Primary, previousAccount));
+            await renderer.Dispatcher.InvokeAsync(() => authentication.Publish(awaitingAuthentication.Task));
+            await renderer.FlushAsync();
+            AssertClearedContext();
+
+            if (previousFinishesFirst)
+            {
+                await CompletePreviousAsync();
+                AssertClearedContext();
+            }
+
+            await renderer.Dispatcher.InvokeAsync(() => awaitingAuthentication.SetResult(new(next)));
+            await renderer.FlushAsync();
+            api.OperationReads.Last().Should().Be((ProjectContext.AllProjectIdsSentinel, nextAccount));
+            AssertClearedContext();
+            newResult.Should().NotBeNull();
+            await renderer.Dispatcher.InvokeAsync(() => nextRead.SetResult(newResult!));
+            await renderer.FlushAsync();
+
+            if (!previousFinishesFirst) await CompletePreviousAsync();
+
+            ProjectSelector(renderer).Attribute("value").Should().Be(ProjectContext.AllProjectIdsSentinel);
+            ProjectOptions(renderer).Should().Contain(Primary).And.Contain(nextOnly).And.NotContain(previousOnly);
+            RefreshStatusText(renderer).Should().Contain("資料快照");
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("class"), "operations-authority-grid"));
+            renderer.Elements().Should().NotContain(element => element.Text.Contains("old account failure", StringComparison.Ordinal));
+        }
+        finally
+        {
+            await renderer.Dispatcher.InvokeAsync(() =>
+            {
+                awaitingAuthentication.TrySetCanceled();
+                previousRead.TrySetCanceled();
+                nextRead.TrySetCanceled();
+            });
+            await refresh;
+        }
+
+        void AssertClearedContext()
+        {
+            ProjectSelector(renderer).Attribute("value").Should().Be(ProjectContext.AllProjectIdsSentinel);
+            ProjectOptions(renderer).Should().NotContain(Primary).And.NotContain(previousOnly);
+            RefreshStatusText(renderer).Should().NotContain("資料快照").And.Contain("同步中");
+            renderer.Elements().Should().NotContain(element => Equals(element.Attribute("class"), "operations-authority-grid"));
+        }
+
+        async Task CompletePreviousAsync()
+        {
+            await renderer.Dispatcher.InvokeAsync(() =>
+            {
+                if (previousFails)
+                    previousRead.SetException(new HttpRequestException("old account failure", null, HttpStatusCode.ServiceUnavailable));
+                else
+                    previousRead.SetResult(oldResult!);
+            });
+            await refresh;
+            await renderer.FlushAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable, true)]
+    [InlineData(HttpStatusCode.Unauthorized, false)]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    public async Task Operations_keeps_cached_data_only_for_the_current_account_after_an_http_failure(HttpStatusCode status, bool remainsVisible)
+    {
+        var principal = TestPrincipal();
+        var account = DashboardExportAccount.Require(principal);
+        var authentication = new FixtureAuthentication(principal);
+        var api = new OperationsApi();
+        using var services = Services(api.Client, authentication);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<Operations>();
+        await SelectProjectAsync(renderer, Primary);
+
+        api.CompleteOperations = (_, _) => Task.FromException<DashboardOperationsResult>(
+            new HttpRequestException("synthetic service failure", null, status));
+        await RefreshAsync(renderer);
+
+        api.OperationReads.Should().Equal((ProjectContext.AllProjectIdsSentinel, account), (Primary, account), (Primary, account));
+        ProjectSelector(renderer).Attribute("value").Should().Be(remainsVisible ? Primary : ProjectContext.AllProjectIdsSentinel);
+        var visible = renderer.Elements().Any(element => Equals(element.Attribute("class"), "operations-authority-grid"));
+        visible.Should().Be(remainsVisible);
+        ProjectOptions(renderer).Contains(Primary, StringComparer.Ordinal).Should().Be(remainsVisible);
+        RefreshStatusText(renderer).Contains("資料快照", StringComparison.Ordinal).Should().Be(remainsVisible);
+    }
+
+    [Fact]
+    public async Task Operations_hides_the_snapshot_during_identity_confirmation_and_restores_it_for_the_same_account()
+    {
+        var principal = TestPrincipal();
+        var account = DashboardExportAccount.Require(principal);
+        var authentication = new FixtureAuthentication(principal);
+        var awaitingAuthentication = new TaskCompletionSource<AuthenticationState>();
+        var api = new OperationsApi();
+        using var services = Services(api.Client, authentication);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<Operations>();
+        await SelectProjectAsync(renderer, Primary);
+        api.CompleteOperations = (_, _) => Task.FromException<DashboardOperationsResult>(
+            new HttpRequestException("synthetic transient failure", null, HttpStatusCode.ServiceUnavailable));
+
+        try
+        {
+            await renderer.Dispatcher.InvokeAsync(() => authentication.Publish(awaitingAuthentication.Task));
+            await renderer.FlushAsync();
+            api.OperationReads.Should().HaveCount(2);
+            ProjectSelector(renderer).Attribute("value").Should().Be(ProjectContext.AllProjectIdsSentinel);
+            ProjectOptions(renderer).Should().NotContain(Primary);
+            RefreshStatusText(renderer).Should().NotContain("資料快照");
+
+            await renderer.Dispatcher.InvokeAsync(() => awaitingAuthentication.SetResult(new(principal)));
+            await renderer.FlushAsync();
+
+            api.OperationReads.Last().Should().Be((Primary, account));
+            ProjectSelector(renderer).Attribute("value").Should().Be(Primary);
+            ProjectOptions(renderer).Should().Contain(Primary);
+            RefreshStatusText(renderer).Should().Contain("資料快照");
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("class"), "operations-authority-grid"));
+        }
+        finally
+        {
+            await renderer.Dispatcher.InvokeAsync(() => awaitingAuthentication.TrySetCanceled());
+        }
+    }
+
+    [Fact]
+    public async Task Operations_keeps_named_legacy_and_stops_all_reads_after_identity_loss()
+    {
+        var authentication = new FixtureAuthentication();
+        var api = new OperationsApi();
+        using var services = Services(api.Client, authentication);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<Operations>();
+        await SelectProjectAsync(renderer, Primary);
+        api.OperationReads.Should().Equal((ProjectContext.AllProjectIdsSentinel, null), (Primary, null));
+        ProjectOptions(renderer).Should().Contain(Primary);
+
+        var anonymous = new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity()));
+        await renderer.Dispatcher.InvokeAsync(() => authentication.Publish(Task.FromResult(anonymous)));
+        await renderer.FlushAsync();
+        await RefreshAsync(renderer);
+        api.OperationReads.Should().HaveCount(2);
+        ProjectSelector(renderer).Attribute("value").Should().Be(ProjectContext.AllProjectIdsSentinel);
+        ProjectOptions(renderer).Should().NotContain(Primary);
+        RefreshStatusText(renderer).Should().NotContain("資料快照");
+        renderer.Elements().Should().Contain(element => element.Text.Contains("沒有檢視營運資料的權限。", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Operations_discards_a_response_if_the_provider_changed_without_notification()
+    {
+        var principal = TestPrincipal();
+        var account = DashboardExportAccount.Require(principal);
+        var authentication = new FixtureAuthentication(principal);
+        var api = new OperationsApi();
+        using var services = Services(api.Client, authentication);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<Operations>();
+        await SelectProjectAsync(renderer, Primary);
+        api.CompleteOperations = (_, standard) =>
+        {
+            authentication.Set(TestPrincipal());
+            return Task.FromResult(standard);
+        };
+
+        await RefreshAsync(renderer);
+
+        api.OperationReads.Should().Equal((ProjectContext.AllProjectIdsSentinel, account), (Primary, account), (Primary, account));
+        ProjectSelector(renderer).Attribute("value").Should().Be(ProjectContext.AllProjectIdsSentinel);
+        ProjectOptions(renderer).Should().NotContain(Primary);
+        RefreshStatusText(renderer).Should().NotContain("資料快照");
+        renderer.Elements().Should().NotContain(element => Equals(element.Attribute("class"), "operations-authority-grid"));
+    }
+
+    [Theory]
+    [InlineData(null, "/api/dashboard/operations")]
+    [InlineData(ProjectContext.AllProjectIdsSentinel, "/api/dashboard/operations")]
+    [InlineData("Team/One & Two", "/api/dashboard/operations?projectId=Team%2FOne%20%26%20Two")]
+    public async Task Typed_operations_client_preserves_project_scope_and_delegates_without_ambient_http(string? projectId, string path)
+    {
+        var payload = await new FakeContextHubApiClient().GetOperationsAsync(projectId, CancellationToken.None);
+        var account = DashboardExportAccount.Require(TestPrincipal());
+        using var transport = new AssessmentHandler(HttpStatusCode.OK, JsonSerializer.Serialize(payload));
+        using var delegation = new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = transport };
+        using var http = new HttpClient(delegation) { BaseAddress = new("https://context-hub.example.test/") };
+
+        var client = new ContextHubApiClient(http);
+        var delegated = await client.GetOperationsAsync(projectId, account, CancellationToken.None);
+        var legacy = await client.GetOperationsAsync(projectId, CancellationToken.None);
+
+        delegated.Should().BeEquivalentTo(payload);
+        legacy.Should().BeEquivalentTo(payload);
+        transport.Paths.Should().Equal(path, path);
+        transport.ActorHeaders.Should().Equal((account.TenantId.ToString("D"), account.UserId.ToString("D")), (null, null));
+    }
+
+    private static ParameterView AssessmentParameters(int refreshVersion)
+        => ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(ManagedFileAssessmentPanel.ProjectId)] = Primary,
+            [nameof(ManagedFileAssessmentPanel.RefreshVersion)] = refreshVersion
+        });
+
+    private static IEnumerable<string?> ProjectOptions(WorkItemEditorTestRenderer renderer)
+        => renderer.Elements().Where(element => element.Tag == "option").Select(option => option.Attribute("value") as string);
+
+    private static string RefreshStatusText(WorkItemEditorTestRenderer renderer)
+        => renderer.Elements().Single(element => Equals(element.Attribute("class"), "refresh-status-primary-copy")).Text;
     private static ManagedFileAssessmentMonitorResult Result(long applied, long unavailable, long unsupported)
         => new(EndUtc.AddHours(-24), EndUtc, applied, unavailable, unsupported);
 
@@ -510,6 +761,8 @@ public sealed class OperationsAssessmentPanelTests
         public Func<DashboardOperationsResult, DashboardOperationsResult> ProjectOperations { get; set; } = result => result;
         public Func<string?, DashboardOperationsResult, Task<DashboardOperationsResult>> CompleteOperations { get; set; }
             = (_, result) => Task.FromResult(result);
+        public Func<string?, DashboardExportAccount?, DashboardOperationsResult, Task<DashboardOperationsResult>>? CompleteScopedOperations { get; set; }
+        public List<(string? Project, DashboardExportAccount? Account)> OperationReads { get; } = [];
         public List<string> AssessmentProjects { get; } = [];
         public List<DashboardExportAccount?> AssessmentAccounts { get; } = [];
         public Func<string, DashboardExportAccount?, CancellationToken, Task<ManagedFileAssessmentMonitorResult>>? ReadScoped { get; set; }
@@ -520,17 +773,22 @@ public sealed class OperationsAssessmentPanelTests
             Client = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
             ((FileMetadataReadTests.FileReadApiProxy)(object)Client).Handler = (name, args) => name switch
             {
-                nameof(IContextHubApiClient.GetOperationsAsync) => ReadOperationsAsync((string?)args[0], (CancellationToken)args[1]!),
+                nameof(IContextHubApiClient.GetOperationsAsync) => ReadOperationsAsync((string?)args[0],
+                    args.Length == 3 ? (DashboardExportAccount?)args[1] : null, (CancellationToken)args[^1]!),
                 nameof(IContextHubApiClient.GetManagedFileAssessmentMonitorAsync) => ReadAssessmentsAsync((string)args[0]!,
                     args.Length == 3 ? (DashboardExportAccount?)args[1] : null, (CancellationToken)args[^1]!),
                 _ => throw new InvalidOperationException($"Unexpected Operations client method {name}.")
             };
         }
 
-        private async Task<DashboardOperationsResult> ReadOperationsAsync(string? project, CancellationToken cancellationToken)
+        private async Task<DashboardOperationsResult> ReadOperationsAsync(string? project, DashboardExportAccount? account, CancellationToken cancellationToken)
         {
+            OperationReads.Add((project, account));
             var result = await _fallback.GetOperationsAsync(project, cancellationToken);
-            return await CompleteOperations(project, ProjectOperations(result with { KnownProjectIds = [Primary, Secondary] }));
+            var snapshot = ProjectOperations(result with { KnownProjectIds = [Primary, Secondary] });
+            return CompleteScopedOperations is { } read
+                ? await read(project, account, snapshot)
+                : await CompleteOperations(project, snapshot);
         }
 
         private Task<ManagedFileAssessmentMonitorResult> ReadAssessmentsAsync(string project, DashboardExportAccount? account,

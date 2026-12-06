@@ -21,6 +21,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<DashboardGraphRefreshStatus?> GetGraphRefreshStatusAsync(CancellationToken cancellationToken)
         => Task.FromResult<DashboardGraphRefreshStatus?>(null);
     Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, CancellationToken cancellationToken);
+    Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<ManagedFileUsageResult?> GetManagedFileUsageAsync(string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<ManagedFileUsageResult?>(null);
     Task<ManagedFileAssessmentMonitorResult> GetManagedFileAssessmentMonitorAsync(string projectId, CancellationToken cancellationToken);
@@ -429,12 +430,21 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     public Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, CancellationToken cancellationToken)
+        => ReadOperationsAsync(projectId, null, cancellationToken);
+
+    public Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return ReadOperationsAsync(projectId, account, cancellationToken);
+    }
+
+    private Task<DashboardOperationsResult> ReadOperationsAsync(string? projectId, DashboardExportAccount? account, CancellationToken cancellationToken)
     {
         var query = string.IsNullOrWhiteSpace(projectId) ||
                     string.Equals(projectId, ProjectContext.AllProjectIdsSentinel, StringComparison.OrdinalIgnoreCase)
             ? string.Empty
             : $"?projectId={Uri.EscapeDataString(projectId)}";
-        return GetRequiredAsync<DashboardOperationsResult>($"/api/dashboard/operations{query}", cancellationToken);
+        return GetRequiredAsync<DashboardOperationsResult>($"/api/dashboard/operations{query}", cancellationToken, FailureStatus.Direct, account);
     }
 
     public async Task<ManagedFileUsageResult?> GetManagedFileUsageAsync(string projectId, DashboardExportAccount account,
