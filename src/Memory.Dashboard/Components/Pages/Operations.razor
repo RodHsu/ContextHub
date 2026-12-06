@@ -22,7 +22,7 @@
     <ChildContent>
         <DashboardScopeBar ProjectId="@_projectId"
                            ProjectIdChanged="ChangeProjectAsync"
-                           ProjectIds="@(_operations?.KnownProjectIds ?? [])"
+                           ProjectIds="@_knownProjectIds"
                            SearchText="@_searchText"
                            SearchTextChanged="ChangeSearch"
                            Disabled="@_loading" />
@@ -211,6 +211,7 @@
 @code {
     private readonly CancellationTokenSource _cts = new();
     private DashboardOperationsResult? _operations;
+    private IReadOnlyList<string> _knownProjectIds = [];
     private string _projectId = ProjectContext.AllProjectIdsSentinel;
     private string _searchText = string.Empty;
     private bool _loading;
@@ -222,6 +223,12 @@
 
     private async Task ChangeProjectAsync(string projectId)
     {
+        if (!ProjectContext.Matches(_projectId, projectId))
+        {
+            _operations = null;
+            _loadError = null;
+            _lastUpdatedAt = null;
+        }
         _projectId = projectId;
         await LoadAsync();
     }
@@ -234,25 +241,33 @@
 
     private async Task LoadAsync()
     {
-        _refreshVersion++;
+        var requestVersion = ++_refreshVersion;
+        var cancellationToken = _cts.Token;
         _loading = true;
         try
         {
-            _operations = await ApiClient.GetOperationsAsync(_projectId, _cts.Token);
+            var operations = await ApiClient.GetOperationsAsync(_projectId, cancellationToken);
+            if (!IsCurrentRequest()) return;
+
+            _operations = operations;
+            _knownProjectIds = operations.KnownProjectIds;
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _loadError = null;
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError("營運中心", ex, _operations is not null);
+            if (IsCurrentRequest())
+                _loadError = DashboardUiErrorFormatter.BuildLoadError("營運中心", ex, _operations is not null);
         }
         finally
         {
-            _loading = false;
+            if (IsCurrentRequest()) _loading = false;
         }
+
+        bool IsCurrentRequest() => requestVersion == _refreshVersion && !cancellationToken.IsCancellationRequested;
     }
 
     private IReadOnlyList<DashboardProjectionStateResult> FilteredProjections()
