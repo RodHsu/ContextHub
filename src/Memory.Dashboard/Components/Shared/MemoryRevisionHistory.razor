@@ -22,13 +22,16 @@
                 <div class="stack-item-title">v@revision.Version / @ChangedByText(revision.ChangedBy)</div>
                 <div class="stack-item-copy memory-revision-summary">@revision.Title - @revision.Summary</div>
                 <div class="stack-item-meta"><ClientLocalTime Value="revision.CreatedAt" /></div>
-                <button class="ghost-button" type="button" disabled="@_busy"
-                        aria-label="@($"讀取版本 {revision.Version}：{revision.Title}")"
-                        @onclick="() => OpenAsync(revision.Id)">讀取內容</button>
+                @if (EnableReads)
+                {
+                    <button class="ghost-button" type="button" disabled="@_busy"
+                            aria-label="@($"讀取版本 {revision.Version}：{revision.Title}")"
+                            @onclick="() => OpenAsync(revision.Id)">讀取內容</button>
+                }
             </article>
         }
     </div>
-    @if (PageNumber > 1 || HasNext)
+    @if (EnableReads && (PageNumber > 1 || HasNext))
     {
         <div class="section-heading-row" aria-label="版本紀錄分頁">
             <button class="ghost-button" type="button" disabled="@(_busy || PageNumber <= 1)"
@@ -59,6 +62,7 @@
     private string? _message;
 
     [Parameter, EditorRequired] public MemoryDetailsResult Details { get; set; } = default!;
+    [Parameter] public bool EnableReads { get; set; } = true;
 
     private IEnumerable<MemoryRevisionResult> Revisions => _page?.Items ?? Details.Revisions.Take(PageSize);
     private int PageNumber => _page?.Page ?? 1;

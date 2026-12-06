@@ -1,6 +1,8 @@
 @page "/memories"
+@implements IDisposable
 @inject IContextHubApiClient ApiClient
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
+@inject AuthenticationStateProvider Authentication
 @inject IJSRuntime JsRuntime
 
 <PageTitle>Context Hub | 記憶資料</PageTitle>
@@ -13,6 +15,12 @@
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt"
                            IsRefreshing="_loading" />
         </div>
+        @if (_deepLinkMode)
+        {
+            <a class="ghost-button button-link" href="/memories">回到記憶清單</a>
+        }
+        else
+        {
         <div class="page-actions-secondary">
             <InfoPopover Label="顯示查詢模式說明" Title="查詢模式">
                 <p><code>目前專案</code> 只查目前 <code>ProjectId</code>。</p>
@@ -32,9 +40,12 @@
         <div class="page-actions-primary">
             <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">查詢</button>
         </div>
+        }
     </Actions>
     <ChildContent>
 
+    @if (!_deepLinkMode)
+    {
     <section class="panel filter-panel filter-panel-stacked memories-filter-panel">
         <div class="filter-panel-heading">
             <div>
@@ -134,8 +145,9 @@
             </div>
         </details>
     </section>
+    }
 
-    @if (_page is null)
+    @if (!_deepLinkMode && _page is null)
     {
         <div class="split-layout">
         <section class="panel skeleton-panel">
@@ -161,10 +173,12 @@
     }
     else
     {
-        <div class="split-layout memories-workspace-layout">
+        <div class="@(_deepLinkMode ? null : "split-layout memories-workspace-layout")">
+        @if (!_deepLinkMode && _page is { } page)
+        {
         <section class="panel memories-list-panel">
-            <div class="panel-title">記憶條目 (@DashboardFormatting.Integer(_page.TotalCount))</div>
-            @if (_page.TotalCount == 0 && _checkpointStaging.Count > 0)
+            <div class="panel-title">記憶條目 (@DashboardFormatting.Integer(page.TotalCount))</div>
+            @if (page.TotalCount == 0 && _checkpointStaging.Count > 0)
             {
                 <div class="empty-inline">
                     <div class="empty-inline-title">正式 memory 查不到，但有 checkpoint staging</div>
@@ -212,7 +226,7 @@
                         </tr>
                     </thead>
                     <tbody>
-                        @foreach (var item in _page.Items)
+                        @foreach (var item in page.Items)
                         {
                             <tr class="@SelectedClass(item.Id)" @onclick="@(() => SelectAsync(item.Id))">
                                 <td>
@@ -246,15 +260,23 @@
                 </table>
             </div>
         </section>
+        }
 
         <section class="panel detail-panel memories-detail-panel">
-            <div class="panel-title">細節</div>
+            <div class="panel-title">@(_deepLinkMode ? _selected?.Document.Title ?? "記憶資料細節" : "細節")</div>
             <div class="panel-scroll-body detail-scroll-shell memory-detail-shell">
                 <MemoryEditorPanel Document="@(_loadedScope && _queryMode != MemoryQueryMode.SummaryOnly ? _selected?.Document : null)"
                                    Committed="RefreshEditedMemoryAsync" />
                 @if (_selected is null)
                 {
-                    <div class="empty-inline">點選左側記憶條目後顯示版本紀錄、內容片段與向量。</div>
+                    @if (_deepLinkMode)
+                    {
+                        <div class="empty-inline" role="status">@(_loading ? "正在讀取記憶資料。" : "無法開啟指定的記憶資料。")</div>
+                    }
+                    else
+                    {
+                        <div class="empty-inline">點選左側記憶條目後顯示版本紀錄、內容片段與向量。</div>
+                    }
                 }
                 else
                 {
@@ -315,7 +337,7 @@
                             <pre class="detail-reader-body memory-detail-content-block">@_selected.Document.Content</pre>
                         </section>
 
-                        <MemoryRevisionHistory @key="_selected" Details="_selected" />
+                        <MemoryRevisionHistory @key="_selected" Details="_selected" EnableReads="@(!_deepLinkMode)" />
                         @if (TagSource is { } tagSource)
                         {
                             <MemoryCanonicalTagPanel @key="tagSource" Source="tagSource" Recovery="_tagRecovery"
@@ -399,6 +421,9 @@
 </PageViewport>
 
 @code {
+    [Parameter, SupplyParameterFromQuery(Name = "projectId")] public string? LinkProjectId { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "memoryId")] public string? LinkMemoryId { get; set; }
+
     private string? _query;
     private string? _projectIdInput;
     private string? _selectedProjectId;
@@ -416,6 +441,8 @@
     private long _selectionRequest;
     private long _scopeGeneration;
     private bool _loadedScope;
+    private bool _deepLinkMode;
+    private (string? ProjectId, string? MemoryId)? _appliedLink;
     private IReadOnlyList<ConversationCheckpointSearchResult> _checkpointStaging = [];
     private bool _loading;
     private DateTimeOffset? _lastUpdatedAt;
@@ -433,16 +460,102 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _deepLinkMode = LinkProjectId is not null || LinkMemoryId is not null;
+        _loading = _deepLinkMode;
+        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
         var snapshot = await RuntimeSettingsAccessor.GetCurrentAsync(CancellationToken.None);
         _currentProjectId = DashboardProjectSelection.ResolveCurrentProjectId(snapshot.Behavior.DefaultProjectId);
         _queryMode = snapshot.Behavior.DefaultQueryMode;
         _useSummaryLayer = snapshot.Behavior.DefaultUseSummaryLayer;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var link = (ProjectId: LinkProjectId, MemoryId: LinkMemoryId);
+        if (_appliedLink == link) return;
+        _appliedLink = link;
+        _deepLinkMode = link.ProjectId is not null || link.MemoryId is not null;
+        InvalidateSelection();
+        _page = null;
+        _loading = false;
+        _lastUpdatedAt = null;
+        ClearMessage();
+
+        if (_deepLinkMode)
+        {
+            await OpenDeepLinkAsync(link.ProjectId, link.MemoryId);
+            return;
+        }
+
+        var scope = _scopeGeneration;
         await LoadProjectSuggestionsAsync(null);
-        await LoadAsync();
+        if (scope == _scopeGeneration) await LoadAsync();
+    }
+
+    internal static string DetailsHref(string projectId, Guid memoryId)
+        => QueryHelpers.AddQueryString("/memories", new Dictionary<string, string?>
+        {
+            ["projectId"] = projectId,
+            ["memoryId"] = memoryId.ToString("D")
+        });
+
+    private async Task OpenDeepLinkAsync(string? projectId, string? memoryId)
+    {
+        if (string.IsNullOrWhiteSpace(projectId) || projectId != projectId.Trim() ||
+            projectId.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal) ||
+            projectId.Any(char.IsControl) || !Guid.TryParseExact(memoryId, "D", out var id) || id == Guid.Empty)
+            return;
+
+        var request = _selectionRequest;
+        _loading = true;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(Authentication);
+            if (request != _selectionRequest) return;
+
+            var details = await ApiClient.GetMemoryDetailsAsync(id, account, CancellationToken.None);
+            if (request != _selectionRequest || details?.Document is not { } document || document.Id != id ||
+                !ProjectContext.Matches(projectId, document.ProjectId))
+                return;
+
+            await account.EnsureCurrentAsync(Authentication);
+            if (request != _selectionRequest) return;
+            _selected = details;
+            _lastUpdatedAt = DateTimeOffset.UtcNow;
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or HttpRequestException or InvalidOperationException or
+            System.Text.Json.JsonException or OperationCanceledException)
+        {
+            // An unavailable or out-of-scope item has the same display state.
+        }
+        finally
+        {
+            if (request == _selectionRequest) _loading = false;
+        }
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
+    {
+        _ = InvokeAsync(() =>
+        {
+            if (!_deepLinkMode) return;
+            InvalidateSelection();
+            _loading = false;
+            _lastUpdatedAt = null;
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        InvalidateSelection();
     }
 
     private async Task LoadAsync()
     {
+        if (_deepLinkMode) return;
+
         var previousSelection = _selected?.Document.Id;
         var minimumSelection = ++_selectionRequest;
         var scope = _scopeGeneration;
@@ -487,12 +600,14 @@
         }
         finally
         {
-            _loading = false;
+            if (!_deepLinkMode) _loading = false;
         }
     }
 
     private async Task SelectAsync(Guid id)
     {
+        if (_deepLinkMode) return;
+
         var request = ++_selectionRequest;
         _selected = null;
         var project = _page?.Items.FirstOrDefault(item => item.Id == id)?.ProjectId;
@@ -577,6 +692,8 @@
 
     private async Task RefreshSharedSummaryAsync()
     {
+        if (_deepLinkMode) return;
+
         _loading = true;
         await InvokeAsync(StateHasChanged);
         try
@@ -595,7 +712,7 @@
         }
         finally
         {
-            _loading = false;
+            if (!_deepLinkMode) _loading = false;
         }
     }
 
@@ -651,7 +768,10 @@
 
     private async Task LoadProjectSuggestionsAsync(string? query)
     {
-        _projectSuggestions = await ApiClient.GetMemoryProjectsAsync(query, 8, CancellationToken.None);
+        if (_deepLinkMode) return;
+
+        var suggestions = await ApiClient.GetMemoryProjectsAsync(query, 8, CancellationToken.None);
+        if (!_deepLinkMode) _projectSuggestions = suggestions;
     }
 
     private void CaptureProjectShortcutState()
