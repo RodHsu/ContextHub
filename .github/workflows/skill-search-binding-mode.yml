@@ -12,15 +12,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: f726ec1a0a0973ae505ad57790158e185e4e163f
+          ref: d195c530fdc912ba7ec7dc40c17934fa7a8dcbfc
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm the exact source and runtime
         run: |
-          test "$(git rev-parse HEAD)" = f726ec1a0a0973ae505ad57790158e185e4e163f
-          test "$(git rev-parse HEAD^{tree})" = 79fb7d75af24c7671b428cb0cc0cacc79f29da41
+          test "$(git rev-parse HEAD)" = d195c530fdc912ba7ec7dc40c17934fa7a8dcbfc
+          test "$(git rev-parse HEAD^{tree})" = 2e06eea5483b4f2481db2750e95ff8d99aa0e0d5
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
