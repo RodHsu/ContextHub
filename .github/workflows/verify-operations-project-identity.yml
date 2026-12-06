@@ -1,0 +1,53 @@
+name: Verify Operations project identity
+on:
+  push:
+    branches: [dev-verify-operations-project-identity-20261206]
+permissions:
+  contents: read
+jobs:
+  skill-authorization:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 515299b070dd61eb610ff955bc5b46de26d7e0b2
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Validate exact source and prerequisites
+        run: |
+          test "$(git rev-parse HEAD)" = 515299b070dd61eb610ff955bc5b46de26d7e0b2
+          test "$(git rev-parse 'HEAD^{tree}')" = cf6ae9621f71c7e8d7bfd3a9e2e71ad90aba51d4
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify full HTTP contract suite
+        run: dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --logger 'trx;LogFileName=api.trx' --results-directory test-results
+      - name: Verify projection scheduler, recovery and batch on PostgreSQL
+        run: dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter 'FullyQualifiedName~PlatformProjectionSchedulerTests|FullyQualifiedName~PlatformProjectionRecoveryTests|FullyQualifiedName~PlatformProjectionBatchQueryTests' --logger 'trx;LogFileName=projection-integration.trx' --results-directory test-results
+      - name: Require that the new PostgreSQL regression actually passed
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          root = ET.parse('test-results/projection-integration.trx')
+          cases = root.findall('.//{*}UnitTestResult')
+          new_case = 'Scheduled_pass_dispatches_equivalent_project_spellings_once_per_tenant'
+          matches = [case for case in cases if new_case in case.get('testName', '')]
+          assert len(matches) == 1 and matches[0].get('outcome') == 'Passed'
+          root = ET.parse('test-results/projection-integration.trx')
+          cases = root.findall('.//{*}UnitTestResult')
+          assert cases and all(case.get('outcome') == 'Passed' for case in cases)
+          PY
+      - name: Check formatting for the full solution
+        if: always()
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-operations-project-identity-linux
+          path: test-results/*.trx
+          if-no-files-found: warn
+          retention-days: 3
