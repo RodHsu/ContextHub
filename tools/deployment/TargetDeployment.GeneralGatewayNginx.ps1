@@ -127,14 +127,26 @@ function Get-GatewayNginxDiskRoute {
     return $disk
 }
 
-function Assert-GatewayNginxReady {
-    param($Edge, $Route)
+function Test-GatewayNginxReady {
+    param($Edge, $Route, $PreviousRoute)
     $response = Invoke-GatewayNginxGet $Edge "http://127.0.0.1:$($Edge.ProbePort)/ready" -ResponseHeaders
     $generation = [regex]::Match($response, '(?im)^X-ContextHub-Generation: ([0-9a-f]{32})\r?$').Groups[1].Value
     $upstream = [regex]::Match($response, '(?im)^X-ContextHub-Upstream: ([0-9.:]+)\r?$').Groups[1].Value
-    if ($generation -cne $Route.Generation -or $upstream -cne "$($Route.Address):$($Edge.BackendPort)") {
-        throw 'Nginx did not reach the expected General Gateway slot.'
+    if ($generation -ceq $Route.Generation -and $upstream -ceq "$($Route.Address):$($Edge.BackendPort)") {
+        return $true
     }
+    if ($null -ne $PreviousRoute -and $generation -ceq $PreviousRoute.Generation -and
+        $upstream -ceq "$($PreviousRoute.Address):$($Edge.BackendPort)" -and
+        [regex]::Matches($response, '(?im)^X-ContextHub-Generation:').Count -eq 1 -and
+        [regex]::Matches($response, '(?im)^X-ContextHub-Upstream:').Count -eq 1) {
+        return $false
+    }
+    throw 'Nginx did not reach the expected General Gateway slot.'
+}
+
+function Assert-GatewayNginxReady {
+    param($Edge, $Route)
+    [void](Test-GatewayNginxReady -Edge $Edge -Route $Route)
 }
 
 function Get-GatewayNginxOAuthIdentity {
@@ -344,6 +356,7 @@ function Invoke-GatewayNginxSwitch {
     }
     [void](Invoke-GatewayNginxDocker @('exec', $Edge.ContainerId, 'nginx', '-t'))
     [void](Invoke-GatewayNginxDocker @('exec', $Edge.ContainerId, 'nginx', '-s', 'reload'))
+    $previousRoute = if ($diskAgrees) { $active }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         $current = $null
@@ -351,9 +364,10 @@ function Invoke-GatewayNginxSwitch {
         catch {
             if ($_.Exception.Message -cne 'General Gateway Nginx command failed.') { throw }
         }
+        # The separate readiness probe can still see the previous worker during reload.
         if ($null -ne $current -and $current.Slot -ceq $route.Slot -and
-            $current.Generation -ceq $route.Generation -and $current.Address -ceq $route.Address) {
-            Assert-GatewayNginxReady $Edge $current
+            $current.Generation -ceq $route.Generation -and $current.Address -ceq $route.Address -and
+            (Test-GatewayNginxReady -Edge $Edge -Route $current -PreviousRoute $previousRoute)) {
             return
         }
         Start-Sleep -Milliseconds 200
