@@ -1,13 +1,20 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
+using System.Security.Claims;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Services;
+using Memory.Dashboard.Components.Pages;
 using Memory.Dashboard.Components.Shared;
+using Memory.Domain;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
 
 namespace Memory.DashboardTests;
 
@@ -199,18 +206,255 @@ public sealed class CanonicalTagQualityTests
     private static async Task<string> RenderAsync(HttpStatusCode status, IReadOnlyList<CanonicalTagQualityWindow>? rows)
     {
         using var http = new HttpClient(new QualityHandler(status, rows)) { BaseAddress = new Uri("https://context-hub.example.test") };
-        using var services = new ServiceCollection().AddLogging()
-            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http)).BuildServiceProvider();
+        using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        var client = new ContextHubApiClient(http);
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         return await renderer.Dispatcher.InvokeAsync(async () =>
         {
             var output = await renderer.RenderComponentAsync<CanonicalTagQualityPanel>(ParameterView.FromDictionary(
-                new Dictionary<string, object?> { [nameof(CanonicalTagQualityPanel.ProjectId)] = "p" }));
+                new Dictionary<string, object?>
+                {
+                    [nameof(CanonicalTagQualityPanel.ProjectId)] = "p",
+                    [nameof(CanonicalTagQualityPanel.ReadQualityAsync)] =
+                        (Func<int, CancellationToken, Task<IReadOnlyList<CanonicalTagQualityWindow>?>>)((days, token) =>
+                            client.GetCanonicalTagQualityAsync("p", days, token))
+                }));
             return output.ToHtmlString();
         });
     }
 
     private static CanonicalTagQualityWindow Row(int days = 7) => new(Guid.Parse("b132049f-91a9-4d5f-bc66-05563d34ca95"), days, 20, 0, 10, 0, 0, .5m, 0, 0, .5m, [], true);
+
+    [Theory]
+    [InlineData(7)]
+    [InlineData(30)]
+    [InlineData(90)]
+    public async Task Quality_get_sends_the_current_account_without_an_ambient_http_context(int days)
+    {
+        var account = new SkillCanonicalTagPanelTests.TagAuthenticationState().Account;
+        using var transport = new WorkspaceQualityTransport(_ => Task.FromResult(Json([Row(days)])));
+        using var http = QualityClient(transport);
+
+        var result = await new ContextHubApiClient(http).GetBoundCanonicalTagQualityAsync("Team/One", days, account, CancellationToken.None);
+
+        result.Should().ContainSingle().Which.Days.Should().Be(days);
+        var sent = transport.Requests.Should().ContainSingle().Subject;
+        sent.Uri.OriginalString.Should().Contain("/api/canonical-tags/Team%2FOne/quality");
+        sent.Uri.Query.Should().Contain($"days={days}").And.Contain("minimumSamples=20");
+        sent.Tenant.Should().Be(account.TenantId.ToString("D"));
+        sent.User.Should().Be(account.UserId.ToString("D"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Workspace_preserves_quality_rows_on_revalidation_of_the_same_account(bool legacy)
+    {
+        await using var fixture = new WorkspaceQualityFixture(
+            _ => Task.FromResult(Json([Row(30) with { CanonicalName = "visible quality row" }])), legacy);
+
+        await fixture.MountAsync();
+        fixture.HasText("visible quality row").Should().BeTrue();
+        await fixture.Renderer.Dispatcher.InvokeAsync(fixture.Authentication.Revalidate);
+        await fixture.Renderer.FlushAsync();
+        fixture.HasText("visible quality row").Should().BeTrue();
+
+        var sent = fixture.Transport.Requests.Should().ContainSingle().Subject;
+        sent.Uri.AbsolutePath.Should().Be("/api/canonical-tags/quality-one/quality");
+        sent.Tenant.Should().Be(fixture.Authentication.Account?.TenantId.ToString("D"));
+        sent.User.Should().Be(fixture.Authentication.Account?.UserId.ToString("D"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Workspace_discards_late_quality_rows_after_account_or_project_change(bool changeAccount)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstRead = true;
+        await using var fixture = new WorkspaceQualityFixture(_ =>
+        {
+            if (!firstRead) return Task.FromResult(Json([Row(30) with { CanonicalName = "current quality row" }]));
+            firstRead = false;
+            started.SetResult();
+            return pending.Task;
+        });
+        var previous = fixture.Authentication.Account!;
+        var initial = fixture.MountAsync();
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (changeAccount)
+            {
+                await fixture.Renderer.Dispatcher.InvokeAsync(fixture.Authentication.ChangeAccount);
+                await fixture.Renderer.FlushAsync();
+                fixture.Transport.Requests.Should().ContainSingle().Which.Token.IsCancellationRequested.Should().BeTrue();
+                pending.SetResult(Json([Row(30) with { CanonicalName = "previous private quality row" }]));
+                await initial.WaitAsync(TimeSpan.FromSeconds(5));
+                fixture.HasText("previous private quality row").Should().BeFalse();
+                await fixture.ReloadAsync();
+            }
+            else
+            {
+                var switched = fixture.SelectSecondProjectAsync();
+                await switched.WaitAsync(TimeSpan.FromSeconds(5));
+                await fixture.Renderer.FlushAsync();
+                fixture.Transport.Requests[0].Token.IsCancellationRequested.Should().BeTrue();
+                pending.SetResult(Json([Row(30) with { CanonicalName = "previous private quality row" }]));
+                await initial.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+
+            fixture.HasText("current quality row").Should().BeTrue();
+            fixture.HasText("previous private quality row").Should().BeFalse();
+            fixture.Transport.Requests.Select(call => call.User).Should().Equal(
+                previous.UserId.ToString("D"), fixture.Authentication.Account!.UserId.ToString("D"));
+            fixture.Transport.Requests.Select(call => call.Uri.AbsolutePath).Should().Equal(
+                "/api/canonical-tags/quality-one/quality",
+                changeAccount ? "/api/canonical-tags/quality-one/quality" : "/api/canonical-tags/quality-two/quality");
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+        }
+    }
+
+    private static HttpResponseMessage Json(IReadOnlyList<CanonicalTagQualityWindow> rows)
+        => new(HttpStatusCode.OK) { Content = JsonContent.Create(rows) };
+
+    private static HttpClient QualityClient(HttpMessageHandler transport)
+        => new(new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = transport })
+        {
+            BaseAddress = new Uri("https://context-hub.example.test")
+        };
+
+    private sealed class WorkspaceQualityTransport(Func<Uri, Task<HttpResponseMessage>> read) : HttpMessageHandler
+    {
+        public List<(Uri Uri, string? Tenant, string? User, CancellationToken Token)> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            var tenant = request.Headers.TryGetValues("X-ContextHub-Act-As-TenantId", out var tenants) ? tenants.Single() : null;
+            var user = request.Headers.TryGetValues("X-ContextHub-Act-As-UserId", out var users) ? users.Single() : null;
+            Requests.Add((uri, tenant, user, cancellationToken));
+            return read(uri);
+        }
+    }
+
+    private sealed class WorkspaceQualityAuthentication(bool legacy) : AuthenticationStateProvider
+    {
+        private readonly Guid tenant = Guid.NewGuid();
+        private Guid user = Guid.NewGuid();
+        public DashboardExportAccount? Account => legacy ? null : DashboardExportAccount.Require(Principal());
+
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+            => Task.FromResult(new AuthenticationState(Principal()));
+
+        public void Revalidate() => NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+
+        public void ChangeAccount()
+        {
+            user = Guid.NewGuid();
+            Revalidate();
+        }
+
+        private ClaimsPrincipal Principal()
+            => new(new ClaimsIdentity(legacy
+                ? [new(ClaimTypes.Name, "LegacyOwner"), new(ClaimTypes.Role, TenantUserRole.Owner.ToString())]
+                : [new("contexthub:tenant_id", tenant.ToString("D")), new("contexthub:user_id", user.ToString("D"))], "Cookies"));
+    }
+
+    private sealed class WorkspaceQualityFixture : IAsyncDisposable
+    {
+        private readonly ServiceProvider services;
+        private readonly HttpClient http;
+        private readonly QualityWorkspaceActivator activator;
+        public WorkspaceQualityTransport Transport { get; }
+        public WorkspaceQualityAuthentication Authentication { get; }
+        public WorkItemEditorTestRenderer Renderer { get; }
+
+        public WorkspaceQualityFixture(Func<Uri, Task<HttpResponseMessage>> read, bool legacy = false)
+        {
+            Transport = new WorkspaceQualityTransport(read);
+            Authentication = new WorkspaceQualityAuthentication(legacy);
+            http = QualityClient(Transport);
+            var client = new ContextHubApiClient(http);
+            var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+            ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
+            {
+                nameof(IContextHubApiClient.GetCanonicalTagQualityAsync) =>
+                    client.GetCanonicalTagQualityAsync((string)args[0]!, (int)args[1]!, (CancellationToken)args[2]!),
+                nameof(IContextHubApiClient.GetBoundCanonicalTagQualityAsync) =>
+                    client.GetBoundCanonicalTagQualityAsync((string)args[0]!, (int)args[1]!,
+                        (DashboardExportAccount)args[2]!, (CancellationToken)args[3]!),
+                nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) =>
+                    Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([new(Information("quality-one"), 1), new(Information("quality-two"), 2)]),
+                nameof(IContextHubApiClient.GetProjectInformationAsync) =>
+                    Task.FromResult<ProjectInformationResult?>(Information((string)args[0]!)),
+                nameof(IContextHubApiClient.GetProjectChildrenAsync) =>
+                    Task.FromResult(new ProjectHierarchyResult((string)args[0]!, [], DateTimeOffset.UnixEpoch)),
+                _ => throw new InvalidOperationException(method)
+            };
+            services = new ServiceCollection().AddLogging()
+                .AddSingleton(api)
+                .AddSingleton<IJSRuntime, TagSplitInputFileJavaScript>()
+                .AddSingleton<NavigationManager, QualityWorkspaceNavigation>()
+                .AddSingleton<AuthenticationStateProvider>(Authentication)
+                .AddSingleton<QualityWorkspaceActivator>()
+                .AddSingleton<IComponentActivator>(provider => provider.GetRequiredService<QualityWorkspaceActivator>())
+                .BuildServiceProvider();
+            activator = services.GetRequiredService<QualityWorkspaceActivator>();
+            Renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        }
+
+        public Task MountAsync() => Renderer.MountAsync<ProjectInformation>();
+
+        public bool HasText(string value) => Renderer.Elements().Any(element => element.Text.Contains(value, StringComparison.Ordinal));
+
+        public Task ReloadAsync() => Renderer.DispatchAsync(
+            Renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "重新載入"),
+            "onclick", new MouseEventArgs());
+
+        public Task SelectSecondProjectAsync() => Renderer.Dispatcher.InvokeAsync(() =>
+        {
+            var workspace = activator.Workspace!;
+            workspace.ProjectIdQuery = "quality-two";
+            var update = typeof(ProjectInformation).GetMethod("OnParametersSetAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var callback = EventCallback.Factory.Create(workspace, () => (Task)update.Invoke(workspace, null)!);
+            return callback.InvokeAsync();
+        });
+
+        private static ProjectInformationResult Information(string project)
+            => new(Guid.Empty, project, project, string.Empty, DateTimeOffset.UnixEpoch);
+
+        public async ValueTask DisposeAsync()
+        {
+            await Renderer.DisposeRendererAsync();
+            services.Dispose();
+            http.Dispose();
+        }
+    }
+
+    private sealed class QualityWorkspaceActivator(IServiceProvider provider) : IComponentActivator
+    {
+        public ProjectInformation? Workspace { get; private set; }
+
+        public IComponent CreateInstance(Type componentType)
+        {
+            var component = (IComponent)ActivatorUtilities.CreateInstance(provider, componentType);
+            if (component is ProjectInformation workspace) Workspace = workspace;
+            return component;
+        }
+    }
+
+    private sealed class QualityWorkspaceNavigation : NavigationManager
+    {
+        public QualityWorkspaceNavigation() => Initialize("https://context-hub.example.test/", "https://context-hub.example.test/project-information");
+
+        protected override void NavigateToCore(string uri, bool forceLoad)
+            => throw new InvalidOperationException("Navigation is not supported by this rendering fixture.");
+    }
 
     private sealed class QualityHandler(HttpStatusCode status, IReadOnlyList<CanonicalTagQualityWindow>? payload = null) : HttpMessageHandler
     {

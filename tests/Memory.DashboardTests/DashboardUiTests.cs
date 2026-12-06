@@ -1442,6 +1442,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     public int LastCanonicalTagQualityDays { get; private set; }
     public IReadOnlyList<CanonicalTagQualityWindow>? CanonicalTagQualityRows { get; set; }
 
+    public Task<IReadOnlyList<CanonicalTagQualityWindow>?> GetBoundCanonicalTagQualityAsync(string projectId, int days,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetCanonicalTagQualityAsync(projectId, days, cancellationToken);
+
     public Task<IReadOnlyList<CanonicalTagQualityWindow>?> GetCanonicalTagQualityAsync(string projectId, int days, CancellationToken cancellationToken)
     {
         LastCanonicalTagQualityProjectId = projectId;

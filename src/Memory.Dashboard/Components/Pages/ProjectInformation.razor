@@ -120,7 +120,15 @@
             <MemoryCanonicalTagPanel @key="tagSource" Source="tagSource" Recovery="_tagRecovery"
                                      IsCurrentSource="@(() => TagSource == tagSource)" />
         }
-        <CanonicalTagQualityPanel ProjectId="@_projectId" />
+        @if (_identity is { } qualityIdentity && TagQualityProjectId is { } qualityProject)
+        {
+            <CanonicalTagQualityPanel @key="(qualityIdentity, qualityProject)" ProjectId="@qualityProject"
+                                      ReadQualityAsync="@((days, token) => ReadTagQualityAsync(qualityIdentity, qualityProject, days, token))" />
+        }
+        else
+        {
+            <CanonicalTagQualityPanel />
+        }
         <CanonicalTagMergePreviewPanel ProjectId="@_projectId" />
     </ChildContent>
 </PageViewport>
@@ -157,6 +165,9 @@
         information.MemoryId != Guid.Empty && ProjectContext.Matches(information.ProjectId, _projectId) &&
         MemoryCanonicalTagSource.IsRegularProject(information.ProjectId)
             ? new(MemoryCanonicalTagTargetKind.Project, information.ProjectId, information.MemoryId) : null;
+
+    private string? TagQualityProjectId => string.IsNullOrWhiteSpace(_projectId) ? null :
+        _projects.FirstOrDefault(item => ProjectContext.Matches(item.Information.ProjectId, _projectId))?.Information.ProjectId;
 
     [SupplyParameterFromQuery(Name = "projectId")]
     public string? ProjectIdQuery { get; set; }
@@ -319,6 +330,35 @@
             _childProjectIds = hierarchy.ChildProjectIds.ToArray();
             _message = "下屬專案設定已儲存；權限與資料範圍維持不變。";
         });
+    }
+
+    private async Task<IReadOnlyList<CanonicalTagQualityWindow>?> ReadTagQualityAsync(DashboardProjectAccount identity,
+        string project, int days, CancellationToken token)
+    {
+        await VerifyTagQualityScopeAsync(identity, project, token);
+        var rows = identity.Account is { } account
+            ? await ApiClient.GetBoundCanonicalTagQualityAsync(project, days, account, token)
+            : await ApiClient.GetCanonicalTagQualityAsync(project, days, token);
+        await VerifyTagQualityScopeAsync(identity, project, token);
+        return rows;
+    }
+
+    private async Task VerifyTagQualityScopeAsync(DashboardProjectAccount identity, string project, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var state = await Authentication.GetAuthenticationStateAsync();
+        token.ThrowIfCancellationRequested();
+        if (_disposed || _identity != identity || !ProjectContext.Matches(TagQualityProjectId, project))
+            throw new UnauthorizedAccessException();
+
+        DashboardProjectAccount? current;
+        try { current = DashboardProjectAccount.Read(state.User); }
+        catch (UnauthorizedAccessException) { current = null; }
+        if (current == identity) return;
+
+        InvalidateAccount();
+        await InvokeAsync(StateHasChanged);
+        throw new UnauthorizedAccessException();
     }
 
     private Task RefreshProjectsAsync()
