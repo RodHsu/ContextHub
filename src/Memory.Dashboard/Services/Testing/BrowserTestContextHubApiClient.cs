@@ -3261,6 +3261,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             ? [BrowserSkillResolution]
             : []);
 
+    public Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetSkillResolutionsAsync(projectId, limit, cancellationToken);
+
     private bool UseSkillsExecutionFixture(string? projectId = null)
         => (projectId is null || projectId == BrowserExecution.ProjectId)
             && QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)

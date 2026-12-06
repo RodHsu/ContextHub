@@ -2580,6 +2580,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     public Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<SkillResolutionDetailResult>>([]);
 
+    public Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetSkillResolutionsAsync(projectId, limit, cancellationToken);
+
     public Task<IReadOnlyList<SecurityAuditEventResult>> GetSecurityAuditEventsAsync(Guid? tenantId, int limit, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<SecurityAuditEventResult>>(
         [

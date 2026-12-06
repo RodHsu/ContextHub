@@ -341,6 +341,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, DashboardExportAccount account,
+        CancellationToken cancellationToken);
 }
 
 public sealed class SkillPublishApiException(HttpStatusCode statusCode, string code) : HttpRequestException(code, null, statusCode)
@@ -1447,11 +1449,22 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     public Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, CancellationToken cancellationToken)
-        => GetRequiredAsync<IReadOnlyList<SkillResolutionDetailResult>>(QueryHelpers.AddQueryString("/api/skills/resolutions", new Dictionary<string, string?>
+        => GetRequiredAsync<IReadOnlyList<SkillResolutionDetailResult>>(SkillResolutionsUrl(projectId, limit), cancellationToken);
+
+    public Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return GetRequiredAsync<IReadOnlyList<SkillResolutionDetailResult>>(SkillResolutionsUrl(projectId, limit),
+            cancellationToken, exportAccount: account);
+    }
+
+    private static string SkillResolutionsUrl(string? projectId, int limit)
+        => QueryHelpers.AddQueryString("/api/skills/resolutions", new Dictionary<string, string?>
         {
             ["projectId"] = projectId,
             ["limit"] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture)
-        }), cancellationToken);
+        });
 
     public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken)
         => GetRequiredAsync<PagedResult<MemoryListItemResult>>(BuildMemoriesUrl(request), cancellationToken);
