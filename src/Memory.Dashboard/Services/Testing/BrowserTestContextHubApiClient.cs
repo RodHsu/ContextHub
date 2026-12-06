@@ -3017,6 +3017,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => new(id, profile, "context-hub-default", "1", 0.35m, status, 3, "{}", BrowserAuditTime, BrowserAuditTime,
             status == SkillSearchGenerationStatus.Active ? BrowserAuditTime : null);
 
+    public Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => ReconcileSkillTelemetryAsync(request, cancellationToken);
+
     public Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new SkillTelemetryReconciliationResult(Guid.NewGuid(), 0, 0, 0, 0, 0, request.RawEventRetentionDays, request.AggregateRetentionDays, DateTimeOffset.UtcNow, false));
 
@@ -3206,6 +3209,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         _lifecycleFixtureAccount = account;
     }
 
+    public Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => UpsertSkillBindingAsync(request, cancellationToken);
+
     public Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
 
@@ -3263,6 +3269,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             _ => [BrowserObservation(skillId, "stale-alpha-revision")]
         };
     }
+
+    public Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => RecordSkillSourceObservationAsync(request, cancellationToken);
 
     public Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
