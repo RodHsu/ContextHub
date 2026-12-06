@@ -227,6 +227,39 @@ public sealed class FileMetadataReadTests
     }
 
     [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.NotImplemented)]
+    public async Task Inventory_and_legacy_fallback_gets_carry_the_same_account(HttpStatusCode unsupported)
+    {
+        var account = await DashboardExportAccount.RequireAsync(new TestFileAuthenticationState());
+        using var current = new MetadataHandler(request =>
+        {
+            CheckAccount(request);
+            return JsonContent.Create(new ManagedFileMetadataPage([], 25, 25, false));
+        }, unsupported);
+        using var legacy = new MetadataHandler(request =>
+        {
+            CheckAccount(request);
+            return JsonContent.Create(new[] { File() });
+        });
+        using var currentHttp = new HttpClient(current) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var legacyHttp = new HttpClient(legacy) { BaseAddress = new Uri("https://context-hub.example.test") };
+
+        (await new ContextHubApiClient(currentHttp).GetManagedFilePageAsync("team/one", 25, 25, account, default)).Should().BeNull();
+        (await new ContextHubApiClient(legacyHttp).GetManagedFilesAsync("team/one", 25, account, default)).Should().ContainSingle();
+
+        current.Requests.Should().ContainSingle().Which.Uri.PathAndQuery.Should().Be("/api/files/inventory?projectId=team%2Fone&limit=25&offset=25");
+        legacy.Requests.Should().ContainSingle().Which.Uri.PathAndQuery.Should().Be("/api/files?projectId=team%2Fone&limit=25");
+
+        void CheckAccount(HttpRequestMessage request)
+        {
+            request.Method.Should().Be(HttpMethod.Get);
+            request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var selected).Should().BeTrue();
+            selected.Should().Be(account);
+        }
+    }
+
+    [Theory]
     [InlineData("account")]
     [InlineData("project")]
     public async Task Pending_file_name_search_cannot_display_results_after_scope_changes(string change)
@@ -932,6 +965,96 @@ public sealed class FileMetadataReadTests
         }
 
         static ProjectInformationListItem Project(string id) => new(new(Guid.NewGuid(), id, id, "", DateTimeOffset.UnixEpoch), 0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Late_inventory_cannot_replace_the_current_accounts_same_project_or_start_a_legacy_read(bool unsupported)
+    {
+        var authentication = new TestFileAuthenticationState();
+        var previousAccount = await DashboardExportAccount.RequireAsync(authentication);
+        var previousFile = File() with { FileName = "previous-circuit.txt" };
+        var currentFile = File(Guid.NewGuid()) with { FileName = "current-circuit.txt" };
+        var firstPageStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var previousPage = new TaskCompletionSource<ManagedFileMetadataPage?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pages = new List<(string Project, DashboardExportAccount Account)>();
+        var fallback = new List<(string Project, DashboardExportAccount Account)>();
+        var api = Api((method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => ReadPage((string)args[0]!, (DashboardExportAccount)args[3]!),
+            nameof(IContextHubApiClient.GetManagedFilesAsync) => ReadLegacy((string)args[0]!, (DashboardExportAccount)args[2]!),
+            nameof(IContextHubApiClient.GetManagedFileMetadataAsync) => Task.FromResult<ManagedFileInventoryResult?>(currentFile),
+            nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([currentFile], 25, 0, false)),
+            _ => null
+        });
+        using var services = await CreatePageServicesAsync(api, authentication);
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            var mounted = renderer.MountAsync<Files>();
+            await firstPageStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await renderer.Dispatcher.InvokeAsync(authentication.SwitchAccount);
+            await renderer.FlushAsync();
+            var currentAccount = await DashboardExportAccount.RequireAsync(authentication);
+            pages.Should().Equal(("p", previousAccount), ("p", currentAccount));
+            fallback.Should().Equal(("p", currentAccount));
+
+            previousPage.SetResult(unsupported ? null : new([previousFile], 25, 0, false));
+            await mounted.WaitAsync(TimeSpan.FromSeconds(5));
+            await renderer.FlushAsync();
+
+            renderer.Elements().Should().Contain(element => element.Text.Trim() == currentFile.FileName);
+            renderer.Elements().Should().NotContain(element => element.Text.Contains(previousFile.FileName, StringComparison.Ordinal));
+            fallback.Should().Equal(("p", currentAccount));
+        }
+        finally
+        {
+            previousPage.TrySetCanceled();
+            await renderer.DisposeRendererAsync();
+        }
+
+        Task<ManagedFileMetadataPage?> ReadPage(string project, DashboardExportAccount account)
+        {
+            pages.Add((project, account));
+            if (account != previousAccount) return Task.FromResult<ManagedFileMetadataPage?>(null);
+            firstPageStarted.SetResult();
+            return previousPage.Task;
+        }
+
+        Task<IReadOnlyList<ManagedFileInventoryResult>> ReadLegacy(string project, DashboardExportAccount account)
+        {
+            fallback.Add((project, account));
+            return Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>([currentFile]);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Inventory_refresh_retains_rows_after_a_server_error_only_for_the_same_account(bool changeAccount)
+    {
+        var authentication = new TestFileAuthenticationState();
+        var file = File();
+        var query = 0;
+        using var state = new FileMetadataReadState(Api((method, _) => method switch
+        {
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => ++query == 1
+                ? Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false))
+                : Task.FromException<ManagedFileMetadataPage?>(new HttpRequestException("Temporary failure.", null, HttpStatusCode.ServiceUnavailable)),
+            nameof(IContextHubApiClient.GetManagedFileMetadataAsync) => Task.FromResult<ManagedFileInventoryResult?>(file),
+            nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false)),
+            _ => null
+        }), authentication);
+        await state.LoadAsync("p");
+        state.Files.Should().ContainSingle();
+        if (changeAccount) authentication.UserId = Guid.NewGuid();
+
+        await state.LoadAsync("p");
+
+        state.Files.Should().HaveCount(changeAccount ? 0 : 1);
+        state.Error.Should().NotBeNull();
     }
 
     [Fact]

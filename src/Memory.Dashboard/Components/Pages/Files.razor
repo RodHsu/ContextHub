@@ -566,7 +566,7 @@
 
     protected override Task OnInitializedAsync()
     {
-        _state = new FileMetadataReadState(ApiClient);
+        _state = new FileMetadataReadState(ApiClient, Authentication);
         Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
         return LoadAsync();
     }
