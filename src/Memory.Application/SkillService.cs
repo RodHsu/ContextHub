@@ -466,20 +466,31 @@ public sealed class SkillService(
         {
             throw new InvalidOperationException("ScopeValue is required for non-tenant Skill bindings.");
         }
-        return await dbContext.ExecuteInTransactionAsync(async ct =>
-        {
-            await LockScopedSkillWriteAsync(ScopedSkills(includeArchived: false).Where(skill => skill.Id == request.SkillId), ct);
-            return await UpsertBindingCoreAsync(request, ct);
-        }, cancellationToken);
-    }
 
-    private async Task<SkillBindingResult> UpsertBindingCoreAsync(SkillBindingUpsertRequest request, CancellationToken cancellationToken)
-    {
-        var skill = await ScopedSkills(includeArchived: false).SingleOrDefaultAsync(item => item.Id == request.SkillId, cancellationToken)
-            ?? throw new KeyNotFoundException("Skill was not found.");
+        var actor = actorAccessor.Current;
         var scopeValue = request.Scope == SkillBindingScope.Project
             ? ProjectContext.Normalize(request.ScopeValue)
             : NormalizeScopeValue(request.ScopeValue);
+        if (request.Scope == SkillBindingScope.Project)
+        {
+            ActorAuthorization.EnsureProjectAllowed(actor, scopeValue, write: true);
+        }
+        else if (actor.AllowedProjectIds.Count > 0)
+        {
+            throw new UnauthorizedAccessException("A project-scoped token can only write Project Skill bindings.");
+        }
+
+        return await dbContext.ExecuteInTransactionAsync(async ct =>
+        {
+            await LockScopedSkillWriteAsync(ScopedSkills(includeArchived: false).Where(skill => skill.Id == request.SkillId), ct);
+            return await UpsertBindingCoreAsync(request, scopeValue, ct);
+        }, cancellationToken);
+    }
+
+    private async Task<SkillBindingResult> UpsertBindingCoreAsync(SkillBindingUpsertRequest request, string scopeValue, CancellationToken cancellationToken)
+    {
+        var skill = await ScopedSkills(includeArchived: false).SingleOrDefaultAsync(item => item.Id == request.SkillId, cancellationToken)
+            ?? throw new KeyNotFoundException("Skill was not found.");
         var binding = await dbContext.SkillBindings.SingleOrDefaultAsync(
             item => item.SkillId == skill.Id && item.Scope == request.Scope &&
                 (request.Scope == SkillBindingScope.Project
