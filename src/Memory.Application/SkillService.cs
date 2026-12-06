@@ -838,7 +838,8 @@ public sealed class SkillService(
             if (tag > 0) reasons.Add("tags");
             if (canonicalTag > 0 && canonicalTag >= rawTag) reasons.Add("canonical-tags");
             if (when > 0) reasons.Add("when-to-use");
-            if (bindingMode is SkillBindingMode.Required or SkillBindingMode.Auto) reasons.Add($"binding:{bindingMode}");
+            if (bindingMode is SkillBindingMode.Required or SkillBindingMode.Auto or SkillBindingMode.AllowList)
+                reasons.Add($"binding:{bindingMode}");
             if (explicitCandidate) reasons.Add("explicit-request");
             ranked.Add(new(version, score, reasons, bindingMode, explicitCandidate, filterReason));
         }
@@ -2586,7 +2587,16 @@ public sealed class SkillService(
         var results = candidates.OrderBy(item => item.Rank).Where(item => byId.ContainsKey(item.SkillVersionId)).Select(item =>
         {
             var version = byId[item.SkillVersionId];
-            return new SkillSearchCandidateResult(version.SkillId, version.Id, version.Version, version.Skill!.Name, version.Skill.Description, version.Skill.WhenToUse, item.Score, item.Rank, item.Threshold, Deserialize<string[]>(item.MatchReasonsJson), version.Skill.RiskLevel, version.RequiredCapabilities, version.RequiredTools, version.ContentHash, SkillBindingMode.Recommended, item.MatchReasonsJson.Contains("explicit-request", StringComparison.Ordinal));
+            var reasons = Deserialize<string[]>(item.MatchReasonsJson);
+            var bindingMode = SkillBindingMode.Recommended;
+            if (reasons.Contains("binding:Required")) bindingMode = SkillBindingMode.Required;
+            else if (reasons.Contains("binding:Auto")) bindingMode = SkillBindingMode.Auto;
+            else if (reasons.Contains("binding:AllowList")) bindingMode = SkillBindingMode.AllowList;
+
+            return new SkillSearchCandidateResult(version.SkillId, version.Id, version.Version, version.Skill!.Name,
+                version.Skill.Description, version.Skill.WhenToUse, item.Score, item.Rank, item.Threshold, reasons,
+                version.Skill.RiskLevel, version.RequiredCapabilities, version.RequiredTools, version.ContentHash,
+                bindingMode, reasons.Contains("explicit-request"));
         }).ToArray();
         var reason = resolution.Status switch
         {

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
@@ -176,6 +177,71 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
         var readBackDb = readBackScope.ServiceProvider.GetRequiredService<MemoryDbContext>();
         var eventKey = $"cleanup:{cleanupKey}";
         (await readBackDb.SkillTelemetryEvents.CountAsync(item => item.IdempotencyKey == eventKey)).Should().Be(1);
+    }
+
+    [DockerRequiredFact]
+    public async Task Skill_search_returns_the_ranked_binding_modes_and_replays_them_after_a_binding_change()
+    {
+        var factory = environment.GetFactory();
+        using var scope = factory.Services.CreateScope();
+        var actor = await CreateIndexTenantActorAsync(scope.ServiceProvider);
+        SetIndexActor(scope.ServiceProvider, actor);
+        var service = scope.ServiceProvider.GetRequiredService<ISkillService>();
+        var security = scope.ServiceProvider.GetRequiredService<ITenantSecurityService>();
+        var project = $"binding-mode-{Guid.NewGuid():N}";
+        var modes = new[]
+        {
+            SkillBindingMode.Required, SkillBindingMode.Auto, SkillBindingMode.AllowList,
+            SkillBindingMode.Recommended, SkillBindingMode.Disabled
+        };
+        var skills = new Dictionary<SkillBindingMode, Guid>();
+        SkillBindingResult? requiredBinding = null;
+        foreach (var mode in modes)
+        {
+            var key = $"search-binding-{mode.ToString().ToLowerInvariant()}";
+            var skill = await ImportAndPublishAsync(service, key, $"Binding {mode}", "Binding mode search fixture", [], key);
+            skills.Add(mode, skill.Skill.Id);
+            if (mode == SkillBindingMode.Recommended) continue;
+            var binding = await service.UpsertBindingAsync(new(skill.Skill.Id, SkillBindingScope.Project, project,
+                mode, "*", null, $"bind-{Guid.NewGuid():N}"), CancellationToken.None);
+            if (mode == SkillBindingMode.Required) requiredBinding = binding;
+        }
+
+        var token = await security.CreateTokenAsync(new(actor.TenantId!.Value, actor.UserId!.Value, "Synthetic binding search",
+            Scopes: [SecurityScopes.MemoryRead, SecurityScopes.SkillsRead, SecurityScopes.SkillsExecute],
+            AllowedProjectIds: [project]), CancellationToken.None);
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
+        var request = new SkillSearchForExecutionRequest(Guid.NewGuid(), null, project, "fixture-repo", "Codex",
+            "Binding mode search fixture", [], [], [], [], [], [],
+            new SkillSearchPolicy(TopN: 10, Threshold: 0m), $"binding-search-{Guid.NewGuid():N}");
+
+        var first = await SearchHttpAsync(request);
+        first.Replayed.Should().BeFalse();
+        first.Status.Should().Be(SkillResolutionStatus.Searching);
+        first.Candidates.ToDictionary(candidate => candidate.SkillId, candidate => candidate.EffectiveBindingMode)
+            .Should().BeEquivalentTo(skills.Where(entry => entry.Key != SkillBindingMode.Disabled)
+                .ToDictionary(entry => entry.Value, entry => entry.Key));
+
+        await service.UpsertBindingAsync(new(skills[SkillBindingMode.Required], SkillBindingScope.Project, project,
+            SkillBindingMode.Recommended, "*", requiredBinding!.Revision, $"rebind-{Guid.NewGuid():N}"), CancellationToken.None);
+
+        var replay = await SearchHttpAsync(request);
+        replay.Replayed.Should().BeTrue();
+        replay.ResolutionId.Should().Be(first.ResolutionId);
+        replay.Candidates.Should().BeEquivalentTo(first.Candidates, options => options.WithStrictOrdering());
+
+        var fresh = await SearchHttpAsync(request with { IdempotencyKey = $"binding-search-{Guid.NewGuid():N}" });
+        fresh.Candidates.Should().ContainSingle(candidate =>
+            candidate.SkillId == skills[SkillBindingMode.Required] &&
+            candidate.EffectiveBindingMode == SkillBindingMode.Recommended);
+
+        async Task<SkillSearchForExecutionResult> SearchHttpAsync(SkillSearchForExecutionRequest query)
+        {
+            using var response = await client.PostAsJsonAsync("/api/skills/search-for-execution", query);
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<SkillSearchForExecutionResult>())!;
+        }
     }
 
     [DockerRequiredFact]
