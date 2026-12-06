@@ -229,14 +229,14 @@
         <div class="panel-heading-row">
             <div>
                 <div class="panel-title">Memory Retention</div>
-                <div class="panel-heading-meta panel-heading-meta-left">每日排程只產生分類清單；刪除需人工或 agent 明確觸發。</div>
+                <div class="panel-heading-meta panel-heading-meta-left">每日排程產生分類清單。請在記憶整理檢視候選與預覽。</div>
             </div>
             <span class="status-badge neutral">@RetentionModeText</span>
         </div>
 
         <dl class="definition-grid jobs-retention-summary-grid">
             <div><dt>最近執行</dt><dd>@if (_lastRetentionRun?.CompletedAt.HasValue == true) { <ClientLocalTime Value="_lastRetentionRun.CompletedAt.Value" /> } else { <span>-</span> }</dd></div>
-            <div><dt>自動刪除</dt><dd>@DashboardFormatting.Integer(LastRetentionAutoDeleteCount)</dd></div>
+            <div><dt>刪除候選</dt><dd>@DashboardFormatting.Integer(LastRetentionAutoDeleteCount)</dd></div>
             <div><dt>人工審核</dt><dd>@DashboardFormatting.Integer(LastRetentionReviewCount)</dd></div>
             <div><dt>狀態</dt><dd>@(_lastRetentionRun?.Status.ToString() ?? "-")</dd></div>
         </dl>
@@ -252,7 +252,7 @@
             <div class="subpanel-title">目前結果</div>
             <dl class="definition-grid">
                 <div><dt>模式</dt><dd>@_retentionResult.Mode</dd></div>
-                <div><dt>可自動刪除</dt><dd>@DashboardFormatting.Integer(_retentionResult.AutoDeleteCandidateCount)</dd></div>
+                <div><dt>刪除候選</dt><dd>@DashboardFormatting.Integer(_retentionResult.AutoDeleteCandidateCount)</dd></div>
                 <div><dt>需審核</dt><dd>@DashboardFormatting.Integer(_retentionResult.ReviewCandidateCount)</dd></div>
                 <div><dt>已刪除 items</dt><dd>@DashboardFormatting.Integer(_retentionResult.DeletedMemoryItems)</dd></div>
             </dl>
@@ -336,9 +336,6 @@
     private int PollingIntervalSeconds => _settingsSnapshot?.Behavior.JobsPollingSeconds ?? DashboardOptionsAccessor.Value.Polling.JobsSeconds;
     private bool MaintenanceActionDisabled => _loading || _maintenanceBusy;
     private bool RetentionActionDisabled => _loading || _retentionBusy;
-    private bool CanApplyRetentionDelete => !RetentionActionDisabled &&
-        _retentionResult?.Mode == MemoryDataRetentionRunMode.PreviewDelete &&
-        _retentionResult.AutoDeleteCandidateCount > 0;
     private string RetentionModeText => _retentionResult is null ? "分類" : FormatRetentionMode(_retentionResult.Mode);
     private long LastRetentionAutoDeleteCount => _retentionResult?.AutoDeleteCandidateCount ?? ReadRetentionCount(_lastRetentionRun, "autoDeleteCandidateCount");
     private long LastRetentionReviewCount => _retentionResult?.ReviewCandidateCount ?? ReadRetentionCount(_lastRetentionRun, "reviewCandidateCount");
@@ -486,14 +483,6 @@
             new MemoryDataRetentionRunRequest(
                 TriggeredBy: "dashboard",
                 Mode: MemoryDataRetentionRunMode.PreviewDelete,
-                IncludeCandidateDetails: true));
-
-    private async Task ApplyRetentionDeleteAsync()
-        => await RunRetentionAsync(
-            "套用 auto-delete",
-            new MemoryDataRetentionRunRequest(
-                TriggeredBy: "dashboard",
-                Mode: MemoryDataRetentionRunMode.ApplyAutoDelete,
                 IncludeCandidateDetails: true));
 
     private async Task RunRetentionAsync(string actionName, MemoryDataRetentionRunRequest request)

@@ -10,7 +10,7 @@
 <PageTitle>Context Hub | 記憶整理</PageTitle>
 
 <PageViewport Title="記憶整理"
-              Subtitle="檢視 retention 排程產生的自動刪除與人工審核清單，整理 action plan 後交由人工或 agent 套用。"
+              Subtitle="檢視保留政策的刪除候選與人工審核清單，整理並匯出審核計畫。"
               BodyClass="page-viewport-body retention-page-body">
     <Actions>
         <div class="page-actions-status">
@@ -37,14 +37,14 @@
             <div class="panel-heading-row">
                 <div>
                     <div class="panel-title">記憶整理審核工作區</div>
-                    <div class="panel-heading-meta panel-heading-meta-left">每日排程只分類；刪除必須先 preview，再由 admin 明確套用。</div>
+                    <div class="panel-heading-meta panel-heading-meta-left">每日排程產生分類清單。記憶刪除需經治理流程。</div>
                 </div>
                 <span class="status-badge neutral">@RetentionModeText</span>
             </div>
 
             <dl class="definition-grid retention-summary-grid">
                 <div><dt>最近執行</dt><dd>@if (_lastRetentionRun?.CompletedAt.HasValue == true) { <ClientLocalTime Value="_lastRetentionRun.CompletedAt.Value" /> } else { <span>-</span> }</dd></div>
-                <div><dt>自動刪除</dt><dd>@DashboardFormatting.Integer(LastRetentionAutoDeleteCount)</dd></div>
+                <div><dt>刪除候選</dt><dd>@DashboardFormatting.Integer(LastRetentionAutoDeleteCount)</dd></div>
                 <div><dt>人工審核</dt><dd>@DashboardFormatting.Integer(LastRetentionReviewCount)</dd></div>
                 <div><dt>阻擋項目</dt><dd>@DashboardFormatting.Integer(CurrentBlockedReasons.Count)</dd></div>
                 <div><dt>狀態</dt><dd>@(_lastRetentionRun?.Status.ToString() ?? "-")</dd></div>
@@ -53,9 +53,9 @@
             <div class="retention-command-grid">
                 <button class="ghost-button" @onclick="ClassifyRetentionAsync" disabled="@RetentionActionDisabled">重新分類</button>
                 <button class="ghost-button" @onclick="PreviewRetentionDeleteAsync" disabled="@RetentionActionDisabled">預覽刪除</button>
-                <button class="primary-button" @onclick="ApplyRetentionDeleteAsync" disabled="@(!CanApplyRetentionDelete)">確認套用自動刪除</button>
                 <button class="ghost-button" @onclick="CopyReviewPlanAsync" disabled="@(!VisibleDecisions.Any())">複製整理計畫</button>
                 <button class="ghost-button" @onclick="CopyRetentionResultAsync" disabled="@(CurrentResult is null)">複製原始結果</button>
+                <a class="ghost-button button-link" href="/governance">查看治理檢查</a>
             </div>
 
             @if (CurrentBlockedReasons.Count > 0)
@@ -74,7 +74,7 @@
                 <input @bind="_candidateQuery" @bind:event="oninput" placeholder="搜尋標題、ProjectId、reason 或 memory id" />
                 <select @bind="_candidateKind">
                     <option value="">全部清單</option>
-                    <option value="auto">自動刪除</option>
+                    <option value="auto">刪除候選</option>
                     <option value="review">人工審核</option>
                 </select>
                 <select @bind="_actionFilter">
@@ -186,7 +186,8 @@
                             <div><dt>更新時間</dt><dd><ClientLocalTime Value="SelectedDecision.Candidate.UpdatedAtUtc" /></dd></div>
                         </dl>
 
-                        <div class="subpanel-title">整理決策</div>
+                        <div class="subpanel-title">整理計畫草稿</div>
+                        <p class="table-subtitle">處理動作與備註只用於匯出的審核計畫。</p>
                         <div class="form-grid retention-decision-grid">
                             <label>
                                 <span>處理動作</span>
@@ -257,9 +258,6 @@
 
     private int PollingIntervalSeconds => _settingsSnapshot?.Behavior.JobsPollingSeconds ?? DashboardOptionsAccessor.Value.Polling.JobsSeconds;
     private bool RetentionActionDisabled => _loading || _retentionBusy;
-    private bool CanApplyRetentionDelete => !RetentionActionDisabled &&
-        CurrentResult?.Mode == MemoryDataRetentionRunMode.PreviewDelete &&
-        CurrentResult.AutoDeleteCandidateCount > 0;
     private MemoryDataRetentionRunResult? CurrentResult => _retentionResult ?? _latestRunResult;
     private string RetentionModeText => CurrentResult is null ? "尚無結果" : FormatRetentionMode(CurrentResult.Mode);
     private long LastRetentionAutoDeleteCount => CurrentResult?.AutoDeleteCandidateCount ?? ReadRetentionCount(_lastRetentionRun, "autoDeleteCandidateCount");
@@ -331,14 +329,6 @@
                 Mode: MemoryDataRetentionRunMode.PreviewDelete,
                 IncludeCandidateDetails: true));
 
-    private async Task ApplyRetentionDeleteAsync()
-        => await RunRetentionAsync(
-            "套用 auto-delete",
-            new MemoryDataRetentionRunRequest(
-                TriggeredBy: "dashboard-retention",
-                Mode: MemoryDataRetentionRunMode.ApplyAutoDelete,
-                IncludeCandidateDetails: true));
-
     private async Task RunRetentionAsync(string actionName, MemoryDataRetentionRunRequest request)
     {
         _retentionBusy = true;
@@ -346,7 +336,7 @@
         {
             _retentionResult = await ApiClient.RunMemoryDataRetentionAsync(request, _cts.Token);
             SyncDecisionDrafts();
-            ShowMessage($"{actionName} 已完成：自動刪除 {_retentionResult.AutoDeleteCandidateCount}，人工審核 {_retentionResult.ReviewCandidateCount}。");
+            ShowMessage($"{actionName} 已完成：刪除候選 {_retentionResult.AutoDeleteCandidateCount}，人工審核 {_retentionResult.ReviewCandidateCount}。");
             await LoadAsync();
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -493,7 +483,7 @@
                 WriteIndented = true
             });
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", json);
-            ShowMessage("已複製整理計畫，可交給 agent 或人工審核後套用。");
+            ShowMessage("已複製整理計畫，可供人工或 agent 審核。");
         }
         catch (JSException)
         {
@@ -743,7 +733,7 @@
         => $"hit {DashboardFormatting.Integer(candidate.RecentHitCount)} / link {DashboardFormatting.Integer(candidate.LinkDegree)} / I {candidate.Importance:0.##} / C {candidate.Confidence:0.##}";
 
     private static string CandidateKindText(string kind)
-        => kind == "auto" ? "自動刪除" : "人工審核";
+        => kind == "auto" ? "刪除候選" : "人工審核";
 
     private static string CandidateKindClass(string kind)
         => kind == "auto" ? "bad" : "warn";
