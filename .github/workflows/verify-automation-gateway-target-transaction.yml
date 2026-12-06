@@ -71,6 +71,21 @@ jobs:
               Tee-Object -FilePath (Join-Path $evidence 'target-transaction.txt')
           & (Join-Path $tests 'Test-GeneralGatewayRehearsal.ps1') |
               Tee-Object -FilePath (Join-Path $evidence 'general-rehearsal.txt')
+          $expected = @{
+              'paired-target-transaction.txt' = 'AUTOMATION_GATEWAY_TARGET_TRANSACTION_PASS'
+              'target-transaction.txt' = 'TARGET_DEPLOYMENT_TRANSACTION_PASS'
+              'general-rehearsal.txt' = 'GENERAL_GATEWAY_REHEARSAL_PASS'
+          }
+          foreach ($file in $expected.Keys) {
+              if ($expected[$file] -cnotin @(Get-Content -LiteralPath (Join-Path $evidence $file))) {
+                  throw "Missing test completion evidence for $file"
+              }
+          }
+          if (-not (Get-Content -LiteralPath (Join-Path $evidence 'surface-admission.txt') -Raw | ConvertFrom-Json).passed) {
+              throw 'Missing Gateway surface admission evidence.'
+          }
+          # The recovery tests intentionally launch subprocesses that exit nonzero.
+          exit 0
       - name: Verify real slot handoff or legacy Compose apply from an empty command directory
         if: matrix.lane != 'admission'
         shell: pwsh
