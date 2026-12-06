@@ -38,6 +38,10 @@ jobs:
         run: |
           dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
           pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Verify retained Operations account boundaries on Chromium and PostgreSQL
+        run: |
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --filter 'FullyQualifiedName~ManagedFileAssessmentMonitorEndpointTests' --logger trx --results-directory focused-results
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build --filter 'FullyQualifiedName~OperationsAssessmentPanelTests|FullyQualifiedName~Operations_Should_Show_Project_Assessments_And_Clear_Them_When_Returning_To_All_Projects' --logger trx --results-directory focused-results
       - name: Run the full solution
         run: dotnet test ContextHub.slnx -m:1 --logger trx --results-directory test-results
       - name: Check solution coverage and the upload account regressions
@@ -51,7 +55,11 @@ jobs:
                              'Memory.IntegrationTests.dll', 'Memory.McpProtocolTests.dll', 'Memory.UnitTests.dll'}
           required = {'The_issuing_account_can_read_upload_progress_and_retry_an_accepted_chunk': 1,
                       'Upload_capability_operations_require_the_issuing_tenant_and_user': 4,
-                      'Encrypted_chunk_upload_range_download_rewrap_and_tamper_paths_should_fail_closed': 1}
+                      'Encrypted_chunk_upload_range_download_rewrap_and_tamper_paths_should_fail_closed': 1,
+                      'Same_project_account_switch_drops_old_results_and_errors': 4,
+                      'Operations_discards_a_response_if_the_provider_changed_without_notification': 1,
+                      'Operations_Should_Show_Project_Assessments_And_Clear_Them_When_Returning_To_All_Projects': 2,
+                      'Monitor_counts_only_committed_assessment_events_in_the_admin_project_and_utc_window': 1}
           allowed_skips = ('ComposeSmokeTests.', 'Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest',
                            'MemoryEditRetainedAppCompatibilityTests.', 'MemoryManifestRollbackIntegrationTests.',
                            'ProjectIdentityWorkerRollbackTests.', 'RetainedSkillTagAppTests.', 'SkillSandboxQueueTests.')
