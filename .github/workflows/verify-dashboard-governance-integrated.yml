@@ -1,0 +1,104 @@
+name: Verify integrated Secrets account scope, governance receipts, and file delivery
+
+on:
+  push:
+    branches: [dev-verify-dashboard-governance-integrated-20261207]
+
+permissions:
+  contents: read
+
+jobs:
+  solution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7b5f867cc9723a5bb3444e9c30c7e2544639877f
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm the source and test tools
+        run: |
+          test "$(git rev-parse HEAD)" = 7b5f867cc9723a5bb3444e9c30c7e2544639877f
+          test "$(git rev-parse HEAD^{tree})" = bf7b59fc40ac4689ad0119ce3fcfaf2dbc813f68
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Exercise the dedicated receipt and managed-file boundary over HTTP
+        run: |
+          dotnet test tests/Memory.ChatGptGatewayTests/Memory.ChatGptGatewayTests.csproj --filter 'FullyQualifiedName~ScheduledGovernanceSchemaTests|FullyQualifiedName~Automation_Review_Should_Reach_Handler_And_Publish_Recoverable_Receipt' --logger trx --results-directory focused-results
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter 'FullyQualifiedName~ManagedFileLogicalDownloadHttpTests' --logger trx --results-directory focused-results
+      - name: Install Chromium and Firefox for existing Dashboard regressions
+        run: |
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Verify Secrets account boundaries on Chromium and PostgreSQL
+        run: |
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build --filter 'FullyQualifiedName~SecretMetadataReadTests|FullyQualifiedName~SecretManagementReadTests|FullyQualifiedName~InventoryPermissionHttpContractTests|FullyQualifiedName~Secrets_management_tabs|FullyQualifiedName~Secrets_Should|FullyQualifiedName~Secrets_metadata_creation|FullyQualifiedName~Secrets_initial' --logger trx --results-directory focused-results
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter 'FullyQualifiedName~Secret_project_grants_use_frozen_unicode_identity_and_preserve_owner_isolation' --logger trx --results-directory focused-results
+      - name: Run the full solution
+        run: dotnet test ContextHub.slnx -m:1 --logger trx --results-directory test-results
+      - name: Require the exact receipt, transfer, and Secrets regressions
+        run: |
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          expected_suites = {'Memory.ApiContractTests.dll', 'Memory.ChatGptGatewayTests.dll',
+                             'Memory.ComposeSmokeTests.dll', 'Memory.DashboardTests.dll',
+                             'Memory.IntegrationTests.dll', 'Memory.McpProtocolTests.dll', 'Memory.UnitTests.dll'}
+          required = {'Automation_Review_Should_Reach_Handler_And_Publish_Recoverable_Receipt': 1,
+                      'Clr_And_Mcp_Scalar_Proof_Schema_Should_Survive_Complex_Host_Collapse': 1,
+                      'Default_inline_boundary_hands_off_the_same_exact_version_to_the_transfer_gateway': 1,
+                      'Same_project_account_change_ignores_old_inventory_replies': 2,
+                      'Silent_account_change_during_rights_read_clears_inventory_and_prevents_assurance_reads': 1,
+                      'Mounted_page_reloads_project_discovery_and_inventory_for_the_new_account': 1,
+                      'Page_hides_metadata_during_unconfirmed_identity_and_restores_same_account_snapshot': 1,
+                      'Same_project_transient_failure_reuses_metadata_only_for_the_same_identified_account': 2,
+                      'Account_change_prevents_late_management_metadata_from_rendering': 2,
+                      'Inventory_and_management_use_exact_assigned_actor_in_a_background_circuit': 1,
+                      'Secrets_management_tabs_should_page_only_safe_metadata_and_clear_on_selection_change': 1,
+                      'Secrets_metadata_creation_requires_review_and_refreshes_inventory_without_retrying': 2,
+                      'Secrets_initial_version_requires_file_review_and_refreshes_inventory_without_retrying': 2,
+                      'Secret_project_grants_use_frozen_unicode_identity_and_preserve_owner_isolation': 1}
+          allowed_skips = ('ComposeSmokeTests.', 'Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest',
+                           'MemoryEditRetainedAppCompatibilityTests.', 'MemoryManifestRollbackIntegrationTests.',
+                           'ProjectIdentityWorkerRollbackTests.', 'RetainedSkillTagAppTests.', 'SkillSandboxQueueTests.')
+          for folder in ('focused-results', 'test-results'):
+              cases = []
+              suites = set()
+              for result in Path(folder).glob('*.trx'):
+                  root = ET.parse(result)
+                  cases.extend(root.findall('.//{*}UnitTestResult'))
+                  suites.update(Path(row.get('codeBase', '').replace('\\', '/')).name
+                                for row in root.findall('.//{*}TestMethod'))
+              if not cases or (folder == 'test-results' and not expected_suites.issubset(suites)):
+                  raise SystemExit(f'{folder}: missing results or suites: {sorted(expected_suites - suites)}')
+              for name, expected_count in required.items():
+                  if sum(name in row.get('testName', '') and row.get('outcome') == 'Passed' for row in cases) != expected_count:
+                      raise SystemExit(f'{folder}: missing exact passed case {name}')
+              for row in cases:
+                  outcome, name = row.get('outcome'), row.get('testName', '')
+                  if outcome == 'Passed':
+                      continue
+                  if folder == 'focused-results' or outcome not in {'NotExecuted', 'Skipped'} or not any(token in name for token in allowed_skips):
+                      raise SystemExit(f'{folder}: unexpected {outcome}: {name}')
+              print(folder, Counter(row.get('outcome') for row in cases))
+          PY
+      - name: Verify the full solution formatter
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-dashboard-and-governance-integrated-linux
+          path: |
+            focused-results/*.trx
+            test-results/*.trx
+          if-no-files-found: warn
+          retention-days: 3
