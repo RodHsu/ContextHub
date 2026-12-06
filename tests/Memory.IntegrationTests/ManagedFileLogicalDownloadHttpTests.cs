@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -12,14 +13,170 @@ using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
+using Xunit.Abstractions;
 
 namespace Memory.IntegrationTests;
 
-public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
+public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment environment, ITestOutputHelper output)
+    : IClassFixture<ContainerTestEnvironment>
 {
+    [DockerRequiredFact]
+    public async Task Default_inline_boundary_hands_off_the_same_exact_version_to_the_transfer_gateway()
+    {
+        const int inlineLimit = 65_536;
+        const string purpose = "synthetic boundary verification";
+        const string transferRequestId = "default-boundary-gateway";
+        var projectId = $"inline-boundary-{Guid.NewGuid():N}";
+        var storage = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "managed-storage-tests", Guid.NewGuid().ToString("N")));
+        try
+        {
+            await using var factory = environment.GetFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            {
+                services.PostConfigure<ManagedObjectStorageOptions>(options =>
+                {
+                    options.Enabled = true;
+                    options.RootPath = storage.FullName;
+                });
+                services.PostConfigure<ManagedFileKeyAuthorityOptions>(options =>
+                {
+                    options.CurrentKeyId = "inline-boundary-fixture";
+                    options.Keys[options.CurrentKeyId] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+                });
+            }));
+            factory.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
+            using var seed = factory.Services.CreateScope();
+            seed.ServiceProvider.GetRequiredService<IOptions<ManagedTransferOptions>>().Value.InlineMcpMaxBytes.Should().Be(inlineLimit);
+            var db = seed.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var owner = await db.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin");
+            seed.ServiceProvider.GetRequiredService<IRequestActorAccessor>().Current = new ContextHubRequestActor(
+                owner.TenantId, owner.Id, owner.Username, owner.Role,
+                [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite, SecurityScopes.SecurityManage], [projectId], IsAuthenticated: true);
+            var files = seed.ServiceProvider.GetRequiredService<IManagedFileService>();
+            var rights = seed.ServiceProvider.GetRequiredService<IPlatformFoundationStore>();
+            var transfers = seed.ServiceProvider.GetRequiredService<IManagedTransferService>();
+            var boundaryBytes = Enumerable.Range(0, inlineLimit).Select(index => (byte)(index % 251)).ToArray();
+            byte[] oversizedBytes = [.. boundaryBytes, 0xce];
+            var boundary = await SeedReadyAsync(boundaryBytes, "at-limit");
+            var oversized = await SeedReadyAsync(oversizedBytes, "above-limit");
+
+            using var http = factory.CreateClient();
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var ct = timeout.Token;
+            await using var mcp = await McpClient.CreateAsync(new HttpClientTransport(new HttpClientTransportOptions
+            {
+                Endpoint = new Uri(http.BaseAddress!, "/mcp"),
+                TransportMode = HttpTransportMode.StreamableHttp
+            }, http), cancellationToken: ct);
+
+            var inlineUri = ResourceUri(projectId, boundary.FileId, boundary.VersionId, purpose);
+            var inlineStarted = Stopwatch.GetTimestamp();
+            var inlineResult = await mcp.ReadResourceAsync(inlineUri, cancellationToken: ct);
+            var inlineElapsed = Stopwatch.GetElapsedTime(inlineStarted);
+            var inlineBlob = inlineResult.Contents.Should().ContainSingle().Which.Should().BeOfType<BlobResourceContents>().Subject;
+            inlineBlob.Uri.Should().Be(inlineUri);
+            inlineBlob.DecodedData.ToArray().Should().Equal(boundaryBytes);
+            SHA256.HashData(inlineBlob.DecodedData.Span).Should().Equal(SHA256.HashData(boundaryBytes));
+
+            var sessions = db.ManagedTransferSessions.AsNoTracking().Where(session =>
+                session.ProjectId == projectId && session.Operation == ManagedTransferOperation.Download);
+            var receipts = db.ManagedTransferOperationRecords.AsNoTracking().Where(receipt =>
+                sessions.Any(session => session.Id == receipt.SessionId));
+            var inlineSession = (await sessions.ToArrayAsync(ct)).Should().ContainSingle().Which;
+            inlineSession.FileVersionId.Should().Be(boundary.VersionId);
+            inlineSession.TenantId.Should().Be(owner.TenantId);
+            inlineSession.OwnerUserId.Should().Be(owner.Id);
+            inlineSession.UsedBytes.Should().Be(inlineLimit);
+            var inlineReceipts = await ReadReceiptsAsync();
+            inlineReceipts.Should().HaveCount(2).And.OnlyContain(receipt => receipt.RequestId.StartsWith("mcp-inline-", StringComparison.Ordinal));
+            inlineReceipts.Should().ContainSingle(receipt => receipt.BytesTransferred == 0);
+            inlineReceipts.Should().ContainSingle(receipt => receipt.BytesTransferred == inlineLimit);
+
+            var oversizedUri = ResourceUri(projectId, oversized.FileId, oversized.VersionId, purpose);
+            var fallbackStarted = Stopwatch.GetTimestamp();
+            Func<Task> inlineOversized = async () => _ = await mcp.ReadResourceAsync(oversizedUri, cancellationToken: ct);
+            await inlineOversized.Should().ThrowAsync<McpProtocolException>().WithMessage("*Use the authenticated Transfer Gateway*");
+            var fallbackElapsed = Stopwatch.GetElapsedTime(fallbackStarted);
+            var unchanged = (await sessions.ToArrayAsync(ct)).Should().ContainSingle().Which;
+            unchanged.Id.Should().Be(inlineSession.Id);
+            unchanged.Revision.Should().Be(inlineSession.Revision);
+            unchanged.UsedBytes.Should().Be(inlineSession.UsedBytes);
+            (await ReadReceiptsAsync()).Should().Equal(inlineReceipts);
+
+            var transferStarted = Stopwatch.GetTimestamp();
+            using var admission = await http.PostAsJsonAsync($"/api/files/{oversized.FileId:D}/versions/{oversized.VersionId:D}/downloads",
+                new CreateLogicalFileDownloadRequest(projectId, purpose, transferRequestId), ct);
+            admission.StatusCode.Should().Be(HttpStatusCode.OK);
+            var transfer = await admission.Content.ReadFromJsonAsync<LogicalFileDownloadSessionResult>(ct)
+                ?? throw new InvalidOperationException("Transfer admission was empty.");
+            transfer.FileId.Should().Be(oversized.FileId);
+            transfer.FileVersionId.Should().Be(oversized.VersionId);
+            transfer.MaxBytes.Should().Be(oversizedBytes.Length);
+            var path = FormattableString.Invariant($"{transfer.ResourcePath}/content?offset=0&length={oversizedBytes.Length}");
+            using var get = new HttpRequestMessage(HttpMethod.Get, path);
+            get.Headers.Add("X-ContextHub-Capability", transfer.Capability);
+            get.Headers.Add("X-Transfer-Revision", transfer.Revision.ToString(CultureInfo.InvariantCulture));
+            get.Headers.Add("X-Request-Id", $"{transferRequestId}-content");
+            using var content = await http.SendAsync(get, HttpCompletionOption.ResponseHeadersRead, ct);
+            content.StatusCode.Should().Be(HttpStatusCode.OK);
+            await using var stream = await content.Content.ReadAsStreamAsync(ct);
+            using var received = new MemoryStream(oversizedBytes.Length);
+            await stream.CopyToAsync(received, ct);
+            var transferElapsed = Stopwatch.GetElapsedTime(transferStarted);
+            received.ToArray().Should().Equal(oversizedBytes);
+            received.Position = 0;
+            (await SHA256.HashDataAsync(received, ct)).Should().Equal(SHA256.HashData(oversizedBytes));
+
+            (await sessions.CountAsync(ct)).Should().Be(2);
+            var gatewaySession = await sessions.SingleAsync(session => session.Id == transfer.SessionId, ct);
+            gatewaySession.FileVersionId.Should().Be(oversized.VersionId);
+            gatewaySession.TenantId.Should().Be(owner.TenantId);
+            gatewaySession.OwnerUserId.Should().Be(owner.Id);
+            gatewaySession.UsedBytes.Should().Be(oversizedBytes.Length);
+            var gatewayReceipts = await receipts.Where(receipt => receipt.SessionId == transfer.SessionId).ToArrayAsync(ct);
+            gatewayReceipts.Should().HaveCount(2);
+            gatewayReceipts.Should().ContainSingle(receipt => receipt.RequestId == transferRequestId && receipt.BytesTransferred == 0);
+            gatewayReceipts.Should().ContainSingle(receipt => receipt.RequestId == $"{transferRequestId}-content" &&
+                receipt.BytesTransferred == oversizedBytes.Length);
+
+            output.WriteLine(FormattableString.Invariant(
+                $"Synthetic Kestrel MCP read: bytes={boundaryBytes.Length}, base64 bytes={inlineBlob.Blob.Length}, elapsed ms={inlineElapsed.TotalMilliseconds:F2}."));
+            output.WriteLine(FormattableString.Invariant(
+                $"Synthetic Kestrel MCP fallback: requested bytes={oversizedBytes.Length}, elapsed ms={fallbackElapsed.TotalMilliseconds:F2}."));
+            output.WriteLine(FormattableString.Invariant(
+                $"Synthetic Kestrel Gateway read: bytes={received.Length}, admission and transfer elapsed ms={transferElapsed.TotalMilliseconds:F2}."));
+
+            async Task<(Guid FileId, Guid VersionId)> SeedReadyAsync(byte[] bytes, string name)
+            {
+                var objectId = await Upload(transfers, projectId, bytes, name);
+                var created = await files.CreateAsync(new(objectId, $"{name}.bin", "application/octet-stream",
+                    "fixture", $"{name}-file", projectId, ManagedFileCreateIntent.CreateNewFile), default);
+                var fileId = created.FileId!.Value;
+                var versionId = created.FileVersionId!.Value;
+                var assessment = new FileSecurityAssessment(true, true, "boundary-fixture", "synthetic-policy", []);
+                (await files.ApplySecurityAssessmentAsync(versionId, assessment, default)).Lifecycle.Should().Be(FileVersionLifecycle.Ready);
+                var grant = new AuthorizationRuleUpsertRequest(Guid.NewGuid(), projectId, owner.Id.ToString("D"), "download",
+                    AuthorizationEffect.Allow, "boundary-fixture", 0, "File", fileId.ToString("D"));
+                await rights.UpsertExplicitGrantAsync(grant with { Id = Guid.NewGuid(), Right = "metadata" }, default);
+                await rights.UpsertExplicitGrantAsync(grant, default);
+                return (fileId, versionId);
+            }
+
+            async Task<BoundaryReceipt[]> ReadReceiptsAsync() => await receipts.OrderBy(receipt => receipt.RequestId)
+                .Select(receipt => new BoundaryReceipt(receipt.SessionId, receipt.RequestId, receipt.BytesTransferred)).ToArrayAsync(ct);
+        }
+        finally
+        {
+            storage.Delete(recursive: true);
+        }
+    }
+
+    private sealed record BoundaryReceipt(Guid SessionId, string RequestId, long BytesTransferred);
+
     [DockerRequiredFact]
     public async Task Mcp_resource_returns_only_verified_bounded_file_content_with_transfer_policy()
     {
