@@ -50,6 +50,83 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
     }
 
     [DockerRequiredFact]
+    public async Task Password_step_up_audits_rate_limits_without_extending_the_shared_failure_window()
+    {
+        var failedAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var clock = new MutableClock(failedAt);
+        using var factory = CreatePersonalUpgradeFactory(clock);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        const string fixturePassword = "synthetic-step-up-password";
+        var user = await CreateDashboardMemberAsync(services, fixturePassword);
+        var options = services.GetRequiredService<IOptions<StepUpAuthenticationOptions>>();
+        var maxFailures = options.Value.NormalizedMaxFailures;
+        var deadline = failedAt + options.Value.NormalizedFailureWindow;
+        var firstSession = Guid.NewGuid().ToString("D");
+        var secondSession = Guid.NewGuid().ToString("D");
+        var actor = new ContextHubRequestActor(user.TenantId, user.Id, user.Username, user.Role, [], [],
+            IsAuthenticated: true, IsInteractiveUser: true, AuthenticationSessionId: firstSession);
+        var actors = services.GetRequiredService<IRequestActorAccessor>();
+        var verifier = new CountingPasswordVerifier();
+        var stepUp = new StepUpAuthenticationService(db, actors, verifier, clock, options,
+            services.GetRequiredService<IMfaAuthorityCoordinator>());
+        var request = new PasswordStepUpRequest(fixturePassword, "fixture:password-window", "User", user.Id.ToString("D"));
+
+        db.StepUpAuthenticationAttempts.AddRange(Enumerable.Range(0, maxFailures).SelectMany(_ => new[]
+        {
+            Attempt(firstSession, "InvalidCredential", failedAt),
+            Attempt(firstSession, "RateLimited", failedAt.AddSeconds(1))
+        }));
+        await db.SaveChangesAsync();
+
+        clock.UtcNow = deadline.AddSeconds(-1);
+        actors.Current = actor with { IsInteractiveUser = false };
+        Func<Task> createAssertion = () => stepUp.CreatePasswordAssertionAsync(request, default);
+        await createAssertion.Should().ThrowAsync<UnauthorizedAccessException>().WithMessage("*interactive session*");
+
+        actors.Current = actor;
+        await createAssertion.Should().ThrowAsync<UnauthorizedAccessException>().WithMessage("*temporarily locked*");
+        clock.UtcNow = deadline;
+        actors.Current = actor with { AuthenticationSessionId = secondSession };
+        await createAssertion.Should().ThrowAsync<UnauthorizedAccessException>().WithMessage("*temporarily locked*");
+        verifier.Calls.Should().Be(0);
+
+        clock.UtcNow = deadline.AddTicks(10);
+        var issued = await stepUp.CreatePasswordAssertionAsync(request, default);
+        verifier.Calls.Should().Be(1);
+        issued.AuthenticationMethod.Should().Be(AuthenticationMethod.Password);
+        issued.AuthTime.Should().Be(clock.UtcNow);
+        var proof = new StepUpProof(issued.AssertionId, issued.Nonce, issued.Revision);
+        actors.Current = actor;
+        (await AuthorizeAsync()).Outcome.Should().Be(StepUpRequirementOutcome.RequiresStepUp);
+        actors.Current = actor with { AuthenticationSessionId = secondSession };
+        (await AuthorizeAsync()).Outcome.Should().Be(StepUpRequirementOutcome.Allowed);
+
+        var attempts = await db.StepUpAuthenticationAttempts.AsNoTracking().Where(item => item.ActorUserId == user.Id).ToListAsync();
+        attempts.Count(item => item.ReasonCode == "InvalidCredential" && !item.Succeeded).Should().Be(maxFailures);
+        var rateLimited = attempts.Where(item => item.ReasonCode == "RateLimited").ToArray();
+        rateLimited.Should().HaveCount(maxFailures + 2).And.OnlyContain(item => !item.Succeeded);
+        var firstSessionHash = SessionHash(firstSession);
+        var secondSessionHash = SessionHash(secondSession);
+        rateLimited.Should().ContainSingle(item => item.CreatedAt == deadline.AddSeconds(-1) && item.SessionHash == firstSessionHash);
+        rateLimited.Should().ContainSingle(item => item.CreatedAt == deadline && item.SessionHash == secondSessionHash);
+        attempts.Should().ContainSingle(item => item.ReasonCode == "Verified" && item.Succeeded && item.SessionHash == secondSessionHash);
+
+        Task<StepUpAuthorizationResult> AuthorizeAsync() => stepUp.AuthorizeRequiredAssuranceAsync(AssuranceLevel.Aal1,
+            request.Purpose, request.ResourceType, request.ResourceId, proof, default);
+        StepUpAuthenticationAttempt Attempt(string session, string reason, DateTimeOffset time) => new()
+        {
+            TenantId = user.TenantId,
+            ActorUserId = user.Id,
+            SessionHash = SessionHash(session),
+            ReasonCode = reason,
+            CreatedAt = time
+        };
+        static string SessionHash(string session) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(session)));
+    }
+
+    [DockerRequiredFact]
     public async Task Dashboard_secret_initial_version_requires_revision_bound_password_proof_and_encrypts_only_once()
     {
         var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
@@ -2018,6 +2095,17 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
     }
 
     private sealed class MutableClock(DateTimeOffset value) : IClock { public DateTimeOffset UtcNow { get; set; } = value; }
+
+    private sealed class CountingPasswordVerifier : IPasswordCredentialVerifier
+    {
+        public int Calls { get; private set; }
+
+        public bool Verify(string passwordHash, string password)
+        {
+            Calls++;
+            return true;
+        }
+    }
 
     private sealed class PermissiveMfaAuthorityCoordinator(MemoryDbContext db, IClock clock) : IMfaAuthorityCoordinator
     {
