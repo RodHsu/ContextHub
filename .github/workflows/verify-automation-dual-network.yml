@@ -1,0 +1,53 @@
+name: Verify isolated Automation gateway network stage
+on:
+  push:
+    branches: [dev-verify-automation-dual-network-20261207]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 34c7968b84d8a5a225ec8c15c243fe2442cd1261
+          path: product
+          persist-credentials: false
+      - name: Pin the source, fixture and Nginx image
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git -C product rev-parse HEAD) -cne '34c7968b84d8a5a225ec8c15c243fe2442cd1261' -or
+              (git -C product rev-parse 'HEAD^{tree}') -cne '1dd6961cc7b976424b858f8a839a705fb7317faf' -or
+              (Get-FileHash -LiteralPath '.github/qa/Test-AutomationDualNetwork.ps1').Hash -cne '41B5601EFBDB7430937B38CDFFE6CE36D17505979DDA3468773D25753892EAD1') {
+              throw 'The reviewed source or fixture changed.'
+          }
+          [void][IO.Directory]::CreateDirectory((Join-Path (Get-Location) 'network-evidence'))
+          docker pull 'nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236'
+          if ($LASTEXITCODE) { throw 'Pinned image pull failed.' }
+      - name: Verify the isolated reservation and withdrawal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = '.github/qa/Test-AutomationDualNetwork.ps1'
+          $product = Join-Path (Get-Location) 'product'
+          & $fixture -SourceRoot $product -Mode Contract | Tee-Object -FilePath 'network-evidence/public-contract.json'
+          & $fixture -SourceRoot $product -Mode Native | Tee-Object -FilePath 'network-evidence/native-reservation.json'
+          $run = Get-Content -LiteralPath 'network-evidence/native-reservation.json' -Raw | ConvertFrom-Json
+          if (!$run.passed -or !$run.syntheticOAuth -or !$run.originalRoutePreserved -or
+              !$run.isolatedStageReady -or !$run.rollbackPreservedPrimary) {
+              throw 'The expected network stage or withdrawal evidence is missing.'
+          }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-automation-dual-network
+          path: network-evidence/*
+          if-no-files-found: warn
+          retention-days: 3
