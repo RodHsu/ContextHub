@@ -39,6 +39,37 @@ public sealed class McpProtocolTests(ContainerTestEnvironment environment) : ICl
     }
 
     [DockerRequiredFact]
+    public async Task Streamable_http_managed_file_discovery_requires_an_explicit_project()
+    {
+        using var client = environment.GetFactory().CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+        var callId = 0;
+        foreach (var tool in new[] { "managed_files_list", "managed_files_search" })
+        {
+            var arguments = new Dictionary<string, object?>();
+            if (tool == "managed_files_search")
+                arguments["query"] = "managed-file-discovery-test";
+
+            var omitted = ExtractSseJson(await SendMcpAsync(client, null, ++callId, "tools/call", new { name = tool, arguments }));
+            (omitted.TryGetProperty("error", out _) ||
+                omitted.GetProperty("result").GetProperty("isError").GetBoolean()).Should().BeTrue();
+
+            foreach (var project in new[] { "", " \t " })
+            {
+                arguments["projectId"] = project;
+                var invalid = await SendMcpAsync(client, null, ++callId, "tools/call", new { name = tool, arguments });
+                ExtractSseJson(invalid).GetProperty("result").GetProperty("isError").GetBoolean().Should().BeTrue();
+                ExtractToolText(invalid).Should().EndWith("projectId is required.");
+            }
+
+            arguments["projectId"] = "default";
+            var valid = ExtractSseJson(await SendMcpAsync(client, null, ++callId, "tools/call", new { name = tool, arguments }))
+                .GetProperty("result");
+            (valid.TryGetProperty("isError", out var error) && error.GetBoolean()).Should().BeFalse();
+        }
+    }
+
+    [DockerRequiredFact]
     public async Task Streamable_http_manifest_contract_is_published_and_replays_one_snapshot()
     {
         var project = "manifest-http-" + Guid.NewGuid().ToString("N");

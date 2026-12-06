@@ -1961,6 +1961,9 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     public Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>([]);
 
+    public Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetMemoryGraphAsync(request, cancellationToken);
+
     public Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, CancellationToken cancellationToken)
     {
         LastMemoryGraphRequest = request;
@@ -1991,6 +1994,9 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
         new MemoryGraphStatsResult(1, 1, 0, false)));
     }
 
+    public Task<IReadOnlyList<ProjectSuggestionResult>> GetMemoryProjectsAsync(string? query, int limit, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetMemoryProjectsAsync(query, limit, cancellationToken);
+
     public Task<IReadOnlyList<ProjectSuggestionResult>> GetMemoryProjectsAsync(string? query, int limit, CancellationToken cancellationToken)
     {
         IReadOnlyList<ProjectSuggestionResult> projects =
@@ -2015,6 +2021,9 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     public Task<MemoryRevisionBodyResult?> GetMemoryRevisionAsync(
         string projectId, Guid memoryId, Guid revisionId, CancellationToken cancellationToken)
         => Task.FromResult<MemoryRevisionBodyResult?>(null);
+
+    public Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetMemoryDetailsAsync(id, cancellationToken);
 
     public Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, CancellationToken cancellationToken)
         => Task.FromResult<MemoryDetailsResult?>(new MemoryDetailsResult(

@@ -150,7 +150,9 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<ChatGptProposalResult> ApproveChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken);
     Task<ChatGptProposalResult> RejectChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken);
     Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, CancellationToken cancellationToken);
+    Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProjectSuggestionResult>> GetMemoryProjectsAsync(string? query, int limit, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ProjectSuggestionResult>> GetMemoryProjectsAsync(string? query, int limit, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(bool includeInactive, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(
         bool includeInactive, DashboardExportAccount account, CancellationToken cancellationToken);
@@ -184,6 +186,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(ProjectWorkItemCreateRequest request, CancellationToken cancellationToken);
     Task<ProjectWorkItemResult> UpdateProjectWorkItemAsync(ProjectWorkItemUpdateRequest request, CancellationToken cancellationToken);
     Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, CancellationToken cancellationToken);
+    Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<PagedResult<MemoryRevisionResult>?> GetMemoryRevisionsAsync(string projectId, Guid memoryId, int page, int pageSize, CancellationToken cancellationToken);
     Task<MemoryRevisionBodyResult?> GetMemoryRevisionAsync(string projectId, Guid memoryId, Guid revisionId, CancellationToken cancellationToken);
     Task<MemoryTransferDownloadResult> ExportMemoriesAsync(MemoryExportRequest request, DashboardExportAccount account, CancellationToken cancellationToken);
@@ -1372,7 +1375,24 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, CancellationToken cancellationToken)
         => GetRequiredAsync<MemoryGraphResult>(BuildMemoryGraphUrl(request), cancellationToken);
 
+    public Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return GetRequiredAsync<MemoryGraphResult>(BuildMemoryGraphUrl(request), cancellationToken, FailureStatus.Direct, account);
+    }
+
     public Task<IReadOnlyList<ProjectSuggestionResult>> GetMemoryProjectsAsync(string? query, int limit, CancellationToken cancellationToken)
+        => GetMemoryProjectsCoreAsync(query, limit, null, cancellationToken);
+
+    public Task<IReadOnlyList<ProjectSuggestionResult>> GetMemoryProjectsAsync(
+        string? query, int limit, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return GetMemoryProjectsCoreAsync(query, limit, account, cancellationToken);
+    }
+
+    private Task<IReadOnlyList<ProjectSuggestionResult>> GetMemoryProjectsCoreAsync(
+        string? query, int limit, DashboardExportAccount? account, CancellationToken cancellationToken)
     {
         var queryString = new Dictionary<string, string?>
         {
@@ -1380,7 +1400,9 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ["limit"] = limit.ToString()
         };
 
-        return GetRequiredAsync<IReadOnlyList<ProjectSuggestionResult>>(QueryHelpers.AddQueryString("/api/memories/projects", queryString), cancellationToken);
+        return GetRequiredAsync<IReadOnlyList<ProjectSuggestionResult>>(
+            QueryHelpers.AddQueryString("/api/memories/projects", queryString), cancellationToken,
+            account is null ? FailureStatus.None : FailureStatus.Direct, account);
     }
 
     public Task<ProjectInformationResult?> GetProjectInformationAsync(string projectId, CancellationToken cancellationToken)
@@ -1637,15 +1659,28 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         response.EnsureSuccessStatusCode();
     }
 
-    public async Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, CancellationToken cancellationToken)
+    public Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, CancellationToken cancellationToken)
+        => GetMemoryDetailsCoreAsync(id, null, cancellationToken);
+
+    public Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, DashboardExportAccount account, CancellationToken cancellationToken)
     {
-        using var response = await httpClient.GetAsync($"/api/memories/{id}/details", cancellationToken);
+        ArgumentNullException.ThrowIfNull(account);
+        return GetMemoryDetailsCoreAsync(id, account, cancellationToken);
+    }
+
+    private async Task<MemoryDetailsResult?> GetMemoryDetailsCoreAsync(
+        Guid id, DashboardExportAccount? account, CancellationToken cancellationToken)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Get, $"/api/memories/{id}/details");
+        if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
             return null;
         }
 
-        return await ReadRequiredAsync<MemoryDetailsResult>(response, cancellationToken);
+        return await ReadRequiredAsync<MemoryDetailsResult>(response, cancellationToken,
+            account is null ? FailureStatus.None : FailureStatus.Direct);
     }
 
     public async Task<MemoryDocument?> GetMemoryForEditAsync(string projectId, Guid memoryId, CancellationToken cancellationToken)

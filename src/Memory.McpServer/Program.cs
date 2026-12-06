@@ -2377,14 +2377,30 @@ files.RequireAuthIfEnabled(requireAuthentication);
 files.MapFileMetadataReadEndpoints(requireAuthentication);
 files.MapFileCanonicalTagAssignmentEndpoints(requireAuthentication);
 files.MapFileDisclosureReadEndpoints(requireAuthentication);
-files.MapGet(string.Empty, async (string projectId, int? limit, IManagedFileService service, CancellationToken cancellationToken) =>
-    Results.Ok(await service.ListAsync(projectId, limit ?? 50, cancellationToken)))
+files.MapGet(string.Empty, async (string? projectId, int? limit, IManagedFileService service, HttpResponse response, CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrWhiteSpace(projectId))
+    {
+        response.Headers.CacheControl = "no-store";
+        return Results.BadRequest();
+    }
+
+    return Results.Ok(await service.ListAsync(projectId, limit ?? 50, cancellationToken));
+})
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 files.MapPost(string.Empty, async (CreateManagedFileRequest request, IManagedFileService service, CancellationToken cancellationToken) =>
     Results.Ok(await service.CreateAsync(request, cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
-files.MapGet("/search", async (string projectId, string query, int? limit, IManagedFileService service, CancellationToken cancellationToken) =>
-    Results.Ok(await service.SearchAsync(projectId, query, limit ?? 20, cancellationToken)))
+files.MapGet("/search", async (string? projectId, string query, int? limit, IManagedFileService service, HttpResponse response, CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrWhiteSpace(projectId))
+    {
+        response.Headers.CacheControl = "no-store";
+        return Results.BadRequest();
+    }
+
+    return Results.Ok(await service.SearchAsync(projectId, query, limit ?? 20, cancellationToken));
+})
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 files.MapPost("/{fileVersionId:guid}/security-assessments", async (Guid fileVersionId, FileSecurityAssessment request, IManagedFileService service, CancellationToken cancellationToken) =>
 {
