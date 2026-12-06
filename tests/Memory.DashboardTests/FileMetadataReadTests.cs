@@ -437,12 +437,20 @@ public sealed class FileMetadataReadTests
     [Fact]
     public async Task Typed_forbidden_should_render_permission_state_without_legacy_read()
     {
-        using var handler = new MetadataHandler(_ => new StringContent("private"), HttpStatusCode.Forbidden);
+        using var handler = new MetadataHandler(request =>
+        {
+            request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var account).Should().BeTrue();
+            account.Should().NotBeNull();
+            return new StringContent("private");
+        }, HttpStatusCode.Forbidden);
         using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
         var client = new ContextHubApiClient(http);
         var api = Api((method, args) => method switch
         {
-            nameof(IContextHubApiClient.GetManagedFilePageAsync) => client.GetManagedFilePageAsync((string)args[0]!, (int)args[1]!, (int)args[2]!, (CancellationToken)args[3]!),
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) when args is [string project, int limit, int offset, DashboardExportAccount account, CancellationToken token]
+                => client.GetManagedFilePageAsync(project, limit, offset, account, token),
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) when args is [string project, int limit, int offset, CancellationToken token]
+                => client.GetManagedFilePageAsync(project, limit, offset, token),
             nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
             _ => throw new InvalidOperationException(method)
         });
