@@ -4,16 +4,25 @@ function Get-GeneralGatewayComposeOverlay {
     param($Settings, [scriptblock]$Compose, [string]$Slot, [string]$ImageId)
     $model = & $Compose @('config', '--no-interpolate', '--no-path-resolution', '--no-env-resolution', '--format', 'json') $null |
         ConvertFrom-Json -AsHashtable -ErrorAction Stop
-    $primary = $model['services']['chatgpt-gateway']
+    $target = Get-GatewayCutoverTarget $Settings.Edge
+    $primaryService = $target.Service
+    $secondaryService = "$primaryService-secondary"
+    $primary = $model['services'][$primaryService]
     $network = $Settings.NetworkKey
     $declaredNetwork = $model['networks'][$network]
-    if ($primary -isnot [Collections.IDictionary] -or $model['services'].Contains('chatgpt-gateway-secondary') -or
+    if ($primary -isnot [Collections.IDictionary] -or $model['services'].Contains($secondaryService) -or
         $primary['networks'] -isnot [Collections.IDictionary] -or
         $primary.Contains('container_name') -or $primary.Contains('network_mode') -or
         $primary.Contains('hostname') -or $primary.Contains('domainname') -or $primary.Contains('mac_address') -or
         ($null -ne $declaredNetwork -and
             ($declaredNetwork['name'] -cne $Settings.NetworkName -or !$declaredNetwork['external']))) {
         throw 'General Gateway Compose inputs do not match the protected slot contract.'
+    }
+    $environment = $primary['environment']
+    $composeSurface = if ($environment -is [Collections.IDictionary]) { $environment['ChatGptGateway__Surface'] }
+    if (($target.Surface -ceq 'Automation' -and $composeSurface -cne 'Automation') -or
+        ($target.Surface -ceq 'General' -and $composeSurface -and $composeSurface -cne 'General')) {
+        throw 'Gateway Compose surface does not match its protected route.'
     }
     $primaryNetworks = $primary['networks'][$network]
     if ($null -ne $primaryNetworks -and $primaryNetworks -isnot [Collections.IDictionary]) {
@@ -32,7 +41,7 @@ function Get-GeneralGatewayComposeOverlay {
         ipv4_address = $Settings.Addresses.Secondary
     }
     $primaryOverlay = @{ networks = @{ $network = @{ ipv4_address = $Settings.Addresses.Primary } } }
-    $services = @{ 'chatgpt-gateway' = $primaryOverlay; 'chatgpt-gateway-secondary' = $secondary }
+    $services = @{ $primaryService = $primaryOverlay; $secondaryService = $secondary }
     if ($Slot -ceq 'Primary') {
         $primaryOverlay['image'] = $ImageId
     }
@@ -46,7 +55,8 @@ function Get-GeneralGatewayComposeOverlay {
 
 function Get-GeneralGatewayHostSlot {
     param($Settings, [scriptblock]$Compose, [string]$Overlay, [ValidateSet('Primary', 'Secondary')][string]$Slot, [switch]$AllowMissing)
-    $service = if ($Slot -ceq 'Primary') { 'chatgpt-gateway' } else { 'chatgpt-gateway-secondary' }
+    $primaryService = (Get-GatewayCutoverTarget $Settings.Edge).Service
+    $service = if ($Slot -ceq 'Primary') { $primaryService } else { "$primaryService-secondary" }
     $id = & $Compose @('ps', '--all', '--quiet', $service) $Overlay
     if (!$id -and $AllowMissing) { return $null }
     if ($id -cnotmatch '^[0-9a-f]{64}$') { throw "Expected one owned General Gateway container in $Slot." }
@@ -134,6 +144,35 @@ function Invoke-GeneralGatewayHostOperation {
         [string]$PeerImageId
     )
     Assert-GeneralGatewayHostSetting $Settings
+    # Both surfaces reload the same Nginx master. Hold this across the slot
+    # checks and mutation so a second controller cannot replace a checked slot.
+    $mutex = [Threading.Mutex]::new($false, "Global\ContextHub.NginxGateway.$($Settings.Edge.ContainerId)")
+    $acquired = $false
+    try {
+        try { $acquired = $mutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] {
+            $acquired = $true
+            if ($Operation -cnotin @('Observe', 'Verify', 'Restore')) {
+                throw 'The shared Nginx Gateway lock was abandoned; verify or restore before switching.'
+            }
+        }
+        if (!$acquired) { throw 'The shared Nginx Gateway lock is busy.' }
+        Invoke-GatewayHostOperationLocked @PSBoundParameters
+    } finally {
+        if ($acquired) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
+}
+
+function Invoke-GatewayHostOperationLocked {
+    param(
+        $Settings,
+        [scriptblock]$Compose,
+        [ValidateSet('Observe', 'Verify', 'Stage', 'Switch', 'Restore')][string]$Operation,
+        [ValidateSet('Primary', 'Secondary')][string]$Slot,
+        [string]$ImageId,
+        [string]$PeerImageId
+    )
     if ($Operation -cne 'Observe' -and (!$Slot -or $ImageId -cnotmatch '^sha256:[0-9a-f]{64}$')) {
         throw 'Expected a protected General Gateway slot and image.'
     }
@@ -173,7 +212,8 @@ function Invoke-GeneralGatewayHostOperation {
             throw 'The staged General Gateway image cannot be verified.'
         }
         $overlay = Get-GeneralGatewayComposeOverlay $Settings $Compose $Slot $ImageId
-        $service = if ($Slot -ceq 'Primary') { 'chatgpt-gateway' } else { 'chatgpt-gateway-secondary' }
+        $primaryService = (Get-GatewayCutoverTarget $edge).Service
+        $service = if ($Slot -ceq 'Primary') { $primaryService } else { "$primaryService-secondary" }
         [void](& $Compose @('up', '--detach', '--no-deps', '--no-build', '--pull', 'never', '--wait', $service) $overlay)
     }
     $desired = Get-GeneralGatewayHostSlot $Settings $Compose $overlay $Slot

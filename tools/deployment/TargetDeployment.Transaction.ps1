@@ -331,7 +331,8 @@ function Invoke-TargetDeploymentTransaction {
         [scriptblock]$StageRelease,
         [Collections.IDictionary]$GatewayRehearsal,
         [scriptblock]$ValidateGatewayRehearsal,
-        [scriptblock]$RehearseGateway
+        [scriptblock]$RehearseGateway,
+        [scriptblock]$ValidateState
     )
 
     $ErrorActionPreference = 'Stop'
@@ -353,6 +354,14 @@ function Invoke-TargetDeploymentTransaction {
     try {
         try { $state = Get-TargetDeploymentState $path }
         catch { return Get-TargetDeploymentResult -Status 'RollbackFailed' -TargetRevision $null -Stage 'StateRead' }
+
+        if ($null -ne $ValidateState) {
+            try { & $ValidateState $state *> $null }
+            catch {
+                $revision = if ($null -ne $state.pending) { $state.pending.targetRevision } else { $null }
+                return Get-TargetDeploymentResult -Status 'Rejected' -TargetRevision $revision -Stage 'Enrollment'
+            }
+        }
 
         if ($null -ne $state.pending) {
             if ($null -ne $GatewayRehearsal) {
@@ -458,4 +467,113 @@ function Invoke-TargetDeploymentTransaction {
     } finally {
         $lock.Dispose()
     }
+}
+
+function Assert-TargetDeploymentGatewayEnrollment {
+    param([Collections.IDictionary]$General, [Collections.IDictionary]$Automation)
+
+    foreach ($binding in @($General, $Automation)) {
+        $addresses = @($binding['slotAddresses'])
+        if ($binding['contract'] -cne 'ContextHub.GatewaySlots.v1' -or
+            $binding['masterContainerId'] -cnotmatch '^[0-9a-f]{64}$' -or
+            ($binding['probePort'] -isnot [int] -and $binding['probePort'] -isnot [long]) -or
+            $binding['probePort'] -lt 1024 -or $binding['probePort'] -gt 65535 -or
+            $binding['includePath'] -cnotmatch '^/etc/nginx/[a-z0-9-]+[.]inc$' -or
+            $binding['fenceIdentity'] -cnotmatch '^[A-F0-9]{64}$' -or
+            $addresses.Count -ne 2 -or $addresses[0] -ceq $addresses[1]) {
+            throw 'Gateway slot enrollment is incomplete or incompatible.'
+        }
+        foreach ($address in $addresses) {
+            $parsed = $null
+            if (![Net.IPAddress]::TryParse([string]$address, [ref]$parsed) -or
+                $parsed.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
+                $parsed.ToString() -cne $address) {
+                throw 'Gateway slot enrollment contains an invalid address.'
+            }
+        }
+    }
+    if ($General['surface'] -cne 'General' -or $Automation['surface'] -cne 'Automation' -or
+        $General['masterContainerId'] -cne $Automation['masterContainerId'] -or
+        $General['probePort'] -eq $Automation['probePort'] -or
+        $General['includePath'] -ceq $Automation['includePath'] -or
+        $General['fenceIdentity'] -ceq $Automation['fenceIdentity'] -or
+        @($General['slotAddresses'] | Where-Object { $_ -cin $Automation['slotAddresses'] }).Count) {
+        throw 'Gateway slot enrollments must share one Nginx master with distinct routes and fences.'
+    }
+}
+
+function Get-TargetDeploymentGatewayServiceJournalKey {
+    param($Group, [string]$Service, $GeneralEnrollment, $AutomationEnrollment)
+    if ($null -ne $GeneralEnrollment -and $Group.project -ceq $GeneralEnrollment.project -and $Service -ceq 'chatgpt-gateway') {
+        return 'generalGateway'
+    }
+    if ($null -ne $AutomationEnrollment -and $Group.project -ceq $AutomationEnrollment.project -and $Service -ceq 'automation-gateway') {
+        return 'automationGateway'
+    }
+}
+
+function Assert-TargetDeploymentGatewayState {
+    param($State, [bool]$AutomationEnrolled)
+    if (!$AutomationEnrolled) {
+        foreach ($release in @($State.lastGood, $State.previousGood)) {
+            if ($null -ne $release -and $release.Contains('automationGateway')) {
+                throw 'Automation Gateway enrollment cannot be withdrawn while the release journal refers to its slots.'
+            }
+        }
+    }
+    if ($null -ne $State.pending -and
+        ($State.pending.previous.Contains('automationGateway') -ne $AutomationEnrolled -or
+         $State.pending.candidate.Contains('automationGateway') -ne $AutomationEnrolled)) {
+        throw 'Automation Gateway enrollment differs from the pending release.'
+    }
+}
+
+function Get-TargetDeploymentGatewayRecoveryPair {
+    param($Pending, [string]$Key, [int]$GroupIndex, [string]$Service, [string]$ControllerSha)
+
+    $previous = $Pending.previous[$Key]
+    $candidate = $Pending.candidate[$Key]
+    foreach ($release in @($Pending.previous, $Pending.candidate)) {
+        $image = @($release.groups[$GroupIndex].images | Where-Object { $_.service -ceq $Service })
+        $gateway = $release[$Key]
+        if ($release.revision -cne $Pending.targetRevision -or $image.Count -ne 1 -or
+            $gateway -isnot [Collections.IDictionary] -or $image[0].id -cne $gateway['imageId'] -or
+            $gateway['controllerSha'] -cne $ControllerSha -or
+            $gateway['slot'] -cnotin @('Primary', 'Secondary') -or $gateway['imageId'] -cnotmatch '^sha256:[0-9a-f]{64}$') {
+            throw 'Gateway image or controller does not match the pending release inventory.'
+        }
+    }
+    if ($previous['slot'] -ceq $candidate['slot'] -or
+        $previous['imageId'] -cne $candidate['peerImageId'] -or $candidate['imageId'] -cne $previous['peerImageId']) {
+        throw 'Gateway recovery identities do not match the pending release.'
+    }
+    return @{ Previous=$previous; Candidate=$candidate }
+}
+
+function Assert-TargetDeploymentGatewayRecoveryRoute {
+    param($Active, $Pair, [string]$Phase)
+    $matchesPrevious = $Active.slot -ceq $Pair.Previous.slot -and $Active.imageId -ceq $Pair.Previous.imageId
+    $matchesCandidate = $Active.slot -ceq $Pair.Candidate.slot -and $Active.imageId -ceq $Pair.Candidate.imageId
+    if (!$matchesPrevious -and ($Phase -ceq 'Staging' -or !$matchesCandidate)) {
+        throw 'Gateway active slot does not match the pending release.'
+    }
+}
+
+function Invoke-TargetDeploymentGatewaySequence {
+    param(
+        [ValidateSet('Stage', 'Switch', 'Restore')][string]$Operation,
+        $Release,
+        [scriptblock]$InvokeCutover
+    )
+    $surfaces = if ($Operation -ceq 'Restore') { @('Automation', 'General') } else { @('General', 'Automation') }
+    $restoreFailed = $false
+    foreach ($surface in $surfaces) {
+        if (!$Release.Contains($surface.ToLowerInvariant() + 'Gateway')) { continue }
+        try { & $InvokeCutover $surface $Operation $Release }
+        catch {
+            if ($Operation -cne 'Restore' -or !$Release.Contains('automationGateway')) { throw }
+            $restoreFailed = $true
+        }
+    }
+    if ($restoreFailed) { throw 'A Gateway route could not be restored to its journaled slot.' }
 }
