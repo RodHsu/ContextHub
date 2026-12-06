@@ -3,6 +3,7 @@
 @using Memory.Application
 @using Microsoft.JSInterop
 @inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
 @inject IJSRuntime JSRuntime
 @inject NavigationManager NavigationManager
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
@@ -511,6 +512,10 @@
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private Task? _pollingTask;
+    private DashboardProjectAccount? _account;
+    private long _accountVersion;
+    private long _detailRequest;
+    private bool _projectOptionsLoaded;
     private MemoryQueryMode _queryMode = MemoryQueryMode.CurrentOnly;
     private MemoryGraphMode _graphMode = MemoryGraphMode.Seeded;
     private bool _useSummaryLayer;
@@ -575,13 +580,13 @@
 
     protected override async Task OnInitializedAsync()
     {
+        Authentication.AuthenticationStateChanged += OnAuthenticationChanged;
         try
         {
             var snapshot = await RuntimeSettingsAccessor.GetCurrentAsync(_cts.Token);
             _currentProjectId = DashboardProjectSelection.ResolveCurrentProjectId(snapshot.Behavior.DefaultProjectId);
             _queryMode = snapshot.Behavior.DefaultQueryMode;
             _useSummaryLayer = snapshot.Behavior.DefaultUseSummaryLayer;
-            await LoadProjectOptionsAsync(_cts.Token);
             _selectedProjectFilter = AllProjectsSelectionValue;
             ApplyProjectSelection(enforceIntegratedViewDefaults: true);
             await LoadAsync();
@@ -659,32 +664,47 @@
 
         try
         {
-            var previousSelectedId = _selectedNodeId;
-            var previousFocusNodeId = _focusNodeId;
-            var previousExpandedNodeIds = _expandedNodeIds.ToArray();
-
             _loading = true;
             await InvokeAsync(StateHasChanged);
 
-            _graph = await ApiClient.GetMemoryGraphAsync(
-                new MemoryGraphRequest(
-                    null,
-                    NormalizeEmpty(_tag),
-                    NormalizeEmpty(_projectIdInput),
-                    NormalizeEmpty(_projectQuery),
-                    ParseProjectIds(_includedProjectIds),
-                    _queryMode,
-                    _useSummaryLayer,
-                    _graphMode,
-                    _maxNodes,
-                    _includeSimilarity,
-                    Parse<MemoryScope>(_scope),
-                    Parse<MemoryType>(_memoryType),
-                    Parse<MemoryStatus>(_status),
-                    NormalizeEmpty(_sourceType)),
-                _cts.Token);
+            var account = await ReadCurrentAccountAsync();
+            if (_cts.IsCancellationRequested) return;
+            if (_account is not null && _account != account) InvalidateAccount();
+            if (account is null)
+            {
+                ShowMessage("請重新登入以讀取記憶圖譜。");
+                return;
+            }
 
-            var graphNodeIds = _graph.Nodes.Select(node => node.Id).ToHashSet();
+            _account = account;
+            var accountVersion = _accountVersion;
+            if (!_projectOptionsLoaded && !await LoadProjectOptionsAsync(account, accountVersion)) return;
+
+            var request = new MemoryGraphRequest(
+                null,
+                NormalizeEmpty(_tag),
+                NormalizeEmpty(_projectIdInput),
+                NormalizeEmpty(_projectQuery),
+                ParseProjectIds(_includedProjectIds),
+                _queryMode,
+                _useSummaryLayer,
+                _graphMode,
+                _maxNodes,
+                _includeSimilarity,
+                Parse<MemoryScope>(_scope),
+                Parse<MemoryType>(_memoryType),
+                Parse<MemoryStatus>(_status),
+                NormalizeEmpty(_sourceType));
+            var graph = account.Account is { } exportAccount
+                ? await ApiClient.GetMemoryGraphAsync(request, exportAccount, _cts.Token)
+                : await ApiClient.GetMemoryGraphAsync(request, _cts.Token);
+            if (!await CanApplyAsync(account, accountVersion)) return;
+
+            _graph = graph;
+            var previousSelectedId = _selectedNodeId;
+            var previousFocusNodeId = _focusNodeId;
+            var previousExpandedNodeIds = _expandedNodeIds.ToArray();
+            var graphNodeIds = graph.Nodes.Select(node => node.Id).ToHashSet();
             Guid? nextId;
             if (preserveInteraction)
             {
@@ -708,14 +728,28 @@
                 _fitGraphPending = true;
             }
 
-            _selectedNodeId = nextId;
-            _selectedDetails = nextId is Guid selectedId && selectedId != Guid.Empty
-                ? await ApiClient.GetMemoryDetailsAsync(selectedId, _cts.Token)
-                : null;
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
+            if (nextId is Guid selectedId && selectedId != Guid.Empty)
+            {
+                await LoadSelectedDetailsAsync(selectedId, account, accountVersion, ++_detailRequest);
+            }
+            else
+            {
+                _selectedNodeId = null;
+                _selectedDetails = null;
+                _detailRequest++;
+            }
+
+            if (await CanApplyAsync(account, accountVersion))
+            {
+                _lastUpdatedAt = DateTimeOffset.UtcNow;
+            }
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (_account is not null) InvalidateAccount();
         }
         catch (Exception ex)
         {
@@ -735,8 +769,107 @@
 
     private async Task SelectNodeAsync(Guid id)
     {
+        if (_account is not { } account || _graph?.Nodes.Any(node => node.Id == id) != true) return;
+
+        var accountVersion = _accountVersion;
+        var detailRequest = ++_detailRequest;
+        if (!await CanApplyAsync(account, accountVersion) || _detailRequest != detailRequest) return;
+
+        await LoadSelectedDetailsAsync(id, account, accountVersion, detailRequest);
+    }
+
+    private async Task LoadSelectedDetailsAsync(Guid id, DashboardProjectAccount account, long accountVersion, long detailRequest)
+    {
+        if (_selectedNodeId != id) _selectedDetails = null;
         _selectedNodeId = id;
-        _selectedDetails = await ApiClient.GetMemoryDetailsAsync(id, _cts.Token);
+        try
+        {
+            var details = account.Account is { } exportAccount
+                ? await ApiClient.GetMemoryDetailsAsync(id, exportAccount, _cts.Token)
+                : await ApiClient.GetMemoryDetailsAsync(id, _cts.Token);
+            if (await CanApplyAsync(account, accountVersion) && _detailRequest == detailRequest && _selectedNodeId == id)
+            {
+                _selectedDetails = details;
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (IsCurrentAccount(account, accountVersion)) InvalidateAccount();
+        }
+    }
+
+    private async Task<DashboardProjectAccount?> ReadCurrentAccountAsync()
+        => ReadAccount(await Authentication.GetAuthenticationStateAsync());
+
+    private static DashboardProjectAccount? ReadAccount(AuthenticationState state)
+    {
+        try
+        {
+            return DashboardProjectAccount.Read(state.User);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private bool IsCurrentAccount(DashboardProjectAccount account, long accountVersion)
+        => !_cts.IsCancellationRequested && _accountVersion == accountVersion && _account == account;
+
+    private async Task<bool> CanApplyAsync(DashboardProjectAccount account, long accountVersion)
+    {
+        if (!IsCurrentAccount(account, accountVersion)) return false;
+
+        var current = await ReadCurrentAccountAsync();
+        if (!IsCurrentAccount(account, accountVersion)) return false;
+        if (current == account) return true;
+
+        InvalidateAccount();
+        return false;
+    }
+
+    private void OnAuthenticationChanged(Task<AuthenticationState> state)
+        => _ = InvokeAsync(() => ApplyAuthenticationChangeAsync(state));
+
+    private async Task ApplyAuthenticationChangeAsync(Task<AuthenticationState> state)
+    {
+        if (_cts.IsCancellationRequested || _account is not { } account) return;
+        var accountVersion = _accountVersion;
+        try
+        {
+            var notified = ReadAccount(await state);
+            if (!IsCurrentAccount(account, accountVersion) || notified == account) return;
+            if (await ReadCurrentAccountAsync() == account) return;
+        }
+        catch (Exception)
+        {
+            // An unavailable authentication state cannot confirm the displayed account.
+        }
+
+        if (!IsCurrentAccount(account, accountVersion)) return;
+        InvalidateAccount();
+        StateHasChanged();
+    }
+
+    private void InvalidateAccount()
+    {
+        _account = null;
+        _accountVersion++;
+        _detailRequest++;
+        _projectOptions = [];
+        _projectOptionsLoaded = false;
+        _selectedProjectFilter = AllProjectsSelectionValue;
+        ApplyProjectSelection(enforceIntegratedViewDefaults: true);
+        _viewCategory = AllGraphCategoryValue;
+        _graph = null;
+        _selectedDetails = null;
+        _selectedNodeId = null;
+        _focusNodeId = null;
+        _expandedNodeIds.Clear();
+        _lastUpdatedAt = null;
+        _fitGraphPending = true;
+        _revealGraphPending = false;
+        ShowMessage("登入帳號已變更，請重新載入記憶圖譜。");
     }
 
     private Task ToggleFocusNodeAsync()
@@ -1646,9 +1779,12 @@
         });
     }
 
-    private async Task LoadProjectOptionsAsync(CancellationToken cancellationToken)
+    private async Task<bool> LoadProjectOptionsAsync(DashboardProjectAccount account, long accountVersion)
     {
-        var options = await ApiClient.GetMemoryProjectsAsync(null, 20, cancellationToken);
+        var options = account.Account is { } exportAccount
+            ? await ApiClient.GetMemoryProjectsAsync(null, 20, exportAccount, _cts.Token)
+            : await ApiClient.GetMemoryProjectsAsync(null, 20, _cts.Token);
+        if (!await CanApplyAsync(account, accountVersion)) return false;
         if (!string.IsNullOrWhiteSpace(_currentProjectId) &&
             options.All(option => !string.Equals(option.ProjectId, _currentProjectId, StringComparison.OrdinalIgnoreCase)))
         {
@@ -1656,6 +1792,8 @@
         }
 
         _projectOptions = options;
+        _projectOptionsLoaded = true;
+        return true;
     }
 
     private void ApplyProjectSelection(bool enforceIntegratedViewDefaults = false)
@@ -1739,6 +1877,7 @@
 
     public async ValueTask DisposeAsync()
     {
+        Authentication.AuthenticationStateChanged -= OnAuthenticationChanged;
         _cts.Cancel();
 
         if (_viewportRegistered)

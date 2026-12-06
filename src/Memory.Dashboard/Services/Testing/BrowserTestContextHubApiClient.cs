@@ -1076,6 +1076,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             DateTimeOffset.UtcNow.AddMinutes(-12),
             DateTimeOffset.UtcNow));
 
+    public Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetMemoryGraphAsync(request, cancellationToken);
+
     public Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, CancellationToken cancellationToken)
     {
         var candidates = FilterGraphMemories(request, BuildMemories()).ToArray();
@@ -1134,6 +1137,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 candidates.Length > nodes.Length ? $"Graph capped at {maxNodes} nodes. Add filters to reduce the browser-test dataset." : null)));
     }
 
+    public Task<IReadOnlyList<ProjectSuggestionResult>> GetMemoryProjectsAsync(string? query, int limit, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetMemoryProjectsAsync(query, limit, cancellationToken);
+
     public Task<IReadOnlyList<ProjectSuggestionResult>> GetMemoryProjectsAsync(string? query, int limit, CancellationToken cancellationToken)
     {
         var projects = BuildMemories()
@@ -1188,6 +1194,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                     DateTimeOffset.UnixEpoch.AddHours(-index));
             })
             .ToArray();
+
+    public Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetMemoryDetailsAsync(id, cancellationToken);
 
     public Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, CancellationToken cancellationToken)
     {
