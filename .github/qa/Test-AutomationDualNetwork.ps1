@@ -104,7 +104,7 @@ if ($Mode -ceq 'Contract') {
 }
 
 # Native mode requires an explicitly local Linux engine. It never pulls images or publishes ports.
-$docker = Get-Command docker -CommandType Application -ErrorAction Stop
+$docker = Get-Command docker -CommandType Application -ErrorAction Stop | Select-Object -First 1
 $context = & $docker.Source context inspect $DockerContext --format '{{.Endpoints.docker.Host}}'
 if ($LASTEXITCODE -ne 0 -or $context -cnotin @('unix:///var/run/docker.sock', 'npipe:////./pipe/docker_engine', 'npipe:////./pipe/dockerDesktopLinuxEngine')) {
     throw 'Native fixture requires a supported local Docker socket.'

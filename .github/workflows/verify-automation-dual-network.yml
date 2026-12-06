@@ -25,7 +25,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ((git -C product rev-parse HEAD) -cne '34c7968b84d8a5a225ec8c15c243fe2442cd1261' -or
               (git -C product rev-parse 'HEAD^{tree}') -cne '1dd6961cc7b976424b858f8a839a705fb7317faf' -or
-              (Get-FileHash -LiteralPath '.github/qa/Test-AutomationDualNetwork.ps1').Hash -cne '41B5601EFBDB7430937B38CDFFE6CE36D17505979DDA3468773D25753892EAD1') {
+              (Get-FileHash -LiteralPath '.github/qa/Test-AutomationDualNetwork.ps1').Hash -cne '26FD70E9E20D57760D23ACE33B6DF46B0656C0A54736CDC2D435C3AB47EFEA85') {
               throw 'The reviewed source or fixture changed.'
           }
           [void][IO.Directory]::CreateDirectory((Join-Path (Get-Location) 'network-evidence'))
