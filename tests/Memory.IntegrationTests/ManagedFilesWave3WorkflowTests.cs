@@ -830,6 +830,94 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
             !row.ContentSearchEnabled && !row.EmbeddingEnabled && row.InvalidatedAt.HasValue && row.RedactedText == string.Empty);
     }
 
+    [DockerRequiredTheory]
+    [InlineData(SecurityFindingCategory.Macro)]
+    [InlineData(SecurityFindingCategory.PolicyViolation)]
+    public async Task Critical_assessment_quarantines_the_version_and_disables_download_and_projections(SecurityFindingCategory category)
+    {
+        const string scannerVersion = "fixture-scanner";
+        var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "contexthub-critical-assessment", Guid.NewGuid().ToString("N")));
+        var project = $"critical-assessment-{Guid.NewGuid():N}";
+        try
+        {
+            await using var factory = environment.GetFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            {
+                services.PostConfigure<ManagedObjectStorageOptions>(options =>
+                {
+                    options.Enabled = true;
+                    options.RootPath = root.FullName;
+                });
+                services.PostConfigure<ManagedFileKeyAuthorityOptions>(options =>
+                {
+                    options.CurrentKeyId = "critical-assessment-fixture";
+                    options.Keys[options.CurrentKeyId] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+                });
+            }));
+            using var seed = factory.Services.CreateScope();
+            var services = seed.ServiceProvider;
+            var actor = UseBootstrapActor(services);
+            var files = services.GetRequiredService<IManagedFileService>();
+            var transfers = services.GetRequiredService<IManagedTransferService>();
+            var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+            var database = services.GetRequiredService<MemoryDbContext>();
+
+            var objectId = await UploadAsync(transfers, project, QuarantineFixtureContent.ToArray(), "critical-assessment-upload");
+            var file = await files.CreateAsync(new(objectId, "critical-assessment.txt", "text/plain", "fixture",
+                "critical-assessment-register", project, ManagedFileCreateIntent.CreateNewFile), default);
+            var fileId = file.FileId!.Value;
+            var versionId = file.FileVersionId!.Value;
+            var cleanReport = new FileSecurityAssessment(true, true, scannerVersion, "fixture-policy", []);
+            var ready = await files.ApplySecurityAssessmentAsync(versionId, cleanReport, default);
+            ready.Lifecycle.Should().Be(FileVersionLifecycle.Ready);
+            ready.SearchProjectionAllowed.Should().BeTrue();
+            ready.EmbeddingAllowed.Should().BeTrue();
+            var representation = await files.AddRepresentationAsync(new(versionId, FileRepresentationKind.SearchProjection,
+                Hash("synthetic projection"), FileClassification.Normal), default);
+            await foundation.UpsertExplicitGrantAsync(new(null, project, actor.UserId!.Value.ToString("D"), "download",
+                AuthorizationEffect.Allow, "critical-assessment-fixture", 0, "File", fileId.ToString("D")), default);
+
+            using var client = factory.CreateClient();
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+            var downloadEndpoint = $"/api/files/{fileId:D}/versions/{versionId:D}/downloads";
+            var download = new CreateLogicalFileDownloadRequest(project, "fixture review", "before-critical-assessment");
+            using var allowed = await client.PostAsJsonAsync(downloadEndpoint, download);
+            allowed.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var finding = new FileSecurityFindingDraft("synthetic-critical-rule", category, SecurityFindingSeverity.Critical,
+                1m, scannerVersion, Hash("synthetic evidence"), "Synthetic critical finding");
+            using var assessed = await client.PostAsJsonAsync($"/api/files/{versionId:D}/security-assessments", cleanReport with
+            {
+                ExpectedClassificationRevision = ready.ClassificationRevision,
+                Findings = [finding]
+            });
+            assessed.StatusCode.Should().Be(HttpStatusCode.OK);
+            var body = await assessed.Content.ReadFromJsonAsync<JsonElement>();
+            body.GetProperty("searchProjectionAllowed").GetBoolean().Should().BeFalse();
+            body.GetProperty("embeddingAllowed").GetBoolean().Should().BeFalse();
+
+            var quarantined = await database.FileVersions.AsNoTracking().SingleAsync(row => row.Id == versionId);
+            quarantined.Classification.Should().Be(FileClassification.Quarantined);
+            quarantined.Lifecycle.Should().Be(FileVersionLifecycle.Quarantined);
+            quarantined.ClassificationRevision.Should().Be(ready.ClassificationRevision + 1);
+            var projection = await database.FileSearchProjections.AsNoTracking().SingleAsync(row => row.FileVersionId == versionId);
+            projection.ClassificationRevision.Should().Be(quarantined.ClassificationRevision);
+            projection.ContentSearchEnabled.Should().BeFalse();
+            projection.EmbeddingEnabled.Should().BeFalse();
+            projection.InvalidatedAt.Should().NotBeNull();
+            (await database.FileRepresentations.AsNoTracking().SingleAsync(row => row.Id == representation.Id))
+                .InvalidatedAt.Should().NotBeNull();
+
+            using var denied = await client.PostAsJsonAsync(downloadEndpoint, download with { IdempotencyKey = "after-critical-assessment" });
+            denied.StatusCode.Should().Be(HttpStatusCode.NotFound);
+            (await database.ManagedTransferSessions.CountAsync(row =>
+                row.FileVersionId == versionId && row.Operation == ManagedTransferOperation.Download)).Should().Be(1);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     [DockerRequiredFact]
     public async Task Approved_quarantine_release_requires_current_complete_covered_rescan_and_preserves_evidence()
     {
