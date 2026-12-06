@@ -16,7 +16,7 @@ public static class ManagedFileReadEndpoints
             }, ct);
         }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
         files.MapGet("/inventory", (string projectId, int? limit, int? offset, IManagedFileReadService service, CancellationToken ct)
-            => ReadAsync(async () => Results.Ok(await service.ListAsync(projectId, limit ?? 50, offset ?? 0, ct)), ct))
+            => ReadProjectAsync(projectId, async () => Results.Ok(await service.ListAsync(projectId, limit ?? 50, offset ?? 0, ct)), ct))
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
         files.MapPost("/inventory/search", (ManagedFileNameSearchRequest request, HttpContext context, IManagedFileReadService service, CancellationToken ct) =>
         {
@@ -29,13 +29,13 @@ public static class ManagedFileReadEndpoints
             }, ct);
         }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
         files.MapGet("/{fileId:guid}", (string projectId, Guid fileId, IManagedFileReadService service, CancellationToken ct)
-            => ReadAsync(async () => await service.GetAsync(projectId, fileId, ct) is { } result ? Results.Ok(result) : Results.NotFound(), ct))
+            => ReadProjectAsync(projectId, async () => await service.GetAsync(projectId, fileId, ct) is { } result ? Results.Ok(result) : Results.NotFound(), ct))
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
         files.MapGet("/{fileId:guid}/versions", (string projectId, Guid fileId, int? limit, int? offset, IManagedFileReadService service, CancellationToken ct)
-            => ReadAsync(async () => await service.ListVersionsAsync(projectId, fileId, limit ?? 50, offset ?? 0, ct) is { } result ? Results.Ok(result) : Results.NotFound(), ct))
+            => ReadProjectAsync(projectId, async () => await service.ListVersionsAsync(projectId, fileId, limit ?? 50, offset ?? 0, ct) is { } result ? Results.Ok(result) : Results.NotFound(), ct))
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
         files.MapGet("/{fileId:guid}/versions/{versionId:guid}", (string projectId, Guid fileId, Guid versionId, IManagedFileReadService service, CancellationToken ct)
-            => ReadAsync(async () => await service.GetVersionAsync(projectId, fileId, versionId, ct) is { } result ? Results.Ok(result) : Results.NotFound(), ct))
+            => ReadProjectAsync(projectId, async () => await service.GetVersionAsync(projectId, fileId, versionId, ct) is { } result ? Results.Ok(result) : Results.NotFound(), ct))
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
         files.MapGet("/{fileId:guid}/parents", (string? projectId, Guid fileId, int? limit, int? offset,
             HttpContext context, IManagedFileReadService service, CancellationToken ct) =>
@@ -100,6 +100,9 @@ public static class ManagedFileReadEndpoints
         }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
         return files;
     }
+
+    private static Task<IResult> ReadProjectAsync(string projectId, Func<Task<IResult>> read, CancellationToken caller)
+        => string.IsNullOrWhiteSpace(projectId) ? Task.FromResult(Results.BadRequest()) : ReadAsync(read, caller);
 
     private static async Task<IResult> ReadAsync(Func<Task<IResult>> read, CancellationToken caller)
     {
