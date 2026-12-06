@@ -41,6 +41,25 @@ public sealed class ManagedFileReadEndpointTests(ITestOutputHelper output)
         (await client.GetAsync("/api/files/inventory")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("?projectId=")]
+    [InlineData("?projectId=%20%09%20")]
+    public async Task Metadata_reads_require_a_nonblank_project_before_calling_the_service(string query)
+    {
+        var reads = new Reads();
+        await using var app = await Host(reads);
+        using var client = app.GetTestClient();
+        var file = Guid.NewGuid();
+        var version = Guid.NewGuid();
+        foreach (var path in new[] { "/inventory", $"/{file}", $"/{file}/versions", $"/{file}/versions/{version}" })
+        {
+            using var response = await client.GetAsync("/api/files" + path + query);
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        }
+        reads.Calls.Should().Be(0);
+    }
+
     [Fact]
     public async Task Name_search_binds_post_body_with_inventory_defaults_and_no_store()
     {
