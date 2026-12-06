@@ -29,8 +29,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $parent = Join-Path $env:GITHUB_WORKSPACE 'gateway-verification-evidence'
           [void][IO.Directory]::CreateDirectory($parent)
-          & ./tools/deployment/tests/Test-GatewaySurfaceAdmission.ps1 | Tee-Object -FilePath (Join-Path $parent 'surface-admission.txt')
-          & ./tools/deployment/tests/Test-GeneralGatewayNginx.ps1 | Tee-Object -FilePath (Join-Path $parent 'nginx-contract.txt')
+          & ./tools/deployment/tests/Test-GatewaySurfaceAdmission.ps1 -Root (Join-Path $env:RUNNER_TEMP 'contexthub-gateway-admission-fixture') | Tee-Object -FilePath (Join-Path $parent 'surface-admission.txt')
+          & ./tools/deployment/tests/Test-GeneralGatewayNginx.ps1 -Root (Join-Path $env:RUNNER_TEMP 'contexthub-gateway-nginx-fixture') | Tee-Object -FilePath (Join-Path $parent 'nginx-contract.txt')
           & ./tools/deployment/tests/Test-TargetDeploymentTransaction.ps1 | Tee-Object -FilePath (Join-Path $parent 'transaction.txt')
           & ./tools/deployment/tests/Test-GeneralGatewayRehearsal.ps1 | Tee-Object -FilePath (Join-Path $parent 'general-rehearsal.txt')
       - name: Verify native Automation slot handoff and interrupted recovery
