@@ -16,17 +16,20 @@ jobs:
             ref: 9ea62795ad9bb5a80e46593845c553f4bff49d86
             tree: 9cbd6cd13719e484c440905461eb876dedd60539
           - lane: admission
-            ref: 7f3282014c96702d54e594db080b4e11437cfa88
-            tree: cb9734dbc925392d22c753dd5ab39474fcb5b4b3
+            ref: baa5ed273e23229e6d38a24d0c7982e1399f3be8
+            tree: b61672cb0ddaf1bf3fa6ac5cce40f7229d5f63cd
+          - lane: candidate-probe
+            ref: baa5ed273e23229e6d38a24d0c7982e1399f3be8
+            tree: b61672cb0ddaf1bf3fa6ac5cce40f7229d5f63cd
           - lane: General
-            ref: 7f3282014c96702d54e594db080b4e11437cfa88
-            tree: cb9734dbc925392d22c753dd5ab39474fcb5b4b3
+            ref: baa5ed273e23229e6d38a24d0c7982e1399f3be8
+            tree: b61672cb0ddaf1bf3fa6ac5cce40f7229d5f63cd
           - lane: Automation
-            ref: 7f3282014c96702d54e594db080b4e11437cfa88
-            tree: cb9734dbc925392d22c753dd5ab39474fcb5b4b3
+            ref: baa5ed273e23229e6d38a24d0c7982e1399f3be8
+            tree: b61672cb0ddaf1bf3fa6ac5cce40f7229d5f63cd
           - lane: legacy-target
-            ref: 7f3282014c96702d54e594db080b4e11437cfa88
-            tree: cb9734dbc925392d22c753dd5ab39474fcb5b4b3
+            ref: baa5ed273e23229e6d38a24d0c7982e1399f3be8
+            tree: b61672cb0ddaf1bf3fa6ac5cce40f7229d5f63cd
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     env:
@@ -46,7 +49,7 @@ jobs:
           mkdir gateway-verification-evidence
           printf '{"source":"%s","tree":"%s","lane":"%s"}\n' "$PINNED_SOURCE" "$PINNED_TREE" "$FIXTURE" > gateway-verification-evidence/source.json
           case "$FIXTURE" in
-            baseline|General|Automation)
+            baseline|candidate-probe|General|Automation)
               docker info --format '{{.ServerVersion}}'
               docker pull "$NGINX_FIXTURE_IMAGE"
               ;;
@@ -86,7 +89,7 @@ jobs:
           }
           # The recovery tests intentionally launch subprocesses that exit nonzero.
           exit 0
-      - name: Verify real slot handoff or legacy Compose apply from an empty command directory
+      - name: Verify native slot handoff and Compose apply
         if: matrix.lane != 'admission'
         shell: pwsh
         run: |
@@ -100,8 +103,24 @@ jobs:
               $nativeArgs = @('run', '--rm', '--entrypoint', '/bin/busybox', $env:NGINX_FIXTURE_IMAGE, 'printf', '[%s]\n', '*')
               $repoStar = @(& docker @nativeArgs)
               if ($LASTEXITCODE) { throw 'Repository wildcard probe failed.' }
+              Push-Location -LiteralPath $empty
+              try {
+                  $emptyStar = @(& docker @nativeArgs)
+                  if ($LASTEXITCODE) { throw 'Empty-directory wildcard probe failed.' }
+              } finally {
+                  Pop-Location
+              }
+              [ordered]@{
+                  repositorySplattedCount = $repoStar.Count
+                  repositoryLiteral = $repoStar.Count -eq 1 -and $repoStar[0] -ceq '[*]'
+                  emptySplattedCount = $emptyStar.Count
+                  emptyLiteral = $emptyStar.Count -eq 1 -and $emptyStar[0] -ceq '[*]'
+                  fixtureWorkingDirectory = if ($env:FIXTURE -ceq 'baseline') { 'empty' } else { 'repository' }
+              } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $evidence 'splatted-wildcard.json')
+              if ($emptyStar.Count -ne 1 -or $emptyStar[0] -cne '[*]') { throw 'The isolated native wildcard argument must be literal.' }
           }
-          Push-Location -LiteralPath $empty
+          $fixtureDirectory = if ($env:FIXTURE -ceq 'baseline') { $empty } else { $env:GITHUB_WORKSPACE }
+          Push-Location -LiteralPath $fixtureDirectory
           try {
               if ($env:FIXTURE -ceq 'legacy-target') {
                   $fixtureImage = (Get-Content -LiteralPath (Join-Path $evidence 'redis-image.txt') -Raw).Trim()
@@ -109,21 +128,27 @@ jobs:
                       -FixtureImage $fixtureImage -ExerciseGeneralGateway -EvidencePath (Join-Path $evidence 'legacy-target.json')
                   return
               }
-              $emptyStar = @(& docker @nativeArgs)
-              if ($LASTEXITCODE) { throw 'Empty-directory wildcard probe failed.' }
-              [ordered]@{
-                  repositorySplattedCount = $repoStar.Count
-                  repositoryLiteral = $repoStar.Count -eq 1 -and $repoStar[0] -ceq '[*]'
-                  emptySplattedCount = $emptyStar.Count
-                  emptyLiteral = $emptyStar.Count -eq 1 -and $emptyStar[0] -ceq '[*]'
-              } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $evidence 'splatted-wildcard.json')
-              if ($emptyStar.Count -ne 1 -or $emptyStar[0] -cne '[*]') { throw 'The isolated native wildcard argument must be literal.' }
-              if ($env:FIXTURE -ceq 'baseline') {
-                  & (Join-Path $tests 'Test-GeneralGatewayNginx.ps1') -Root (Join-Path $env:RUNNER_TEMP 'general-nginx-baseline') `
-                      -EvidencePath (Join-Path $evidence 'general-baseline.json')
+              if ($env:FIXTURE -cin @('baseline', 'candidate-probe')) {
+                  & (Join-Path $tests 'Test-GeneralGatewayNginx.ps1') -Root (Join-Path $env:RUNNER_TEMP 'general-nginx-probe') `
+                      -EvidencePath (Join-Path $evidence 'general-nginx.json')
               } else {
-                  & (Join-Path $tests 'Test-GeneralGatewayHost.ps1') -Root (Join-Path $env:RUNNER_TEMP 'native-gateway-host') `
-                      -Surface $env:FIXTURE -EvidencePath (Join-Path $evidence 'native-host.json')
+                  $root = Join-Path $env:RUNNER_TEMP 'native-gateway-host'
+                  try {
+                      & (Join-Path $tests 'Test-GeneralGatewayHost.ps1') -Root $root `
+                          -Surface $env:FIXTURE -EvidencePath (Join-Path $evidence 'native-host.json')
+                  } catch {
+                      $receipt = foreach ($file in @('transaction.json', 'rehearsal-transaction.json')) {
+                          $path = Join-Path $root $file
+                          if (Test-Path -LiteralPath $path -PathType Leaf) {
+                              $state = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+                              $pending = if ($null -ne $state['pending']) { $state.pending['phase'] }
+                              @{ file=$file; lastOutcome=$state['lastOutcome']; pendingPhase=$pending }
+                          }
+                      }
+                      ConvertTo-Json -InputObject @($receipt) -Compress |
+                          Set-Content -LiteralPath (Join-Path $evidence 'native-pending-state.json')
+                      throw
+                  }
               }
           } finally {
               Pop-Location
