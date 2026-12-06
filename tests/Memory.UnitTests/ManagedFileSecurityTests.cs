@@ -80,15 +80,31 @@ public sealed class ManagedFileSecurityTests
     [InlineData(SecurityFindingCategory.ArchiveBomb)]
     [InlineData(SecurityFindingCategory.EmbeddedPayload)]
     [InlineData(SecurityFindingCategory.ScanFailure)]
-    public void Confirmed_critical_findings_require_quarantine_when_parsing_is_unsupported(SecurityFindingCategory category)
+    [InlineData(SecurityFindingCategory.Macro)]
+    [InlineData(SecurityFindingCategory.PolicyViolation)]
+    public void Confirmed_critical_findings_require_quarantine_even_when_parsing_is_unsupported(SecurityFindingCategory category)
     {
         var finding = new FileSecurityFindingDraft("synthetic-rule", category, SecurityFindingSeverity.Critical,
             1m, "synthetic-scanner", new string('a', 64), "Synthetic critical finding");
 
+        FileSecurityPolicy.Classify([finding], scannerAvailable: true, parserSupported: true)
+            .Should().Be(FileClassification.Quarantined);
         FileSecurityPolicy.Classify([finding], scannerAvailable: true, parserSupported: false)
             .Should().Be(FileClassification.Quarantined);
         FileSecurityPolicy.Classify([finding], scannerAvailable: false, parserSupported: false)
             .Should().Be(FileClassification.Restricted);
+    }
+
+    [Theory]
+    [InlineData(SecurityFindingSeverity.Medium, FileClassification.Sensitive)]
+    [InlineData(SecurityFindingSeverity.High, FileClassification.Restricted)]
+    public void Noncritical_policy_findings_preserve_their_existing_classification(
+        SecurityFindingSeverity severity, FileClassification classification)
+    {
+        var finding = new FileSecurityFindingDraft("synthetic-rule", SecurityFindingCategory.PolicyViolation, severity,
+            1m, "synthetic-scanner", new string('a', 64), "Synthetic policy finding");
+
+        FileSecurityPolicy.Classify([finding]).Should().Be(classification);
     }
 
     [Fact]
