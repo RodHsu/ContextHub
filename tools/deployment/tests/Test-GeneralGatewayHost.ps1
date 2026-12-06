@@ -1,5 +1,10 @@
 #Requires -Version 7.4
-param([Parameter(Mandatory)][string]$Root, [string]$EvidencePath, [switch]$InterruptAfterSwitch)
+param(
+    [Parameter(Mandatory)][string]$Root,
+    [string]$EvidencePath,
+    [switch]$InterruptAfterSwitch,
+    [ValidateSet('General', 'Automation')][string]$Surface = 'General'
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -10,6 +15,13 @@ $source = Split-Path -Parent $PSScriptRoot
 $rootPath = [IO.Path]::GetFullPath($Root)
 $journal = Join-Path $rootPath 'transaction.json'
 $recoveryPlan = Join-Path $rootPath 'recovery-plan.json'
+$target = Get-GatewayCutoverTarget @{ Surface=$Surface }
+$service = $target.Service
+$secondaryService = "$service-secondary"
+$otherService = if ($Surface -ceq 'Automation') { 'chatgpt-gateway' } else { 'automation-gateway' }
+$surfaceSlug = $Surface.ToLowerInvariant()
+$manifestName = "$surfaceSlug-gateway-host.json"
+$managedInclude = "contexthub-$surfaceSlug-active.inc"
 if ($InterruptAfterSwitch) {
     $plan = Get-Content -LiteralPath $recoveryPlan -Raw | ConvertFrom-Json -AsHashtable
     $controller = Join-Path $rootPath 'Invoke-GeneralGatewayCutover.ps1'
@@ -18,12 +30,12 @@ if ($InterruptAfterSwitch) {
         -Build { $plan.candidate } -Capture { $plan.retained } `
         -Apply {
             param($release)
-            & $controller -Operation Switch -Slot $release.slot -ImageId $release.imageId `
+            & $controller -Surface $Surface -Operation Switch -Slot $release.slot -ImageId $release.imageId `
                 -PeerImageId $release.peerImageId -Revision $release.revision
-            & $controller -Operation Verify -Slot $release.slot -ImageId $release.imageId
+            & $controller -Surface $Surface -Operation Verify -Slot $release.slot -ImageId $release.imageId
             [Environment]::Exit(27)
         } `
-        -Verify { param($release) & $controller -Operation Verify -Slot $release.slot -ImageId $release.imageId } | Out-Null
+        -Verify { param($release) & $controller -Surface $Surface -Operation Verify -Slot $release.slot -ImageId $release.imageId } | Out-Null
     throw 'The host fixture did not interrupt after switching ingress.'
 }
 
@@ -72,7 +84,7 @@ function Invoke-HostFixtureStream {
     $command.UseShellExecute = $false
     $command.CreateNoWindow = $true
     foreach ($argument in @('exec',$edgeId,'curl','--noproxy','*','--silent','--fail','--max-time','100',
-        '--include','--no-buffer','--output',$OutputPath,'http://127.0.0.1:8080/bootstrap-stream')) {
+        '--include','--no-buffer','--output',$OutputPath,"http://127.0.0.1:8080$($target.ResourcePath)")) {
         $command.ArgumentList.Add($argument)
     }
     [Diagnostics.Process]::Start($command)
@@ -119,7 +131,7 @@ try {
     $includeFile = Join-Path $rootPath 'active.inc'
     $fixtureEnv = Join-Path $rootPath 'fixture.env'
     [IO.File]::WriteAllText($fixtureEnv, "CONTEXT_HUB_FIXTURE_ENV=isolated`n")
-    [IO.File]::WriteAllText($gatewayFile, @'
+    $gatewayTemplate = @'
 events {}
 http {
   access_log off;
@@ -131,10 +143,10 @@ http {
       default_type application/octet-stream;
       limit_rate 1024;
     }
-    location = /.well-known/oauth-protected-resource/mcp-chat {
-      return 200 '{"resource":"https://gateway.example.invalid/mcp-chat","authorization_servers":["https://gateway.example.invalid"]}';
+    location = /.well-known/oauth-protected-resource@RESOURCE@ {
+      return 200 '{"resource":"https://gateway.example.invalid@RESOURCE@","authorization_servers":["https://gateway.example.invalid"],"scopes_supported":@SCOPES@}';
     }
-    location = /.well-known/openid-configuration/mcp-chat {
+    location = /.well-known/openid-configuration@RESOURCE@ {
       return 200 '{"issuer":"https://gateway.example.invalid","jwks_uri":"https://gateway.example.invalid/.well-known/jwks.json","authorization_endpoint":"https://gateway.example.invalid/oauth/chat/authorize","token_endpoint":"https://gateway.example.invalid/oauth/chat/token","userinfo_endpoint":"https://gateway.example.invalid/userinfo","id_token_signing_alg_values_supported":["RS256"]}';
     }
     location = /.well-known/jwks.json {
@@ -142,23 +154,27 @@ http {
     }
   }
 }
-'@)
-    [IO.File]::WriteAllText($edgeFile, @'
+'@
+    $scopes = if ($Surface -ceq 'Automation') { '["governance:scheduled"]' } else { '[]' }
+    [IO.File]::WriteAllText($gatewayFile, $gatewayTemplate.Replace('@RESOURCE@', $target.ResourcePath).Replace('@SCOPES@', $scopes))
+    $edgeTemplate = @'
 worker_processes 2;
 events {}
 http {
   access_log off;
-  include /etc/nginx/contexthub-general-active.inc;
+  include /etc/nginx/@INCLUDE@;
   server {
     listen 8080;
-    location = /bootstrap-stream {
+    location = @RESOURCE@ {
       proxy_buffering off;
       proxy_next_upstream off;
-      proxy_pass http://contexthub_chat_gateway;
+      proxy_pass http://@UPSTREAM@/bootstrap-stream;
     }
   }
 }
-'@)
+'@
+    [IO.File]::WriteAllText($edgeFile, $edgeTemplate.Replace('@INCLUDE@', $managedInclude).
+        Replace('@UPSTREAM@', $target.Upstream).Replace('@RESOURCE@', $target.ResourcePath))
     [IO.File]::WriteAllText((Join-Path $rootPath 'Dockerfile'), "FROM $image`nLABEL org.context-hub.fixture=$project`n")
     [void](Invoke-GatewayNginxDocker @('build','--quiet','--pull=false','--network','none','--tag',$candidateTag,$rootPath))
     $candidateBuilt = $true
@@ -173,18 +189,19 @@ http {
         environment = @{ FIXTURE_LITERAL = '$$literal' }
         healthcheck = @{ test=@('CMD','curl','-fsS','http://127.0.0.1:8080/health/ready'); interval='1s'; timeout='2s'; retries=10 }
     }
+    if ($Surface -ceq 'Automation') { $gateway.environment['ChatGptGateway__Surface'] = 'Automation' }
     $model = @{ services = @{
-        'chatgpt-gateway' = $gateway
-        'automation-gateway' = @{ image=$image; networks=@{ data=@{} } }
+        $service = $gateway
+        $otherService = @{ image=$image; networks=@{ data=@{} } }
         'dashboard' = @{ image=$image; networks=@{ data=@{} } }
     }; networks = @{ data = @{ external=$true; name=$dataNetwork } } }
     [IO.File]::WriteAllText($compose, (ConvertTo-Json -InputObject $model -Depth 20))
     [void](Invoke-GatewayNginxDocker @('compose','--project-name',$project,'-f',$compose,
         'up','--detach','--no-deps','--pull','never','--wait'))
-    $primaryId = Get-HostFixtureId 'chatgpt-gateway'
-    $automationId = Get-HostFixtureId 'automation-gateway'
+    $primaryId = Get-HostFixtureId $service
+    $otherGatewayId = Get-HostFixtureId $otherService
     $dashboardId = Get-HostFixtureId 'dashboard'
-    if (@($primaryId, $automationId, $dashboardId | Where-Object { $_ -cnotmatch '^[0-9a-f]{64}$' }).Count) {
+    if (@($primaryId, $otherGatewayId, $dashboardId | Where-Object { $_ -cnotmatch '^[0-9a-f]{64}$' }).Count) {
         throw 'Fixture baseline services are missing.'
     }
     [void](Invoke-GatewayNginxDocker @('network','connect','--ip',$addresses.Primary,$network,$primaryId))
@@ -193,20 +210,20 @@ http {
     $settings = @{
         Project=$project; NetworkName=$network; NetworkKey='ingress'; NetworkId=$networkId
         SecondaryAlias='secondary-gateway'; Addresses=$addresses
-        Edge=@{ ContainerId=$edgeId; StatePath=(Join-Path $rootPath 'fence.json')
-            IncludePath='/etc/nginx/contexthub-general-active.inc'; BootstrapGeneration=$route.Generation
-            ProbePort=8081; BackendPort=8080; PublicMcpUrl='https://gateway.example.invalid/mcp-chat' }
+        Edge=@{ Surface=$Surface; ContainerId=$edgeId; StatePath=(Join-Path $rootPath 'fence.json')
+            IncludePath="/etc/nginx/$managedInclude"; BootstrapGeneration=$route.Generation
+            ProbePort=8081; BackendPort=8080; PublicMcpUrl="https://gateway.example.invalid$($target.ResourcePath)" }
     }
     [IO.File]::WriteAllText($includeFile, (Format-GatewayNginxInclude $settings.Edge $route))
     [void](Invoke-GatewayNginxDocker @('cp',$edgeFile,"${edgeId}:/etc/nginx/nginx.conf"))
-    [void](Invoke-GatewayNginxDocker @('cp',$includeFile,"${edgeId}:/etc/nginx/contexthub-general-active.inc"))
+    [void](Invoke-GatewayNginxDocker @('cp',$includeFile,"${edgeId}:/etc/nginx/$managedInclude"))
     [void](Invoke-GatewayNginxDocker @('start',$edgeId))
 
     $adapter = 'Invoke-HostFixtureCompose.ps1'
-    [IO.File]::WriteAllText((Join-Path $rootPath $adapter), @'
+    $adapterTemplate = @'
 param([string[]]$Command, [AllowNull()][string]$OverlayJson, [string]$Revision)
 $ErrorActionPreference = 'Stop'
-$settings = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'general-gateway-host.json') -Raw | ConvertFrom-Json
+$settings = Get-Content -LiteralPath (Join-Path $PSScriptRoot '@MANIFEST@') -Raw | ConvertFrom-Json
 $base = @('compose','--project-name',$settings.settings.Project,'-f',(Join-Path $PSScriptRoot 'compose.json'))
 if ($OverlayJson) {
     $result = $OverlayJson | & docker @base -f - @Command 2>$null
@@ -215,7 +232,8 @@ if ($OverlayJson) {
 }
 if ($LASTEXITCODE -ne 0) { throw "Fixture Compose $($Command[0]) failed." }
 return ($result -join "`n").Trim()
-'@)
+'@
+    [IO.File]::WriteAllText((Join-Path $rootPath $adapter), $adapterTemplate.Replace('@MANIFEST@', $manifestName))
     $pinned = @{}
     foreach ($file in @('TargetDeployment.Transaction.ps1','TargetDeployment.GeneralGatewayNginx.ps1','TargetDeployment.GeneralGatewayHost.ps1')) {
         Copy-Item -LiteralPath (Join-Path $source $file) -Destination $rootPath
@@ -223,7 +241,7 @@ return ($result -join "`n").Trim()
     foreach ($file in @('TargetDeployment.Transaction.ps1','TargetDeployment.GeneralGatewayNginx.ps1','TargetDeployment.GeneralGatewayHost.ps1',$adapter)) {
         $pinned[$file] = (Get-FileHash -LiteralPath (Join-Path $rootPath $file)).Hash
     }
-    $manifest = Join-Path $rootPath 'general-gateway-host.json'
+    $manifest = Join-Path $rootPath $manifestName
     [IO.File]::WriteAllText($manifest, (ConvertTo-Json -InputObject @{ composeAdapter=$adapter; settings=$settings; pinnedScripts=$pinned } -Depth 20))
     $controller = Join-Path $rootPath 'Invoke-GeneralGatewayCutover.ps1'
     $template = [IO.File]::ReadAllText((Join-Path $source 'Invoke-GeneralGatewayCutover.ps1'))
@@ -231,18 +249,18 @@ return ($result -join "`n").Trim()
     $revision = 'a' * 40
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
-        try { $observed = & $controller -Operation Observe; break }
+        try { $observed = & $controller -Surface $Surface -Operation Observe; break }
         catch { if ($timer.Elapsed.TotalSeconds -gt 8) { throw }; Start-Sleep -Milliseconds 200 }
     } while ($true)
     Assert-HostFixtureEqual $observed "Primary|$baselineId" 'Observe binds the route to the owned baseline image'
     $blockerId = Invoke-GatewayNginxDocker @('create','--network',$network,'--ip',$addresses.Secondary,$image)
     [void](Invoke-GatewayNginxDocker @('start',$blockerId))
     Assert-HostFixtureRejection {
-        & $controller -Operation Stage -Slot Secondary -ImageId $candidateId -PeerImageId $baselineId -Revision $revision
+        & $controller -Surface $Surface -Operation Stage -Slot Secondary -ImageId $candidateId -PeerImageId $baselineId -Revision $revision
     } 'unexpected endpoint'
     [void](Invoke-GatewayNginxDocker @('rm','-f',$blockerId))
     $blockerId = $null
-    Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway-secondary') '' 'Address conflict created no secondary'
+    Assert-HostFixtureEqual (Get-HostFixtureId $secondaryService) '' 'Address conflict created no secondary'
 
     $bytes = [byte[]]::new(65536)
     [Random]::new(731).NextBytes($bytes)
@@ -263,17 +281,17 @@ return ($result -join "`n").Trim()
     Assert-HostFixtureEqual (Get-GatewayNginxRoute $settings.Edge).Generation $route.Generation 'Reload kept the enrolled bootstrap generation'
     Assert-HostFixtureEqual (Test-Path -LiteralPath $settings.Edge.StatePath) $false 'No prior Gateway switch created a drain fence'
     Assert-HostFixtureRejection { Assert-GatewayNginxSlotAvailable $settings.Edge 'Secondary' } 'still has workers'
-    & $controller -Operation Stage -Slot Secondary -ImageId $candidateId -PeerImageId $baselineId -Revision $revision
-    $secondaryId = Get-HostFixtureId 'chatgpt-gateway-secondary'
+    & $controller -Surface $Surface -Operation Stage -Slot Secondary -ImageId $candidateId -PeerImageId $baselineId -Revision $revision
+    $secondaryId = Get-HostFixtureId $secondaryService
     if ($secondaryId -cnotmatch '^[0-9a-f]{64}$') { throw 'The candidate slot was not staged.' }
     $retiringAfterStage = @(Get-GatewayNginxWorker $settings.Edge | Where-Object Kind -CEQ 'retiring')
     if (!($retiringAfterStage | Where-Object { $_.Identity -cin $retiring.Identity })) {
         throw 'The original bootstrap worker drained before the fresh Stage could be verified.'
     }
     Assert-HostFixtureRejection {
-        & $controller -Operation Stage -Slot Secondary -ImageId $candidateId -PeerImageId $baselineId -Revision $revision
+        & $controller -Surface $Surface -Operation Stage -Slot Secondary -ImageId $candidateId -PeerImageId $baselineId -Revision $revision
     } 'still has workers'
-    Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway-secondary') $secondaryId 'Deferral did not replace the existing Secondary'
+    Assert-HostFixtureEqual (Get-HostFixtureId $secondaryService) $secondaryId 'Deferral did not replace the existing Secondary'
     $bootstrapBytes = Assert-HostFixtureStream $stream $bootstrapOutput (Join-Path $rootPath 'received-bootstrap-stream') $bytes
     $stream.Dispose()
     $stream = $null
@@ -291,7 +309,7 @@ return ($result -join "`n").Trim()
     if ('CONTEXT_HUB_FIXTURE_ENV=isolated' -cnotin $environment -or 'FIXTURE_LITERAL=$literal' -cnotin $environment) {
         throw 'Secondary changed its inherited environment.'
     }
-    Assert-HostFixtureEqual (& $controller -Operation Observe) "Primary|$baselineId" 'Stage kept Primary on ingress'
+    Assert-HostFixtureEqual (& $controller -Surface $Surface -Operation Observe) "Primary|$baselineId" 'Stage kept Primary on ingress'
     $retained = @{ slot='Primary'; imageId=$baselineId; peerImageId=$candidateId; revision=$revision;
         sourceSha=('b' * 40); version='retained' }
     $candidate = @{ slot='Secondary'; imageId=$candidateId; peerImageId=$baselineId; revision=$revision;
@@ -303,12 +321,12 @@ return ($result -join "`n").Trim()
     Write-TargetDeploymentState $journal (Get-TargetDeploymentStateTemplate $priorRevision 'Applied' $knownGood $older)
     Write-TargetDeploymentState $recoveryPlan @{ retained=$retained; candidate=$candidate }
     $pwsh = Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
-    & $pwsh -NoProfile -NonInteractive -File $PSCommandPath -Root $rootPath -InterruptAfterSwitch
+    & $pwsh -NoProfile -NonInteractive -File $PSCommandPath -Root $rootPath -Surface $Surface -InterruptAfterSwitch
     Assert-HostFixtureEqual $LASTEXITCODE 27 'The release runner interrupted after switching ingress'
     $interrupted = Get-TargetDeploymentState $journal
     Assert-HostFixtureEqual $interrupted.pending.phase 'Applying' 'A switched release remains pending on disk'
     Assert-HostFixtureEqual $interrupted.lastProcessedTargetRevision $priorRevision 'The interrupted run did not finalize'
-    Assert-HostFixtureEqual (& $controller -Operation Observe) "Secondary|$candidateId" 'The interrupted run switched live ingress'
+    Assert-HostFixtureEqual (& $controller -Surface $Surface -Operation Observe) "Secondary|$candidateId" 'The interrupted run switched live ingress'
 
     [Random]::new(732).NextBytes($bytes)
     [IO.File]::WriteAllBytes($streamFile, $bytes)
@@ -328,14 +346,14 @@ return ($result -join "`n").Trim()
             Assert-HostFixtureEqual $pending.targetRevision $revision 'Recovery consumes the interrupted target'
             Assert-HostFixtureEqual $pending.previous.imageId $baselineId 'Recovery retained image'
             Assert-HostFixtureEqual $pending.candidate.imageId $candidateId 'Recovery candidate image'
-            Assert-HostFixtureEqual (& $controller -Operation Observe) "Secondary|$candidateId" 'Recovery observes the interrupted route'
+            Assert-HostFixtureEqual (& $controller -Surface $Surface -Operation Observe) "Secondary|$candidateId" 'Recovery observes the interrupted route'
         }
         Apply = {
             param($release)
-            & $controller -Operation Restore -Slot $release.slot -ImageId $release.imageId `
+            & $controller -Surface $Surface -Operation Restore -Slot $release.slot -ImageId $release.imageId `
                 -PeerImageId $release.peerImageId -Revision $release.revision
         }
-        Verify = { param($release) & $controller -Operation Verify -Slot $release.slot -ImageId $release.imageId }
+        Verify = { param($release) & $controller -Surface $Surface -Operation Verify -Slot $release.slot -ImageId $release.imageId }
     }
     $recovered = Invoke-TargetDeploymentTransaction @callbacks
     Assert-HostFixtureEqual $recovered.Status 'Recovered' 'Restart completed the interrupted transaction'
@@ -347,16 +365,23 @@ return ($result -join "`n").Trim()
     Assert-HostFixtureEqual $settled.lastGood.imageId $baselineId 'The retained image remains last good'
     Assert-HostFixtureEqual $settled.lastGood.slot 'Primary' 'The retained route remains last good'
     Assert-HostFixtureEqual $settled.previousGood.sourceSha $older.sourceSha 'Recovery preserves the older settled release'
-    Assert-HostFixtureEqual (& $controller -Operation Observe) "Primary|$baselineId" 'Recovery restored the live route'
-    Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway') $primaryId 'Recovery reused the retained container'
-    Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway-secondary') $secondaryId 'Recovery retained the inactive container'
-    Assert-HostFixtureEqual (Get-HostFixtureId 'automation-gateway') $automationId 'Recovery preserved Automation'
+    Assert-HostFixtureEqual (& $controller -Surface $Surface -Operation Observe) "Primary|$baselineId" 'Recovery restored the live route'
+    Assert-HostFixtureEqual (Get-HostFixtureId $service) $primaryId 'Recovery reused the retained container'
+    Assert-HostFixtureEqual (Get-HostFixtureId $secondaryService) $secondaryId 'Recovery retained the inactive container'
+    Assert-HostFixtureEqual (Get-HostFixtureId $otherService) $otherGatewayId 'Recovery preserved the other Gateway'
     Assert-HostFixtureEqual (Get-HostFixtureId 'dashboard') $dashboardId 'Recovery preserved the ordinary service'
     Assert-HostFixtureEqual (Invoke-TargetDeploymentTransaction @callbacks).Status 'NoChange' 'A settled recovery does not replay the target'
     $retiringSecondary = @(Get-GatewayNginxWorker $settings.Edge |
         Where-Object { $_.Kind -ceq 'retiring' -and $_.Identity -cin $secondaryWorkers })
     if ($stream.HasExited -or !$retiringSecondary.Count) { throw 'Recovery did not overlap a retiring Secondary worker and its stream.' }
     $recoveryBytes = Assert-HostFixtureStream $stream $recoveryOutput (Join-Path $rootPath 'received-recovery-stream') $bytes
+
+    if ($Surface -ceq 'Automation') {
+        [IO.File]::AppendAllText($manifest, "`n")
+        Assert-HostFixtureRejection { & $controller -Surface $Surface -Operation Observe } 'enrollment pin'
+        $passed = $true
+        return
+    }
 
     $rehearsalJournal = Join-Path $rootPath 'rehearsal-transaction.json'
     $controllerSha = (Get-FileHash -LiteralPath $controller).Hash
@@ -392,18 +417,18 @@ return ($result -join "`n").Trim()
                 Operation = $operation; Slot = $desired.generalGateway.slot; ImageId = $desired.generalGateway.imageId
                 PeerImageId = $peer.generalGateway.imageId; Revision = $desired.revision
             }
-            & $controller @arguments
-            & $controller -Operation Verify -Slot $arguments.Slot -ImageId $arguments.ImageId
+            & $controller -Surface $Surface @arguments
+            & $controller -Surface $Surface -Operation Verify -Slot $arguments.Slot -ImageId $arguments.ImageId
             $route = Get-GatewayNginxRoute $settings.Edge
             Assert-HostFixtureEqual $route.Slot $arguments.Slot 'Real ingress matches the selected rehearsal slot'
             $routeGenerations.Add($route.Generation)
         }
         Verify = {
             param($release)
-            & $controller -Operation Verify -Slot $release.generalGateway.slot -ImageId $release.generalGateway.imageId
-            Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway') $primaryId 'Rehearsal preserves Primary'
-            Assert-HostFixtureEqual (Get-HostFixtureId 'chatgpt-gateway-secondary') $secondaryId 'Rehearsal preserves Secondary'
-            Assert-HostFixtureEqual (Get-HostFixtureId 'automation-gateway') $automationId 'Rehearsal preserves Automation'
+            & $controller -Surface $Surface -Operation Verify -Slot $release.generalGateway.slot -ImageId $release.generalGateway.imageId
+            Assert-HostFixtureEqual (Get-HostFixtureId $service) $primaryId 'Rehearsal preserves Primary'
+            Assert-HostFixtureEqual (Get-HostFixtureId $secondaryService) $secondaryId 'Rehearsal preserves Secondary'
+            Assert-HostFixtureEqual (Get-HostFixtureId $otherService) $otherGatewayId 'Rehearsal preserves the other Gateway'
             Assert-HostFixtureEqual (Get-HostFixtureId 'dashboard') $dashboardId 'Rehearsal preserves the ordinary service'
         }
     }
@@ -422,7 +447,7 @@ return ($result -join "`n").Trim()
     Assert-HostFixtureEqual $rehearsalRouteAfterReplay.Generation $routeGenerations[1] 'Replay keeps the restored ingress generation'
 
     [IO.File]::AppendAllText($manifest, "`n")
-    Assert-HostFixtureRejection { & $controller -Operation Observe } 'enrollment pin'
+    Assert-HostFixtureRejection { & $controller -Surface $Surface -Operation Observe } 'enrollment pin'
     $passed = $true
 }
 finally {
@@ -443,11 +468,16 @@ finally {
     if ($dataNetworkId) { [void](Invoke-GatewayNginxDocker @('network','rm',$dataNetworkId)) }
     if ($candidateBuilt) { [void](Invoke-GatewayNginxDocker @('image','rm',$candidateTag)) }
     if ($passed) {
-        $proof = [ordered]@{ passed=$true; network=$network; dataNetwork=$dataNetwork; addressConflictRejected=$true;
+        $proof = [ordered]@{ passed=$true; surface=$Surface; network=$network; dataNetwork=$dataNetwork; addressConflictRejected=$true;
             stagedWhilePrimaryDrained=$true; existingSecondaryDeferred=$true; drainedResponseBytes=$bootstrapBytes;
-            distinctPrivateAliases=$true; retainedContainerPreserved=$true; automationPreserved=$true; manifestTamperingRejected=$true;
-            interruptedSwitchRecovered=$true; settlementIdempotent=$true; ordinaryServicePreserved=$true; recoveryResponseBytes=$recoveryBytes;
-            settledRehearsal=$rehearsed.Status; rehearsalTransitions=$routeGenerations.Count; rehearsalReplayGenerationUnchanged=$true }
+            distinctPrivateAliases=$true; retainedContainerPreserved=$true; otherGatewayPreserved=$true; manifestTamperingRejected=$true;
+            interruptedSwitchRecovered=$true; settlementIdempotent=$true; ordinaryServicePreserved=$true; recoveryResponseBytes=$recoveryBytes }
+        if ($Surface -ceq 'General') {
+            $proof['automationPreserved'] = $true
+            $proof['settledRehearsal'] = $rehearsed.Status
+            $proof['rehearsalTransitions'] = $routeGenerations.Count
+            $proof['rehearsalReplayGenerationUnchanged'] = $true
+        }
         $json = ConvertTo-Json -InputObject $proof -Compress
         if ($EvidencePath) { [IO.File]::WriteAllText($EvidencePath, $json) }
         $json

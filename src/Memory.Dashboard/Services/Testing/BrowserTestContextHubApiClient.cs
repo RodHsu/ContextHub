@@ -39,6 +39,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private DashboardExportAccount? _indexFixtureAccount;
     private int _indexFixtureReads;
     private bool _indexFixtureHasWritten;
+    private bool _indexFixtureReadbackWasLost;
     private IReadOnlyList<SkillSearchGenerationResult> _indexFixtureGenerations =
         [IndexFixtureGeneration(Guid.NewGuid(), "active-profile", SkillSearchGenerationStatus.Active),
          IndexFixtureGeneration(Guid.NewGuid(), "rollback-profile", SkillSearchGenerationStatus.Retired)];
@@ -2882,11 +2883,22 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<SkillTelemetryAggregateResult>> GetSkillAnalyticsAsync(string? projectId, int windowDays, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<SkillTelemetryAggregateResult>>([]);
 
+    public Task<IReadOnlyList<SkillTelemetryAggregateResult>> GetSkillAnalyticsAsync(string? projectId, int windowDays, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetSkillAnalyticsAsync(projectId, windowDays, cancellationToken);
+
     public Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<SkillTelemetryTrendPointResult>>([]);
 
+    public Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetSkillAnalyticsTrendAsync(projectId, windowDays, cancellationToken);
+
     public Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(CancellationToken cancellationToken)
         => Task.FromResult(new SkillMetadataGovernanceReviewResult(0, 0, 0, 0, 0, true, false, []));
+
+    public Task<SkillMetadataGovernanceReviewResult> GetSkillGovernanceAsync(DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetSkillGovernanceAsync(cancellationToken);
 
     public Task<SkillReindexResult> ReindexSkillsAsync(SkillReindexRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new SkillReindexResult(Guid.NewGuid(), SkillSearchGenerationStatus.Active, 0, "{}", true, false));
@@ -2897,15 +2909,23 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(DashboardExportAccount account,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (IndexFixtureMode() is null)
+            return Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>([]);
+
         var mode = RequireIndexFixtureAccount(account, cancellationToken);
         _indexFixtureReads++;
-        if (mode == "stale" && _indexFixtureReads == 2)
+        // Let the page load and preview read the original index before confirmation sees the switch.
+        if (mode == "stale" && _indexFixtureReads == 3)
         {
             var target = _indexFixtureGenerations.Single(generation => generation.Status == SkillSearchGenerationStatus.Retired);
             SwitchIndexFixture(target);
         }
-        if (mode == "unknown" && _indexFixtureHasWritten)
+        if (mode == "unknown" && _indexFixtureHasWritten && !_indexFixtureReadbackWasLost)
+        {
+            _indexFixtureReadbackWasLost = true;
             throw new HttpRequestException("Synthetic index readback is unavailable.", null, HttpStatusCode.ServiceUnavailable);
+        }
 
         return Task.FromResult(ReadIndexFixtureGenerations(mode));
     }
@@ -3005,6 +3025,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private static SkillSearchGenerationResult IndexFixtureGeneration(Guid id, string profile, SkillSearchGenerationStatus status)
         => new(id, profile, "context-hub-default", "1", 0.35m, status, 3, "{}", BrowserAuditTime, BrowserAuditTime,
             status == SkillSearchGenerationStatus.Active ? BrowserAuditTime : null);
+
+    public Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => ReconcileSkillTelemetryAsync(request, cancellationToken);
 
     public Task<SkillTelemetryReconciliationResult> ReconcileSkillTelemetryAsync(SkillTelemetryReconciliationRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new SkillTelemetryReconciliationResult(Guid.NewGuid(), 0, 0, 0, 0, 0, request.RawEventRetentionDays, request.AggregateRetentionDays, DateTimeOffset.UtcNow, false));
@@ -3195,6 +3218,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         _lifecycleFixtureAccount = account;
     }
 
+    public Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => UpsertSkillBindingAsync(request, cancellationToken);
+
     public Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
 
@@ -3253,6 +3279,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         };
     }
 
+    public Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request, DashboardExportAccount account,
+        CancellationToken cancellationToken) => RecordSkillSourceObservationAsync(request, cancellationToken);
+
     public Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request, CancellationToken cancellationToken)
         => throw new NotSupportedException();
 
@@ -3260,6 +3289,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult<IReadOnlyList<SkillResolutionDetailResult>>(UseSkillsExecutionFixture(projectId) && limit > 0
             ? [BrowserSkillResolution]
             : []);
+
+    public Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetSkillResolutionsAsync(projectId, limit, cancellationToken);
 
     private bool UseSkillsExecutionFixture(string? projectId = null)
         => (projectId is null || projectId == BrowserExecution.ProjectId)

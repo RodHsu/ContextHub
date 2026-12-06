@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.Playwright;
+using static Microsoft.Playwright.Assertions;
 
 namespace Memory.DashboardTests;
 
@@ -23,32 +24,42 @@ public sealed partial class DashboardBrowserUiTests
         var page = await context.NewPageAsync();
         await LoginAndOpenAsync(page, "/preferences?uiProfile=PreferenceMetadata");
         await page.Locator("[data-dashboard-interactive=true]").WaitForAsync();
+        const string existingKey = "preference-metadata-existing";
+        const string originalContent = "Original metadata fixture content";
+        const string editedContent = "Edited metadata fixture content";
+        const string newContent = "New synthetic preference";
+        var newKey = $"preference-metadata-new-{width}";
+        var key = page.GetByLabel("鍵值 (Key)", new() { Exact = true });
         var content = page.GetByLabel("內容 (Content)", new() { Exact = true });
         var tags = page.GetByLabel("標籤 (Tags)", new() { Exact = true });
-        (await content.InputValueAsync()).Should().Be("Original metadata fixture content");
+        await Expect(content).ToHaveValueAsync(originalContent);
         (await tags.InputValueAsync()).Should().Contain("custom-alpha").And.Contain("custom-beta");
 
-        await content.FillAsync("Edited metadata fixture content");
-        await SaveAndAssertScoresAsync(0.41m, 0.73m);
+        await content.FillAsync(editedContent);
+        await SaveAndAssertScoresAsync(existingKey, editedContent, 0.41m, 0.73m);
         await page.ReloadAsync();
         await page.Locator("[data-dashboard-interactive=true]").WaitForAsync();
-        (await content.InputValueAsync()).Should().Be("Edited metadata fixture content");
+        await Expect(content).ToHaveValueAsync(editedContent);
         (await tags.InputValueAsync()).Should().Contain("custom-alpha").And.Contain("custom-beta");
 
-        await content.FillAsync("Original metadata fixture content");
-        await SaveAndAssertScoresAsync(0.41m, 0.73m);
+        await content.FillAsync(originalContent);
+        await SaveAndAssertScoresAsync(existingKey, originalContent, 0.41m, 0.73m);
         await page.GetByRole(AriaRole.Button, new() { Name = "建立新偏好", Exact = true }).ClickAsync();
-        await page.GetByLabel("鍵值 (Key)", new() { Exact = true }).FillAsync($"preference-metadata-new-{width}");
+        await Expect(page.Locator(".preference-editor-meta")).ToHaveTextAsync("建立新的使用者偏好項目。");
+        await Expect(key).ToHaveValueAsync(string.Empty);
+        await key.FillAsync(newKey);
         await page.GetByLabel("標題 (Title)", new() { Exact = true }).FillAsync("New metadata fixture");
-        await content.FillAsync("New synthetic preference");
+        await content.FillAsync(newContent);
         await tags.FillAsync("custom-new");
-        await SaveAndAssertScoresAsync(0.95m, 0.95m);
+        await SaveAndAssertScoresAsync(newKey, newContent, 0.95m, 0.95m);
         (await tags.InputValueAsync()).Should().Contain("custom-new");
 
-        async Task SaveAndAssertScoresAsync(decimal importance, decimal confidence)
+        async Task SaveAndAssertScoresAsync(string savedKey, string savedContent, decimal importance, decimal confidence)
         {
             var before = _fixture.PreferenceMetadataRequests.Count;
             await page.GetByRole(AriaRole.Button, new() { Name = "儲存偏好", Exact = true }).ClickAsync();
+            await Expect(page.Locator(".preference-editor-meta")).ToHaveTextAsync($"目前編輯：{savedKey}");
+            await Expect(page.Locator(".preferences-list-panel").GetByText(savedContent, new() { Exact = true })).ToBeVisibleAsync();
             await page.Locator(".toast").Filter(new() { HasText = "偏好已儲存。" }).WaitForAsync();
             for (var attempt = 0; attempt < 50 && _fixture.PreferenceMetadataRequests.Count <= before; attempt++)
                 await Task.Delay(100);

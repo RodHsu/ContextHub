@@ -268,22 +268,31 @@
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
             if (generation == _registryReadGeneration) _skills = skills;
 
-            // Keep the existing analytics routes, but publish their results only while
-            // this load still belongs to the displayed account.
+            var owner = account.Account;
             var analytics = new Dictionary<int, IReadOnlyList<SkillTelemetryAggregateResult>>();
             foreach (var window in new[] { 7, 30, 90 })
             {
                 token.ThrowIfCancellationRequested();
-                analytics[window] = await ApiClient.GetSkillAnalyticsAsync(null, window, token);
+                analytics[window] = owner is null
+                    ? await ApiClient.GetSkillAnalyticsAsync(null, window, token)
+                    : await ApiClient.GetSkillAnalyticsAsync(null, window, owner, token);
             }
             token.ThrowIfCancellationRequested();
-            var trend = await ApiClient.GetSkillAnalyticsTrendAsync(null, 90, token);
+            var trend = owner is null
+                ? await ApiClient.GetSkillAnalyticsTrendAsync(null, 90, token)
+                : await ApiClient.GetSkillAnalyticsTrendAsync(null, 90, owner, token);
             token.ThrowIfCancellationRequested();
-            var governance = await ApiClient.GetSkillGovernanceAsync(token);
+            var governance = owner is null
+                ? await ApiClient.GetSkillGovernanceAsync(token)
+                : await ApiClient.GetSkillGovernanceAsync(owner, token);
             token.ThrowIfCancellationRequested();
-            var generations = await ApiClient.GetSkillSearchGenerationsAsync(token);
-            token.ThrowIfCancellationRequested();
-            var resolutions = await ApiClient.GetSkillResolutionsAsync(null, 50, token);
+            var generations = owner is null
+                ? await ApiClient.GetSkillSearchGenerationsAsync(token)
+                : await ApiClient.GetSkillSearchGenerationsAsync(owner, token);
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
+            var resolutions = owner is null
+                ? await ApiClient.GetSkillResolutionsAsync(null, 50, token)
+                : await ApiClient.GetSkillResolutionsAsync(null, 50, owner, token);
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
 
             foreach (var entry in analytics) _analytics[entry.Key] = entry.Value;
@@ -574,8 +583,12 @@
         if (_selectedSkillId != skill.Id) return;
         var existing = skill.Bindings.FirstOrDefault(x => x.Scope == _bindingScope &&
             string.Equals(x.ScopeValue, _bindingScopeValue, StringComparison.OrdinalIgnoreCase));
-        await ApiClient.UpsertSkillBindingAsync(new(skill.Id, _bindingScope, _bindingScopeValue, _bindingMode,
-            _bindingVersionConstraint, existing?.Revision, $"dashboard-binding-{Guid.NewGuid():N}"), CancellationToken.None);
+        var request = new SkillBindingUpsertRequest(skill.Id, _bindingScope, _bindingScopeValue, _bindingMode,
+            _bindingVersionConstraint, existing?.Revision, $"dashboard-binding-{Guid.NewGuid():N}");
+        if (account.Account is { } identity)
+            await ApiClient.UpsertSkillBindingAsync(request, identity, CancellationToken.None);
+        else
+            await ApiClient.UpsertSkillBindingAsync(request, CancellationToken.None);
         if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadAsync();
     });
 
@@ -640,8 +653,12 @@
     {
         if (_selectedSkillId != skill.Id) return;
         var source = skill.Versions.FirstOrDefault()?.SourceRef ?? "repository:skill";
-        await ApiClient.RecordSkillSourceObservationAsync(new(skill.Id, source, _observedRevision, _observedHash,
-            _sourceAvailable, _signatureVerified, false, "dashboard:manual-refresh", $"dashboard-source-{Guid.NewGuid():N}"), CancellationToken.None);
+        var request = new SkillSourceObservationRequest(skill.Id, source, _observedRevision, _observedHash,
+            _sourceAvailable, _signatureVerified, false, "dashboard:manual-refresh", $"dashboard-source-{Guid.NewGuid():N}");
+        if (account.Account is { } identity)
+            await ApiClient.RecordSkillSourceObservationAsync(request, identity, CancellationToken.None);
+        else
+            await ApiClient.RecordSkillSourceObservationAsync(request, CancellationToken.None);
         if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadSourceObservationsAsync(skill.Id);
     });
 
@@ -814,7 +831,11 @@
     }
     private Task ReconcileAsync() => RunAsync(async (account, accountVersion) =>
     {
-        await ApiClient.ReconcileSkillTelemetryAsync(new(90, 1095, $"dashboard-reconcile-{Guid.NewGuid():N}"), CancellationToken.None);
+        var request = new SkillTelemetryReconciliationRequest(90, 1095, $"dashboard-reconcile-{Guid.NewGuid():N}");
+        if (account.Account is { } identity)
+            await ApiClient.ReconcileSkillTelemetryAsync(request, identity, CancellationToken.None);
+        else
+            await ApiClient.ReconcileSkillTelemetryAsync(request, CancellationToken.None);
         if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadAsync();
     });
 
