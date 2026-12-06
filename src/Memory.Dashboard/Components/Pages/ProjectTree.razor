@@ -2,7 +2,6 @@
 @implements IDisposable
 @inject IContextHubApiClient ApiClient
 @inject AuthenticationStateProvider Authentication
-@using System.Security.Claims
 
 <PageTitle>Context Hub | 專案樹狀圖</PageTitle>
 
@@ -176,7 +175,7 @@
     private readonly CancellationTokenSource _lifetime = new();
     private IReadOnlyList<ProjectInformationListItem> _projects = [];
     private IReadOnlyDictionary<string, IReadOnlyList<string>> _childrenByProjectId = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
-    private ProjectTreeIdentity? _identity;
+    private DashboardProjectAccount? _identity;
     private string _query = string.Empty;
     private string? _selectedProjectId;
     private string? _error;
@@ -201,7 +200,7 @@
         _error = null;
         try
         {
-            var identity = ReadIdentity((await Authentication.GetAuthenticationStateAsync()).User);
+            var identity = DashboardProjectAccount.Read((await Authentication.GetAuthenticationStateAsync()).User);
             if (!IsCurrent()) return;
             if (_identity != identity) ClearProjects();
             _identity = identity;
@@ -247,27 +246,15 @@
             if (IsCurrent()) _loading = false;
         }
 
-        async Task<bool> CanPublishAsync(ProjectTreeIdentity identity)
+        async Task<bool> CanPublishAsync(DashboardProjectAccount identity)
         {
             if (!IsCurrent()) return false;
-            var current = ReadIdentity((await Authentication.GetAuthenticationStateAsync()).User);
+            var current = DashboardProjectAccount.Read((await Authentication.GetAuthenticationStateAsync()).User);
             if (!IsCurrent()) return false;
             if (current == identity) return true;
             InvalidateAccount();
             return false;
         }
-    }
-
-    private static ProjectTreeIdentity ReadIdentity(ClaimsPrincipal user)
-    {
-        if (user.Identity is { IsAuthenticated: true, Name: { Length: > 0 } name } &&
-            user.IsInRole(TenantUserRole.Owner.ToString()) &&
-            !user.HasClaim(claim => claim.Type is "contexthub:tenant_id" or "contexthub:user_id" or DashboardExportAccount.SessionIdClaim))
-        {
-            return new(null, name);
-        }
-
-        return new(DashboardExportAccount.Require(user), null);
     }
 
     private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
@@ -276,7 +263,7 @@
             if (_disposed || _identity is not { } previous) return;
             try
             {
-                if (ReadIdentity((await state).User) == previous) return;
+                if (DashboardProjectAccount.Read((await state).User) == previous) return;
             }
             catch (Exception) { }
 
@@ -446,5 +433,4 @@
         => GetChildren(projectId).Count;
 
     private sealed record ProjectTreeRow(ProjectInformationResult Project, int Depth);
-    private sealed record ProjectTreeIdentity(DashboardExportAccount? Account, string? LegacyName);
 }

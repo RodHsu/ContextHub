@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Security.Claims;
+using System.Text.Json;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Components.Pages;
@@ -11,6 +13,7 @@ using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
 
 namespace Memory.DashboardTests;
 
@@ -53,6 +56,124 @@ public sealed class ProjectTreeAccountTests
         finally
         {
             accessor.HttpContext = null;
+        }
+    }
+
+    [Fact]
+    public async Task Project_workspace_reads_and_updates_use_the_same_explicit_account_without_http_context()
+    {
+        var account = DashboardExportAccount.Require(CreatePrincipal());
+        var transport = new WorkspaceTransport();
+        using var http = CreateClient(transport, new HttpContextAccessor());
+        var api = new ContextHubApiClient(http);
+        const string projectId = "Project/Child";
+
+        await api.GetProjectInformationProjectsAsync(false, account, CancellationToken.None);
+        (await api.GetProjectInformationAsync(projectId, account, CancellationToken.None)).Should().BeNull();
+        (await api.GetProjectChildrenAsync(projectId, account, CancellationToken.None)).ParentProjectId.Should().Be(projectId);
+        await api.UpsertProjectInformationAsync(new(projectId, "Changed", "Description"), account, CancellationToken.None);
+        await api.UpdateProjectLifecycleAsync(new(projectId, ProjectLifecycleAction.Archive), account, CancellationToken.None);
+        await api.SetProjectChildrenAsync(new(projectId, ["Project/Grandchild"]), account, CancellationToken.None);
+
+        transport.Requests.Select(request => request.Method + " " + request.Path).Should().Equal(
+            "GET /api/projects/information/",
+            "GET /api/projects/information/Project%2FChild",
+            "GET /api/projects/hierarchy/Project%2FChild",
+            "PUT /api/projects/information/Project%2FChild",
+            "POST /api/projects/information/Project%2FChild/lifecycle",
+            "PUT /api/projects/hierarchy/Project%2FChild");
+        transport.Requests.Should().OnlyContain(request =>
+            request.Tenant == account.TenantId.ToString("D") && request.User == account.UserId.ToString("D"));
+        var bodies = transport.Requests.Where(request => request.Body.HasValue).Select(request => request.Body!.Value).ToArray();
+        bodies[0].GetProperty("description").GetString().Should().Be("Description");
+        bodies[1].GetProperty("action").GetInt32().Should().Be((int)ProjectLifecycleAction.Archive);
+        bodies[2].GetProperty("childProjectIds").EnumerateArray().Select(value => value.GetString())
+            .Should().Equal("Project/Grandchild");
+    }
+
+    [Fact]
+    public async Task Project_workspace_does_not_send_a_mutation_for_a_replaced_account()
+    {
+        var account = DashboardExportAccount.Require(CreatePrincipal());
+        var transport = new WorkspaceTransport();
+        var accessor = new HttpContextAccessor { HttpContext = new DefaultHttpContext { User = CreatePrincipal() } };
+        try
+        {
+            using var http = CreateClient(transport, accessor);
+            var api = new ContextHubApiClient(http);
+            await FluentActions.Invoking(() => api.UpsertProjectInformationAsync(new("Project/Child", "Name", "Description"),
+                    account, CancellationToken.None)).Should().ThrowAsync<UnauthorizedAccessException>();
+            await FluentActions.Invoking(() => api.UpdateProjectLifecycleAsync(new("Project/Child", ProjectLifecycleAction.Hide),
+                    account, CancellationToken.None)).Should().ThrowAsync<UnauthorizedAccessException>();
+            await FluentActions.Invoking(() => api.SetProjectChildrenAsync(new("Project/Child", []),
+                    account, CancellationToken.None)).Should().ThrowAsync<UnauthorizedAccessException>();
+            transport.Requests.Should().BeEmpty();
+        }
+        finally
+        {
+            accessor.HttpContext = null;
+        }
+    }
+
+    [Fact]
+    public async Task Project_workspace_discards_a_delayed_background_after_the_account_changes()
+    {
+        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState();
+        var previous = authentication.Account;
+        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delayed = new TaskCompletionSource<ProjectInformationResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hierarchyAccounts = new List<DashboardExportAccount>();
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) =>
+        {
+            if (method == nameof(IContextHubApiClient.GetCanonicalTagQualityAsync))
+                return Task.FromResult<IReadOnlyList<CanonicalTagQualityWindow>?>([]);
+
+            var account = (DashboardExportAccount)args[1]!;
+            return method switch
+            {
+                nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) =>
+                    Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([new(Information(account), 1)]),
+                nameof(IContextHubApiClient.GetProjectInformationAsync) => ReadInformationAsync(account),
+                nameof(IContextHubApiClient.GetProjectChildrenAsync) => ReadHierarchyAsync(account),
+                _ => throw new InvalidOperationException(method)
+            };
+        };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton(api)
+            .AddSingleton<IJSRuntime, TagSplitInputFileJavaScript>()
+            .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<AuthenticationStateProvider>(authentication)
+            .BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+
+        var first = await renderer.Dispatcher.InvokeAsync(() => renderer.BeginRenderingComponent<ProjectInformation>(ParameterView.Empty));
+        await requested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await renderer.Dispatcher.InvokeAsync(() => authentication.ChangeAccount());
+        delayed.SetResult(Information(previous));
+        await first.QuiescenceTask;
+        (await renderer.Dispatcher.InvokeAsync(first.ToHtmlString)).Should().NotContain("Old confidential background");
+        hierarchyAccounts.Should().BeEmpty();
+
+        var current = await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<ProjectInformation>(ParameterView.Empty));
+        (await renderer.Dispatcher.InvokeAsync(current.ToHtmlString)).Should().Contain("New scoped background");
+        hierarchyAccounts.Should().Equal(authentication.Account);
+
+        ProjectInformationResult Information(DashboardExportAccount account)
+            => new(Guid.Empty, "default", "Test project",
+                account == previous ? "Old confidential background" : "New scoped background", DateTimeOffset.UtcNow);
+
+        Task<ProjectInformationResult?> ReadInformationAsync(DashboardExportAccount account)
+        {
+            if (account != previous) return Task.FromResult<ProjectInformationResult?>(Information(account));
+            requested.TrySetResult();
+            return delayed.Task;
+        }
+
+        Task<ProjectHierarchyResult> ReadHierarchyAsync(DashboardExportAccount account)
+        {
+            hierarchyAccounts.Add(account);
+            return Task.FromResult(new ProjectHierarchyResult("default", [], DateTimeOffset.UtcNow));
         }
     }
 
@@ -107,7 +228,7 @@ public sealed class ProjectTreeAccountTests
         new("contexthub:user_id", Guid.NewGuid().ToString("D"))
     ], "Cookies"));
 
-    private static HttpClient CreateClient(TreeTransport transport, HttpContextAccessor accessor)
+    private static HttpClient CreateClient(HttpMessageHandler transport, HttpContextAccessor accessor)
         => new(new DashboardActAsDelegatingHandler(accessor) { InnerHandler = transport })
         {
             BaseAddress = new Uri("https://contexthub.example.test")
@@ -122,6 +243,26 @@ public sealed class ProjectTreeAccountTests
 
         protected override void NavigateToCore(string uri, bool forceLoad)
             => throw new InvalidOperationException("Navigation is not supported by this rendering fixture.");
+    }
+
+    private sealed class WorkspaceTransport : HttpMessageHandler
+    {
+        public List<(string Method, string Path, string Tenant, string User, JsonElement? Body)> Requests { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            var tenant = request.Headers.GetValues("X-ContextHub-Act-As-TenantId").Single();
+            var user = request.Headers.GetValues("X-ContextHub-Act-As-UserId").Single();
+            JsonElement? body = request.Content is null ? null : await request.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
+            Requests.Add((request.Method.Method, path, tenant, user, body));
+
+            if (path == "/api/projects/information/") return Json(Array.Empty<ProjectInformationListItem>());
+            if (path.StartsWith("/api/projects/hierarchy/", StringComparison.Ordinal))
+                return Json(new ProjectHierarchyResult("Project/Child", [], DateTimeOffset.UtcNow));
+            if (request.Method == HttpMethod.Get) return new(HttpStatusCode.NotFound);
+            return Json(new ProjectInformationResult(Guid.NewGuid(), "Project/Child", "Synthetic project", "Description", DateTimeOffset.UtcNow));
+        }
     }
 
     private sealed class TreeTransport : HttpMessageHandler

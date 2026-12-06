@@ -1,6 +1,8 @@
 @page "/project-information"
+@implements IDisposable
 @inject IContextHubApiClient ApiClient
 @inject NavigationManager Navigation
+@inject AuthenticationStateProvider Authentication
 
 <PageTitle>Context Hub | 專案工作區</PageTitle>
 
@@ -9,8 +11,8 @@
               BodyClass="page-viewport-body project-information-page-body">
     <Actions>
         <div class="page-actions-secondary">
-            <button class="ghost-button" @onclick="LoadAsync" disabled="@(_loading || string.IsNullOrWhiteSpace(_projectId))">重新載入</button>
-            <button class="ghost-button" @onclick="EnableEditing" disabled="@(_loading || string.IsNullOrWhiteSpace(_projectId))">編輯內容</button>
+            <button class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">重新載入</button>
+            <button class="ghost-button" @onclick="EnableEditing" disabled="@(!CanChangeProject)">編輯內容</button>
         </div>
         <div class="page-actions-primary">
             <button class="primary-button" @onclick="SaveAsync" disabled="@(_loading || !_editing)">儲存變更</button>
@@ -65,13 +67,13 @@
                                     <input type="checkbox"
                                            checked="@_childProjectIds.Contains(childProjectId, StringComparer.OrdinalIgnoreCase)"
                                            @onchange="@(() => ToggleChildProject(childProjectId))"
-                                           disabled="@(_loading || string.IsNullOrWhiteSpace(_projectId))" />
+                                           disabled="@(!CanChangeProject)" />
                                     <span>@ProjectLabel(project.Information)</span>
                                 </label>
                             }
                         </div>
                     </div>
-                    <button class="lifecycle-action" @onclick="SaveChildrenAsync" disabled="@(_loading || string.IsNullOrWhiteSpace(_projectId))">儲存下屬專案</button>
+                    <button class="lifecycle-action" @onclick="SaveChildrenAsync" disabled="@(!CanChangeProject)">儲存下屬專案</button>
                     <small>按住 Ctrl／Cmd 可複選。用於表示此專案管理哪些 repo；不會自動授權、共享記憶或加入討論。</small>
                 </section>
             </aside>
@@ -80,13 +82,13 @@
                 <div class="studio-eyebrow">工作區背景</div>
                 <label class="display-name-field">
                     <span>顯示名稱</span>
-                    <input @bind="_displayName" disabled="@(!_editing)" placeholder="ContextHub" />
+                    <input @bind="_displayName" disabled="@(!_editing || _loading)" placeholder="ContextHub" />
                 </label>
                 <div class="editor-divider"></div>
                 <label class="description-field">
                     <span>專案描述</span>
                     <small>這段資料會在每次建立 working context 時先提供給代理人。</small>
-                    <textarea @bind="_description" disabled="@(!_editing)" placeholder="產品目標、系統邊界、主要技術選擇與工作時必須遵守的固定背景。"></textarea>
+                    <textarea @bind="_description" disabled="@(!_editing || _loading)" placeholder="產品目標、系統邊界、主要技術選擇與工作時必須遵守的固定背景。"></textarea>
                 </label>
                 @if (!string.IsNullOrWhiteSpace(_message))
                 {
@@ -108,8 +110,8 @@
                     <small>@SafeDeleteDescription（本階段不執行刪除）</small>
                 </div>
                 <div class="lifecycle-actions">
-                    <button class="lifecycle-action" @onclick="ToggleHiddenAsync" disabled="@_loading">@(_information?.IsHidden == true ? "取消隱藏專案" : "隱藏專案")</button>
-                    <button class="lifecycle-action" @onclick="ToggleArchivedAsync" disabled="@_loading">@(_information?.IsArchived == true ? "還原專案" : "封存專案")</button>
+                    <button class="lifecycle-action" @onclick="ToggleHiddenAsync" disabled="@(!CanChangeProject)">@(_information?.IsHidden == true ? "取消隱藏專案" : "隱藏專案")</button>
+                    <button class="lifecycle-action" @onclick="ToggleArchivedAsync" disabled="@(!CanChangeProject)">@(_information?.IsArchived == true ? "還原專案" : "封存專案")</button>
                 </div>
             </aside>
         </section>
@@ -144,7 +146,13 @@
     private bool _includeInactive;
     private string[] _childProjectIds = [];
     private bool _initialized;
-    private readonly MemoryCanonicalTagRecovery _tagRecovery = new();
+    private bool _disposed;
+    private int _generation;
+    private string? _loadedProjectId;
+    private DashboardProjectAccount? _identity;
+    private readonly CancellationTokenSource _lifetime = new();
+    private MemoryCanonicalTagRecovery _tagRecovery = new();
+    private bool CanChangeProject => !_loading && _loadedProjectId is { } loaded && ProjectContext.Matches(loaded, _projectId);
     private MemoryCanonicalTagSource? TagSource => !_loading && _information is { IsArchived: false } information &&
         information.MemoryId != Guid.Empty && ProjectContext.Matches(information.ProjectId, _projectId) &&
         MemoryCanonicalTagSource.IsRegularProject(information.ProjectId)
@@ -155,6 +163,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
         await RefreshProjectsAsync();
         _projectId = ResolveProjectId(ProjectIdQuery);
         _initialized = true;
@@ -178,29 +187,41 @@
         await LoadAsync();
     }
 
-    private async Task LoadAsync()
+    private async Task ReloadAsync()
     {
+        if (_loading) return;
         if (string.IsNullOrWhiteSpace(_projectId))
         {
-            return;
+            await RefreshProjectsAsync();
+            _projectId = ResolveProjectId(ProjectIdQuery);
         }
+        await LoadAsync();
+    }
 
-        _loading = true;
-        try
+    private Task LoadAsync()
+    {
+        ClearProjectDetails();
+        if (string.IsNullOrWhiteSpace(_projectId)) return Task.CompletedTask;
+
+        return RunAsync(async request =>
         {
-            var result = await ApiClient.GetProjectInformationAsync(_projectId.Trim(), CancellationToken.None);
-            _displayName = result?.DisplayName ?? _projectId.Trim();
+            var account = request.Identity.Account;
+            var result = account is null
+                ? await ApiClient.GetProjectInformationAsync(request.ProjectId, request.Token)
+                : await ApiClient.GetProjectInformationAsync(request.ProjectId, account, request.Token);
+            if (!await CanPublishAsync(request)) return;
+            var hierarchy = account is null
+                ? await ApiClient.GetProjectChildrenAsync(request.ProjectId, request.Token)
+                : await ApiClient.GetProjectChildrenAsync(request.ProjectId, account, request.Token);
+            if (!await CanPublishAsync(request)) return;
+
+            _displayName = result?.DisplayName ?? request.ProjectId;
             _description = result?.Description ?? string.Empty;
             _information = result;
-            var hierarchy = await ApiClient.GetProjectChildrenAsync(_projectId.Trim(), CancellationToken.None);
             _childProjectIds = hierarchy.ChildProjectIds.ToArray();
-            _editing = false;
+            _loadedProjectId = request.ProjectId;
             _message = result is null ? "尚未建立此專案的資訊。" : $"最後更新：{result.UpdatedAt.LocalDateTime:g}";
-        }
-        finally
-        {
-            _loading = false;
-        }
+        });
     }
 
     private async Task SelectProjectAsync()
@@ -214,34 +235,28 @@
         Navigation.NavigateTo($"/project-information?projectId={Uri.EscapeDataString(projectId)}", forceLoad: true);
     }
 
-    private async Task SaveAsync()
+    private Task SaveAsync()
     {
-        if (string.IsNullOrWhiteSpace(_projectId))
+        if (!CanChangeProject || !_editing) return Task.CompletedTask;
+        var update = new ProjectInformationUpdateRequest(_projectId.Trim(), _displayName, _description);
+        return RunAsync(async request =>
         {
-            _message = "請先輸入 ProjectId。";
-            return;
-        }
-
-        _loading = true;
-        try
-        {
-            var result = await ApiClient.UpsertProjectInformationAsync(
-                new ProjectInformationUpdateRequest(_projectId.Trim(), _displayName, _description),
-                CancellationToken.None);
+            if (!await CanPublishAsync(request)) return;
+            var result = request.Identity.Account is { } account
+                ? await ApiClient.UpsertProjectInformationAsync(update, account, request.Token)
+                : await ApiClient.UpsertProjectInformationAsync(update, request.Token);
+            if (!await CanPublishAsync(request)) return;
             _displayName = result.DisplayName;
             _description = result.Description;
             _information = result;
             _editing = false;
             _message = "專案資訊已儲存，後續工作上下文會自動帶入。";
-        }
-        finally
-        {
-            _loading = false;
-        }
+        });
     }
 
     private void EnableEditing()
     {
+        if (!CanChangeProject) return;
         _editing = true;
         _message = "已進入編輯模式。";
     }
@@ -256,17 +271,22 @@
         await UpdateLifecycleAsync(_information?.IsArchived == true ? ProjectLifecycleAction.Restore : ProjectLifecycleAction.Archive);
     }
 
-    private async Task UpdateLifecycleAsync(ProjectLifecycleAction action)
+    private Task UpdateLifecycleAsync(ProjectLifecycleAction action)
     {
-        if (string.IsNullOrWhiteSpace(_projectId))
+        if (!CanChangeProject) return Task.CompletedTask;
+        var update = new ProjectLifecycleUpdateRequest(_projectId.Trim(), action);
+        return RunAsync(async request =>
         {
-            return;
-        }
+            if (!await CanPublishAsync(request)) return;
+            var information = request.Identity.Account is { } account
+                ? await ApiClient.UpdateProjectLifecycleAsync(update, account, request.Token)
+                : await ApiClient.UpdateProjectLifecycleAsync(update, request.Token);
+            if (!await CanPublishAsync(request)) return;
+            var catalog = await ReadProjectsAsync(request);
+            if (!await CanPublishAsync(request)) return;
 
-        _loading = true;
-        try
-        {
-            _information = await ApiClient.UpdateProjectLifecycleAsync(new ProjectLifecycleUpdateRequest(_projectId.Trim(), action), CancellationToken.None);
+            _information = information;
+            _projects = catalog;
             _displayName = _information.DisplayName;
             _description = _information.Description;
             _message = action switch
@@ -276,40 +296,137 @@
                 ProjectLifecycleAction.Archive => "專案已封存，預設搜尋與工作脈絡不再讀取其記憶。",
                 _ => "專案已還原，預設搜尋與工作脈絡會重新讀取其記憶。"
             };
-            await RefreshProjectsAsync();
-        }
-        finally
-        {
-            _loading = false;
-        }
+        });
     }
 
-    private async Task SaveChildrenAsync()
+    private Task SaveChildrenAsync()
     {
-        _loading = true;
-        try
+        if (!CanChangeProject) return Task.CompletedTask;
+        var childProjectIds = _childProjectIds
+            .Where(projectId => !string.IsNullOrWhiteSpace(projectId))
+            .Where(projectId => !string.Equals(projectId, _projectId, StringComparison.OrdinalIgnoreCase))
+            .Select(projectId => projectId.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var update = new ProjectHierarchySetChildrenRequest(_projectId.Trim(), childProjectIds);
+        return RunAsync(async request =>
         {
-            var childProjectIds = _childProjectIds
-                .Where(projectId => !string.IsNullOrWhiteSpace(projectId))
-                .Where(projectId => !string.Equals(projectId, _projectId, StringComparison.OrdinalIgnoreCase))
-                .Select(projectId => projectId.Trim())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            var hierarchy = await ApiClient.SetProjectChildrenAsync(new ProjectHierarchySetChildrenRequest(_projectId.Trim(), childProjectIds), CancellationToken.None);
+            if (!await CanPublishAsync(request)) return;
+            var hierarchy = request.Identity.Account is { } account
+                ? await ApiClient.SetProjectChildrenAsync(update, account, request.Token)
+                : await ApiClient.SetProjectChildrenAsync(update, request.Token);
+            if (!await CanPublishAsync(request)) return;
             _childProjectIds = hierarchy.ChildProjectIds.ToArray();
             _message = "下屬專案設定已儲存；權限與資料範圍維持不變。";
-        }
-        finally
-        {
-            _loading = false;
-        }
+        });
     }
 
     private Task RefreshProjectsAsync()
-        => RefreshProjectsCoreAsync();
+        => RunAsync(async request =>
+        {
+            var projects = await ReadProjectsAsync(request);
+            if (await CanPublishAsync(request)) _projects = projects;
+        });
 
-    private async Task RefreshProjectsCoreAsync()
-        => _projects = await ApiClient.GetProjectInformationProjectsAsync(_includeInactive, CancellationToken.None);
+    private Task<IReadOnlyList<ProjectInformationListItem>> ReadProjectsAsync(WorkspaceRequest request)
+        => request.Identity.Account is { } account
+            ? ApiClient.GetProjectInformationProjectsAsync(request.IncludeInactive, account, request.Token)
+            : ApiClient.GetProjectInformationProjectsAsync(request.IncludeInactive, request.Token);
+
+    private async Task RunAsync(Func<WorkspaceRequest, Task> operation)
+    {
+        if (_disposed) return;
+        var generation = ++_generation;
+        var project = _projectId.Trim();
+        var includeInactive = _includeInactive;
+        _loading = true;
+        try
+        {
+            var identity = DashboardProjectAccount.Read((await Authentication.GetAuthenticationStateAsync()).User);
+            if (_disposed || _generation != generation) return;
+            if (_identity is { } previous && previous != identity)
+            {
+                InvalidateAccount();
+                return;
+            }
+
+            _identity = identity;
+            await operation(new(generation, project, includeInactive, identity, _lifetime.Token));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (!_disposed && _generation == generation) InvalidateAccount();
+        }
+        catch (Exception)
+        {
+            if (!_disposed && _generation == generation)
+                _message = "無法確認專案操作結果，請重新載入查核。";
+        }
+        finally
+        {
+            if (!_disposed && _generation == generation) _loading = false;
+        }
+    }
+
+    private async Task<bool> CanPublishAsync(WorkspaceRequest request)
+    {
+        if (_disposed || request.Generation != _generation) return false;
+        var identity = DashboardProjectAccount.Read((await Authentication.GetAuthenticationStateAsync()).User);
+        if (_disposed || request.Generation != _generation) return false;
+        if (identity != request.Identity)
+        {
+            InvalidateAccount();
+            return false;
+        }
+        return string.Equals(_projectId.Trim(), request.ProjectId, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
+        => _ = InvokeAsync(async () =>
+        {
+            if (_disposed || _identity is not { } previous) return;
+            try
+            {
+                if (DashboardProjectAccount.Read((await state).User) == previous) return;
+            }
+            catch (Exception) { }
+
+            if (!_disposed && _identity == previous)
+            {
+                InvalidateAccount();
+                StateHasChanged();
+            }
+        });
+
+    private void InvalidateAccount()
+    {
+        _generation++;
+        _identity = null;
+        _projects = [];
+        _projectId = string.Empty;
+        ClearProjectDetails();
+        _tagRecovery = new();
+        _loading = false;
+        _message = "登入帳號已變更或無法驗證，請重新載入專案工作區。";
+    }
+
+    private void ClearProjectDetails()
+    {
+        _loadedProjectId = null;
+        _information = null;
+        _displayName = string.Empty;
+        _description = string.Empty;
+        _childProjectIds = [];
+        _editing = false;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
 
     private string ResolveProjectId(string? requestedProjectId)
         => _projects.FirstOrDefault(project => string.Equals(project.Information.ProjectId, requestedProjectId, StringComparison.OrdinalIgnoreCase))?.Information.ProjectId
@@ -330,6 +447,7 @@
 
     private void ToggleChildProject(string projectId)
     {
+        if (!CanChangeProject) return;
         _childProjectIds = _childProjectIds.Contains(projectId, StringComparer.OrdinalIgnoreCase)
             ? _childProjectIds.Where(item => !string.Equals(item, projectId, StringComparison.OrdinalIgnoreCase)).ToArray()
             : [.. _childProjectIds, projectId];
@@ -360,4 +478,7 @@
         : eligibleAt <= DateTimeOffset.UtcNow
             ? "已符合資格"
             : $"{eligibleAt.LocalDateTime:g} 起可用";
+
+    private sealed record WorkspaceRequest(
+        int Generation, string ProjectId, bool IncludeInactive, DashboardProjectAccount Identity, CancellationToken Token);
 }
