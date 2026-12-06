@@ -1,0 +1,86 @@
+name: Verify canonical tag telemetry metadata
+
+on:
+  push:
+    branches: [dev-verify-tag-telemetry-event-metadata-20261207]
+
+permissions:
+  contents: read
+
+jobs:
+  solution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2edb7b28f94dacdd8182ae1e819d7149d37a4a60
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm the source and test tools
+        run: |
+          test "$(git rev-parse HEAD)" = 2edb7b28f94dacdd8182ae1e819d7149d37a4a60
+          test "$(git rev-parse HEAD^{tree})" = 1693c09742a4e7fca20439cfe5da12a176f63a15
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Check tag telemetry, retained writes and daily aggregation on PostgreSQL
+        run: dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter 'FullyQualifiedName~Canonical_tag_telemetry_aggregates|FullyQualifiedName~ManagedFileTagMigrationTests|FullyQualifiedName~CanonicalTagDailyReconciliationTests' --logger trx --results-directory focused-results
+      - name: Install Chromium and Firefox for existing Dashboard regressions
+        run: |
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Run the full solution
+        run: dotnet test ContextHub.slnx -m:1 --logger trx --results-directory test-results
+      - name: Check solution coverage and the exact telemetry regressions
+        run: |
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          expected_suites = {'Memory.ApiContractTests.dll', 'Memory.ChatGptGatewayTests.dll',
+                             'Memory.ComposeSmokeTests.dll', 'Memory.DashboardTests.dll',
+                             'Memory.IntegrationTests.dll', 'Memory.McpProtocolTests.dll', 'Memory.UnitTests.dll'}
+          required = ('Canonical_tag_telemetry_aggregates_quality_merge_split_and_query_redaction_are_governed',
+                      'Migration_after_070_rejects_conflicting_schema_and_preserves_retained_file_tags_and_ledger')
+          allowed_skips = ('ComposeSmokeTests.', 'Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest',
+                           'MemoryEditRetainedAppCompatibilityTests.', 'MemoryManifestRollbackIntegrationTests.',
+                           'ProjectIdentityWorkerRollbackTests.', 'RetainedSkillTagAppTests.', 'SkillSandboxQueueTests.')
+          for folder in ('focused-results', 'test-results'):
+              cases = []
+              suites = set()
+              for result in Path(folder).glob('*.trx'):
+                  root = ET.parse(result)
+                  cases.extend(root.findall('.//{*}UnitTestResult'))
+                  suites.update(Path(row.get('codeBase', '').replace('\\', '/')).name
+                                for row in root.findall('.//{*}TestMethod'))
+              if not cases or (folder == 'test-results' and not expected_suites.issubset(suites)):
+                  raise SystemExit(f'{folder}: missing results or suites: {sorted(expected_suites - suites)}')
+              for name in required:
+                  if sum(name in row.get('testName', '') and row.get('outcome') == 'Passed' for row in cases) != 1:
+                      raise SystemExit(f'{folder}: missing exact passed case {name}')
+              for row in cases:
+                  outcome, name = row.get('outcome'), row.get('testName', '')
+                  if outcome == 'Passed':
+                      continue
+                  if folder == 'focused-results' or outcome not in {'NotExecuted', 'Skipped'} or not any(token in name for token in allowed_skips):
+                      raise SystemExit(f'{folder}: unexpected {outcome}: {name}')
+              print(folder, Counter(row.get('outcome') for row in cases))
+          PY
+      - name: Verify the full solution formatter
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-tag-telemetry-event-metadata-linux
+          path: |
+            focused-results/*.trx
+            test-results/*.trx
+          if-no-files-found: warn
+          retention-days: 3
