@@ -574,6 +574,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             : new ManagedFileAssessmentMonitorResult(fromUtc, toUtc, 0, 0, 0));
     }
 
+    public Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetManagedFilesAsync(projectId, limit, cancellationToken);
+
     public Task<IReadOnlyList<ManagedFileInventoryResult>> GetManagedFilesAsync(string projectId, int limit, CancellationToken cancellationToken)
     {
         CheckInventoryPermission(projectId);
@@ -658,6 +662,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         };
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
     }
+
+    public Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetManagedFilePageAsync(projectId, limit, offset, cancellationToken);
 
     public async Task<ManagedFileMetadataPage?> GetManagedFilePageAsync(string projectId, int limit, int offset, CancellationToken cancellationToken)
     {

@@ -5,11 +5,12 @@ using Microsoft.AspNetCore.Components.Authorization;
 
 namespace Memory.Dashboard.Services;
 
-public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposable
+public sealed class FileMetadataReadState(IContextHubApiClient api, AuthenticationStateProvider? inventoryAuthentication = null) : IDisposable
 {
     public const int PageSize = 25;
     public const int MaxCanonicalTagOffset = 10_000;
     private CancellationTokenSource? _pageRequest;
+    private DashboardProjectAccount? _inventoryAccount;
     private CancellationTokenSource? _dlpSummaryRequest;
     private CancellationTokenSource? _selectionRequest;
     private CancellationTokenSource? _contentRequest;
@@ -288,6 +289,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         var samePage = name is null && SearchName is null && string.Equals(ProjectId, project, StringComparison.Ordinal) && Offset == offset;
         var cachedFiles = samePage ? Files : [];
         var cachedAt = samePage ? LastUpdatedAt : null;
+        var cachedAccount = _inventoryAccount;
         var cachedHasMore = HasMore;
         var cachedLegacy = Legacy;
         var selectedId = samePage ? Selected?.FileId : null;
@@ -299,12 +301,18 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
         Error = null;
         if (string.IsNullOrWhiteSpace(ProjectId)) return;
         Loading = true;
+        DashboardProjectAccount? inventoryAccount = null;
         try
         {
             ManagedFileMetadataPage? page;
             if (name is null)
             {
-                page = await api.GetManagedFilePageAsync(project, PageSize, offset, token);
+                if (inventoryAuthentication is not null)
+                    inventoryAccount = DashboardProjectAccount.Read((await inventoryAuthentication.GetAuthenticationStateAsync()).User);
+                if (!Current(request, _pageRequest)) return;
+                page = inventoryAccount?.Account is { } account
+                    ? await api.GetManagedFilePageAsync(project, PageSize, offset, account, token)
+                    : await api.GetManagedFilePageAsync(project, PageSize, offset, token);
             }
             else
             {
@@ -320,9 +328,15 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
                     return;
                 }
             }
-            if (!Current(request, _pageRequest)) return;
-            var files = page is null ? await api.GetManagedFilesAsync(project, PageSize, token) : page.Items;
-            if (!Current(request, _pageRequest)) return;
+            var files = page?.Items;
+            if (page is null)
+            {
+                if (!await InventoryRequestIsCurrentAsync()) return;
+                files = inventoryAccount?.Account is { } fallbackAccount
+                    ? await api.GetManagedFilesAsync(project, PageSize, fallbackAccount, token)
+                    : await api.GetManagedFilesAsync(project, PageSize, token);
+            }
+            if (!await InventoryRequestIsCurrentAsync()) return;
             if ((page is not null && (page.Offset != offset || page.Limit != PageSize)) ||
                 files is null || files.Count > PageSize || files.Any(item => item is null || !ProjectContext.Matches(item.ProjectId, project)))
                 throw new InvalidOperationException("Unexpected managed file inventory page.");
@@ -331,6 +345,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
             Offset = Legacy ? 0 : page!.Offset;
             HasMore = page?.HasMore ?? false;
             Files = files;
+            _inventoryAccount = inventoryAccount;
             LastUpdatedAt = DateTimeOffset.UtcNow;
             var dlpRead = refreshDlpSummary ? ReadDlpSummaryAsync(project, cancellationToken) : Task.CompletedTask;
             var selected = Files.FirstOrDefault(file => file.FileId == selectedId) ?? Files.FirstOrDefault();
@@ -338,17 +353,19 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
             await dlpRead;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception exception) when (IsAccessDenied(exception) || (name is not null && exception is UnauthorizedAccessException))
+        catch (Exception exception) when (IsAccessDenied(exception) || ((name is not null || inventoryAuthentication is not null) && exception is UnauthorizedAccessException))
         {
-            if (Current(request, _pageRequest)) DenyInventory();
+            if (await InventoryRequestIsCurrentAsync()) DenyInventory();
         }
         catch (Exception exception)
         {
-            if (!Current(request, _pageRequest)) return;
+            if (!await InventoryRequestIsCurrentAsync()) return;
             var httpFailure = ContextHubApiClient.GetInventoryHttpFailure(exception);
-            if (cachedAt.HasValue && httpFailure?.StatusCode is { } status && (int)status is >= 500 and <= 599)
+            if (cachedAt.HasValue && cachedAccount == inventoryAccount &&
+                httpFailure?.StatusCode is { } status && (int)status is >= 500 and <= 599)
             {
                 Files = cachedFiles;
+                _inventoryAccount = cachedAccount;
                 Selected = Files.FirstOrDefault(file => file.FileId == selectedId);
                 LastUpdatedAt = cachedAt;
                 Legacy = cachedLegacy;
@@ -360,6 +377,18 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
                 : $"{subject}讀取未完成，請確認權限或稍後重試。";
         }
         finally { if (ReferenceEquals(request, _pageRequest)) Loading = false; }
+
+        async Task<bool> InventoryRequestIsCurrentAsync()
+        {
+            if (!Current(request, _pageRequest)) return false;
+            if (inventoryAuthentication is null || name is not null || inventoryAccount is null) return true;
+            try
+            {
+                var current = DashboardProjectAccount.Read((await inventoryAuthentication.GetAuthenticationStateAsync()).User);
+                return Current(request, _pageRequest) && current == inventoryAccount;
+            }
+            catch (UnauthorizedAccessException) { return false; }
+        }
     }
 
     private async Task ReadDlpSummaryAsync(string project, CancellationToken cancellationToken)
@@ -507,6 +536,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api) : IDisposabl
     private void ClearInventory()
     {
         Files = [];
+        _inventoryAccount = null;
         HasMore = Legacy = false;
         LastUpdatedAt = null;
         ClearSelection();
