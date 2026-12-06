@@ -1,0 +1,58 @@
+name: Verify managed file discovery project scope
+on:
+  push:
+    branches: [dev-verify-file-discovery-project-20261206]
+permissions:
+  contents: read
+jobs:
+  discovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: f7f6241e841e6edb16de03db0e34c41ec1a1d24d
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Validate exact source and prerequisites
+        run: |
+          test "$(git rev-parse HEAD)" = f7f6241e841e6edb16de03db0e34c41ec1a1d24d
+          test "$(git rev-parse 'HEAD^{tree}')" = 8293499ced57798aa48e2fc3e73ce00bcc291f0c
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify REST, MCP and Gateway contracts
+        run: |
+          set -e
+          for suite in ApiContractTests McpProtocolTests ChatGptGatewayTests; do
+            dotnet test "tests/Memory.$suite/Memory.$suite.csproj" \
+              --logger "trx;LogFileName=$suite.trx" --results-directory test-results
+          done
+      - name: Require the precise discovery regressions to pass
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          regressions = {
+              'ApiContractTests': 'Managed_file_security_contract_is_provider_neutral_and_does_not_expose_internal_object_identity',
+              'McpProtocolTests': 'Streamable_http_managed_file_discovery_requires_an_explicit_project',
+              'ChatGptGatewayTests': 'Gateway_managed_file_discovery_requires_an_explicit_project'
+          }
+          for suite, name in regressions.items():
+              root = ET.parse(f'test-results/{suite}.trx')
+              cases = root.findall('.//{*}UnitTestResult')
+              matches = [case for case in cases if name in case.get('testName', '')]
+              assert len(matches) == 1 and matches[0].get('outcome') == 'Passed', (suite, name)
+          PY
+      - name: Check formatting for the full solution
+        if: always()
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-file-discovery-project-linux
+          path: test-results/*.trx
+          if-no-files-found: warn
+          retention-days: 3
