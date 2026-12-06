@@ -110,5 +110,6 @@ try {
         [IO.Path]::GetFileName($resolved) -cnotmatch '\Acontext-hub-retained-077-[0-9a-f]{32}\z') {
         throw 'The fixture scratch path no longer matches the owned directory.'
     }
-    Remove-Item -LiteralPath $resolved -Recurse
+    Remove-Item -LiteralPath $resolved -Recurse -Force
+    if (Test-Path -LiteralPath $resolved) { throw 'The owned fixture scratch directory was not removed.' }
 }
