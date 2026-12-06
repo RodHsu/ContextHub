@@ -1,0 +1,194 @@
+name: Observe isolated Gateway transition failures
+on:
+  push:
+    branches: [dev-verify-automation-nginx-transition-evidence-20261207]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: baseline
+            ref: 9ea62795ad9bb5a80e46593845c553f4bff49d86
+            tree: 9cbd6cd13719e484c440905461eb876dedd60539
+          - lane: General
+            ref: 21c1b5bcaa94bbbc5ea4842bb8ca9102abf6914e
+            tree: 68ec95fefe64d87f6750aec477a854c345b3e9dd
+          - lane: Automation
+            ref: 21c1b5bcaa94bbbc5ea4842bb8ca9102abf6914e
+            tree: 68ec95fefe64d87f6750aec477a854c345b3e9dd
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      FIXTURE: ${{ matrix.lane }}
+      PINNED_SOURCE: ${{ matrix.ref }}
+      PINNED_TREE: ${{ matrix.tree }}
+      NGINX_FIXTURE_IMAGE: nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Confirm exact source and provision isolated fixture images
+        run: |
+          test "$(git rev-parse HEAD)" = "$PINNED_SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = "$PINNED_TREE"
+          mkdir gateway-verification-evidence
+          printf '{"source":"%s","tree":"%s","lane":"%s"}\n' "$PINNED_SOURCE" "$PINNED_TREE" "$FIXTURE" > gateway-verification-evidence/source.json
+          case "$FIXTURE" in
+            baseline|candidate-probe|General|Automation)
+              docker info --format '{{.ServerVersion}}'
+              docker pull "$NGINX_FIXTURE_IMAGE"
+              ;;
+            legacy-target)
+              docker info --format '{{.ServerVersion}}'
+              docker pull redis:7.4-alpine
+              docker image inspect --format '{{index .RepoDigests 0}}' redis:7.4-alpine > gateway-verification-evidence/redis-image.txt
+              ;;
+          esac
+      - name: Add observations to the disposable fixture checkout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nginx = 'tools/deployment/TargetDeployment.GeneralGatewayNginx.ps1'
+          $raw = [IO.File]::ReadAllText((Join-Path (Get-Location) $nginx))
+          $anchor = "        throw 'Nginx did not reach the expected General Gateway slot.'"
+          if ([regex]::Matches($raw, [regex]::Escape($anchor)).Count -ne 1) { throw 'Readiness overlay anchor changed.' }
+          $insert = @'
+                  [IO.File]::AppendAllText((Join-Path $env:GITHUB_WORKSPACE 'gateway-verification-evidence/ready-mismatch.ndjson'), (
+                      [ordered]@{
+                          requestedSlot = $Route.Slot
+                          generationHeaderPresent = [bool]$generation
+                          upstreamHeaderPresent = [bool]$upstream
+                          expectedGeneration = $generation -ceq $Route.Generation
+                          expectedUpstream = $upstream -ceq "$($Route.Address):$($Edge.BackendPort)"
+                      } | ConvertTo-Json -Compress
+                  ) + [Environment]::NewLine)
+          '@
+          $updated = $raw.Replace($anchor, $insert + [Environment]::NewLine + $anchor)
+          [IO.File]::WriteAllText((Join-Path (Get-Location) $nginx), $updated, [Text.UTF8Encoding]::new($false))
+          $tokens = $null
+          $errors = $null
+          [void][Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) $nginx), [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw 'Readiness evidence overlay failed parse.' }
+          $base = (git rev-parse HEAD)
+          $overlay = (Get-FileHash -LiteralPath $nginx).Hash
+          [ordered]@{ base=$base; evidenceOverlaySha256=$overlay; archiveClass='DiagnosticFixtureOnly' } |
+              ConvertTo-Json -Compress | Set-Content -LiteralPath 'gateway-verification-evidence/overlay.json'
+          if ($env:FIXTURE -cne 'baseline') {
+              $transaction = 'tools/deployment/TargetDeployment.Transaction.ps1'
+              $transactionPath = Join-Path (Get-Location) $transaction
+              $transactionText = [IO.File]::ReadAllText($transactionPath)
+              $failureClassifier = @'
+
+          function Write-GatewayFixtureFailure {
+              param([string]$Stage, [Exception]$Failure)
+              $known = switch -CaseSensitive ($Failure.Message) {
+                  'Nginx did not reach the expected General Gateway slot.' { 'ReadyIdentityMismatch' }
+                  'Nginx did not load the requested General Gateway generation.' { 'ReloadTimeout' }
+                  'Nginx still has workers that can reach the previous General Gateway slot.' { 'WorkersStillDraining' }
+                  'Nginx workers changed during the generation check.' { 'WorkerInventoryChanged' }
+                  'The active generation was not reported by a running Nginx worker.' { 'ActiveProbeWorkerNotInInventory' }
+                  'General Gateway Nginx command failed.' { 'NativeNginxProbeFailed' }
+                  'General Gateway Nginx probe did not return HTTP 200.' { 'ProbeStatusNotOk' }
+                  'Nginx master differs from the durable drain fence.' { 'MasterDrift' }
+                  default { 'Other' }
+              }
+              [IO.File]::AppendAllText((Join-Path $env:GITHUB_WORKSPACE 'gateway-verification-evidence/transition-failure.ndjson'), (
+                  [ordered]@{ stage=$Stage; failureClass=$known; exceptionType=$Failure.GetType().Name } |
+                      ConvertTo-Json -Compress
+              ) + [Environment]::NewLine)
+          }
+          '@
+              $anchors = [ordered]@{
+                  "catch { `$status = 'RehearsalFailed' }" = 'RehearsalSwitch'
+                  "catch { `$rollbackStage = 'RollbackApply' }" = 'RollbackApply'
+                  "catch { if (`$null -eq `$rollbackStage) { `$rollbackStage = 'RollbackVerify' } }" = 'RollbackVerify'
+              }
+              foreach ($key in $anchors.Keys) {
+                  if ([regex]::Matches($transactionText, [regex]::Escape($key)).Count -ne 1) {
+                      throw 'Transaction evidence overlay anchor changed.'
+                  }
+                  $trace = "catch { Write-GatewayFixtureFailure '$($anchors[$key])' `$_.Exception; "
+                  $transactionText = $transactionText.Replace($key, $trace + $key.Substring(8))
+              }
+              $transactionText += $failureClassifier
+              [void][Management.Automation.Language.Parser]::ParseInput($transactionText, [ref]$tokens, [ref]$errors)
+              if ($errors.Count) { throw 'Transaction evidence overlay failed parse.' }
+              [IO.File]::WriteAllText($transactionPath, $transactionText, [Text.UTF8Encoding]::new($false))
+              (Get-FileHash -LiteralPath $transactionPath).Hash | Set-Content -LiteralPath 'gateway-verification-evidence/transaction-overlay.sha256'
+          }
+      - name: Verify native slot handoff and Compose apply
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tests = Join-Path $env:GITHUB_WORKSPACE 'tools/deployment/tests'
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'gateway-verification-evidence'
+          $empty = Join-Path $env:RUNNER_TEMP 'empty-native-gateway-command-directory'
+          [void][IO.Directory]::CreateDirectory($empty)
+          if (@(Get-ChildItem -LiteralPath $empty -Force).Count) { throw 'The native argument working directory must be empty.' }
+          if ($env:FIXTURE -cne 'legacy-target') {
+              $nativeArgs = @('run', '--rm', '--entrypoint', '/bin/busybox', $env:NGINX_FIXTURE_IMAGE, 'printf', '[%s]\n', '*')
+              $repoStar = @(& docker @nativeArgs)
+              if ($LASTEXITCODE) { throw 'Repository wildcard probe failed.' }
+              Push-Location -LiteralPath $empty
+              try {
+                  $emptyStar = @(& docker @nativeArgs)
+                  if ($LASTEXITCODE) { throw 'Empty-directory wildcard probe failed.' }
+              } finally {
+                  Pop-Location
+              }
+              [ordered]@{
+                  repositorySplattedCount = $repoStar.Count
+                  repositoryLiteral = $repoStar.Count -eq 1 -and $repoStar[0] -ceq '[*]'
+                  emptySplattedCount = $emptyStar.Count
+                  emptyLiteral = $emptyStar.Count -eq 1 -and $emptyStar[0] -ceq '[*]'
+                  fixtureWorkingDirectory = if ($env:FIXTURE -ceq 'baseline') { 'empty' } else { 'repository' }
+              } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $evidence 'splatted-wildcard.json')
+              if ($emptyStar.Count -ne 1 -or $emptyStar[0] -cne '[*]') { throw 'The isolated native wildcard argument must be literal.' }
+          }
+          $fixtureDirectory = if ($env:FIXTURE -ceq 'baseline') { $empty } else { $env:GITHUB_WORKSPACE }
+          Push-Location -LiteralPath $fixtureDirectory
+          try {
+              if ($env:FIXTURE -ceq 'legacy-target') {
+                  $fixtureImage = (Get-Content -LiteralPath (Join-Path $evidence 'redis-image.txt') -Raw).Trim()
+                  & (Join-Path $tests 'Test-TargetDeploymentCompose.ps1') -Root (Join-Path $env:RUNNER_TEMP 'legacy-target-release') `
+                      -FixtureImage $fixtureImage -ExerciseGeneralGateway -EvidencePath (Join-Path $evidence 'legacy-target.json')
+                  return
+              }
+              if ($env:FIXTURE -cin @('baseline', 'candidate-probe')) {
+                  & (Join-Path $tests 'Test-GeneralGatewayNginx.ps1') -Root (Join-Path $env:RUNNER_TEMP 'general-nginx-probe') `
+                      -EvidencePath (Join-Path $evidence 'general-nginx.json')
+              } else {
+                  $root = Join-Path $env:RUNNER_TEMP 'native-gateway-host'
+                  try {
+                      & (Join-Path $tests 'Test-GeneralGatewayHost.ps1') -Root $root `
+                          -Surface $env:FIXTURE -EvidencePath (Join-Path $evidence 'native-host.json')
+                  } catch {
+                      $receipt = foreach ($file in @('transaction.json', 'rehearsal-transaction.json')) {
+                          $path = Join-Path $root $file
+                          if (Test-Path -LiteralPath $path -PathType Leaf) {
+                              $state = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+                              $pending = if ($null -ne $state['pending']) { $state.pending['phase'] }
+                              [ordered]@{ file=$file; lastOutcome=$state['lastOutcome']; pendingPhase=$pending; rollbackStage=$state['pending']?['rollbackStage']; failureStage=$state['pending']?['failureStage']; failureKind=$state['pending']?['failureKind'] }
+                          }
+                      }
+                      ConvertTo-Json -InputObject @($receipt) -Compress |
+                          Set-Content -LiteralPath (Join-Path $evidence 'native-pending-state.json')
+                      throw
+                  }
+              }
+          } finally {
+              Pop-Location
+          }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-nginx-transition-diag-${{ matrix.lane }}
+          path: gateway-verification-evidence/*
+          if-no-files-found: warn
+          retention-days: 3
