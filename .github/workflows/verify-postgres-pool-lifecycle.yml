@@ -1,0 +1,61 @@
+name: Reproduce test-host PostgreSQL pool disposal
+on:
+  push:
+    branches: [dev-verify-postgres-pool-lifecycle-20261206]
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 41dcb0fa88513ab5ba1e74ac3b98b60c96bb1f19
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Verify exact candidate
+        run: |
+          test "$(git rev-parse HEAD)" = '41dcb0fa88513ab5ba1e74ac3b98b60c96bb1f19'
+          test "$(git rev-parse HEAD^{tree})" = '20a90ad069d4a33ecdef7098cdca7fd5e10d6151'
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Build the existing fixture
+        run: dotnet build tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj
+      - name: Repeatedly run the unchanged disposal assertion
+        run: |
+          failures=0
+          mkdir -p test-results
+          for attempt in $(seq 1 8); do
+            if dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --no-build --filter FullyQualifiedName~Closing_a_test_host_disposes_its_postgres_connection_pool --logger "trx;LogFileName=pool-${attempt}.trx" --results-directory test-results; then
+              echo "attempt ${attempt}: test command passed"
+            else
+              echo "attempt ${attempt}: test command failed"
+              failures=$((failures+1))
+            fi
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          prefix = 'Closing_a_test_host_disposes_its_postgres_connection_pool'
+          rows = []
+          for artifact in sorted(Path('test-results').glob('pool-*.trx')):
+              results = ET.parse(artifact).findall('.//{*}UnitTestResult')
+              if len(results) != 1 or prefix not in results[0].get('testName', ''):
+                  raise SystemExit(f'Unexpected test coverage in {artifact.name}')
+              rows.append(results[0].get('outcome'))
+          print('Outcomes:', rows)
+          if len(rows) != 8 or any(result not in {'Passed', 'Failed'} for result in rows):
+              raise SystemExit('A PostgreSQL fixture was missing or skipped')
+          PY
+          test "$failures" -eq 0
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-pool-lifecycle-repeat
+          path: test-results/*.trx
+          if-no-files-found: warn
+          retention-days: 3
