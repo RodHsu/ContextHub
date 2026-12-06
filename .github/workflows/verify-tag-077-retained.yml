@@ -21,9 +21,16 @@ jobs:
           dotnet-version: '10.0.404'
       - name: Confirm the public source revisions and runtime
         run: |
-          test "$(git rev-parse 'c500f1786b361ff0aade622a0dcaa638918d9e9a^{tree}')" = dae45f41cd2ca4b8d0e644caadbc79c88065b9a1
-          test "$(git rev-parse '2edb7b28f94dacdd8182ae1e819d7149d37a4a60^{tree}')" = 1693c09742a4e7fca20439cfe5da12a176f63a15
-          test "$(dotnet --version)" = 10.0.404
+          retained=$(git rev-parse 'c500f1786b361ff0aade622a0dcaa638918d9e9a^{tree}')
+          candidate=$(git rev-parse '2edb7b28f94dacdd8182ae1e819d7149d37a4a60^{tree}')
+          printf 'Retained tree: %s\nCandidate tree: %s\n' "$retained" "$candidate"
+          test "$retained" = dae45f41cd2ca4b8d0e644caadbc79c88065b9a1
+          test "$candidate" = 1693c09742a4e7fca20439cfe5da12a176f63a15
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          sdk=$(dotnet --version)
+          printf 'Resolved SDK: %s\n' "$sdk"
+          test "$sdk" = 10.0.404
           docker info --format '{{.ServerVersion}}'
       - name: Check old writer and roll-forward against the same migrated PostgreSQL
         shell: pwsh
