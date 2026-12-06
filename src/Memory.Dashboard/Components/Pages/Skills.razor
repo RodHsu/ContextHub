@@ -599,7 +599,9 @@
         try
         {
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentVersionDiff(skillId, request)) return;
-            var result = await ApiClient.DiffSkillVersionsAsync(skillId, previousVersionId, versionId, request.Token);
+            var result = account.Account is { } owner
+                ? await ApiClient.DiffSkillVersionsAsync(skillId, previousVersionId, versionId, owner, request.Token)
+                : await ApiClient.DiffSkillVersionsAsync(skillId, previousVersionId, versionId, request.Token);
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentVersionDiff(skillId, request)) return;
             if (result.SkillId != skillId || result.Left.SkillId != skillId || result.Right.SkillId != skillId ||
                 result.Left.Id != previousVersionId || result.Right.Id != versionId)
