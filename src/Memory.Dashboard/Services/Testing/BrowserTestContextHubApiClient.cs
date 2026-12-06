@@ -2807,6 +2807,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<ApiTokenResult> RevokeMyApiTokenAsync(Guid tokenId, CancellationToken cancellationToken)
         => RevokeApiTokenAsync(tokenId, cancellationToken);
 
+    public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetSkillsAsync(projectId, includeArchived, cancellationToken);
+
     public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<SkillSummaryResult>>(UseSkillLifecycleFixture()
             ? _lifecycleFixtureSkills.Values.ToArray()
@@ -3167,6 +3171,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId, CancellationToken cancellationToken)
         => throw new NotSupportedException();
+
+    public Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+        => GetSkillSourceObservationsAsync(skillId, cancellationToken);
 
     public async Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, CancellationToken cancellationToken)
     {

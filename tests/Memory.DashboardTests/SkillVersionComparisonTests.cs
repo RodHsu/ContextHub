@@ -1,4 +1,7 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Reflection;
+using System.Security.Claims;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Components.Pages;
@@ -7,6 +10,7 @@ using Memory.Domain;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -102,6 +106,163 @@ public sealed class SkillVersionComparisonTests
         fixture.HasText("reversed-file.md").Should().BeFalse();
     }
 
+    [Fact]
+    public async Task Registry_and_source_observations_send_the_supplied_account_without_ambient_http_context()
+    {
+        var account = new SkillCanonicalTagPanelTests.TagAuthenticationState().Account;
+        var skill = Skill("Bound skill", "1.0.0");
+        var transport = new RegistryTransport();
+        using var http = new HttpClient(new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = transport })
+        {
+            BaseAddress = new Uri("https://context-hub.example.test")
+        };
+        var api = new ContextHubApiClient(http);
+
+        await api.GetSkillsAsync("Team/One", false, account, CancellationToken.None);
+        await api.GetSkillSourceObservationsAsync(skill.Id, account, CancellationToken.None);
+
+        transport.Requests.Select(call => call.Uri.AbsolutePath).Should().Equal(
+            "/api/skills", $"/api/skills/{skill.Id:D}/source-observations");
+        transport.Requests[0].Uri.Query.Should().Contain("projectId=Team%2FOne").And.Contain("includeArchived=False");
+        transport.Requests.Should().OnlyContain(call => call.Tenant == account.TenantId.ToString("D") &&
+            call.User == account.UserId.ToString("D"));
+    }
+
+    [Fact]
+    public async Task Named_legacy_owner_preserves_the_existing_registry_and_source_routes()
+    {
+        var skill = Skill("Legacy skill", "1.0.0");
+        var accounts = new List<DashboardExportAccount?>();
+        await using var fixture = new Fixture([skill], (_, _, _, _) => throw new InvalidOperationException(),
+            readRegistry: (account, _) =>
+            {
+                accounts.Add(account);
+                return Task.FromResult<IReadOnlyList<SkillSummaryResult>>([skill]);
+            },
+            readSource: (id, account, _) =>
+            {
+                accounts.Add(account);
+                return Task.FromResult<IReadOnlyList<SkillSourceObservationResult>>([Source(id, "legacy observation")]);
+            },
+            authentication: new NamedLegacyOwnerAuthentication());
+
+        await fixture.OpenAsync(skill.Name);
+        fixture.HasText("legacy observation").Should().BeTrue();
+        accounts.Should().HaveCount(2).And.OnlyContain(account => account == null);
+    }
+
+    [Fact]
+    public async Task Registry_drops_a_previous_accounts_refresh_and_clears_its_visible_selection()
+    {
+        var previous = Skill("Previous private skill", "1.0.0");
+        var next = Skill("Current private skill", "2.0.0");
+        var pending = new TaskCompletionSource<IReadOnlyList<SkillSummaryResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new List<DashboardExportAccount?>();
+        var refreshPending = false;
+        DashboardExportAccount? original = null;
+        await using var fixture = new Fixture([previous], (_, _, _, _) => throw new InvalidOperationException(),
+            readRegistry: (account, token) =>
+            {
+                calls.Add(account);
+                if (account != original) return Task.FromResult<IReadOnlyList<SkillSummaryResult>>([next]);
+                if (!refreshPending) return Task.FromResult<IReadOnlyList<SkillSummaryResult>>([previous]);
+                started.SetResult(token);
+                return pending.Task;
+            },
+            readSource: (id, _, _) => Task.FromResult<IReadOnlyList<SkillSourceObservationResult>>([Source(id, "old private observation")]));
+        original = fixture.Authentication.Account;
+        await fixture.OpenAsync(previous.Name);
+        fixture.HasText(previous.Name).Should().BeTrue();
+        fixture.HasText("old private observation").Should().BeTrue();
+        await fixture.NotifyCurrentAccountAsync();
+        fixture.HasText("old private observation").Should().BeTrue();
+
+        refreshPending = true;
+        var olderLoad = fixture.RefreshAsync();
+        try
+        {
+            var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await fixture.Renderer.Dispatcher.InvokeAsync(() => fixture.Authentication.ChangeAccount());
+            await fixture.Renderer.FlushAsync();
+
+            token.IsCancellationRequested.Should().BeTrue();
+            fixture.HasText(previous.Name).Should().BeFalse();
+            fixture.HasText("old private observation").Should().BeFalse();
+            await fixture.RefreshAsync();
+
+            pending.SetResult([previous]);
+            await olderLoad.WaitAsync(TimeSpan.FromSeconds(5));
+
+            fixture.HasText(next.Name).Should().BeTrue();
+            fixture.HasText(previous.Name).Should().BeFalse();
+            calls.Should().Equal(original, original, fixture.Authentication.Account);
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+        }
+    }
+
+    [Fact]
+    public async Task Imported_registry_readback_uses_the_receipt_account_and_late_source_observations_are_discarded()
+    {
+        var previous = Skill("Existing skill", "1.0.0");
+        var imported = Skill("Imported private skill", "1.0.0");
+        var next = Skill("Other account skill", "1.0.0");
+        var started = new TaskCompletionSource<DashboardExportAccount?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<IReadOnlyList<SkillSourceObservationResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var accounts = new List<DashboardExportAccount?>();
+        var importReady = false;
+        DashboardExportAccount? original = null;
+        await using var fixture = new Fixture([previous], (_, _, _, _) => throw new InvalidOperationException(),
+            readRegistry: (account, _) =>
+            {
+                accounts.Add(account);
+                return Task.FromResult<IReadOnlyList<SkillSummaryResult>>(
+                    account != original ? [next] : importReady ? [previous, imported] : [previous]);
+            },
+            readSource: (id, account, _) =>
+            {
+                if (id != imported.Id) return Task.FromResult<IReadOnlyList<SkillSourceObservationResult>>([]);
+                started.SetResult(account);
+                return pending.Task;
+            });
+        original = fixture.Authentication.Account;
+        await fixture.OpenAsync(previous.Name);
+        importReady = true;
+        var result = new SkillImportResult(imported, imported.Versions[0], true, false,
+            new SkillPublishEvidenceResult("fixture", "fixture", true, false, false, false, [], []));
+        var import = fixture.RefreshAfterImportAsync(original!, result);
+        try
+        {
+            (await started.Task.WaitAsync(TimeSpan.FromSeconds(5))).Should().Be(original);
+            await fixture.Renderer.FlushAsync();
+            fixture.HasText("Imported private skill details").Should().BeTrue();
+            accounts.Should().Equal(original, original);
+
+            await fixture.Renderer.Dispatcher.InvokeAsync(() => fixture.Authentication.ChangeAccount());
+            await fixture.Renderer.FlushAsync();
+            fixture.HasText(imported.Name).Should().BeFalse();
+            pending.SetResult([Source(imported.Id, "secret prior revision")]);
+            await import.WaitAsync(TimeSpan.FromSeconds(5));
+            await fixture.RefreshAsync();
+
+            fixture.HasText(next.Name).Should().BeTrue();
+            fixture.HasText(imported.Name).Should().BeFalse();
+            fixture.HasText("secret prior revision").Should().BeFalse();
+            accounts.Should().Equal(original, original, fixture.Authentication.Account);
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+        }
+    }
+
+    private static SkillSourceObservationResult Source(Guid skillId, string revision)
+        => new(Guid.NewGuid(), skillId, SkillSourceDriftStatus.InSync, "fixture", revision, "fixture",
+            true, true, false, false, "{}", DateTimeOffset.UnixEpoch, false);
+
     private static SkillSummaryResult Skill(string name, params string[] versions)
     {
         var id = Guid.NewGuid();
@@ -119,29 +280,41 @@ public sealed class SkillVersionComparisonTests
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly ServiceProvider services;
+        private readonly CaptureSkillsActivator activator;
         public WorkItemEditorTestRenderer Renderer { get; }
         public SkillCanonicalTagPanelTests.TagAuthenticationState Authentication { get; } = new();
 
         public Fixture(IReadOnlyList<SkillSummaryResult> skills,
-            Func<Guid, Guid, Guid, CancellationToken, Task<SkillVersionDiffResult>> readDiff)
+            Func<Guid, Guid, Guid, CancellationToken, Task<SkillVersionDiffResult>> readDiff,
+            Func<DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillSummaryResult>>>? readRegistry = null,
+            Func<Guid, DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillSourceObservationResult>>>? readSource = null,
+            AuthenticationStateProvider? authentication = null)
         {
             var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
             ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
             {
-                nameof(IContextHubApiClient.GetSkillsAsync) => Task.FromResult(skills),
+                nameof(IContextHubApiClient.GetSkillsAsync) =>
+                    readRegistry?.Invoke(args.Length == 4 ? (DashboardExportAccount)args[2]! : null, (CancellationToken)args[^1]!)
+                    ?? Task.FromResult(skills),
                 nameof(IContextHubApiClient.GetSkillAnalyticsAsync) => Empty<SkillTelemetryAggregateResult>(),
                 nameof(IContextHubApiClient.GetSkillAnalyticsTrendAsync) => Empty<SkillTelemetryTrendPointResult>(),
                 nameof(IContextHubApiClient.GetSkillGovernanceAsync) => Task.FromResult<SkillMetadataGovernanceReviewResult>(null!),
                 nameof(IContextHubApiClient.GetSkillSearchGenerationsAsync) => Empty<SkillSearchGenerationResult>(),
                 nameof(IContextHubApiClient.GetSkillResolutionsAsync) => Empty<SkillResolutionDetailResult>(),
-                nameof(IContextHubApiClient.GetSkillSourceObservationsAsync) => Empty<SkillSourceObservationResult>(),
+                nameof(IContextHubApiClient.GetSkillSourceObservationsAsync) =>
+                    readSource?.Invoke((Guid)args[0]!, args.Length == 3 ? (DashboardExportAccount)args[1]! : null, (CancellationToken)args[^1]!)
+                    ?? Empty<SkillSourceObservationResult>(),
                 nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Empty<ProjectInformationListItem>(),
                 nameof(IContextHubApiClient.DiffSkillVersionsAsync) => readDiff((Guid)args[0]!, (Guid)args[1]!, (Guid)args[2]!, (CancellationToken)args[3]!),
                 _ => throw new InvalidOperationException(method)
             };
             services = new ServiceCollection().AddLogging().AddSingleton(api)
-                .AddSingleton<AuthenticationStateProvider>(Authentication)
-                .AddSingleton<NavigationManager>(new TestNavigationManager()).BuildServiceProvider();
+                .AddSingleton<AuthenticationStateProvider>(authentication ?? Authentication)
+                .AddSingleton<NavigationManager>(new TestNavigationManager())
+                .AddSingleton<CaptureSkillsActivator>()
+                .AddSingleton<IComponentActivator>(provider => provider.GetRequiredService<CaptureSkillsActivator>())
+                .BuildServiceProvider();
+            activator = services.GetRequiredService<CaptureSkillsActivator>();
             Renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         }
 
@@ -154,6 +327,23 @@ public sealed class SkillVersionComparisonTests
         public Task SelectAsync(string skill) => ClickAsync(element => element.Text.Trim() == skill);
 
         public Task RefreshAsync() => ClickAsync(element => element.Text.Trim() == "重新整理");
+
+        public Task NotifyCurrentAccountAsync()
+            => Renderer.Dispatcher.InvokeAsync(() =>
+            {
+                var apply = typeof(Skills).GetMethod("ApplyAuthenticationChangeAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                return (Task)apply.Invoke(activator.Current, [Authentication.GetAuthenticationStateAsync()])!;
+            });
+
+        public Task RefreshAfterImportAsync(DashboardExportAccount account, SkillImportResult result)
+            => Renderer.Dispatcher.InvokeAsync(() =>
+            {
+                var skills = activator.Current!;
+                var refresh = typeof(Skills).GetMethod("RefreshAfterImportAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var callback = EventCallback.Factory.Create<(DashboardExportAccount, SkillImportResult)>(
+                    skills, receipt => (Task)refresh.Invoke(skills, [receipt])!);
+                return callback.InvokeAsync((account, result));
+            });
 
         public Task CompareAsync(string previous, string current)
             => ClickAsync(element => (string?)element.Attribute("aria-label") == $"Diff previous: {previous} → {current}");
@@ -172,6 +362,38 @@ public sealed class SkillVersionComparisonTests
         {
             await Renderer.DisposeRendererAsync();
             services.Dispose();
+        }
+    }
+
+    private sealed class CaptureSkillsActivator(IServiceProvider provider) : IComponentActivator
+    {
+        public Skills? Current { get; private set; }
+
+        public IComponent CreateInstance(Type componentType)
+        {
+            var component = (IComponent)ActivatorUtilities.CreateInstance(provider, componentType);
+            if (component is Skills skills) Current = skills;
+            return component;
+        }
+    }
+
+    private sealed class NamedLegacyOwnerAuthentication : AuthenticationStateProvider
+    {
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+            => Task.FromResult(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity(
+                [new(ClaimTypes.Name, "LegacyOwner"), new(ClaimTypes.Role, TenantUserRole.Owner.ToString())], "Cookies"))));
+    }
+
+    private sealed class RegistryTransport : HttpMessageHandler
+    {
+        public List<(Uri Uri, string? Tenant, string? User)> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var tenant = request.Headers.TryGetValues("X-ContextHub-Act-As-TenantId", out var tenants) ? tenants.Single() : null;
+            var user = request.Headers.TryGetValues("X-ContextHub-Act-As-UserId", out var users) ? users.Single() : null;
+            Requests.Add((request.RequestUri!, tenant, user));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<object>()) });
         }
     }
 

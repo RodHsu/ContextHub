@@ -90,7 +90,10 @@
             @if (_resolutions.Count == 0) { <div class="empty-inline"><div class="empty-inline-title">尚無 execution resolution。</div></div> }
         </section>
 
-        <SkillImportPanel OnImported="RefreshAfterImportAsync" />
+        @if (_registryAccount is not null)
+        {
+            <SkillImportPanel @key="_accountVersion" OnImported="RefreshAfterImportAsync" />
+        }
 
         <section class="panel">
             <div class="panel-heading-row"><div><div class="panel-title">Registry / versions / bindings</div><div class="panel-heading-meta">Default version＋contentHash 是 execution pin；bundle export 不含 ACL 或 secret sidecar。</div></div></div>
@@ -199,7 +202,9 @@
     private long _indexReadGeneration;
     private long _sourceObservationGeneration;
     private long _registryReadGeneration;
-    private Guid? _importedSelection;
+    private DashboardProjectAccount? _registryAccount;
+    private long _accountVersion;
+    private CancellationTokenSource? _pageLoadRequest;
     private CancellationTokenSource? _importRegistryRequest;
     private bool _disposed;
     private long _canonicalTagsRefreshGeneration;
@@ -228,28 +233,64 @@
     private IReadOnlyList<SkillTelemetryAggregateResult> Analytics(int window) => _analytics.GetValueOrDefault(window) ?? [];
     private async Task LoadAsync()
     {
+        if (_disposed) return;
+        CancelPageLoad();
+        using var request = new CancellationTokenSource();
+        _pageLoadRequest = request;
+        var token = request.Token;
         _loading = true;
         ClosePublish();
         ClearIndexSwitch();
         ClearVersionDiff();
-        var indexReadGeneration = ++_indexReadGeneration;
+        _indexReadGeneration++;
         _error = _notice = string.Empty;
         _canonicalTagsRefreshGeneration++;
         ClearSourceObservations();
+
+        DashboardProjectAccount? account = null;
+        var accountVersion = _accountVersion;
         try
         {
+            account = await ReadCurrentRegistryAccountAsync();
+            if (!IsCurrentPageLoad(request)) return;
+            if (_registryAccount != account) SetRegistryAccount(account);
+            if (account is null)
+            {
+                _error = "請重新登入以讀取 Skills 登錄簿。";
+                return;
+            }
+
+            accountVersion = _accountVersion;
+            var indexReadGeneration = _indexReadGeneration;
             var generation = ++_registryReadGeneration;
-            var skills = await ApiClient.GetSkillsAsync(null, false, CancellationToken.None);
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
+            var skills = await ReadRegistryAsync(account, token);
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
             if (generation == _registryReadGeneration) _skills = skills;
+
+            // Keep the existing analytics routes, but publish their results only while
+            // this load still belongs to the displayed account.
+            var analytics = new Dictionary<int, IReadOnlyList<SkillTelemetryAggregateResult>>();
             foreach (var window in new[] { 7, 30, 90 })
             {
-                _analytics[window] = await ApiClient.GetSkillAnalyticsAsync(null, window, CancellationToken.None);
+                token.ThrowIfCancellationRequested();
+                analytics[window] = await ApiClient.GetSkillAnalyticsAsync(null, window, token);
             }
-            _trend = await ApiClient.GetSkillAnalyticsTrendAsync(null, 90, CancellationToken.None);
-            _governance = await ApiClient.GetSkillGovernanceAsync(CancellationToken.None);
-            var generations = await ApiClient.GetSkillSearchGenerationsAsync(CancellationToken.None);
+            token.ThrowIfCancellationRequested();
+            var trend = await ApiClient.GetSkillAnalyticsTrendAsync(null, 90, token);
+            token.ThrowIfCancellationRequested();
+            var governance = await ApiClient.GetSkillGovernanceAsync(token);
+            token.ThrowIfCancellationRequested();
+            var generations = await ApiClient.GetSkillSearchGenerationsAsync(token);
+            token.ThrowIfCancellationRequested();
+            var resolutions = await ApiClient.GetSkillResolutionsAsync(null, 50, token);
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
+
+            foreach (var entry in analytics) _analytics[entry.Key] = entry.Value;
+            _trend = trend;
+            _governance = governance;
             if (indexReadGeneration == _indexReadGeneration) _generations = generations;
-            _resolutions = await ApiClient.GetSkillResolutionsAsync(null, 50, CancellationToken.None);
+            _resolutions = resolutions;
             if (SelectedSkill is { } selected)
             {
                 await LoadSourceObservationsAsync(selected.Id);
@@ -260,15 +301,43 @@
                 ClearSourceObservations();
             }
         }
-        catch (Exception ex) { _error = ex.Message; }
-        finally { _loading = false; }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (IsCurrentPageLoad(request) &&
+                (account is null || await ConfirmRegistryAccountAsync(account, accountVersion)) &&
+                IsCurrentPageLoad(request))
+                _error = ex.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_pageLoadRequest, request))
+            {
+                _pageLoadRequest = null;
+                _loading = false;
+            }
+        }
     }
-    private Task SelectSkill(Guid id) => SelectSkill(id, imported: false);
 
-    private Task SelectSkill(Guid id, bool imported)
+    private bool IsCurrentPageLoad(CancellationTokenSource request)
+        => !_disposed && !request.IsCancellationRequested && ReferenceEquals(_pageLoadRequest, request);
+
+    private void CancelPageLoad()
     {
+        var request = _pageLoadRequest;
+        _pageLoadRequest = null;
+        request?.Cancel();
+    }
+
+    private Task<IReadOnlyList<SkillSummaryResult>> ReadRegistryAsync(DashboardProjectAccount account, CancellationToken token)
+        => account.Account is { } owner
+            ? ApiClient.GetSkillsAsync(null, false, owner, token)
+            : ApiClient.GetSkillsAsync(null, false, token);
+
+    private Task SelectSkill(Guid id)
+    {
+        if (_disposed || _registryAccount is null || !_skills.Any(skill => skill.Id == id)) return Task.CompletedTask;
         _selectedSkillId = id;
-        _importedSelection = imported ? id : null;
         ClosePublish();
         CloseVersionChange();
         ClearIndexSwitch();
@@ -279,32 +348,33 @@
 
     private async Task LoadSourceObservationsAsync(Guid id)
     {
-        if (_selectedSkillId != id)
-        {
-            return;
-        }
+        if (_selectedSkillId != id || _registryAccount is not { } account) return;
 
         ClearSourceObservations();
         var generation = _sourceObservationGeneration;
+        var accountVersion = _accountVersion;
         try
         {
-            var observations = await ApiClient.GetSkillSourceObservationsAsync(id, CancellationToken.None);
-            if (IsCurrentSourceObservationRequest(id, generation))
-            {
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentSourceObservationRequest(id, generation)) return;
+            var observations = account.Account is { } owner
+                ? await ApiClient.GetSkillSourceObservationsAsync(id, owner, CancellationToken.None)
+                : await ApiClient.GetSkillSourceObservationsAsync(id, CancellationToken.None);
+            if (IsCurrentSourceObservationRequest(id, generation) &&
+                await ConfirmRegistryAccountAsync(account, accountVersion) &&
+                IsCurrentSourceObservationRequest(id, generation))
                 _sourceObservations = observations;
-            }
         }
         catch (Exception ex)
         {
-            if (IsCurrentSourceObservationRequest(id, generation))
-            {
+            if (IsCurrentSourceObservationRequest(id, generation) &&
+                await ConfirmRegistryAccountAsync(account, accountVersion) &&
+                IsCurrentSourceObservationRequest(id, generation))
                 _sourceObservationError = ex.Message;
-            }
         }
     }
 
     private bool IsCurrentSourceObservationRequest(Guid id, long generation)
-        => _selectedSkillId == id && _sourceObservationGeneration == generation;
+        => !_disposed && _selectedSkillId == id && _sourceObservationGeneration == generation;
 
     private void ClearSourceObservations()
     {
@@ -312,9 +382,12 @@
         _sourceObservations = [];
         _sourceObservationError = string.Empty;
     }
+
     private async Task RefreshAfterImportAsync((DashboardExportAccount Account, SkillImportResult Result) receipt)
     {
         var (account, imported) = receipt;
+        if (_registryAccount is not { } registry || registry.Account != account) return;
+        var accountVersion = _accountVersion;
         CancelImportRegistryRead();
         using var request = new CancellationTokenSource();
         var token = request.Token;
@@ -322,24 +395,23 @@
         var generation = ++_registryReadGeneration;
         try
         {
-            await account.EnsureCurrentAsync(AuthenticationState);
-            if (token.IsCancellationRequested || generation != _registryReadGeneration) return;
-            var skills = await ApiClient.GetSkillsAsync(null, false, token);
-            await account.EnsureCurrentAsync(AuthenticationState);
-            if (token.IsCancellationRequested || generation != _registryReadGeneration) return;
+            if (!await ConfirmRegistryAccountAsync(registry, accountVersion) || token.IsCancellationRequested || generation != _registryReadGeneration) return;
+            var skills = await ReadRegistryAsync(registry, token);
+            if (!await ConfirmRegistryAccountAsync(registry, accountVersion) || token.IsCancellationRequested || generation != _registryReadGeneration) return;
 
             var skill = skills.SingleOrDefault(item => item.Id == imported.Skill.Id);
             if (skill is null || !skill.Versions.Any(version => version.Id == imported.Version.Id &&
                 string.Equals(version.ContentHash, imported.Version.ContentHash, StringComparison.OrdinalIgnoreCase))) return;
 
             _skills = skills;
-            await SelectSkill(skill.Id, imported: true);
+            await SelectSkill(skill.Id);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (UnauthorizedAccessException) { }
         catch (Exception)
         {
-            if (!token.IsCancellationRequested && generation == _registryReadGeneration)
+            if (!token.IsCancellationRequested && generation == _registryReadGeneration &&
+                await ConfirmRegistryAccountAsync(registry, accountVersion) && generation == _registryReadGeneration)
                 _notice = "匯入結果已確認。請重新整理 Skills 清單。";
         }
         finally
@@ -349,24 +421,78 @@
     }
 
     private void OnAuthenticationStateChanged(Task<AuthenticationState> authentication)
-        => _ = InvokeAsync(() =>
-        {
-            if (_disposed) return;
-            _indexReadGeneration++;
-            _generations = [];
-            ClearIndexSwitch();
-            ClearVersionDiff();
-            _registryReadGeneration++;
-            CancelImportRegistryRead();
-            CloseVersionChange();
-            if (_importedSelection is { } skillId && _selectedSkillId == skillId)
-            {
-                _selectedSkillId = null;
-                ClearSourceObservations();
-            }
-            _importedSelection = null;
-            StateHasChanged();
-        });
+        => _ = InvokeAsync(() => ApplyAuthenticationChangeAsync(authentication));
+
+    private async Task ApplyAuthenticationChangeAsync(Task<AuthenticationState> authentication)
+    {
+        if (_registryAccount is not { } account) return;
+        var accountVersion = _accountVersion;
+        if (await ReadRegistryAccountAsync(() => authentication) == account || !IsCurrentRegistryAccount(account, accountVersion)) return;
+        // Read the current provider state so a delayed notification cannot clear a newer account.
+        if (await ReadCurrentRegistryAccountAsync() == account || !IsCurrentRegistryAccount(account, accountVersion)) return;
+        InvalidateRegistryAccount();
+        StateHasChanged();
+    }
+
+    private bool IsCurrentRegistryAccount(DashboardProjectAccount account, long accountVersion)
+        => !_disposed && _registryAccount == account && _accountVersion == accountVersion;
+
+    private async Task<bool> ConfirmRegistryAccountAsync(DashboardProjectAccount account, long accountVersion)
+    {
+        if (!IsCurrentRegistryAccount(account, accountVersion)) return false;
+        var current = await ReadCurrentRegistryAccountAsync();
+        if (!IsCurrentRegistryAccount(account, accountVersion)) return false;
+        if (current == account) return true;
+        InvalidateRegistryAccount();
+        await InvokeAsync(StateHasChanged);
+        return false;
+    }
+
+    private Task<DashboardProjectAccount?> ReadCurrentRegistryAccountAsync()
+        => ReadRegistryAccountAsync(AuthenticationState.GetAuthenticationStateAsync);
+
+    private static async Task<DashboardProjectAccount?> ReadRegistryAccountAsync(Func<Task<AuthenticationState>> readState)
+    {
+        try { return DashboardProjectAccount.Read((await readState()).User); }
+        catch (Exception) { return null; }
+    }
+
+    private void InvalidateRegistryAccount()
+    {
+        CancelPageLoad();
+        SetRegistryAccount(null);
+        _loading = false;
+        _notice = "登入帳號已變更，請重新整理 Skills 登錄簿。";
+    }
+
+    private void SetRegistryAccount(DashboardProjectAccount? account)
+    {
+        _registryAccount = account;
+        _accountVersion++;
+        _registryReadGeneration++;
+        _indexReadGeneration++;
+        CancelImportRegistryRead();
+        ClosePublish();
+        CloseVersionChange();
+        ClearIndexSwitch();
+        ClearVersionDiff();
+        ClearSourceObservations();
+        _skills = [];
+        _selectedSkillId = null;
+        _analytics.Clear();
+        _trend = [];
+        _generations = [];
+        _resolutions = [];
+        _governance = null;
+        _error = _notice = _exportJson = string.Empty;
+        _bindingScope = SkillBindingScope.Project;
+        _bindingMode = SkillBindingMode.Recommended;
+        _bindingScopeValue = "ContextHub";
+        _bindingVersionConstraint = "*";
+        _observedRevision = _observedHash = string.Empty;
+        _sourceAvailable = true;
+        _signatureVerified = false;
+    }
 
     private void CancelImportRegistryRead()
     {
@@ -379,6 +505,7 @@
     {
         _disposed = true;
         AuthenticationState.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        CancelPageLoad();
         ClearIndexSwitch();
         ClearVersionDiff();
         CancelImportRegistryRead();
@@ -434,7 +561,7 @@
     private async Task ApplyVersionReadbackAsync(SkillVersionChangePanel.ChangeSnapshot change,
         (DashboardExportAccount Account, SkillSummaryResult Skill) receipt)
     {
-        if (!IsCurrentVersionChange(change) || receipt.Skill.Id != change.SkillId) return;
+        if (!IsCurrentVersionChange(change) || receipt.Skill.Id != change.SkillId || _registryAccount?.Account != receipt.Account) return;
         try { await receipt.Account.EnsureCurrentAsync(AuthenticationState); }
         catch (UnauthorizedAccessException) { return; }
         if (!IsCurrentVersionChange(change)) return;
@@ -442,25 +569,38 @@
         _registryReadGeneration++;
         _skills = _skills.Select(item => item.Id == receipt.Skill.Id ? receipt.Skill : item).ToArray();
     }
-    private async Task UpsertBindingAsync(SkillSummaryResult skill) => await RunAsync(async () => { var existing = skill.Bindings.FirstOrDefault(x => x.Scope == _bindingScope && string.Equals(x.ScopeValue, _bindingScopeValue, StringComparison.OrdinalIgnoreCase)); await ApiClient.UpsertSkillBindingAsync(new(skill.Id, _bindingScope, _bindingScopeValue, _bindingMode, _bindingVersionConstraint, existing?.Revision, $"dashboard-binding-{Guid.NewGuid():N}"), CancellationToken.None); await LoadAsync(); });
-    private Task ExportAsync(Guid versionId) => RunAsync(async () =>
+    private Task UpsertBindingAsync(SkillSummaryResult skill) => RunAsync(async (account, accountVersion) =>
+    {
+        if (_selectedSkillId != skill.Id) return;
+        var existing = skill.Bindings.FirstOrDefault(x => x.Scope == _bindingScope &&
+            string.Equals(x.ScopeValue, _bindingScopeValue, StringComparison.OrdinalIgnoreCase));
+        await ApiClient.UpsertSkillBindingAsync(new(skill.Id, _bindingScope, _bindingScopeValue, _bindingMode,
+            _bindingVersionConstraint, existing?.Revision, $"dashboard-binding-{Guid.NewGuid():N}"), CancellationToken.None);
+        if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadAsync();
+    });
+
+    private Task ExportAsync(Guid versionId) => RunAsync(async (identity, accountVersion) =>
     {
         _exportJson = string.Empty;
         var account = await DashboardExportAccount.RequireAsync(AuthenticationState);
+        if (identity.Account != account || !await ConfirmRegistryAccountAsync(identity, accountVersion)) return;
         var bundle = await ApiClient.ExportSkillVersionAsync(versionId, account, CancellationToken.None);
-        await account.EnsureCurrentAsync(AuthenticationState);
-        _exportJson = JsonSerializer.Serialize(bundle, new JsonSerializerOptions { WriteIndented = true });
+        if (await ConfirmRegistryAccountAsync(identity, accountVersion) &&
+            SelectedSkill?.Versions.Any(version => version.Id == versionId) == true)
+            _exportJson = JsonSerializer.Serialize(bundle, new JsonSerializerOptions { WriteIndented = true });
     });
     private async Task CompareWithPreviousAsync(Guid skillId, Guid previousVersionId, Guid versionId)
     {
-        if (_disposed || _loading || skillId != _selectedSkillId) return;
+        if (_disposed || _loading || skillId != _selectedSkillId || _registryAccount is not { } account) return;
+        var accountVersion = _accountVersion;
         ClearVersionDiff();
         using var request = new CancellationTokenSource();
         _versionDiffRequest = request;
         try
         {
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentVersionDiff(skillId, request)) return;
             var result = await ApiClient.DiffSkillVersionsAsync(skillId, previousVersionId, versionId, request.Token);
-            if (!IsCurrentVersionDiff(skillId, request)) return;
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentVersionDiff(skillId, request)) return;
             if (result.SkillId != skillId || result.Left.SkillId != skillId || result.Right.SkillId != skillId ||
                 result.Left.Id != previousVersionId || result.Right.Id != versionId)
             {
@@ -473,7 +613,9 @@
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception)
         {
-            if (IsCurrentVersionDiff(skillId, request)) _versionDiffError = "目前無法讀取版本差異。請重試。";
+            if (IsCurrentVersionDiff(skillId, request) && await ConfirmRegistryAccountAsync(account, accountVersion) &&
+                IsCurrentVersionDiff(skillId, request))
+                _versionDiffError = "目前無法讀取版本差異。請重試。";
         }
         finally
         {
@@ -492,7 +634,16 @@
         _versionDiff = null;
         _versionDiffError = string.Empty;
     }
-    private async Task ObserveSourceAsync(SkillSummaryResult skill) => await RunAsync(async () => { var source = skill.Versions.FirstOrDefault()?.SourceRef ?? "repository:skill"; await ApiClient.RecordSkillSourceObservationAsync(new(skill.Id, source, _observedRevision, _observedHash, _sourceAvailable, _signatureVerified, false, "dashboard:manual-refresh", $"dashboard-source-{Guid.NewGuid():N}"), CancellationToken.None); await LoadSourceObservationsAsync(skill.Id); });
+    private Task ObserveSourceAsync(SkillSummaryResult skill) => RunAsync(async (account, accountVersion) =>
+    {
+        if (_selectedSkillId != skill.Id) return;
+        var source = skill.Versions.FirstOrDefault()?.SourceRef ?? "repository:skill";
+        await ApiClient.RecordSkillSourceObservationAsync(new(skill.Id, source, _observedRevision, _observedHash,
+            _sourceAvailable, _signatureVerified, false, "dashboard:manual-refresh", $"dashboard-source-{Guid.NewGuid():N}"), CancellationToken.None);
+        if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadSourceObservationsAsync(skill.Id);
+    });
+
+
     private sealed record IndexSwitchPreview(DashboardExportAccount Account, SkillSearchGenerationResult? Current,
         SkillSearchGenerationResult? Target, SkillReindexRequest? Rebuild, string RequestId,
         SkillSearchGenerationExpectation ExpectedActive);
@@ -659,8 +810,33 @@
         _indexCanConfirm = false;
         _indexReason = _indexStatus = string.Empty;
     }
-    private async Task ReconcileAsync() => await RunAsync(async () => { await ApiClient.ReconcileSkillTelemetryAsync(new(90, 1095, $"dashboard-reconcile-{Guid.NewGuid():N}"), CancellationToken.None); await LoadAsync(); });
-    private async Task RunAsync(Func<Task> action) { _loading = true; _error = _notice = string.Empty; try { await action(); } catch (Exception ex) { _error = ex.Message; } finally { _loading = false; } }
+    private Task ReconcileAsync() => RunAsync(async (account, accountVersion) =>
+    {
+        await ApiClient.ReconcileSkillTelemetryAsync(new(90, 1095, $"dashboard-reconcile-{Guid.NewGuid():N}"), CancellationToken.None);
+        if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadAsync();
+    });
+
+    private async Task RunAsync(Func<DashboardProjectAccount, long, Task> action)
+    {
+        if (_registryAccount is not { } account) return;
+        var accountVersion = _accountVersion;
+        if (!await ConfirmRegistryAccountAsync(account, accountVersion)) return;
+        _loading = true;
+        _error = _notice = string.Empty;
+        try
+        {
+            await action(account, accountVersion);
+        }
+        catch (Exception ex)
+        {
+            if (await ConfirmRegistryAccountAsync(account, accountVersion)) _error = ex.Message;
+        }
+        finally
+        {
+            if (IsCurrentRegistryAccount(account, accountVersion)) _loading = false;
+        }
+    }
+
     private static string ShortHash(string value) => string.IsNullOrWhiteSpace(value) ? "-" : value[..Math.Min(12, value.Length)];
     private static string StatusClass(object status) => status.ToString() switch { "Published" or "Active" or "InSync" => "ok", "Revoked" or "Failed" or "Compromised" or "TrustChanged" => "danger", "Deprecated" or "Changed" or "Deleted" or "RolledBack" => "warning", _ => "neutral" };
 }
