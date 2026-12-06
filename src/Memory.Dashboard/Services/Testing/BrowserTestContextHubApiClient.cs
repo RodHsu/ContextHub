@@ -39,6 +39,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private DashboardExportAccount? _indexFixtureAccount;
     private int _indexFixtureReads;
     private bool _indexFixtureHasWritten;
+    private bool _indexFixtureReadbackWasLost;
     private IReadOnlyList<SkillSearchGenerationResult> _indexFixtureGenerations =
         [IndexFixtureGeneration(Guid.NewGuid(), "active-profile", SkillSearchGenerationStatus.Active),
          IndexFixtureGeneration(Guid.NewGuid(), "rollback-profile", SkillSearchGenerationStatus.Retired)];
@@ -2908,15 +2909,23 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(DashboardExportAccount account,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (IndexFixtureMode() is null)
+            return Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>([]);
+
         var mode = RequireIndexFixtureAccount(account, cancellationToken);
         _indexFixtureReads++;
-        if (mode == "stale" && _indexFixtureReads == 2)
+        // Let the page load and preview read the original index before confirmation sees the switch.
+        if (mode == "stale" && _indexFixtureReads == 3)
         {
             var target = _indexFixtureGenerations.Single(generation => generation.Status == SkillSearchGenerationStatus.Retired);
             SwitchIndexFixture(target);
         }
-        if (mode == "unknown" && _indexFixtureHasWritten)
+        if (mode == "unknown" && _indexFixtureHasWritten && !_indexFixtureReadbackWasLost)
+        {
+            _indexFixtureReadbackWasLost = true;
             throw new HttpRequestException("Synthetic index readback is unavailable.", null, HttpStatusCode.ServiceUnavailable);
+        }
 
         return Task.FromResult(ReadIndexFixtureGenerations(mode));
     }
