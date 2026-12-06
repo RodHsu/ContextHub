@@ -694,6 +694,36 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
         receipt.GetProperty("reliability").ValueKind.Should().Be(JsonValueKind.Object);
         receipt.GetProperty("reliability").GetProperty("runs").EnumerateArray().Should()
             .Contain(run => run.GetProperty("governanceRunId").GetString() == governanceRunId);
+        var receiptText = receiptResult.GetProperty("content").EnumerateArray()
+            .Single(item => item.GetProperty("type").GetString() == "text")
+            .GetProperty("text").GetString();
+        using (var textDocument = JsonDocument.Parse(receiptText!))
+        {
+            foreach (var name in ScheduledGovernanceSchemaTests.ScalarProofNames)
+            {
+                var dictionaryKey = name switch
+                {
+                    "displayNameUnchanged" => "displayNameUnchangedByRun",
+                    "businessWorkItemsUntouched" => "businessWorkItemsUntouchedByRun",
+                    _ => name
+                };
+                receipt.TryGetProperty(name, out var value).Should().BeTrue(
+                    "the wire receipt publishes the nullable {0} member explicitly", name);
+                var compatibilityValue = receipt.GetProperty("serverInvariants").GetProperty(dictionaryKey);
+                var proof = receipt.GetProperty("serverInvariantProofs").GetProperty(dictionaryKey);
+                JsonElement.DeepEquals(value, compatibilityValue).Should().BeTrue(name);
+                textDocument.RootElement.TryGetProperty(name, out var textValue).Should().BeTrue(
+                    "the text projection also publishes the nullable {0} member", name);
+                JsonElement.DeepEquals(value, textValue).Should().BeTrue(name);
+                foreach (var (suffix, property) in new[] { ("Status", "status"), ("Reason", "reason"), ("Scope", "scope") })
+                {
+                    receipt.GetProperty(name + suffix).GetString().Should().Be(proof.GetProperty(property).GetString(), name);
+                }
+            }
+        }
+        receipt.GetProperty("noGeneralConnectorFallback").ValueKind.Should().Be(JsonValueKind.Null);
+        receipt.GetProperty("hostDispatchCompleted").ValueKind.Should().Be(JsonValueKind.Null);
+        receipt.GetProperty("fixedReversibleExecutorUsed").ValueKind.Should().Be(JsonValueKind.Null);
 
         using (var anonymous = factory.CreateClient())
         using (var unauthorizedRequest = CreateModernMcpRequest("tools/call"))
