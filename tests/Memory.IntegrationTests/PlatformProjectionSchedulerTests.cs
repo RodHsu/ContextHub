@@ -92,6 +92,64 @@ public sealed class PlatformProjectionSchedulerTests(ContainerTestEnvironment en
     }
 
     [DockerRequiredFact]
+    public async Task Scheduled_pass_dispatches_equivalent_project_spellings_once_per_tenant()
+    {
+        var fixtureId = Guid.NewGuid().ToString("N");
+        var tenant = Guid.NewGuid();
+        var otherTenant = Guid.NewGuid();
+        var first = Event($"Scheduler-Alias-{fixtureId}-µ", tenant);
+        var alias = Event($"scheduler-alias-{fixtureId}-Μ", tenant);
+        var otherTenantEvent = Event(alias.ProjectId, otherTenant);
+        // PostgreSQL orders the system scope after tenant scopes, so its completed run marks
+        // the end of this poll for both fixture tenants.
+        var sentinel = Event($"scheduler-final-{fixtureId}");
+        var services = environment.GetFactory().Services;
+        string expectedSpelling;
+        await using (var setup = services.CreateAsyncScope())
+        {
+            var db = setup.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            db.AuthorityOutboxEvents.AddRange(first, alias, otherTenantEvent, sentinel);
+            await db.SaveChangesAsync();
+            expectedSpelling = await db.AuthorityOutboxEvents
+                .Where(item => item.TenantId == tenant)
+                .OrderBy(item => item.ProjectId)
+                .Select(item => item.ProjectId)
+                .FirstAsync();
+        }
+
+        await RunScheduledPassAsync(sentinel.ProjectId, Guid.Empty);
+
+        await using var verification = services.CreateAsyncScope();
+        var verificationDb = verification.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var runs = await verificationDb.PlatformBackgroundRuns.AsNoTracking()
+            .Where(run => run.TenantId == tenant || run.TenantId == otherTenant)
+            .ToArrayAsync();
+        var coalescedRun = runs.Should().ContainSingle(run => run.TenantId == tenant).Subject;
+        coalescedRun.ProjectId.Should().Be(expectedSpelling);
+        coalescedRun.ScannedCount.Should().Be(2);
+        coalescedRun.Status.Should().Be(PlatformBackgroundRunStatus.Completed);
+        coalescedRun.CoverageComplete.Should().BeTrue();
+        var separateRun = runs.Should().ContainSingle(run => run.TenantId == otherTenant).Subject;
+        separateRun.ProjectId.Should().Be(otherTenantEvent.ProjectId);
+        separateRun.ScannedCount.Should().Be(1);
+        separateRun.Status.Should().Be(PlatformBackgroundRunStatus.Completed);
+        separateRun.CoverageComplete.Should().BeTrue();
+
+        var expectedEvents = new[] { first, alias, otherTenantEvent };
+        var eventIds = expectedEvents.Select(item => item.Id).ToArray();
+        var projections = await verificationDb.MonitoringActivityProjections.AsNoTracking()
+            .Where(item => eventIds.Contains(item.OutboxEventId))
+            .Select(item => new { Id = item.OutboxEventId, item.TenantId, item.ProjectId })
+            .ToArrayAsync();
+        projections.Should().BeEquivalentTo(expectedEvents.Select(item => new { item.Id, item.TenantId, item.ProjectId }));
+        var deliveries = await verificationDb.PlatformOutboxDeliveries.AsNoTracking()
+            .Where(item => eventIds.Contains(item.OutboxEventId) && item.Consumer == PlatformProjectionContract.ProjectionName)
+            .ToArrayAsync();
+        deliveries.Select(item => item.OutboxEventId).Should().BeEquivalentTo(eventIds);
+        deliveries.Should().OnlyContain(item => item.Attempt == 1);
+    }
+
+    [DockerRequiredFact]
     public async Task Scheduled_pass_should_project_later_scope_when_earlier_scope_fails()
     {
         var fixtureId = Guid.NewGuid().ToString("N");
@@ -234,8 +292,9 @@ public sealed class PlatformProjectionSchedulerTests(ContainerTestEnvironment en
         }
     }
 
-    private static AuthorityOutboxEvent Event(string project) => new()
+    private static AuthorityOutboxEvent Event(string project, Guid? tenantId = null) => new()
     {
+        TenantId = tenantId,
         ProjectId = project,
         Category = "Connections",
         AggregateType = "SourceConnection",
