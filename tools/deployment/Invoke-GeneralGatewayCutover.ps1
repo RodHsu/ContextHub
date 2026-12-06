@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Observe', 'Verify', 'Stage', 'Switch', 'Restore')][string]$Operation,
+    [Parameter(Mandatory)][ValidateSet('Enrollment', 'Observe', 'Verify', 'Stage', 'Switch', 'Restore')][string]$Operation,
     [ValidateSet('Primary', 'Secondary')][string]$Slot,
     [string]$ImageId,
     [string]$PeerImageId,
@@ -46,6 +46,24 @@ if ($Operation -cin @('Stage', 'Switch', 'Restore') -and $Revision -cnotmatch '^
 
 if ((Get-GatewayCutoverTarget $config.settings.Edge).Surface -cne $Surface) {
     throw 'Gateway surface differs from its protected enrollment.'
+}
+if ($Operation -ceq 'Enrollment') {
+    $settings = $config.settings
+    $edge = $settings.Edge
+    Assert-GeneralGatewayHostSetting $settings
+    $stateFile = [IO.Path]::GetFullPath($edge.StatePath)
+    if ($IsWindows) { $stateFile = $stateFile.ToUpperInvariant() }
+    $fenceIdentity = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($stateFile)))
+    [ordered]@{
+        contract = 'ContextHub.GatewaySlots.v1'
+        surface = $Surface
+        masterContainerId = $edge.ContainerId
+        probePort = [int]$edge.ProbePort
+        includePath = $edge.IncludePath
+        fenceIdentity = $fenceIdentity
+        slotAddresses = @($settings.Addresses.Primary, $settings.Addresses.Secondary)
+    } | ConvertTo-Json -Compress
+    return
 }
 
 $composePath = Join-Path $PSScriptRoot $config.composeAdapter
