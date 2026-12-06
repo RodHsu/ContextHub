@@ -770,8 +770,12 @@ public sealed class ScheduledGovernanceServiceTests
         reliability.GetCount.Should().Be(0);
     }
 
-    [Fact]
-    public async Task Cancelled_Review_Should_Record_Stopped_Then_Await_Uncancelled_Persistence_Only()
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task Cancelled_Review_Should_Record_Stopped_Then_Await_Uncancelled_Persistence_Only(
+        bool requestCancelled, bool loggerFails)
     {
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
@@ -796,9 +800,12 @@ public sealed class ScheduledGovernanceServiceTests
             },
             RejectSummary = true
         };
-        var service = CreateService(new CancelledKnowledgeReview(), new CapturingExecutor(), receipts, reliability);
+        var logger = new ReceiptLogger { ThrowOnWrite = loggerFails };
+        var service = CreateService(new CancelledKnowledgeReview(cancellation.Token), new CapturingExecutor(), receipts,
+            reliability, logger);
 
-        var operation = service.ReviewAsync(new("run-cancelled"), cancellation.Token);
+        var requestToken = requestCancelled ? cancellation.Token : CancellationToken.None;
+        var operation = service.ReviewAsync(new("run-cancelled"), requestToken);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         operation.IsCompleted.Should().BeFalse("cancellation must not skip observation persistence");
         release.SetResult();
@@ -808,6 +815,19 @@ public sealed class ScheduledGovernanceServiceTests
         reliability.PersistCount.Should().Be(1);
         reliability.ObserveCount.Should().Be(0);
         reliability.GetCount.Should().Be(0);
+        if (loggerFails)
+        {
+            logger.Entries.Should().BeEmpty();
+            return;
+        }
+
+        var log = logger.Entries.Should().ContainSingle().Subject;
+        log.Level.Should().Be(LogLevel.Warning);
+        log.Exception.Should().BeNull();
+        log.Message.Should().Contain("Scheduled governance review cancelled for run hash")
+            .And.Contain($"RequestCancellationRequested={requestCancelled}")
+            .And.Contain("ExceptionCancellationRequested=True")
+            .And.NotContain("run-cancelled");
     }
 
     [Fact]
@@ -1054,10 +1074,10 @@ public sealed class ScheduledGovernanceServiceTests
             => throw new InvalidOperationException("fixture failure");
     }
 
-    private sealed class CancelledKnowledgeReview : IKnowledgeReviewService
+    private sealed class CancelledKnowledgeReview(CancellationToken cancelledToken) : IKnowledgeReviewService
     {
         public Task<KnowledgeReviewResult> ReviewAsync(KnowledgeReviewRequest request, CancellationToken cancellationToken)
-            => Task.FromCanceled<KnowledgeReviewResult>(cancellationToken);
+            => Task.FromCanceled<KnowledgeReviewResult>(cancelledToken);
     }
 
     private sealed class CapturingExecutor(string stoppedReason = "Completed") : IGovernanceBatchExecutor
@@ -1160,12 +1180,16 @@ public sealed class ScheduledGovernanceServiceTests
     private sealed class ReceiptLogger : ILogger<ScheduledGovernanceService>
     {
         public List<(LogLevel Level, Exception? Exception, string Message)> Entries { get; } = [];
+        public bool ThrowOnWrite { get; init; }
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
             Func<TState, Exception?, string> formatter)
-            => Entries.Add((logLevel, exception, formatter(state, exception)));
+        {
+            if (ThrowOnWrite) throw new InvalidOperationException("The logging provider is unavailable.");
+            Entries.Add((logLevel, exception, formatter(state, exception)));
+        }
     }
 
     private sealed class CountingReliability : IScheduledGovernanceReliabilityService

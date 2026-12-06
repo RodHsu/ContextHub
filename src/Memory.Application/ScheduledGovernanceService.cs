@@ -61,6 +61,7 @@ public sealed class ScheduledGovernanceService(
             request.IsReReview);
 
         KnowledgeReviewResult review;
+        var reviewStarted = Stopwatch.GetTimestamp();
         try
         {
             review = await knowledgeReview.ReviewAsync(
@@ -76,8 +77,11 @@ public sealed class ScheduledGovernanceService(
                 },
                 cancellationToken);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
+            var reviewElapsedMilliseconds = Stopwatch.GetElapsedTime(reviewStarted).TotalMilliseconds;
+            var requestCancellationRequested = cancellationToken.IsCancellationRequested;
+            var exceptionCancellationRequested = ex.CancellationToken.IsCancellationRequested;
             await receipts.RecordReviewStoppedAsync(
                 governanceRunId,
                 startedAt,
@@ -90,6 +94,21 @@ public sealed class ScheduledGovernanceService(
             await ObserveReceiptAsync(
                 await receipts.GetAsync(governanceRunId, CancellationToken.None),
                 CancellationToken.None);
+            try
+            {
+                if (logger?.IsEnabled(LogLevel.Warning) == true)
+                {
+                    var runHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(governanceRunId)));
+                    logger.LogWarning(
+                        "Scheduled governance review cancelled for run hash {RunHash} after {ElapsedMilliseconds} ms. RequestCancellationRequested={RequestCancellationRequested} ExceptionCancellationRequested={ExceptionCancellationRequested}",
+                        runHash, reviewElapsedMilliseconds,
+                        requestCancellationRequested, exceptionCancellationRequested);
+                }
+            }
+            catch (Exception)
+            {
+                // Diagnostic logging must preserve the original cancellation.
+            }
             throw;
         }
         catch (Exception ex)
