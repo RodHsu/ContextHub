@@ -114,6 +114,7 @@ public sealed class ManagedTransferContentEndpointTests
     }
 
     [Theory]
+    [InlineData(HttpStatusCode.BadRequest, "InvalidRange", "Requested managed file range is invalid.")]
     [InlineData(HttpStatusCode.ServiceUnavailable, "StorageUnavailable", "Managed object storage is unavailable for reading.")]
     [InlineData(HttpStatusCode.Conflict, "ContentMissing", "Managed object content is unavailable.")]
     [InlineData(HttpStatusCode.Conflict, "IntegrityFailure", "Managed object content failed integrity validation.")]
@@ -144,7 +145,23 @@ public sealed class ManagedTransferContentEndpointTests
         service.Calls.Should().Be(1);
     }
 
+    [Fact]
+    public async Task Negative_length_is_checked_by_the_transfer_service_without_setting_a_negative_content_length()
+    {
+        var service = new Ranges((_, _) => Task.FromException<long>(new ManagedRangeOutsideBoundaryException()));
+        await using var app = await HostAsync(service);
+        using var client = app.GetTestClient();
+        using var request = CreateRequest(length: -1);
+        using var response = await client.SendAsync(request);
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        response.Content.Headers.ContentLength.Should().NotBe(-1);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        service.Calls.Should().Be(1);
+    }
+
     [Theory]
+    [InlineData("InvalidRange")]
     [InlineData("StorageUnavailable")]
     [InlineData("ContentMissing")]
     [InlineData("IntegrityFailure")]
@@ -189,6 +206,7 @@ public sealed class ManagedTransferContentEndpointTests
     private static Exception ReadFailure(string errorCode)
         => errorCode switch
         {
+            "InvalidRange" => new ManagedRangeOutsideBoundaryException(),
             "StorageUnavailable" => new ManagedObjectReadUnavailableException(),
             "ContentMissing" => new ManagedObjectContentMissingException(),
             "IntegrityFailure" => new ManagedObjectContentIntegrityException(),
