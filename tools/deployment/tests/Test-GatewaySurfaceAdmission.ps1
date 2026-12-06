@@ -71,6 +71,21 @@ $automationModel.environment['ChatGptGateway__Surface'] = 'General'
 Assert-FixtureRejection { Get-GeneralGatewayComposeOverlay $settings $compose } 'surface does not match'
 $automationModel.environment['ChatGptGateway__Surface'] = 'Automation'
 
+$script:probeArguments = @()
+function Invoke-GatewayNginxDocker {
+    param([string[]]$Arguments)
+    $script:probeArguments = $Arguments
+    return "ready`n200"
+}
+foreach ($probeUrl in @('http://127.0.0.1:8081/ready', 'http://10.243.9.21:8080/health/ready')) {
+    if ((Invoke-GatewayNginxGet $automation $probeUrl) -cne 'ready') { throw 'Gateway probe response framing changed.' }
+    $proxyIndex = [array]::IndexOf($script:probeArguments, '--noproxy')
+    if ($proxyIndex -lt 0 -or $script:probeArguments[$proxyIndex+1] -cne ([uri]$probeUrl).IdnHost -or
+        $script:probeArguments[-1] -cne $probeUrl -or '*' -cin $script:probeArguments) {
+        throw 'Gateway probe must bypass proxies for one host and preserve the exact URL.'
+    }
+}
+
 $script:resource = $automation.PublicMcpUrl
 $script:scopes = @('governance:scheduled')
 $script:activeLine = "Automation|Primary|$($route.Address)|$($route.Generation)|42"
@@ -151,4 +166,4 @@ try {
     }
 }
 
-'{"passed":true,"surfaceBoundOverlay":true,"legacyGeneralFence":true,"automationAudienceAndScope":true,"sharedLock":true}'
+'{"passed":true,"surfaceBoundOverlay":true,"legacyGeneralFence":true,"automationAudienceAndScope":true,"sharedLock":true,"hostOnlyProbeProxyBypass":true}'

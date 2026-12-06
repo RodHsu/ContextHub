@@ -329,10 +329,10 @@ function Invoke-TargetDeploymentTransaction {
         [scriptblock]$PrepareRollback,
         [scriptblock]$ValidateRecovery,
         [scriptblock]$StageRelease,
-        [scriptblock]$ValidateState,
         [Collections.IDictionary]$GatewayRehearsal,
         [scriptblock]$ValidateGatewayRehearsal,
-        [scriptblock]$RehearseGateway
+        [scriptblock]$RehearseGateway,
+        [scriptblock]$ValidateState
     )
 
     $ErrorActionPreference = 'Stop'
