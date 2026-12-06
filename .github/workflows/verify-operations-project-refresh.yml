@@ -1,0 +1,55 @@
+name: Verify Operations project refresh isolation
+
+on:
+  push:
+    branches: [dev-verify-operations-project-refresh-20261206]
+
+permissions:
+  contents: read
+
+jobs:
+  dashboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 11ebc3b037aa1526cc219f2b22f4e12f76cc7102
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and install existing browser prerequisites
+        run: |
+          test "$(git rev-parse HEAD)" = 11ebc3b037aa1526cc219f2b22f4e12f76cc7102
+          test "$(git rev-parse HEAD^{tree})" = c95584a13916982ead3536213c24e28ba577f966
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Test Dashboard and confirm the specific regression
+        run: |
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          doc = ET.parse('test-results/dashboard.trx')
+          results = doc.findall('.//{*}UnitTestResult')
+          target = 'Operations_keeps_the_current_project_snapshot_on_refresh_failure_and_hides_it_on_scope_change'
+          case = [row.get('outcome') for row in results if target in row.get('testName', '')]
+          if case != ['Passed']:
+              raise SystemExit(f'Expected exactly one passed regression, got {case!r}')
+          print(f'Dashboard executed results: {len(results)}')
+          PY
+      - name: Check formatting for the full solution
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-operations-project-refresh-linux
+          path: test-results/*.trx
+          if-no-files-found: warn
+          retention-days: 3
