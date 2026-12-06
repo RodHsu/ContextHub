@@ -1,0 +1,122 @@
+name: Verify Automation Gateway target transactions
+on:
+  push:
+    branches: [dev-verify-automation-gateway-target-transaction-20261206]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: baseline
+            ref: 9ea62795ad9bb5a80e46593845c553f4bff49d86
+            tree: 9cbd6cd13719e484c440905461eb876dedd60539
+          - lane: admission
+            ref: 7f3282014c96702d54e594db080b4e11437cfa88
+            tree: cb9734dbc925392d22c753dd5ab39474fcb5b4b3
+          - lane: General
+            ref: 7f3282014c96702d54e594db080b4e11437cfa88
+            tree: cb9734dbc925392d22c753dd5ab39474fcb5b4b3
+          - lane: Automation
+            ref: 7f3282014c96702d54e594db080b4e11437cfa88
+            tree: cb9734dbc925392d22c753dd5ab39474fcb5b4b3
+          - lane: legacy-target
+            ref: 7f3282014c96702d54e594db080b4e11437cfa88
+            tree: cb9734dbc925392d22c753dd5ab39474fcb5b4b3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      FIXTURE: ${{ matrix.lane }}
+      PINNED_SOURCE: ${{ matrix.ref }}
+      PINNED_TREE: ${{ matrix.tree }}
+      NGINX_FIXTURE_IMAGE: nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Confirm exact source and provision isolated fixture images
+        run: |
+          test "$(git rev-parse HEAD)" = "$PINNED_SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = "$PINNED_TREE"
+          mkdir gateway-verification-evidence
+          printf '{"source":"%s","tree":"%s","lane":"%s"}\n' "$PINNED_SOURCE" "$PINNED_TREE" "$FIXTURE" > gateway-verification-evidence/source.json
+          case "$FIXTURE" in
+            baseline|General|Automation)
+              docker info --format '{{.ServerVersion}}'
+              docker pull "$NGINX_FIXTURE_IMAGE"
+              ;;
+            legacy-target)
+              docker info --format '{{.ServerVersion}}'
+              docker pull redis:7.4-alpine
+              docker image inspect --format '{{index .RepoDigests 0}}' redis:7.4-alpine > gateway-verification-evidence/redis-image.txt
+              ;;
+          esac
+      - name: Verify the paired journal and existing transaction guarantees
+        if: matrix.lane == 'admission'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tests = Join-Path $env:GITHUB_WORKSPACE 'tools/deployment/tests'
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'gateway-verification-evidence'
+          & (Join-Path $tests 'Test-AutomationGatewayTargetTransaction.ps1') -Root (Join-Path $env:RUNNER_TEMP 'paired-target-transaction') |
+              Tee-Object -FilePath (Join-Path $evidence 'paired-target-transaction.txt')
+          & (Join-Path $tests 'Test-GatewaySurfaceAdmission.ps1') -Root (Join-Path $env:RUNNER_TEMP 'paired-gateway-admission') |
+              Tee-Object -FilePath (Join-Path $evidence 'surface-admission.txt')
+          & (Join-Path $tests 'Test-TargetDeploymentTransaction.ps1') |
+              Tee-Object -FilePath (Join-Path $evidence 'target-transaction.txt')
+          & (Join-Path $tests 'Test-GeneralGatewayRehearsal.ps1') |
+              Tee-Object -FilePath (Join-Path $evidence 'general-rehearsal.txt')
+      - name: Verify real slot handoff or legacy Compose apply from an empty command directory
+        if: matrix.lane != 'admission'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tests = Join-Path $env:GITHUB_WORKSPACE 'tools/deployment/tests'
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'gateway-verification-evidence'
+          $empty = Join-Path $env:RUNNER_TEMP 'empty-native-gateway-command-directory'
+          [void][IO.Directory]::CreateDirectory($empty)
+          if (@(Get-ChildItem -LiteralPath $empty -Force).Count) { throw 'The native argument working directory must be empty.' }
+          if ($env:FIXTURE -cne 'legacy-target') {
+              $nativeArgs = @('run', '--rm', '--entrypoint', '/bin/busybox', $env:NGINX_FIXTURE_IMAGE, 'printf', '[%s]\n', '*')
+              $repoStar = @(& docker @nativeArgs)
+              if ($LASTEXITCODE) { throw 'Repository wildcard probe failed.' }
+          }
+          Push-Location -LiteralPath $empty
+          try {
+              if ($env:FIXTURE -ceq 'legacy-target') {
+                  $fixtureImage = (Get-Content -LiteralPath (Join-Path $evidence 'redis-image.txt') -Raw).Trim()
+                  & (Join-Path $tests 'Test-TargetDeploymentCompose.ps1') -Root (Join-Path $env:RUNNER_TEMP 'legacy-target-release') `
+                      -FixtureImage $fixtureImage -ExerciseGeneralGateway -EvidencePath (Join-Path $evidence 'legacy-target.json')
+                  return
+              }
+              $emptyStar = @(& docker @nativeArgs)
+              if ($LASTEXITCODE) { throw 'Empty-directory wildcard probe failed.' }
+              [ordered]@{
+                  repositorySplattedCount = $repoStar.Count
+                  repositoryLiteral = $repoStar.Count -eq 1 -and $repoStar[0] -ceq '[*]'
+                  emptySplattedCount = $emptyStar.Count
+                  emptyLiteral = $emptyStar.Count -eq 1 -and $emptyStar[0] -ceq '[*]'
+              } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $evidence 'splatted-wildcard.json')
+              if ($emptyStar.Count -ne 1 -or $emptyStar[0] -cne '[*]') { throw 'The isolated native wildcard argument must be literal.' }
+              if ($env:FIXTURE -ceq 'baseline') {
+                  & (Join-Path $tests 'Test-GeneralGatewayNginx.ps1') -Root (Join-Path $env:RUNNER_TEMP 'general-nginx-baseline') `
+                      -EvidencePath (Join-Path $evidence 'general-baseline.json')
+              } else {
+                  & (Join-Path $tests 'Test-GeneralGatewayHost.ps1') -Root (Join-Path $env:RUNNER_TEMP 'native-gateway-host') `
+                      -Surface $env:FIXTURE -EvidencePath (Join-Path $evidence 'native-host.json')
+              }
+          } finally {
+              Pop-Location
+          }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-automation-target-${{ matrix.lane }}
+          path: gateway-verification-evidence/*
+          if-no-files-found: warn
+          retention-days: 3
