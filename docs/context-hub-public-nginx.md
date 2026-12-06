@@ -165,6 +165,7 @@ server {
         proxy_cache off;
         proxy_buffering off;
         proxy_request_buffering off;
+        proxy_next_upstream off;
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
         proxy_set_header Authorization $http_authorization;
@@ -245,6 +246,13 @@ server {
     return 301 https://$host$request_uri;
 }
 ```
+
+For an enrolled Automation Gateway with two slots, replace the singleton
+`contexthub_automation_gateway` upstream above with the protected controller's
+generated include. Give Automation its own include, probe port, drain state and
+reserved addresses. Keep the public MCP and discovery locations pointed at
+`contexthub_automation_gateway`. Both gateway controllers must participate in
+the same Nginx reload lock.
 
 ## Load-Balanced MCP Backends
 
