@@ -337,6 +337,7 @@
     private IReadOnlyList<EvaluationSuiteResult> _suites = [];
     private EvaluationSuiteResult? _selectedSuite;
     private EvaluationRunResult? _lastRun;
+    private long _runSequence;
     private string _projectId = ProjectContext.DefaultProjectId;
     private string _suiteName = string.Empty;
     private string _suiteDescription = string.Empty;
@@ -371,7 +372,7 @@
         try
         {
             _suites = await ApiClient.GetEvaluationSuitesAsync(_projectId, CancellationToken.None);
-            _selectedSuite = ResolveSelectedSuite();
+            SetSelectedSuite(ResolveSelectedSuite());
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _loadError = null;
         }
@@ -395,7 +396,7 @@
         _loading = true;
         try
         {
-            _selectedSuite = await ApiClient.CreateEvaluationSuiteAsync(
+            var suite = await ApiClient.CreateEvaluationSuiteAsync(
                 new EvaluationSuiteCreateRequest(
                     _suiteName.Trim(),
                     _suiteDescription.Trim(),
@@ -408,7 +409,7 @@
                     ],
                     _projectId.Trim()),
                 CancellationToken.None);
-            _lastRun = null;
+            SetSelectedSuite(suite);
             ShowMessage("評測集已建立。");
             ResetCreateDraft(clearProjectId: false);
             await LoadAsync();
@@ -425,9 +426,17 @@
 
     private async Task RunAsync(Guid suiteId)
     {
+        var suite = _suites.FirstOrDefault(item => item.Id == suiteId);
+        if (suite is null)
+        {
+            return;
+        }
+
+        SetSelectedSuite(suite);
+        var runSequence = ++_runSequence;
         try
         {
-            _lastRun = await ApiClient.RunEvaluationAsync(
+            var result = await ApiClient.RunEvaluationAsync(
                 new EvaluationRunRequest(
                     suiteId,
                     string.IsNullOrWhiteSpace(_embeddingProfile) ? null : _embeddingProfile.Trim(),
@@ -435,17 +444,44 @@
                     _useSummaryLayer,
                     _topK),
                 CancellationToken.None);
+            if (runSequence != _runSequence)
+            {
+                return;
+            }
+
+            if (result.SuiteId != suite.Id || !ProjectContext.Matches(result.ProjectId, suite.ProjectId))
+            {
+                throw new InvalidOperationException("評測回應與請求的評測組或專案不符");
+            }
+
+            _lastRun = result;
             ShowMessage("評測執行完成。");
             await LoadAsync();
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError("執行評測", ex));
+            if (runSequence == _runSequence)
+            {
+                ShowMessage(DashboardUiErrorFormatter.BuildActionError("執行評測", ex));
+            }
         }
     }
 
     private void SelectSuite(Guid id)
-        => _selectedSuite = _suites.FirstOrDefault(item => item.Id == id);
+        => SetSelectedSuite(_suites.FirstOrDefault(item => item.Id == id));
+
+    private void SetSelectedSuite(EvaluationSuiteResult? suite)
+    {
+        if (suite?.Id != _selectedSuite?.Id ||
+            (suite is not null && !ProjectContext.Matches(suite.ProjectId, _selectedSuite?.ProjectId)))
+        {
+            _runSequence++;
+            _lastRun = null;
+            _message = null;
+        }
+
+        _selectedSuite = suite;
+    }
 
     private EvaluationSuiteResult? ResolveSelectedSuite()
     {

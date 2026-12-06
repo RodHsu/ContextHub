@@ -205,7 +205,8 @@
 
                         <div class="detail-actions">
                             <button class="ghost-button" @onclick="ResetSelectedDecision">還原建議</button>
-                            <a class="ghost-button button-link" href="@($"/memories?query={Uri.EscapeDataString(SelectedDecision.Candidate.MemoryId.ToString("D"))}")">開啟記憶資料</a>
+                            <a class="ghost-button button-link"
+                               href="@Memories.DetailsHref(SelectedDecision.Candidate.ProjectId, SelectedDecision.Candidate.MemoryId)">開啟記憶資料</a>
                         </div>
 
                         <div class="subpanel-title">判定原因代碼</div>
