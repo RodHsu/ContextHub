@@ -132,7 +132,11 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
             await account.EnsureCurrentAsync(authentication);
             if (!CurrentDisclosure(request, _tagRequest, selection, project, version)) return;
             if (page is null || page.FileId != version.FileId || !ProjectContext.Matches(page.ProjectId, project) ||
-                page.Offset != offset || page.Items is null || page.Items.Count > PageSize)
+                page.Offset != offset || page.Items is null || page.Items.Count > PageSize ||
+                (page.HasMore && page.Items.Count != PageSize) ||
+                page.Items.Any(tag => tag is null || tag.BindingId == Guid.Empty || tag.TagId == Guid.Empty ||
+                    string.IsNullOrWhiteSpace(tag.Name) || tag.TagRevision <= 0) ||
+                page.Items.Select(tag => tag.BindingId).Distinct().Count() != page.Items.Count)
                 CanonicalTagsError = "目前無法取得檔案標籤。";
             else
                 CanonicalTags = page;
