@@ -1495,6 +1495,9 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
                 DateTimeOffset.UtcNow.AddMinutes(-18))
         ]);
 
+    public Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetSecretsAsync(projectId, cancellationToken);
+
     public Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<SecretSummary>>
         ([

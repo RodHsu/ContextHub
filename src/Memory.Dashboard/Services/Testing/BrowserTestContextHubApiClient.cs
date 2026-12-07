@@ -834,6 +834,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
             .TryGetValue("quarantineReviewFixture", out var enabled) && enabled == "true";
 
+    public Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetSecretsAsync(projectId, cancellationToken);
+
     public Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken)
     {
         CheckInventoryPermission(projectId);
@@ -911,10 +914,16 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private static readonly Guid ManagementFixtureSecretId = Guid.Parse("bbbbbbbb-1000-0000-0000-000000000001");
     private const int ManagementFixtureRowCount = 26;
 
+    public Task<SecretManagementExpiry?> GetSecretManagementExpiryAsync(string projectId, Guid secretId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetSecretManagementExpiryAsync(projectId, secretId, cancellationToken);
+
     public Task<SecretManagementExpiry?> GetSecretManagementExpiryAsync(string projectId, Guid secretId, CancellationToken cancellationToken)
         => Task.FromResult<SecretManagementExpiry?>(UseSecretManagementFixture(projectId, secretId)
             ? new(secretId, 12, 4, SecretVersionState.Active, DateTimeOffset.UtcNow.AddDays(30))
             : null);
+
+    public Task<SecretManagementLeasePage?> GetSecretManagementLeasesAsync(string projectId, Guid secretId, int limit, int offset, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetSecretManagementLeasesAsync(projectId, secretId, limit, offset, cancellationToken);
 
     public Task<SecretManagementLeasePage?> GetSecretManagementLeasesAsync(string projectId, Guid secretId, int limit, int offset, CancellationToken cancellationToken)
     {
@@ -927,6 +936,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             .ToArray();
         return Task.FromResult<SecretManagementLeasePage?>(new(secretId, rows, limit, offset, offset + rows.Length < ManagementFixtureRowCount));
     }
+
+    public Task<SecretManagementHistoryPage?> GetSecretManagementHistoryAsync(string projectId, Guid secretId, int limit, int offset, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetSecretManagementHistoryAsync(projectId, secretId, limit, offset, cancellationToken);
 
     public Task<SecretManagementHistoryPage?> GetSecretManagementHistoryAsync(string projectId, Guid secretId, int limit, int offset, CancellationToken cancellationToken)
     {
