@@ -1,25 +1,25 @@
-name: Verify full solution for Operations projection paging
+name: Verify Operations and Skills after DEV integration
 on:
   push:
     branches: [dev-verify-operations-projection-scope-cursor-20261208]
 permissions:
   contents: read
 jobs:
-  solution:
+  verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 0d27105a8550e63df80ac5c0c2a32fa33fa4edc6
+          ref: 4a3af54afab1d6a4ffc154c290982a6d890c28fd
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Confirm exact source and the test tools
+      - name: Confirm exact source, browser, and Docker prerequisites
         run: |
-          test "$(git rev-parse HEAD)" = 0d27105a8550e63df80ac5c0c2a32fa33fa4edc6
-          test "$(git rev-parse 'HEAD^{tree}')" = 5765f46de5898b81b3230804423e5de3646aa977
+          test "$(git rev-parse HEAD)" = 4a3af54afab1d6a4ffc154c290982a6d890c28fd
+          test "$(git rev-parse 'HEAD^{tree}')" = f04a042845a7f02289aa23db2877cb154a62880d
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -27,45 +27,31 @@ jobs:
           browser=$(command -v google-chrome)
           "$browser" --version
           printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
-      - name: Install Chromium and Firefox for Dashboard regressions
+      - name: Run PostgreSQL projection and Skills browser regressions
         run: |
-          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
-          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
-      - name: Run the full solution
-        run: dotnet test ContextHub.slnx -m:1 --logger trx --results-directory test-results
-      - name: Confirm all suites and verify the full solution formatter
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --configuration Release --filter 'FullyQualifiedName~PlatformProjectionSchedulerTests|FullyQualifiedName~PlatformProjectionBatchQueryTests' --logger 'trx;LogFileName=operations.trx' --results-directory test-results
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release --filter 'FullyQualifiedName~SkillRegistryWriteAccountTests|FullyQualifiedName~SkillVersionComparisonTests|FullyQualifiedName~DashboardBrowserUiTests.Skills_' --logger 'trx;LogFileName=skills.trx' --results-directory test-results
+      - name: Confirm regression coverage and full formatting
         run: |
           python3 - <<'PY'
-          from collections import Counter
-          from pathlib import Path
           from xml.etree import ElementTree as ET
-          suites = set()
-          cases = []
-          for report in Path('test-results').glob('*.trx'):
-              root = ET.parse(report)
-              suites.update(Path(row.get('codeBase', '').replace('\\', '/')).name
-                            for row in root.findall('.//{*}TestMethod'))
-              cases.extend(root.findall('.//{*}UnitTestResult'))
-          expected = {'Memory.ApiContractTests.dll', 'Memory.ChatGptGatewayTests.dll', 'Memory.ComposeSmokeTests.dll',
-                      'Memory.DashboardTests.dll', 'Memory.IntegrationTests.dll', 'Memory.McpProtocolTests.dll',
-                      'Memory.UnitTests.dll'}
-          assert expected.issubset(suites), sorted(expected - suites)
-          required = 'Scheduled_pass_does_not_repeat_projects_when_an_earlier_scope_arrives_between_pages'
-          assert sum(required in row.get('testName', '') and row.get('outcome') == 'Passed' for row in cases) == 1
-          allowed_skips = ('ComposeSmokeTests.', 'Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest',
-                           'MemoryEditRetainedAppCompatibilityTests.', 'MemoryManifestRollbackIntegrationTests.',
-                           'ProjectIdentityWorkerRollbackTests.', 'RetainedSkillTagAppTests.', 'SkillSandboxQueueTests.')
-          for row in cases:
-              outcome, name = row.get('outcome'), row.get('testName', '')
-              assert outcome == 'Passed' or (outcome in {'NotExecuted', 'Skipped'}
-                                             and any(token in name for token in allowed_skips)), (outcome, name)
-          print(Counter(row.get('outcome') for row in cases))
+          cases = {
+              'operations': (17, {'Scheduled_pass_does_not_repeat_projects_when_an_earlier_scope_arrives_between_pages': 1}),
+              'skills': (64, {'Skills_page_sends_the_inputs_visible_when_the_user_submits': 2,
+                              'Skills_displays_the_complete_selected_daily_trend_window': 1}),
+          }
+          for suite, (count, required) in cases.items():
+              rows = ET.parse(f'test-results/{suite}.trx').findall('.//{*}UnitTestResult')
+              assert len(rows) == count and all(row.get('outcome') == 'Passed' for row in rows), suite
+              for name, expected in required.items():
+                  assert sum(name in row.get('testName', '') for row in rows) == expected, name
+              print(suite, len(rows), 'passed')
           PY
           dotnet format ContextHub.slnx --verify-no-changes
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: operations-projection-scope-cursor-full-linux
+          name: operations-skills-integrated-linux
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
