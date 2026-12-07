@@ -17,6 +17,7 @@ public sealed class SkillPublicationPanelTests
     private const string ApprovalNeeded = "此版本需要核准證據。";
     private const string Denied = "目前帳號無法發布此版本。";
     private const string Unconfirmed = "尚未確認發布結果，可重試同一筆請求。";
+    private const string ReadbackPending = "已收到發布回執，尚未核對發布版本。";
 
     [Fact]
     public async Task Ordinary_publish_sends_no_approval_and_pins_the_current_version_hash_and_account()
@@ -198,24 +199,134 @@ public sealed class SkillPublicationPanelTests
 
         fixture.Published.Should().BeEmpty();
         fixture.PageText.Should().Contain(Unconfirmed).And.NotContain("已確認發布版本");
+        fixture.Readbacks.Should().BeEmpty();
+    }
+
+    public enum ReadbackMismatch { Unavailable, Draft, WrongPublishedTime }
+
+    [Theory]
+    [InlineData(ReadbackMismatch.Unavailable, false)]
+    [InlineData(ReadbackMismatch.Draft, true)]
+    [InlineData(ReadbackMismatch.WrongPublishedTime, false)]
+    public async Task Accepted_publication_can_only_be_rechecked_until_the_exact_version_is_read(
+        ReadbackMismatch mismatch, bool reopenPanel)
+    {
+        await using var fixture = new Fixture();
+        var saved = fixture.ConfirmedVersion with
+        {
+            PublishEvidence = new("fixture", fixture.Version.ContentHash, true, false, false, false, [], [],
+                PublishApprovalGranted: true, ApprovalActor: "fixture reviewer", ApprovalReference: "review-1",
+                ApprovalReason: "synthetic approval", SelfTestWaiverGranted: true)
+        };
+        fixture.Reply = (_, _) => Task.FromResult(Ok(saved with { PublishedAt = saved.PublishedAt!.Value.AddTicks(3) }));
+        fixture.ReadbackReply = (_, _) => Task.FromResult(mismatch switch
+        {
+            ReadbackMismatch.Unavailable => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+            ReadbackMismatch.Draft => Ok(fixture.ReadbackSkill(fixture.Version)),
+            _ => Ok(fixture.ReadbackSkill(saved with { PublishedAt = saved.PublishedAt!.Value.AddSeconds(1) }))
+        });
+        await fixture.MountAsync();
+        await fixture.ClickAsync("發布版本");
+        fixture.Requests.Should().ContainSingle();
+        fixture.Readbacks.Should().ContainSingle().Which.Should().Be(new ReadbackRequest(
+            $"/api/skills/{fixture.Version.SkillId:D}", fixture.Authentication.Account));
+        fixture.Published.Should().BeEmpty();
+        fixture.PageText.Should().Contain(ReadbackPending).And.NotContain("已確認發布版本")
+            .And.NotContain("回執載有沙箱自我測試豁免");
+        fixture.PageText.Should().NotContain("重試發布");
+
+        fixture.ReadbackReply = (_, _) => Task.FromResult(Ok(fixture.ReadbackSkill(saved)));
+        if (reopenPanel)
+        {
+            await fixture.Renderer.RemoveAsync();
+            await fixture.MountAsync(fixture.Accepted.Should().ContainSingle().Which);
+        }
+        await fixture.ClickAsync("重新核對發布版本");
+
+        fixture.Requests.Should().ContainSingle();
+        fixture.Readbacks.Should().HaveCount(2).And.OnlyContain(read => read.Account == fixture.Authentication.Account);
+        fixture.Published.Should().ContainSingle().Which.Should().BeEquivalentTo(saved);
+        fixture.Verified.Should().ContainSingle().Which.SelfTestWaiverVerified.Should().BeTrue();
+        fixture.PageText.Should().Contain("已確認發布版本");
+    }
+
+    [Fact]
+    public async Task Publication_confirmation_does_not_report_a_waiver_when_observed_evidence_disagrees()
+    {
+        await using var fixture = new Fixture();
+        var evidence = new SkillPublishEvidenceResult("fixture", fixture.Version.ContentHash, true, false, false, false, [], [],
+            PublishApprovalGranted: true, ApprovalActor: "fixture reviewer", ApprovalReference: "review-1",
+            ApprovalReason: "synthetic approval", SelfTestWaiverGranted: true);
+        fixture.Reply = (_, _) => Task.FromResult(Ok(fixture.ConfirmedVersion with { PublishEvidence = evidence }));
+        fixture.ReadbackReply = (_, _) => Task.FromResult(Ok(fixture.ReadbackSkill(fixture.ConfirmedVersion with
+        {
+            PublishEvidence = evidence with { SelfTestWaiverGranted = false }
+        })));
+        await fixture.MountAsync();
+        await fixture.ClickAsync("發布版本");
+
+        var verified = fixture.Verified.Should().ContainSingle().Which;
+        verified.ApprovalVerified.Should().BeTrue();
+        verified.SelfTestWaiverVerified.Should().BeFalse();
+        fixture.PageText.Should().Contain("已確認發布版本");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_late_verification_is_ignored_after_the_selected_version_or_account_changes(bool changeAccount)
+    {
+        await using var fixture = new Fixture();
+        var enteredReadback = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.ReadbackReply = (_, _) =>
+        {
+            enteredReadback.TrySetResult();
+            return reply.Task;
+        };
+        await fixture.MountAsync();
+        var submit = fixture.ClickAsync("發布版本");
+        try
+        {
+            await enteredReadback.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (changeAccount)
+                fixture.Authentication.ChangeAccount(notify: false);
+            else
+                fixture.IsCurrentSource = false;
+        }
+        finally
+        {
+            reply.TrySetResult(Ok(fixture.ReadbackSkill(fixture.ConfirmedVersion)));
+            await submit;
+        }
+        fixture.Requests.Should().ContainSingle();
+        fixture.Readbacks.Should().ContainSingle();
+        fixture.Verified.Should().BeEmpty();
+        fixture.PageText.Should().NotContain("已確認發布版本");
     }
 
     private static HttpResponseMessage Problem(HttpStatusCode status, string code)
         => new(status) { Content = JsonContent.Create(new { code, title = "synthetic private problem detail" }) };
 
-    private static HttpResponseMessage Ok(SkillVersionSummaryResult result)
+    private static HttpResponseMessage Ok<T>(T result)
         => new(HttpStatusCode.OK) { Content = JsonContent.Create(result) };
 
     private sealed record Submission(string Path, DashboardExportAccount? Account, SkillPublishRequest Body);
+    private sealed record ReadbackRequest(string Path, DashboardExportAccount? Account);
 
-    private sealed class PublishHandler(Func<Submission, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
+    private sealed class PublishHandler(Func<Submission, CancellationToken, Task<HttpResponseMessage>> send,
+        Func<ReadbackRequest, CancellationToken, Task<HttpResponseMessage>> read) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            request.Method.Should().Be(HttpMethod.Post);
             request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var account);
+            var path = request.RequestUri!.AbsolutePath;
+            if (request.Method == HttpMethod.Get)
+                return await read(new(path, account), cancellationToken);
+
+            request.Method.Should().Be(HttpMethod.Post);
             var body = await request.Content!.ReadFromJsonAsync<SkillPublishRequest>(cancellationToken);
-            return await send(new(request.RequestUri!.AbsolutePath, account, body!), cancellationToken);
+            return await send(new(path, account, body!), cancellationToken);
         }
     }
 
@@ -226,8 +337,12 @@ public sealed class SkillPublicationPanelTests
         public WorkItemEditorTestRenderer Renderer { get; }
         public SkillCanonicalTagPanelTests.TagAuthenticationState Authentication { get; } = new();
         public List<Submission> Requests { get; } = [];
-        public List<SkillVersionSummaryResult> Published { get; } = [];
+        public List<ReadbackRequest> Readbacks { get; } = [];
+        public List<SkillPublishPanel.AcceptedPublication> Accepted { get; } = [];
+        public List<SkillPublishPanel.VerifiedPublication> Verified { get; } = [];
+        public SkillVersionSummaryResult[] Published => Verified.Select(receipt => receipt.Version).ToArray();
         public Func<Submission, CancellationToken, Task<HttpResponseMessage>> Reply { get; set; }
+        public Func<ReadbackRequest, CancellationToken, Task<HttpResponseMessage>> ReadbackReply { get; set; }
         public bool IsCurrentSource { get; set; } = true;
         public SkillVersionSummaryResult Version { get; } = new(
             Guid.NewGuid(), Guid.NewGuid(), "1.0.0", SkillLifecycleStatus.Draft, new string('a', 64),
@@ -238,15 +353,24 @@ public sealed class SkillPublicationPanelTests
             Status = SkillLifecycleStatus.Published,
             PublishedAt = DateTimeOffset.UnixEpoch.AddMinutes(1)
         };
+        public SkillSummaryResult ReadbackSkill(SkillVersionSummaryResult version)
+            => new(Version.SkillId, "synthetic", "Synthetic release", "", "", [], [], "", [], default, 2, "", version.Id,
+                [], [version], DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, null);
+
         public string PageText => string.Join(" ", Renderer.Elements().Select(element => element.Text));
 
         public Fixture()
         {
             Reply = (_, _) => Task.FromResult(Ok(ConfirmedVersion));
+            ReadbackReply = (_, _) => Task.FromResult(Ok(ReadbackSkill(ConfirmedVersion)));
             _http = new HttpClient(new PublishHandler((submission, token) =>
             {
                 Requests.Add(submission);
                 return Reply(submission, token);
+            }, (request, token) =>
+            {
+                Readbacks.Add(request);
+                return ReadbackReply(request, token);
             }))
             { BaseAddress = new("https://context-hub.example.test/") };
             _services = new ServiceCollection().AddLogging()
@@ -256,14 +380,15 @@ public sealed class SkillPublicationPanelTests
             Renderer = new WorkItemEditorTestRenderer(_services, _services.GetRequiredService<ILoggerFactory>());
         }
 
-        public Task MountAsync()
+        public Task MountAsync(SkillPublishPanel.AcceptedPublication? pending = null)
             => Renderer.MountAsync<SkillPublishPanel>(ParameterView.FromDictionary(new Dictionary<string, object?>
             {
                 [nameof(SkillPublishPanel.SkillName)] = "Synthetic release",
                 [nameof(SkillPublishPanel.Version)] = Version,
                 [nameof(SkillPublishPanel.IsCurrentSource)] = (Func<bool>)(() => IsCurrentSource),
-                [nameof(SkillPublishPanel.OnPublished)] = EventCallback.Factory.Create<SkillVersionSummaryResult>(
-                    this, (Action<SkillVersionSummaryResult>)Published.Add)
+                [nameof(SkillPublishPanel.PendingReadback)] = pending,
+                [nameof(SkillPublishPanel.OnAccepted)] = EventCallback.Factory.Create<SkillPublishPanel.AcceptedPublication>(this, Accepted.Add),
+                [nameof(SkillPublishPanel.OnPublished)] = EventCallback.Factory.Create<SkillPublishPanel.VerifiedPublication>(this, Verified.Add)
             }));
 
         public Task ClickAsync(string text)

@@ -8,7 +8,7 @@
     <p>版本 @Version.Version</p>
     <div class="code-block">內容雜湊 @Version.ContentHash</div>
     <form method="post" aria-labelledby="skill-publish-title" @onsubmit="PublishAsync" @onsubmit:preventDefault="true">
-        <fieldset disabled="@(_busy || _pending is not null || _accountChanged)">
+        <fieldset disabled="@(_busy || _pending is not null || _acceptedPublication is not null || _accountChanged)">
             <legend>發布核准</legend>
             <input id="skill-publish-approved" name="approved" type="checkbox" @bind="_useKnownApproval" @bind:after="ClearWaiverWhenApprovalDisabled"
                    disabled="@_approvalRequired" aria-controls="skill-publish-evidence" />
@@ -35,8 +35,8 @@
             }
         </fieldset>
         <div class="detail-actions">
-            <button type="submit" class="primary-button" disabled="@(_busy || _accountChanged)">
-                @(_pending is null ? "發布版本" : "重試發布")
+            <button type="submit" class="primary-button" disabled="@(_busy || _accountChanged || _confirmed)">
+                @(_acceptedPublication is not null ? "重新核對發布版本" : _pending is null ? "發布版本" : "重試發布")
             </button>
             <button type="button" class="ghost-button" @onclick="OnClose">取消</button>
         </div>
@@ -48,11 +48,20 @@
     [Parameter, EditorRequired] public string SkillName { get; set; } = string.Empty;
     [Parameter, EditorRequired] public SkillVersionSummaryResult Version { get; set; } = default!;
     [Parameter, EditorRequired] public Func<bool> IsCurrentSource { get; set; } = default!;
-    [Parameter] public EventCallback<SkillVersionSummaryResult> OnPublished { get; set; }
+    [Parameter] public AcceptedPublication? PendingReadback { get; set; }
+    [Parameter] public EventCallback<AcceptedPublication> OnAccepted { get; set; }
+    [Parameter] public EventCallback<VerifiedPublication> OnPublished { get; set; }
     [Parameter] public EventCallback OnClose { get; set; }
 
+    public sealed record AcceptedPublication(DashboardExportAccount Account, SkillVersionSummaryResult Version);
+
+    public sealed record VerifiedPublication(DashboardExportAccount Account, SkillSummaryResult Skill,
+        SkillVersionSummaryResult Version, bool ApprovalVerified, bool SelfTestWaiverVerified);
+
+    private const string PendingReadbackStatus = "已收到發布回執，尚未核對發布版本。請重新核對狀態。";
     private readonly CancellationTokenSource _lifetime = new();
     private SkillPublishRequest? _pending;
+    private SkillVersionSummaryResult? _acceptedPublication;
     private DashboardExportAccount? _account;
     private string _reference = string.Empty;
     private string _reason = string.Empty;
@@ -63,14 +72,28 @@
     private bool _approvalRequired;
     private bool _accountChanged;
     private bool _busy;
+    private bool _confirmed;
     private bool _disposed;
 
-    protected override void OnInitialized() => Authentication.AuthenticationStateChanged += ClearOnAccountChange;
+    protected override void OnInitialized()
+    {
+        Authentication.AuthenticationStateChanged += ClearOnAccountChange;
+        if (PendingReadback is not { } receipt || !MatchesPublishedVersion(receipt.Version)) return;
+        _account = receipt.Account;
+        _acceptedPublication = receipt.Version;
+        _status = PendingReadbackStatus;
+    }
 
     private async Task PublishAsync()
     {
+        if (_disposed || _busy || _accountChanged || _confirmed) return;
         var token = _lifetime.Token;
-        if (_busy || _accountChanged || !IsCurrent(token)) return;
+        if (!IsCurrent(token)) return;
+        if (_acceptedPublication is { } accepted && _account is { } acceptedAccount)
+        {
+            await ReadPublicationAsync(acceptedAccount, accepted, token);
+            return;
+        }
 
         var request = _pending;
         if (request is null)
@@ -103,16 +126,15 @@
             var published = await ApiClient.PublishSkillVersionAsync(request, account, token);
             await account.EnsureCurrentAsync(Authentication);
             if (!IsCurrent(token)) return;
-            if (published.Id != request.SkillVersionId || published.SkillId != Version.SkillId ||
+            if (published.Id != request.SkillVersionId ||
                 !string.Equals(published.ContentHash, request.ExpectedContentHash, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(published.Version, Version.Version, StringComparison.Ordinal) ||
-                published.Status != SkillLifecycleStatus.Published || published.PublishedAt is null)
+                !MatchesPublishedVersion(published))
                 throw new InvalidDataException("The published Skill version could not be verified.");
 
+            _acceptedPublication = published;
             _pending = null;
             ClearEvidence();
-            _status = $"已確認發布版本 {published.Version}。";
-            await OnPublished.InvokeAsync(published);
+            await OnAccepted.InvokeAsync(new(account, published));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (UnauthorizedAccessException)
@@ -143,10 +165,74 @@
         }
         catch (Exception)
         {
-            if (IsCurrent(token)) _status = "尚未確認發布結果，可重試同一筆請求。";
+            if (IsCurrent(token))
+                _status = _acceptedPublication is null ? "尚未確認發布結果，可重試同一筆請求。" : PendingReadbackStatus;
+        }
+        finally { _busy = false; }
+
+        if (_acceptedPublication is { } publication && _account is { } publicationAccount && IsCurrent(token))
+            await ReadPublicationAsync(publicationAccount, publication, token);
+    }
+
+    private async Task ReadPublicationAsync(DashboardExportAccount account, SkillVersionSummaryResult accepted, CancellationToken token)
+    {
+        _busy = true;
+        _status = "正在核對發布版本…";
+        try
+        {
+            await account.EnsureCurrentAsync(Authentication);
+            if (!IsCurrent(token)) return;
+            var skill = await ApiClient.GetBoundSkillAsync(accepted.SkillId, account, token);
+            await account.EnsureCurrentAsync(Authentication);
+            if (!IsCurrent(token)) return;
+            if (skill is null || skill.Id != accepted.SkillId ||
+                skill.Versions.SingleOrDefault(version => version.Id == accepted.Id) is not { } observed ||
+                !MatchesPublishedVersion(observed) || !MatchesPublicationTime(accepted, observed))
+            {
+                _status = PendingReadbackStatus;
+                return;
+            }
+
+            var approvalVerified = HasMatchingApproval(accepted, observed);
+            var waiverVerified = approvalVerified && accepted.PublishEvidence!.SelfTestWaiverGranted &&
+                observed.PublishEvidence!.SelfTestWaiverGranted;
+            _confirmed = true;
+            _status = $"已確認發布版本 {observed.Version}。";
+            await OnPublished.InvokeAsync(new(account, skill, observed, approvalVerified, waiverVerified));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (UnauthorizedAccessException)
+        {
+            if (IsCurrent(token)) ResetAfterAccountChange();
+        }
+        catch (Exception)
+        {
+            if (IsCurrent(token) && !_confirmed) _status = PendingReadbackStatus;
         }
         finally { _busy = false; }
     }
+
+    private bool MatchesPublishedVersion(SkillVersionSummaryResult version)
+        => version.Id == Version.Id && version.SkillId == Version.SkillId &&
+           string.Equals(version.ContentHash, Version.ContentHash, StringComparison.OrdinalIgnoreCase) &&
+           string.Equals(version.Version, Version.Version, StringComparison.Ordinal) &&
+           version.Status == SkillLifecycleStatus.Published && version.PublishedAt.HasValue;
+
+    private static bool MatchesPublicationTime(SkillVersionSummaryResult accepted, SkillVersionSummaryResult observed)
+        // PostgreSQL persists microseconds, while the mutation response can have .NET tick precision.
+        => accepted.PublishedAt is { } authored && observed.PublishedAt is { } persisted &&
+           authored.UtcTicks / TimeSpan.TicksPerMicrosecond == persisted.UtcTicks / TimeSpan.TicksPerMicrosecond;
+
+    private static bool HasMatchingApproval(SkillVersionSummaryResult accepted, SkillVersionSummaryResult observed)
+        => accepted.PublishEvidence is { PublishApprovalGranted: true } sent &&
+           observed.PublishEvidence is { PublishApprovalGranted: true } saved &&
+           string.Equals(sent.ContentHash, accepted.ContentHash, StringComparison.OrdinalIgnoreCase) &&
+           string.Equals(saved.ContentHash, observed.ContentHash, StringComparison.OrdinalIgnoreCase) &&
+           !string.IsNullOrWhiteSpace(saved.ApprovalActor) && !string.IsNullOrWhiteSpace(saved.ApprovalReference) &&
+           string.Equals(sent.ApprovalActor, saved.ApprovalActor, StringComparison.Ordinal) &&
+           string.Equals(sent.ApprovalReference, saved.ApprovalReference, StringComparison.Ordinal) &&
+           string.Equals(sent.ApprovalReason, saved.ApprovalReason, StringComparison.Ordinal) &&
+           string.Equals(sent.CanaryReference, saved.CanaryReference, StringComparison.Ordinal);
 
     private bool IsCurrent(CancellationToken token) => !token.IsCancellationRequested && IsCurrentSource();
 
@@ -161,6 +247,7 @@
     {
         _lifetime.Cancel();
         _pending = null;
+        _acceptedPublication = null;
         _account = null;
         _accountChanged = true;
         ClearEvidence();
