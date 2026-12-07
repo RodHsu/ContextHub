@@ -1,0 +1,49 @@
+name: Verify timer-driven effective rights reconciliation
+
+on:
+  push:
+    branches: [dev-verify-effective-rights-timers-20261207]
+
+permissions:
+  contents: read
+
+jobs:
+  reconciliation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Test the exact candidate with disposable PostgreSQL
+        run: |
+          set -euo pipefail
+          candidate=56fc0e490ce368079441ef03656133baa50948ea
+          test "$(git rev-parse "$candidate^{tree}")" = 2b72f7697c3264dc63d8ea8bddc262e94cfe622d
+          git worktree add --detach "$RUNNER_TEMP/candidate" "$candidate"
+          cd "$RUNNER_TEMP/candidate"
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj \
+            --filter 'FullyQualifiedName~EffectiveRightsReconciliationPostgresTests' \
+            --logger 'trx;LogFileName=effective-rights-timers.trx' --results-directory "$RUNNER_TEMP/results"
+      - name: Require an executed pass for the two hosted replicas
+        shell: pwsh
+        run: |
+          [xml] $trx = Get-Content -Raw -LiteralPath (Join-Path $env:RUNNER_TEMP 'results/effective-rights-timers.trx')
+          $result = @($trx.TestRun.Results.UnitTestResult | Where-Object testName -eq 'Each_hosted_replica_reconciles_its_nonempty_cache_on_its_own_timer')
+          if ($result.Count -ne 1 -or $result[0].outcome -ne 'Passed') {
+            throw 'The hosted two-replica test must execute and pass against PostgreSQL.'
+          }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: effective-rights-timers
+          path: ${{ runner.temp }}/results
+          if-no-files-found: warn
+          retention-days: 3
