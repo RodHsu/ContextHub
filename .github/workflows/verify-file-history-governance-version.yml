@@ -1,7 +1,7 @@
-name: Verify Skills publication and Jobs response ordering
+name: Verify Work Item comparison and file findings readback
 on:
   push:
-    branches: [dev-verify-file-history-governance-version-20261208]
+    branches: [dev-verify-work-item-dlp-read-binding-20261208]
 permissions:
   contents: read
 jobs:
@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 343be0e0b4008c1d0d5562654ee8081927218644
+          ref: efe7e5a5aa82d90e785018a517e2d632ec8d4f7a
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact source and browser runtime
         run: |
-          test "$(git rev-parse HEAD)" = 343be0e0b4008c1d0d5562654ee8081927218644
-          test "$(git rev-parse 'HEAD^{tree}')" = 3eb319e547931bd9bda427c91441b3ec08702b2a
+          test "$(git rev-parse HEAD)" = efe7e5a5aa82d90e785018a517e2d632ec8d4f7a
+          test "$(git rev-parse 'HEAD^{tree}')" = dd69eda67fcb5de37ce79d84345d8abfe0f231ea
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -29,12 +29,12 @@ jobs:
       - name: Verify affected Dashboard components and HTTP transport
         run: >-
           dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~SkillPublicationPanelTests|FullyQualifiedName~SkillLifecycleClientTests|FullyQualifiedName~JobsReindexScopeTests|FullyQualifiedName~OperationsAssessmentPanelTests|FullyQualifiedName~DashboardBrowserUiTests.Skills_Should_Publish_|FullyQualifiedName~DashboardBrowserUiTests.Table_Frames_Should_Not_Create_Nested_Vertical_Scrollbars_Or_Overflow_Panels|FullyQualifiedName~RetentionGovernedActionsTests|FullyQualifiedName~RetentionMemoryDeepLinkTests|FullyQualifiedName~AccountExportIdentityTests'
+          --filter 'FullyQualifiedName~WorkItemEditorPanelTests|FullyQualifiedName~WorkItemEditDraftStateTests|FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~DashboardBrowserUiTests.Project_Work_Item_|FullyQualifiedName~DashboardBrowserUiTests.File_Security_Findings_|FullyQualifiedName~DashboardBrowserUiTests.File_Quarantine_'
           --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
       - name: Verify affected server contracts
         run: >-
           dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~SkillsAndAgentExecutionReadEndpointTests|FullyQualifiedName~DashboardOperationsStorageEndpointTests'
+          --filter 'FullyQualifiedName~ProjectWorkItemEditingEndpointTests|FullyQualifiedName~ManagedFileReadEndpointTests'
           --logger 'trx;LogFileName=api-contract.trx' --results-directory test-results
       - name: Confirm no cases skipped and verify full formatting
         run: |
@@ -47,13 +47,10 @@ jobs:
           dashboard = passed('test-results/dashboard.trx')
           api = passed('test-results/api-contract.trx')
           required = {
-              'Initial_form_cannot_submit_approval_evidence_entered_after_that_render': 1,
-              'Retired_retry_and_recheck_forms_cannot_recheck_the_accepted_publication': 1,
-              'Skills_Should_Publish_Ordinary_And_Explicitly_Reviewed_Drafts_And_Clear_Evidence_On_Selection': 4,
-              'Jobs_only_publishes_the_latest_read': 3,
-              'Jobs_delayed_poll_does_not_replace_the_manual_read': 1,
-              'Jobs_reindex_refresh_supersedes_an_inflight_read': 1,
-              'Table_Frames_Should_Not_Create_Nested_Vertical_Scrollbars_Or_Overflow_Panels': 1,
+              'Conflict_keeps_form_and_original_version_until_the_rendered_comparison_is_explicitly_adopted': 2,
+              'Security_findings_panel_rejects_a_null_row_and_can_retry_the_same_version': 1,
+              'Project_Work_Item_Checklist_Can_Add_Rename_Reorder_And_Confirm_Removal': 1,
+              'File_Security_Findings_Should_Keep_Unavailable_Distinct_From_An_Empty_Page': 1,
           }
           for name, count in required.items():
               assert sum(name in row for row in dashboard) >= count, name
@@ -63,7 +60,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: skills-publish-jobs-read-linux
+          name: work-item-dlp-read-binding-linux
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
