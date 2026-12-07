@@ -16,8 +16,10 @@ namespace Memory.DashboardTests;
 
 public sealed class MemoryEditDraftStateTests
 {
-    [Fact]
-    public async Task Stale_edit_keeps_the_draft_and_requires_explicit_adoption_of_a_fresh_version()
+    [Theory]
+    [InlineData(5L)]
+    [InlineData(null)]
+    public async Task Stale_edit_keeps_the_draft_and_requires_explicit_adoption_of_a_fresh_version(long? currentVersion)
     {
         var original = Document();
         var latest = original with { Version = 5, Content = "changed elsewhere" };
@@ -27,17 +29,24 @@ public sealed class MemoryEditDraftStateTests
         state.Bind("subject", original);
         await state.OpenAsync();
         state.SetDraft(new(Title: "local draft"));
-        api.Apply = _ => throw new SafeEditConflictException(SafeEditConflictCodes.StaleReadVersion, 5);
+        api.Apply = _ => throw new SafeEditConflictException(SafeEditConflictCodes.StaleReadVersion, currentVersion);
         await state.ApplyAsync();
 
         state.Draft.Title.Should().Be("local draft");
         state.Base!.Version.Should().Be(4);
-        state.ServerVersion.Should().Be(5);
+        state.ServerVersion.Should().Be(currentVersion);
         state.CanApply.Should().BeFalse();
         api.Commands.Should().ContainSingle().Which.Should().Be(
             new MemoryEditCommand(original.ProjectId, original.Id, 4, "intent-1", new(Title: "local draft")));
         await state.ReloadForComparisonAsync(); // The actual GET still returned the stale version.
         state.Comparison.Should().BeNull();
+        state.AdoptComparison();
+        await state.ApplyAsync();
+        state.ConflictCode.Should().Be(SafeEditConflictCodes.StaleReadVersion);
+        state.Base.Should().Be(original);
+        state.Draft.Title.Should().Be("local draft");
+        api.Commands.Should().ContainSingle();
+
         api.Document = latest;
         await state.ReloadForComparisonAsync();
         state.Comparison.Should().Be(latest);
