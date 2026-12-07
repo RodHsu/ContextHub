@@ -37,8 +37,9 @@
             <button type="submit" class="ghost-button" disabled="@Busy" data-testid="review-canonical-tag-split">核對拆分影響</button>
         </form>
         <p role="status" aria-atomic="true" data-testid="canonical-tag-split-status">@_status</p>
-        @if (_review is { } review)
+        @if (_review is { } presented)
         {
+            var review = presented.Review;
             <dl id="@_reviewId" class="definition-grid" aria-label="拆分影響">
                 <div><dt>來源標籤與修訂</dt><dd>@TagName(_sourceEntry, review.SourceId, review.SourceRevision) · @review.SourceRevision</dd></div>
                 <div><dt>目標標籤與修訂</dt><dd>@TagName(_targetEntry, review.TargetId, review.TargetRevision) · @review.TargetRevision</dd></div>
@@ -48,12 +49,12 @@
             </dl>
             @if (_pending && _receipt is null)
             {
-                <button type="button" class="ghost-button" @onclick="ConfirmAsync" disabled="@Busy" data-testid="retry-canonical-tag-split">重試同一筆拆分確認</button>
+                <button type="button" class="ghost-button" @onclick="() => ConfirmAsync(presented, retry: true)" disabled="@Busy" data-testid="retry-canonical-tag-split">重試同一筆拆分確認</button>
             }
             else if (review.BlockingHistoricalBindings == 0 && _receipt is null)
             {
                 <p>確認後會搬移已審閱的綁定，來源標籤仍可使用。</p>
-                <button type="button" class="primary-button" @onclick="ConfirmAsync" disabled="@Busy" aria-describedby="@_reviewId" data-testid="confirm-canonical-tag-split">確認拆分</button>
+                <button type="button" class="primary-button" @onclick="() => ConfirmAsync(presented, retry: false)" disabled="@Busy" aria-describedby="@_reviewId" data-testid="confirm-canonical-tag-split">確認拆分</button>
             }
         }
         @if (_receipt is { } receipt)
@@ -88,9 +89,8 @@
     private string _status = string.Empty;
     private CanonicalTagRegistryEntry? _sourceEntry;
     private CanonicalTagRegistryEntry? _targetEntry;
-    private CanonicalTagSplitReview? _review;
+    private PresentedReview? _review;
     private CanonicalTagSplitConfirmationResult? _receipt;
-    private DashboardExportAccount? _reviewAccount;
     private CancellationTokenSource? _operation;
     private bool _pending;
     private bool _disposed;
@@ -229,8 +229,7 @@
         {
             if (_unsettled.TryGetValue(RecoveryKey(account, project, proposalId, targetId), out var unsettled))
             {
-                _review = unsettled;
-                _reviewAccount = account;
+                _review = new(unsettled, account, project);
                 _pending = true;
                 _status = "上一筆拆分尚未取得回執，可用原請求重試。";
                 return;
@@ -241,19 +240,20 @@
             if (!ValidReview(review, proposalId, targetId))
                 throw new InvalidDataException("The split review does not match the requested proposal and target.");
 
-            _review = review;
-            _reviewAccount = account;
+            _review = new(review, account, project);
             _status = review.BlockingHistoricalBindings > 0 ? "目標有歷史綁定，請選擇其他目標後重新核對。" : "已取得拆分影響，請確認後套用。";
         });
     }
 
-    private Task ConfirmAsync()
+    private Task ConfirmAsync(PresentedReview presented, bool retry)
     {
-        if (Busy || _review is not { BlockingHistoricalBindings: 0 } review || _receipt is not null) return Task.CompletedTask;
+        var review = presented.Review;
+        if (Busy || !ReferenceEquals(_review, presented) || _pending != retry ||
+            review.BlockingHistoricalBindings != 0 || _receipt is not null) return Task.CompletedTask;
 
         return RunAsync("正在核對並送出拆分確認…", async (account, project, token) =>
         {
-            if (account != _reviewAccount) throw new UnauthorizedAccessException();
+            if (account != presented.Account || !ProjectContext.Matches(project, presented.ProjectId)) throw new UnauthorizedAccessException();
             var key = RecoveryKey(account, project, review.ProposalId, review.TargetId);
             var isRetry = _unsettled.TryGetValue(key, out var stored);
             if (isRetry && stored != review)
@@ -317,7 +317,7 @@
         }
         catch (HttpRequestException exception) when (!operation.IsCancellationRequested && IsRejected(exception))
         {
-            if (_review is { } review && _reviewAccount is { } account &&
+            if (_review is { Review: var review, Account: var account } &&
                 _unsettled.ContainsKey(RecoveryKey(account, project, review.ProposalId, review.TargetId)))
             {
                 _status = "尚未取得拆分回執，請確認存取權限後用原請求重試。";
@@ -372,7 +372,6 @@
     private void ClearReview()
     {
         _review = null;
-        _reviewAccount = null;
         _receipt = null;
         _pending = false;
         _status = string.Empty;
@@ -405,4 +404,6 @@
         Authentication.AuthenticationStateChanged -= OnAuthenticationChanged;
         ResetScope();
     }
+
+    private sealed record PresentedReview(CanonicalTagSplitReview Review, DashboardExportAccount Account, string ProjectId);
 }

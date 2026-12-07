@@ -1917,11 +1917,14 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             account is null ? FailureStatus.None : FailureStatus.Direct);
     }
 
-    public async Task<MemoryDocument?> GetMemoryForEditAsync(string projectId, Guid memoryId, CancellationToken cancellationToken)
+    public async Task<MemoryDocument?> GetMemoryForEditAsync(string projectId, Guid memoryId, CancellationToken cancellationToken,
+        DashboardExportAccount? account = null)
     {
         if (string.IsNullOrWhiteSpace(projectId) || memoryId == Guid.Empty)
             throw new ArgumentException("An explicit memory edit target is required.");
-        using var response = await httpClient.GetAsync($"/api/memories/{memoryId:D}", cancellationToken);
+        using var message = new HttpRequestMessage(HttpMethod.Get, $"/api/memories/{memoryId:D}");
+        if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         var document = await response.Content.ReadFromJsonAsync<MemoryDocument>(cancellationToken: cancellationToken);
@@ -1929,12 +1932,18 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ? document : null;
     }
 
-    public async Task<MemoryEditReceipt> ApplyMemoryEditAsync(MemoryEditCommand command, CancellationToken cancellationToken)
+    public async Task<MemoryEditReceipt> ApplyMemoryEditAsync(MemoryEditCommand command, CancellationToken cancellationToken,
+        DashboardExportAccount? account = null)
     {
         var normalized = MemoryEditContract.Normalize(command);
         try
         {
-            using var response = await httpClient.PostAsJsonAsync($"/api/memories/{normalized.MemoryId:D}/edits", normalized, cancellationToken);
+            using var message = new HttpRequestMessage(HttpMethod.Post, $"/api/memories/{normalized.MemoryId:D}/edits")
+            {
+                Content = JsonContent.Create(normalized)
+            };
+            if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
+            using var response = await httpClient.SendAsync(message, cancellationToken);
             await EnsureMemoryEditResponseAsync(response, cancellationToken);
             return await response.Content.ReadFromJsonAsync<MemoryEditReceipt>(cancellationToken: cancellationToken)
                 ?? throw new InvalidDataException("The memory edit receipt is unavailable.");
@@ -1945,10 +1954,16 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         }
     }
 
-    public async Task<MemoryEditReceipt?> RecoverMemoryEditAsync(MemoryEditRecoveryRequest request, CancellationToken cancellationToken)
+    public async Task<MemoryEditReceipt?> RecoverMemoryEditAsync(MemoryEditRecoveryRequest request, CancellationToken cancellationToken,
+        DashboardExportAccount? account = null)
     {
         var normalized = MemoryEditContract.Normalize(request);
-        using var response = await httpClient.PostAsJsonAsync($"/api/memories/{normalized.MemoryId:D}/edits/receipt", normalized, cancellationToken);
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"/api/memories/{normalized.MemoryId:D}/edits/receipt")
+        {
+            Content = JsonContent.Create(normalized)
+        };
+        if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         await EnsureMemoryEditResponseAsync(response, cancellationToken);
         return await response.Content.ReadFromJsonAsync<MemoryEditReceipt>(cancellationToken: cancellationToken);

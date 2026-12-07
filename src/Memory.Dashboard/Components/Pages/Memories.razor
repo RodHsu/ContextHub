@@ -627,24 +627,35 @@
         _selected = null;
     }
 
-    private async Task RefreshEditedMemoryAsync(MemoryEditReceipt receipt)
+    private async Task RefreshEditedMemoryAsync((MemoryEditReceipt Receipt, string SubjectKey, DashboardExportAccount? Account) edit)
     {
-        if (!_loadedScope || _selected?.Document.Id != receipt.MemoryId ||
-            !ProjectContext.Matches(_selected.Document.ProjectId, receipt.ProjectId))
-            return;
-
+        var receipt = edit.Receipt;
         var selection = _selectionRequest;
+        bool IsCurrentSelection() => selection == _selectionRequest && _loadedScope &&
+            _selected?.Document.Id == receipt.MemoryId && ProjectContext.Matches(_selected.Document.ProjectId, receipt.ProjectId);
+
+        if (!IsCurrentSelection()) return;
         try
         {
-            var details = await ApiClient.GetMemoryDetailsAsync(receipt.MemoryId, CancellationToken.None);
-            if (selection == _selectionRequest && details?.Document.Id == receipt.MemoryId &&
-                details.Document.Version >= receipt.Version && ProjectContext.Matches(details.Document.ProjectId, receipt.ProjectId))
+            if (!await IsCurrentActorAsync() || !IsCurrentSelection()) return;
+            var details = edit.Account is { } account
+                ? await ApiClient.GetMemoryDetailsAsync(receipt.MemoryId, account, CancellationToken.None)
+                : await ApiClient.GetMemoryDetailsAsync(receipt.MemoryId, CancellationToken.None);
+            if (IsCurrentSelection() && details?.Document.Id == receipt.MemoryId && details.Document.Version >= receipt.Version &&
+                ProjectContext.Matches(details.Document.ProjectId, receipt.ProjectId) &&
+                await IsCurrentActorAsync() && IsCurrentSelection())
                 _selected = details;
         }
-        catch (Exception error) when (error is HttpRequestException or InvalidOperationException or
+        catch (Exception error) when (error is HttpRequestException or InvalidOperationException or UnauthorizedAccessException or
             System.Text.Json.JsonException or OperationCanceledException)
         {
             // Keep the receipt confirmation. Re-reading display details is independent of the edit.
+        }
+
+        async Task<bool> IsCurrentActorAsync()
+        {
+            var user = (await Authentication.GetAuthenticationStateAsync()).User;
+            return WorkItemEditorIdentity.SubjectKey(user) == edit.SubjectKey && DashboardProjectAccount.Read(user).Account == edit.Account;
         }
     }
 
