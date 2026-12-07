@@ -1711,6 +1711,71 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
                 WHERE tenant_id = {user.TenantId} AND resource_id = {supersededPair.InsightId}
                 """).SingleAsync(ct)).Should().Be(0, "the current decision must be verified before claiming or reading the Insight");
 
+            await AssertSourceChangesAfterPreparationAsync();
+
+            async Task AssertSourceChangesAfterPreparationAsync()
+            {
+                var pair = await AddDeferredPairAsync("source-changes-after-preparation");
+                var oldPlan = await knowledgeReview.ReviewAsync(
+                    ScheduledReviewRequest(projectId, $"before-handoff-{newRun}") with { ReadOnlyPlan = true }, ct);
+                await RecordReversibleDecisionAsync(services, oldPlan);
+                var older = await ReviewedAsync(reviewBinding, pair, oldPlan);
+                await dispatcher.StageReviewedBatchAsync([older], ct);
+
+                var startedAt = await ReadDatabaseTimeAsync();
+                var handoffWindow = new ScheduledGovernanceDispatchWindow(startedAt, startedAt.AddMinutes(2));
+                var preparedOlder = await dispatcher.TryPrepareAsync(older, handoffWindow, owner.WorkerId,
+                    (_, token) => RevalidateAsync(db, actor, older, token), ct);
+                preparedOlder.Should().NotBeNull();
+
+                var newVersion = older.Evidence.InsightUpdatedAt.AddMilliseconds(1);
+                (await nextDb.ConversationInsights.Where(row => row.Id == pair.InsightId)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.UpdatedAt, newVersion), ct)).Should().Be(1);
+                var newPlan = await nextServices.GetRequiredService<IKnowledgeReviewService>().ReviewAsync(
+                    ScheduledReviewRequest(projectId, $"after-handoff-{newRun}") with { ReadOnlyPlan = true }, ct);
+                await RecordReversibleDecisionAsync(nextServices, newPlan);
+                var newerRequest = ReviewRequest(newPlan);
+                var newer = await ReviewedAsync(nextBinding, pair, newPlan, newerRequest);
+                newer.Evidence.InsightUpdatedAt.Should().Be(newVersion);
+                await nextDispatcher.StageReviewedBatchAsync([newer], ct);
+                (await restartDispatcher.ReadPendingInsightsAsync(projectId, ct)).Where(item => item.InsightId == pair.InsightId)
+                    .Should().ContainSingle().Which.ReviewedUpdatedAt.Should().Be(newVersion);
+
+                var rejected = await dispatcher.CompleteAsync(preparedOlder!, ct);
+                rejected.Outcome.Should().Be(ConversationInsightSkipOutcome.EvidenceChanged);
+                rejected.Receipt.Should().BeNull();
+                (await restartDispatcher.FindReceiptAsync(older, owner.WorkerId, ct)).Should().BeNull();
+                var unchanged = await restartDb.ConversationInsights.AsNoTracking().SingleAsync(row => row.Id == pair.InsightId, ct);
+                unchanged.PromotionStatus.Should().Be(ConversationPromotionStatus.Deferred);
+                unchanged.UpdatedAt.Should().Be(newVersion);
+                (await restartDispatcher.ReadPendingInsightsAsync(projectId, ct)).Where(item => item.InsightId == pair.InsightId)
+                    .Should().ContainSingle().Which.ReviewedUpdatedAt.Should().Be(newVersion);
+                (await ReadSkipAuditsAsync()).Should().BeEmpty();
+
+                var newerItem = PlanItem(newPlan, pair.InsightId);
+                var applied = (await nextBatch.ExecuteAsync(newerRequest, [newerItem], handoffWindow, nextWorker, ct))
+                    .Should().ContainSingle().Which;
+                applied.Disposition.Should().Be(ScheduledGovernanceInsightBatchDisposition.Applied);
+                applied.Receipt.Should().NotBeNull();
+                var replayed = (await restartBatch.ExecuteAsync(newerRequest, [newerItem], handoffWindow, Guid.NewGuid(), ct))
+                    .Should().ContainSingle().Which;
+                replayed.Should().Be(new ScheduledGovernanceInsightBatchItem(
+                    newerItem.ItemKey, ScheduledGovernanceInsightBatchDisposition.Replayed, applied.Receipt));
+                (await restartDispatcher.FindReceiptAsync(older, owner.WorkerId, ct)).Should().BeNull();
+                (await restartDispatcher.ReadPendingInsightsAsync(projectId, ct)).Should().NotContain(item => item.InsightId == pair.InsightId);
+                var terminal = await restartDb.ConversationInsights.AsNoTracking().SingleAsync(row => row.Id == pair.InsightId, ct);
+                terminal.PromotionStatus.Should().Be(ConversationPromotionStatus.Skipped);
+                terminal.GovernanceRunId.Should().Be(newer.RunId);
+                using var audit = JsonDocument.Parse((await ReadSkipAuditsAsync()).Should().ContainSingle().Which);
+                audit.RootElement.GetProperty("governanceRunId").GetString().Should().Be(newer.RunId);
+
+                Task<List<string>> ReadSkipAuditsAsync() => restartDb.SecurityAuditEvents.AsNoTracking()
+                    .Where(row => row.TenantId == user.TenantId && row.ActorUserId == user.Id &&
+                        row.EventType == SecurityAuditEventType.ConversationInsightGovernanceUpdated && row.Outcome == "Skipped" &&
+                        row.DetailsJson.Contains(pair.InsightId.ToString("D")))
+                    .Select(row => row.DetailsJson).ToListAsync(ct);
+            }
+
             Task<DateTimeOffset> ReadDatabaseTimeAsync() =>
                 db.Database.SqlQueryRaw<DateTimeOffset>("SELECT clock_timestamp() AS \"Value\"").SingleAsync(ct);
 
