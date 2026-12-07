@@ -56,10 +56,11 @@ jobs:
               'Only_the_current_preview_confirmation_or_exact_retry_can_import_the_draft': 2,
               'Append_upload_requires_a_created_receipt_for_its_original_file': 2,
               'Skill_Import_Should_Require_A_New_Preview_After_An_Edit_And_Recover_The_Same_Draft': 2,
-              'File_Upload_Should_Recheck_An_Unconfirmed_Admission_With_The_Original_Request': 4,
+              'File_Upload_Should_Recheck_An_Unconfirmed_Admission_With_The_Original_Request': 3,
           }
           for name, count in required.items():
               assert sum(name in row for row in dashboard) >= count, name
+          assert any('Recheck_An_Unconfirmed_Admission' in row and 'appendVersion: True' in row for row in dashboard)
           print(f'Dashboard {len(dashboard)}, API {len(api)}, storage {len(storage)}')
           PY
           dotnet format ContextHub.slnx --verify-no-changes
