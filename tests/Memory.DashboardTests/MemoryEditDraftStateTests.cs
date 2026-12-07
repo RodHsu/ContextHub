@@ -1,9 +1,16 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
 using FluentAssertions;
 using Memory.Application;
+using Memory.Dashboard.Components.Shared;
 using Memory.Dashboard.Services;
 using Memory.Domain;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Memory.DashboardTests;
 
@@ -189,6 +196,102 @@ public sealed class MemoryEditDraftStateTests
         transport.Recovery.Should().Be(recovery);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Interactive_memory_editor_binds_review_apply_and_exact_recovery_without_ambient_http_context(bool switchAccountDuringRecovery)
+    {
+        var document = Document();
+        var tenant = Guid.NewGuid();
+        var actor = Guid.NewGuid();
+        var authentication = new EditorAuthentication(tenant, actor);
+        using var transport = new BoundEditTransport(document, tenant, actor);
+        using var handler = new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = transport };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://fixture.example.test") };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .AddSingleton<AuthenticationStateProvider>(authentication).BuildServiceProvider();
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var commits = new List<(MemoryEditReceipt Receipt, string SubjectKey, DashboardExportAccount? Account)>();
+        try
+        {
+            RenderFragment editor = builder =>
+            {
+                builder.OpenComponent<MemoryEditorPanel>(0);
+                builder.AddComponentParameter(1, nameof(MemoryEditorPanel.Document), document);
+                builder.AddComponentParameter(2, nameof(MemoryEditorPanel.Committed),
+                    EventCallback.Factory.Create<(MemoryEditReceipt Receipt, string SubjectKey, DashboardExportAccount? Account)>(this, commits.Add));
+                builder.CloseComponent();
+            };
+            var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(CascadingAuthenticationState.ChildContent)] = editor
+            });
+            await renderer.MountAsync<CascadingAuthenticationState>(parameters);
+            await renderer.ClickAsync("memory-edit-open");
+            transport.BoundRequests.Should().Equal(true);
+            await renderer.DispatchAsync(renderer.Find("memory-edit-title"), "oninput", new ChangeEventArgs { Value = "bound title" });
+            var form = renderer.Elements().Single(element => element.Tag == "form" && element.Events.ContainsKey("onsubmit"));
+            await renderer.DispatchAsync(form, "onsubmit", EventArgs.Empty);
+            var recovering = renderer.ClickAsync("memory-edit-recover");
+            await transport.RecoveryReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (switchAccountDuringRecovery) authentication.Actor = Guid.NewGuid();
+            transport.ReleaseRecovery.TrySetResult();
+            await recovering;
+
+            transport.BoundRequests.Should().Equal(true, true, true);
+            var command = transport.Commands.Should().ContainSingle().Which;
+            command.ExpectedVersion.Should().Be(document.Version);
+            command.Patch.Title.Should().Be("bound title");
+            transport.Recoveries.Should().ContainSingle().Which.Should().Be(new MemoryEditRecoveryRequest(
+                document.ProjectId, document.Id, command.RequestId, MemoryEditContract.Hash(command)));
+            if (switchAccountDuringRecovery)
+            {
+                commits.Should().BeEmpty();
+                renderer.Find("memory-edit-status").Text.Should().NotContain("已確認編輯回執");
+            }
+            else
+            {
+                var commit = commits.Should().ContainSingle().Which;
+                commit.Account!.UserId.Should().Be(actor);
+                commit.Account.TenantId.Should().Be(tenant);
+                commit.Receipt.RequestId.Should().Be(command.RequestId);
+                renderer.Find("memory-edit-status").Text.Should().Contain("已確認編輯回執");
+            }
+        }
+        finally
+        {
+            transport.ReleaseRecovery.TrySetResult();
+            await renderer.DisposeRendererAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Interactive_memory_editor_does_not_dispatch_an_edit_after_its_authentication_changes()
+    {
+        var document = Document();
+        var tenant = Guid.NewGuid();
+        var actor = Guid.NewGuid();
+        var authentication = new EditorAuthentication(tenant, actor);
+        using var transport = new BoundEditTransport(document, tenant, actor);
+        using var handler = new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = transport };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://fixture.example.test") };
+        using var state = new MemoryEditDraftState(new ContextHubApiClient(http), authentication: authentication);
+        var principal = (await authentication.GetAuthenticationStateAsync()).User;
+        state.Bind(WorkItemEditorIdentity.SubjectKey(principal), document, DashboardProjectAccount.Read(principal));
+        await state.OpenAsync();
+        state.SetDraft(new(Title: "draft"));
+        state.CanApply.Should().BeTrue();
+
+        authentication.Actor = Guid.NewGuid();
+        await state.ApplyAsync();
+
+        transport.BoundRequests.Should().Equal(true);
+        transport.Commands.Should().BeEmpty();
+        state.OutcomeUnknown.Should().BeFalse();
+        state.LastReceipt.Should().BeNull();
+    }
+
     private static MemoryDocument Document() => new(Guid.NewGuid(), "fixture", MemoryScope.Project, MemoryType.Fact,
         "original title", "original body", "original summary", "fixture", "fixture", ["tag"], 0.5m, 0.5m, 4,
         MemoryStatus.Active, "{}", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, "ContextHub");
@@ -197,6 +300,49 @@ public sealed class MemoryEditDraftStateTests
         => new(Guid.NewGuid(), command.ProjectId, command.MemoryId, command.RequestId, MemoryEditContract.Hash(command),
             MemoryEditContract.IntentHashVersion, command.ExpectedVersion, command.ExpectedVersion + 1,
             Guid.NewGuid(), DateTimeOffset.UnixEpoch);
+
+    private sealed class EditorAuthentication(Guid tenant, Guid actor) : AuthenticationStateProvider
+    {
+        public Guid Actor { get; set; } = actor;
+
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+            => Task.FromResult(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity(
+                [new("contexthub:tenant_id", tenant.ToString("D")), new("contexthub:user_id", Actor.ToString("D"))], "Test"))));
+    }
+
+    private sealed class BoundEditTransport(MemoryDocument document, Guid tenant, Guid actor) : HttpMessageHandler
+    {
+        public List<bool> BoundRequests { get; } = [];
+        public List<MemoryEditCommand> Commands { get; } = [];
+        public List<MemoryEditRecoveryRequest> Recoveries { get; } = [];
+        public TaskCompletionSource RecoveryReceived { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseRecovery { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private MemoryEditReceipt? _receipt;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var isBound = Matches("X-ContextHub-Act-As-TenantId", tenant) && Matches("X-ContextHub-Act-As-UserId", actor);
+            BoundRequests.Add(isBound);
+            if (!isBound) return new(HttpStatusCode.Forbidden);
+            if (request.Method == HttpMethod.Get)
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(document) };
+            if (request.RequestUri!.AbsolutePath.EndsWith("/edits/receipt", StringComparison.Ordinal))
+            {
+                var recovery = await request.Content!.ReadFromJsonAsync<MemoryEditRecoveryRequest>(cancellationToken);
+                Recoveries.Add(recovery!);
+                RecoveryReceived.TrySetResult();
+                await ReleaseRecovery.Task.WaitAsync(cancellationToken);
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(_receipt) };
+            }
+
+            var command = await request.Content!.ReadFromJsonAsync<MemoryEditCommand>(cancellationToken);
+            Commands.Add(command!);
+            _receipt = Receipt(command!);
+            return new(HttpStatusCode.ServiceUnavailable);
+
+            bool Matches(string header, Guid id) => request.Headers.TryGetValues(header, out var values) && values.Single() == id.ToString("D");
+        }
+    }
 
     private sealed class EditingApi : IMemoryEditingApi
     {
@@ -207,19 +353,22 @@ public sealed class MemoryEditDraftStateTests
         public List<MemoryEditCommand> Commands { get; } = [];
         public List<MemoryEditRecoveryRequest> Recoveries { get; } = [];
 
-        public Task<MemoryDocument?> GetMemoryForEditAsync(string projectId, Guid memoryId, CancellationToken cancellationToken)
+        public Task<MemoryDocument?> GetMemoryForEditAsync(string projectId, Guid memoryId, CancellationToken cancellationToken,
+            DashboardExportAccount? account = null)
         {
             ReadCount++;
             return Task.FromResult(Document);
         }
 
-        public Task<MemoryEditReceipt> ApplyMemoryEditAsync(MemoryEditCommand command, CancellationToken cancellationToken)
+        public Task<MemoryEditReceipt> ApplyMemoryEditAsync(MemoryEditCommand command, CancellationToken cancellationToken,
+            DashboardExportAccount? account = null)
         {
             Commands.Add(command);
             return Apply(command);
         }
 
-        public Task<MemoryEditReceipt?> RecoverMemoryEditAsync(MemoryEditRecoveryRequest request, CancellationToken cancellationToken)
+        public Task<MemoryEditReceipt?> RecoverMemoryEditAsync(MemoryEditRecoveryRequest request, CancellationToken cancellationToken,
+            DashboardExportAccount? account = null)
         {
             Recoveries.Add(request);
             return Recover(request);

@@ -1,5 +1,6 @@
 @implements IDisposable
 @inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
 
 @if (State.IsEditable)
 {
@@ -77,10 +78,10 @@
 @code {
     [CascadingParameter] private Task<AuthenticationState>? AuthenticationState { get; set; }
     [Parameter] public MemoryDocument? Document { get; set; }
-    [Parameter] public EventCallback<MemoryEditReceipt> Committed { get; set; }
+    [Parameter] public EventCallback<(MemoryEditReceipt Receipt, string SubjectKey, DashboardExportAccount? Account)> Committed { get; set; }
 
     private MemoryEditDraftState? _state;
-    private MemoryEditDraftState State => _state ??= new(ApiClient);
+    private MemoryEditDraftState State => _state ??= new(ApiClient, authentication: Authentication);
     private string _tagText = string.Empty;
     private long _parameterGeneration;
     private bool _disposed;
@@ -94,14 +95,23 @@
         AuthenticationState? resolved;
         try { resolved = authentication is null ? null : await authentication; }
         catch (Exception) { resolved = null; }
-        if (!_disposed && generation == _parameterGeneration)
-            Bind(WorkItemEditorIdentity.SubjectKey(resolved?.User), Document);
+        if (_disposed || generation != _parameterGeneration) return;
+
+        var subject = WorkItemEditorIdentity.SubjectKey(resolved?.User);
+        if (subject.Length == 0 || resolved is null)
+        {
+            Bind(string.Empty, null);
+            return;
+        }
+
+        try { Bind(subject, Document, DashboardProjectAccount.Read(resolved.User)); }
+        catch (UnauthorizedAccessException) { Bind(string.Empty, null); }
     }
 
-    private void Bind(string subject, MemoryDocument? document)
+    private void Bind(string subject, MemoryDocument? document, DashboardProjectAccount? account = null)
     {
         var previous = State.SelectionGeneration;
-        State.Bind(subject, document);
+        State.Bind(subject, document, account);
         if (previous != State.SelectionGeneration) _tagText = string.Empty;
     }
 
@@ -154,7 +164,8 @@
         if (Current(selection) && State.LastReceipt is { } receipt && receipt != previousReceipt)
         {
             _tagText = string.Empty;
-            await Committed.InvokeAsync(receipt);
+            var actor = State.Actor;
+            await Committed.InvokeAsync((receipt, actor.SubjectKey, actor.Account));
         }
     }
 

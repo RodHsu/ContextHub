@@ -1,10 +1,12 @@
 using System.Net;
 using Memory.Application;
 using Memory.Domain;
+using Microsoft.AspNetCore.Components.Authorization;
 
 namespace Memory.Dashboard.Services;
 
-internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? requestIdFactory = null) : IDisposable
+internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? requestIdFactory = null,
+    AuthenticationStateProvider? authentication = null) : IDisposable
 {
     private readonly Func<string> _requestId = requestIdFactory ?? (() => Guid.NewGuid().ToString("N"));
     private readonly Dictionary<SelectionKey, PendingEdit> _unresolved = [];
@@ -13,6 +15,7 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
     private PendingEdit? _pending;
     private MemoryEditCommand? _submission;
     private string _identity = string.Empty;
+    private DashboardProjectAccount? _account;
     private bool _disposed;
 
     public long SelectionGeneration { get; private set; }
@@ -20,6 +23,7 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
     public MemoryDocument? Comparison { get; private set; }
     public MemoryEditPatch Draft { get; private set; } = new();
     public MemoryEditReceipt? LastReceipt { get; private set; }
+    public (string SubjectKey, DashboardExportAccount? Account) Actor => (_identity, _account?.Account);
     public bool IsEditable => _selection is not null;
     public bool Busy => _request is not null;
     public bool OutcomeUnknown => _pending is not null && !Busy;
@@ -30,16 +34,18 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
     public long? ServerVersion { get; private set; }
     public string? Message { get; private set; }
 
-    public void Bind(string subjectKey, MemoryDocument? selected)
+    public void Bind(string subjectKey, MemoryDocument? selected, DashboardProjectAccount? account = null)
     {
         if (_disposed) return;
-        var eligible = subjectKey.Length > 0 && IsEditableDocument(selected) ? selected : null;
-        if (subjectKey == _identity && SameSelection(_selection, eligible)) return;
+        var eligible = subjectKey.Length > 0 && (authentication is null || account is not null) &&
+            IsEditableDocument(selected) ? selected : null;
+        if (subjectKey == _identity && account == _account && SameSelection(_selection, eligible)) return;
 
         SelectionGeneration++;
         CancelRequest();
-        if (subjectKey != _identity) _unresolved.Clear();
+        if (subjectKey != _identity || account != _account) _unresolved.Clear();
         _identity = subjectKey;
+        _account = account;
         _selection = eligible;
         ClearEditor();
         LastReceipt = null;
@@ -95,18 +101,19 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
         }
 
         var request = BeginRequest("正在儲存編輯。");
-        LastReceipt = null;
-        _pending = pending;
-        _unresolved[pending.Key] = pending;
         try
         {
-            var receipt = await api.ApplyMemoryEditAsync(command, request.Token);
-            if (Current(request)) ConfirmReceipt(receipt, pending);
+            if (!await CurrentActorAsync(request)) return;
+            LastReceipt = null;
+            _pending = pending;
+            _unresolved[pending.Key] = pending;
+            var receipt = await api.ApplyMemoryEditAsync(command, request.Token, _account?.Account);
+            if (await CurrentActorAsync(request)) ConfirmReceipt(receipt, pending);
         }
         catch (SafeEditConflictException error) when (error.Code is SafeEditConflictCodes.StaleReadVersion or
             SafeEditConflictCodes.MissingReadVersion or SafeEditConflictCodes.RequestIdentityMismatch)
         {
-            if (!Current(request)) return;
+            if (!await CurrentActorAsync(request)) return;
             Forget(pending);
             ConflictCode = error.Code;
             ServerVersion = error.Code == SafeEditConflictCodes.StaleReadVersion ? error.CurrentRevision : null;
@@ -114,19 +121,19 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
         }
         catch (NotSupportedException)
         {
-            if (!Current(request)) return;
+            if (!await CurrentActorAsync(request)) return;
             Forget(pending);
             Message = "此伺服器尚未提供版本化編輯。草稿已保留。";
         }
         catch (HttpRequestException error) when (DefiniteRejection(error.StatusCode))
         {
-            if (!Current(request)) return;
+            if (!await CurrentActorAsync(request)) return;
             Forget(pending);
             Message = "伺服器拒絕此編輯。請確認權限或欄位，草稿已保留。";
         }
         catch (Exception)
         {
-            if (Current(request)) Message = "儲存結果未知。請核對原請求的回執。";
+            if (await CurrentActorAsync(request)) Message = "儲存結果未知。請核對原請求的回執。";
         }
         finally { FinishRequest(request); }
     }
@@ -137,12 +144,13 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
         var request = BeginRequest("正在核對原請求的回執。");
         try
         {
-            var receipt = await api.RecoverMemoryEditAsync(pending.Recovery, request.Token);
-            if (Current(request)) ConfirmReceipt(receipt, pending);
+            if (!await CurrentActorAsync(request)) return;
+            var receipt = await api.RecoverMemoryEditAsync(pending.Recovery, request.Token, _account?.Account);
+            if (await CurrentActorAsync(request)) ConfirmReceipt(receipt, pending);
         }
         catch (Exception)
         {
-            if (Current(request)) Message = "無法核對原請求的回執。結果仍未知。";
+            if (await CurrentActorAsync(request)) Message = "無法核對原請求的回執。結果仍未知。";
         }
         finally { FinishRequest(request); }
     }
@@ -154,8 +162,9 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
         if (compare) Comparison = null;
         try
         {
-            var document = await api.GetMemoryForEditAsync(selected.ProjectId, selected.Id, request.Token);
-            if (!Current(request)) return;
+            if (!await CurrentActorAsync(request)) return;
+            var document = await api.GetMemoryForEditAsync(selected.ProjectId, selected.Id, request.Token, _account?.Account);
+            if (!await CurrentActorAsync(request)) return;
             if (!IsEditableDocument(document) || !SameSelection(document, selected) ||
                 (compare && (document!.Version < Base!.Version || document.Version < ServerVersion)))
             {
@@ -169,7 +178,7 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
         }
         catch (Exception)
         {
-            if (Current(request)) Message = "無法讀取可編輯的記憶。";
+            if (await CurrentActorAsync(request)) Message = "無法讀取可編輯的記憶。";
         }
         finally { FinishRequest(request); }
     }
@@ -226,6 +235,10 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
     }
 
     private bool Current(CancellationTokenSource request) => !_disposed && ReferenceEquals(_request, request);
+    private async Task<bool> CurrentActorAsync(CancellationTokenSource request)
+        => Current(request) && (authentication is null || (_account is { } account &&
+            await DashboardProjectAccount.TryReadAsync(authentication, request.Token) == account)) && Current(request);
+
     private void FinishRequest(CancellationTokenSource request)
     {
         if (!Current(request)) return;
@@ -266,6 +279,7 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
         _unresolved.Clear();
         _pending = null;
         _selection = null;
+        _account = null;
         LastReceipt = null;
     }
 
