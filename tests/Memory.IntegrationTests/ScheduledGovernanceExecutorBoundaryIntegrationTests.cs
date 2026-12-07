@@ -1716,6 +1716,7 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             async Task AssertSourceChangesAfterPreparationAsync()
             {
                 var pair = await AddDeferredPairAsync("source-changes-after-preparation");
+                var auditBinding = JsonSerializer.Serialize(new { insightId = pair.InsightId });
                 var oldPlan = await knowledgeReview.ReviewAsync(
                     ScheduledReviewRequest(projectId, $"before-handoff-{newRun}") with { ReadOnlyPlan = true }, ct);
                 await RecordReversibleDecisionAsync(services, oldPlan);
@@ -1772,7 +1773,7 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
                 Task<List<string>> ReadSkipAuditsAsync() => restartDb.SecurityAuditEvents.AsNoTracking()
                     .Where(row => row.TenantId == user.TenantId && row.ActorUserId == user.Id &&
                         row.EventType == SecurityAuditEventType.ConversationInsightGovernanceUpdated && row.Outcome == "Skipped" &&
-                        row.DetailsJson.Contains(pair.InsightId.ToString("D")))
+                        EF.Functions.JsonContains(row.DetailsJson, auditBinding))
                     .Select(row => row.DetailsJson).ToListAsync(ct);
             }
 
