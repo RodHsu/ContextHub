@@ -199,7 +199,7 @@ public sealed class PlatformProjectionSchedulerTests(ContainerTestEnvironment en
                 .Select(item => item.ProjectId).ToArrayAsync();
             dispatched.Should().BeEquivalentTo(projects.Select(item => item.ProjectId));
 
-            await RunScheduledPassAsync(sentinel.ProjectId, finished.RunId);
+            await RunScheduledPassAsync(sentinel.ProjectId, finished.Id);
             (await db.PlatformBackgroundRuns.AsNoTracking().CountAsync(item =>
                 item.TenantId == tenant && item.ProjectId == earlier.ProjectId && item.Status == PlatformBackgroundRunStatus.Completed))
                 .Should().Be(1);
