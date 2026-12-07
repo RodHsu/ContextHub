@@ -1815,25 +1815,42 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         paragraphs.Select(item => item.GetProperty("textAlign").GetString()).Should().OnlyContain(value => value == "center");
     }
 
-    [Fact]
-    public async Task Evaluation_Create_Suite_Form_Should_Render_Without_Horizontal_Overflow_On_Desktop()
+    [Theory]
+    [InlineData(1920, 1080, null, true)]
+    [InlineData(1920, 1080, 617, true)]
+    [InlineData(390, 844, null, false)]
+    public async Task Evaluation_Create_Suite_Form_Should_Adapt_Without_Horizontal_Overflow(
+        int width,
+        int height,
+        int? maxFormWidth,
+        bool expectSharedRow)
     {
         await _fixture.EnsureDashboardRunningAsync();
-        await using var context = await _fixture.CreateContextAsync(Viewports[0]);
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("evaluation", width, height));
         var page = await context.NewPageAsync();
 
         await LoginAndOpenAsync(page, "/evaluation?uiProfile=normal");
+        if (maxFormWidth is int formWidth)
+        {
+            // The Linux desktop pane left 617 CSS pixels for the form.
+            await page.Locator(".evaluation-create-stack").EvaluateAsync(
+                "(element, width) => element.style.maxInlineSize = width + 'px'", formWidth);
+        }
 
         var layoutJson = await page.EvaluateAsync<string>(
             @"() => {
-                const bounds = Array.from(document.querySelectorAll('.evaluation-form-grid > label'),
-                    item => item.getBoundingClientRect());
+                const form = document.querySelector('.evaluation-form-grid');
+                const fields = Array.from(form.querySelectorAll(':scope > label'));
+                const bounds = fields.map(field => field.getBoundingClientRect());
                 return JSON.stringify({
                     fieldCount: bounds.length,
                     fieldsShareRow: bounds.length > 0 &&
                         Math.max(...bounds.map(item => item.top)) < Math.min(...bounds.map(item => item.bottom)),
-                    formScrollWidth: document.querySelector('.evaluation-form-grid')?.scrollWidth ?? 0,
-                    formClientWidth: document.querySelector('.evaluation-form-grid')?.clientWidth ?? 0,
+                    fieldsFit: fields.every(field => field.scrollWidth <= field.clientWidth + 1),
+                    columns: getComputedStyle(form).gridTemplateColumns,
+                    fieldRows: bounds.map(item => item.top),
+                    formScrollWidth: form.scrollWidth,
+                    formClientWidth: form.clientWidth,
                     caseScrollWidth: document.querySelector('.evaluation-case-grid')?.scrollWidth ?? 0,
                     caseClientWidth: document.querySelector('.evaluation-case-grid')?.clientWidth ?? 0,
                     workspaceScrollWidth: document.querySelector('.evaluation-split-layout')?.scrollWidth ?? 0,
@@ -1843,7 +1860,12 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
 
         using var document = JsonDocument.Parse(layoutJson);
         document.RootElement.GetProperty("fieldCount").GetInt32().Should().Be(4);
-        document.RootElement.GetProperty("fieldsShareRow").GetBoolean().Should().BeTrue(layoutJson);
+        document.RootElement.GetProperty("fieldsShareRow").GetBoolean().Should().Be(expectSharedRow, layoutJson);
+        document.RootElement.GetProperty("fieldsFit").GetBoolean().Should().BeTrue(layoutJson);
+        if (maxFormWidth is int expectedWidth)
+        {
+            document.RootElement.GetProperty("formClientWidth").GetInt32().Should().Be(expectedWidth, layoutJson);
+        }
         document.RootElement.GetProperty("formScrollWidth").GetInt32().Should().BeLessThanOrEqualTo(document.RootElement.GetProperty("formClientWidth").GetInt32() + 1);
         document.RootElement.GetProperty("caseScrollWidth").GetInt32().Should().BeLessThanOrEqualTo(document.RootElement.GetProperty("caseClientWidth").GetInt32() + 1);
         document.RootElement.GetProperty("workspaceScrollWidth").GetInt32().Should().BeLessThanOrEqualTo(document.RootElement.GetProperty("workspaceClientWidth").GetInt32() + 1);
