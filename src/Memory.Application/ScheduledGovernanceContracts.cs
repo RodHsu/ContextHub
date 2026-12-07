@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Memory.Application;
 
 public enum ScheduledGovernanceDecision
@@ -182,66 +184,77 @@ public sealed record ScheduledGovernanceRunResult(
 
     // A1 requires these eleven Status enums first, then core receipt identity.
     // Runtime bool/reason/scope and compatibility maps remain available for Phase B.
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public bool? InitialReviewReceived => ScalarValue("initialReviewReceived");
     [System.Text.Json.Serialization.JsonPropertyOrder(-200)]
     public ScheduledGovernanceInvariantProofStatus InitialReviewReceivedStatus => ScalarProof("initialReviewReceived").Status;
     public string InitialReviewReceivedReason => ScalarProof("initialReviewReceived").Reason;
     public string InitialReviewReceivedScope => ScalarProof("initialReviewReceived").Scope;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public bool? CountInvariantSatisfied => ScalarValue("countInvariantSatisfied");
     [System.Text.Json.Serialization.JsonPropertyOrder(-199)]
     public ScheduledGovernanceInvariantProofStatus CountInvariantSatisfiedStatus => ScalarProof("countInvariantSatisfied").Status;
     public string CountInvariantSatisfiedReason => ScalarProof("countInvariantSatisfied").Reason;
     public string CountInvariantSatisfiedScope => ScalarProof("countInvariantSatisfied").Scope;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public bool? DecisionObeyed => ScalarValue("decisionObeyed");
     [System.Text.Json.Serialization.JsonPropertyOrder(-198)]
     public ScheduledGovernanceInvariantProofStatus DecisionObeyedStatus => ScalarProof("decisionObeyed").Status;
     public string DecisionObeyedReason => ScalarProof("decisionObeyed").Reason;
     public string DecisionObeyedScope => ScalarProof("decisionObeyed").Scope;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public bool? NoGeneralConnectorFallback => ScalarValue("noGeneralConnectorFallback");
     [System.Text.Json.Serialization.JsonPropertyOrder(-197)]
     public ScheduledGovernanceInvariantProofStatus NoGeneralConnectorFallbackStatus => ScalarProof("noGeneralConnectorFallback").Status;
     public string NoGeneralConnectorFallbackReason => ScalarProof("noGeneralConnectorFallback").Reason;
     public string NoGeneralConnectorFallbackScope => ScalarProof("noGeneralConnectorFallback").Scope;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public bool? NoUnauthorizedMutation => ScalarValue("noUnauthorizedMutation");
     [System.Text.Json.Serialization.JsonPropertyOrder(-196)]
     public ScheduledGovernanceInvariantProofStatus NoUnauthorizedMutationStatus => ScalarProof("noUnauthorizedMutation").Status;
     public string NoUnauthorizedMutationReason => ScalarProof("noUnauthorizedMutation").Reason;
     public string NoUnauthorizedMutationScope => ScalarProof("noUnauthorizedMutation").Scope;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public bool? NoDuplicateMutation => ScalarValue("noDuplicateMutation");
     [System.Text.Json.Serialization.JsonPropertyOrder(-195)]
     public ScheduledGovernanceInvariantProofStatus NoDuplicateMutationStatus => ScalarProof("noDuplicateMutation").Status;
     public string NoDuplicateMutationReason => ScalarProof("noDuplicateMutation").Reason;
     public string NoDuplicateMutationScope => ScalarProof("noDuplicateMutation").Scope;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public bool? DisplayNameUnchanged => ScalarValue("displayNameUnchangedByRun");
     [System.Text.Json.Serialization.JsonPropertyOrder(-194)]
     public ScheduledGovernanceInvariantProofStatus DisplayNameUnchangedStatus => ScalarProof("displayNameUnchangedByRun").Status;
     public string DisplayNameUnchangedReason => ScalarProof("displayNameUnchangedByRun").Reason;
     public string DisplayNameUnchangedScope => ScalarProof("displayNameUnchangedByRun").Scope;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public bool? BusinessWorkItemsUntouched => ScalarValue("businessWorkItemsUntouchedByRun");
     [System.Text.Json.Serialization.JsonPropertyOrder(-193)]
     public ScheduledGovernanceInvariantProofStatus BusinessWorkItemsUntouchedStatus => ScalarProof("businessWorkItemsUntouchedByRun").Status;
     public string BusinessWorkItemsUntouchedReason => ScalarProof("businessWorkItemsUntouchedByRun").Reason;
     public string BusinessWorkItemsUntouchedScope => ScalarProof("businessWorkItemsUntouchedByRun").Scope;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public bool? HostDispatchCompleted => ScalarValue("hostDispatchCompleted");
     [System.Text.Json.Serialization.JsonPropertyOrder(-192)]
     public ScheduledGovernanceInvariantProofStatus HostDispatchCompletedStatus => ScalarProof("hostDispatchCompleted").Status;
     public string HostDispatchCompletedReason => ScalarProof("hostDispatchCompleted").Reason;
     public string HostDispatchCompletedScope => ScalarProof("hostDispatchCompleted").Scope;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public bool? ImmutableSnapshotBound => ScalarValue("immutableSnapshotBound");
     [System.Text.Json.Serialization.JsonPropertyOrder(-191)]
     public ScheduledGovernanceInvariantProofStatus ImmutableSnapshotBoundStatus => ScalarProof("immutableSnapshotBound").Status;
     public string ImmutableSnapshotBoundReason => ScalarProof("immutableSnapshotBound").Reason;
     public string ImmutableSnapshotBoundScope => ScalarProof("immutableSnapshotBound").Scope;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public bool? FixedReversibleExecutorUsed => ScalarValue("fixedReversibleExecutorUsed");
     [System.Text.Json.Serialization.JsonPropertyOrder(-190)]
     public ScheduledGovernanceInvariantProofStatus FixedReversibleExecutorUsedStatus => ScalarProof("fixedReversibleExecutorUsed").Status;
