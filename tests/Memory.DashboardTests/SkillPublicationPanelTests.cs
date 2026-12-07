@@ -114,11 +114,13 @@ public sealed class SkillPublicationPanelTests
         await fixture.ChangeAsync("skill-publish-reference", "synthetic-original-reference");
         await fixture.ChangeAsync("skill-publish-reason", "synthetic original reason");
         await fixture.ChangeAsync("skill-publish-self-test-waiver", true);
+        var initialForm = fixture.Form;
         await fixture.ClickAsync("發布版本");
 
         fixture.PageText.Should().Contain(Unconfirmed).And.NotContain("synthetic private lost response");
         fixture.Requests.Should().ContainSingle().Which.Body.ApprovalEvidence!.SelfTestWaiverGranted.Should().BeTrue();
         fixture.Published.Should().BeEmpty();
+        await fixture.AssertInertAsync(initialForm);
 
         if (switchAccount)
             fixture.Authentication.ChangeAccount(notify: false);
@@ -135,6 +137,62 @@ public sealed class SkillPublicationPanelTests
             fixture.Requests[1].Should().Be(fixture.Requests[0]);
             fixture.Published.Should().BeEquivalentTo(new[] { fixture.ConfirmedVersion });
         }
+    }
+
+    [Fact]
+    public async Task Initial_form_cannot_submit_approval_evidence_entered_after_that_render()
+    {
+        await using var fixture = new Fixture();
+        await fixture.MountAsync();
+        await fixture.ChangeAsync("skill-publish-approved", true);
+        await fixture.ChangeAsync("skill-publish-reference", "earlier reference");
+        await fixture.ChangeAsync("skill-publish-reason", "earlier reason");
+        var previousForm = fixture.Form;
+
+        await fixture.ChangeAsync("skill-publish-reference", "current reference");
+        await fixture.ChangeAsync("skill-publish-reason", "current reason");
+        await fixture.ChangeAsync("skill-publish-canary", "current canary");
+        await fixture.ChangeAsync("skill-publish-self-test-waiver", true);
+        await fixture.AssertInertAsync(previousForm);
+
+        await fixture.ClickAsync("發布版本");
+        var submission = fixture.Requests.Should().ContainSingle().Which;
+        submission.Account.Should().Be(fixture.Authentication.Account);
+        submission.Body.SkillVersionId.Should().Be(fixture.Version.Id);
+        submission.Body.ExpectedContentHash.Should().Be(fixture.Version.ContentHash);
+        submission.Body.ApprovalEvidence.Should().Be(new SkillPublishApprovalEvidence("current reference", "current reason",
+            SelfTestWaiverGranted: true, CanaryReference: "current canary"));
+        fixture.Readbacks.Should().ContainSingle();
+        fixture.Published.Should().BeEquivalentTo(new[] { fixture.ConfirmedVersion });
+    }
+
+    [Fact]
+    public async Task Retired_retry_and_recheck_forms_cannot_recheck_the_accepted_publication()
+    {
+        await using var fixture = new Fixture();
+        fixture.Reply = (_, _) => fixture.Requests.Count == 1
+            ? Task.FromException<HttpResponseMessage>(new HttpRequestException("Synthetic first response lost."))
+            : Task.FromResult(Ok(fixture.ConfirmedVersion));
+        fixture.ReadbackReply = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        await fixture.MountAsync();
+        await fixture.ClickAsync("發布版本");
+        var retryForm = fixture.Form;
+        await fixture.ClickAsync("重試發布");
+        fixture.Requests.Should().HaveCount(2);
+        fixture.Requests[1].Should().Be(fixture.Requests[0]);
+        fixture.Readbacks.Should().ContainSingle();
+        await fixture.AssertInertAsync(retryForm);
+
+        var readbackForm = fixture.Form;
+        await fixture.ClickAsync("重新核對發布版本");
+        fixture.Readbacks.Should().HaveCount(2);
+        await fixture.AssertInertAsync(readbackForm);
+
+        fixture.ReadbackReply = (_, _) => Task.FromResult(Ok(fixture.ReadbackSkill(fixture.ConfirmedVersion)));
+        await fixture.ClickAsync("重新核對發布版本");
+        fixture.Requests.Should().HaveCount(2);
+        fixture.Readbacks.Should().HaveCount(3);
+        fixture.Published.Should().BeEquivalentTo(new[] { fixture.ConfirmedVersion });
     }
 
     [Theory]
@@ -226,6 +284,7 @@ public sealed class SkillPublicationPanelTests
             _ => Ok(fixture.ReadbackSkill(saved with { PublishedAt = saved.PublishedAt!.Value.AddSeconds(1) }))
         });
         await fixture.MountAsync();
+        var initialForm = fixture.Form;
         await fixture.ClickAsync("發布版本");
         fixture.Requests.Should().ContainSingle();
         fixture.Readbacks.Should().ContainSingle().Which.Should().Be(new ReadbackRequest(
@@ -234,6 +293,7 @@ public sealed class SkillPublicationPanelTests
         fixture.PageText.Should().Contain(ReadbackPending).And.NotContain("已確認發布版本")
             .And.NotContain("回執載有沙箱自我測試豁免");
         fixture.PageText.Should().NotContain("重試發布");
+        await fixture.AssertInertAsync(initialForm);
 
         fixture.ReadbackReply = (_, _) => Task.FromResult(Ok(fixture.ReadbackSkill(saved)));
         if (reopenPanel)
@@ -335,7 +395,7 @@ public sealed class SkillPublicationPanelTests
         private readonly ServiceProvider _services;
         private readonly HttpClient _http;
         public WorkItemEditorTestRenderer Renderer { get; }
-        public SkillCanonicalTagPanelTests.TagAuthenticationState Authentication { get; } = new();
+        public CountingAuthenticationState Authentication { get; } = new();
         public List<Submission> Requests { get; } = [];
         public List<ReadbackRequest> Readbacks { get; } = [];
         public List<SkillPublishPanel.AcceptedPublication> Accepted { get; } = [];
@@ -358,6 +418,7 @@ public sealed class SkillPublicationPanelTests
                 [], [version], DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, null);
 
         public string PageText => string.Join(" ", Renderer.Elements().Select(element => element.Text));
+        public WorkItemEditorElement Form => Renderer.Elements().Single(element => element.Tag == "form" && element.Events.ContainsKey("onsubmit"));
 
         public Fixture()
         {
@@ -395,8 +456,21 @@ public sealed class SkillPublicationPanelTests
         {
             var button = Renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text);
             button.Disabled.Should().BeFalse();
-            var form = Renderer.Elements().Single(element => element.Tag == "form" && element.Events.ContainsKey("onsubmit"));
-            return Renderer.DispatchAsync(form, "onsubmit", EventArgs.Empty);
+            return Renderer.DispatchAsync(Form, "onsubmit", EventArgs.Empty);
+        }
+
+        public async Task AssertInertAsync(WorkItemEditorElement form)
+        {
+            var calls = (Authentication.Reads, Requests.Count, Readbacks.Count);
+            // Invoke the captured rendered closure even if the renderer retired its event ID.
+            await Renderer.Dispatcher.InvokeAsync(() => form.Attribute("onsubmit") switch
+            {
+                EventCallback<EventArgs> typed => typed.InvokeAsync(EventArgs.Empty),
+                EventCallback callback => callback.InvokeAsync(EventArgs.Empty),
+                MulticastDelegate callback => new EventCallbackWorkItem(callback).InvokeAsync(EventArgs.Empty),
+                _ => throw new InvalidOperationException("Expected a captured rendered callback.")
+            });
+            (Authentication.Reads, Requests.Count, Readbacks.Count).Should().Be(calls);
         }
 
         public Task ChangeAsync(string fieldId, object value)
@@ -411,6 +485,25 @@ public sealed class SkillPublicationPanelTests
             await Renderer.DisposeRendererAsync();
             await _services.DisposeAsync();
             _http.Dispose();
+        }
+    }
+
+    private sealed class CountingAuthenticationState : AuthenticationStateProvider
+    {
+        private readonly SkillCanonicalTagPanelTests.TagAuthenticationState _inner = new();
+        public DashboardExportAccount Account => _inner.Account;
+        public int Reads { get; private set; }
+
+        public void ChangeAccount(bool notify = true)
+        {
+            _inner.ChangeAccount(notify: false);
+            if (notify) NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+        }
+
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+        {
+            Reads++;
+            return _inner.GetAuthenticationStateAsync();
         }
     }
 }
