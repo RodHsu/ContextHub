@@ -1684,6 +1684,33 @@ public sealed class ScheduledGovernanceExecutorBoundaryIntegrationTests(Containe
             (await nextBatch.ExecuteAsync(manualRequest, [replacedEvidence], nextWindow, nextWorker, ct))
                 .Should().ContainSingle().Which.Disposition.Should().Be(ScheduledGovernanceInsightBatchDisposition.Pending);
 
+            var supersededPair = await AddDeferredPairAsync("superseded-decision");
+            var supersededRun = $"superseded-{newRun}";
+            var supersededPlan = await knowledgeReview.ReviewAsync(
+                ScheduledReviewRequest(projectId, supersededRun) with { ReadOnlyPlan = true }, ct);
+            await RecordReversibleDecisionAsync(services, supersededPlan);
+            var superseded = await ReviewedAsync(reviewBinding, supersededPair, supersededPlan);
+            await dispatcher.StageReviewedBatchAsync([superseded], ct);
+
+            var nextReceipts = nextServices.GetRequiredService<IGovernanceRunReceiptService>();
+            await using (await nextReceipts.AcquireRunLockAsync(supersededRun, ct))
+            {
+                await nextReceipts.RecordReviewStartedAsync(supersededRun, DateTimeOffset.UtcNow,
+                    CurrentScheduledReceiptIdentity(), ct, isReReview: true);
+            }
+
+            var latest = await ReadDatabaseTimeAsync();
+            var supersededWindow = new ScheduledGovernanceDispatchWindow(latest, latest.AddMinutes(2));
+            var dispatchSuperseded = () => dispatcher.TryPrepareAsync(superseded, supersededWindow,
+                owner.WorkerId, UnexpectedRead, ct);
+            (await dispatchSuperseded.Should().ThrowAsync<GovernanceBatchException>())
+                .Which.Code.Should().Be(GovernanceBatchErrorCode.ReReviewRequired);
+            (await db.Database.SqlQuery<long>($"""
+                SELECT COUNT(*) AS "Value"
+                FROM authority.scheduled_governance_resource_claims
+                WHERE tenant_id = {user.TenantId} AND resource_id = {supersededPair.InsightId}
+                """).SingleAsync(ct)).Should().Be(0, "the current decision must be verified before claiming or reading the Insight");
+
             Task<DateTimeOffset> ReadDatabaseTimeAsync() =>
                 db.Database.SqlQueryRaw<DateTimeOffset>("SELECT clock_timestamp() AS \"Value\"").SingleAsync(ct);
 

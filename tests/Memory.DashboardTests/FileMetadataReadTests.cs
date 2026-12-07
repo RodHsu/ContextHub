@@ -1381,17 +1381,22 @@ public sealed class FileMetadataReadTests
     }
 
     [Theory]
-    [InlineData("p", true)]
-    [InlineData("P", true)]
-    [InlineData("other", false)]
-    [InlineData("", false)]
-    [InlineData(" ", false)]
-    public async Task Download_form_requires_rights_from_the_current_project_and_keeps_pinned_metadata(
-        string returnedProject, bool showDownload)
+    [InlineData("p", null, true)]
+    [InlineData("P", null, true)]
+    [InlineData("other", null, false)]
+    [InlineData("", null, false)]
+    [InlineData(" ", null, false)]
+    [InlineData("p", "2a31dba5-6096-4780-82bd-fcf7a56a7861", false)]
+    [InlineData("p", "", false)]
+    [InlineData("p", "synthetic reader", false)]
+    public async Task Download_form_requires_rights_from_the_current_project_and_account_and_keeps_pinned_metadata(
+        string returnedProject, string? returnedPrincipal, bool showDownload)
     {
         var file = File();
         var pin = file with { FileVersionId = Guid.NewGuid(), VersionNumber = 1 };
         var rightsProject = file.ProjectId;
+        var authentication = new TestFileAuthenticationState();
+        var rightsPrincipal = authentication.UserId.ToString("D");
         var api = Api((method, _) => method switch
         {
             nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false)),
@@ -1399,11 +1404,11 @@ public sealed class FileMetadataReadTests
             nameof(IContextHubApiClient.GetManagedFileVersionAsync) => Task.FromResult<ManagedFileInventoryResult?>(pin),
             nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([pin], 25, 0, false)),
             nameof(IContextHubApiClient.GetEffectiveRightsAsync) => Task.FromResult(new EffectiveRightsResult(
-                rightsProject, "synthetic reader", new(1, 1, 1, 1), [new("download", true, "fixture", [], "Synthetic download decision")])),
+                rightsProject, rightsPrincipal, new(1, 1, 1, 1), [new("download", true, "fixture", [], "Synthetic download decision")])),
             nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
             _ => null
         });
-        using var services = await CreatePageServicesAsync(api);
+        using var services = await CreatePageServicesAsync(api, authentication);
         var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         try
         {
@@ -1413,6 +1418,7 @@ public sealed class FileMetadataReadTests
             renderer.Elements().Should().ContainSingle(element => Equals(element.Attribute("id"), "managed-file-download"));
 
             rightsProject = returnedProject;
+            rightsPrincipal = returnedPrincipal ?? rightsPrincipal;
             var pinButton = renderer.Elements().Single(element => element.Tag == "button" &&
                 element.Text.Contains(pin.FileVersionId.ToString("D"), StringComparison.Ordinal));
             await renderer.DispatchAsync(pinButton, "onclick", new MouseEventArgs());

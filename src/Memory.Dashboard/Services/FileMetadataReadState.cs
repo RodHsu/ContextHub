@@ -501,7 +501,9 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
             Version = version;
             Versions = MatchesVersionPage(versions, project, file.FileId, versionsOffset) ? versions : null;
             VersionsOffset = Versions?.Offset ?? 0;
-            Rights = ProjectContext.Matches(rights?.ProjectId, project) ? rights : null;
+            Rights = rights is not null && ProjectContext.Matches(rights.ProjectId, project) &&
+                (account is null || (Guid.TryParse(rights.PrincipalId, out var principal) && principal == account.UserId))
+                ? rights : null;
             ReleaseRequirement = requirement;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }

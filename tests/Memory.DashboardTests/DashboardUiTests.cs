@@ -1531,9 +1531,12 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
                     ? "Explicit deny keeps secret material non-observable."
                     : "The current project policy grants this right.")).ToArray()));
 
-    public Task<EffectiveRightsResult> GetEffectiveRightsAsync(string projectId, IReadOnlyList<string> rights, string? resourceType, string? resourceId,
+    public async Task<EffectiveRightsResult> GetEffectiveRightsAsync(string projectId, IReadOnlyList<string> rights, string? resourceType, string? resourceId,
         DashboardExportAccount account, CancellationToken cancellationToken)
-        => GetEffectiveRightsAsync(projectId, rights, resourceType, resourceId, cancellationToken);
+    {
+        var result = await GetEffectiveRightsAsync(projectId, rights, resourceType, resourceId, cancellationToken);
+        return result with { PrincipalId = account.UserId.ToString("D") };
+    }
 
     public Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(
         StepUpOperationClass operation,
