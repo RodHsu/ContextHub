@@ -1095,6 +1095,89 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
         }
     }
 
+    [DockerRequiredFact]
+    public async Task WebAuthn_removal_consumes_the_callers_http_ceremony_proof_once_and_audits_the_factor()
+    {
+        const string purpose = "mfa:webauthn:remove";
+        const string resourceType = "WebAuthnCredential";
+        const string reason = "Retiring this passkey";
+        var clock = new MutableClock(DateTimeOffset.UtcNow);
+        using var factory = CreatePersonalUpgradeFactory(clock);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        var owner = await CreateDashboardMemberAsync(services, password);
+        var otherUser = await CreateDashboardMemberAsync(services, password);
+        using var dashboard = CreateBoundClient(factory, owner, Guid.NewGuid());
+        using var otherDashboard = CreateBoundClient(factory, otherUser, Guid.NewGuid());
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var credential = new WebAuthnCredential
+        {
+            TenantId = owner.TenantId,
+            ActorUserId = owner.Id,
+            UserHandle = owner.Id.ToByteArray(),
+            CredentialId = RandomNumberGenerator.GetBytes(32),
+            PublicKey = new CredentialPublicKey(key, COSE.Algorithm.ES256).GetBytes(),
+            Kind = WebAuthnCredentialKind.Passkey,
+            UserVerificationRequired = true,
+            IsBackupEligible = true,
+            CreatedAt = clock.UtcNow
+        };
+        db.WebAuthnCredentials.Add(credential);
+        await db.SaveChangesAsync();
+        var originalRevision = credential.Revision;
+        var resourceId = credential.Id.ToString("D");
+        var path = $"/api/step-up/webauthn/{resourceId}/remove";
+        var storedCredential = db.WebAuthnCredentials.AsNoTracking().Where(item => item.Id == credential.Id);
+        var removalEvents = db.MfaSecurityEvents.AsNoTracking()
+            .Where(item => item.FactorId == credential.Id && item.Action == MfaSecurityAction.FactorRemoved);
+
+        using var optionsResponse = await dashboard.PostAsJsonAsync("/api/step-up/webauthn/authentication/options",
+            new { Purpose = purpose, ResourceType = resourceType, ResourceId = resourceId });
+        optionsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        using var options = JsonDocument.Parse(await optionsResponse.Content.ReadAsStringAsync());
+        var ceremonyId = options.RootElement.GetProperty("ceremonyId").GetGuid();
+        using var signed = JsonDocument.Parse(BuildSignedAssertionJson(options.RootElement.GetProperty("options").GetRawText(), key, credential, 1));
+        using var completion = await dashboard.PostAsJsonAsync("/api/step-up/webauthn/authentication/complete",
+            new { CeremonyId = ceremonyId, Credential = signed.RootElement, MaxUses = 1 });
+        completion.StatusCode.Should().Be(HttpStatusCode.OK);
+        var assertion = (await completion.Content.ReadFromJsonAsync<StepUpAssertionResult>())!;
+        assertion.AssuranceLevel.Should().Be(AssuranceLevel.Aal3);
+        assertion.Purpose.Should().Be(purpose);
+        assertion.ResourceType.Should().Be(resourceType);
+        assertion.ResourceId.Should().Be(resourceId);
+
+        var removal = new { StepUp = new StepUpProof(assertion.AssertionId, assertion.Nonce, assertion.Revision), Reason = reason };
+        var denied = new FactorMutationResult(false, StepUpRequirementOutcome.RequiresExternalApproval, AssuranceLevel.Aal3, "ExternalRecoveryApprovalRequired");
+        using var foreign = await otherDashboard.PostAsJsonAsync(path, removal);
+        foreign.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await foreign.Content.ReadFromJsonAsync<FactorMutationResult>()).Should().Be(denied);
+        var stillActive = await storedCredential.SingleAsync();
+        stillActive.State.Should().Be(MfaFactorState.Active);
+        stillActive.Revision.Should().Be(originalRevision + 1);
+        (await removalEvents.AnyAsync()).Should().BeFalse();
+
+        using var completed = await dashboard.PostAsJsonAsync(path, removal);
+        completed.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await completed.Content.ReadFromJsonAsync<FactorMutationResult>()).Should().Be(
+            new FactorMutationResult(true, StepUpRequirementOutcome.Allowed, AssuranceLevel.Aal3, "FactorRemoved"));
+        using var replayed = await dashboard.PostAsJsonAsync(path, removal);
+        replayed.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await replayed.Content.ReadFromJsonAsync<FactorMutationResult>()).Should().Be(denied);
+
+        var removed = await storedCredential.SingleAsync();
+        removed.State.Should().Be(MfaFactorState.Removed);
+        removed.Revision.Should().Be(originalRevision + 2);
+        removed.RemovedAt.Should().NotBeNull();
+        var audit = await removalEvents.SingleAsync();
+        audit.TenantId.Should().Be(owner.TenantId);
+        audit.ActorUserId.Should().Be(owner.Id);
+        audit.Purpose.Should().Be(purpose);
+        audit.Succeeded.Should().BeTrue();
+        audit.ReasonCode.Should().Be(reason);
+    }
+
     private WebApplicationFactory<Program> CreatePersonalUpgradeFactory(MutableClock clock, Action<StepUpAuthenticationOptions>? configure = null)
         => environment.GetFactory().WithWebHostBuilder(builder =>
         {
