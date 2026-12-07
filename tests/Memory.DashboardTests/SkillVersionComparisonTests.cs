@@ -291,6 +291,43 @@ public sealed class SkillVersionComparisonTests
         transport.Requests[5].Body.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task Skills_displays_the_complete_selected_daily_trend_window()
+    {
+        var firstDay = new DateOnly(2026, 1, 1);
+        var days = Enumerable.Range(0, 90).Select(firstDay.AddDays).ToArray();
+        var trend = days.Select(day => new SkillTelemetryTrendPointResult(day, 0, 0, 0, 0, 0, 0)).ToArray();
+        var dates = days.Select(day => day.ToString()).ToArray();
+        var dateCells = dates.ToHashSet(StringComparer.Ordinal);
+        var requestedWindows = new List<int>();
+        var skill = Skill("Telemetry skill", "1.0.0");
+        await using var fixture = new Fixture([skill], (_, _, _, _) => throw new InvalidOperationException(), readTrend: (window, _, _) =>
+        {
+            requestedWindows.Add(window);
+            return Task.FromResult<IReadOnlyList<SkillTelemetryTrendPointResult>>(trend);
+        });
+
+        await fixture.OpenAsync(skill.Name);
+        VisibleDates().Should().Equal(dates.TakeLast(30));
+
+        await SelectWindowAsync(90);
+        VisibleDates().Should().HaveCount(90).And.Equal(dates);
+
+        await SelectWindowAsync(7);
+        VisibleDates().Should().Equal(dates.TakeLast(7));
+
+        await SelectWindowAsync(30);
+        VisibleDates().Should().Equal(dates.TakeLast(30));
+        requestedWindows.Should().Equal(90);
+
+        IEnumerable<string> VisibleDates()
+            => fixture.Renderer.Elements().Where(element => element.Tag == "td").Select(element => element.Text.Trim()).Where(dateCells.Contains);
+
+        Task SelectWindowAsync(int days)
+            => fixture.Renderer.DispatchAsync(fixture.Renderer.Elements().Single(element => element.Tag == "button" &&
+                string.Join(' ', element.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries)) == $"{days} 日"), "onclick", new MouseEventArgs());
+    }
+
     [Theory]
     [InlineData("analytics")]
     [InlineData("trend")]

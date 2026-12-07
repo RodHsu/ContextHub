@@ -37,7 +37,7 @@
             </tbody></table></div>
             <div class="panel-title">Daily telemetry trend</div>
             <div class="table-scroll"><table class="data-table"><thead><tr><th>Date</th><th>Impressions</th><th>Selected</th><th>Rejected</th><th>Invoked</th><th>Success</th><th>Failure</th></tr></thead><tbody>
-                @foreach (var point in _trend.TakeLast(Math.Min(_windowDays, 30))) { <tr><td>@point.Date</td><td>@point.SearchImpressionCount</td><td>@point.SelectedCount</td><td>@point.RejectedCount</td><td>@point.InvocationCount</td><td>@point.SuccessCount</td><td>@point.FailureCount</td></tr> }
+                @foreach (var point in _trend.TakeLast(_windowDays)) { <tr><td>@point.Date</td><td>@point.SearchImpressionCount</td><td>@point.SelectedCount</td><td>@point.RejectedCount</td><td>@point.InvocationCount</td><td>@point.SuccessCount</td><td>@point.FailureCount</td></tr> }
             </tbody></table></div>
         </section>
 
@@ -605,9 +605,8 @@
         _registryReadGeneration++;
         _skills = _skills.Select(item => item.Id == receipt.Skill.Id ? receipt.Skill : item).ToArray();
     }
-    private Task UpsertBindingAsync(SkillSummaryResult skill) => RunAsync(async (account, accountVersion) =>
+    private Task UpsertBindingAsync(SkillSummaryResult skill)
     {
-        if (_selectedSkillId != skill.Id) return;
         var scope = _bindingScope;
         var scopeValue = _bindingScopeValue;
         var projectScope = scope == SkillBindingScope.Project;
@@ -618,12 +617,16 @@
                 : string.Equals(binding.ScopeValue, matchingValue, StringComparison.Ordinal)));
         var request = new SkillBindingUpsertRequest(skill.Id, scope, scopeValue, _bindingMode,
             _bindingVersionConstraint, existing?.Revision, $"dashboard-binding-{Guid.NewGuid():N}");
-        if (account.Account is { } identity)
-            await ApiClient.UpsertSkillBindingAsync(request, identity, CancellationToken.None);
-        else
-            await ApiClient.UpsertSkillBindingAsync(request, CancellationToken.None);
-        if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadAsync();
-    });
+        return RunAsync(async (account, accountVersion) =>
+        {
+            if (_selectedSkillId != request.SkillId) return;
+            if (account.Account is { } identity)
+                await ApiClient.UpsertSkillBindingAsync(request, identity, CancellationToken.None);
+            else
+                await ApiClient.UpsertSkillBindingAsync(request, CancellationToken.None);
+            if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadAsync();
+        });
+    }
 
     private async Task ExportAsync(Guid versionId)
     {
@@ -719,18 +722,21 @@
         _versionDiff = null;
         _versionDiffError = string.Empty;
     }
-    private Task ObserveSourceAsync(SkillSummaryResult skill) => RunAsync(async (account, accountVersion) =>
+    private Task ObserveSourceAsync(SkillSummaryResult skill)
     {
-        if (_selectedSkillId != skill.Id) return;
         var source = skill.Versions.FirstOrDefault()?.SourceRef ?? "repository:skill";
         var request = new SkillSourceObservationRequest(skill.Id, source, _observedRevision, _observedHash,
             _sourceAvailable, _signatureVerified, false, "dashboard:manual-refresh", $"dashboard-source-{Guid.NewGuid():N}");
-        if (account.Account is { } identity)
-            await ApiClient.RecordSkillSourceObservationAsync(request, identity, CancellationToken.None);
-        else
-            await ApiClient.RecordSkillSourceObservationAsync(request, CancellationToken.None);
-        if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadSourceObservationsAsync(skill.Id);
-    });
+        return RunAsync(async (account, accountVersion) =>
+        {
+            if (_selectedSkillId != request.SkillId) return;
+            if (account.Account is { } identity)
+                await ApiClient.RecordSkillSourceObservationAsync(request, identity, CancellationToken.None);
+            else
+                await ApiClient.RecordSkillSourceObservationAsync(request, CancellationToken.None);
+            if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadSourceObservationsAsync(request.SkillId);
+        });
+    }
 
 
     private sealed record IndexSwitchPreview(DashboardExportAccount Account, SkillSearchGenerationResult? Current,
