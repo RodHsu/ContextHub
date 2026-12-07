@@ -222,6 +222,93 @@ public sealed class ProjectTreeAccountTests
             .Equal(oldUser, oldUser, authentication.Account.UserId.ToString("D"), authentication.Account.UserId.ToString("D"));
     }
 
+    [Fact]
+    public async Task Project_tree_keeps_current_rights_when_a_previous_projects_read_finishes_late()
+    {
+        const string firstProject = "Project/First";
+        const string secondProject = "Project/Second";
+        const string firstExplanation = "Rights for the previous project";
+        const string secondExplanation = "Rights for the selected project";
+        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState();
+        var account = authentication.Account;
+        var requested = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delayed = new TaskCompletionSource<EffectiveRightsResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rightsProjects = new List<string>();
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) =>
+                Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([Project(firstProject), Project(secondProject)]),
+            nameof(IContextHubApiClient.GetProjectChildrenAsync) =>
+                Task.FromResult(new ProjectHierarchyResult((string)args[0]!, [], DateTimeOffset.UnixEpoch)),
+            nameof(IContextHubApiClient.GetCurrentProjectRightsAsync) =>
+                ReadRights((string)args[0]!, (IReadOnlyList<string>)args[1]!, (DashboardExportAccount)args[2]!, (CancellationToken)args[3]!),
+            _ => throw new InvalidOperationException(method)
+        };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton(api)
+            .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<AuthenticationStateProvider>(authentication)
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<ProjectTree>();
+        await SelectProjectAsync(firstProject);
+        var firstRead = SubmitRightsAsync();
+        try
+        {
+            var token = await requested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            token.IsCancellationRequested.Should().BeFalse();
+            await SelectProjectAsync(secondProject);
+            token.IsCancellationRequested.Should().BeTrue();
+
+            await SubmitRightsAsync();
+            firstRead.IsCompleted.Should().BeFalse();
+            renderer.Elements().Should().Contain(element => element.Tag == "dd" && element.Text == secondExplanation);
+
+            delayed.SetResult(Rights(firstProject, firstExplanation));
+            await firstRead.WaitAsync(TimeSpan.FromSeconds(5));
+            renderer.Elements().Where(element => element.Tag == "dd").Select(element => element.Text)
+                .Should().ContainSingle(text => text == secondExplanation).And.NotContain(firstExplanation);
+            rightsProjects.Should().Equal(firstProject, secondProject);
+        }
+        finally
+        {
+            delayed.TrySetResult(null);
+            await firstRead.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Task SelectProjectAsync(string projectId) => renderer.DispatchAsync(renderer.Elements().Single(element =>
+            element.Tag == "button" && element.Attribute("class") is string cssClass &&
+            cssClass.StartsWith("project-tree-row", StringComparison.Ordinal) &&
+            element.Text.Contains(projectId, StringComparison.Ordinal)), "onclick", new MouseEventArgs());
+
+        Task SubmitRightsAsync() => renderer.DispatchAsync(renderer.Elements().Single(element =>
+            element.Tag == "form" && (string?)element.Attribute("aria-label") == "查核目前專案權限"), "onsubmit", EventArgs.Empty);
+
+        static ProjectInformationListItem Project(string projectId)
+            => new(new(Guid.NewGuid(), projectId, projectId, string.Empty, DateTimeOffset.UnixEpoch), 0);
+
+        EffectiveRightsResult Rights(string projectId, string explanation)
+            => new(projectId, account.UserId.ToString("D"), new(2, 3, 4, 5),
+                [new("read", true, "Project", [], explanation)]);
+
+        Task<EffectiveRightsResult?> ReadRights(string projectId, IReadOnlyList<string> rights,
+            DashboardExportAccount caller, CancellationToken token)
+        {
+            caller.Should().Be(account);
+            rights.Should().Equal("read");
+            rightsProjects.Add(projectId);
+            if (projectId == firstProject)
+            {
+                requested.SetResult(token);
+                // Let the old response complete even after the selected project's request was canceled.
+                return delayed.Task;
+            }
+            projectId.Should().Be(secondProject);
+            return Task.FromResult<EffectiveRightsResult?>(Rights(secondProject, secondExplanation));
+        }
+    }
+
     private static ClaimsPrincipal CreatePrincipal() => new(new ClaimsIdentity(
     [
         new("contexthub:tenant_id", Guid.NewGuid().ToString("D")),
