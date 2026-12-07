@@ -11,6 +11,7 @@ using Memory.Dashboard.Components.Pages;
 using Memory.Dashboard.Components.Shared;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -1379,6 +1380,64 @@ public sealed class FileMetadataReadTests
         html.Should().NotContain("pre-signed").And.NotContain("s3://");
     }
 
+    [Theory]
+    [InlineData("p", true)]
+    [InlineData("P", true)]
+    [InlineData("other", false)]
+    [InlineData("", false)]
+    [InlineData(" ", false)]
+    public async Task Download_form_requires_rights_from_the_current_project_and_keeps_pinned_metadata(
+        string returnedProject, bool showDownload)
+    {
+        var file = File();
+        var pin = file with { FileVersionId = Guid.NewGuid(), VersionNumber = 1 };
+        var rightsProject = file.ProjectId;
+        var api = Api((method, _) => method switch
+        {
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false)),
+            nameof(IContextHubApiClient.GetManagedFileMetadataAsync) => Task.FromResult<ManagedFileInventoryResult?>(file),
+            nameof(IContextHubApiClient.GetManagedFileVersionAsync) => Task.FromResult<ManagedFileInventoryResult?>(pin),
+            nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([pin], 25, 0, false)),
+            nameof(IContextHubApiClient.GetEffectiveRightsAsync) => Task.FromResult(new EffectiveRightsResult(
+                rightsProject, "synthetic reader", new(1, 1, 1, 1), [new("download", true, "fixture", [], "Synthetic download decision")])),
+            nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
+            _ => null
+        });
+        using var services = await CreatePageServicesAsync(api);
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            await renderer.MountAsync<Files>();
+            var fileButton = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == file.FileName);
+            await renderer.DispatchAsync(fileButton, "onclick", new MouseEventArgs());
+            renderer.Elements().Should().ContainSingle(element => Equals(element.Attribute("id"), "managed-file-download"));
+
+            rightsProject = returnedProject;
+            var pinButton = renderer.Elements().Single(element => element.Tag == "button" &&
+                element.Text.Contains(pin.FileVersionId.ToString("D"), StringComparison.Ordinal));
+            await renderer.DispatchAsync(pinButton, "onclick", new MouseEventArgs());
+
+            var elements = renderer.Elements();
+            elements.Should().Contain(element => element.Tag == "dd" && element.Text.Trim() == pin.FileVersionId.ToString("D"));
+            elements.Should().Contain(element => element.Tag == "dd" && element.Text.Contains("固定版本"));
+            var form = elements.SingleOrDefault(element => Equals(element.Attribute("id"), "managed-file-download"));
+            if (showDownload)
+            {
+                form.Should().NotBeNull();
+                form!.Attribute("action").Should().Be($"/files/{file.FileId:D}/versions/{pin.FileVersionId:D}/download");
+            }
+            else
+            {
+                form.Should().BeNull();
+                elements.Should().Contain(element => element.Tag == "p" && element.Text.Contains("有效權限資料未知"));
+            }
+        }
+        finally
+        {
+            await renderer.DisposeRendererAsync();
+        }
+    }
+
     [Fact]
     public async Task Page_summary_follows_search_and_pagination_while_project_summary_keeps_its_scope()
     {
@@ -1971,9 +2030,15 @@ public sealed class FileMetadataReadTests
         snapshot = snapshot with { Behavior = snapshot.Behavior with { DefaultProjectId = "p" } };
         return new ServiceCollection().AddLogging().AddSingleton(api)
             .AddSingleton<AuthenticationStateProvider>(authentication ?? new TestFileAuthenticationState())
+            .AddSingleton<AntiforgeryStateProvider, TestFileAntiforgeryStateProvider>()
             .AddSingleton<NavigationManager>(new TestNavigationManager())
             .AddSingleton<IJSRuntime, TestFilePageJavaScript>()
             .AddSingleton<IDashboardRuntimeSettingsAccessor>(new TestRuntimeSettings(snapshot)).BuildServiceProvider();
+    }
+
+    private sealed class TestFileAntiforgeryStateProvider : AntiforgeryStateProvider
+    {
+        public override AntiforgeryRequestToken? GetAntiforgeryToken() => null;
     }
 
     private sealed class TestFilePageJavaScript : IJSRuntime, IJSObjectReference, IDisposable
