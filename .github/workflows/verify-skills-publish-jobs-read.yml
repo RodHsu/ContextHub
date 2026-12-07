@@ -1,7 +1,7 @@
-name: Verify file history actions and governance version handoff
+name: Verify Skills publication and Jobs response ordering
 on:
   push:
-    branches: [dev-verify-file-history-governance-version-20261208]
+    branches: [dev-verify-skills-publish-jobs-read-20261208]
 permissions:
   contents: read
 jobs:
@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: d8f61e3611c9aaf5fc007d04374cfbf9e6f28d87
+          ref: 343be0e0b4008c1d0d5562654ee8081927218644
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact source and browser runtime
         run: |
-          test "$(git rev-parse HEAD)" = d8f61e3611c9aaf5fc007d04374cfbf9e6f28d87
-          test "$(git rev-parse 'HEAD^{tree}')" = abdd2ff37d58160d437575e00328076a2b486383
+          test "$(git rev-parse HEAD)" = 343be0e0b4008c1d0d5562654ee8081927218644
+          test "$(git rev-parse 'HEAD^{tree}')" = 3eb319e547931bd9bda427c91441b3ec08702b2a
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -29,18 +29,13 @@ jobs:
       - name: Verify affected Dashboard components and HTTP transport
         run: >-
           dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~AccountExportIdentityTests|FullyQualifiedName~DashboardBrowserUiTests.File_Download_Should_Save_The_Selected_Historical_Version|FullyQualifiedName~DashboardBrowserUiTests.File_Name_Search'
+          --filter 'FullyQualifiedName~SkillPublicationPanelTests|FullyQualifiedName~SkillLifecycleClientTests|FullyQualifiedName~JobsReindexScopeTests|FullyQualifiedName~OperationsAssessmentPanelTests|FullyQualifiedName~DashboardBrowserUiTests.Skills_Should_Publish_|FullyQualifiedName~DashboardBrowserUiTests.Table_Frames_Should_Not_Create_Nested_Vertical_Scrollbars_Or_Overflow_Panels|FullyQualifiedName~RetentionGovernedActionsTests|FullyQualifiedName~RetentionMemoryDeepLinkTests|FullyQualifiedName~AccountExportIdentityTests'
           --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
       - name: Verify affected server contracts
         run: >-
           dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~ManagedFileReadEndpointTests|FullyQualifiedName~ManagedFileDownloadEndpointTests'
+          --filter 'FullyQualifiedName~SkillsAndAgentExecutionReadEndpointTests|FullyQualifiedName~DashboardOperationsStorageEndpointTests'
           --logger 'trx;LogFileName=api-contract.trx' --results-directory test-results
-      - name: Verify scheduled-governance version handoff in PostgreSQL
-        run: >-
-          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~ScheduledGovernanceExecutorBoundaryIntegrationTests|FullyQualifiedName~ScheduledGovernanceResourceClaimTests'
-          --logger 'trx;LogFileName=governance-version.trx' --results-directory test-results
       - name: Confirm no cases skipped and verify full formatting
         run: |
           python3 - <<'PY'
@@ -51,21 +46,24 @@ jobs:
               return [r.get('testName', '') for r in rows]
           dashboard = passed('test-results/dashboard.trx')
           api = passed('test-results/api-contract.trx')
-          storage = passed('test-results/governance-version.trx')
           required = {
-              'Rendered_history_actions_use_only_the_current_file_page_and_exact_pin': 2,
-              'File_Download_Should_Save_The_Selected_Historical_Version': 1,
+              'Initial_form_cannot_submit_approval_evidence_entered_after_that_render': 1,
+              'Retired_retry_and_recheck_forms_cannot_recheck_the_accepted_publication': 1,
+              'Skills_Should_Publish_Ordinary_And_Explicitly_Reviewed_Drafts_And_Clear_Evidence_On_Selection': 4,
+              'Jobs_only_publishes_the_latest_read': 3,
+              'Jobs_delayed_poll_does_not_replace_the_manual_read': 1,
+              'Jobs_reindex_refresh_supersedes_an_inflight_read': 1,
+              'Table_Frames_Should_Not_Create_Nested_Vertical_Scrollbars_Or_Overflow_Panels': 1,
           }
           for name, count in required.items():
               assert sum(name in row for row in dashboard) >= count, name
-          assert any('Scheduled_deferred_insight_skips_only_the_evidence_bound_to_its_read_only_plan' in row and 'useResourceClaim: True' in row for row in storage)
-          print(f'Dashboard {len(dashboard)}, API {len(api)}, governance {len(storage)}')
+          print(f'Dashboard {len(dashboard)}, API {len(api)}')
           PY
           dotnet format ContextHub.slnx --verify-no-changes
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: file-history-governance-version-linux
+          name: skills-publish-jobs-read-linux
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
