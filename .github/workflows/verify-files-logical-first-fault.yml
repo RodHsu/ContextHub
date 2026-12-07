@@ -20,6 +20,9 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = ce29323158eb059950f2640bef0cf5e6d87c20ad
           test "$(git rev-parse 'HEAD^{tree}')" = 3fd46690ec1a505ea631c481ccaa9467d1859be3
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          dotnet --version
           test "$(dotnet --version)" = 10.0.404
           docker info --format '{{.ServerVersion}}'
           dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter FullyQualifiedName~ManagedFileLogicalDownloadHttpTests --logger 'trx;LogFileName=logical-first-fault.trx' --results-directory test-results
