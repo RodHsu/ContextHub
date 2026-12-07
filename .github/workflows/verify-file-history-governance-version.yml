@@ -1,25 +1,25 @@
-name: Verify Operations and Skills after DEV integration
+name: Verify Operations projection and PostgreSQL pool disposal
 on:
   push:
     branches: [dev-verify-operations-projection-scope-cursor-20261208]
 permissions:
   contents: read
 jobs:
-  verify:
+  solution:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 4a3af54afab1d6a4ffc154c290982a6d890c28fd
+          ref: fb7d21f1150588af7c7dee4e0937908eac11ff53
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Confirm exact source, browser, and Docker prerequisites
+      - name: Confirm exact source and the test tools
         run: |
-          test "$(git rev-parse HEAD)" = 4a3af54afab1d6a4ffc154c290982a6d890c28fd
-          test "$(git rev-parse 'HEAD^{tree}')" = f04a042845a7f02289aa23db2877cb154a62880d
+          test "$(git rev-parse HEAD)" = fb7d21f1150588af7c7dee4e0937908eac11ff53
+          test "$(git rev-parse 'HEAD^{tree}')" = e522927c2ec8db77d3803ce31bfa60bbe5798e7a
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -27,31 +27,93 @@ jobs:
           browser=$(command -v google-chrome)
           "$browser" --version
           printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
-      - name: Run PostgreSQL projection and Skills browser regressions
+      - name: Install Chromium and Firefox for Dashboard regressions
         run: |
-          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --configuration Release --filter 'FullyQualifiedName~PlatformProjectionSchedulerTests|FullyQualifiedName~PlatformProjectionBatchQueryTests' --logger 'trx;LogFileName=operations.trx' --results-directory test-results
-          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release --filter 'FullyQualifiedName~SkillRegistryWriteAccountTests|FullyQualifiedName~SkillVersionComparisonTests|FullyQualifiedName~DashboardBrowserUiTests.Skills_' --logger 'trx;LogFileName=skills.trx' --results-directory test-results
-      - name: Confirm regression coverage and full formatting
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Run the full solution
+        run: dotnet test ContextHub.slnx -m:1 --logger trx --results-directory test-results
+      - name: Confirm all suites and verify the full solution formatter
         run: |
           python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
           from xml.etree import ElementTree as ET
-          cases = {
-              'operations': (17, {'Scheduled_pass_does_not_repeat_projects_when_an_earlier_scope_arrives_between_pages': 1}),
-              'skills': (64, {'Skills_page_sends_the_inputs_visible_when_the_user_submits': 2,
-                              'Skills_displays_the_complete_selected_daily_trend_window': 1}),
-          }
-          for suite, (count, required) in cases.items():
-              rows = ET.parse(f'test-results/{suite}.trx').findall('.//{*}UnitTestResult')
-              assert len(rows) == count and all(row.get('outcome') == 'Passed' for row in rows), suite
-              for name, expected in required.items():
-                  assert sum(name in row.get('testName', '') for row in rows) == expected, name
-              print(suite, len(rows), 'passed')
+          suites = set()
+          cases = []
+          for report in Path('test-results').glob('*.trx'):
+              root = ET.parse(report)
+              suites.update(Path(row.get('codeBase', '').replace('\\', '/')).name
+                            for row in root.findall('.//{*}TestMethod'))
+              cases.extend(root.findall('.//{*}UnitTestResult'))
+          expected = {'Memory.ApiContractTests.dll', 'Memory.ChatGptGatewayTests.dll', 'Memory.ComposeSmokeTests.dll',
+                      'Memory.DashboardTests.dll', 'Memory.IntegrationTests.dll', 'Memory.McpProtocolTests.dll',
+                      'Memory.UnitTests.dll'}
+          assert expected.issubset(suites), sorted(expected - suites)
+          required = 'Scheduled_pass_does_not_repeat_projects_when_an_earlier_scope_arrives_between_pages'
+          assert sum(required in row.get('testName', '') and row.get('outcome') == 'Passed' for row in cases) == 1
+          allowed_skips = ('ComposeSmokeTests.', 'Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest',
+                           'MemoryEditRetainedAppCompatibilityTests.', 'MemoryManifestRollbackIntegrationTests.',
+                           'ProjectIdentityWorkerRollbackTests.', 'RetainedSkillTagAppTests.', 'SkillSandboxQueueTests.')
+          for row in cases:
+              outcome, name = row.get('outcome'), row.get('testName', '')
+              assert outcome == 'Passed' or (outcome in {'NotExecuted', 'Skipped'}
+                                             and any(token in name for token in allowed_skips)), (outcome, name)
+          print(Counter(row.get('outcome') for row in cases))
           PY
           dotnet format ContextHub.slnx --verify-no-changes
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: operations-skills-integrated-linux
+          name: operations-projection-scope-cursor-full-linux
           path: test-results/*.trx
+          if-no-files-found: error
+          retention-days: 3
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: fb7d21f1150588af7c7dee4e0937908eac11ff53
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and real Docker prerequisites
+        run: |
+          test "$(git rev-parse HEAD)" = fb7d21f1150588af7c7dee4e0937908eac11ff53
+          test "$(git rev-parse 'HEAD^{tree}')" = e522927c2ec8db77d3803ce31bfa60bbe5798e7a
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify the PostgreSQL projection and host lifetime
+        run: |
+          project=tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj
+          results="$PWD/focused-results"
+          dotnet test "$project" -c Release --filter 'FullyQualifiedName~PlatformProjectionSchedulerTests|FullyQualifiedName~PlatformProjectionBatchQueryTests|FullyQualifiedName~MultiFactorWave4BWorkflowTests' --logger 'trx;LogFileName=postgres.trx' --results-directory "$results"
+          for repeat in 1 2 3; do
+              dotnet test "$project" -c Release --no-build --filter 'FullyQualifiedName~Closing_a_test_host_disposes_its_postgres_connection_pool' --logger "trx;LogFileName=pool-$repeat.trx" --results-directory "$results"
+          done
+      - name: Confirm PostgreSQL cases executed without skips
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          for report in sorted(Path("focused-results").glob("*.trx")):
+              rows = ET.parse(report).findall(".//{*}UnitTestResult")
+              expected = 25 if report.stem == "postgres" else 1
+              assert len(rows) == expected and all(r.get("outcome") == "Passed" for r in rows), (report.name, len(rows))
+              name = "Closing_a_test_host_disposes_its_postgres_connection_pool"
+              assert sum(name in r.get("testName", "") for r in rows) == 1, report.name
+              print(report.name, len(rows), "passed")
+          assert len(list(Path("focused-results").glob("*.trx"))) == 4
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: operations-projection-pool-disposal-linux
+          path: focused-results/*.trx
           if-no-files-found: error
           retention-days: 3
