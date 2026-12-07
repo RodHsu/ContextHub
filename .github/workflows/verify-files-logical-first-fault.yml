@@ -26,14 +26,14 @@ jobs:
           test "$(dotnet --version)" = 10.0.404
           docker info --format '{{.ServerVersion}}'
           dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter FullyQualifiedName~ManagedFileLogicalDownloadHttpTests --logger 'trx;LogFileName=logical-first-fault.trx' --results-directory test-results
-      - name: Require all six cases to run and pass
+      - name: Require all seven cases to run and pass
         run: |
           python3 - <<'PY'
           from xml.etree import ElementTree
           rows = ElementTree.parse('test-results/logical-first-fault.trx').findall('.//{*}UnitTestResult')
-          assert len(rows) == 6 and all(row.get('outcome') == 'Passed' for row in rows)
+          assert len(rows) == 7 and all(row.get('outcome') == 'Passed' for row in rows)
           assert sum('Unavailable_first_attachment_range_returns_an_opaque_problem_without_accounting_bytes' in row.get('testName', '') for row in rows) == 1
-          print('Six real storage integration cases passed, including opaque first-range handling.')
+          print('Seven real storage integration cases passed, including opaque first-range handling.')
           PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
