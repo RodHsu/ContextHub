@@ -7,6 +7,8 @@ using Memory.Dashboard.Services;
 using Memory.Domain;
 using Memory.Dashboard.Components.Shared;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -19,7 +21,7 @@ public sealed class SecretManagementReadTests
     public void Binding_scope_never_prefetches_management_data()
     {
         var calls = 0;
-        using var state = new SecretManagementReadState(Api((_, _) => { calls++; throw new InvalidOperationException(); }));
+        using var state = CreateState(Api((_, _) => { calls++; throw new InvalidOperationException(); }));
         state.Bind("p", Guid.NewGuid(), 1);
         calls.Should().Be(0); state.Requested.Should().BeFalse();
     }
@@ -31,7 +33,7 @@ public sealed class SecretManagementReadTests
     {
         var old = new TaskCompletionSource<SecretManagementExpiry?>(TaskCreationOptions.RunContinuationsAsynchronously);
         CancellationToken oldToken = default; var id = Guid.NewGuid();
-        using var state = new SecretManagementReadState(Api((_, args) => { oldToken = (CancellationToken)args[^1]!; return old.Task; }));
+        using var state = CreateState(Api((_, args) => { oldToken = (CancellationToken)args[^1]!; return old.Task; }));
         state.Bind("old", id, 1); var load = state.LoadAsync(SecretManagementTab.Expiry);
         state.Bind("new", id, 1); oldToken.IsCancellationRequested.Should().BeTrue();
         if (error) old.SetException(new HttpRequestException("private")); else old.SetResult(new(id, 1, 1, SecretVersionState.Active, null));
@@ -45,7 +47,7 @@ public sealed class SecretManagementReadTests
     public async Task Selection_or_revision_change_clears_prior_projection(bool revisionOnly)
     {
         var id = Guid.NewGuid();
-        using var state = new SecretManagementReadState(Api((_, _) => Task.FromResult<SecretManagementExpiry?>(new(id, 1, 1, SecretVersionState.Active, null))));
+        using var state = CreateState(Api((_, _) => Task.FromResult<SecretManagementExpiry?>(new(id, 1, 1, SecretVersionState.Active, null))));
         state.Bind("p", id, 1); await state.LoadAsync(SecretManagementTab.Expiry);
         state.Expiry.Should().NotBeNull();
         state.Bind("p", revisionOnly ? id : Guid.NewGuid(), revisionOnly ? 2 : 1);
@@ -58,7 +60,7 @@ public sealed class SecretManagementReadTests
         var id = Guid.NewGuid();
         var old = new TaskCompletionSource<SecretManagementExpiry?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var current = new TaskCompletionSource<SecretManagementHistoryPage?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var state = new SecretManagementReadState(Api((method, _) => method == nameof(IContextHubApiClient.GetSecretManagementExpiryAsync) ? old.Task : current.Task));
+        using var state = CreateState(Api((method, _) => method == nameof(IContextHubApiClient.GetSecretManagementExpiryAsync) ? old.Task : current.Task));
         state.Bind("p", id, 1); var first = state.LoadAsync(SecretManagementTab.Expiry); var second = state.LoadAsync(SecretManagementTab.History);
         old.SetResult(new(id, 1, 1, SecretVersionState.Active, null)); await first;
         state.Loading.Should().BeTrue(); state.Expiry.Should().BeNull();
@@ -73,7 +75,7 @@ public sealed class SecretManagementReadTests
     public async Task Mismatched_secret_results_fail_closed(SecretManagementTab tab)
     {
         var wrong = Guid.NewGuid();
-        using var state = new SecretManagementReadState(Api((method, _) => method switch
+        using var state = CreateState(Api((method, _) => method switch
         {
             nameof(IContextHubApiClient.GetSecretManagementExpiryAsync) => Task.FromResult<SecretManagementExpiry?>(new(wrong, 1, null, null, null)),
             nameof(IContextHubApiClient.GetSecretManagementLeasesAsync) => Task.FromResult<SecretManagementLeasePage?>(new(wrong, [], 25, 0, false)),
@@ -88,7 +90,7 @@ public sealed class SecretManagementReadTests
     {
         var calls = 0; var id = Guid.NewGuid();
         var gate = new TaskCompletionSource<SecretManagementExpiry?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var state = new SecretManagementReadState(Api((_, _) => { calls++; return gate.Task; }));
+        var state = CreateState(Api((_, _) => { calls++; return gate.Task; }));
         state.Bind("p", id, 1); var load = state.LoadAsync(SecretManagementTab.Expiry); state.Dispose();
         gate.SetResult(new(id, 1, 1, SecretVersionState.Active, null)); await load; await state.LoadAsync(SecretManagementTab.Leases);
         calls.Should().Be(1); state.Expiry.Should().BeNull(); state.SecretId.Should().BeEmpty();
@@ -98,7 +100,7 @@ public sealed class SecretManagementReadTests
     public async Task Current_error_is_generic_and_paging_is_explicit()
     {
         var id = Guid.NewGuid(); var offset = -1;
-        using var state = new SecretManagementReadState(Api((_, args) =>
+        using var state = CreateState(Api((_, args) =>
         {
             offset = (int)args[3]!;
             return Task.FromException<SecretManagementLeasePage?>(new HttpRequestException("private-material-location"));
@@ -126,7 +128,7 @@ public sealed class SecretManagementReadTests
     {
         var calls = 0;
         var api = Api((_, _) => { calls++; throw new InvalidOperationException(); });
-        using var services = new ServiceCollection().AddLogging().AddSingleton(api).BuildServiceProvider();
+        using var services = new ServiceCollection().AddLogging().AddSingleton(api).AddSingleton<AuthenticationStateProvider, SecretDashboardAuthenticationFixture>().BuildServiceProvider();
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         var html = WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(async () =>
             (await renderer.RenderComponentAsync<SecretManagementPanel>(ParameterView.FromDictionary(new Dictionary<string, object?>
@@ -140,6 +142,60 @@ public sealed class SecretManagementReadTests
         html.Should().NotContain("Capability").And.NotContain("Reveal").And.NotContain("Revoke").And.NotContain("hidden");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Account_change_prevents_late_management_metadata_from_rendering(bool failure)
+    {
+        var auth = new SecretDashboardAuthenticationFixture();
+        var original = SecretDashboardAuthenticationFixture.TenantUser();
+        auth.Set(original);
+        var account = DashboardExportAccount.Require(original);
+        var result = new TaskCompletionSource<SecretManagementExpiry?>();
+        var secretId = Guid.NewGuid();
+        var api = Api((_, args) =>
+        {
+            args[^2].Should().Be(account);
+            return result.Task;
+        });
+        using var state = new SecretManagementReadState(api, auth);
+        state.Bind("p", secretId, 1);
+        var pending = state.LoadAsync(SecretManagementTab.Expiry);
+        auth.Set(SecretDashboardAuthenticationFixture.TenantUser());
+        if (failure) result.SetException(new HttpRequestException("synthetic stale error"));
+        else result.SetResult(new(secretId, 1, 1, SecretVersionState.Active, null));
+        await pending;
+
+        state.Expiry.Should().BeNull();
+        state.Error.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Inventory_and_management_use_exact_assigned_actor_in_a_background_circuit()
+    {
+        var account = DashboardExportAccount.Require(SecretDashboardAuthenticationFixture.TenantUser());
+        using var handler = new Handler();
+        using var delegation = new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = handler };
+        using var http = new HttpClient(delegation) { BaseAddress = new("https://synthetic.invalid") };
+        var client = new ContextHubApiClient(http);
+        var id = Guid.NewGuid();
+
+        (await client.GetSecretsAsync("p & q", account, default)).Should().BeEmpty();
+        (await client.GetSecretManagementExpiryAsync("p & q", id, account, default)).Should().BeNull();
+        (await client.GetSecretManagementLeasesAsync("p & q", id, 25, 50, account, default)).Should().BeNull();
+        (await client.GetSecretManagementHistoryAsync("p & q", id, 25, 75, account, default)).Should().BeNull();
+        handler.Urls.Should().HaveCount(4);
+        handler.Urls[0].Should().EndWith("/api/secrets?projectId=p%20%26%20q");
+        handler.Urls[1].Should().Contain($"/{id:D}/management/expiry");
+        handler.Urls[2].Should().Contain("offset=50");
+        handler.Urls[3].Should().Contain("offset=75");
+        handler.Actors.Should().HaveCount(4).And.OnlyContain(pair =>
+            pair.Tenant == account.TenantId.ToString("D") && pair.User == account.UserId.ToString("D"));
+    }
+
+    private static SecretManagementReadState CreateState(IContextHubApiClient api)
+        => new(api, new SecretDashboardAuthenticationFixture());
+
     private static IContextHubApiClient Api(Func<string, object?[], object> handler)
     {
         var api = DispatchProxy.Create<IContextHubApiClient, Proxy>(); ((Proxy)(object)api).Handler = handler; return api;
@@ -152,10 +208,18 @@ public sealed class SecretManagementReadTests
     private sealed class Handler : HttpMessageHandler
     {
         public List<string> Urls { get; } = [];
+        public List<(string? Tenant, string? User)> Actors { get; } = [];
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Urls.Add(request.RequestUri!.AbsoluteUri);
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("", Encoding.UTF8) });
+            Actors.Add((
+                request.Headers.TryGetValues("X-ContextHub-Act-As-TenantId", out var tenants) ? tenants.Single() : null,
+                request.Headers.TryGetValues("X-ContextHub-Act-As-UserId", out var users) ? users.Single() : null));
+            var inventory = request.RequestUri.AbsolutePath == "/api/secrets";
+            return Task.FromResult(new HttpResponseMessage(inventory ? HttpStatusCode.OK : HttpStatusCode.NotFound)
+            {
+                Content = new StringContent(inventory ? "[]" : "", Encoding.UTF8, "application/json")
+            });
         }
     }
 }

@@ -81,6 +81,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         MemoryCanonicalTagAssignmentRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<MemoryCanonicalTagAssignmentReceipt>(new NotSupportedException());
     Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<SecretSummary> CreateSecretWithPasswordAsync(string projectId, string name, SecretKind kind, string password,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<SecretSummary>(new NotSupportedException());
@@ -107,10 +108,16 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         => Task.FromException<PersonalRecoveryCodeRotationResult>(new NotSupportedException());
     Task<PersonalMfaStatus?> GetPersonalMfaStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromResult<PersonalMfaStatus?>(null);
+    Task<SecretManagementExpiry?> GetSecretManagementExpiryAsync(string projectId, Guid secretId, DashboardExportAccount account, CancellationToken ct)
+        => Task.FromResult<SecretManagementExpiry?>(null);
     Task<SecretManagementExpiry?> GetSecretManagementExpiryAsync(string projectId, Guid secretId, CancellationToken ct)
         => Task.FromResult<SecretManagementExpiry?>(null);
+    Task<SecretManagementLeasePage?> GetSecretManagementLeasesAsync(string projectId, Guid secretId, int limit, int offset, DashboardExportAccount account, CancellationToken ct)
+        => Task.FromResult<SecretManagementLeasePage?>(null);
     Task<SecretManagementLeasePage?> GetSecretManagementLeasesAsync(string projectId, Guid secretId, int limit, int offset, CancellationToken ct)
         => Task.FromResult<SecretManagementLeasePage?>(null);
+    Task<SecretManagementHistoryPage?> GetSecretManagementHistoryAsync(string projectId, Guid secretId, int limit, int offset, DashboardExportAccount account, CancellationToken ct)
+        => Task.FromResult<SecretManagementHistoryPage?>(null);
     Task<SecretManagementHistoryPage?> GetSecretManagementHistoryAsync(string projectId, Guid secretId, int limit, int offset, CancellationToken ct)
         => Task.FromResult<SecretManagementHistoryPage?>(null);
     Task<ManagedFileContentMetadata?> ReadFileContentMetadataAsync(string projectId, Guid fileId, Guid versionId, string purpose, DashboardExportAccount account, CancellationToken ct)
@@ -736,13 +743,32 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         };
 
     public Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken)
-        => GetRequiredAsync<IReadOnlyList<SecretSummary>>(QueryHelpers.AddQueryString("/api/secrets", "projectId", projectId), cancellationToken, FailureStatus.LegacyInventory);
+        => ReadSecretsAsync(projectId, null, cancellationToken);
+
+    public Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        return ReadSecretsAsync(projectId, account, cancellationToken);
+    }
+
+    private Task<IReadOnlyList<SecretSummary>> ReadSecretsAsync(string projectId, DashboardExportAccount? account, CancellationToken cancellationToken)
+        => GetRequiredAsync<IReadOnlyList<SecretSummary>>(QueryHelpers.AddQueryString("/api/secrets", "projectId", projectId),
+            cancellationToken, FailureStatus.LegacyInventory, account);
+
+    public Task<SecretManagementExpiry?> GetSecretManagementExpiryAsync(string projectId, Guid secretId, DashboardExportAccount account, CancellationToken ct)
+        => GetAccountBoundTelemetryAsync<SecretManagementExpiry>(FileMetadataUrl($"/api/secrets/{secretId:D}/management/expiry", projectId), account, ct);
 
     public Task<SecretManagementExpiry?> GetSecretManagementExpiryAsync(string projectId, Guid secretId, CancellationToken ct)
         => GetOptionalTelemetryAsync<SecretManagementExpiry>(FileMetadataUrl($"/api/secrets/{secretId:D}/management/expiry", projectId), ct);
 
+    public Task<SecretManagementLeasePage?> GetSecretManagementLeasesAsync(string projectId, Guid secretId, int limit, int offset, DashboardExportAccount account, CancellationToken ct)
+        => GetAccountBoundTelemetryAsync<SecretManagementLeasePage>(FileMetadataUrl($"/api/secrets/{secretId:D}/management/leases", projectId, limit, offset), account, ct);
+
     public Task<SecretManagementLeasePage?> GetSecretManagementLeasesAsync(string projectId, Guid secretId, int limit, int offset, CancellationToken ct)
         => GetOptionalTelemetryAsync<SecretManagementLeasePage>(FileMetadataUrl($"/api/secrets/{secretId:D}/management/leases", projectId, limit, offset), ct);
+
+    public Task<SecretManagementHistoryPage?> GetSecretManagementHistoryAsync(string projectId, Guid secretId, int limit, int offset, DashboardExportAccount account, CancellationToken ct)
+        => GetAccountBoundTelemetryAsync<SecretManagementHistoryPage>(FileMetadataUrl($"/api/secrets/{secretId:D}/management/history", projectId, limit, offset), account, ct);
 
     public Task<SecretManagementHistoryPage?> GetSecretManagementHistoryAsync(string projectId, Guid secretId, int limit, int offset, CancellationToken ct)
         => GetOptionalTelemetryAsync<SecretManagementHistoryPage>(FileMetadataUrl($"/api/secrets/{secretId:D}/management/history", projectId, limit, offset), ct);

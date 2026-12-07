@@ -1,15 +1,17 @@
 using System.Net;
 using Memory.Application;
 using Memory.Domain;
+using Microsoft.AspNetCore.Components.Authorization;
 
 namespace Memory.Dashboard.Services;
 
-public sealed class SecretMetadataReadState(IContextHubApiClient api) : IDisposable
+internal sealed class SecretMetadataReadState(IContextHubApiClient api, AuthenticationStateProvider authentication) : IDisposable
 {
     private CancellationTokenSource? _inventoryRequest;
     private CancellationTokenSource? _selectionRequest;
     private bool _disposed;
 
+    internal DashboardProjectAccount? Account { get; private set; }
     public string ProjectId { get; private set; } = string.Empty;
     public IReadOnlyList<SecretSummary> Secrets { get; private set; } = [];
     public SecretSummary? Selected { get; private set; }
@@ -23,11 +25,12 @@ public sealed class SecretMetadataReadState(IContextHubApiClient api) : IDisposa
     public string? SelectionError { get; private set; }
     public DateTimeOffset? LastUpdatedAt { get; private set; }
 
-    public async Task LoadAsync(string projectId)
+    public async Task LoadAsync(string projectId, DashboardProjectAccount? expectedAccount = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var project = projectId.Trim();
         var sameProject = ProjectContext.Matches(project, ProjectId);
+        var previousAccount = Account;
         var preferredId = sameProject ? Selected?.Id : null;
         var previousRows = sameProject ? Secrets : [];
         var previousUpdatedAt = sameProject ? LastUpdatedAt : null;
@@ -44,10 +47,29 @@ public sealed class SecretMetadataReadState(IContextHubApiClient api) : IDisposa
         var request = _inventoryRequest = new();
         var token = request.Token;
         Loading = true;
+        DashboardProjectAccount? account = null;
         try
         {
-            var rows = await api.GetSecretsAsync(project, token);
+            account = await DashboardProjectAccount.TryReadAsync(authentication, token);
             if (!Current(request, _inventoryRequest)) return;
+            if (account is null || (expectedAccount is not null && expectedAccount != account))
+            {
+                ResetAccount(permissionDenied: true);
+                return;
+            }
+
+            Account = account;
+            if (account != previousAccount)
+            {
+                preferredId = null;
+                previousRows = [];
+                previousUpdatedAt = null;
+            }
+
+            var rows = account.Account is { } owner
+                ? await api.GetSecretsAsync(project, owner, token)
+                : await api.GetSecretsAsync(project, token);
+            if (!await ConfirmAccountAsync(account, () => Current(request, _inventoryRequest), token)) return;
             if (rows.Any(row => !ProjectContext.Matches(row.ProjectId, project)))
                 throw new InvalidOperationException("Secret metadata scope does not match its request.");
             Secrets = rows;
@@ -58,11 +80,12 @@ public sealed class SecretMetadataReadState(IContextHubApiClient api) : IDisposa
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception exception) when (ContextHubApiClient.GetInventoryHttpFailure(exception)?.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
         {
-            if (Current(request, _inventoryRequest)) PermissionDenied = true;
+            if (account is not null && await ConfirmAccountAsync(account, () => Current(request, _inventoryRequest), token))
+                PermissionDenied = true;
         }
         catch (Exception exception)
         {
-            if (!Current(request, _inventoryRequest)) return;
+            if (account is null || !await ConfirmAccountAsync(account, () => Current(request, _inventoryRequest), token)) return;
             var httpFailure = ContextHubApiClient.GetInventoryHttpFailure(exception);
             if (previousUpdatedAt.HasValue && httpFailure?.StatusCode is { } status && (int)status is >= 500 and <= 599)
             {
@@ -80,7 +103,7 @@ public sealed class SecretMetadataReadState(IContextHubApiClient api) : IDisposa
     public async Task SelectAsync(Guid secretId)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (PermissionDenied || Error is not null) return;
+        if (PermissionDenied || Error is not null || Account is not { } account) return;
         var selected = Secrets.FirstOrDefault(row => row.Id == secretId && ProjectContext.Matches(row.ProjectId, ProjectId));
         if (selected is null) return;
         Cancel(ref _selectionRequest);
@@ -93,15 +116,17 @@ public sealed class SecretMetadataReadState(IContextHubApiClient api) : IDisposa
         SelectionLoading = true;
         try
         {
-            var rights = await api.GetEffectiveRightsAsync(project,
-                ["secret.metadata", "secret.use", "secret.manage", "secret.rotate", "secret.revoke", "secret.reveal", "secret.export"],
-                "Secret", resource, token);
-            if (!CurrentSelection(request, project, secretId)) return;
+            if (!await ConfirmSelectionAccountAsync()) return;
+            string[] requestedRights = ["secret.metadata", "secret.use", "secret.manage", "secret.rotate", "secret.revoke", "secret.reveal", "secret.export"];
+            var rights = account.Account is { } owner
+                ? await api.GetEffectiveRightsAsync(project, requestedRights, "Secret", resource, owner, token)
+                : await api.GetEffectiveRightsAsync(project, requestedRights, "Secret", resource, token);
+            if (!await ConfirmSelectionAccountAsync()) return;
             if (!ProjectContext.Matches(rights.ProjectId, project)) throw new InvalidOperationException("Secret rights scope does not match its request.");
-            var reveal = await api.GetStepUpRequirementAsync(StepUpOperationClass.SecretReveal, "secret:reveal", "Secret", resource, token);
-            if (!CurrentSelection(request, project, secretId)) return;
-            var revoke = await api.GetStepUpRequirementAsync(StepUpOperationClass.CredentialRevoke, "secret:revoke", "Secret", resource, token);
-            if (!CurrentSelection(request, project, secretId)) return;
+            var reveal = await ReadRequirementAsync(StepUpOperationClass.SecretReveal, "secret:reveal");
+            if (!await ConfirmSelectionAccountAsync()) return;
+            var revoke = await ReadRequirementAsync(StepUpOperationClass.CredentialRevoke, "secret:revoke");
+            if (!await ConfirmSelectionAccountAsync()) return;
             // Publish only one complete result bound to this project and logical secret.
             Rights = rights;
             RevealRequirement = reveal;
@@ -110,9 +135,28 @@ public sealed class SecretMetadataReadState(IContextHubApiClient api) : IDisposa
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception)
         {
-            if (CurrentSelection(request, project, secretId)) SelectionError = "無法載入所選 credential 的權限與 assurance，請重新選取或稍後重試。";
+            if (await ConfirmSelectionAccountAsync()) SelectionError = "無法載入所選 credential 的權限與 assurance，請重新選取或稍後重試。";
         }
         finally { if (CurrentSelection(request, project, secretId)) SelectionLoading = false; }
+
+        Task<bool> ConfirmSelectionAccountAsync()
+            => ConfirmAccountAsync(account, () => CurrentSelection(request, project, secretId), token);
+
+        Task<StepUpAuthorizationResult> ReadRequirementAsync(StepUpOperationClass operation, string purpose)
+            => account.Account is { } owner
+                ? api.GetStepUpRequirementAsync(operation, purpose, "Secret", resource, owner, token)
+                : api.GetStepUpRequirementAsync(operation, purpose, "Secret", resource, token);
+    }
+
+    private async Task<bool> ConfirmAccountAsync(DashboardProjectAccount account, Func<bool> current, CancellationToken token)
+    {
+        if (!current()) return false;
+        var activeAccount = await DashboardProjectAccount.TryReadAsync(authentication, token);
+        if (!current()) return false;
+        if (activeAccount == account && Account == account) return true;
+
+        ResetAccount(permissionDenied: true);
+        return false;
     }
 
     private bool Current(CancellationTokenSource request, CancellationTokenSource? active)
@@ -133,16 +177,23 @@ public sealed class SecretMetadataReadState(IContextHubApiClient api) : IDisposa
         request?.Dispose();
         request = null;
     }
-    public void Dispose()
+    internal void ResetAccount(bool permissionDenied = false)
     {
-        _disposed = true;
+        Account = null;
+        ProjectId = string.Empty;
         Cancel(ref _inventoryRequest);
         Cancel(ref _selectionRequest);
         Secrets = [];
         ClearSelection();
         Loading = false;
-        PermissionDenied = false;
+        PermissionDenied = permissionDenied;
         Error = null;
         LastUpdatedAt = null;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        ResetAccount();
     }
 }
