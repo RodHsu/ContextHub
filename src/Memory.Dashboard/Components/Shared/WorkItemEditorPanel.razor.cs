@@ -178,7 +178,11 @@ public partial class WorkItemEditorPanel
         return RunAsync(() => State.ApplyAsync(WorkItemEditOperation.ChecklistReorder, new(ChecklistOrder: order)));
     }
     private Task CompareAsync() => Busy || State.OutcomeUnknown ? Task.CompletedTask : RunAsync(State.ReloadForComparisonAsync, notify: false);
-    private void AdoptComparison() { if (!_disposed) State.AcceptComparison(); }
+    private void AdoptComparison(ProjectWorkItemResult comparison)
+    {
+        if (!_disposed && ReferenceEquals(State.Comparison, comparison))
+            State.AcceptComparison();
+    }
     private Task RecoverAsync() => Busy || !State.OutcomeUnknown ? Task.CompletedTask : RunAsync(State.RecoverAsync);
     private Task LoadAsync() => Busy || State.OutcomeUnknown ? Task.CompletedTask : RunAsync(State.LoadAsync, notify: false);
 

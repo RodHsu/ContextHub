@@ -86,8 +86,10 @@ public sealed class WorkItemEditorPanelTests
         fixture.Renderer.Find("editor-save").Disabled.Should().BeFalse();
     }
 
-    [Fact]
-    public async Task Conflict_keeps_form_and_original_version_until_user_compares_and_explicitly_adopts()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Conflict_keeps_form_and_original_version_until_the_rendered_comparison_is_explicitly_adopted(bool sameRevision)
     {
         await using var fixture = new Fixture(); await fixture.MountAsync();
         fixture.Api.Apply = (command, _) =>
@@ -107,13 +109,34 @@ public sealed class WorkItemEditorPanelTests
         fixture.Renderer.Find("comparison-base-revision").Text.Should().Be("7");
         fixture.Renderer.Find("editor-title").Attribute("value").Should().Be("my kept draft");
         fixture.Api.Commands.Should().ContainSingle();
-        await fixture.Renderer.ClickAsync("editor-adopt");
-        fixture.Renderer.Find("editor-original-revision").Text.Should().Contain("12");
+
+        var previousAdopt = fixture.Renderer.Find("editor-adopt");
+        var latestRevision = sameRevision ? 12 : 13;
+        var latestTitle = sameRevision ? "server title" : "later server title";
+        var compared = fixture.Api.Rows[(Project, ItemId)];
+        fixture.Api.Rows[(Project, ItemId)] = compared with { Revision = latestRevision, Title = latestTitle };
+        await fixture.Renderer.ClickAsync("editor-compare");
+        fixture.Renderer.Find("comparison-current-title").Text.Should().Be(latestTitle);
+        var readCount = fixture.Api.Reads.Count;
+
+        await InvokeCapturedCallbackAsync(fixture, previousAdopt, "onclick", new MouseEventArgs());
+
+        fixture.Api.Reads.Should().HaveCount(readCount);
+        fixture.Api.Commands.Should().ContainSingle();
+        fixture.Committed.Should().BeEmpty();
+        fixture.Renderer.Find("editor-original-revision").Text.Should().Contain("7");
+        fixture.Renderer.Find("comparison-current-title").Text.Should().Be(latestTitle);
         fixture.Renderer.Find("editor-title").Attribute("value").Should().Be("my kept draft");
+        fixture.Renderer.Find("editor-save").Disabled.Should().BeTrue();
+
+        await fixture.Renderer.ClickAsync("editor-adopt");
+        fixture.Renderer.Find("editor-original-revision").Text.Should().Contain(latestRevision.ToString());
+        fixture.Renderer.Find("editor-title").Attribute("value").Should().Be("my kept draft");
+        fixture.Api.Commands.Should().ContainSingle();
         await fixture.Renderer.ClickAsync("editor-save");
-        fixture.Api.Commands.Should().HaveCount(2); fixture.Api.Commands[1].ExpectedRevision.Should().Be(12);
+        fixture.Api.Commands.Should().HaveCount(2); fixture.Api.Commands[1].ExpectedRevision.Should().Be(latestRevision);
         fixture.Api.Commands[1].RequestId.Should().NotBe(fixture.Api.Commands[0].RequestId);
-        fixture.Committed.Should().ContainSingle().Which.Revision.Should().Be(13);
+        fixture.Committed.Should().ContainSingle().Which.Revision.Should().Be(latestRevision + 1);
     }
 
     [Theory]
