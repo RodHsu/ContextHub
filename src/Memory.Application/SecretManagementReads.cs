@@ -35,11 +35,20 @@ public sealed class SecretManagementReadService(IApplicationDbContext dbContext,
         ct = operation.Token;
         var authorized = await AuthorizeAsync(projectId, secretId, ct);
         if (authorized is null) return null;
-        // Only safe scalar version fields enter the projection; encrypted material is never loaded.
-        var version = await dbContext.SecretVersions.AsNoTracking()
-            .Where(x => x.SecretId == secretId && x.Id == authorized.CurrentVersionId)
-            .Select(x => new { x.VersionNumber, x.State, x.ExpiresAt }).SingleOrDefaultAsync(ct);
-        return new(secretId, authorized.Revision, version?.VersionNumber, version?.State, version?.ExpiresAt);
+        // Recheck the authorized pin in the same read that selects the safe version metadata.
+        var secrets = Scope(dbContext.Secrets.AsNoTracking(), actorAccessor.Current)
+            .Where(x => x.Id == secretId && ProjectContext.Matches(x.ProjectId, authorized.ProjectId) &&
+                x.Revision == authorized.Revision && x.CurrentVersionId == authorized.CurrentVersionId);
+        var expiry = from secret in secrets
+                     join version in dbContext.SecretVersions.AsNoTracking()
+                         on new { SecretId = secret.Id, VersionId = secret.CurrentVersionId }
+                         equals new { version.SecretId, VersionId = (Guid?)version.Id } into currentVersions
+                     from version in currentVersions.DefaultIfEmpty()
+                     select new SecretManagementExpiry(secret.Id, secret.Revision,
+                         version == null ? null : version.VersionNumber,
+                         version == null ? null : version.State,
+                         version == null ? null : version.ExpiresAt);
+        return await expiry.SingleOrDefaultAsync(ct);
     }
 
     public async Task<SecretManagementLeasePage?> ReadLeasesAsync(string projectId, Guid secretId, int limit, int offset, CancellationToken ct)

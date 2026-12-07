@@ -1,11 +1,13 @@
 const hashSliceBytes = 1024 * 1024;
+const admissionPath = "/files/uploads/admit";
 const terminalHttpStatus = new Set([400, 401, 403, 404, 410, 413]);
 let hashScript;
 
 class UploadHttpError extends Error {
-    constructor(status) {
+    constructor(status, admissionConsumed = false) {
         super("Managed file upload request failed.");
         this.status = status;
+        this.admissionConsumed = admissionConsumed;
     }
 }
 
@@ -72,7 +74,10 @@ async function send(path, token, signal, options, expectedStatus) {
         }
     });
     if (!response.ok || (expectedStatus !== undefined && response.status !== expectedStatus)) {
-        throw new UploadHttpError(response.status);
+        const admissionFailure = path === admissionPath && response.status === 409
+            ? await response.json().catch(() => undefined)
+            : undefined;
+        throw new UploadHttpError(response.status, admissionFailure?.code === "UploadAdmissionConsumed");
     }
     return response.json();
 }
@@ -131,9 +136,11 @@ export function attach(form) {
         start.disabled = !token || fields.disabled;
         pause.hidden = !operation?.canPause;
         pause.disabled = operation?.controller.signal.aborted === true;
-        recover.hidden = Boolean(operation) || !attempt?.ticket;
+        recover.hidden = Boolean(operation) || Boolean(attempt?.admissionConsumed) ||
+            !(attempt?.ticket || attempt?.admissionUnconfirmed);
+        recover.textContent = attempt?.ticket ? "繼續上傳" : "核對上傳請求";
         reset.hidden = Boolean(operation) || !attempt;
-        reset.textContent = attempt?.ticket ? "取消上傳" : "清除本次上傳";
+        reset.textContent = attempt?.ticket ? "取消上傳" : "清除本機紀錄";
     }
 
     function clearAttempt() {
@@ -154,13 +161,18 @@ export function attach(form) {
     function retainFailure(error) {
         if (signal.aborted || !form.isConnected) return;
 
-        if (error instanceof UploadHttpError && terminalHttpStatus.has(error.status)) {
+        if (attempt && !attempt.ticket && error instanceof UploadHttpError && error.admissionConsumed) {
+            attempt.admissionConsumed = true;
+            display("伺服器已受理這筆請求，票證無法恢復。清除本機紀錄後，原上傳仍可能占用配額。");
+        } else if (error instanceof UploadHttpError && terminalHttpStatus.has(error.status) &&
+            (attempt?.ticket || !attempt?.admissionUnconfirmed)) {
             clearAttempt();
             display("此上傳目前無法繼續。請確認專案、檔案及權限後再試。");
         } else if (attempt?.ticket) {
             display("上傳暫停。選擇「繼續上傳」可先核對伺服器已接收的資料。");
         } else if (attempt?.admissionSent) {
-            display("尚未確認是否已開始上傳。請清除本次上傳後再發起新上傳。");
+            attempt.admissionUnconfirmed = true;
+            display("尚未確認是否已開始上傳。選擇「核對上傳請求」可用原請求重查。");
         } else {
             attempt = undefined;
             progressGroup.hidden = true;
@@ -232,12 +244,14 @@ export function attach(form) {
         const upload = attempt;
         progressGroup.hidden = false;
         progress.removeAttribute("value");
-        display("正在計算檔案雜湊。");
-        const plaintextSha256 = await hashBlob(upload.file, signal);
+        if (!upload.plaintextSha256) {
+            display("正在計算檔案雜湊。");
+            upload.plaintextSha256 = await hashBlob(upload.file, signal);
+        }
         display("正在確認上傳條件。");
         upload.admissionSent = true;
 
-        const result = await send("/files/uploads/admit", token, signal, {
+        const result = await send(admissionPath, token, signal, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -245,7 +259,7 @@ export function attach(form) {
                 fileName: upload.fileName,
                 contentType: upload.file.type || "application/octet-stream",
                 purpose: upload.purpose,
-                plaintextSha256,
+                plaintextSha256: upload.plaintextSha256,
                 plaintextLength: upload.file.size,
                 requestId: upload.requestId,
                 intent: upload.intent,
@@ -347,6 +361,7 @@ export function attach(form) {
     }, { signal });
     recover.addEventListener("click", () => {
         if (attempt?.ticket) void run(resume);
+        else if (attempt?.admissionUnconfirmed && !attempt.admissionConsumed) void run(admit);
     }, { signal });
     reset.addEventListener("click", () => {
         if (operation) return;
