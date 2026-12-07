@@ -7,6 +7,42 @@ namespace Memory.DashboardTests;
 public sealed partial class DashboardBrowserUiTests
 {
     [Fact]
+    public async Task Project_Work_Item_Recovers_The_Original_Receipt_After_Route_Navigation()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("project-work-item-route-recovery", 1366, 768));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/project-work-items?checklistEditFixture=lost-response");
+        var add = page.GetByTestId("editor-checklist-add");
+        var recover = page.GetByTestId("editor-recover");
+        await add.ClickAsync();
+        await page.GetByTestId("editor-checklist-input").FillAsync("Remain recoverable after navigation");
+        await page.GetByTestId("editor-checklist-input").PressAsync("Tab");
+        await page.GetByTestId("editor-checklist-submit").ClickAsync();
+        await Expect(recover).ToBeEnabledAsync();
+
+        var documentNavigations = 0;
+        page.Request += (_, request) =>
+        {
+            if (request.IsNavigationRequest && request.ResourceType == "document")
+                Interlocked.Increment(ref documentNavigations);
+        };
+        await page.GetByRole(AriaRole.Link, new() { Name = "ContextHub 首頁", Exact = true }).ClickAsync();
+        await Expect(recover).ToHaveCountAsync(0);
+        await page.GoBackAsync();
+
+        await Expect(recover).ToBeEnabledAsync();
+        await Expect(add).ToBeDisabledAsync();
+        await recover.ClickAsync();
+        await Expect(recover).ToHaveCountAsync(0);
+        await Expect(add).ToBeEnabledAsync();
+        await Expect(page.Locator("[data-testid^='editor-checklist-item-']")).ToHaveCountAsync(3);
+        await Expect(page.GetByText("Remain recoverable after navigation", new() { Exact = true })).ToHaveCountAsync(1);
+        await Expect(page.GetByTestId("editor-original-revision")).ToHaveTextAsync("原讀取版本：2");
+        documentNavigations.Should().Be(0, "leaving and returning must use the same interactive circuit");
+    }
+
+    [Fact]
     public async Task Project_Work_Item_Checklist_Can_Add_Rename_Reorder_And_Confirm_Removal()
     {
         const string completedId = "54000000000000000000000000000001";

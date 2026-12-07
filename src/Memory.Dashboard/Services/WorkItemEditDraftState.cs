@@ -8,18 +8,28 @@ public sealed record WorkItemEditRecoveryCheckpoint(string IdentityKey, string P
     string RequestId, string ExpectedRequestHash, string HashVersion);
 
 /// <summary>
-/// Holds one scoped draft and exact pending intent. It does not store browser data or
-/// promise restart durability: a host must retain CaptureCheckpoint before discarding
-/// this controller. Receipts describe the original edit, not guaranteed current state.
+/// Holds one scoped draft and the metadata needed to recover its exact pending intent.
+/// The Dashboard shares the recovery journal across editors in one circuit.
 /// </summary>
-public sealed class WorkItemEditDraftState(IWorkItemEditingApi api, Func<string>? requestIdFactory = null) : IDisposable
+public sealed class WorkItemEditDraftState : IDisposable
 {
-    private readonly Func<string> _requestId = requestIdFactory ?? (() => Guid.NewGuid().ToString("N"));
-    private readonly Dictionary<BindingKey, WorkItemEditRecoveryCheckpoint> _unresolved = [];
+    private readonly IWorkItemEditingApi _api;
+    private readonly Func<string> _requestId;
+    private readonly WorkItemEditRecoveryJournal _recoveryJournal;
     private CancellationTokenSource? _read, _write, _recovery;
     private PendingEdit? _pending;
     private long _generation;
     private bool _disposed;
+
+    public WorkItemEditDraftState(IWorkItemEditingApi api, Func<string>? requestIdFactory = null)
+        : this(api, new WorkItemEditRecoveryJournal(), requestIdFactory) { }
+
+    internal WorkItemEditDraftState(IWorkItemEditingApi api, WorkItemEditRecoveryJournal recoveryJournal, Func<string>? requestIdFactory = null)
+    {
+        _api = api;
+        _recoveryJournal = recoveryJournal;
+        _requestId = requestIdFactory ?? (() => Guid.NewGuid().ToString("N"));
+    }
 
     public string ProjectId { get; private set; } = string.Empty;
     public Guid WorkItemId { get; private set; }
@@ -51,11 +61,8 @@ public sealed class WorkItemEditDraftState(IWorkItemEditingApi api, Func<string>
         Loading = Saving = Recovering = OutcomeUnknown = false;
         ConflictCode = Error = null; ServerRevision = null; LastReceipt = null; _pending = null;
         // Only metadata survives scope changes. It is not exposed for another identity/target.
-        if (ValidBinding && _unresolved.TryGetValue(Key, out var checkpoint))
-        {
-            _pending = new(checkpoint, null, false, null);
-            OutcomeUnknown = true;
-        }
+        if (ValidBinding && _recoveryJournal.Find(IdentityKey, ProjectId, WorkItemId) is { } checkpoint)
+            SetRecoveryPending(checkpoint);
     }
 
     public Task LoadAsync()
@@ -122,14 +129,23 @@ public sealed class WorkItemEditDraftState(IWorkItemEditingApi api, Func<string>
             return;
         }
 
+        // Reserve the original identity before any network work, including between overlapping editors.
+        var remembered = _recoveryJournal.Remember(pending.Checkpoint);
+        if (!ReferenceEquals(remembered, pending.Checkpoint))
+        {
+            SetRecoveryPending(remembered);
+            Error = "此待辦仍有原請求待核對。";
+            return;
+        }
+
         Cancel(ref _read); Cancel(ref _write);
         Loading = false; Comparison = null; LastReceipt = null; Error = null;
         var request = _write = new(); var generation = _generation;
-        _pending = pending; _unresolved[Key] = pending.Checkpoint; // Before any network work.
+        _pending = pending;
         Saving = true;
         try
         {
-            var receipt = await api.ApplyWorkItemEditAsync(command, request.Token);
+            var receipt = await _api.ApplyWorkItemEditAsync(command, request.Token);
             if (!Current(generation, request, _write)) return;
             if (!Matches(receipt, pending)) { Unknown("回應無法綁定原編輯；保留原請求並核對回執。"); return; }
             Complete(receipt, pending);
@@ -169,7 +185,7 @@ public sealed class WorkItemEditDraftState(IWorkItemEditingApi api, Func<string>
         try
         {
             var recovery = Recovery(pending.Checkpoint);
-            var receipt = await api.RecoverWorkItemEditAsync(recovery, request.Token);
+            var receipt = await _api.RecoverWorkItemEditAsync(recovery, request.Token);
             if (!Current(generation, request, _recovery)) return;
             if (receipt is null) { Unknown("尚未取得原請求的已提交回執；結果仍未知，不會自動重送。"); return; }
             if (!Matches(receipt, pending)) { Unknown("回執不符合原編輯指紋；結果仍未知。"); return; }
@@ -194,8 +210,10 @@ public sealed class WorkItemEditDraftState(IWorkItemEditingApi api, Func<string>
         catch (ArgumentException) { return false; }
         var normalized = checkpoint with { ProjectId = recovery.ProjectId, RequestId = recovery.RequestId, ExpectedRequestHash = recovery.ExpectedRequestHash };
         if (_pending is not null && !SameCheckpoint(_pending.Checkpoint, normalized)) return false;
-        _pending = new(normalized, null, false, null); _unresolved[Key] = normalized;
-        OutcomeUnknown = true; LastReceipt = null; Error = "已還原原請求核對資料；尚未確認儲存結果。";
+        var remembered = _recoveryJournal.Remember(normalized);
+        if (!SameCheckpoint(remembered, normalized)) return false;
+        SetRecoveryPending(remembered);
+        Error = "已還原原請求核對資料；尚未確認儲存結果。";
         return true;
     }
 
@@ -208,7 +226,7 @@ public sealed class WorkItemEditDraftState(IWorkItemEditingApi api, Func<string>
         if (comparison) Comparison = null; else Base = null;
         try
         {
-            var result = await api.GetWorkItemForEditAsync(ProjectId, WorkItemId, request.Token);
+            var result = await _api.GetWorkItemForEditAsync(ProjectId, WorkItemId, request.Token);
             if (!Current(generation, request, _read)) return;
             if (!ValidRow(result)) { Error = "目前範圍的待辦資料不可用。"; return; }
             if (!comparison) Base = result;
@@ -257,16 +275,21 @@ public sealed class WorkItemEditDraftState(IWorkItemEditingApi api, Func<string>
            receipt.Result is not null && ValidRow(receipt.Result) && receipt.Result.Revision == receipt.Revision;
 
     private void Unknown(string message) { OutcomeUnknown = true; Error = message; }
+    private void SetRecoveryPending(WorkItemEditRecoveryCheckpoint checkpoint)
+    {
+        _pending = new(checkpoint, null, false, null);
+        OutcomeUnknown = true;
+        LastReceipt = null;
+    }
+
     private void Forget(PendingEdit pending)
     {
-        var key = new BindingKey(pending.Checkpoint.IdentityKey, ProjectContext.IdentityKey(pending.Checkpoint.ProjectId), pending.Checkpoint.WorkItemId);
-        if (_unresolved.TryGetValue(key, out var checkpoint) && SameCheckpoint(checkpoint, pending.Checkpoint)) _unresolved.Remove(key);
+        _recoveryJournal.Forget(pending.Checkpoint);
         if (ReferenceEquals(_pending, pending)) _pending = null;
     }
     private bool ValidRow(ProjectWorkItemResult? result) => result is not null && result.Id == WorkItemId && ProjectContext.Matches(result.ProjectId, ProjectId);
     private bool ValidBinding => IdentityKey.Length > 0 && ProjectId.Length > 0 && WorkItemId != Guid.Empty &&
         !ProjectContext.IsShared(ProjectId) && !ProjectContext.IsUser(ProjectId) && ProjectId != ProjectContext.AllProjectIdsSentinel;
-    private BindingKey Key => new(IdentityKey, ProjectContext.IdentityKey(ProjectId), WorkItemId);
     private bool Current(long generation, CancellationTokenSource request, CancellationTokenSource? active)
         => !_disposed && generation == _generation && ReferenceEquals(request, active);
     private static WorkItemEditRecoveryRequest Recovery(WorkItemEditRecoveryCheckpoint checkpoint)
@@ -288,9 +311,8 @@ public sealed class WorkItemEditDraftState(IWorkItemEditingApi api, Func<string>
         Cancel(ref _read); Cancel(ref _write); Cancel(ref _recovery);
         Base = Comparison = null; Draft = new(); HasDraft = false; LastReceipt = null;
         Loading = Saving = Recovering = OutcomeUnknown = false;
-        ConflictCode = Error = null; ServerRevision = null; _pending = null; _unresolved.Clear();
+        ConflictCode = Error = null; ServerRevision = null; _pending = null;
     }
 
     private sealed record PendingEdit(WorkItemEditRecoveryCheckpoint Checkpoint, WorkItemEditOperation? Operation, bool ClearDraft, long? OriginalRevision);
-    private readonly record struct BindingKey(string IdentityKey, string ProjectKey, Guid WorkItemId);
 }

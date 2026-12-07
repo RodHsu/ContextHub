@@ -2,7 +2,7 @@
 @inject IContextHubApiClient ApiClient
 
 <section class="panel project-work-item-editor" aria-label="專案待辦安全編輯" aria-busy="@Busy.ToString().ToLowerInvariant()">
-    <p class="panel-heading-meta">切換專案、待辦或身份會清除尚未儲存草稿；原請求核對資料僅在此編輯面板存續期間保留，離開或重新載入此頁尚未持久保存核對資料。</p>
+    <p class="panel-heading-meta">切換專案、待辦、身分或離開頁面時會清除未儲存的草稿。同一個 Dashboard 連線內會保留原請求核對資料，重新整理瀏覽器前請先核對回執。</p>
     @if (!ValidSelection)
     {
         <div data-testid="editor-empty" class="empty-state">從左側選擇一筆專案代辦</div>
@@ -19,7 +19,7 @@
         {
             <aside class="authority-callout" data-testid="editor-unknown">
                 <strong>儲存結果未知，禁止新的送出。</strong>
-                <p>只能核對原請求回執；尚未找到回執仍是未知，不代表原操作未執行。請留在此頁核對，避免失去原請求核對資料後重新送出。</p>
+                <p>只能核對原請求回執。尚未找到回執時，原操作結果仍未知。重新整理瀏覽器前請先核對。</p>
                 @if (State.CaptureCheckpoint() is { } checkpoint)
                 {
                     <details><summary>查看核對資訊</summary><dl class="definition-grid"><div><dt>原請求</dt><dd>@checkpoint.RequestId</dd></div><div><dt>Intent fingerprint</dt><dd>@checkpoint.ExpectedRequestHash</dd></div><div><dt>Fingerprint version</dt><dd>@checkpoint.HashVersion</dd></div></dl></details>
