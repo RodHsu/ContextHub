@@ -523,7 +523,8 @@
         rights.Decisions.Any(decision => decision.Right == "delete" && decision.Allowed) ? version : null;
 
     private ManagedFileInventoryResult? DownloadSource =>
-        _fileSelectionAccountEpoch == _tagAssignmentEpoch && !_state.Legacy && !_state.SelectionLoading &&
+        _projectContextReady && ProjectContext.Matches(_state.ProjectId, _projectId) &&
+        !_state.Legacy && !_state.SelectionLoading &&
         !_state.DetailUnavailable && _state.SelectionError is null && !string.IsNullOrWhiteSpace(_projectId) &&
         !_projectId.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal) &&
         _rights?.Decisions.Any(x => x.Right == "download" && x.Allowed) == true &&

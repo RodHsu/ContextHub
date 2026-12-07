@@ -19,6 +19,8 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(project).ToHaveValueAsync("dashboard-test");
 
         var form = page.Locator("#managed-file-download");
+        await Expect(form).ToHaveAttributeAsync("action",
+            "/files/aaaaaaaa-1000-0000-0000-000000000001/versions/aaaaaaaa-2000-0000-0000-000000000001/download");
         var ready = page.GetByRole(AriaRole.Button, new() { Name = "release-evidence.pdf", Exact = true });
         var quarantined = page.GetByRole(AriaRole.Button, new() { Name = "security-review.zip", Exact = true });
         await quarantined.ClickAsync();
