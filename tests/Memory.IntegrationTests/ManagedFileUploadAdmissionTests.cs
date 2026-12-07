@@ -103,6 +103,59 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
     }
 
     [DockerRequiredFact]
+    public async Task Explicit_reuse_replay_keeps_the_original_source_pin_after_a_new_source_version()
+    {
+        await using var factory = environment.GetFactory().WithWebHostBuilder(builder =>
+            builder.ConfigureServices(services => services.AddSingleton<IManagedObjectStore>(new NoBinaryAccess())));
+        using var scope = factory.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var actor = await ReadActorAsync(db);
+        var project = "reuse-source-pin-" + NewIdentity();
+        services.GetRequiredService<IRequestActorAccessor>().Current = actor with { AllowedProjectIds = [project] };
+        var (source, content) = await SeedFileAsync(db, actor, project);
+        var foundation = services.GetRequiredService<IPlatformFoundationStore>();
+        await foundation.UpsertExplicitGrantAsync(new(Guid.NewGuid(), project, actor.UserId!.Value.ToString("D"),
+            "metadata", AuthorizationEffect.Allow, "fixture", 0), default);
+        await GrantReuseRightAsync(foundation, actor, project, source.FileAssetId, "download", Guid.NewGuid(), AuthorizationEffect.Allow, 0);
+        using var client = await CreateReuseClientAsync(services, actor, project, factory.CreateClient);
+        var request = ReuseRequest(project, source, content);
+        var created = await ConfirmReuseAsync(client, request);
+        created.Replayed.Should().BeFalse();
+        var originalRelation = await db.FileRelations.AsNoTracking().SingleAsync(row => row.FileAssetId == created.FileId);
+        var originalAudit = await db.FileAccessEvents.AsNoTracking().SingleAsync(row => row.FileAssetId == created.FileId);
+
+        var (newerVersion, newerContent) = await SeedFileAsync(db, actor, project, existingFile: source.FileAsset, versionNumber: 2);
+        var latest = await client.GetFromJsonAsync<ManagedFileInventoryResult>($"/api/files/{source.FileAssetId:D}?projectId={project}");
+        latest!.FileVersionId.Should().Be(newerVersion.Id);
+        newerContent.Id.Should().NotBe(content.Id);
+
+        var replay = await ConfirmReuseAsync(client, request);
+        replay.Should().Be(created with { Replayed = true });
+        replay.SourceFileVersionId.Should().Be(source.Id).And.NotBe(newerVersion.Id);
+        using var conflict = await client.PostAsJsonAsync(ReusePath, ReuseRequest(project, newerVersion, newerContent) with
+        {
+            IdempotencyKey = request.IdempotencyKey
+        });
+        conflict.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await conflict.Content.ReadAsStringAsync()).Should().Contain("RequestIdentityMismatch");
+
+        var destination = await db.FileVersions.AsNoTracking().SingleAsync(row => row.FileAssetId == created.FileId);
+        destination.Id.Should().Be(created.FileVersionId);
+        destination.ManagedObjectId.Should().Be(content.Id);
+        destination.ContentSha256.Should().Be(source.ContentSha256);
+        var lineage = await client.GetFromJsonAsync<ManagedFileParentPage>($"/api/files/{created.FileId:D}/parents?projectId={project}");
+        lineage!.ParentFileIds.Should().Equal(source.FileAssetId);
+        (await db.FileRelations.AsNoTracking().SingleAsync(row => row.FileAssetId == created.FileId)).Should().BeEquivalentTo(originalRelation);
+        (await db.FileAccessEvents.AsNoTracking().SingleAsync(row => row.FileAssetId == created.FileId)).Should().BeEquivalentTo(originalAudit);
+        (await db.ManagedObjects.Where(item => item.ProjectId == project).Select(item => item.Id).ToArrayAsync())
+            .Should().BeEquivalentTo(new[] { content.Id, newerContent.Id });
+        (await db.ManagedObjectChunks.CountAsync(item => item.ManagedObjectId == content.Id || item.ManagedObjectId == newerContent.Id))
+            .Should().Be(0);
+        (await db.ManagedTransferSessions.CountAsync(item => item.ProjectId == project)).Should().Be(0);
+    }
+
+    [DockerRequiredFact]
     public async Task Explicit_reuse_masks_hidden_sources_and_rechecks_classification_and_reclaim_claims()
     {
         using var scope = environment.GetFactory().Services.CreateScope();
@@ -477,7 +530,7 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
     }
 
     private static async Task<(FileVersion Version, ManagedObject Content)> SeedFileAsync(MemoryDbContext db, ContextHubRequestActor actor,
-        string project, string? digest = null)
+        string project, string? digest = null, FileAsset? existingFile = null, int versionNumber = 1)
     {
         var now = DateTimeOffset.UtcNow;
         var content = new ManagedObject
@@ -499,7 +552,7 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
             CreatedAt = now,
             UpdatedAt = now
         };
-        var file = new FileAsset
+        var file = existingFile ?? new FileAsset
         {
             TenantId = actor.TenantId,
             OwnerUserId = actor.UserId,
@@ -514,7 +567,7 @@ public sealed class ManagedFileUploadAdmissionTests(ContainerTestEnvironment env
         {
             FileAsset = file,
             ManagedObject = content,
-            VersionNumber = 1,
+            VersionNumber = versionNumber,
             ContentSha256 = content.PlaintextSha256,
             DeduplicationScopeKey = NewDigest(),
             Lifecycle = FileVersionLifecycle.Ready,

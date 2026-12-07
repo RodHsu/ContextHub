@@ -123,6 +123,37 @@ public sealed class SkillRegistryWriteAccountTests
     }
 
     [Theory]
+    [InlineData(SkillBindingScope.Project, "ContextHub", "  ContextHub  ", true)]
+    [InlineData(SkillBindingScope.Project, "Team/Skill", "Team/\u017Fkill", true)]
+    [InlineData(SkillBindingScope.Project, "Team/One", "Team/Two", false)]
+    [InlineData(SkillBindingScope.Project, "default", "   ", false)]
+    [InlineData(SkillBindingScope.Tenant, "", "   ", true)]
+    [InlineData(SkillBindingScope.Tenant, "policy", "  POLICY  ", true)]
+    [InlineData(SkillBindingScope.Repository, "org/repository", "  Org/Repository  ", true)]
+    [InlineData(SkillBindingScope.Repository, "org/\u03C3", "ORG/\u03C2", false)]
+    [InlineData(SkillBindingScope.AgentType, "codex", "  CODEX  ", true)]
+    [InlineData(SkillBindingScope.Execution, "run-42", "  RUN-42  ", true)]
+    public async Task Skills_page_matches_binding_revision_with_the_servers_scope_rules(
+        SkillBindingScope scope, string existingScopeValue, string requestedScopeValue, bool matchesExisting)
+    {
+        var skill = Skill("Fixture skill");
+        var binding = skill.Bindings.Single() with { Scope = scope, ScopeValue = existingScopeValue };
+        skill = skill with { Bindings = [binding] };
+        await using var fixture = new PageFixture(skill, _ => Task.FromResult(skill), request => Task.FromResult(Success(request)));
+        await fixture.OpenAsync();
+
+        await fixture.SetBindingScopeAsync(scope, requestedScopeValue);
+        await fixture.InvokeAsync(WriteOperation.Binding);
+
+        var call = fixture.Transport.Calls.Should().ContainSingle().Which;
+        var request = Read<SkillBindingUpsertRequest>(call);
+        call.Account.Should().Be(fixture.Account);
+        request.Scope.Should().Be(scope);
+        request.ScopeValue.Should().Be(requestedScopeValue);
+        request.ExpectedRevision.Should().Be(matchesExisting ? binding.Revision : null);
+    }
+
+    [Theory]
     [InlineData(WriteOperation.Binding, false)]
     [InlineData(WriteOperation.ObserveSource, false)]
     [InlineData(WriteOperation.Reconcile, false)]
@@ -334,6 +365,16 @@ public sealed class SkillRegistryWriteAccountTests
         }
 
         public Task RefreshAsync() => ClickAsync("重新整理");
+
+        public async Task SetBindingScopeAsync(SkillBindingScope scope, string value)
+        {
+            var scopeSelect = renderer.Elements().Single(element => element.Tag == "select" &&
+                element.Text.Contains(nameof(SkillBindingScope.Tenant), StringComparison.Ordinal) &&
+                element.Text.Contains(nameof(SkillBindingScope.Execution), StringComparison.Ordinal));
+            await renderer.DispatchAsync(scopeSelect, "onchange", new ChangeEventArgs { Value = scope.ToString() });
+            var scopeInput = renderer.Elements().Single(element => element.Tag == "input" && Equals(element.Attribute("value"), "ContextHub"));
+            await renderer.DispatchAsync(scopeInput, "onchange", new ChangeEventArgs { Value = value });
+        }
 
         public bool HasText(string value)
             => renderer.Elements().Any(element => element.Text.Contains(value, StringComparison.Ordinal));

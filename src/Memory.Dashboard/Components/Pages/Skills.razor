@@ -604,9 +604,15 @@
     private Task UpsertBindingAsync(SkillSummaryResult skill) => RunAsync(async (account, accountVersion) =>
     {
         if (_selectedSkillId != skill.Id) return;
-        var existing = skill.Bindings.FirstOrDefault(x => x.Scope == _bindingScope &&
-            string.Equals(x.ScopeValue, _bindingScopeValue, StringComparison.OrdinalIgnoreCase));
-        var request = new SkillBindingUpsertRequest(skill.Id, _bindingScope, _bindingScopeValue, _bindingMode,
+        var scope = _bindingScope;
+        var scopeValue = _bindingScopeValue;
+        var projectScope = scope == SkillBindingScope.Project;
+        var matchingValue = ProjectContext.Normalize(scopeValue, string.Empty);
+        if (!projectScope) matchingValue = matchingValue.ToLowerInvariant();
+        var existing = skill.Bindings.FirstOrDefault(binding => binding.Scope == scope &&
+            (projectScope ? ProjectContext.Matches(binding.ScopeValue, matchingValue)
+                : string.Equals(binding.ScopeValue, matchingValue, StringComparison.Ordinal)));
+        var request = new SkillBindingUpsertRequest(skill.Id, scope, scopeValue, _bindingMode,
             _bindingVersionConstraint, existing?.Revision, $"dashboard-binding-{Guid.NewGuid():N}");
         if (account.Account is { } identity)
             await ApiClient.UpsertSkillBindingAsync(request, identity, CancellationToken.None);
