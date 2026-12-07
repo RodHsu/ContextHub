@@ -7368,6 +7368,15 @@ textarea:focus {
     grid-template-columns: repeat(auto-fit, minmax(min(12.5rem, 100%), 1fr));
 }
 
+.evaluation-create-stack > .evaluation-form-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+}
+
+.evaluation-form-grid .field-label-secondary {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
 .span-2,
 .settings-field-span,
 .form-grid .span-2 {

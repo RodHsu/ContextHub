@@ -158,21 +158,27 @@ public sealed partial class DashboardBrowserUiTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task File_Upload_Should_Recheck_An_Unconfirmed_Admission_With_The_Original_Request(bool consumed)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task File_Upload_Should_Recheck_An_Unconfirmed_Admission_With_The_Original_Request(bool consumed, bool appendVersion)
     {
         const string projectId = "dashboard-test";
         const string ticket = "fixture-rechecked-upload-ticket";
+        const string existingFileId = "aaaaaaaa-1000-0000-0000-000000000001";
+        const string existingVersionId = "aaaaaaaa-2000-0000-0000-000000000001";
+        const string appendedVersionId = "aaaaaaaa-2000-0000-0000-000000000021";
         var bytes = new byte[] { 41, 83, 117 };
         var requests = new List<ObservedUploadRequest>();
         var admissionCount = 0;
 
         await _fixture.EnsureDashboardRunningAsync();
         await using var context = await _fixture.CreateContextAsync(new("file-upload-admission-recheck", 1366, 768));
+        var origin = _fixture.BaseUri.GetLeftPart(UriPartial.Authority);
+        await context.RouteAsync("**/*", route =>
+            new Uri(route.Request.Url).GetLeftPart(UriPartial.Authority) == origin ? route.ContinueAsync() : route.AbortAsync());
         var page = await context.NewPageAsync();
-        await LoginAndOpenAsync(page, "/files?fileUploadFixture=true");
-        var origin = new Uri(page.Url).GetLeftPart(UriPartial.Authority);
+        await LoginAndOpenAsync(page, appendVersion ? "/files?fileDownloadFixture=true" : "/files?fileUploadFixture=true");
         await page.RouteAsync($"{origin}/files/uploads/**", async route =>
         {
             var request = route.Request;
@@ -181,7 +187,10 @@ public sealed partial class DashboardBrowserUiTests
             switch (path)
             {
                 case "/files/uploads/admit" when ++admissionCount == 1:
-                    await route.AbortAsync();
+                    if (appendVersion)
+                        await route.FulfillAsync(new() { Status = 200, ContentType = "application/json", Body = "{" });
+                    else
+                        await route.AbortAsync();
                     break;
                 case "/files/uploads/admit" when consumed:
                     await ReplyAsync(route, new { code = "UploadAdmissionConsumed" }, 409);
@@ -200,7 +209,9 @@ public sealed partial class DashboardBrowserUiTests
                     await ReplyAsync(route, new { revision = 2, bytesTransferred = bytes.Length });
                     break;
                 case "/files/uploads/complete":
-                    await ReplyAsync(route, new { outcome = "Created" });
+                    await ReplyAsync(route, appendVersion
+                        ? new { outcome = "Created", fileId = existingFileId, fileVersionId = appendedVersionId }
+                        : (object)new { outcome = "Created" });
                     break;
                 default:
                     await route.FulfillAsync(new() { Status = 404 });
@@ -208,8 +219,29 @@ public sealed partial class DashboardBrowserUiTests
             }
         });
 
-        await page.Locator(".dashboard-scope-bar select").SelectOptionAsync(projectId);
+        var project = page.Locator(".dashboard-scope-bar select");
+        await project.SelectOptionAsync(projectId);
         var form = page.Locator("#managed-file-upload");
+        if (appendVersion)
+        {
+            var file = page.GetByRole(AriaRole.Button, new() { Name = "release-evidence.pdf", Exact = true });
+            var intent = form.Locator("select[name=Intent]");
+            var append = intent.Locator("option[value=CreateNewVersion]");
+            await Expect(form).ToHaveAttributeAsync("data-project-id", projectId);
+            await Expect(append).ToHaveCountAsync(0);
+            await file.ClickAsync();
+            await Expect(form).ToHaveAttributeAsync("data-append-file-id", existingFileId);
+            await Expect(append).ToHaveTextAsync("新增版本至 release-evidence.pdf");
+
+            await project.SelectOptionAsync("dashboard-test-secondary");
+            await Expect(form).ToHaveAttributeAsync("data-project-id", "dashboard-test-secondary");
+            await Expect(file).ToHaveCountAsync(0);
+            await Expect(append).ToHaveCountAsync(0);
+
+            await project.SelectOptionAsync(projectId);
+            await file.ClickAsync();
+            await intent.SelectOptionAsync("CreateNewVersion");
+        }
         await form.Locator("input[name=UploadFile]").SetInputFilesAsync(
             new FilePayload { Name = "admission-recheck.dat", MimeType = "application/octet-stream", Buffer = bytes });
         await form.Locator("input[name=Purpose]").FillAsync("核對原上傳請求");
@@ -219,6 +251,7 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(status).ToContainTextAsync("尚未確認是否已開始上傳");
         var recheck = form.GetByRole(AriaRole.Button, new() { Name = "核對上傳請求", Exact = true });
         await Expect(recheck).ToBeVisibleAsync();
+        var completion = appendVersion ? page.WaitForResponseAsync($"{origin}/files/uploads/complete") : null;
         await recheck.ClickAsync();
 
         if (consumed)
@@ -240,7 +273,20 @@ public sealed partial class DashboardBrowserUiTests
         var first = Assert.IsType<byte[]>(requests[0].Body);
         Assert.Equal(first, Assert.IsType<byte[]>(requests[1].Body));
         using var sent = JsonDocument.Parse(first);
-        Assert.False(string.IsNullOrWhiteSpace(sent.RootElement.GetProperty("requestId").GetString()));
+        var original = sent.RootElement;
+        Assert.False(string.IsNullOrWhiteSpace(original.GetProperty("requestId").GetString()));
+        Assert.Equal(projectId, original.GetProperty("projectId").GetString());
+        Assert.Equal(appendVersion ? "CreateNewVersion" : "CreateNewFile", original.GetProperty("intent").GetString());
+        if (completion is not null)
+        {
+            Assert.Equal(existingFileId, original.GetProperty("existingFileId").GetString());
+            Assert.Equal(ticket, requests[^1].Headers["x-upload-ticket"]);
+            var receipt = Assert.IsType<JsonElement>(await (await completion).JsonAsync());
+            Assert.Equal(existingFileId, receipt.GetProperty("fileId").GetString());
+            var recordedVersion = receipt.GetProperty("fileVersionId").GetString();
+            Assert.Equal(appendedVersionId, recordedVersion);
+            Assert.NotEqual(existingVersionId, recordedVersion);
+        }
     }
 
     [Theory]
