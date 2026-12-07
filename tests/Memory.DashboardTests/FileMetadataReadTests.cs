@@ -516,6 +516,46 @@ public sealed class FileMetadataReadTests
     }
 
     [Fact]
+    public async Task Security_findings_panel_rejects_a_null_row_and_can_retry_the_same_version()
+    {
+        var file = File();
+        var authentication = new TestFileAuthenticationState();
+        var finding = new ManagedFileSecurityFinding(
+            SecurityFindingCategory.Malware, SecurityFindingSeverity.High, SecurityFindingDisposition.Open, DateTimeOffset.UtcNow);
+        var page = new ManagedFileSecurityFindingsPage(file.FileId, file.FileVersionId, file.ProjectId,
+            file.ClassificationRevision, 0, false, [finding, null!]);
+        using var handler = new MetadataHandler(_ => JsonContent.Create(page));
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = await CreatePageServicesAsync(new ContextHubApiClient(http), authentication);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<ManagedFileSecurityFindingsPanel>(ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(ManagedFileSecurityFindingsPanel.Source)] = file,
+            [nameof(ManagedFileSecurityFindingsPanel.IsCurrentSource)] = (Func<bool>)(() => true)
+        }));
+
+        await ReadAsync();
+        renderer.Elements().Should().NotContain(element => element.Tag == "table");
+        renderer.Elements().Single(element => element.Tag == "section").Text.Should()
+            .Contain("目前無法讀取安全發現").And.NotContain("這一頁沒有安全發現");
+
+        page = page with { Items = [] };
+        await ReadAsync();
+        renderer.Elements().Single(element => element.Tag == "section").Text.Should()
+            .Contain("這一頁沒有安全發現").And.NotContain("目前無法讀取安全發現");
+
+        page = page with { Items = [finding] };
+        await ReadAsync();
+        renderer.Elements().Single(element => element.Tag == "table").Text.Should().Contain("Malware");
+        renderer.Elements().Single(element => element.Tag == "section").Text.Should().NotContain("目前無法讀取安全發現");
+        handler.Requests.Should().HaveCount(3).And.OnlyContain(request => request.Method == HttpMethod.Get);
+
+        Task ReadAsync() => renderer.DispatchAsync(
+            renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "讀取安全發現"),
+            "onclick", new MouseEventArgs());
+    }
+
+    [Fact]
     public async Task File_tags_use_the_explicit_circuit_account_and_scope_for_get()
     {
         var file = File();

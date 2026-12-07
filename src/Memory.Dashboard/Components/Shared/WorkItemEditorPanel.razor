@@ -88,7 +88,8 @@
                         <tr><th>到期時間 UTC</th><td>@UtcText(item.DueAt)</td><td>@UtcText(current.DueAt)</td><td>@DueMode · @DueInputValue</td></tr>
                     </tbody></table>
                     <p>檢核項目數：@item.ChecklistItems.Count → @current.ChecklistItems.Count；採用後按新讀取的穩定 ID 操作。</p>
-                    <button class="primary-button" type="button" data-testid="editor-adopt" disabled="@(Busy || State.OutcomeUnknown || current.Revision is not > 0)" @onclick="@(() => InScope(renderedGeneration, AdoptComparison))">採用新讀取版本並保留草稿</button>
+                    <button class="primary-button" type="button" data-testid="editor-adopt" disabled="@(Busy || State.OutcomeUnknown || current.Revision is not > 0)"
+                            @onclick="@(() => InScope(renderedGeneration, () => AdoptComparison(current)))">採用新讀取版本並保留草稿</button>
                 </section>
             }
             <section class="project-work-item-checklist-panel" aria-label="檢核清單執行面板">
