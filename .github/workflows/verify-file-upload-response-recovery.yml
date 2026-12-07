@@ -1,0 +1,53 @@
+name: Verify Dashboard upload receipt recovery
+on:
+  push:
+    branches: [dev-verify-file-upload-response-recovery]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 04555ad8759823c71c5d595ca997a9fc0a63bc55
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and Chromium
+        run: |
+          test "$(git rev-parse HEAD)" = 04555ad8759823c71c5d595ca997a9fc0a63bc55
+          test "$(git rev-parse 'HEAD^{tree}')" = 34d4023380c0040cbf01f5317af85350f017e196
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Verify upload response recovery, identity, and Chromium uploads
+        run: >-
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          --filter 'FullyQualifiedName~DashboardFileUploadEndpointTests|FullyQualifiedName~.File_Upload_|FullyQualifiedName~AccountExportIdentityTests'
+          --logger 'trx;LogFileName=upload-response-recovery.trx' --results-directory test-results
+      - name: Require the new upload resume and opaque failure cases
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/upload-response-recovery.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 29 and all(row.get('outcome') == 'Passed' for row in rows), len(rows)
+          names = [row.get('testName', '') for row in rows]
+          assert sum('Dashboard_upload_can_resume_after_the_upstream_commits_a_chunk_but_returns_malformed_json' in name for name in names) == 1
+          assert sum('Dashboard_upload_admission_treats_an_unreadable_upstream_result_as_opaque_unavailability' in name for name in names) == 3
+          assert any('File_Upload_Should_Check_Identity_Before_Sending_Same_Origin_Chunks' in name for name in names)
+          PY
+      - name: Verify solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: upload-response-recovery-linux
+          path: test-results/upload-response-recovery.trx
+          if-no-files-found: error
+          retention-days: 3
