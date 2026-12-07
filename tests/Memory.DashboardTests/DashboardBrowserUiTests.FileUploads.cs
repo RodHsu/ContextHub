@@ -158,6 +158,92 @@ public sealed partial class DashboardBrowserUiTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task File_Upload_Should_Recheck_An_Unconfirmed_Admission_With_The_Original_Request(bool consumed)
+    {
+        const string projectId = "dashboard-test";
+        const string ticket = "fixture-rechecked-upload-ticket";
+        var bytes = new byte[] { 41, 83, 117 };
+        var requests = new List<ObservedUploadRequest>();
+        var admissionCount = 0;
+
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new("file-upload-admission-recheck", 1366, 768));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/files?fileUploadFixture=true");
+        var origin = new Uri(page.Url).GetLeftPart(UriPartial.Authority);
+        await page.RouteAsync($"{origin}/files/uploads/**", async route =>
+        {
+            var request = route.Request;
+            var path = new Uri(request.Url).AbsolutePath;
+            requests.Add(new(path, request.Method, request.Headers, request.PostDataBuffer));
+            switch (path)
+            {
+                case "/files/uploads/admit" when ++admissionCount == 1:
+                    await route.AbortAsync();
+                    break;
+                case "/files/uploads/admit" when consumed:
+                    await ReplyAsync(route, new { code = "UploadAdmissionConsumed" }, 409);
+                    break;
+                case "/files/uploads/admit":
+                    await ReplyAsync(route, new
+                    {
+                        outcome = "UploadRequired",
+                        ticket,
+                        chunkBytes = 65536,
+                        maxBytesPerSecond = 1048576,
+                        revision = 1
+                    });
+                    break;
+                case "/files/uploads/chunks/0":
+                    await ReplyAsync(route, new { revision = 2, bytesTransferred = bytes.Length });
+                    break;
+                case "/files/uploads/complete":
+                    await ReplyAsync(route, new { outcome = "Created" });
+                    break;
+                default:
+                    await route.FulfillAsync(new() { Status = 404 });
+                    break;
+            }
+        });
+
+        await page.Locator(".dashboard-scope-bar select").SelectOptionAsync(projectId);
+        var form = page.Locator("#managed-file-upload");
+        await form.Locator("input[name=UploadFile]").SetInputFilesAsync(
+            new FilePayload { Name = "admission-recheck.dat", MimeType = "application/octet-stream", Buffer = bytes });
+        await form.Locator("input[name=Purpose]").FillAsync("核對原上傳請求");
+        await form.GetByRole(AriaRole.Button, new() { Name = "開始上傳", Exact = true }).ClickAsync();
+
+        var status = form.GetByRole(AriaRole.Status);
+        await Expect(status).ToContainTextAsync("尚未確認是否已開始上傳");
+        var recheck = form.GetByRole(AriaRole.Button, new() { Name = "核對上傳請求", Exact = true });
+        await Expect(recheck).ToBeVisibleAsync();
+        await recheck.ClickAsync();
+
+        if (consumed)
+        {
+            await Expect(status).ToContainTextAsync("伺服器已受理這筆請求，票證無法恢復");
+            await Expect(recheck).ToBeHiddenAsync();
+            await Expect(form.GetByRole(AriaRole.Button, new() { Name = "開始上傳" })).ToBeDisabledAsync();
+            await Expect(form.GetByRole(AriaRole.Button, new() { Name = "清除本機紀錄" })).ToBeEnabledAsync();
+            Assert.Equal(new[] { "/files/uploads/admit", "/files/uploads/admit" }, requests.Select(request => request.Path));
+        }
+        else
+        {
+            await Expect(status).ToHaveAttributeAsync("data-upload-outcome", "Created");
+            Assert.Equal(new[] { "/files/uploads/admit", "/files/uploads/admit", "/files/uploads/chunks/0", "/files/uploads/complete" },
+                requests.Select(request => request.Path));
+            Assert.Equal(ticket, requests[2].Headers["x-upload-ticket"]);
+        }
+
+        var first = Assert.IsType<byte[]>(requests[0].Body);
+        Assert.Equal(first, Assert.IsType<byte[]>(requests[1].Body));
+        using var sent = JsonDocument.Parse(first);
+        Assert.False(string.IsNullOrWhiteSpace(sent.RootElement.GetProperty("requestId").GetString()));
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(202)]
     [InlineData(409)]
