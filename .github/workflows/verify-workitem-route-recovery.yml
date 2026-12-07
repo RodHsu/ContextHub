@@ -1,0 +1,56 @@
+name: Verify same-circuit Work Item receipt recovery
+on:
+  push:
+    branches: [dev-verify-workitem-route-recovery]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1c20d426bbcc5f526a2ecb0ad296ddad6d67cd79
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and native Chromium
+        run: |
+          test "$(git rev-parse HEAD)" = 1c20d426bbcc5f526a2ecb0ad296ddad6d67cd79
+          test "$(git rev-parse 'HEAD^{tree}')" = ed0173474dbcc4b37d7f1e07a4b00c7bd64de2b2
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Verify exact receipt recovery and checklist operations
+        run: >-
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          --filter 'FullyQualifiedName~WorkItemEditorPanelTests|FullyQualifiedName~ProjectWorkItemEditorPageTests|FullyQualifiedName~WorkItemEditDraftTests|FullyQualifiedName~WorkItemEditingClientTests|FullyQualifiedName~Project_Work_Item_Checklist_Can_Add_Rename_Reorder_And_Confirm_Removal|FullyQualifiedName~Project_Work_Item_Recovers_The_Original_Receipt_After_Route_Navigation'
+          --logger 'trx;LogFileName=workitem-route-recovery.trx' --results-directory test-results
+      - name: Require the actual remount, overlap and browser navigation cases
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/workitem-route-recovery.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 96 and all(row.get('outcome') == 'Passed' for row in rows), len(rows)
+          for name in (
+              'Returning_to_the_editor_in_the_same_circuit_recovers_only_the_original_request',
+              'Shared_circuit_reserves_pending_intent_before_dispatch_and_through_disposal',
+              'Project_Work_Item_Recovers_The_Original_Receipt_After_Route_Navigation',
+              'Project_Work_Item_Checklist_Can_Add_Rename_Reorder_And_Confirm_Removal',
+          ):
+              assert sum(name in row.get('testName', '') for row in rows) == 1, name
+          PY
+      - name: Verify solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: workitem-route-recovery-linux
+          path: test-results/workitem-route-recovery.trx
+          if-no-files-found: error
+          retention-days: 3
