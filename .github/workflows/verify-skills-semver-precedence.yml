@@ -1,0 +1,58 @@
+name: Verify Skills SemVer precedence
+on:
+  push:
+    branches: [dev-verify-skills-semver-precedence-20261208]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: f5abc98a2d045f3e46880803a6e44380281549fa
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and PostgreSQL test prerequisites
+        run: |
+          test "$(git rev-parse HEAD)" = f5abc98a2d045f3e46880803a6e44380281549fa
+          test "$(git rev-parse 'HEAD^{tree}')" = 23e4fcaaf680a7bf252ca840b92d2b67c8257722
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify Skills validation, constraints, and the PostgreSQL workflow
+        run: |
+          dotnet test tests/Memory.UnitTests/Memory.UnitTests.csproj --configuration Release --filter 'FullyQualifiedName~Skill' --logger 'trx;LogFileName=unit.trx' --results-directory test-results
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --configuration Release --filter 'FullyQualifiedName~SkillWorkflowTests' --logger 'trx;LogFileName=integration.trx' --results-directory test-results
+      - name: Confirm regression coverage and verify solution formatting
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          expected = {
+              'unit': {
+                  'Semantic_version_should_compare_prerelease_identifiers_by_precedence': 5,
+                  'Semantic_version_constraints_should_use_prerelease_precedence_and_ignore_build_metadata': 1,
+              },
+              'integration': {
+                  'Published_prereleases_should_sort_and_replace_a_revoked_default_by_semver_precedence': 1,
+              },
+          }
+          for suite, required in expected.items():
+              rows = ET.parse(f'test-results/{suite}.trx').findall('.//{*}UnitTestResult')
+              assert rows and all(row.get('outcome') == 'Passed' for row in rows), suite
+              for name, count in required.items():
+                  assert sum(name in row.get('testName', '') for row in rows) == count, name
+              print(suite, len(rows))
+          PY
+          dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: skills-semver-precedence-linux
+          path: test-results/*.trx
+          if-no-files-found: error
+          retention-days: 3
