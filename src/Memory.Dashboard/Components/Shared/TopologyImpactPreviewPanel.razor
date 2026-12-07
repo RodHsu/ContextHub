@@ -109,9 +109,9 @@
                 </div>
             </dl>
             <div class="detail-actions">
-                <button class="ghost-button" type="button" disabled="@_busy" @onclick="CancelDisableReview">取消停用</button>
+                <button class="ghost-button" type="button" disabled="@_busy" @onclick="() => CancelDisableReview(review)">取消停用</button>
                 <button class="danger-button" type="button" aria-describedby="topology-disable-target" disabled="@_busy"
-                        @onclick="ApplyDisableAsync">確認停用繼承</button>
+                        @onclick="() => ApplyDisableAsync(review)">確認停用繼承</button>
             </div>
         </section>
     }
@@ -133,12 +133,14 @@
 
     private const int PageSize = 25;
     private const int MaxOffset = 10_000;
+    private sealed record DisableReview(TopologyEdgeRevisionResult Edge, TopologyImpactCoverageResult Coverage, DateTimeOffset ExpiresAt);
+
     private readonly CancellationTokenSource _lifetime = new();
     private DashboardExportAccount? _account;
     private TopologyPreviewEdgesPage? _page;
     private TopologyImpactPreviewResult? _preview;
     private EffectiveRightsResult? _currentRights;
-    private (TopologyEdgeRevisionResult Edge, TopologyImpactCoverageResult Coverage, DateTimeOffset ExpiresAt)? _disableReview;
+    private DisableReview? _disableReview;
     private (TopologyEdgeRevisionResult Edge, TopologyImpactApplyResult Result)? _disableReceipt;
     private int _edgeIndex = -1;
     private string _rightsInput = "read";
@@ -230,21 +232,21 @@
                 return;
             }
 
-            _disableReview = (edge, coverage, expiresAt.ToUniversalTime());
+            _disableReview = new(edge, coverage, expiresAt.ToUniversalTime());
             _notice = "已讀取完整停用影響，請核對範圍後確認。";
         }, "目前無法確認此關係的完整停用影響。", "關係修訂已變更，請重新讀取並預覽。");
     }
 
-    private void CancelDisableReview()
+    private void CancelDisableReview(DisableReview review)
     {
-        if (_busy || _disableReview is null) return;
+        if (_busy || !ReferenceEquals(_disableReview, review)) return;
         _disableReview = null;
         _notice = "已取消此次停用確認。";
     }
 
-    private async Task ApplyDisableAsync()
+    private async Task ApplyDisableAsync(DisableReview review)
     {
-        if (!_canReviewDisable || _busy || _disposed || _accountInvalidated || _disableReview is not { } review)
+        if (!_canReviewDisable || _busy || _disposed || _accountInvalidated || !ReferenceEquals(_disableReview, review))
             return;
 
         _disableReview = null;

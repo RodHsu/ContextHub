@@ -14,33 +14,44 @@ namespace Memory.DashboardTests;
 
 public sealed class SkillVersionChangePanelTests
 {
-    public enum DefaultReadback { Dangling, ClearedWithPublishedSuccessor, PublishedSuccessor, ClearedWithoutPublishedSuccessor }
+    public enum DefaultReadback { PointsToRemoved, Dangling, ClearedWithPublishedSuccessor, PublishedSuccessor, ClearedWithoutPublishedSuccessor }
 
     [Theory]
-    [InlineData(DefaultReadback.Dangling)]
-    [InlineData(DefaultReadback.ClearedWithPublishedSuccessor)]
-    [InlineData(DefaultReadback.PublishedSuccessor)]
-    [InlineData(DefaultReadback.ClearedWithoutPublishedSuccessor)]
-    public async Task Revoking_the_default_requires_a_settled_default_before_confirming(DefaultReadback shape)
+    [InlineData(SkillLifecycleStatus.Revoked, DefaultReadback.PointsToRemoved)]
+    [InlineData(SkillLifecycleStatus.Revoked, DefaultReadback.Dangling)]
+    [InlineData(SkillLifecycleStatus.Revoked, DefaultReadback.ClearedWithPublishedSuccessor)]
+    [InlineData(SkillLifecycleStatus.Revoked, DefaultReadback.PublishedSuccessor)]
+    [InlineData(SkillLifecycleStatus.Revoked, DefaultReadback.ClearedWithoutPublishedSuccessor)]
+    [InlineData(SkillLifecycleStatus.Archived, DefaultReadback.PointsToRemoved)]
+    [InlineData(SkillLifecycleStatus.Archived, DefaultReadback.Dangling)]
+    [InlineData(SkillLifecycleStatus.Archived, DefaultReadback.ClearedWithPublishedSuccessor)]
+    [InlineData(SkillLifecycleStatus.Archived, DefaultReadback.PublishedSuccessor)]
+    [InlineData(SkillLifecycleStatus.Archived, DefaultReadback.ClearedWithoutPublishedSuccessor)]
+    public async Task Removing_the_default_requires_a_settled_default_before_confirming(SkillLifecycleStatus target, DefaultReadback shape)
     {
         var authentication = new SwitchableAuthentication();
         var account = DashboardExportAccount.Require((await authentication.GetAuthenticationStateAsync()).User);
-        var version = CreateVersion();
-        var revoked = version with { Status = SkillLifecycleStatus.Revoked, RevokedAt = DateTimeOffset.UnixEpoch };
-        var replacement = version with { Id = Guid.NewGuid(), Version = "2.0.0" };
-        var newest = version with { Id = Guid.NewGuid(), Version = "3.0.0" };
+        var published = CreateVersion();
+        var archives = target == SkillLifecycleStatus.Archived;
+        var version = archives ? published with { Status = SkillLifecycleStatus.Deprecated } : published;
+        var removed = archives
+            ? version with { Status = target, ArchivedAt = DateTimeOffset.UnixEpoch }
+            : version with { Status = target, RevokedAt = DateTimeOffset.UnixEpoch };
+        var replacement = published with { Id = Guid.NewGuid(), Version = "2.0.0" };
+        var newest = published with { Id = Guid.NewGuid(), Version = "3.0.0" };
         var hasPublished = shape != DefaultReadback.ClearedWithoutPublishedSuccessor;
-        SkillVersionSummaryResult[] versions = hasPublished ? [revoked, replacement, newest] : [revoked];
-        // Another authorized change can select an existing Published successor after the revocation.
+        SkillVersionSummaryResult[] versions = hasPublished ? [removed, replacement, newest] : [removed];
+        // Another authorized change can select an existing Published successor after removing the default.
         var settled = new SkillSummaryResult(version.SkillId, "synthetic", "Synthetic skill", "", "", [], [], "", [],
             default, 5, "", hasPublished ? replacement.Id : null, [], versions, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, null);
         var readback = shape switch
         {
+            DefaultReadback.PointsToRemoved => settled with { DefaultVersionId = removed.Id },
             DefaultReadback.Dangling => settled with { DefaultVersionId = Guid.NewGuid() },
             DefaultReadback.ClearedWithPublishedSuccessor => settled with { DefaultVersionId = null },
             _ => settled
         };
-        using var handler = new ReadbackHandler(account, revoked, readback);
+        using var handler = new ReadbackHandler(account, removed, readback);
         using var http = new HttpClient(handler) { BaseAddress = new("https://dashboard.test") };
         using var services = new ServiceCollection().AddLogging()
             .AddSingleton<AuthenticationStateProvider>(authentication)
@@ -53,14 +64,15 @@ public sealed class SkillVersionChangePanelTests
             Assert.Equal(account, result.Account);
             observed.Add(result.Skill.DefaultVersionId);
         });
-        await MountAndSubmitAsync(renderer, version, callback);
+        await MountAndSubmitAsync(renderer, version, callback, target);
 
         Assert.Equal(new[] { HttpMethod.Post, HttpMethod.Get }, handler.Requests);
-        if (shape is DefaultReadback.Dangling or DefaultReadback.ClearedWithPublishedSuccessor)
+        if (shape is DefaultReadback.PointsToRemoved or DefaultReadback.Dangling or DefaultReadback.ClearedWithPublishedSuccessor)
         {
             Assert.Empty(observed);
             Assert.DoesNotContain(renderer.Elements(), element => element.Text.Contains("已確認版本", StringComparison.Ordinal));
             Assert.DoesNotContain(renderer.Elements(), element => element.Attribute("data-skill-observed-default") is not null);
+            Assert.DoesNotContain(renderer.Elements(), element => element.Tag == "button" && element.Text == "重試同一筆變更");
             var retry = renderer.Elements().Single(element => element.Tag == "button" && element.Text == "重新核對狀態");
             handler.Readback = settled;
             await renderer.DispatchAsync(retry, "onclick", EventArgs.Empty);
@@ -68,7 +80,8 @@ public sealed class SkillVersionChangePanelTests
         }
 
         Assert.Equal(settled.DefaultVersionId, Assert.Single(observed));
-        Assert.Contains(renderer.Elements(), element => element.Text.Contains("已確認版本 1.0.0 已撤銷。", StringComparison.Ordinal));
+        var confirmation = archives ? "已確認版本 1.0.0 已歸檔。" : "已確認版本 1.0.0 已撤銷。";
+        Assert.Contains(renderer.Elements(), element => element.Text.Contains(confirmation, StringComparison.Ordinal));
         var defaultLabel = hasPublished ? replacement.Version : "未設定";
         Assert.Contains(renderer.Elements(), element =>
             element.Attribute("data-skill-observed-default") is not null && element.Text == defaultLabel);
@@ -101,12 +114,13 @@ public sealed class SkillVersionChangePanelTests
             SkillTrustLevel.Unverified, false, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, null, null, null);
 
     private static async Task MountAndSubmitAsync(WorkItemEditorTestRenderer renderer, SkillVersionSummaryResult version,
-        EventCallback<(DashboardExportAccount Account, SkillSummaryResult Skill)> onObserved = default)
+        EventCallback<(DashboardExportAccount Account, SkillSummaryResult Skill)> onObserved = default,
+        SkillLifecycleStatus target = SkillLifecycleStatus.Revoked)
     {
         var parameters = ParameterView.FromDictionary(new Dictionary<string, object?>
         {
             [nameof(SkillVersionChangePanel.Snapshot)] = new SkillVersionChangePanel.ChangeSnapshot(version.SkillId, "Synthetic skill",
-                version, SkillLifecycleStatus.Revoked, 3, version.Id, "1.0.0"),
+                version, target, 3, version.Id, "1.0.0"),
             [nameof(SkillVersionChangePanel.IsCurrentSelection)] = (Func<bool>)(() => true),
             [nameof(SkillVersionChangePanel.MatchesCurrentSnapshot)] = (Func<bool>)(() => true),
             [nameof(SkillVersionChangePanel.OnObserved)] = onObserved

@@ -166,7 +166,8 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
             var document = await api.GetMemoryForEditAsync(selected.ProjectId, selected.Id, request.Token, _account?.Account);
             if (!await CurrentActorAsync(request)) return;
             if (!IsEditableDocument(document) || !SameSelection(document, selected) ||
-                (compare && (document!.Version < Base!.Version || document.Version < ServerVersion)))
+                (compare && (document!.Version < Base!.Version || document.Version < ServerVersion ||
+                    (ConflictCode == SafeEditConflictCodes.StaleReadVersion && document.Version == Base.Version))))
             {
                 Message = "目前範圍或版本無法確認。草稿已保留。";
                 return;
