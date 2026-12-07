@@ -1,10 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Security.Claims;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Components.Shared;
 using Memory.Dashboard.Services;
+using Memory.Domain;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
@@ -84,6 +86,126 @@ public sealed class TopologyImpactPreviewPanelTests
         fixture.Contains("登入身分已變更").Should().BeTrue();
         fixture.Contains("Parent").Should().BeFalse();
         fixture.Contains("預覽停用影響").Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_the_rendered_confirmation_for_the_current_review_can_apply_the_exact_edge(bool reviewSameEdge)
+    {
+        var nextEdge = reviewSameEdge ? Edge : new("Other Parent", Edge.ChildProjectId, "repository", Edge.Revision);
+        var authentication = new TopologyAuthenticationState();
+        var expiry = DateTimeOffset.UtcNow.AddMinutes(5);
+        var auditId = Guid.NewGuid();
+        var reviews = new List<TopologyImpactCoverageRequest>();
+        var writes = new List<TopologyImpactApplyRequest>();
+        var calls = 0;
+        using var handler = new ConfirmationHandler(async (request, token) =>
+        {
+            calls++;
+            Assert.True(request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var account));
+            Assert.Equal(authentication.Account, account);
+            if (request.Method == HttpMethod.Get)
+            {
+                IReadOnlyList<TopologyEdgeRevisionResult> edges = writes.Count != 0 ? [] : reviewSameEdge ? [Edge] : [Edge, nextEdge];
+                return Reply(new TopologyPreviewEdgesPage(Edge.ChildProjectId, edges, 25, 0, false));
+            }
+
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.True(request.Options.TryGetValue(DashboardExportAccount.RequireCookieSessionOption, out var requireSession));
+            Assert.True(requireSession);
+            if (request.RequestUri!.AbsolutePath.EndsWith("/coverage", StringComparison.Ordinal))
+            {
+                var review = (await request.Content!.ReadFromJsonAsync<TopologyImpactCoverageRequest>(token))!;
+                reviews.Add(review);
+                return Reply(new TopologyImpactCoverageResult(review.ExpectedRevision, new(1, 1, 0, 1), new(1, 1, 0, 1))
+                {
+                    PreviewExpiresAt = expiry,
+                    PreviewToken = reviewSameEdge || reviews.Count == 1 ? "synthetic-first-proof" : "synthetic-next-proof"
+                });
+            }
+
+            Assert.EndsWith("/apply", request.RequestUri.AbsolutePath, StringComparison.Ordinal);
+            var applied = (await request.Content!.ReadFromJsonAsync<TopologyImpactApplyRequest>(token))!;
+            writes.Add(applied);
+            return Reply(new TopologyImpactApplyResult(applied.ExpectedRevision + 1, false, auditId));
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new("https://topology.example.test") };
+        using var services = new ServiceCollection().AddLogging().AddSingleton<AuthenticationStateProvider>(authentication)
+            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http)).BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<TopologyImpactPreviewPanel>(ParameterView.FromDictionary(
+            new Dictionary<string, object?> { [nameof(TopologyImpactPreviewPanel.ChildProjectId)] = Edge.ChildProjectId }));
+
+        WorkItemEditorElement Button(string label) =>
+            renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == label);
+        Task ClickAsync(string label) => renderer.DispatchAsync(Button(label), "onclick", new MouseEventArgs());
+        Task SelectAsync(string index) => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "select"),
+            "onchange", new ChangeEventArgs { Value = index });
+
+        await ClickAsync("讀取可繼承關係");
+        await SelectAsync("0");
+        await ClickAsync("檢視完整停用影響");
+        var oldConfirm = Button("確認停用繼承");
+        var oldCancel = Button("取消停用");
+        await ClickAsync("取消停用");
+        await SelectAsync(reviewSameEdge ? "0" : "1");
+        await ClickAsync("檢視完整停用影響");
+        Assert.Equal(new TopologyImpactCoverageRequest(nextEdge.ParentProjectId, nextEdge.ChildProjectId,
+            nextEdge.Dimension, nextEdge.Revision), reviews.Last());
+        var previousCalls = calls;
+        var previousAuthenticationReads = authentication.Reads;
+
+        await InvokeCapturedClickAsync(renderer, oldConfirm);
+        Assert.Equal(previousAuthenticationReads, authentication.Reads);
+        Assert.Equal(previousCalls, calls);
+        Assert.Empty(writes);
+        await InvokeCapturedClickAsync(renderer, oldCancel);
+        Assert.Equal(previousAuthenticationReads, authentication.Reads);
+        Assert.Equal(previousCalls, calls);
+
+        await ClickAsync("確認停用繼承");
+        Assert.Equal(new TopologyImpactApplyRequest(nextEdge.ParentProjectId, nextEdge.ChildProjectId, nextEdge.Dimension,
+            nextEdge.Revision, reviewSameEdge ? "synthetic-first-proof" : "synthetic-next-proof"), Assert.Single(writes));
+        Assert.Contains(renderer.Elements(), element => element.Tag == "code" && element.Text.Trim() == auditId.ToString("D"));
+    }
+
+    // Invoke the captured rendered callback after the renderer retires its event ID.
+    private static Task InvokeCapturedClickAsync(WorkItemEditorTestRenderer renderer, WorkItemEditorElement element)
+        => renderer.Dispatcher.InvokeAsync(() => element.Attribute("onclick") switch
+        {
+            EventCallback<MouseEventArgs> typed => typed.InvokeAsync(new MouseEventArgs()),
+            EventCallback callback => callback.InvokeAsync(new MouseEventArgs()),
+            MulticastDelegate callback => new EventCallbackWorkItem(callback).InvokeAsync(new MouseEventArgs()),
+            _ => throw new InvalidOperationException("Expected a rendered click callback.")
+        });
+
+    private static HttpResponseMessage Reply<T>(T body) => new(HttpStatusCode.OK) { Content = JsonContent.Create(body) };
+
+    private sealed class ConfirmationHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> reply) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => reply(request, cancellationToken);
+    }
+
+    private sealed class TopologyAuthenticationState : AuthenticationStateProvider
+    {
+        private readonly ClaimsPrincipal _user = new(new ClaimsIdentity(
+        [
+            new("contexthub:tenant_id", Guid.NewGuid().ToString("D")),
+            new("contexthub:user_id", Guid.NewGuid().ToString("D")),
+            new(DashboardExportAccount.SessionIdClaim, Guid.NewGuid().ToString("D")),
+            new(ClaimTypes.Role, TenantUserRole.Owner.ToString())
+        ], "Synthetic"));
+
+        public DashboardExportAccount Account => DashboardExportAccount.Require(_user);
+        public int Reads { get; private set; }
+
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+        {
+            Reads++;
+            return Task.FromResult(new AuthenticationState(_user));
+        }
     }
 
     [Fact]
