@@ -337,7 +337,7 @@
                                 @if (DownloadSource is { } downloadSource)
                                 {
                                     <form id="managed-file-download" method="post"
-                                          @key="(_tagAssignmentEpoch, _projectId, downloadSource.FileId, downloadSource.FileVersionId, downloadSource.ClassificationRevision)"
+                                          @key="(nameof(DownloadSource), _tagAssignmentEpoch, _projectId, downloadSource.FileId, downloadSource.FileVersionId, downloadSource.ClassificationRevision)"
                                           action="@($"/files/{downloadSource.FileId:D}/versions/{downloadSource.FileVersionId:D}/download")"
                                           class="file-version-panel" aria-labelledby="managed-file-download-title">
                                         <AntiforgeryToken />
