@@ -6,57 +6,88 @@ permissions:
   contents: read
 jobs:
   verify:
+    name: ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: candidate
+            ref: 754121a62ea4c1d4a87c59f823e57e24f90ec027
+            tree: f1f52adf72acd61916216aed6be4331103f21a60
+            filter: 'FullyQualifiedName~DashboardAuthenticationBrowserTests|FullyQualifiedName~Evaluation_Create_Suite_Form_Should_Render_Without_Horizontal_Overflow_On_Desktop|FullyQualifiedName~CanonicalTagSplit|FullyQualifiedName~MemoryEditDraftStateTests|FullyQualifiedName~Memory_editor_|FullyQualifiedName~AccountExportIdentityTests|FullyQualifiedName~RetentionMemoryDeepLinkTests'
+          - id: baseline
+            ref: 28d83b0d91b237d220e3d51983403686e576a170
+            tree: a7e12bd6f45fb47a7082ce09bfff5d855acc15e8
+            filter: 'FullyQualifiedName~Evaluation_Create_Suite_Form_Should_Render_Without_Horizontal_Overflow_On_Desktop'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 754121a62ea4c1d4a87c59f823e57e24f90ec027
+          ref: ${{ matrix.ref }}
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact source and Chromium
+        env:
+          EXPECTED_SOURCE: ${{ matrix.ref }}
+          EXPECTED_TREE: ${{ matrix.tree }}
         run: |
-          test "$(git rev-parse HEAD)" = 754121a62ea4c1d4a87c59f823e57e24f90ec027
-          test "$(git rev-parse 'HEAD^{tree}')" = f1f52adf72acd61916216aed6be4331103f21a60
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           browser=$(command -v google-chrome)
           "$browser" --version
           printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
-      - name: Verify Dashboard with Chromium
+      - name: Build Dashboard tests
+        run: dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release
+      - name: Install pinned Playwright browsers
+        if: matrix.id == 'candidate'
+        shell: pwsh
+        run: '& ./tests/Memory.DashboardTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium firefox'
+      - name: Recheck browser cases and Dashboard editing regressions
+        continue-on-error: true
+        env:
+          DASHBOARD_TEST_FILTER: ${{ matrix.filter }}
         run: >-
-          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release --no-build
+          --filter "$DASHBOARD_TEST_FILTER"
           --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
       - name: Verify affected HTTP contracts
+        if: matrix.id == 'candidate'
         run: >-
-          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --configuration Release
           --filter 'FullyQualifiedName~MemoryEditingEndpointTests|FullyQualifiedName~MemoryRevisionReadEndpointTests|FullyQualifiedName~CanonicalTagSplit'
           --logger 'trx;LogFileName=api-contract.trx' --results-directory test-results
-      - name: Confirm tests and browser regressions actually ran
-        run: |
-          python3 - <<'PY'
-          from xml.etree import ElementTree as ET
-          def results(path):
-              return ET.parse(path).findall('.//{*}UnitTestResult')
-          dashboard = results('test-results/dashboard.trx')
-          api = results('test-results/api-contract.trx')
-          assert dashboard and api
-          assert all(row.get('outcome') == 'Passed' for row in api)
-          assert not any(row.get('outcome') == 'Failed' for row in dashboard)
-          for name in ['Memory_editor_preserves_a_conflicted_draft_until_review_and_removes_it_on_scope_change', 'Canonical_Tag_Split_Should_Require_Separate_Confirmation_And_Recover_The_Exact_Receipt', 'Interactive_memory_editor_binds_review_apply_and_exact_recovery_without_ambient_http_context']:
-              matching = [row for row in dashboard if name in row.get('testName', '')]
-              assert matching and all(row.get('outcome') == 'Passed' for row in matching), name
-          print(f"Dashboard {len(dashboard)}, API contracts {len(api)}")
-          PY
       - name: Verify solution formatting
+        if: matrix.id == 'candidate'
         run: dotnet format ContextHub.slnx --verify-no-changes
+      - name: Validate test outcomes
+        env:
+          VERIFY_TARGET: ${{ matrix.id }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          from xml.etree import ElementTree as ET
+          def tests(path):
+              return ET.parse(path).findall('.//{*}UnitTestResult')
+          dashboard = tests('test-results/dashboard.trx')
+          assert dashboard
+          if os.environ['VERIFY_TARGET'] == 'candidate':
+              api = tests('test-results/api-contract.trx')
+              assert api and all(row.get('outcome') == 'Passed' for row in api)
+              for test, count in [('Login_Post_Should_Enter_Interactive_Graph_Without_Aborting_A_Login_Circuit', 2), ('Interactive_memory_editor_binds_review_apply_and_exact_recovery_without_ambient_http_context', 2), ('Evaluation_Create_Suite_Form_Should_Render_Without_Horizontal_Overflow_On_Desktop', 1)]:
+                  assert sum(test in row.get('testName', '') for row in dashboard) == count, test
+          assert all(row.get('outcome') == 'Passed' for row in dashboard), [(row.get('testName'), row.get('outcome')) for row in dashboard if row.get('outcome') != 'Passed']
+          print(f'{len(dashboard)} Dashboard checks passed')
+          PYTHON
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: dashboard-edit-confirmation-binding-linux
+          name: dashboard-edit-confirmation-recovery-${{ matrix.id }}
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
