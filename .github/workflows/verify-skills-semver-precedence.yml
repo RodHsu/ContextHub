@@ -41,12 +41,17 @@ jobs:
                   'Published_prereleases_should_sort_and_replace_a_revoked_default_by_semver_precedence': 1,
               },
           }
+          windows_only = ('Memory.UnitTests.SkillSandboxQueueTests.'
+                          'Queue_runner_should_verify_the_receipt_while_the_rename_handle_remains_open')
           for suite, required in expected.items():
               rows = ET.parse(f'test-results/{suite}.trx').findall('.//{*}UnitTestResult')
-              assert rows and all(row.get('outcome') == 'Passed' for row in rows), suite
+              assert rows, suite
+              skipped = [row.get('testName') for row in rows if row.get('outcome') != 'Passed']
+              assert skipped == ([windows_only] if suite == 'unit' else []), (suite, skipped)
+              assert all(row.get('outcome') in {'Passed', 'NotExecuted'} for row in rows), suite
               for name, count in required.items():
-                  assert sum(name in row.get('testName', '') for row in rows) == count, name
-              print(suite, len(rows))
+                  assert sum(name in row.get('testName', '') and row.get('outcome') == 'Passed' for row in rows) == count, name
+              print(suite, len(rows) - len(skipped), 'passed;', len(skipped), 'skipped')
           PY
           dotnet format ContextHub.slnx --verify-no-changes
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
