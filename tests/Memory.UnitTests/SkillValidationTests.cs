@@ -62,6 +62,31 @@ public sealed class SkillValidationTests
         result.Length.Should().BeLessThanOrEqualTo(PortableSkillBundleValidator.MaximumReasonTextLength);
     }
 
+    [Theory]
+    [InlineData("1.0.0-rc.2", "1.0.0-rc.10")]
+    [InlineData("1.0.0-alpha.1", "1.0.0-alpha.-a")]
+    [InlineData("1.0.0-alpha", "1.0.0-alpha.1")]
+    [InlineData("1.0.0-alpha.99999999999999999999", "1.0.0-alpha.100000000000000000000")]
+    [InlineData("1.0.0-rc.10", "1.0.0")]
+    public void Semantic_version_should_compare_prerelease_identifiers_by_precedence(string lower, string higher)
+    {
+        SemanticVersion.TryParse(lower, out var first).Should().BeTrue();
+        SemanticVersion.TryParse(higher, out var second).Should().BeTrue();
+
+        first.CompareTo(second).Should().BeNegative();
+        second.CompareTo(first).Should().BePositive();
+    }
+
+    [Fact]
+    public void Semantic_version_constraints_should_use_prerelease_precedence_and_ignore_build_metadata()
+    {
+        SemanticVersionConstraint.IsSatisfied("1.0.0-rc.10", ">=1.0.0-rc.2 <1.0.0").Should().BeTrue();
+        SemanticVersionConstraint.IsSatisfied("1.0.0-rc.2", ">=1.0.0-rc.10 <1.0.0").Should().BeFalse();
+        SemanticVersionConstraint.IsSatisfied("1.0.0-rc.10+build.2", "=1.0.0-rc.10+build.1").Should().BeTrue();
+        SemanticVersionConstraint.IsSatisfied("1.0.0-rc.01", "=1.0.0-rc.01").Should().BeTrue();
+        SemanticVersionConstraint.IsSatisfied("1.0.0-rc.01", "=1.0.0-rc.1").Should().BeFalse();
+    }
+
     [Fact]
     public void Portable_bundle_should_verify_hash_attestation_and_detect_signed_source_drift()
     {
