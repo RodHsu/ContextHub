@@ -1164,33 +1164,97 @@ public sealed class FileMetadataReadTests
         state.VersionsOffset.Should().Be(0);
     }
 
-    [Fact]
-    public async Task Missing_pin_survives_actual_history_next_and_previous_handlers()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rendered_history_actions_use_only_the_current_file_page_and_exact_pin(bool pinUnavailable)
     {
-        var file = File(); var pin = Guid.NewGuid(); var requested = new List<Guid>();
-        using var state = new FileMetadataReadState(Api((method, args) => method switch
+        var first = File() with { FileName = "First file.txt" };
+        var second = File(Guid.NewGuid()) with { FileName = "Second file.txt", FileVersionId = Guid.NewGuid() };
+        var firstPin = first with { FileVersionId = Guid.NewGuid(), VersionNumber = 1 };
+        var secondPin = second with { FileVersionId = Guid.NewGuid(), VersionNumber = 1 };
+        var pinReads = new List<(Guid File, Guid Pin)>();
+        var historyReads = new List<(Guid File, int Offset)>();
+        var calls = 0;
+        var api = Api((method, args) =>
         {
-            nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false)),
-            nameof(IContextHubApiClient.GetManagedFileMetadataAsync) => Task.FromResult<ManagedFileInventoryResult?>(file),
-            nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([], 25, (int)args[3]!, true)),
-            nameof(IContextHubApiClient.GetManagedFileVersionAsync) => Missing((Guid)args[2]!),
-            _ => null
-        }));
-        Task<ManagedFileInventoryResult?> Missing(Guid id) { requested.Add(id); return Task.FromResult<ManagedFileInventoryResult?>(null); }
-        await state.LoadAsync("p");
-        await state.SelectAsync(file, pin);
-        var page = new Files();
-        typeof(Files).GetProperty("Authentication", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(page, new TestFileAuthenticationState());
-        typeof(Files).GetField("_state", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(page, state);
-        foreach (var handler in new[] { "NextVersionsAsync", "PreviousVersionsAsync" })
+            calls++;
+            return method switch
+            {
+                nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
+                nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([first, second], 25, 0, false)),
+                nameof(IContextHubApiClient.GetManagedFileMetadataAsync) =>
+                    Task.FromResult<ManagedFileInventoryResult?>((Guid)args[1]! == first.FileId ? first : second),
+                nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => ReadHistory((Guid)args[1]!, (int)args[3]!),
+                nameof(IContextHubApiClient.GetManagedFileVersionAsync) => ReadPin((Guid)args[1]!, (Guid)args[2]!),
+                _ => null
+            };
+        });
+        using var services = await CreatePageServicesAsync(api, new TestFileAuthenticationState());
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Files>();
+        await ClickAsync(Button(first.FileName));
+        await ClickAsync(VersionButton(firstPin));
+        var oldVersion = VersionButton(firstPin);
+        var oldNext = Button("下一頁版本");
+        var oldLatest = Button("檢視最新版本");
+
+        await ClickAsync(Button(second.FileName));
+        await AssertInertAsync(oldVersion);
+        await AssertInertAsync(oldNext);
+        await AssertInertAsync(oldLatest);
+        await ClickAsync(VersionButton(secondPin));
+        var next = Button("下一頁版本");
+        await ClickAsync(next);
+        await AssertInertAsync(next);
+        await ClickAsync(Button("上一頁版本"));
+
+        pinReads.Should().Equal((first.FileId, firstPin.FileVersionId), (second.FileId, secondPin.FileVersionId),
+            (second.FileId, secondPin.FileVersionId), (second.FileId, secondPin.FileVersionId));
+        historyReads.TakeLast(3).Should().Equal((second.FileId, 0), (second.FileId, 25), (second.FileId, 0));
+        renderer.Elements().Any(element => element.Text.Contains("此固定版本目前不可讀", StringComparison.Ordinal)).Should().Be(pinUnavailable);
+        renderer.Elements().Any(element => element.Text.Contains("（固定版本）", StringComparison.Ordinal)).Should().Be(!pinUnavailable);
+
+        await ClickAsync(Button("檢視最新版本"));
+        pinReads.Should().HaveCount(4);
+        renderer.Elements().Should().Contain(element => element.Text.Contains("（最新）", StringComparison.Ordinal));
+
+        Task<ManagedFileMetadataPage?> ReadHistory(Guid file, int offset)
         {
-            await (Task)typeof(Files).GetMethod(handler, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page, null)!;
-            state.PinnedVersion.Should().BeTrue();
-            state.RequestedVersionId.Should().Be(pin);
-            state.Version.Should().BeNull();
+            historyReads.Add((file, offset));
+            return Task.FromResult<ManagedFileMetadataPage?>(new(offset == 0 ? [file == first.FileId ? firstPin : secondPin] : [],
+                25, offset, offset == 0));
         }
-        requested.Should().HaveCount(3).And.OnlyContain(id => id == pin);
-        await page.DisposeAsync();
+
+        Task<ManagedFileInventoryResult?> ReadPin(Guid file, Guid pin)
+        {
+            pinReads.Add((file, pin));
+            var matching = file == first.FileId ? firstPin : secondPin;
+            return Task.FromResult<ManagedFileInventoryResult?>(pin != matching.FileVersionId || file == second.FileId && pinUnavailable
+                ? null : matching);
+        }
+
+        WorkItemEditorElement Button(string label) => renderer.Elements().Single(element =>
+            element.Tag == "button" && element.Text.Trim() == label);
+
+        WorkItemEditorElement VersionButton(ManagedFileInventoryResult pin) => renderer.Elements().Single(element =>
+            element.Tag == "button" && element.Text.Contains(pin.FileVersionId.ToString("D"), StringComparison.Ordinal));
+
+        Task ClickAsync(WorkItemEditorElement element) => renderer.DispatchAsync(element, "onclick", new MouseEventArgs());
+
+        async Task AssertInertAsync(WorkItemEditorElement element)
+        {
+            var previousCalls = calls;
+            // Invoke the captured rendered callback even if the renderer retired its event ID.
+            await renderer.Dispatcher.InvokeAsync(() => element.Attribute("onclick") switch
+            {
+                EventCallback<MouseEventArgs> typed => typed.InvokeAsync(new MouseEventArgs()),
+                EventCallback callback => callback.InvokeAsync(new MouseEventArgs()),
+                MulticastDelegate callback => new EventCallbackWorkItem(callback).InvokeAsync(new MouseEventArgs()),
+                _ => throw new InvalidOperationException("Expected a captured rendered callback.")
+            });
+            calls.Should().Be(previousCalls);
+        }
     }
 
     [Fact]
