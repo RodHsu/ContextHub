@@ -1,0 +1,57 @@
+name: Verify Dashboard response and checklist event guards
+on:
+  push:
+    branches: [dev-verify-dashboard-response-guards]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e987e9ff242d019008caabc203523261aabd08f6
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm the exact source and Chromium
+        run: |
+          test "$(git rev-parse HEAD)" = e987e9ff242d019008caabc203523261aabd08f6
+          test "$(git rev-parse 'HEAD^{tree}')" = 9b3c519b68f6ca6c1ae7ebcc3d6dd5b3e613a1df
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Run Files and Work Item editor regressions
+        run: >-
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          --filter 'FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~DashboardFileDownloadEndpointTests|FullyQualifiedName~.File_|FullyQualifiedName~WorkItemEditorPanelTests|FullyQualifiedName~ProjectWorkItemEditorPageTests|FullyQualifiedName~WorkItemEditDraftTests|FullyQualifiedName~WorkItemEditingClientTests|FullyQualifiedName~Project_Work_Item_Checklist_Can_Add_Rename_Reorder_And_Confirm_Removal'
+          --logger 'trx;LogFileName=dashboard-response-guards.trx' --results-directory test-results
+      - name: Require the exact regression and native browser cases
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/dashboard-response-guards.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 255 and all(row.get('outcome') == 'Passed' for row in rows), len(rows)
+          for name, count in {
+              'Malformed_file_tag_page_is_unavailable_and_a_valid_retry_recovers': 7,
+              'Cancelled_checklist_text_callbacks_cannot_change_or_close_a_reopened_draft': 2,
+              'Cancelled_checklist_removal_cannot_confirm_a_reopened_removal': 1,
+              'File_Download_Should_Save_The_Selected_Historical_Version_Using_The_Native_Form': 1,
+              'Project_Work_Item_Checklist_Can_Add_Rename_Reorder_And_Confirm_Removal': 1
+          }.items():
+              assert sum(name in row.get('testName', '') for row in rows) == count, name
+          PY
+      - name: Verify solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: dashboard-response-guards-linux
+          path: test-results/dashboard-response-guards.trx
+          if-no-files-found: error
+          retention-days: 3
