@@ -1,0 +1,41 @@
+name: Verify logical attachment first-range contract
+on:
+  push:
+    branches: [dev-verify-files-logical-first-fault]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ce29323158eb059950f2640bef0cf5e6d87c20ad
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Check exact tree and run real storage integration tests
+        run: |
+          test "$(git rev-parse HEAD)" = ce29323158eb059950f2640bef0cf5e6d87c20ad
+          test "$(git rev-parse 'HEAD^{tree}')" = 3fd46690ec1a505ea631c481ccaa9467d1859be3
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter FullyQualifiedName~ManagedFileLogicalDownloadHttpTests --logger 'trx;LogFileName=logical-first-fault.trx' --results-directory test-results
+      - name: Require all six cases to run and pass
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree
+          rows = ElementTree.parse('test-results/logical-first-fault.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 6 and all(row.get('outcome') == 'Passed' for row in rows)
+          assert sum('Unavailable_first_attachment_range_returns_an_opaque_problem_without_accounting_bytes' in row.get('testName', '') for row in rows) == 1
+          print('Six real storage integration cases passed, including opaque first-range handling.')
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: logical-first-fault-verification
+          path: test-results/logical-first-fault.trx
+          if-no-files-found: warn
+          retention-days: 3
