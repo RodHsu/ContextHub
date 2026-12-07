@@ -1,4 +1,4 @@
-name: Verify explicit upload registration outcomes
+name: Verify explicit upload admission and registration results
 on:
   push:
     branches: [dev-verify-file-upload-registration-outcome-20261208]
@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 6ad6283972f71f7902f3a3ec7b2ce80c21c7e714
+          ref: 97684c7554878a26871d2ae1b4726286e3eef80f
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact source and browser runtime
         run: |
-          test "$(git rev-parse HEAD)" = 6ad6283972f71f7902f3a3ec7b2ce80c21c7e714
-          test "$(git rev-parse 'HEAD^{tree}')" = 5243b3386f1ed6193f7a89f0ab587f74db9fea7a
+          test "$(git rev-parse HEAD)" = 97684c7554878a26871d2ae1b4726286e3eef80f
+          test "$(git rev-parse 'HEAD^{tree}')" = 6b4331a236c444d6600cb8c3775e82710a55202e
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -48,6 +48,7 @@ jobs:
           api = passed('test-results/api-contract.trx')
           required = {
               'Dashboard_upload_requires_an_explicit_registration_outcome_before_confirming_the_original_ticket': 1,
+              'Dashboard_upload_requires_explicit_admission_and_transfer_discriminators': 2,
               'Append_upload_requires_a_created_receipt_for_its_original_file': 2,
               'File_Upload_Should_Check_Identity_Before_Sending_Same_Origin_Chunks': 3,
           }
