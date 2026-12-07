@@ -204,6 +204,7 @@
     private long _indexReadGeneration;
     private long _sourceObservationGeneration;
     private long _registryReadGeneration;
+    private long _selectionIntentGeneration;
     private DashboardProjectAccount? _registryAccount;
     private long _accountVersion;
     private CancellationTokenSource? _pageLoadRequest;
@@ -348,6 +349,7 @@
     private Task SelectSkill(Guid id)
     {
         if (_disposed || _registryAccount is null || !_skills.Any(skill => skill.Id == id)) return Task.CompletedTask;
+        _selectionIntentGeneration++;
         _selectedSkillId = id;
         ClosePublish();
         CloseVersionChange();
@@ -399,6 +401,7 @@
         var (account, imported) = receipt;
         if (_registryAccount is not { } registry || registry.Account != account) return;
         var accountVersion = _accountVersion;
+        var selectionIntentGeneration = _selectionIntentGeneration;
         CancelImportRegistryRead();
         using var request = new CancellationTokenSource();
         var token = request.Token;
@@ -415,7 +418,8 @@
                 string.Equals(version.ContentHash, imported.Version.ContentHash, StringComparison.OrdinalIgnoreCase))) return;
 
             _skills = skills;
-            await SelectSkill(skill.Id);
+            if (selectionIntentGeneration == _selectionIntentGeneration)
+                await SelectSkill(skill.Id);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (UnauthorizedAccessException) { }
@@ -525,6 +529,7 @@
 
     private void PreparePublish(Guid versionId)
     {
+        _selectionIntentGeneration++;
         CloseVersionChange();
         _notice = string.Empty;
         _publishVersionId = versionId;
@@ -567,6 +572,7 @@
     private void PrepareVersionChange(SkillSummaryResult skill, SkillVersionSummaryResult version, SkillLifecycleStatus? target)
     {
         if (_selectedSkillId != skill.Id || version.SkillId != skill.Id) return;
+        _selectionIntentGeneration++;
         ClosePublish();
         _versionChange = new(skill.Id, skill.Name, version, target, skill.MetadataVersion, skill.DefaultVersionId,
             SkillVersionChangePanel.DefaultLabel(skill));
@@ -695,6 +701,7 @@
     private async Task PrepareIndexSwitchAsync(SkillSearchGenerationResult? target)
     {
         if (_disposed || IndexSwitchBusy) return;
+        _selectionIntentGeneration++;
         ClearIndexSwitch();
         await RunIndexRequestAsync(async request =>
         {
