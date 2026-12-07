@@ -7,6 +7,7 @@ namespace Memory.Dashboard.Services.Testing;
 internal sealed partial class BrowserTestContextHubApiClient
 {
     private static readonly Guid ChecklistEditFixtureId = Guid.Parse("a9486ac7-a277-4f8c-be3d-7c9bceff1bd3");
+    private WorkItemEditReceipt? _lostChecklistEditResponse;
     private readonly ProjectWorkItem _checklistEditFixture = new()
     {
         Id = ChecklistEditFixtureId,
@@ -52,8 +53,25 @@ internal sealed partial class BrowserTestContextHubApiClient
         var now = DateTimeOffset.UtcNow;
         var changed = WorkItemEditAggregate.Apply(_checklistEditFixture, edit, now);
         var row = WorkItemEditProjection.ToResult(_checklistEditFixture);
-        return Task.FromResult(new WorkItemEditReceipt(Guid.NewGuid(), changed ? Guid.NewGuid() : null,
+        var receipt = new WorkItemEditReceipt(Guid.NewGuid(), changed ? Guid.NewGuid() : null,
             row.ProjectId, row.Id, edit.RequestId, WorkItemEditContract.Hash(edit), WorkItemEditContract.IntentHashVersion,
-            edit.Operation, previousRevision, _checklistEditFixture.Revision, changed, now, row));
+            edit.Operation, previousRevision, _checklistEditFixture.Revision, changed, now, row);
+        if (QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+                .TryGetValue("checklistEditFixture", out var mode) && mode == "lost-response")
+        {
+            _lostChecklistEditResponse = receipt;
+            return Task.FromException<WorkItemEditReceipt>(new HttpRequestException("The fixture committed before losing the response."));
+        }
+
+        return Task.FromResult(receipt);
+    }
+
+    public Task<WorkItemEditReceipt?> RecoverWorkItemEditAsync(WorkItemEditRecoveryRequest request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var receipt = _lostChecklistEditResponse;
+        return Task.FromResult(IsChecklistEditFixture(request.ProjectId) && receipt is not null &&
+            receipt.WorkItemId == request.WorkItemId && receipt.RequestId == request.RequestId &&
+            receipt.RequestHash == request.ExpectedRequestHash && receipt.HashVersion == request.HashVersion ? receipt : null);
     }
 }

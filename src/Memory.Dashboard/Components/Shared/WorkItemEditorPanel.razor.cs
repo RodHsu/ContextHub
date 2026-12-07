@@ -12,9 +12,10 @@ public partial class WorkItemEditorPanel
     [Parameter] public Guid WorkItemId { get; set; }
     [Parameter] public string IdentityKey { get; set; } = string.Empty;
     [Parameter] public EventCallback<ProjectWorkItemResult> Committed { get; set; }
+    [Inject] private WorkItemEditRecoveryJournal RecoveryJournal { get; set; } = null!;
 
     private WorkItemEditDraftState? _state;
-    private WorkItemEditDraftState State => _state ??= new(ApiClient);
+    private WorkItemEditDraftState State => _state ??= new(ApiClient, RecoveryJournal);
     private bool _disposed, _priorityValid = true, _dueValid = true;
     private string _boundProject = string.Empty, _boundIdentity = string.Empty, _priorityInput = string.Empty, _dueInput = string.Empty;
     private Guid _boundId;

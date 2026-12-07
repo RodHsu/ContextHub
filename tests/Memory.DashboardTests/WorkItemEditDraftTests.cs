@@ -218,6 +218,51 @@ public sealed class WorkItemEditDraftTests
     }
 
     [Fact]
+    public async Task Shared_circuit_reserves_pending_intent_before_dispatch_and_through_disposal()
+    {
+        var journal = new WorkItemEditRecoveryJournal();
+        var response = new TaskCompletionSource<WorkItemEditReceipt>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new Api { Apply = (_, _) => response.Task };
+        using var first = new WorkItemEditDraftState(api, journal);
+        using var overlapping = new WorkItemEditDraftState(api, journal);
+        first.Bind("ContextHub", Id, Identity);
+        overlapping.Bind("CONTEXTHUB", Id, Identity);
+        await first.LoadAsync();
+        await overlapping.LoadAsync();
+        first.SetDraft(new(Title: "In flight"));
+        overlapping.SetDraft(new(Title: "Never dispatched"));
+        var saving = first.ApplyAsync();
+        var original = api.Commands.Should().ContainSingle().Which;
+
+        await overlapping.ApplyAsync();
+        overlapping.OutcomeUnknown.Should().BeTrue();
+        overlapping.CaptureCheckpoint()!.RequestId.Should().Be(original.RequestId);
+        api.Commands.Should().ContainSingle();
+
+        first.Dispose();
+        using var remounted = new WorkItemEditDraftState(api, journal);
+        remounted.Bind("CONTEXTHUB", Id, Identity);
+        remounted.OutcomeUnknown.Should().BeTrue();
+        remounted.HasDraft.Should().BeFalse();
+        remounted.CaptureCheckpoint()!.ExpectedRequestHash.Should().Be(WorkItemEditContract.Hash(original));
+        using var separateCircuit = new WorkItemEditDraftState(api, new WorkItemEditRecoveryJournal());
+        separateCircuit.Bind("ContextHub", Id, Identity);
+        separateCircuit.CaptureCheckpoint().Should().BeNull();
+
+        var receipt = Receipt(original);
+        response.SetResult(receipt);
+        await saving;
+        first.LastReceipt.Should().BeNull();
+
+        api.Recover = (_, _) => Task.FromResult<WorkItemEditReceipt?>(receipt);
+        await remounted.RecoverAsync();
+        remounted.LastReceipt.Should().Be(receipt);
+        journal.Find(Identity, "ContextHub", Id).Should().BeNull();
+        api.Commands.Should().ContainSingle();
+        api.Recoveries.Should().ContainSingle().Which.RequestId.Should().Be(original.RequestId);
+    }
+
+    [Fact]
     public async Task Pending_edit_allows_no_second_dispatch_and_dispose_ignores_late_result()
     {
         var gate = new TaskCompletionSource<WorkItemEditReceipt>(TaskCreationOptions.RunContinuationsAsynchronously);
