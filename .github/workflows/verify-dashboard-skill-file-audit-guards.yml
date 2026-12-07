@@ -1,0 +1,52 @@
+name: Verify Skills bindings and masked file audit guards
+on:
+  push:
+    branches: [dev-verify-dashboard-skill-file-audit-guards]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d32705b04ef50172cab0360c421ffcf031fbf6fa
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and Chromium
+        run: |
+          test "$(git rev-parse HEAD)" = d32705b04ef50172cab0360c421ffcf031fbf6fa
+          test "$(git rev-parse 'HEAD^{tree}')" = a7e12bd6f45fb47a7082ce09bfff5d855acc15e8
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Execute the audit and Skills HTTP and renderer regressions
+        run: >-
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          --filter 'FullyQualifiedName~SkillCanonicalTagPanelTests|FullyQualifiedName~SkillImportClientTests|FullyQualifiedName~SkillImportPanelTests|FullyQualifiedName~SkillLifecycleClientTests|FullyQualifiedName~SkillPublicationPanelTests|FullyQualifiedName~SkillRegistryWriteAccountTests|FullyQualifiedName~SkillVersionChangePanelTests|FullyQualifiedName~SkillVersionComparisonTests|FullyQualifiedName~AccountExportIdentityTests|FullyQualifiedName~FileMetadataReadTests'
+          --logger 'trx;LogFileName=dashboard-skill-file-audit.trx' --results-directory test-results
+      - name: Require every baseline and new regression to pass
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/dashboard-skill-file-audit.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 250 and all(row.get('outcome') == 'Passed' for row in rows), len(rows)
+          names = [row.get('testName', '') for row in rows]
+          assert sum('Skills_page_matches_binding_revision_with_the_servers_scope_rules' in name for name in names) == 10
+          assert sum('File_audit_rejects_malformed_rows_and_recovers_with_a_valid_empty_page' in name for name in names) == 2
+          PY
+      - name: Verify solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: dashboard-skill-file-audit-linux
+          path: test-results/dashboard-skill-file-audit.trx
+          if-no-files-found: error
+          retention-days: 3
