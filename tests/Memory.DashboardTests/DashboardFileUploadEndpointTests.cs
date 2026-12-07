@@ -105,6 +105,78 @@ public sealed class DashboardFileUploadEndpointTests
     }
 
     [Fact]
+    public async Task Dashboard_upload_requires_an_explicit_registration_outcome_before_confirming_the_original_ticket()
+    {
+        var sessionId = Guid.NewGuid();
+        var objectId = Guid.NewGuid();
+        var fileId = Guid.NewGuid();
+        var versionId = Guid.NewGuid();
+        var expires = DateTimeOffset.UtcNow.AddMinutes(5);
+        var transferPath = $"/api/transfers/{sessionId:D}";
+        var completed = false;
+        var registrations = new List<CreateManagedFileRequest>();
+        var backend = new UploadTransport(async (request, ct) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/files/uploads/admission")
+            {
+                var session = new ManagedTransferSessionResult(sessionId, Guid.NewGuid(), "fixture-transfer-bearer",
+                    new(objectId, 1), ManagedTransferOperation.Upload, 1, 64 * 1024, FixtureBytes.Length, expires, "/fixture-storage-locator")
+                {
+                    MaxBytesPerSecond = 32L * 1024 * 1024
+                };
+                return BackendJson(new ManagedFileUploadAdmissionResult(ManagedFileUploadAdmissionOutcome.UploadRequired, Upload: session));
+            }
+
+            if (path == $"{transferPath}/status")
+                return BackendJson(new ManagedUploadStatusResult(sessionId, completed ? "Completed" : "Active", completed ? 3 : 2,
+                    FixtureBytes.Length, FixtureBytes.Length, expires, [0], null, completed ? FixtureHash : null));
+            if (path == $"{transferPath}/complete")
+            {
+                completed = true;
+                return BackendJson(new ManagedTransferMutationResult(sessionId, 3, 0, false));
+            }
+
+            path.Should().Be("/api/files");
+            var registration = await request.Content!.ReadFromJsonAsync<CreateManagedFileRequest>(cancellationToken: ct);
+            registrations.Add(registration!);
+            if (registrations.Count == 1)
+                return BackendJson(new
+                {
+                    fileId,
+                    fileVersionId = versionId,
+                    versionNumber = 1,
+                    classification = (string?)null,
+                    lifecycle = (string?)null,
+                    candidateFileIds = Array.Empty<Guid>(),
+                    binaryReused = false
+                });
+
+            return BackendJson(new ManagedFileCreateResult(ManagedFileCreateOutcome.Created,
+                fileId, versionId, 1, null, null, [], false));
+        });
+        using var upstreamHttp = new HttpClient(backend) { BaseAddress = new("https://upload-backend.example.test") };
+        await using var app = await CreateAppAsync(new DashboardFileUploadClient(upstreamHttp));
+        using var client = app.GetTestClient();
+        var actor = await ReadTokenAsync(client, UserId);
+        var ticket = await AdmitAsync(client, actor, fileId);
+
+        using var first = await CompleteAsync(client, actor, ticket);
+        await AssertOpaqueUnavailableAsync(first);
+        var originalRequest = registrations.Should().ContainSingle().Which;
+        originalRequest.ExistingFileId.Should().Be(fileId);
+
+        using var replay = await CompleteAsync(client, actor, ticket);
+        replay.StatusCode.Should().Be(HttpStatusCode.OK);
+        var receipt = await replay.Content.ReadFromJsonAsync<JsonElement>();
+        receipt.GetProperty("outcome").GetString().Should().Be("Created");
+        receipt.GetProperty("fileId").GetGuid().Should().Be(fileId);
+        receipt.GetProperty("fileVersionId").GetGuid().Should().Be(versionId);
+        registrations.Should().Equal(originalRequest, originalRequest);
+        backend.Paths.Count(path => path == $"{transferPath}/complete").Should().Be(1);
+    }
+
+    [Fact]
     public async Task Dashboard_upload_can_resume_after_the_upstream_commits_a_chunk_but_returns_malformed_json()
     {
         var sessionId = Guid.NewGuid();

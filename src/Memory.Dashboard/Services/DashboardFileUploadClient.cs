@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using Memory.Application;
 
 namespace Memory.Dashboard.Services;
@@ -25,6 +26,21 @@ public interface IDashboardFileUploadClient
 
 public sealed class DashboardFileUploadClient(HttpClient httpClient) : IDashboardFileUploadClient
 {
+    private static readonly JsonSerializerOptions RegistrationJson = new(JsonSerializerDefaults.Web)
+    {
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver
+        {
+            Modifiers =
+            {
+                static contract =>
+                {
+                    if (contract.Type == typeof(ManagedFileCreateResult))
+                        contract.Properties.Single(property => property.Name == "outcome").IsRequired = true;
+                }
+            }
+        }
+    };
+
     public async Task<ManagedFileUploadAdmissionResult> AdmitAsync(AdmitManagedFileUploadRequest request, DashboardExportAccount account,
         CancellationToken ct)
     {
@@ -69,10 +85,11 @@ public sealed class DashboardFileUploadClient(HttpClient httpClient) : IDashboar
     public async Task<ManagedFileCreateResult> RegisterAsync(CreateManagedFileRequest request, DashboardExportAccount account, CancellationToken ct)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, "/api/files") { Content = JsonContent.Create(request) };
-        return await SendAsync<ManagedFileCreateResult>(message, account, ct);
+        return await SendAsync<ManagedFileCreateResult>(message, account, ct, RegistrationJson);
     }
 
-    private async Task<T> SendAsync<T>(HttpRequestMessage message, DashboardExportAccount account, CancellationToken ct)
+    private async Task<T> SendAsync<T>(HttpRequestMessage message, DashboardExportAccount account, CancellationToken ct,
+        JsonSerializerOptions? responseJson = null)
         where T : class
     {
         message.Options.Set(DashboardExportAccount.RequestOption, account);
@@ -83,7 +100,7 @@ public sealed class DashboardFileUploadClient(HttpClient httpClient) : IDashboar
         T? result;
         try
         {
-            result = await response.Content.ReadFromJsonAsync<T>(cancellationToken: ct);
+            result = await response.Content.ReadFromJsonAsync<T>(responseJson, ct);
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
