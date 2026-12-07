@@ -8,6 +8,7 @@ using Memory.Dashboard.Components.Shared;
 using Memory.Dashboard.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -131,6 +132,110 @@ public sealed class CanonicalTagSplitPanelTests
         page.HasEnabledButton(RetryButton).Should().BeFalse();
         page.Status().Should().Contain(ProposalId.ToString("D"));
     }
+
+    [Theory]
+    [InlineData("same review")]
+    [InlineData("target")]
+    [InlineData("project")]
+    [InlineData("session")]
+    public async Task Only_the_confirmation_rendered_for_the_current_review_can_send_it(string replacement)
+    {
+        var review = Review;
+        var receipt = Receipt;
+        await using var page = new SplitPage((request, _) =>
+            Task.FromResult(request.Method == HttpMethod.Get ? Reply(review) : Reply(receipt)));
+        await page.MountReviewedAsync();
+        var oldConfirmation = page.Renderer.Find(ConfirmButton);
+        var project = Scope;
+        if (replacement == "project")
+        {
+            project = "Team/Two";
+            await page.Renderer.UpdateAsync(Project(project));
+            await page.FillReviewAsync();
+        }
+        else if (replacement == "session")
+        {
+            await page.Renderer.Dispatcher.InvokeAsync(page.Authentication.SignInAgain);
+            await page.Renderer.FlushAsync();
+            await page.FillReviewAsync();
+        }
+        else if (replacement == "target")
+        {
+            var target = Guid.NewGuid();
+            review = Review with { TargetId = target, TargetRevision = 19, ImpactSha256 = new string('b', 64) };
+            receipt = Receipt with { TargetId = target, TargetRevision = 20 };
+            await page.FillAsync("splitTargetId", target.ToString("D"));
+        }
+        await page.ReviewAsync();
+        page.HasEnabledButton(ConfirmButton).Should().BeTrue();
+        var afterReview = page.Calls.Count;
+
+        await InvokeCapturedClickAsync(page, oldConfirmation);
+
+        page.Calls.Should().HaveCount(afterReview);
+        await page.Renderer.ClickAsync(ConfirmButton);
+        var encodedProject = Uri.EscapeDataString(project);
+        var expectedReviewUrl = $"/api/canonical-tags/split-review?projectId={encodedProject}&proposalId={review.ProposalId:D}&targetId={review.TargetId:D}";
+        var expectedConfirmUrl = $"/api/canonical-tags/split/confirm?projectId={encodedProject}";
+        page.Calls.Skip(afterReview).Select(call => (call.Method, call.Url)).Should()
+            .Equal((HttpMethod.Get, expectedReviewUrl), (HttpMethod.Post, expectedConfirmUrl));
+        var written = page.Calls.Where(call => call.Method == HttpMethod.Post).Should().ContainSingle().Which;
+        written.Account.Should().Be(await DashboardExportAccount.RequireAsync(page.Authentication));
+        ReadConfirmRequest(written).Should()
+            .Be(new ConfirmCanonicalTagSplitRequest(review.ProposalId, review.TargetId, review.SourceRevision, review.TargetRevision, review.ImpactSha256));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_the_rendered_retry_for_the_current_recovery_can_resend_the_original_body(bool reopenRecovery)
+    {
+        var writes = 0;
+        await using var page = new SplitPage((request, _) =>
+        {
+            if (request.Method == HttpMethod.Get) return Task.FromResult(Reply(Review));
+            if (++writes == 1) return Task.FromException<HttpResponseMessage>(new HttpRequestException("response was lost"));
+            return Task.FromResult(Reply(Receipt));
+        });
+        await page.MountReviewedAsync();
+        var stale = page.Renderer.Find(ConfirmButton);
+        await page.Renderer.ClickAsync(ConfirmButton);
+        page.HasEnabledButton(RetryButton).Should().BeTrue();
+        if (reopenRecovery)
+        {
+            stale = page.Renderer.Find(RetryButton);
+            await page.Renderer.UpdateAsync(Project("Different"));
+            await page.Renderer.UpdateAsync(Project(Scope));
+            await page.FillReviewAsync();
+            await page.ReviewAsync();
+            page.HasEnabledButton(RetryButton).Should().BeTrue();
+        }
+        var beforeRetry = page.Calls.Count;
+
+        await InvokeCapturedClickAsync(page, stale);
+
+        page.Calls.Should().HaveCount(beforeRetry);
+        await page.Renderer.ClickAsync(RetryButton);
+        var retried = page.Calls.Skip(beforeRetry).Should().ContainSingle().Which;
+        retried.Method.Should().Be(HttpMethod.Post);
+        retried.Url.Should().Be(ConfirmUrl);
+        retried.Body.Should().Be(page.Calls.First(call => call.Method == HttpMethod.Post).Body);
+        retried.Account.Should().Be(await DashboardExportAccount.RequireAsync(page.Authentication));
+        page.HasEnabledButton(RetryButton).Should().BeFalse();
+    }
+
+    private static ConfirmCanonicalTagSplitRequest ReadConfirmRequest(Call call)
+        => JsonSerializer.Deserialize<ConfirmCanonicalTagSplitRequest>(call.Body!, JsonSerializerOptions.Web)!;
+
+    // Invoke the original rendered closure even if the renderer retired its event ID.
+    private static Task InvokeCapturedClickAsync(SplitPage page, WorkItemEditorElement button)
+        => page.Renderer.Dispatcher.InvokeAsync(() => button.Attribute("onclick") switch
+        {
+            EventCallback<MouseEventArgs> typed => typed.InvokeAsync(new MouseEventArgs()),
+            EventCallback callback => callback.InvokeAsync(new MouseEventArgs()),
+            MulticastDelegate callback => new EventCallbackWorkItem(callback).InvokeAsync(new MouseEventArgs()),
+            _ => throw new InvalidOperationException("Expected a rendered click callback.")
+        });
 
     [Fact]
     public async Task Changing_project_cancels_a_review_and_discards_its_late_result()

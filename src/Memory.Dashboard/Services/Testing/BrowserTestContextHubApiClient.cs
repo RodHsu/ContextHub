@@ -1311,7 +1311,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     private int _memoryEditVersionOffset;
 
-    public Task<MemoryDocument?> GetMemoryForEditAsync(string projectId, Guid memoryId, CancellationToken cancellationToken)
+    public Task<MemoryDocument?> GetMemoryForEditAsync(string projectId, Guid memoryId, CancellationToken cancellationToken,
+        DashboardExportAccount? account = null)
     {
         var document = BuildMemories().SingleOrDefault(memory =>
             memory.Id == memoryId && ProjectContext.Matches(memory.ProjectId, projectId));
@@ -1319,13 +1320,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             ? document : document with { Version = document.Version + _memoryEditVersionOffset, Title = "其他編輯者的版本" });
     }
 
-    public async Task<MemoryEditReceipt> ApplyMemoryEditAsync(MemoryEditCommand command, CancellationToken cancellationToken)
+    public async Task<MemoryEditReceipt> ApplyMemoryEditAsync(MemoryEditCommand command, CancellationToken cancellationToken,
+        DashboardExportAccount? account = null)
     {
         if (!QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
             .TryGetValue("memoryEditFixture", out var enabled) || !bool.TryParse(enabled.ToString(), out var active) || !active)
             throw new NotSupportedException("Versioned memory edits are unavailable in this test profile.");
 
-        var document = await GetMemoryForEditAsync(command.ProjectId, command.MemoryId, cancellationToken);
+        var document = await GetMemoryForEditAsync(command.ProjectId, command.MemoryId, cancellationToken, account);
         if (document is null) throw new InvalidOperationException("The synthetic memory edit target is unavailable.");
         _memoryEditVersionOffset++;
         throw new SafeEditConflictException(SafeEditConflictCodes.StaleReadVersion, document.Version + 1);
