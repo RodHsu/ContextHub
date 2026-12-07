@@ -61,6 +61,103 @@ public sealed class DashboardFileUploadEndpointTests
     }
 
     [Fact]
+    public async Task Dashboard_upload_can_resume_after_the_upstream_commits_a_chunk_but_returns_malformed_json()
+    {
+        var sessionId = Guid.NewGuid();
+        var objectId = Guid.NewGuid();
+        var expectedFileId = Guid.NewGuid();
+        var expires = DateTimeOffset.UtcNow.AddMinutes(5);
+        var usedBytes = 0;
+        var revision = 1L;
+        var state = "Active";
+        var backend = new UploadTransport(async (request, ct) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/api/files/uploads/admission")
+            {
+                var session = new ManagedTransferSessionResult(sessionId, Guid.NewGuid(), "fixture-transfer-bearer",
+                    new(objectId, 1), ManagedTransferOperation.Upload, 1, 64 * 1024, FixtureBytes.Length, expires, "/fixture-storage-locator")
+                {
+                    MaxBytesPerSecond = 32L * 1024 * 1024
+                };
+                return BackendJson(new ManagedFileUploadAdmissionResult(ManagedFileUploadAdmissionOutcome.UploadRequired, Upload: session));
+            }
+
+            var transferPath = $"/api/transfers/{sessionId:D}";
+            if (path == $"{transferPath}/chunks/0")
+            {
+                var bytes = await request.Content!.ReadAsByteArrayAsync(ct);
+                bytes.Should().Equal(FixtureBytes);
+                usedBytes = bytes.Length;
+                revision++;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"fixture-storage-locator\":") };
+            }
+
+            if (path == $"{transferPath}/status")
+                return BackendJson(new ManagedUploadStatusResult(sessionId, state, revision, usedBytes, FixtureBytes.Length,
+                    expires, [0], null, state == "Completed" ? FixtureHash : null));
+            if (path == $"{transferPath}/complete")
+            {
+                state = "Completed";
+                return BackendJson(new ManagedTransferMutationResult(sessionId, ++revision, 0, false));
+            }
+
+            path.Should().Be("/api/files");
+            var registration = await request.Content!.ReadFromJsonAsync<CreateManagedFileRequest>(cancellationToken: ct);
+            registration!.ManagedObjectId.Should().Be(objectId);
+            return BackendJson(new ManagedFileCreateResult(ManagedFileCreateOutcome.Created,
+                expectedFileId, Guid.NewGuid(), 1, null, null, [], false));
+        });
+        using var upstreamHttp = new HttpClient(backend) { BaseAddress = new("https://upload-backend.example.test") };
+        await using var app = await CreateAppAsync(new DashboardFileUploadClient(upstreamHttp));
+        using var client = app.GetTestClient();
+        var actor = await ReadTokenAsync(client, UserId);
+        var ticket = await AdmitAsync(client, actor);
+
+        using var chunk = await WriteChunkAsync(client, actor, ticket);
+        await AssertOpaqueUnavailableAsync(chunk);
+
+        using var statusRequest = CreateRequest(HttpMethod.Post, "/files/uploads/status", actor, ticket);
+        using var status = await client.SendAsync(statusRequest);
+        status.StatusCode.Should().Be(HttpStatusCode.OK);
+        var latest = await status.Content.ReadFromJsonAsync<JsonElement>();
+        latest.GetProperty("usedBytes").GetInt64().Should().Be(FixtureBytes.Length);
+        latest.GetProperty("revision").GetInt64().Should().Be(2);
+        AssertNoProviderData(latest.GetRawText());
+
+        using var completion = await CompleteAsync(client, actor, ticket);
+        completion.StatusCode.Should().Be(HttpStatusCode.OK);
+        var result = await completion.Content.ReadFromJsonAsync<JsonElement>();
+        result.GetProperty("fileId").GetGuid().Should().Be(expectedFileId);
+        AssertNoProviderData(result.GetRawText());
+        backend.Paths.Count(path => path.EndsWith("/chunks/0", StringComparison.Ordinal)).Should().Be(1);
+        backend.Paths.Count(path => path == "/api/files").Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("{\"fixture-storage-locator\":", "utf-8")]
+    [InlineData("null", "utf-8")]
+    [InlineData("{}", "invalid-fixture-charset")]
+    public async Task Dashboard_upload_admission_treats_an_unreadable_upstream_result_as_opaque_unavailability(string body, string charset)
+    {
+        var backend = new UploadTransport((_, _) =>
+        {
+            var content = new StringContent(body);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = charset };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        });
+        using var upstreamHttp = new HttpClient(backend) { BaseAddress = new("https://upload-backend.example.test") };
+        await using var app = await CreateAppAsync(new DashboardFileUploadClient(upstreamHttp));
+        using var client = app.GetTestClient();
+        var actor = await ReadTokenAsync(client, UserId);
+
+        using var response = await SendAdmissionAsync(client, actor);
+
+        await AssertOpaqueUnavailableAsync(response);
+        backend.Paths.Should().Equal("/api/files/uploads/admission");
+    }
+
+    [Fact]
     public async Task A_different_authenticated_account_cannot_use_an_existing_upload_ticket()
     {
         var upstream = new FixtureUploadClient();
@@ -175,7 +272,7 @@ public sealed class DashboardFileUploadEndpointTests
         upstream.Registered.Should().ContainSingle();
     }
 
-    private static async Task<WebApplication> CreateAppAsync(FixtureUploadClient upstream)
+    private static async Task<WebApplication> CreateAppAsync(IDashboardFileUploadClient upstream)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -239,6 +336,30 @@ public sealed class DashboardFileUploadEndpointTests
 
     private static void AssertNoProviderData(string response)
         => response.Should().NotContain("fixture-transfer-bearer").And.NotContain("fixture-storage-locator");
+
+    private static async Task AssertOpaqueUnavailableAsync(HttpResponseMessage response)
+    {
+        response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var payload = await response.Content.ReadFromJsonAsync<JsonElement>();
+        payload.EnumerateObject().Select(item => item.Name).Should().Equal("code");
+        payload.GetProperty("code").GetString().Should().Be("UploadUnavailable");
+        AssertNoProviderData(payload.GetRawText());
+    }
+
+    private static HttpResponseMessage BackendJson<T>(T response)
+        => new(HttpStatusCode.OK) { Content = JsonContent.Create(response) };
+
+    private sealed class UploadTransport(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> reply) : HttpMessageHandler
+    {
+        public List<string> Paths { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Paths.Add(request.RequestUri!.AbsolutePath);
+            return reply(request, cancellationToken);
+        }
+    }
 
     private static async Task<HttpResponseMessage> WriteChunkAsync(HttpClient client, UploadActor actor, string ticket)
     {
