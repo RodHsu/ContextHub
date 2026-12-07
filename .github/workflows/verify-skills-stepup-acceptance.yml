@@ -1,0 +1,91 @@
+name: Verify Skills default readback and Step-up removal
+
+on:
+  push:
+    branches: [dev-verify-skills-stepup-20261207]
+
+permissions:
+  contents: read
+
+jobs:
+  solution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: f59a1fef44bca799c2e9e8d95f66f6b2dd8231c1
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and test dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = f59a1fef44bca799c2e9e8d95f66f6b2dd8231c1
+          test "$(git rev-parse 'HEAD^{tree}')" = 658d89ab804529ab4858c40e706cd24efdb49fc0
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Run the real PostgreSQL HTTP ceremony regression
+        run: |
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --filter 'FullyQualifiedName~WebAuthn_removal_consumes_the_callers_http_ceremony_proof_once_and_audits_the_factor' --logger trx --results-directory focused-results
+      - name: Install Chromium and Firefox for Dashboard tests
+        run: |
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Verify Skills lifecycle readback and account scope
+        run: |
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build --filter 'FullyQualifiedName~SkillVersionChangePanelTests|FullyQualifiedName~Skill_Lifecycle_Should|FullyQualifiedName~SkillLifecycleClientTests|FullyQualifiedName~SkillRegistryWriteAccountTests|FullyQualifiedName~SkillVersionComparison' --logger trx --results-directory focused-results
+      - name: Run the full solution
+        run: dotnet test ContextHub.slnx -m:1 --logger trx --results-directory test-results
+      - name: Require exact behavior tests and cover all suites
+        run: |
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+
+          expected_suites = {'Memory.ApiContractTests.dll', 'Memory.ChatGptGatewayTests.dll',
+                             'Memory.ComposeSmokeTests.dll', 'Memory.DashboardTests.dll',
+                             'Memory.IntegrationTests.dll', 'Memory.McpProtocolTests.dll', 'Memory.UnitTests.dll'}
+          required = {'Revoking_the_default_requires_a_settled_default_before_confirming': 4,
+                      'WebAuthn_removal_consumes_the_callers_http_ceremony_proof_once_and_audits_the_factor': 1}
+          allowed_skips = ('ComposeSmokeTests.', 'Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest',
+                           'MemoryEditRetainedAppCompatibilityTests.', 'MemoryManifestRollbackIntegrationTests.',
+                           'ProjectIdentityWorkerRollbackTests.', 'RetainedSkillTagAppTests.', 'SkillSandboxQueueTests.')
+          for folder in ('focused-results', 'test-results'):
+              cases = []
+              suites = set()
+              for result in Path(folder).glob('*.trx'):
+                  root = ET.parse(result)
+                  cases.extend(root.findall('.//{*}UnitTestResult'))
+                  suites.update(Path(row.get('codeBase', '').replace('\\', '/')).name
+                                for row in root.findall('.//{*}TestMethod'))
+              if not cases or (folder == 'test-results' and not expected_suites.issubset(suites)):
+                  raise SystemExit(f'{folder}: missing results or suites: {sorted(expected_suites - suites)}')
+              for name, expected_count in required.items():
+                  if sum(name in row.get('testName', '') and row.get('outcome') == 'Passed' for row in cases) != expected_count:
+                      raise SystemExit(f'{folder}: missing exact passed case {name}')
+              for row in cases:
+                  outcome, name = row.get('outcome'), row.get('testName', '')
+                  if outcome == 'Passed':
+                      continue
+                  if folder == 'focused-results' or outcome not in {'NotExecuted', 'Skipped'} or not any(token in name for token in allowed_skips):
+                      raise SystemExit(f'{folder}: unexpected {outcome}: {name}')
+              print(folder, Counter(row.get('outcome') for row in cases))
+          PY
+      - name: Verify the full solution formatter
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: contexthub-skills-stepup-acceptance-linux
+          path: |
+            focused-results/*.trx
+            test-results/*.trx
+          if-no-files-found: warn
+          retention-days: 3
