@@ -273,6 +273,36 @@ public sealed class DashboardFileUploadEndpointTests
         backend.Paths.Should().Equal("/api/files/uploads/admission");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dashboard_upload_requires_explicit_admission_and_transfer_discriminators(bool omitTransferOperation)
+    {
+        var session = new ManagedTransferSessionResult(Guid.NewGuid(), Guid.NewGuid(), "fixture-transfer-bearer",
+            new(Guid.NewGuid(), 1), ManagedTransferOperation.Upload, 1, 64 * 1024, FixtureBytes.Length,
+            DateTimeOffset.UtcNow.AddMinutes(5), "/fixture-storage-locator")
+        {
+            MaxBytesPerSecond = 32L * 1024 * 1024
+        };
+        var admission = JsonSerializer.SerializeToNode(new ManagedFileUploadAdmissionResult(
+            ManagedFileUploadAdmissionOutcome.UploadRequired, Upload: session), JsonSerializerOptions.Web)!.AsObject();
+        if (omitTransferOperation)
+            admission["upload"]!.AsObject().Remove("operation").Should().BeTrue();
+        else
+            admission.Remove("outcome").Should().BeTrue();
+
+        var backend = new UploadTransport((_, _) => Task.FromResult(BackendJson(admission)));
+        using var upstreamHttp = new HttpClient(backend) { BaseAddress = new("https://upload-backend.example.test") };
+        await using var app = await CreateAppAsync(new DashboardFileUploadClient(upstreamHttp));
+        using var client = app.GetTestClient();
+        var actor = await ReadTokenAsync(client, UserId);
+
+        using var response = await SendAdmissionAsync(client, actor);
+
+        await AssertOpaqueUnavailableAsync(response);
+        backend.Paths.Should().Equal("/api/files/uploads/admission");
+    }
+
     [Fact]
     public async Task A_different_authenticated_account_cannot_use_an_existing_upload_ticket()
     {

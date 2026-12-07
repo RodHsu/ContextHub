@@ -26,7 +26,7 @@ public interface IDashboardFileUploadClient
 
 public sealed class DashboardFileUploadClient(HttpClient httpClient) : IDashboardFileUploadClient
 {
-    private static readonly JsonSerializerOptions RegistrationJson = new(JsonSerializerDefaults.Web)
+    private static readonly JsonSerializerOptions UploadReplyJson = new(JsonSerializerDefaults.Web)
     {
         TypeInfoResolver = new DefaultJsonTypeInfoResolver
         {
@@ -34,8 +34,10 @@ public sealed class DashboardFileUploadClient(HttpClient httpClient) : IDashboar
             {
                 static contract =>
                 {
-                    if (contract.Type == typeof(ManagedFileCreateResult))
+                    if (contract.Type == typeof(ManagedFileCreateResult) || contract.Type == typeof(ManagedFileUploadAdmissionResult))
                         contract.Properties.Single(property => property.Name == "outcome").IsRequired = true;
+                    else if (contract.Type == typeof(ManagedTransferSessionResult))
+                        contract.Properties.Single(property => property.Name == "operation").IsRequired = true;
                 }
             }
         }
@@ -45,7 +47,7 @@ public sealed class DashboardFileUploadClient(HttpClient httpClient) : IDashboar
         CancellationToken ct)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, "/api/files/uploads/admission") { Content = JsonContent.Create(request) };
-        return await SendAsync<ManagedFileUploadAdmissionResult>(message, account, ct);
+        return await SendAsync<ManagedFileUploadAdmissionResult>(message, account, ct, UploadReplyJson);
     }
 
     public async Task<ManagedTransferMutationResult> WriteChunkAsync(Guid sessionId, string capability, long revision, string requestId, int index,
@@ -85,7 +87,7 @@ public sealed class DashboardFileUploadClient(HttpClient httpClient) : IDashboar
     public async Task<ManagedFileCreateResult> RegisterAsync(CreateManagedFileRequest request, DashboardExportAccount account, CancellationToken ct)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, "/api/files") { Content = JsonContent.Create(request) };
-        return await SendAsync<ManagedFileCreateResult>(message, account, ct, RegistrationJson);
+        return await SendAsync<ManagedFileCreateResult>(message, account, ct, UploadReplyJson);
     }
 
     private async Task<T> SendAsync<T>(HttpRequestMessage message, DashboardExportAccount account, CancellationToken ct,
