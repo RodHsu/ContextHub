@@ -187,8 +187,16 @@
                 return;
             }
 
+            var desiredState = IsDesiredState(skill, observedVersion);
+            if (!desiredState && Snapshot.TargetStatus == SkillLifecycleStatus.Revoked &&
+                Snapshot.DefaultVersionId == observedVersion.Id && observedVersion.Status == SkillLifecycleStatus.Revoked)
+            {
+                SetUnconfirmedStatus();
+                return;
+            }
+
             _observed = skill;
-            if (IsDesiredState(skill, observedVersion))
+            if (desiredState)
             {
                 _status = ConfirmedStatus(_postOutcome == PostOutcome.Accepted);
                 _finished = true;
@@ -295,14 +303,14 @@
     private bool IsDesiredState(SkillSummaryResult skill, SkillVersionSummaryResult version)
         => Snapshot.TargetStatus switch
         {
-            SkillLifecycleStatus.Revoked => version.Status == SkillLifecycleStatus.Revoked && skill.DefaultVersionId != version.Id,
+            SkillLifecycleStatus.Revoked => version.Status == SkillLifecycleStatus.Revoked && HasValidDefaultAfterRemoval(skill),
             SkillLifecycleStatus.Deprecated => version.Status == SkillLifecycleStatus.Deprecated,
             SkillLifecycleStatus.Archived => version.Status == SkillLifecycleStatus.Archived && version.ArchivedAt.HasValue &&
-                HasValidDefaultAfterArchive(skill),
+                HasValidDefaultAfterRemoval(skill),
             _ => version.Status == SkillLifecycleStatus.Published && skill.DefaultVersionId == version.Id
         };
 
-    private bool HasValidDefaultAfterArchive(SkillSummaryResult skill)
+    private bool HasValidDefaultAfterRemoval(SkillSummaryResult skill)
     {
         if (skill.DefaultVersionId == Snapshot.Version.Id) return false;
         if (Snapshot.DefaultVersionId != Snapshot.Version.Id) return true;
