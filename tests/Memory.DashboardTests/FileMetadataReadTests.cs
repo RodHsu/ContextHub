@@ -1564,9 +1564,11 @@ public sealed class FileMetadataReadTests
         try
         {
             await renderer.MountAsync<Files>();
-            var fileButton = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == file.FileName);
-            await renderer.DispatchAsync(fileButton, "onclick", new MouseEventArgs());
-            renderer.Elements().Should().ContainSingle(element => Equals(element.Attribute("id"), "managed-file-download"));
+            var automaticSelection = renderer.Elements().SingleOrDefault(element =>
+                Equals(element.Attribute("id"), "managed-file-download"));
+            automaticSelection.Should().NotBeNull("the automatically selected latest version already has download permission");
+            automaticSelection!.Attribute("method").Should().Be("post");
+            automaticSelection.Attribute("action").Should().Be($"/files/{file.FileId:D}/versions/{file.FileVersionId:D}/download");
 
             rightsProject = returnedProject;
             rightsPrincipal = returnedPrincipal ?? rightsPrincipal;
