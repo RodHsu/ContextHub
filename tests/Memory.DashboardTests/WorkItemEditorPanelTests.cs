@@ -6,6 +6,7 @@ using Memory.Dashboard.Components.Shared;
 using Memory.Dashboard.Services;
 using Memory.Domain;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -240,6 +241,64 @@ public sealed class WorkItemEditorPanelTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cancelled_checklist_text_callbacks_cannot_change_or_close_a_reopened_draft(bool delayedInput)
+    {
+        await using var fixture = new Fixture();
+        await fixture.MountAsync();
+        var edit = $"editor-checklist-edit-{LeafId:N}";
+        await fixture.Renderer.ClickAsync(edit);
+        var oldInput = fixture.Renderer.Find("editor-checklist-input");
+        var oldCancel = fixture.Renderer.Find("editor-checklist-cancel");
+        await fixture.Renderer.ClickAsync("editor-checklist-cancel");
+
+        await fixture.Renderer.ClickAsync(edit);
+        await InputChecklistTextAsync(fixture, "current draft");
+        if (delayedInput)
+            await InvokeCapturedCallbackAsync(fixture, oldInput, "oninput", new ChangeEventArgs { Value = "cancelled draft" });
+        else
+            await InvokeCapturedCallbackAsync(fixture, oldCancel, "onclick", new MouseEventArgs());
+
+        fixture.Renderer.Find("editor-checklist-input").Attribute("value").Should().Be("current draft");
+        fixture.Api.Commands.Should().BeEmpty();
+        await fixture.Renderer.ClickAsync("editor-checklist-submit");
+        var command = fixture.Api.Commands.Should().ContainSingle().Which;
+        command.Patch.ChecklistContent.Should().Be("current draft");
+    }
+
+    [Fact]
+    public async Task Cancelled_checklist_removal_cannot_confirm_a_reopened_removal()
+    {
+        await using var fixture = new Fixture();
+        await fixture.MountAsync();
+        var remove = $"editor-checklist-remove-{LeafId:N}";
+        await fixture.Renderer.ClickAsync(remove);
+        var oldConfirmation = fixture.Renderer.Find("editor-checklist-submit");
+        await fixture.Renderer.ClickAsync("editor-checklist-cancel");
+
+        await fixture.Renderer.ClickAsync(remove);
+        await InvokeCapturedCallbackAsync(fixture, oldConfirmation, "onclick", new MouseEventArgs());
+
+        fixture.Api.Commands.Should().BeEmpty();
+        await fixture.Renderer.ClickAsync("editor-checklist-submit");
+        var command = fixture.Api.Commands.Should().ContainSingle().Which;
+        command.Operation.Should().Be(WorkItemEditOperation.ChecklistRemove);
+        command.Patch.ChecklistItemId.Should().Be(LeafId);
+    }
+
+    // Invoke the original rendered callback even if the renderer has retired its event ID.
+    private static Task InvokeCapturedCallbackAsync<T>(Fixture fixture, WorkItemEditorElement element, string eventName, T args)
+        where T : EventArgs
+        => fixture.Renderer.Dispatcher.InvokeAsync(() => element.Attribute(eventName) switch
+        {
+            EventCallback<T> typed => typed.InvokeAsync(args),
+            EventCallback callback => callback.InvokeAsync(args),
+            MulticastDelegate callback => new EventCallbackWorkItem(callback).InvokeAsync(args),
+            _ => throw new InvalidOperationException("Expected a rendered event callback.")
+        });
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Archived_comparison_can_be_explicitly_restored_without_sending_or_losing_metadata_draft(bool invalidPriority)
@@ -311,6 +370,44 @@ public sealed class WorkItemEditorPanelTests
             request.ExpectedRequestHash == WorkItemEditContract.Hash(original) && request.WorkItemId == ItemId);
         fixture.Committed.Should().ContainSingle().Which.Revision.Should().Be(8);
         fixture.Renderer.Find("editor-title").Attribute("value").Should().Be("pending draft");
+    }
+
+    [Fact]
+    public async Task Returning_to_the_editor_in_the_same_circuit_recovers_only_the_original_request()
+    {
+        await using var fixture = new Fixture();
+        await fixture.MountAsync();
+        WorkItemEditReceipt? receipt = null;
+        fixture.Api.Apply = (command, _) =>
+        {
+            receipt = fixture.Api.CreateReceipt(command);
+            return Task.FromException<WorkItemEditReceipt>(new HttpRequestException("Synthetic lost response."));
+        };
+        fixture.Api.Recover = (_, _) => Task.FromResult(receipt);
+
+        await fixture.Renderer.ChangeAsync("editor-title", "Submitted before navigation");
+        await fixture.Renderer.ClickAsync("editor-save");
+        var original = fixture.Api.Commands.Should().ContainSingle().Which;
+        await fixture.RemountAsync(fixture.Parameters(identity: "other-circuit-subject"));
+        fixture.Renderer.Elements().Should().NotContain(element => Equals(element.Attribute("data-testid"), "editor-unknown"));
+        fixture.Text.Should().NotContain(original.RequestId);
+
+        var equivalentProject = Project.ToUpperInvariant();
+        fixture.Api.Rows[(equivalentProject, ItemId)] = Row(project: equivalentProject);
+        await fixture.RemountAsync(fixture.Parameters(project: equivalentProject));
+
+        fixture.Renderer.Find("editor-title").Disabled.Should().BeTrue();
+        fixture.Renderer.Find("editor-save").Disabled.Should().BeTrue();
+        await fixture.Renderer.ClickAsync("editor-recover");
+        fixture.Api.Commands.Should().ContainSingle();
+        var request = fixture.Api.Recoveries.Should().ContainSingle().Which;
+        request.RequestId.Should().Be(original.RequestId);
+        request.ExpectedRequestHash.Should().Be(WorkItemEditContract.Hash(original));
+        fixture.Committed.Should().ContainSingle().Which.Revision.Should().Be(8);
+
+        await fixture.RemountAsync(fixture.Parameters());
+        fixture.Renderer.Elements().Should().NotContain(element => Equals(element.Attribute("data-testid"), "editor-unknown"));
+        fixture.Renderer.Find("editor-title").Disabled.Should().BeFalse();
     }
 
     [Fact]
@@ -423,7 +520,7 @@ public sealed class WorkItemEditorPanelTests
         private readonly ServiceProvider _services;
         public Api Api { get; } = new();
         public List<ProjectWorkItemResult> Committed { get; } = [];
-        public WorkItemEditorTestRenderer Renderer { get; }
+        public WorkItemEditorTestRenderer Renderer { get; private set; }
         public string Text => string.Join(" ", Renderer.Elements().Select(element => element.Text));
         public Fixture()
         {
@@ -435,7 +532,7 @@ public sealed class WorkItemEditorPanelTests
                 nameof(IWorkItemEditingApi.RecoverWorkItemEditAsync) => Api.RecoverAsync((WorkItemEditRecoveryRequest)args[0]!, (CancellationToken)args[1]!),
                 _ => throw new NotSupportedException("This component test permits only its explicit edit API boundary.")
             };
-            _services = new ServiceCollection().AddLogging().AddSingleton(client).BuildServiceProvider();
+            _services = new ServiceCollection().AddLogging().AddSingleton(client).AddScoped<WorkItemEditRecoveryJournal>().BuildServiceProvider();
             Renderer = new(_services, _services.GetRequiredService<ILoggerFactory>());
         }
         public ParameterView Parameters(string project = Project, Guid? id = null, string identity = Identity)
@@ -447,6 +544,13 @@ public sealed class WorkItemEditorPanelTests
                 [nameof(WorkItemEditorPanel.Committed)] = EventCallback.Factory.Create<ProjectWorkItemResult>(this, (Action<ProjectWorkItemResult>)(row => Committed.Add(row)))
             });
         public Task MountAsync() => Renderer.MountAsync<WorkItemEditorPanel>(Parameters());
+        public async Task RemountAsync(ParameterView parameters)
+        {
+            await Renderer.DisposeRendererAsync();
+            Renderer = new(_services, _services.GetRequiredService<ILoggerFactory>());
+            await Renderer.MountAsync<WorkItemEditorPanel>(parameters);
+        }
+
         public async ValueTask DisposeAsync() { await Renderer.DisposeRendererAsync(); _services.Dispose(); }
     }
 

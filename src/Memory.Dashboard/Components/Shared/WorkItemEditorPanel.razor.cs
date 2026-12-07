@@ -12,9 +12,10 @@ public partial class WorkItemEditorPanel
     [Parameter] public Guid WorkItemId { get; set; }
     [Parameter] public string IdentityKey { get; set; } = string.Empty;
     [Parameter] public EventCallback<ProjectWorkItemResult> Committed { get; set; }
+    [Inject] private WorkItemEditRecoveryJournal RecoveryJournal { get; set; } = null!;
 
     private WorkItemEditDraftState? _state;
-    private WorkItemEditDraftState State => _state ??= new(ApiClient);
+    private WorkItemEditDraftState State => _state ??= new(ApiClient, RecoveryJournal);
     private bool _disposed, _priorityValid = true, _dueValid = true;
     private string _boundProject = string.Empty, _boundIdentity = string.Empty, _priorityInput = string.Empty, _dueInput = string.Empty;
     private Guid _boundId;
@@ -132,24 +133,24 @@ public partial class WorkItemEditorPanel
     private void StartChecklistAdd(long? revision)
     {
         if (CanAddChecklistItem && State.Base?.Revision == revision)
-            _checklistDraft = new(WorkItemEditOperation.ChecklistAdd, Guid.NewGuid(), string.Empty, string.Empty);
+            _checklistDraft = ChecklistDraft.Open(WorkItemEditOperation.ChecklistAdd, Guid.NewGuid(), string.Empty);
     }
 
     private void StartChecklistChange(long? revision, Guid id, WorkItemEditOperation operation)
     {
         if (!StructuralDisabled && State.Base?.Revision == revision && CurrentChecklistItem(id) is { } leaf)
-            _checklistDraft = new(operation, id, leaf.Content, leaf.Content);
+            _checklistDraft = ChecklistDraft.Open(operation, id, leaf.Content);
     }
 
     private void ChecklistTextChanged(ChecklistDraft draft, ChangeEventArgs args)
     {
-        if (!ChecklistDraftReadOnly && _checklistDraft is { } current && current.Id == draft.Id && current.Operation == draft.Operation)
+        if (!ChecklistDraftReadOnly && _checklistDraft is { } current && current.InstanceId == draft.InstanceId)
             _checklistDraft = current with { Text = args.Value?.ToString() ?? string.Empty };
     }
 
     private void CancelChecklistDraft(ChecklistDraft draft)
     {
-        if (!ChecklistDraftReadOnly && _checklistDraft is { } current && current.Id == draft.Id && current.Operation == draft.Operation)
+        if (!ChecklistDraftReadOnly && _checklistDraft?.InstanceId == draft.InstanceId)
             _checklistDraft = null;
     }
 
@@ -229,5 +230,10 @@ public partial class WorkItemEditorPanel
         _checklistDraft = null;
     }
 
-    private sealed record ChecklistDraft(WorkItemEditOperation Operation, Guid Id, string OriginalText, string Text);
+    // Reopening a leaf starts a new draft even at the same work item revision.
+    private sealed record ChecklistDraft(Guid InstanceId, WorkItemEditOperation Operation, Guid Id, string OriginalText, string Text)
+    {
+        public static ChecklistDraft Open(WorkItemEditOperation operation, Guid id, string text)
+            => new(Guid.NewGuid(), operation, id, text, text);
+    }
 }

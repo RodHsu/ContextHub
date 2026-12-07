@@ -373,6 +373,7 @@ public sealed class ProjectWorkItemEditorPageTests
     }
 
     private static ServiceProvider Services(Api api) => new ServiceCollection().AddLogging().AddSingleton(api.Client)
+        .AddScoped<WorkItemEditRecoveryJournal>()
         .AddSingleton<NavigationManager>(new TestNavigationManager())
         .BuildServiceProvider();
 

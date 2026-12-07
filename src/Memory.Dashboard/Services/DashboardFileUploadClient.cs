@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using Memory.Application;
 
 namespace Memory.Dashboard.Services;
@@ -79,8 +80,16 @@ public sealed class DashboardFileUploadClient(HttpClient httpClient) : IDashboar
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException("Managed file upload was not accepted.", inner: null, response.StatusCode);
 
-        return await response.Content.ReadFromJsonAsync<T>(cancellationToken: ct)
-            ?? throw new InvalidDataException("Managed file upload returned an empty result.");
+        T? result;
+        try
+        {
+            result = await response.Content.ReadFromJsonAsync<T>(cancellationToken: ct);
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
+        {
+            result = null;
+        }
+        return result ?? throw new HttpRequestException("Managed file upload returned no usable result.");
     }
 
     private static HttpRequestMessage CreateTransferRequest(HttpMethod method, Guid sessionId, string action, string capability,

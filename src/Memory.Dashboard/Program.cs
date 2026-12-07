@@ -109,6 +109,7 @@ builder.Services.AddRazorComponents()
         options.MaximumReceiveMessageSize = 256 * 1024;
     });
 builder.Services.AddCascadingAuthenticationState();
+builder.Services.AddScoped<WorkItemEditRecoveryJournal>();
 builder.Services.AddAuthorization();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>
