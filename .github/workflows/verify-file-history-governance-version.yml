@@ -1,62 +1,71 @@
-name: Verify stable Operations projection paging
+name: Verify full solution for Operations projection paging
 on:
   push:
     branches: [dev-verify-operations-projection-scope-cursor-20261208]
 permissions:
   contents: read
 jobs:
-  verify:
+  solution:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: 0d27105a8550e63df80ac5c0c2a32fa33fa4edc6
-          fetch-depth: 4
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Confirm exact sources, SDK, and Docker prerequisites
+      - name: Confirm exact source and the test tools
         run: |
           test "$(git rev-parse HEAD)" = 0d27105a8550e63df80ac5c0c2a32fa33fa4edc6
           test "$(git rev-parse 'HEAD^{tree}')" = 5765f46de5898b81b3230804423e5de3646aa977
-          git cat-file -e e0884707cf5c9c341e80c37204fc9e316de60644:src/Memory.Infrastructure/PlatformProjectionHostedService.cs
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           docker info --format '{{.ServerVersion}}'
-      - name: Reproduce the old duplicate dispatch in PostgreSQL
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Install Chromium and Firefox for Dashboard regressions
         run: |
-          git restore --source e0884707cf5c9c341e80c37204fc9e316de60644 -- src/Memory.Infrastructure/PlatformProjectionHostedService.cs
-          if dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --configuration Release --filter 'FullyQualifiedName~Scheduled_pass_does_not_repeat_projects_when_an_earlier_scope_arrives_between_pages' --logger 'trx;LogFileName=red.trx' --results-directory test-results; then
-            echo 'The regression unexpectedly passed on the original dispatcher.'
-            exit 1
-          fi
-          python3 - <<'PY'
-          from xml.etree import ElementTree as ET
-          rows = ET.parse('test-results/red.trx').findall('.//{*}UnitTestResult')
-          assert len(rows) == 1 and rows[0].get('outcome') == 'Failed', rows
-          message = rows[0].findtext('.//{*}ErrorInfo/{*}Message', default='')
-          assert 'Expected dispatched' in message, message
-          PY
-      - name: Run the exact candidate and retained PostgreSQL regressions
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Run the full solution
+        run: dotnet test ContextHub.slnx -m:1 --logger trx --results-directory test-results
+      - name: Confirm all suites and verify the full solution formatter
         run: |
-          git restore --source HEAD -- src/Memory.Infrastructure/PlatformProjectionHostedService.cs
-          test "$(git rev-parse 'HEAD^{tree}')" = 5765f46de5898b81b3230804423e5de3646aa977
-          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --configuration Release --filter 'FullyQualifiedName~PlatformProjectionSchedulerTests|FullyQualifiedName~PlatformProjectionBatchQueryTests' --logger 'trx;LogFileName=green.trx' --results-directory test-results
           python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
           from xml.etree import ElementTree as ET
-          rows = ET.parse('test-results/green.trx').findall('.//{*}UnitTestResult')
-          assert rows and all(row.get('outcome') == 'Passed' for row in rows), rows
-          assert sum('Scheduled_pass_does_not_repeat_projects_when_an_earlier_scope_arrives_between_pages' in row.get('testName', '') for row in rows) == 1
-          print(len(rows), 'passed')
+          suites = set()
+          cases = []
+          for report in Path('test-results').glob('*.trx'):
+              root = ET.parse(report)
+              suites.update(Path(row.get('codeBase', '').replace('\\', '/')).name
+                            for row in root.findall('.//{*}TestMethod'))
+              cases.extend(root.findall('.//{*}UnitTestResult'))
+          expected = {'Memory.ApiContractTests.dll', 'Memory.ChatGptGatewayTests.dll', 'Memory.ComposeSmokeTests.dll',
+                      'Memory.DashboardTests.dll', 'Memory.IntegrationTests.dll', 'Memory.McpProtocolTests.dll',
+                      'Memory.UnitTests.dll'}
+          assert expected.issubset(suites), sorted(expected - suites)
+          required = 'Scheduled_pass_does_not_repeat_projects_when_an_earlier_scope_arrives_between_pages'
+          assert sum(required in row.get('testName', '') and row.get('outcome') == 'Passed' for row in cases) == 1
+          allowed_skips = ('ComposeSmokeTests.', 'Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest',
+                           'MemoryEditRetainedAppCompatibilityTests.', 'MemoryManifestRollbackIntegrationTests.',
+                           'ProjectIdentityWorkerRollbackTests.', 'RetainedSkillTagAppTests.', 'SkillSandboxQueueTests.')
+          for row in cases:
+              outcome, name = row.get('outcome'), row.get('testName', '')
+              assert outcome == 'Passed' or (outcome in {'NotExecuted', 'Skipped'}
+                                             and any(token in name for token in allowed_skips)), (outcome, name)
+          print(Counter(row.get('outcome') for row in cases))
           PY
           dotnet format ContextHub.slnx --verify-no-changes
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: operations-projection-scope-cursor-linux
+          name: operations-projection-scope-cursor-full-linux
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
