@@ -175,8 +175,10 @@ public sealed class CanonicalTagMergePreviewTests
         requests.Should().Equal(HttpMethod.Get, HttpMethod.Get);
     }
 
-    [Fact]
-    public async Task Confirmation_rechecks_the_signed_in_account_and_recovers_the_same_request_after_scope_changes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_the_current_retry_can_resend_the_same_request_after_an_unknown_outcome(bool switchScope)
     {
         var proof = new CanonicalTagMergeObservation(1, 2, new string('a', 64));
         var authentication = new ConfirmationAuthenticationState();
@@ -184,8 +186,10 @@ public sealed class CanonicalTagMergePreviewTests
         var receiptId = Guid.NewGuid();
         var writes = new List<ConfirmCanonicalTagMergeRequest>();
         var boundPreviews = 0;
+        var calls = 0;
         using var handler = new PreviewHandler(async (message, token) =>
         {
+            calls++;
             var route = message.RequestUri!.AbsolutePath;
             if (route.EndsWith("/registry", StringComparison.Ordinal)) return RegistryReply("scope");
             if (message.Method == HttpMethod.Get)
@@ -219,19 +223,35 @@ public sealed class CanonicalTagMergePreviewTests
         await ChooseAsync("將 Beta 帶入合併目標");
         await SubmitAsync(renderer);
         writes.Should().BeEmpty();
+        var oldConfirm = renderer.Find("confirm-canonical-tag-merge");
         await renderer.ClickAsync("confirm-canonical-tag-merge");
         writes.Should().ContainSingle();
         boundPreviews.Should().Be(1);
 
-        await renderer.UpdateAsync(Project("different"));
-        renderer.Elements().Should().NotContain(element => element.Tag == "button" && element.Text.Contains("重試同一筆"));
-        await renderer.UpdateAsync(Project("scope"));
-        await FillAsync(renderer, SourceId, TargetId);
-        await SubmitAsync(renderer);
+        var stale = oldConfirm;
+        if (switchScope)
+        {
+            stale = renderer.Find("retry-canonical-tag-merge");
+            await renderer.UpdateAsync(Project("different"));
+            renderer.Elements().Should().NotContain(element => element.Tag == "button" && element.Text.Contains("重試同一筆"));
+            await renderer.UpdateAsync(Project("scope"));
+            await FillAsync(renderer, SourceId, TargetId);
+            await SubmitAsync(renderer);
+        }
+
+        var previousCalls = calls;
+        var previousAuthReads = authentication.Reads;
+        await InvokeCapturedClickAsync(renderer, stale);
+        if (switchScope) await InvokeCapturedClickAsync(renderer, oldConfirm);
+
+        authentication.Reads.Should().Be(previousAuthReads);
+        calls.Should().Be(previousCalls);
+        writes.Should().ContainSingle();
         await renderer.ClickAsync("retry-canonical-tag-merge");
 
         writes.Should().HaveCount(2);
         writes[1].Should().Be(writes[0]);
+        boundPreviews.Should().Be(1);
         Guid.TryParse(writes[0].RequestId, out _).Should().BeTrue();
         renderer.Elements().Should().Contain(element => element.Attribute("role") as string == "status" &&
             element.Text.Contains(receiptId.ToString("D"), StringComparison.Ordinal));
@@ -240,6 +260,16 @@ public sealed class CanonicalTagMergePreviewTests
             "onclick", new MouseEventArgs());
 
     }
+
+    // Invoke the captured rendered closure even if the renderer retired its event ID.
+    private static Task InvokeCapturedClickAsync(WorkItemEditorTestRenderer renderer, WorkItemEditorElement element)
+        => renderer.Dispatcher.InvokeAsync(() => element.Attribute("onclick") switch
+        {
+            EventCallback<MouseEventArgs> typed => typed.InvokeAsync(new MouseEventArgs()),
+            EventCallback callback => callback.InvokeAsync(new MouseEventArgs()),
+            MulticastDelegate callback => new EventCallbackWorkItem(callback).InvokeAsync(new MouseEventArgs()),
+            _ => throw new InvalidOperationException("Expected a rendered click callback.")
+        });
 
     [Fact]
     public async Task Registry_project_change_discards_late_aliases_and_merge_selection()
@@ -323,7 +353,13 @@ public sealed class CanonicalTagMergePreviewTests
         private readonly ClaimsPrincipal _user = new(new ClaimsIdentity(
             [new("contexthub:tenant_id", Guid.NewGuid().ToString("D")), new("contexthub:user_id", Guid.NewGuid().ToString("D"))], "Test"));
 
-        public override Task<AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(new AuthenticationState(_user));
+        public int Reads { get; private set; }
+
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+        {
+            Reads++;
+            return Task.FromResult(new AuthenticationState(_user));
+        }
     }
 
     private sealed class LifecycleAuthenticationState : AuthenticationStateProvider

@@ -7,9 +7,9 @@
 {
     @if (_account is not null && _receipt is null)
     {
-        @if (_pending is not null)
+        @if (_pending is { } request)
         {
-            <button type="button" class="ghost-button" @onclick="ConfirmAsync" disabled="@_busy" data-testid="retry-canonical-tag-merge">重試同一筆標籤合併</button>
+            <button type="button" class="ghost-button" @onclick="() => RetryAsync(request)" disabled="@_busy" data-testid="retry-canonical-tag-merge">重試同一筆標籤合併</button>
         }
         else if (CanConfirm)
         {
@@ -34,6 +34,7 @@
     private ConfirmCanonicalTagMergeRequest? _pending;
     private CanonicalTagMergeConfirmationResult? _receipt;
     private bool _busy;
+    private bool _disposed;
     private bool _unavailable;
     private string _status = string.Empty;
 
@@ -60,19 +61,23 @@
         catch (UnauthorizedAccessException) { _unavailable = true; }
     }
 
-    private async Task ConfirmAsync()
+    private Task ConfirmAsync() => _pending is null && CanConfirm ? SubmitAsync(null) : Task.CompletedTask;
+
+    private Task RetryAsync(ConfirmCanonicalTagMergeRequest request)
+        => ReferenceEquals(_pending, request) ? SubmitAsync(request) : Task.CompletedTask;
+
+    private async Task SubmitAsync(ConfirmCanonicalTagMergeRequest? request)
     {
-        if (_busy || _account is not { } account || _receipt is not null || (!CanConfirm && _pending is null)) return;
+        if (_disposed || _busy || _account is not { } account || _receipt is not null) return;
         var token = _lifetime.Token;
         var project = ProjectId;
-        var previouslyUnsettled = _pending is not null;
+        var previouslyUnsettled = request is not null;
         _busy = true;
         _status = "正在核對合併…";
         try
         {
             await account.EnsureCurrentAsync(AuthenticationState);
             if (token.IsCancellationRequested) return;
-            var request = _pending;
             if (request is null)
             {
                 var proof = Preview.Confirmation!;
@@ -131,6 +136,8 @@
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         _lifetime.Cancel();
         _lifetime.Dispose();
     }
