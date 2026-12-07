@@ -156,6 +156,52 @@ public sealed class OperationsAssessmentPanelTests
         }
     }
 
+    [Theory]
+    [InlineData(Secondary)]
+    [InlineData(ProjectContext.AllProjectIdsSentinel)]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task Operations_rejects_a_wrong_response_scope_and_keeps_only_a_verified_snapshot(string? echoedScope)
+    {
+        const int verifiedSequence = 81725;
+        const int foreignSequence = 92836;
+        var accountPrincipal = TestPrincipal();
+        var api = new OperationsApi();
+        using var services = Services(api.Client, new FixtureAuthentication(accountPrincipal));
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<Operations>();
+
+        api.CompleteOperations = (_, snapshot) => Task.FromResult(WithWrongScope(snapshot));
+        await SelectProjectAsync(renderer, Primary);
+        HasPanel("panel dashboard-async-state dashboard-async-state-error").Should().BeTrue();
+        HasPanel("operations-authority-grid").Should().BeFalse();
+        ShowsSequence(foreignSequence).Should().BeFalse();
+
+        api.CompleteOperations = (_, snapshot) => Task.FromResult(snapshot with
+        {
+            ProjectScope = Primary.ToLowerInvariant(),
+            Authority = snapshot.Authority with { LatestSequence = verifiedSequence }
+        });
+        await RefreshAsync(renderer);
+        ShowsSequence(verifiedSequence).Should().BeTrue();
+        HasPanel("panel dashboard-async-state dashboard-async-state-error").Should().BeFalse();
+
+        api.CompleteOperations = (_, snapshot) => Task.FromResult(WithWrongScope(snapshot));
+        await RefreshAsync(renderer);
+        HasPanel("panel dashboard-async-state dashboard-async-state-degraded").Should().BeTrue();
+        ShowsSequence(verifiedSequence).Should().BeTrue();
+        ShowsSequence(foreignSequence).Should().BeFalse();
+
+        DashboardOperationsResult WithWrongScope(DashboardOperationsResult snapshot) => snapshot with
+        {
+            ProjectScope = echoedScope!,
+            Authority = snapshot.Authority with { LatestSequence = foreignSequence }
+        };
+        bool HasPanel(string cssClass) => renderer.Elements().Any(element => Equals(element.Attribute("class"), cssClass));
+        bool ShowsSequence(int sequence) => renderer.Elements().Any(element => element.Tag == "strong" &&
+            element.Text.Trim() == DashboardFormatting.Integer(sequence));
+    }
+
     [Fact]
     public async Task Refresh_and_scope_changes_clear_previous_counts_and_discard_late_results()
     {
