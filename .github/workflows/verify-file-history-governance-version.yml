@@ -1,7 +1,7 @@
-name: Verify Files metadata purpose binding
+name: Verify auto-selected Files download
 on:
   push:
-    branches: [dev-verify-files-metadata-purpose-binding-20261208]
+    branches: [dev-verify-files-auto-selected-download-20261208]
 permissions:
   contents: read
 jobs:
@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 1b31adec6acb72f440c8be0f6d376179d633876d
+          ref: d502ac17e5fc62bd6f6a9f1d1d6be9d8ef6de36c
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact source and browser runtime
         run: |
-          test "$(git rev-parse HEAD)" = 1b31adec6acb72f440c8be0f6d376179d633876d
-          test "$(git rev-parse 'HEAD^{tree}')" = 7db43fbefc14c6c93b303dd30d14adfecd9afbd4
+          test "$(git rev-parse HEAD)" = d502ac17e5fc62bd6f6a9f1d1d6be9d8ef6de36c
+          test "$(git rev-parse 'HEAD^{tree}')" = 5764dedbf4da34a4872a4f576d7eb8d2bb410121
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -41,7 +41,8 @@ jobs:
               return [r.get('testName', '') for r in rows]
           dashboard = passed('test-results/dashboard.trx')
           required = {
-              'Changing_disclosure_purpose_invalidates_pending_or_displayed_metadata': 2,
+              'Download_form_requires_rights_from_the_current_project_and_account_and_keeps_pinned_metadata': 8,
+              'File_Download_Should_Save_The_Selected_Historical_Version_Using_The_Native_Form': 1,
           }
           for name, count in required.items():
               assert sum(name in row for row in dashboard) >= count, name
@@ -51,7 +52,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: files-metadata-purpose-binding-linux
+          name: files-auto-selected-download-linux
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
