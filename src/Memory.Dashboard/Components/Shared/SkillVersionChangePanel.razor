@@ -188,8 +188,8 @@
             }
 
             var desiredState = IsDesiredState(skill, observedVersion);
-            if (!desiredState && Snapshot.TargetStatus == SkillLifecycleStatus.Revoked &&
-                Snapshot.DefaultVersionId == observedVersion.Id && observedVersion.Status == SkillLifecycleStatus.Revoked)
+            if (!desiredState && Snapshot.TargetStatus is (SkillLifecycleStatus.Revoked or SkillLifecycleStatus.Archived) &&
+                Snapshot.DefaultVersionId == observedVersion.Id && observedVersion.Status == Snapshot.TargetStatus)
             {
                 SetUnconfirmedStatus();
                 return;
