@@ -2,7 +2,7 @@
 @inject IContextHubApiClient ApiClient
 
 <section class="panel project-work-item-editor" aria-label="專案待辦安全編輯" aria-busy="@Busy.ToString().ToLowerInvariant()">
-    <p class="panel-heading-meta">切換專案、待辦、身分或離開頁面時會清除未儲存的草稿。同一個 Dashboard 連線內會保留原請求核對資料，重新整理瀏覽器前請先核對回執。</p>
+    <p class="panel-heading-meta">切換專案、待辦、身分或離開頁面時會清除未儲存的草稿。同一分頁會保留加密的原請求核對資料，供重新整理後繼續核對。</p>
     @if (!ValidSelection)
     {
         <div data-testid="editor-empty" class="empty-state">從左側選擇一筆專案代辦</div>
@@ -11,6 +11,15 @@
     {
         var renderedGeneration = _generation;
         <div role="status" data-testid="editor-status">@StatusText</div>
+        @if (!State.RecoveryStorageReady)
+        {
+            <p role="status" data-testid="editor-recovery-storage-status">須確認此分頁的原請求核對資料後才能編輯。</p>
+            @if (State.RecoveryStorageUnavailable)
+            {
+                <button type="button" class="ghost-button" data-testid="editor-recovery-storage-retry"
+                        @onclick="@(() => InScopeAsync(renderedGeneration, () => State.InitializeRecoveryStorageAsync(retry: true)))">重試讀取核對資料</button>
+            }
+        }
         @if (State.Error is { } error)
         {
             <div role="alert" class="inline-error" data-testid="editor-error">@error</div>
@@ -19,12 +28,12 @@
         {
             <aside class="authority-callout" data-testid="editor-unknown">
                 <strong>儲存結果未知，禁止新的送出。</strong>
-                <p>只能核對原請求回執。尚未找到回執時，原操作結果仍未知。重新整理瀏覽器前請先核對。</p>
+                <p>只能核對原請求回執。尚未找到回執時，原操作結果仍未知。</p>
                 @if (State.CaptureCheckpoint() is { } checkpoint)
                 {
                     <details><summary>查看核對資訊</summary><dl class="definition-grid"><div><dt>原請求</dt><dd>@checkpoint.RequestId</dd></div><div><dt>Intent fingerprint</dt><dd>@checkpoint.ExpectedRequestHash</dd></div><div><dt>Fingerprint version</dt><dd>@checkpoint.HashVersion</dd></div></dl></details>
                 }
-                <button class="primary-button" type="button" data-testid="editor-recover" disabled="@Busy" @onclick="@(() => InScopeAsync(renderedGeneration, RecoverAsync))">核對原請求回執</button>
+                <button class="primary-button" type="button" data-testid="editor-recover" disabled="@(Busy || !State.RecoveryStorageReady)" @onclick="@(() => InScopeAsync(renderedGeneration, RecoverAsync))">核對原請求回執</button>
             </aside>
         }
         @if (State.Base is not { } item)

@@ -13,9 +13,10 @@ public partial class WorkItemEditorPanel
     [Parameter] public string IdentityKey { get; set; } = string.Empty;
     [Parameter] public EventCallback<ProjectWorkItemResult> Committed { get; set; }
     [Inject] private WorkItemEditRecoveryJournal RecoveryJournal { get; set; } = null!;
+    [Inject] private IWorkItemEditBrowserRecoveryStore BrowserRecovery { get; set; } = null!;
 
     private WorkItemEditDraftState? _state;
-    private WorkItemEditDraftState State => _state ??= new(ApiClient, RecoveryJournal);
+    private WorkItemEditDraftState State => _state ??= new(ApiClient, RecoveryJournal, browserRecovery: BrowserRecovery);
     private bool _disposed, _priorityValid = true, _dueValid = true;
     private string _boundProject = string.Empty, _boundIdentity = string.Empty, _priorityInput = string.Empty, _dueInput = string.Empty;
     private Guid _boundId;
@@ -23,9 +24,9 @@ public partial class WorkItemEditorPanel
     private ChecklistDraft? _checklistDraft;
     private long _generation;
     private bool ValidSelection => _boundId != Guid.Empty && _boundProject.Length > 0 && _boundIdentity.Length > 0;
-    private bool Busy => State.Loading || State.Saving || State.Recovering;
+    private bool Busy => State.Loading || State.Saving || State.Recovering || State.CheckingRecoveryStorage;
     private bool FieldsDisabled => _disposed || Busy || State.OutcomeUnknown || _checklistDraft is not null ||
-        State.Base is null || State.Base.IsArchived || State.Base.Revision is not > 0;
+        !State.RecoveryStorageReady || State.Base is null || State.Base.IsArchived || State.Base.Revision is not > 0;
     private bool CanSave => !FieldsDisabled && State.CanApply && State.HasDraft && _priorityValid && _dueValid;
     private bool LifecycleDisabled => EditActionDisabled || _checklistDraft is not null;
     private bool EditActionDisabled => _disposed || !State.CanApply || State.HasDraft || !_priorityValid || !_dueValid;
@@ -60,6 +61,11 @@ public partial class WorkItemEditorPanel
         _generation++; _boundProject = project; _boundId = WorkItemId; _boundIdentity = identity; _lastNotifiedReceipt = null;
         ResetValidation(); _checklistDraft = null; State.Bind(project, WorkItemId, identity);
         if (ValidSelection) await State.LoadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (await State.InitializeRecoveryStorageAsync() && !_disposed) StateHasChanged();
     }
 
     private void TitleChanged(ChangeEventArgs args) => Change(patch => patch with { Title = args.Value?.ToString() ?? string.Empty });

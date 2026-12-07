@@ -16,19 +16,22 @@ public sealed class WorkItemEditDraftState : IDisposable
     private readonly IWorkItemEditingApi _api;
     private readonly Func<string> _requestId;
     private readonly WorkItemEditRecoveryJournal _recoveryJournal;
-    private CancellationTokenSource? _read, _write, _recovery;
+    private readonly IWorkItemEditBrowserRecoveryStore? _browserRecovery;
+    private CancellationTokenSource? _read, _write, _recovery, _browserRead;
     private PendingEdit? _pending;
     private long _generation;
-    private bool _disposed;
+    private bool _disposed, _browserReadAttempted, _browserReady;
 
     public WorkItemEditDraftState(IWorkItemEditingApi api, Func<string>? requestIdFactory = null)
         : this(api, new WorkItemEditRecoveryJournal(), requestIdFactory) { }
 
-    internal WorkItemEditDraftState(IWorkItemEditingApi api, WorkItemEditRecoveryJournal recoveryJournal, Func<string>? requestIdFactory = null)
+    internal WorkItemEditDraftState(IWorkItemEditingApi api, WorkItemEditRecoveryJournal recoveryJournal,
+        Func<string>? requestIdFactory = null, IWorkItemEditBrowserRecoveryStore? browserRecovery = null)
     {
         _api = api;
         _recoveryJournal = recoveryJournal;
         _requestId = requestIdFactory ?? (() => Guid.NewGuid().ToString("N"));
+        _browserRecovery = browserRecovery;
     }
 
     public string ProjectId { get; private set; } = string.Empty;
@@ -46,8 +49,11 @@ public sealed class WorkItemEditDraftState : IDisposable
     public long? ServerRevision { get; private set; }
     public string? Error { get; private set; }
     public WorkItemEditReceipt? LastReceipt { get; private set; }
+    public bool CheckingRecoveryStorage { get; private set; }
+    public bool RecoveryStorageReady => _browserRecovery is null || _browserReady;
+    public bool RecoveryStorageUnavailable => _browserReadAttempted && !CheckingRecoveryStorage && !RecoveryStorageReady;
     public bool CanApply => ValidBinding && Base?.Revision is > 0 && !Loading && !Saving && !Recovering &&
-        !OutcomeUnknown && ConflictCode is null;
+        RecoveryStorageReady && !OutcomeUnknown && ConflictCode is null;
 
     public void Bind(string projectId, Guid workItemId, string identityKey)
     {
@@ -55,14 +61,42 @@ public sealed class WorkItemEditDraftState : IDisposable
         var project = projectId.Trim(); var identity = identityKey.Trim();
         if (ProjectContext.Matches(ProjectId, project) && WorkItemId == workItemId && IdentityKey == identity) return;
         _generation++;
-        Cancel(ref _read); Cancel(ref _write); Cancel(ref _recovery);
+        Cancel(ref _read); Cancel(ref _write); Cancel(ref _recovery); Cancel(ref _browserRead);
         ProjectId = project; WorkItemId = workItemId; IdentityKey = identity;
         Base = Comparison = null; Draft = new(); HasDraft = false;
         Loading = Saving = Recovering = OutcomeUnknown = false;
+        _browserReadAttempted = _browserReady = CheckingRecoveryStorage = false;
         ConflictCode = Error = null; ServerRevision = null; LastReceipt = null; _pending = null;
         // Only metadata survives scope changes. It is not exposed for another identity/target.
         if (ValidBinding && _recoveryJournal.Find(IdentityKey, ProjectId, WorkItemId) is { } checkpoint)
             SetRecoveryPending(checkpoint);
+    }
+
+    internal async Task<bool> InitializeRecoveryStorageAsync(bool retry = false)
+    {
+        if (_browserRecovery is null || _disposed || !ValidBinding || CheckingRecoveryStorage || RecoveryStorageReady ||
+            (_browserReadAttempted && !retry) || Saving || Recovering) return false;
+
+        Cancel(ref _browserRead);
+        var request = _browserRead = new();
+        var generation = _generation;
+        _browserReadAttempted = CheckingRecoveryStorage = true;
+        try
+        {
+            var checkpoint = await _browserRecovery.ReadAsync(IdentityKey, ProjectId, WorkItemId, request.Token);
+            if (!Current(generation, request, _browserRead)) return false;
+            if (checkpoint is not null && !RestoreCheckpoint(checkpoint, allowDraft: true))
+                throw new InvalidDataException("Browser and circuit recovery records disagree.");
+            _browserReady = true;
+            if (retry && !OutcomeUnknown) Error = null;
+        }
+        catch (Exception)
+        {
+            if (!Current(generation, request, _browserRead)) return false;
+            Error = "無法確認此分頁的原請求核對資料。請重試讀取，確認前暫停寫入。";
+        }
+        finally { if (Current(generation, request, _browserRead)) CheckingRecoveryStorage = false; }
+        return true;
     }
 
     public Task LoadAsync()
@@ -89,7 +123,7 @@ public sealed class WorkItemEditDraftState : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(patch);
-        if (Loading || Saving || Recovering || OutcomeUnknown)
+        if (Loading || Saving || Recovering || OutcomeUnknown || !RecoveryStorageReady)
             throw new InvalidOperationException("Finish the scoped read or resolve the exact pending edit before changing its draft.");
         Draft = patch with
         {
@@ -101,7 +135,7 @@ public sealed class WorkItemEditDraftState : IDisposable
 
     public async Task ApplyAsync(WorkItemEditOperation operation = WorkItemEditOperation.Update, WorkItemEditPatch? patch = null)
     {
-        if (_disposed || !ValidBinding || Saving || Recovering || Loading || OutcomeUnknown) return;
+        if (_disposed || !ValidBinding || Saving || Recovering || Loading || OutcomeUnknown || !RecoveryStorageReady) return;
         if (ConflictCode is not null)
         {
             Error = "草稿已保留，請比較並明確採用重新讀取的版本後再送出。";
@@ -145,15 +179,16 @@ public sealed class WorkItemEditDraftState : IDisposable
         Saving = true;
         try
         {
+            if (!await ReserveBrowserAsync(pending, generation, request)) return;
             var receipt = await _api.ApplyWorkItemEditAsync(command, request.Token);
             if (!Current(generation, request, _write)) return;
             if (!Matches(receipt, pending)) { Unknown("回應無法綁定原編輯；保留原請求並核對回執。"); return; }
-            Complete(receipt, pending);
+            if (await ClearPendingAsync(pending, generation, request)) Complete(receipt, pending);
         }
         catch (SafeEditConflictException ex)
         {
             if (!Current(generation, request, _write)) return;
-            Forget(pending);
+            if (!await ClearPendingAsync(pending, generation, request)) return;
             ConflictCode = KnownConflict(ex.Code);
             ServerRevision = ex.CurrentRevision is > 0 ? ex.CurrentRevision : null;
             Error = "儲存發生衝突，草稿及原讀取版本已保留；請重新載入比較。";
@@ -161,12 +196,12 @@ public sealed class WorkItemEditDraftState : IDisposable
         catch (NotSupportedException)
         {
             if (!Current(generation, request, _write)) return;
-            Forget(pending); Error = "此伺服器尚未提供版本化編輯；草稿已保留。";
+            if (await ClearPendingAsync(pending, generation, request)) Error = "此伺服器尚未提供版本化編輯；草稿已保留。";
         }
         catch (HttpRequestException ex) when (DefiniteRejection(ex.StatusCode))
         {
             if (!Current(generation, request, _write)) return;
-            Forget(pending); Error = "伺服器拒絕此編輯，草稿已保留；請確認存取範圍及契約。";
+            if (await ClearPendingAsync(pending, generation, request)) Error = "伺服器拒絕此編輯，草稿已保留；請確認存取範圍及契約。";
         }
         catch (Exception)
         {
@@ -177,19 +212,22 @@ public sealed class WorkItemEditDraftState : IDisposable
 
     public async Task RecoverAsync()
     {
-        if (_disposed || !OutcomeUnknown || _pending is null || Saving || Recovering || !ValidBinding) return;
+        if (_disposed || !OutcomeUnknown || _pending is null || Saving || Recovering || !ValidBinding || !RecoveryStorageReady) return;
         Cancel(ref _read); Loading = false; Comparison = null;
         Cancel(ref _recovery);
         var pending = _pending; var request = _recovery = new(); var generation = _generation;
         Recovering = true; Error = null;
         try
         {
+            if (_browserRecovery is not null)
+                await _browserRecovery.EnsureCurrentIdentityAsync(pending.Checkpoint.IdentityKey);
+            if (!Current(generation, request, _recovery)) return;
             var recovery = Recovery(pending.Checkpoint);
             var receipt = await _api.RecoverWorkItemEditAsync(recovery, request.Token);
             if (!Current(generation, request, _recovery)) return;
             if (receipt is null) { Unknown("尚未取得原請求的已提交回執；結果仍未知，不會自動重送。"); return; }
             if (!Matches(receipt, pending)) { Unknown("回執不符合原編輯指紋；結果仍未知。"); return; }
-            Complete(receipt, pending);
+            if (await ClearPendingAsync(pending, generation, request, recovering: true)) Complete(receipt, pending);
         }
         catch (Exception)
         {
@@ -200,9 +238,11 @@ public sealed class WorkItemEditDraftState : IDisposable
 
     public WorkItemEditRecoveryCheckpoint? CaptureCheckpoint() => _disposed ? null : _pending?.Checkpoint;
 
-    public bool RestoreCheckpoint(WorkItemEditRecoveryCheckpoint checkpoint)
+    public bool RestoreCheckpoint(WorkItemEditRecoveryCheckpoint checkpoint) => RestoreCheckpoint(checkpoint, allowDraft: false);
+
+    private bool RestoreCheckpoint(WorkItemEditRecoveryCheckpoint checkpoint, bool allowDraft)
     {
-        if (_disposed || !ValidBinding || Saving || Recovering || HasDraft || checkpoint is null ||
+        if (_disposed || !ValidBinding || Saving || Recovering || (HasDraft && !allowDraft) || checkpoint is null ||
             checkpoint.IdentityKey != IdentityKey || checkpoint.WorkItemId != WorkItemId || !ProjectContext.Matches(checkpoint.ProjectId, ProjectId))
             return false;
         WorkItemEditRecoveryRequest recovery;
@@ -259,7 +299,7 @@ public sealed class WorkItemEditDraftState : IDisposable
         if (Base?.Revision is not > 0 || Base.Revision <= receipt.Revision) Base = receipt.Result;
         if (pending.ClearDraft) { Draft = new(); HasDraft = false; }
         Comparison = null; ConflictCode = Error = null; ServerRevision = null;
-        OutcomeUnknown = false; Forget(pending);
+        OutcomeUnknown = false;
     }
 
     private bool Matches(WorkItemEditReceipt? receipt, PendingEdit pending)
@@ -280,6 +320,48 @@ public sealed class WorkItemEditDraftState : IDisposable
         _pending = new(checkpoint, null, false, null);
         OutcomeUnknown = true;
         LastReceipt = null;
+    }
+
+    private async Task<bool> ReserveBrowserAsync(PendingEdit pending, long generation, CancellationTokenSource request)
+    {
+        if (_browserRecovery is null) return true;
+        try
+        {
+            var existing = await _browserRecovery.ReserveAsync(pending.Checkpoint, request.Token);
+            if (!Current(generation, request, _write)) return false;
+            if (existing is null) return true;
+            Forget(pending);
+            SetRecoveryPending(_recoveryJournal.Remember(existing));
+            Error = "此分頁已有原請求待核對。";
+        }
+        catch (Exception)
+        {
+            if (Current(generation, request, _write))
+            {
+                Forget(pending);
+                _browserReady = false;
+                Error = "未能確認核對資料已保存，本次編輯尚未送出。請重試讀取。";
+            }
+        }
+        return false;
+    }
+
+    private async Task<bool> ClearPendingAsync(PendingEdit pending, long generation, CancellationTokenSource request, bool recovering = false)
+    {
+        try
+        {
+            if (_browserRecovery is not null)
+                await _browserRecovery.ClearAsync(pending.Checkpoint, request.Token);
+        }
+        catch (Exception)
+        {
+            if (Current(generation, request, recovering ? _recovery : _write))
+                Unknown("原請求核對資料尚未清除。請再次核對回執，暫停新的送出。");
+            return false;
+        }
+        if (!Current(generation, request, recovering ? _recovery : _write)) return false;
+        Forget(pending);
+        return true;
     }
 
     private void Forget(PendingEdit pending)
@@ -308,7 +390,7 @@ public sealed class WorkItemEditDraftState : IDisposable
     {
         if (_disposed) return;
         _disposed = true; _generation++;
-        Cancel(ref _read); Cancel(ref _write); Cancel(ref _recovery);
+        Cancel(ref _read); Cancel(ref _write); Cancel(ref _recovery); Cancel(ref _browserRead);
         Base = Comparison = null; Draft = new(); HasDraft = false; LastReceipt = null;
         Loading = Saving = Recovering = OutcomeUnknown = false;
         ConflictCode = Error = null; ServerRevision = null; _pending = null;

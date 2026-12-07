@@ -263,6 +263,71 @@ public sealed class WorkItemEditDraftTests
     }
 
     [Fact]
+    public async Task Separate_circuits_with_overlapping_editors_share_one_browser_reservation()
+    {
+        var response = new TaskCompletionSource<WorkItemEditReceipt>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = new Api { Apply = (_, _) => response.Task };
+        var store = new TestWorkItemEditBrowserRecoveryStore();
+        using var first = new WorkItemEditDraftState(api, new WorkItemEditRecoveryJournal(), browserRecovery: store);
+        using var overlapping = new WorkItemEditDraftState(api, new WorkItemEditRecoveryJournal(), browserRecovery: store);
+        first.Bind("ContextHub", Id, Identity);
+        overlapping.Bind("CONTEXTHUB", Id, Identity);
+        await first.LoadAsync();
+        await overlapping.LoadAsync();
+        await first.InitializeRecoveryStorageAsync();
+        await overlapping.InitializeRecoveryStorageAsync();
+
+        first.SetDraft(new(Title: "Original browser reservation"));
+        overlapping.SetDraft(new(Title: "Later editor"));
+        var saving = first.ApplyAsync();
+        var original = api.Commands.Should().ContainSingle().Which;
+        await overlapping.ApplyAsync();
+        overlapping.CaptureCheckpoint()!.RequestId.Should().Be(original.RequestId);
+        api.Commands.Should().ContainSingle();
+
+        var receipt = Receipt(original);
+        response.SetException(new HttpRequestException());
+        await saving;
+        api.Recover = (_, _) => Task.FromResult<WorkItemEditReceipt?>(receipt);
+        await overlapping.RecoverAsync();
+        overlapping.LastReceipt.Should().Be(receipt);
+        (await store.ReadAsync(Identity, "ContextHub", Id, default)).Should().BeNull();
+        api.Recoveries.Should().ContainSingle().Which.RequestId.Should().Be(original.RequestId);
+    }
+
+    [Fact]
+    public async Task Missing_storage_and_ambiguous_reservation_acknowledgement_fail_closed_before_post()
+    {
+        var api = new Api();
+        var store = new TestWorkItemEditBrowserRecoveryStore { ReadUnavailable = true };
+        using var state = new WorkItemEditDraftState(api, new WorkItemEditRecoveryJournal(), browserRecovery: store);
+        state.Bind("ContextHub", Id, Identity);
+        await state.LoadAsync();
+        await state.InitializeRecoveryStorageAsync();
+        state.RecoveryStorageUnavailable.Should().BeTrue();
+        state.CanApply.Should().BeFalse();
+        await state.ApplyAsync();
+        api.Commands.Should().BeEmpty();
+
+        store.ReadUnavailable = false;
+        await state.InitializeRecoveryStorageAsync(retry: true);
+        state.SetDraft(new(Title: "Keep this only in memory"));
+        store.LoseReservationResponse = true;
+        await state.ApplyAsync();
+        state.RecoveryStorageUnavailable.Should().BeTrue();
+        state.Draft.Title.Should().Be("Keep this only in memory");
+        api.Commands.Should().BeEmpty();
+
+        await state.InitializeRecoveryStorageAsync(retry: true);
+        state.OutcomeUnknown.Should().BeTrue();
+        state.CanApply.Should().BeFalse();
+        await state.RecoverAsync();
+        state.OutcomeUnknown.Should().BeTrue();
+        api.Commands.Should().BeEmpty();
+        api.Recoveries.Should().ContainSingle();
+    }
+
+    [Fact]
     public async Task Pending_edit_allows_no_second_dispatch_and_dispose_ignores_late_result()
     {
         var gate = new TaskCompletionSource<WorkItemEditReceipt>(TaskCreationOptions.RunContinuationsAsynchronously);

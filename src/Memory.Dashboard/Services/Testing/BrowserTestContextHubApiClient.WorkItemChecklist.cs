@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Memory.Application;
 using Memory.Domain;
 using Microsoft.AspNetCore.WebUtilities;
@@ -7,8 +8,16 @@ namespace Memory.Dashboard.Services.Testing;
 internal sealed partial class BrowserTestContextHubApiClient
 {
     private static readonly Guid ChecklistEditFixtureId = Guid.Parse("a9486ac7-a277-4f8c-be3d-7c9bceff1bd3");
-    private WorkItemEditReceipt? _lostChecklistEditResponse;
-    private readonly ProjectWorkItem _checklistEditFixture = new()
+    private static readonly ConcurrentDictionary<Guid, ChecklistFixture> ChecklistReloadFixtures = new();
+    private readonly ChecklistFixture _localChecklistFixture = new();
+
+    private sealed class ChecklistFixture
+    {
+        internal WorkItemEditReceipt? LostResponse { get; set; }
+        internal ProjectWorkItem Item { get; } = CreateChecklistFixture();
+    }
+
+    private static ProjectWorkItem CreateChecklistFixture() => new()
     {
         Id = ChecklistEditFixtureId,
         ProjectId = "dashboard-test",
@@ -36,42 +45,77 @@ internal sealed partial class BrowserTestContextHubApiClient
         ]
     };
 
-    private bool IsChecklistEditFixture(string projectId) => _environment.IsEnvironment("Testing") &&
-        ProjectContext.Matches(projectId, _checklistEditFixture.ProjectId) &&
-        QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query).ContainsKey("checklistEditFixture");
+    private ChecklistFixture? GetChecklistFixture(string projectId, out bool loseResponse)
+    {
+        loseResponse = false;
+        if (!_environment.IsEnvironment("Testing") || !ProjectContext.Matches(projectId, "dashboard-test"))
+            return null;
+
+        var query = QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query);
+        if (!query.TryGetValue("checklistEditFixture", out var mode))
+            return null;
+        if (mode == "hard-reload")
+        {
+            loseResponse = true;
+            return query.TryGetValue("checklistRun", out var run) && Guid.TryParse(run, out var id) && id != Guid.Empty
+                ? ChecklistReloadFixtures.GetOrAdd(id, static _ => new ChecklistFixture())
+                : null;
+        }
+
+        loseResponse = mode == "lost-response";
+        return _localChecklistFixture;
+    }
+
+    private IReadOnlyList<ProjectWorkItemResult>? ReadChecklistFixture(string projectId)
+    {
+        var fixture = GetChecklistFixture(projectId, out _);
+        if (fixture is null)
+            return null;
+        lock (fixture)
+            return [WorkItemEditProjection.ToResult(fixture.Item)];
+    }
 
     public Task<WorkItemEditReceipt> ApplyWorkItemEditAsync(WorkItemEditCommand command, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsChecklistEditFixture(command.ProjectId) || command.WorkItemId != _checklistEditFixture.Id ||
+        var fixture = GetChecklistFixture(command.ProjectId, out var loseResponse);
+        if (fixture is null || command.WorkItemId != fixture.Item.Id ||
             command.Operation is not (WorkItemEditOperation.ChecklistAdd or WorkItemEditOperation.ChecklistText or
                 WorkItemEditOperation.ChecklistRemove or WorkItemEditOperation.ChecklistReorder))
             throw new NotSupportedException("Versioned work item edits are unavailable outside the checklist fixture.");
 
-        var edit = WorkItemEditContract.Normalize(command);
-        var previousRevision = _checklistEditFixture.Revision;
-        var now = DateTimeOffset.UtcNow;
-        var changed = WorkItemEditAggregate.Apply(_checklistEditFixture, edit, now);
-        var row = WorkItemEditProjection.ToResult(_checklistEditFixture);
-        var receipt = new WorkItemEditReceipt(Guid.NewGuid(), changed ? Guid.NewGuid() : null,
-            row.ProjectId, row.Id, edit.RequestId, WorkItemEditContract.Hash(edit), WorkItemEditContract.IntentHashVersion,
-            edit.Operation, previousRevision, _checklistEditFixture.Revision, changed, now, row);
-        if (QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
-                .TryGetValue("checklistEditFixture", out var mode) && mode == "lost-response")
+        lock (fixture)
         {
-            _lostChecklistEditResponse = receipt;
-            return Task.FromException<WorkItemEditReceipt>(new HttpRequestException("The fixture committed before losing the response."));
-        }
+            var edit = WorkItemEditContract.Normalize(command);
+            var previousRevision = fixture.Item.Revision;
+            var now = DateTimeOffset.UtcNow;
+            var changed = WorkItemEditAggregate.Apply(fixture.Item, edit, now);
+            var row = WorkItemEditProjection.ToResult(fixture.Item);
+            var receipt = new WorkItemEditReceipt(Guid.NewGuid(), changed ? Guid.NewGuid() : null,
+                row.ProjectId, row.Id, edit.RequestId, WorkItemEditContract.Hash(edit), WorkItemEditContract.IntentHashVersion,
+                edit.Operation, previousRevision, fixture.Item.Revision, changed, now, row);
+            if (loseResponse)
+            {
+                fixture.LostResponse = receipt;
+                return Task.FromException<WorkItemEditReceipt>(new HttpRequestException("The fixture committed before losing the response."));
+            }
 
-        return Task.FromResult(receipt);
+            return Task.FromResult(receipt);
+        }
     }
 
     public Task<WorkItemEditReceipt?> RecoverWorkItemEditAsync(WorkItemEditRecoveryRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var receipt = _lostChecklistEditResponse;
-        return Task.FromResult(IsChecklistEditFixture(request.ProjectId) && receipt is not null &&
-            receipt.WorkItemId == request.WorkItemId && receipt.RequestId == request.RequestId &&
-            receipt.RequestHash == request.ExpectedRequestHash && receipt.HashVersion == request.HashVersion ? receipt : null);
+        var fixture = GetChecklistFixture(request.ProjectId, out _);
+        if (fixture is null)
+            return Task.FromResult<WorkItemEditReceipt?>(null);
+        lock (fixture)
+        {
+            var receipt = fixture.LostResponse;
+            return Task.FromResult(receipt is not null && receipt.WorkItemId == request.WorkItemId &&
+                receipt.RequestId == request.RequestId && receipt.RequestHash == request.ExpectedRequestHash &&
+                receipt.HashVersion == request.HashVersion ? receipt : null);
+        }
     }
 }
