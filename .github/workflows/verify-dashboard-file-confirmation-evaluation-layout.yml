@@ -1,0 +1,76 @@
+name: Verify Dashboard file confirmation and Evaluation form
+on:
+  push:
+    branches: [dev-verify-dashboard-file-confirmation-evaluation-layout]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 9182df3549fa30a08439074b31f357545b1a99ed
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and Chromium
+        run: |
+          test "$(git rev-parse HEAD)" = 9182df3549fa30a08439074b31f357545b1a99ed
+          test "$(git rev-parse 'HEAD^{tree}')" = 543f1af0c86aa93e94c61ff83021263004d77445
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Build Dashboard tests
+        run: dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release
+      - name: Install pinned Playwright browsers
+        shell: pwsh
+        run: '& ./tests/Memory.DashboardTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium firefox'
+      - name: Verify affected Dashboard and real browser paths
+        run: >-
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release --no-build
+          --filter 'FullyQualifiedName~DashboardAuthenticationBrowserTests|FullyQualifiedName~Evaluation|FullyQualifiedName~CanonicalTagSplit|FullyQualifiedName~CanonicalTagMergePreview|FullyQualifiedName~MemoryEditDraftStateTests|FullyQualifiedName~Memory_editor_|FullyQualifiedName~AccountExportIdentityTests|FullyQualifiedName~RetentionMemoryDeepLinkTests|FullyQualifiedName~ManagedFileDelete|FullyQualifiedName~File_Deletion_|FullyQualifiedName~File_Upload_|FullyQualifiedName~UploadClient|FullyQualifiedName~File_Upload_Should_Recheck_An_Unconfirmed_Admission_With_The_Original_Request'
+          --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
+      - name: Verify affected HTTP contracts
+        run: >-
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --configuration Release
+          --filter 'FullyQualifiedName~MemoryEditingEndpointTests|FullyQualifiedName~MemoryRevisionReadEndpointTests|FullyQualifiedName~CanonicalTagSplit|FullyQualifiedName~ManagedFile'
+          --logger 'trx;LogFileName=api-contract.trx' --results-directory test-results
+      - name: Validate browser and contract outcomes
+        run: |
+          python3 - <<'PYTHON'
+          from xml.etree import ElementTree as ET
+          def passed(path):
+              rows = ET.parse(path).findall('.//{*}UnitTestResult')
+              assert rows and all(row.get('outcome') == 'Passed' for row in rows)
+              return [row.get('testName', '') for row in rows]
+          dashboard = passed('test-results/dashboard.trx')
+          api = passed('test-results/api-contract.trx')
+          required = {
+              'Login_Post_Should_Enter_Interactive_Graph_Without_Aborting_A_Login_Circuit': 2,
+              'Interactive_memory_editor_binds_review_apply_and_exact_recovery_without_ambient_http_context': 2,
+              'Evaluation_Create_Suite_Form_Should_Adapt_Without_Horizontal_Overflow': 3,
+              'Canonical_Tag_Split_Should_Require_Separate_Confirmation_And_Recover_The_Exact_Receipt': 1,
+              'Only_the_open_confirmation_can_submit_its_deletion_reason': 1,
+              'Only_the_retry_action_can_replay_the_original_deletion_after_an_unknown_outcome': 1,
+              'File_Upload_Should_Recheck_An_Unconfirmed_Admission_With_The_Original_Request': 3,
+          }
+          for test, count in required.items():
+              assert sum(test in name for name in dashboard) >= count, test
+          assert any('appendVersion: True' in name and 'File_Upload_Should_Recheck' in name for name in dashboard)
+          print(f'Dashboard {len(dashboard)}, API contracts {len(api)}')
+          PYTHON
+      - name: Verify solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: dashboard-file-confirmation-evaluation-linux
+          path: test-results/*.trx
+          if-no-files-found: error
+          retention-days: 3
