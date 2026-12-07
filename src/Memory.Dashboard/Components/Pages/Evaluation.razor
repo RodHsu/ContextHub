@@ -338,6 +338,8 @@
     private EvaluationSuiteResult? _selectedSuite;
     private EvaluationRunResult? _lastRun;
     private long _runSequence;
+    private long _loadSequence;
+    private string? _listProjectId;
     private string _projectId = ProjectContext.DefaultProjectId;
     private string _suiteName = string.Empty;
     private string _suiteDescription = string.Empty;
@@ -348,12 +350,14 @@
     private MemoryQueryMode _queryMode = MemoryQueryMode.CurrentOnly;
     private bool _useSummaryLayer;
     private int _topK = 5;
-    private bool _loading;
+    private bool _loadingSuites;
+    private bool _creatingSuite;
     private DateTimeOffset? _lastUpdatedAt;
     private string? _loadError;
     private string? _message;
     private long _messageSequence;
 
+    private bool _loading => _loadingSuites || _creatingSuite;
     private int TotalCaseCount => _suites.Sum(item => item.Cases.Count);
     private int ParsedExpectedExternalKeyCount => ParseExpectedExternalKeys().Count;
     private string LastRunStatusText => _lastRun?.Status.ToString() ?? "未執行";
@@ -366,34 +370,63 @@
         await LoadAsync();
     }
 
-    private async Task LoadAsync()
+    private Task LoadAsync()
+        => LoadAsync(ProjectContext.Normalize(_projectId));
+
+    private async Task LoadAsync(string projectId, EvaluationSuiteResult? createdSuite = null)
     {
-        _loading = true;
+        var loadSequence = ++_loadSequence;
+        if (!ProjectContext.Matches(_listProjectId, projectId))
+        {
+            _listProjectId = projectId;
+            _suites = [];
+            SetSelectedSuite(null);
+            _lastUpdatedAt = null;
+            _loadError = null;
+            _message = null;
+        }
+
+        if (createdSuite is not null)
+            SetSelectedSuite(createdSuite);
+
+        _loadingSuites = true;
         try
         {
-            _suites = await ApiClient.GetEvaluationSuitesAsync(_projectId, CancellationToken.None);
+            var suites = await ApiClient.GetEvaluationSuitesAsync(projectId, CancellationToken.None);
+            if (loadSequence != _loadSequence)
+                return;
+
+            if (suites.Any(suite => !ProjectContext.Matches(suite.ProjectId, projectId)))
+                throw new InvalidOperationException("評測清單回應與請求的專案不符");
+
+            _suites = suites;
             SetSelectedSuite(ResolveSelectedSuite());
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _loadError = null;
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError("評估驗證", ex, _suites.Count > 0);
+            if (loadSequence == _loadSequence)
+                _loadError = DashboardUiErrorFormatter.BuildLoadError("評估驗證", ex, _suites.Count > 0);
         }
         finally
         {
-            _loading = false;
+            if (loadSequence == _loadSequence)
+                _loadingSuites = false;
         }
     }
 
     private async Task CreateSuiteAsync()
     {
-        if (!ValidateCreateDraft())
+        if (_creatingSuite || !ValidateCreateDraft())
         {
             return;
         }
 
-        _loading = true;
+        var projectId = ProjectContext.Normalize(_projectId);
+        var listProjectId = _listProjectId;
+        var submittedDraft = CurrentCreateDraft();
+        _creatingSuite = true;
         try
         {
             var suite = await ApiClient.CreateEvaluationSuiteAsync(
@@ -407,21 +440,40 @@
                             null,
                             ParseExpectedExternalKeys())
                     ],
-                    _projectId.Trim()),
+                    projectId),
                 CancellationToken.None);
-            SetSelectedSuite(suite);
+
+            if (!ProjectContext.Matches(suite.ProjectId, projectId))
+                throw new InvalidOperationException("新建評測組與請求的專案不符");
+
+            if (!IsCreateScopeCurrent())
+            {
+                ShowMessage($"已在專案「{projectId}」建立評測集。");
+                return;
+            }
+
+            if (submittedDraft == CurrentCreateDraft())
+                ResetCreateDraft(clearProjectId: false);
+            var reload = LoadAsync(projectId, suite);
             ShowMessage("評測集已建立。");
-            ResetCreateDraft(clearProjectId: false);
-            await LoadAsync();
+            await reload;
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError("建立評測集", ex));
+            var action = IsCreateScopeCurrent() ? "建立評測集" : $"在專案「{projectId}」建立評測集";
+            ShowMessage(DashboardUiErrorFormatter.BuildActionError(action, ex));
         }
         finally
         {
-            _loading = false;
+            _creatingSuite = false;
         }
+
+        bool IsCreateScopeCurrent()
+            => ProjectContext.Matches(listProjectId, _listProjectId) &&
+               ProjectContext.Matches(projectId, ProjectContext.Normalize(_projectId));
+
+        (string, string, string, string, string) CurrentCreateDraft()
+            => (_suiteName, _suiteDescription, _caseScenarioLabel, _caseQuery, _caseExpectedExternalKeys);
     }
 
     private async Task RunAsync(Guid suiteId)
@@ -456,7 +508,7 @@
 
             _lastRun = result;
             ShowMessage("評測執行完成。");
-            await LoadAsync();
+            await LoadAsync(suite.ProjectId);
         }
         catch (Exception ex)
         {
