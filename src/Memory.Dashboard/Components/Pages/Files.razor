@@ -322,7 +322,7 @@
                                 <section class="file-version-panel" aria-label="受下載權限保護的大小與雜湊">
                                     <div class="subpanel-title">大小與 SHA-256</div>
                                     <p>僅在目前版本的下載權限、用途與 DLP 條件通過後顯示；基本資訊權限不會取得這些值。</p>
-                                    <label>查核用途（不要輸入秘密）<input maxlength="200" @bind="_contentPurpose" /></label>
+                                    <label>查核用途（不要輸入秘密）<input maxlength="200" @bind:get="_contentPurpose" @bind:set="SetContentPurpose" @bind:event="oninput" /></label>
                                     <button class="ghost-button" @onclick="ReadContentMetadataAsync" disabled="@(_state.Version is null || _state.ContentLoading)">查核下載授權並讀取</button>
                                     @if (_state.ContentLoading) { <p role="status">正在查核授權…</p> }
                                     @if (_state.ContentError is { } contentError) { <p role="alert">@contentError</p> }
@@ -704,6 +704,14 @@
         var accountEpoch = _tagAssignmentEpoch;
         await _state.SelectAsync(file, versionId, versionsOffset);
         if (accountEpoch == _tagAssignmentEpoch) _fileSelectionAccountEpoch = accountEpoch;
+    }
+
+    private void SetContentPurpose(string? purpose)
+    {
+        var value = purpose ?? string.Empty;
+        if (string.Equals(_contentPurpose, value, StringComparison.Ordinal)) return;
+        _contentPurpose = value;
+        _state.ClearContentMetadata();
     }
 
     private Task ReadContentMetadataAsync() => _state.ReadContentMetadataAsync(_contentPurpose, Authentication);
