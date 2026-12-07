@@ -11,24 +11,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: e755a21cb2718dc483c3a6cdf0873f2404e65b39
-          fetch-depth: 2
+          ref: 0d27105a8550e63df80ac5c0c2a32fa33fa4edc6
+          fetch-depth: 4
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact sources, SDK, and Docker prerequisites
         run: |
-          test "$(git rev-parse HEAD)" = e755a21cb2718dc483c3a6cdf0873f2404e65b39
-          test "$(git rev-parse 'HEAD^{tree}')" = 822d056d0dfd42e03c57a3af1ff7c3da1d6e7683
-          test "$(git rev-parse 'HEAD^1^{tree}')" = 42bf88c79a1c96a0b88317ff064306bb4e9138db
+          test "$(git rev-parse HEAD)" = 0d27105a8550e63df80ac5c0c2a32fa33fa4edc6
+          test "$(git rev-parse 'HEAD^{tree}')" = 5765f46de5898b81b3230804423e5de3646aa977
+          git cat-file -e e0884707cf5c9c341e80c37204fc9e316de60644:src/Memory.Infrastructure/PlatformProjectionHostedService.cs
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           docker info --format '{{.ServerVersion}}'
       - name: Reproduce the old duplicate dispatch in PostgreSQL
         run: |
-          git checkout --detach 24d344ac5f19eb5e11bdce9c7c27c8f408f723cc
+          git restore --source e0884707cf5c9c341e80c37204fc9e316de60644 -- src/Memory.Infrastructure/PlatformProjectionHostedService.cs
           if dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --configuration Release --filter 'FullyQualifiedName~Scheduled_pass_does_not_repeat_projects_when_an_earlier_scope_arrives_between_pages' --logger 'trx;LogFileName=red.trx' --results-directory test-results; then
             echo 'The regression unexpectedly passed on the original dispatcher.'
             exit 1
@@ -42,8 +42,8 @@ jobs:
           PY
       - name: Run the exact candidate and retained PostgreSQL regressions
         run: |
-          git checkout --detach e755a21cb2718dc483c3a6cdf0873f2404e65b39
-          test "$(git rev-parse 'HEAD^{tree}')" = 822d056d0dfd42e03c57a3af1ff7c3da1d6e7683
+          git restore --source HEAD -- src/Memory.Infrastructure/PlatformProjectionHostedService.cs
+          test "$(git rev-parse 'HEAD^{tree}')" = 5765f46de5898b81b3230804423e5de3646aa977
           dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --configuration Release --filter 'FullyQualifiedName~PlatformProjectionSchedulerTests|FullyQualifiedName~PlatformProjectionBatchQueryTests' --logger 'trx;LogFileName=green.trx' --results-directory test-results
           python3 - <<'PY'
           from xml.etree import ElementTree as ET
