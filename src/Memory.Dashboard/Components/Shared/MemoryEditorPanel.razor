@@ -69,7 +69,7 @@
                 <p class="stack-item-meta">@string.Join("、", latest.Tags)</p>
                 <pre class="detail-reader-body memory-editor-comparison">@latest.Content</pre>
                 <button type="button" class="ghost-button" data-testid="memory-edit-adopt" disabled="@State.Busy"
-                        @onclick="() => Adopt(selection)">採用此版本並保留草稿</button>
+                        @onclick="() => Adopt(selection, latest)">採用此版本並保留草稿</button>
             </section>
         }
     </section>
@@ -141,9 +141,9 @@
         });
     }
 
-    private void Adopt(long selection)
+    private void Adopt(long selection, MemoryDocument comparison)
     {
-        if (!Current(selection)) return;
+        if (!Current(selection) || !ReferenceEquals(State.Comparison, comparison) || !State.CanChangeDraft) return;
         var keepTags = State.Draft.Tags is not null;
         State.AdoptComparison();
         if (!keepTags && State.Base is { } document) _tagText = string.Join(", ", document.Tags);
