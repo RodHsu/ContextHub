@@ -2047,6 +2047,76 @@ public sealed class FileMetadataReadTests
         html.Should().NotContain(new string('a', 64)).And.NotContain("raw-actor").And.NotContain("raw-purpose");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Changing_disclosure_purpose_invalidates_pending_or_displayed_metadata(bool completedBeforeEdit)
+    {
+        var file = File();
+        var auth = new TestFileAuthenticationState();
+        var firstHash = new string('a', 64);
+        var firstReply = new TaskCompletionSource<ManagedFileContentMetadata?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var purposes = new List<string>();
+        var api = DisclosureApi(file, (method, args) =>
+        {
+            method.Should().Be(nameof(IContextHubApiClient.ReadFileContentMetadataAsync));
+            args.Take(3).Should().Equal("p", file.FileId, file.FileVersionId);
+            purposes.Add((string)args[3]!);
+            if (purposes.Count != 1) return Task.FromResult<ManagedFileContentMetadata?>(null);
+            firstStarted.SetResult((CancellationToken)args[^1]!);
+            return firstReply.Task;
+        });
+        using var services = await CreatePageServicesAsync(api, auth);
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            await renderer.MountAsync<Files>(ParameterView.Empty);
+            await ChangePurpose("original fixture purpose");
+            var originalRead = CheckAuthorization();
+            var originalToken = await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (completedBeforeEdit)
+            {
+                firstReply.SetResult(new(file.FileId, file.FileVersionId, 42, firstHash));
+                await originalRead.WaitAsync(TimeSpan.FromSeconds(5));
+                renderer.Elements().Should().Contain(element => element.Tag == "dd" && element.Text == firstHash);
+            }
+
+            await ChangePurpose("replacement fixture purpose");
+            if (!completedBeforeEdit)
+            {
+                firstReply.SetResult(new(file.FileId, file.FileVersionId, 42, firstHash));
+                await originalRead.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+
+            renderer.Elements().Should().NotContain(element => element.Tag == "dd" && element.Text == firstHash);
+            PurposeInput().Events.Should().ContainKey("oninput");
+            if (!completedBeforeEdit) originalToken.IsCancellationRequested.Should().BeTrue();
+            purposes.Should().Equal("original fixture purpose");
+            await CheckAuthorization();
+            purposes.Should().Equal("original fixture purpose", "replacement fixture purpose");
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "alert") &&
+                element.Text.Contains("尚未通過目前版本的下載授權"));
+            renderer.Elements().Should().NotContain(element => element.Tag == "dd" && element.Text == firstHash);
+        }
+        finally
+        {
+            firstReply.TrySetCanceled();
+            await renderer.DisposeRendererAsync();
+        }
+
+        WorkItemEditorElement PurposeInput() => renderer.Elements().Single(element => element.Tag == "input" &&
+            element.Attribute("maxlength")?.ToString() == "200" && element.Attribute("name") is null);
+        Task ChangePurpose(string text)
+        {
+            var input = PurposeInput();
+            return renderer.DispatchAsync(input, input.Events.ContainsKey("oninput") ? "oninput" : "onchange",
+                new ChangeEventArgs { Value = text });
+        }
+        Task CheckAuthorization() => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" &&
+            element.Text == "查核下載授權並讀取"), "onclick", new MouseEventArgs());
+    }
+
     [Fact]
     public async Task File_tags_render_on_demand_and_distinguish_unavailable_from_a_valid_empty_page()
     {

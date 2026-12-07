@@ -157,8 +157,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     public async Task ReadContentMetadataAsync(string purpose, AuthenticationStateProvider authentication)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        Cancel(ref _contentRequest);
-        ContentMetadata = null; ContentError = null; ContentLoading = false;
+        ClearContentMetadata();
         if (Version is not { } version) return;
         if (string.IsNullOrWhiteSpace(purpose) || purpose.Trim().Length > 200)
         { ContentError = "請輸入不含秘密的明確用途（最多 200 字）。"; return; }
@@ -186,6 +185,14 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
                 ContentError = "大小與雜湊讀取未完成，請確認用途與下載權限。";
         }
         finally { if (IsCurrent()) ContentLoading = false; }
+    }
+
+    public void ClearContentMetadata()
+    {
+        Cancel(ref _contentRequest);
+        ContentMetadata = null;
+        ContentError = null;
+        ContentLoading = false;
     }
 
     public async Task ReadAuditAsync(AuthenticationStateProvider authentication, int offset = 0)
@@ -616,11 +623,11 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         ClearParents();
         ClearCanonicalTags();
         ClearQuarantineReview();
-        Cancel(ref _contentRequest);
+        ClearContentMetadata();
         Cancel(ref _auditRequest);
-        ContentMetadata = null; Audit = null;
-        ContentError = AuditError = null;
-        ContentLoading = AuditLoading = false;
+        Audit = null;
+        AuditError = null;
+        AuditLoading = false;
         Selected = Version = null;
         Versions = null;
         Rights = null;
