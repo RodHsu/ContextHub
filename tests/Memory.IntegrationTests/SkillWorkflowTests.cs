@@ -694,6 +694,32 @@ public sealed class SkillWorkflowTests(ContainerTestEnvironment environment) : I
     }
 
     [DockerRequiredFact]
+    public async Task Published_prereleases_should_sort_and_replace_a_revoked_default_by_semver_precedence()
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        UseBootstrapActor(scope.ServiceProvider);
+        var service = scope.ServiceProvider.GetRequiredService<ISkillService>();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var key = $"precedence-{Guid.NewGuid():N}"[..30];
+
+        var stable = await ImportAndPublishAsync(service, key, "Precedence Skill", "Stable", [], "precedence-stable");
+        db.ChangeTracker.Clear();
+        await ImportAndPublishAsync(service, key, "Precedence Skill", "Second candidate", [], "precedence-2", "1.0.0-rc.2");
+        db.ChangeTracker.Clear();
+        var newest = await ImportAndPublishAsync(service, key, "Precedence Skill", "Tenth candidate", [], "precedence-10", "1.0.0-rc.10");
+        db.ChangeTracker.Clear();
+
+        var before = (await service.GetAsync(stable.Skill.Id, CancellationToken.None))!;
+        before.DefaultVersionId.Should().Be(stable.Version.Id);
+        before.Versions.Select(version => version.Version).Should().Equal("1.0.0", "1.0.0-rc.10", "1.0.0-rc.2");
+
+        await service.ChangeLifecycleAsync(new(stable.Version.Id, SkillLifecycleStatus.Revoked, "Replace the default", $"revoke-{Guid.NewGuid():N}"), CancellationToken.None);
+        db.ChangeTracker.Clear();
+        var after = (await service.GetAsync(stable.Skill.Id, CancellationToken.None))!;
+        after.DefaultVersionId.Should().Be(newest.Version.Id);
+    }
+
+    [DockerRequiredFact]
     public async Task Search_generation_should_support_atomic_validated_rollback_and_replay()
     {
         using var scope = environment.GetFactory().Services.CreateScope();

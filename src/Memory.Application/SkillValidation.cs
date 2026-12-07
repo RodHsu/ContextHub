@@ -469,7 +469,38 @@ public readonly record struct SemanticVersion(int Major, int Minor, int Patch, s
         if (core != 0) return core;
         if (Prerelease.Length == 0 && other.Prerelease.Length > 0) return 1;
         if (Prerelease.Length > 0 && other.Prerelease.Length == 0) return -1;
-        return string.Compare(Prerelease, other.Prerelease, StringComparison.Ordinal);
+        if (Prerelease == other.Prerelease) return 0;
+
+        var identifiers = Prerelease.Split('.');
+        var otherIdentifiers = other.Prerelease.Split('.');
+        var sharedLength = Math.Min(identifiers.Length, otherIdentifiers.Length);
+        for (var index = 0; index < sharedLength; index++)
+        {
+            var comparison = ComparePrereleaseIdentifiers(identifiers[index], otherIdentifiers[index]);
+            if (comparison != 0) return comparison;
+        }
+
+        return identifiers.Length.CompareTo(otherIdentifiers.Length);
+    }
+
+    private static int ComparePrereleaseIdentifiers(string left, string right)
+    {
+        var leftNumeric = left.Length > 0 && left.All(char.IsAsciiDigit);
+        var rightNumeric = right.Length > 0 && right.All(char.IsAsciiDigit);
+        if (leftNumeric != rightNumeric) return leftNumeric ? -1 : 1;
+        if (leftNumeric)
+        {
+            var leftDigits = left.AsSpan().TrimStart('0');
+            var rightDigits = right.AsSpan().TrimStart('0');
+            var length = leftDigits.Length.CompareTo(rightDigits.Length);
+            if (length != 0) return length;
+
+            var value = leftDigits.SequenceCompareTo(rightDigits);
+            if (value != 0) return value;
+            // Keep previously accepted identifiers with leading zeros distinct.
+        }
+
+        return string.CompareOrdinal(left, right);
     }
 }
 
