@@ -41,6 +41,69 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(row).Not.ToContainTextAsync("Published");
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_delayed_skill_import_refresh_keeps_the_newer_selection_intent(
+        bool selectBeforeImport, bool openReviewBeforeImport)
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new("skill-import-selection", 1366, 768));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/skills?skillImportFixture=true");
+        await page.GotoAsync(new Uri(_fixture.BaseUri, "/skills?skillImportFixture=selection").ToString());
+        await Expect(page.Locator(".dashboard-shell[data-dashboard-interactive='true']")).ToBeVisibleAsync();
+        var import = page.Locator("#skill-import-panel");
+        var existing = page.GetByRole(AriaRole.Button, new() { Name = "Publication fixture risky", Exact = true });
+        var draft = page.GetByRole(AriaRole.Button, new() { Name = "Synthetic draft", Exact = true });
+        var review = page.Locator("#skill-publish-panel");
+        var reference = review.GetByLabel("核准參照", new() { Exact = true });
+
+        await Expect(existing).ToBeVisibleAsync();
+        if (selectBeforeImport)
+            await existing.ClickAsync();
+        if (openReviewBeforeImport)
+            await OpenPublicationReviewAsync();
+        await FillSkillImportFixtureAsync(import);
+        await import.GetByRole(AriaRole.Button, new() { Name = "Preview", Exact = true }).PressAsync("Enter");
+        await Expect(import.GetByRole(AriaRole.Status)).ToContainTextAsync("預覽已完成");
+        await import.GetByRole(AriaRole.Button, new() { Name = "建立 Draft", Exact = true }).ClickAsync();
+        await Expect(import.GetByRole(AriaRole.Status)).ToContainTextAsync("尚未確認匯入結果");
+        await import.GetByRole(AriaRole.Button, new() { Name = "重試同一筆匯入", Exact = true }).ClickAsync();
+        await Expect(import.GetByRole(AriaRole.Status)).ToContainTextAsync("相同內容已存在於版本 1.0.0");
+        await Expect(draft).ToHaveCountAsync(0);
+
+        if (!selectBeforeImport)
+            await existing.ClickAsync();
+        if (!openReviewBeforeImport)
+            await OpenPublicationReviewAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Export", Exact = true }).ClickAsync();
+
+        await Expect(draft).ToBeVisibleAsync();
+        if (openReviewBeforeImport)
+        {
+            await Expect(draft).ToHaveAttributeAsync("aria-current", "true");
+            await Expect(review).ToHaveCountAsync(0);
+        }
+        else
+        {
+            await Expect(existing).ToHaveAttributeAsync("aria-current", "true");
+            await Expect(review).ToContainTextAsync("發布 Publication fixture risky");
+            await Expect(reference).ToHaveValueAsync("synthetic-review-reference");
+            await draft.ClickAsync();
+        }
+
+        await Expect(page.GetByRole(AriaRole.Row).Filter(new() { HasText = "1.0.0" })).ToContainTextAsync("Draft");
+
+        async Task OpenPublicationReviewAsync()
+        {
+            await page.GetByRole(AriaRole.Button, new() { Name = "準備發布", Exact = true }).ClickAsync();
+            await review.GetByLabel("使用既有核准證據", new() { Exact = true }).CheckAsync();
+            await reference.FillAsync("synthetic-review-reference");
+        }
+    }
+
     private static async Task FillSkillImportFixtureAsync(ILocator panel)
     {
         await panel.Locator("input[name=StableKey]").FillAsync("synthetic-draft");
