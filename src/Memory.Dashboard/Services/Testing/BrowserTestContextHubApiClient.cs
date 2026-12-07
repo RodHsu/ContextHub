@@ -36,6 +36,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private readonly Dictionary<Guid, SkillVersionSummaryResult> _publishedSkillVersions = [];
     private DashboardExportAccount? _publicationFixtureAccount;
     private (SkillImportRequest Request, SkillImportResult Result)? _importedSkillFixture;
+    private readonly TaskCompletionSource _releaseSkillImportRegistryRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private DashboardExportAccount? _lifecycleFixtureAccount;
     private DashboardExportAccount? _indexFixtureAccount;
     private int _indexFixtureReads;
@@ -2865,16 +2866,31 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => GetSkillsAsync(projectId, includeArchived, cancellationToken);
 
     public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SkillSummaryResult>>(UseSkillLifecycleFixture()
-            ? _lifecycleFixtureSkills.Values.ToArray()
-            : UseSkillImportFixture()
-            ? _importedSkillFixture is { } imported ? [imported.Result.Skill] : []
-            : UseSkillPublicationFixture()
+    {
+        if (UseSkillLifecycleFixture())
+            return Task.FromResult<IReadOnlyList<SkillSummaryResult>>(_lifecycleFixtureSkills.Values.ToArray());
+        if (UseSkillImportFixture())
+            return ReadSkillImportFixtureAsync(cancellationToken);
+
+        return Task.FromResult<IReadOnlyList<SkillSummaryResult>>(UseSkillPublicationFixture()
             ? [ReadSkillPublicationFixture(BrowserOrdinaryPublicationSkill), ReadSkillPublicationFixture(BrowserRiskyPublicationSkill)]
             : UseSkillCanonicalTagFixture() ? [BrowserSkill]
             : SkillsObservationFixtureOutcome() is not null
                 ? [BrowserSkill, BrowserOtherSkill]
                 : UseSkillsExecutionFixture(projectId) ? [BrowserSkill] : []);
+    }
+
+    private async Task<IReadOnlyList<SkillSummaryResult>> ReadSkillImportFixtureAsync(CancellationToken cancellationToken)
+    {
+        var imported = _importedSkillFixture?.Result.Skill;
+        if (SkillImportFixtureMode() != "selection")
+            return imported is null ? [] : [imported];
+        if (imported is null)
+            return [BrowserRiskyPublicationSkill];
+
+        await _releaseSkillImportRegistryRead.Task.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
+        return [BrowserRiskyPublicationSkill, imported];
+    }
 
     private SkillSummaryResult ReadSkillPublicationFixture(SkillSummaryResult skill)
         => _publishedSkillVersions.TryGetValue(skill.Versions[0].Id, out var published)
@@ -3257,7 +3273,15 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => throw new NotSupportedException();
 
     public Task<PortableSkillBundle> ExportSkillVersionAsync(Guid skillVersionId, DashboardExportAccount account, CancellationToken cancellationToken)
-        => throw new NotSupportedException();
+    {
+        if (SkillImportFixtureMode() != "selection" || skillVersionId != BrowserRiskyPublicationSkill.Versions[0].Id)
+            throw new NotSupportedException();
+
+        cancellationToken.ThrowIfCancellationRequested();
+        // An independent read releases the delayed registry snapshot after the browser opens the review.
+        _releaseSkillImportRegistryRead.TrySetResult();
+        return Task.FromResult(new PortableSkillBundle([new("SKILL.md", Convert.ToBase64String("synthetic fixture"u8))]));
+    }
 
     public Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId, CancellationToken cancellationToken)
         => throw new NotSupportedException();
@@ -3338,9 +3362,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 .TryGetValue("skillPublicationFixture", out var enabled) && enabled == "true";
 
     private bool UseSkillImportFixture()
+        => SkillImportFixtureMode() is "true" or "selection";
+
+    private string? SkillImportFixtureMode()
         => _environment.IsEnvironment("Testing") &&
             QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
-                .TryGetValue("skillImportFixture", out var enabled) && enabled == "true";
+                .TryGetValue("skillImportFixture", out var mode) ? mode.ToString() : null;
 
     private bool UseSkillLifecycleFixture()
         => _environment.IsEnvironment("Testing") &&
