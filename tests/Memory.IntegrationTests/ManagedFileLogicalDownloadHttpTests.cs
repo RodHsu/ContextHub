@@ -749,10 +749,18 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
     [DockerRequiredTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Interrupted_logical_attachment_accounts_only_for_the_committed_first_range(bool cancelRequest)
+    public Task Interrupted_logical_attachment_accounts_only_for_the_committed_first_range(bool cancelRequest)
+        => VerifyInterruptedAttachmentAsync(cancelRequest ? AttachmentFault.LaterRangeCancelled : AttachmentFault.LaterRangeMissing);
+
+    [DockerRequiredFact]
+    public Task Unavailable_first_attachment_range_returns_an_opaque_problem_without_accounting_bytes()
+        => VerifyInterruptedAttachmentAsync(AttachmentFault.FirstRangeUnavailable);
+
+    private async Task VerifyInterruptedAttachmentAsync(AttachmentFault fault)
     {
         const int chunkBytes = 64 * 1024;
         const string requestId = "partial-attachment";
+        const string fileName = "partial-attachment.bin";
         var storage = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "managed-storage-tests", Guid.NewGuid().ToString("N")));
         try
         {
@@ -791,7 +799,7 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             var rights = seed.ServiceProvider.GetRequiredService<IPlatformFoundationStore>();
             var bytes = RandomNumberGenerator.GetBytes(chunkBytes + 13);
             var objectId = await Upload(transfers, projectId, bytes, requestId);
-            var file = await files.CreateAsync(new(objectId, "partial-attachment.bin", "application/octet-stream", "fixture",
+            var file = await files.CreateAsync(new(objectId, fileName, "application/octet-stream", "fixture",
                 requestId, projectId, ManagedFileCreateIntent.CreateNewFile), default);
             var fileId = file.FileId!.Value;
             var versionId = file.FileVersionId!.Value;
@@ -803,36 +811,48 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             await rights.UpsertExplicitGrantAsync(grant, default);
 
             var store = factory.Services.GetRequiredService<InterruptedRangeStore>();
-            store.InterruptedStorageId = await database.ManagedObjects.Where(item => item.Id == objectId)
+            var storageId = await database.ManagedObjects.Where(item => item.Id == objectId)
                 .Select(item => item.StorageId).SingleAsync();
+            store.InterruptedStorageId = storageId;
+            store.FailFirstRead = fault == AttachmentFault.FirstRangeUnavailable;
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             using var post = new HttpRequestMessage(HttpMethod.Post, $"/api/files/{fileId:D}/versions/{versionId:D}/download-content")
             {
                 Content = JsonContent.Create(new CreateLogicalFileDownloadRequest(projectId, "fixture review", requestId))
             };
             using var response = await client.SendAsync(post, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-            response.StatusCode.Should().Be(HttpStatusCode.OK);
-            response.Content.Headers.ContentLength.Should().Be(bytes.LongLength);
-            await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
-            var firstRange = new byte[chunkBytes];
-            await stream.ReadExactlyAsync(firstRange, deadline.Token);
-            firstRange.Should().Equal(bytes.Take(chunkBytes));
-            await store.SecondReadEntered.Task.WaitAsync(deadline.Token);
-
-            if (cancelRequest)
+            if (fault == AttachmentFault.FirstRangeUnavailable)
             {
-                response.Dispose();
-                await store.SecondReadCancelled.Task.WaitAsync(deadline.Token);
+                await AssertOpaqueStorageProblemAsync(response, bytes.LongLength, fileName, storageId, storage.FullName, deadline.Token);
+                store.FirstReadFailed.Should().BeTrue();
+                store.SecondReadEntered.Task.IsCompleted.Should().BeFalse();
             }
             else
             {
-                store.ReturnMissing.TrySetResult();
-                var interruption = await Record.ExceptionAsync(() => stream.CopyToAsync(Stream.Null, deadline.Token));
-                interruption.Should().Match<Exception>(failure =>
-                    failure is IOException || failure is HttpRequestException || failure is OperationCanceledException);
-                deadline.IsCancellationRequested.Should().BeFalse();
+                response.StatusCode.Should().Be(HttpStatusCode.OK);
+                response.Content.Headers.ContentLength.Should().Be(bytes.LongLength);
+                await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
+                var firstRange = new byte[chunkBytes];
+                await stream.ReadExactlyAsync(firstRange, deadline.Token);
+                firstRange.Should().Equal(bytes.Take(chunkBytes));
+                await store.SecondReadEntered.Task.WaitAsync(deadline.Token);
+
+                if (fault == AttachmentFault.LaterRangeCancelled)
+                {
+                    response.Dispose();
+                    await store.SecondReadCancelled.Task.WaitAsync(deadline.Token);
+                }
+                else
+                {
+                    store.ReturnMissing.TrySetResult();
+                    var interruption = await Record.ExceptionAsync(() => stream.CopyToAsync(Stream.Null, deadline.Token));
+                    interruption.Should().Match<Exception>(failure =>
+                        failure is IOException || failure is HttpRequestException || failure is OperationCanceledException);
+                    deadline.IsCancellationRequested.Should().BeFalse();
+                }
             }
 
+            var expectedCommittedRanges = fault == AttachmentFault.FirstRangeUnavailable ? 0 : 1;
             var sessionId = await database.ManagedTransferSessions.AsNoTracking()
                 .Where(session => session.ProjectId == projectId && session.Operation == ManagedTransferOperation.Download)
                 .Select(session => session.Id).SingleAsync(deadline.Token);
@@ -843,13 +863,13 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
                 var persisted = await database.ManagedTransferSessions.AsNoTracking().SingleAsync(session => session.Id == sessionId, ct);
                 persisted.FileVersionId.Should().Be(versionId);
                 persisted.ManagedObjectId.Should().Be(objectId);
-                persisted.UsedBytes.Should().Be(chunkBytes);
-                persisted.Revision.Should().Be(2);
+                persisted.UsedBytes.Should().Be(expectedCommittedRanges * chunkBytes);
+                persisted.Revision.Should().Be(1 + expectedCommittedRanges);
                 var receipts = await database.ManagedTransferOperationRecords.AsNoTracking()
                     .Where(operation => operation.SessionId == sessionId).ToListAsync(ct);
-                receipts.Should().HaveCount(2);
+                receipts.Should().HaveCount(1 + expectedCommittedRanges);
                 receipts.Should().ContainSingle(operation => operation.RequestId == requestId && operation.BytesTransferred == 0);
-                receipts.Should().ContainSingle(operation => operation.BytesTransferred == chunkBytes);
+                receipts.Count(operation => operation.BytesTransferred == chunkBytes).Should().Be(expectedCommittedRanges);
                 return true;
             }, deadline.Token);
         }
@@ -859,9 +879,40 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
         }
     }
 
+    private static async Task AssertOpaqueStorageProblemAsync(
+        HttpResponseMessage response, long fileLength, string fileName, string storageId, string storagePath, CancellationToken ct)
+    {
+        response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        response.Headers.Pragma.Select(directive => directive.Name).Should().Equal("no-cache");
+        response.Headers.GetValues("X-Content-Type-Options").Should().Equal("nosniff");
+        response.Headers.Location.Should().BeNull();
+        response.Headers.Should().NotContain(header => header.Key == "X-ContextHub-Capability" || header.Key == "X-Transfer-Revision");
+        response.Content.Headers.ContentType!.MediaType.Should().Be("application/problem+json");
+        response.Content.Headers.ContentDisposition.Should().BeNull();
+        response.Content.Headers.ContentLength.Should().NotBe(fileLength);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        using var problem = JsonDocument.Parse(body);
+        problem.RootElement.GetProperty("status").GetInt32().Should().Be(503);
+        problem.RootElement.GetProperty("title").GetString().Should().Be("Managed file download is unavailable.");
+        problem.RootElement.TryGetProperty("detail", out _).Should().BeFalse();
+        body.Should().NotContain(InterruptedRangeStore.ProviderFailureDetail)
+            .And.NotContain(storageId).And.NotContain(storagePath).And.NotContain(fileName);
+    }
+
+    private enum AttachmentFault
+    {
+        FirstRangeUnavailable,
+        LaterRangeCancelled,
+        LaterRangeMissing
+    }
+
     private sealed class InterruptedRangeStore(IManagedObjectStore inner) : IManagedObjectStore
     {
+        public const string ProviderFailureDetail = "synthetic provider first-range failure";
         public string? InterruptedStorageId { get; set; }
+        public bool FailFirstRead { get; set; }
+        public bool FirstReadFailed { get; private set; }
         public TaskCompletionSource SecondReadEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SecondReadCancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReturnMissing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -877,6 +928,12 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
 
         public async Task<int> ReadChunkAsync(ManagedChunkAddress address, Memory<byte> destination, CancellationToken ct)
         {
+            if (FailFirstRead && address.StorageId == InterruptedStorageId && address.ChunkIndex == 0)
+            {
+                FirstReadFailed = true;
+                throw new IOException(ProviderFailureDetail);
+            }
+
             if (address.StorageId != InterruptedStorageId || address.ChunkIndex != 1)
                 return await inner.ReadChunkAsync(address, destination, ct);
 
