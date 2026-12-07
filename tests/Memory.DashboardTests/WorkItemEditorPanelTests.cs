@@ -6,6 +6,7 @@ using Memory.Dashboard.Components.Shared;
 using Memory.Dashboard.Services;
 using Memory.Domain;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -238,6 +239,64 @@ public sealed class WorkItemEditorPanelTests
         command.Patch.ChecklistItemId.Should().Be(LeafId);
         command.Patch.IsCompleted.Should().BeTrue();
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cancelled_checklist_text_callbacks_cannot_change_or_close_a_reopened_draft(bool delayedInput)
+    {
+        await using var fixture = new Fixture();
+        await fixture.MountAsync();
+        var edit = $"editor-checklist-edit-{LeafId:N}";
+        await fixture.Renderer.ClickAsync(edit);
+        var oldInput = fixture.Renderer.Find("editor-checklist-input");
+        var oldCancel = fixture.Renderer.Find("editor-checklist-cancel");
+        await fixture.Renderer.ClickAsync("editor-checklist-cancel");
+
+        await fixture.Renderer.ClickAsync(edit);
+        await InputChecklistTextAsync(fixture, "current draft");
+        if (delayedInput)
+            await InvokeCapturedCallbackAsync(fixture, oldInput, "oninput", new ChangeEventArgs { Value = "cancelled draft" });
+        else
+            await InvokeCapturedCallbackAsync(fixture, oldCancel, "onclick", new MouseEventArgs());
+
+        fixture.Renderer.Find("editor-checklist-input").Attribute("value").Should().Be("current draft");
+        fixture.Api.Commands.Should().BeEmpty();
+        await fixture.Renderer.ClickAsync("editor-checklist-submit");
+        var command = fixture.Api.Commands.Should().ContainSingle().Which;
+        command.Patch.ChecklistContent.Should().Be("current draft");
+    }
+
+    [Fact]
+    public async Task Cancelled_checklist_removal_cannot_confirm_a_reopened_removal()
+    {
+        await using var fixture = new Fixture();
+        await fixture.MountAsync();
+        var remove = $"editor-checklist-remove-{LeafId:N}";
+        await fixture.Renderer.ClickAsync(remove);
+        var oldConfirmation = fixture.Renderer.Find("editor-checklist-submit");
+        await fixture.Renderer.ClickAsync("editor-checklist-cancel");
+
+        await fixture.Renderer.ClickAsync(remove);
+        await InvokeCapturedCallbackAsync(fixture, oldConfirmation, "onclick", new MouseEventArgs());
+
+        fixture.Api.Commands.Should().BeEmpty();
+        await fixture.Renderer.ClickAsync("editor-checklist-submit");
+        var command = fixture.Api.Commands.Should().ContainSingle().Which;
+        command.Operation.Should().Be(WorkItemEditOperation.ChecklistRemove);
+        command.Patch.ChecklistItemId.Should().Be(LeafId);
+    }
+
+    // Invoke the original rendered callback even if the renderer has retired its event ID.
+    private static Task InvokeCapturedCallbackAsync<T>(Fixture fixture, WorkItemEditorElement element, string eventName, T args)
+        where T : EventArgs
+        => fixture.Renderer.Dispatcher.InvokeAsync(() => element.Attribute(eventName) switch
+        {
+            EventCallback<T> typed => typed.InvokeAsync(args),
+            EventCallback callback => callback.InvokeAsync(args),
+            MulticastDelegate callback => new EventCallbackWorkItem(callback).InvokeAsync(args),
+            _ => throw new InvalidOperationException("Expected a rendered event callback.")
+        });
 
     [Theory]
     [InlineData(false)]

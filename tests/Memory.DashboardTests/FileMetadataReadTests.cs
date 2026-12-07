@@ -1846,6 +1846,8 @@ public sealed class FileMetadataReadTests
     {
         var row = File();
         var tag = new ManagedFileCanonicalTag(Guid.NewGuid(), Guid.NewGuid(), "Visible fixture label", 3);
+        var fullPage = new[] { tag }.Concat(Enumerable.Range(1, FileMetadataReadState.PageSize - 1)
+            .Select(index => new ManagedFileCanonicalTag(Guid.NewGuid(), Guid.NewGuid(), $"Tag {index}", 3))).ToArray();
         var authentication = new TestFileAuthenticationState();
         var account = await DashboardExportAccount.RequireAsync(authentication);
         var offsets = new List<int>();
@@ -1856,7 +1858,7 @@ public sealed class FileMetadataReadTests
             var offset = (int)args[3]!;
             offsets.Add(offset);
             if (offset > 0) return Task.FromResult<ManagedFileCanonicalTagPage?>(null);
-            return Task.FromResult<ManagedFileCanonicalTagPage?>(new(row.FileId, "P", 0, offsets.Count == 1, offsets.Count == 1 ? [tag] : []));
+            return Task.FromResult<ManagedFileCanonicalTagPage?>(new(row.FileId, "P", 0, offsets.Count == 1, offsets.Count == 1 ? fullPage : []));
         });
         using var services = await CreatePageServicesAsync(api, authentication);
         var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
@@ -1877,6 +1879,48 @@ public sealed class FileMetadataReadTests
 
         Task Click(string text) => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text),
             "onclick", new MouseEventArgs());
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("duplicate")]
+    [InlineData("binding")]
+    [InlineData("definition")]
+    [InlineData("name")]
+    [InlineData("revision")]
+    [InlineData("short-page")]
+    public async Task Malformed_file_tag_page_is_unavailable_and_a_valid_retry_recovers(string problem)
+    {
+        var file = File();
+        var tag = new ManagedFileCanonicalTag(Guid.NewGuid(), Guid.NewGuid(), "Canonical label", 1);
+        IReadOnlyList<ManagedFileCanonicalTag> rows = problem switch
+        {
+            "missing" => [null!],
+            "duplicate" => [tag, tag with { Name = "Repeated binding" }],
+            "binding" => [tag with { BindingId = Guid.Empty }],
+            "definition" => [tag with { TagId = Guid.Empty }],
+            "name" => [tag with { Name = " " }],
+            "revision" => [tag with { TagRevision = 0 }],
+            "short-page" => [tag],
+            _ => throw new ArgumentOutOfRangeException(nameof(problem))
+        };
+        var response = new ManagedFileCanonicalTagPage(file.FileId, "P", 0, problem == "short-page", rows);
+        using var state = new FileMetadataReadState(DisclosureApi(file, (_, _) => Task.FromResult<ManagedFileCanonicalTagPage?>(response)));
+        var authentication = new TestFileAuthenticationState();
+        await state.LoadAsync("p");
+
+        await state.ReadCanonicalTagsAsync(authentication);
+
+        state.CanonicalTags.Should().BeNull();
+        state.CanonicalTagsError.Should().Be("目前無法取得檔案標籤。");
+        state.CanonicalTagsLoading.Should().BeFalse();
+        state.Version.Should().Be(file);
+
+        response = response with { Items = [tag], HasMore = false };
+        await state.ReadCanonicalTagsAsync(authentication);
+
+        state.CanonicalTags!.Items.Should().Equal(tag);
+        state.CanonicalTagsError.Should().BeNull();
     }
 
     [Fact]
