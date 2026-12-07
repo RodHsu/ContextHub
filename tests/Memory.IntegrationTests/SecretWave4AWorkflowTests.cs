@@ -750,6 +750,70 @@ public sealed class SecretWave4AWorkflowTests(ContainerTestEnvironment environme
         }
     }
 
+    [DockerRequiredFact]
+    public async Task Secret_management_expiry_rejects_rotation_before_its_metadata_projection()
+    {
+        using var scope = environment.GetFactory().Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var writer = services.GetRequiredService<MemoryDbContext>();
+        var owner = await writer.TenantUsers.SingleAsync(user => user.Username == "contract-test-admin");
+        var actors = services.GetRequiredService<IRequestActorAccessor>();
+        actors.Current = Actor(owner, interactive: true);
+        var service = CreateSecretService(writer, actors, new TestSecretKeyAuthority(), new AllowApproval());
+        var proof = Proof();
+        var secret = await service.CreateAsync(new("ContextHub", $"expiry-readback-{Guid.NewGuid():N}", SecretKind.Opaque, proof), default);
+        var principal = owner.Id.ToString("D");
+        await SeedRulesAsync(writer, owner, secret.Id, principal, SecretRight.Manage, AuthorizationEffect.Allow);
+        await SeedRulesAsync(writer, owner, secret.Id, principal, SecretRight.Rotate, AuthorizationEffect.Allow);
+        var initialExpiry = new DateTimeOffset(DateTime.UtcNow.Date.AddDays(1), TimeSpan.Zero);
+        var nextExpiry = initialExpiry.AddDays(1);
+        var initialMaterial = RandomNumberGenerator.GetBytes(32);
+        var nextMaterial = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            var initial = await service.AddVersionAsync(new(secret.Id, initialMaterial, secret.Revision,
+                "expiry-before", proof, ExpiresAt: initialExpiry), default);
+            SecretVersionResult? rotation = null;
+            var probe = new RotateBeforeExpiryProjection(async token =>
+            {
+                rotation = await service.AddVersionAsync(new(secret.Id, nextMaterial, initial.SecretRevision, "expiry-rotation",
+                    proof, ExpiresAt: nextExpiry, ExternalApprovalReference: "approved"), token);
+            });
+            await using var reader = new MemoryDbContext(new DbContextOptionsBuilder<MemoryDbContext>(
+                services.GetRequiredService<DbContextOptions<MemoryDbContext>>()).AddInterceptors(probe).Options);
+            var metadata = new SecretManagementReadService(reader, actors, new AllowFoundationStore(), new SystemClock());
+
+            (await metadata.ReadExpiryAsync("ContextHub", secret.Id, default)).Should().BeNull();
+            rotation.Should().NotBeNull();
+            (await metadata.ReadExpiryAsync("ContextHub", secret.Id, default)).Should().Be(
+                new SecretManagementExpiry(secret.Id, rotation!.SecretRevision, 2, SecretVersionState.Active, nextExpiry));
+            probe.Commands.Should().HaveCount(2).And.OnlyContain(sql => sql.Contains("LEFT JOIN") &&
+                !sql.Contains("ciphertext") && !sql.Contains("wrapped_dek") && !sql.Contains("key_id"));
+            var history = await writer.SecretVersions.AsNoTracking().Where(version => version.SecretId == secret.Id)
+                .OrderBy(version => version.VersionNumber).Select(version => version.State).ToArrayAsync();
+            history.Should().Equal(SecretVersionState.Retired, SecretVersionState.Active);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(initialMaterial);
+            CryptographicOperations.ZeroMemory(nextMaterial);
+        }
+    }
+
+    private sealed class RotateBeforeExpiryProjection(Func<CancellationToken, Task> rotate) : DbCommandInterceptor
+    {
+        public List<string> Commands { get; } = [];
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (!command.CommandText.Contains("secret_versions", StringComparison.OrdinalIgnoreCase)) return result;
+            Commands.Add(command.CommandText);
+            if (Commands.Count == 1) await rotate(cancellationToken);
+            return result;
+        }
+    }
+
     private sealed class SecretMaterialReadProbe : DbCommandInterceptor
     {
         public List<MaterialRead> MaterialReads { get; } = [];
