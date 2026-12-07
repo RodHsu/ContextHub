@@ -1,7 +1,7 @@
-name: Verify managed file reuse and Operations response scope
+name: Verify Skills import confirmation and file append receipt
 on:
   push:
-    branches: [dev-verify-files-operations-scope-20261208]
+    branches: [dev-verify-skills-file-receipt-20261208]
 permissions:
   contents: read
 jobs:
@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 3254943642af8b3cfe84e7bce999b729d90c7bdb
+          ref: e099f09483d22e9a23376afc68236d4eede07558
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact source and browser runtime
         run: |
-          test "$(git rev-parse HEAD)" = 3254943642af8b3cfe84e7bce999b729d90c7bdb
-          test "$(git rev-parse 'HEAD^{tree}')" = 520495e88dc5c132df60380dcce413cf7fc5bd93
+          test "$(git rev-parse HEAD)" = e099f09483d22e9a23376afc68236d4eede07558
+          test "$(git rev-parse 'HEAD^{tree}')" = d3fca2a2a02b36360931643f5d292259247413f8
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -29,13 +29,18 @@ jobs:
       - name: Verify affected Dashboard components and HTTP transport
         run: >-
           dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~DashboardFileDownloadEndpointTests|FullyQualifiedName~AccountExportIdentityTests|FullyQualifiedName~DashboardBrowserUiTests.File_Download_Should_Save_The_Selected_Historical_Version|FullyQualifiedName~OperationsAssessmentPanelTests|FullyQualifiedName~DashboardBrowserUiTests.Operations_'
+          --filter 'FullyQualifiedName~SkillImportPanelTests|FullyQualifiedName~SkillImportClientTests|FullyQualifiedName~DashboardBrowserUiTests.Skill_Import_|FullyQualifiedName~DashboardBrowserUiTests.A_delayed_skill_import_refresh|FullyQualifiedName~DashboardFileUploadEndpointTests|FullyQualifiedName~DashboardBrowserUiTests.File_Upload_'
           --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
       - name: Verify affected server contracts
         run: >-
           dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~ManagedFileReadEndpointTests|FullyQualifiedName~ManagedFileDownloadEndpointTests|FullyQualifiedName~ManagedFileUploadAdmissionEndpointTests|FullyQualifiedName~DashboardOperationsStorageEndpointTests'
+          --filter 'FullyQualifiedName~SkillsAndAgentExecutionReadEndpointTests|FullyQualifiedName~ManagedFileUploadAdmissionEndpointTests'
           --logger 'trx;LogFileName=api-contract.trx' --results-directory test-results
+      - name: Verify PostgreSQL, Redis and managed storage registration
+        run: >-
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --configuration Release
+          --filter 'FullyQualifiedName~ManagedFileUploadAdmissionTests'
+          --logger 'trx;LogFileName=upload-storage.trx' --results-directory test-results
       - name: Confirm no cases skipped and verify full formatting
         run: |
           python3 - <<'PY'
@@ -46,22 +51,22 @@ jobs:
               return [r.get('testName', '') for r in rows]
           dashboard = passed('test-results/dashboard.trx')
           api = passed('test-results/api-contract.trx')
+          storage = passed('test-results/upload-storage.trx')
           required = {
-              'Reuse_panel_only_acts_on_the_current_rendered_confirmation_or_exact_retry': 2,
-              'Late_rejection_from_an_unmounted_panel_does_not_clear_the_active_recovery_request': 1,
-              'Operations_rejects_a_wrong_response_scope_and_keeps_only_a_verified_snapshot': 4,
-              'File_Download_Should_Save_The_Selected_Historical_Version': 1,
-              'Operations_Should_Show_Project_Assessments_And_Clear_Them_When_Returning_To_All_Projects': 2,
+              'Only_the_current_preview_confirmation_or_exact_retry_can_import_the_draft': 2,
+              'Append_upload_requires_a_created_receipt_for_its_original_file': 2,
+              'Skill_Import_Should_Require_A_New_Preview_After_An_Edit_And_Recover_The_Same_Draft': 2,
+              'File_Upload_Should_Recheck_An_Unconfirmed_Admission_With_The_Original_Request': 4,
           }
           for name, count in required.items():
               assert sum(name in row for row in dashboard) >= count, name
-          print(f'Dashboard {len(dashboard)}, API {len(api)}')
+          print(f'Dashboard {len(dashboard)}, API {len(api)}, storage {len(storage)}')
           PY
           dotnet format ContextHub.slnx --verify-no-changes
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: files-operations-scope-linux
+          name: skills-file-receipt-linux
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
