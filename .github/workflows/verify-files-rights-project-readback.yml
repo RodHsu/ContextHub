@@ -1,0 +1,50 @@
+name: Verify Files rights project binding
+on:
+  push:
+    branches: [dev-verify-files-rights-project-readback]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c2ac37a5c3655816ce668a376aad6b5e3cc9bfd8
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Verify exact source and use Chromium
+        run: |
+          test "$(git rev-parse HEAD)" = c2ac37a5c3655816ce668a376aad6b5e3cc9bfd8
+          test "$(git rev-parse 'HEAD^{tree}')" = 5de1480eea67fc0bdf9cff2f2465cffead2897a3
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Run Files state, broker and browser coverage
+        run: dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --filter 'FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~DashboardFileDownloadEndpointTests|FullyQualifiedName~.File_' --logger 'trx;LogFileName=file-rights-project.trx' --results-directory test-results
+      - name: Require all scoped cases and native historical download
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree
+          rows = ElementTree.parse('test-results/file-rights-project.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 152 and all(row.get('outcome') == 'Passed' for row in rows)
+          names = [row.get('testName', '') for row in rows]
+          assert sum('Download_form_requires_rights_from_the_current_project_and_keeps_pinned_metadata' in name for name in names) == 5
+          assert sum('File_Download_Should_Save_The_Selected_Historical_Version_Using_The_Native_Form' in name for name in names) == 1
+          print('152 passed, including five scope cases and exact historical attachment in Chromium.')
+          PY
+      - name: Verify solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: files-rights-project-linux-verification
+          path: test-results/file-rights-project.trx
+          if-no-files-found: warn
+          retention-days: 3
