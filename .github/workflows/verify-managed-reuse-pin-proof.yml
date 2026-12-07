@@ -1,0 +1,49 @@
+name: Verify original file reuse version pin against PostgreSQL
+on:
+  push:
+    branches: [dev-verify-managed-reuse-pin-proof]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 698fa1da31c21b253e2e3e58a90e8771311fb4dc
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Verify the exact source and runner
+        run: |
+          test "$(git rev-parse HEAD)" = 698fa1da31c21b253e2e3e58a90e8771311fb4dc
+          test "$(git rev-parse 'HEAD^{tree}')" = ba9fe64195bb8b0bbc563480a8e167302c25e0d2
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Execute managed file upload and reuse tests with real PostgreSQL
+        run: >-
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj
+          --filter 'FullyQualifiedName~ManagedFileUploadAdmissionTests'
+          --logger 'trx;LogFileName=reuse-pin.trx' --results-directory focused-results
+      - name: Require PostgreSQL execution of the new version pin test
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('focused-results/reuse-pin.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 7 and all(row.get('outcome') == 'Passed' for row in rows), [(row.get('testName'), row.get('outcome')) for row in rows]
+          assert sum('Explicit_reuse_replay_keeps_the_original_source_pin_after_a_new_source_version' in row.get('testName', '') for row in rows) == 1
+          PY
+      - name: Verify solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: managed-reuse-pin-proof-linux
+          path: |
+            focused-results/*.trx
+          if-no-files-found: error
+          retention-days: 3
