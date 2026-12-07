@@ -1,0 +1,51 @@
+name: Verify Skills and project rights readback
+on:
+  push:
+    branches: [dev-verify-skills-topology-20261207]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b43ae44484e9eb9cdd267cdc47a1053c4b20bb8a
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Select exact code, SDK and browser
+        run: |
+          test "$(git rev-parse HEAD)" = b43ae44484e9eb9cdd267cdc47a1053c4b20bb8a
+          test "$(git rev-parse 'HEAD^{tree}')" = 54cd0c9b2133bf473a80c123a2761990bc148a61
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+      - name: Run Dashboard Skills and project rights regression tests
+        run: dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build --filter 'FullyQualifiedName~Skill|FullyQualifiedName~ProjectTreeAccountTests|FullyQualifiedName~TopologyImpactPreviewPanelTests' --logger 'trx;LogFileName=dashboard-readback.trx' --results-directory test-results
+      - name: Require the exact new cases and preserve other coverage
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree
+          rows = ElementTree.parse('test-results/dashboard-readback.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 141 and all(row.get('outcome') == 'Passed' for row in rows)
+          names = [row.get('testName', '') for row in rows]
+          assert sum('A_delayed_skill_import_refresh_keeps_the_newer_selection_intent' in name for name in names) == 3
+          assert sum('Project_tree_keeps_current_rights_when_a_previous_projects_read_finishes_late' in name for name in names) == 1
+          print('141 real focused tests passed, including three Chromium intent cases and late project reads.')
+          PY
+      - name: Verify solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: skills-topology-dashboard-verification
+          path: test-results/dashboard-readback.trx
+          if-no-files-found: warn
+          retention-days: 3
