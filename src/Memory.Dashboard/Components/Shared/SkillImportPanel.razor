@@ -25,13 +25,14 @@
         </fieldset>
         <div class="detail-actions">
             <button type="submit" class="ghost-button" disabled="@(_activeRequest is not null || _pending is not null)">Preview</button>
-            @if (_uncertain)
+            @if (_uncertain && _prepared is { } recovery && _pending is { } retry)
             {
-                <button type="button" class="ghost-button" disabled="@(_activeRequest is not null)" @onclick="ConfirmAsync">重試同一筆匯入</button>
+                <button type="button" class="ghost-button" disabled="@(_activeRequest is not null)" @onclick="() => ConfirmAsync(recovery, retry)">重試同一筆匯入</button>
             }
             else
             {
-                <button type="button" class="primary-button" disabled="@(!CanConfirm)" @onclick="ConfirmAsync">建立 Draft</button>
+                var confirmation = _prepared;
+                <button type="button" class="primary-button" disabled="@(!CanConfirm)" @onclick="() => ConfirmAsync(confirmation, null)">建立 Draft</button>
             }
             @if (_showDismiss)
             {
@@ -173,11 +174,12 @@
         }
     }
 
-    private async Task ConfirmAsync()
+    private async Task ConfirmAsync(PreparedImport? prepared, SkillImportRequest? retry)
     {
-        if (_disposed || _activeRequest is not null || _prepared is not { Preview.CanImport: true } prepared) return;
+        if (_disposed || _activeRequest is not null || prepared is not { Preview.CanImport: true } ||
+            !ReferenceEquals(_prepared, prepared) || !ReferenceEquals(_pending, retry) || _uncertain != (retry is not null)) return;
 
-        var request = _pending ?? new SkillImportRequest(prepared.Snapshot, $"dashboard-import-{Guid.NewGuid():N}",
+        var request = retry ?? new SkillImportRequest(prepared.Snapshot, $"dashboard-import-{Guid.NewGuid():N}",
             prepared.ContentHash);
         using var active = new CancellationTokenSource();
         var token = active.Token;
