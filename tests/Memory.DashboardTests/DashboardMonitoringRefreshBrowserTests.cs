@@ -18,7 +18,14 @@ public sealed class DashboardMonitoringRefreshBrowserTests
         var polled = initial.AddMinutes(1);
         var refreshed = initial.AddMinutes(2);
         var recovered = initial.AddMinutes(3);
-        Func<CancellationToken, Task<IResult>> respond = SnapshotResponse(initial, 100, 20, 7);
+        DashboardContextSavingsTrendPointResult[] trend =
+        [
+            new(initial.AddMinutes(-3), 100, 75, 25, 25),
+            new(initial.AddMinutes(-2), 100, 25, 75, 75),
+            new(initial.AddMinutes(-1), 0, 10, -10, 0),
+            new(initial, 100, 125, -25, -25)
+        ];
+        Func<CancellationToken, Task<IResult>> respond = _ => Task.FromResult(Results.Json(Snapshot(initial, 100, 20, 7, trend)));
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         await using var api = builder.Build();
@@ -50,6 +57,14 @@ public sealed class DashboardMonitoringRefreshBrowserTests
             var error = page.Locator(".monitoring-page-body > .inline-error");
 
             await ExpectSnapshotAsync("淨節省 80 tokens", "實際呼叫次數：7 次", initial);
+            var chart = panel.GetByRole(AriaRole.Img, new() { Name = "Monitoring net context saving percent trend" });
+            var segments = chart.Locator("polyline.savings");
+            await Expect(segments).ToHaveCountAsync(2);
+            await Expect(segments.Nth(0)).ToHaveAttributeAsync("points", "6,48 82,8");
+            await Expect(segments.Nth(1)).ToHaveAttributeAsync("points", "234,88");
+            await Expect(chart.Locator("circle.context-savings-point")).ToHaveCountAsync(3);
+            await Expect(chart.Locator("circle.context-savings-point[cx='234'][cy='88']")).ToBeVisibleAsync();
+
             Volatile.Write(ref respond, SnapshotResponse(polled, 100, 130, 11));
             await ExpectSnapshotAsync("淨增加 30 tokens", "實際呼叫次數：11 次", polled);
 
@@ -106,7 +121,9 @@ public sealed class DashboardMonitoringRefreshBrowserTests
     private static Func<CancellationToken, Task<IResult>> SnapshotResponse(DateTimeOffset captured, int baseline, int returned, int calls)
         => _ => Task.FromResult(Results.Json(Snapshot(captured, baseline, returned, calls)));
 
-    private static DashboardMonitoringResult Snapshot(DateTimeOffset captured, int baseline, int returned, int calls)
+    private static DashboardMonitoringResult Snapshot(
+        DateTimeOffset captured, int baseline, int returned, int calls,
+        IReadOnlyList<DashboardContextSavingsTrendPointResult>? trend = null)
     {
         var start = captured.AddHours(-24);
         var net = baseline - returned;
@@ -115,7 +132,7 @@ public sealed class DashboardMonitoringRefreshBrowserTests
             100, 0, start, captured, captured, ActualToolCallCount: calls, PositiveSavedTokens: Math.Max(net, 0),
             IncreasedTokens: Math.Max(-net, 0), UnusableSampleCount: 0, SavingsCalculationVersion: "net-br-v1");
         var savings = new DashboardContextSavingsResult(true, 1, baseline, returned, net, percent, "High", 100, 0,
-            start, captured, [], HasRecentData: true, LastSampleAtUtc: captured, Windows: [window], ActualToolCallCount: calls);
+            start, captured, trend ?? [], HasRecentData: true, LastSampleAtUtc: captured, Windows: [window], ActualToolCallCount: calls);
         var status = new DashboardPageSnapshotStatusResult(captured, false, string.Empty,
             [new(DashboardSnapshotKeys.ContextSavings, "Context 節省快照", captured, 60, false, string.Empty, string.Empty)]);
         return new DashboardMonitoringResult("browser-test", "test", captured, [], captured,

@@ -14,6 +14,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     private CancellationTokenSource? _dlpSummaryRequest;
     private InventoryScope? _dlpSummaryScope;
     private CancellationTokenSource? _selectionRequest;
+    private SelectionIntent? _selectionIntent;
     private CancellationTokenSource? _contentRequest;
     private CancellationTokenSource? _auditRequest;
     private CancellationTokenSource? _quarantineReviewRequest;
@@ -22,6 +23,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     private bool _disposed;
 
     private sealed record InventoryScope(DashboardProjectAccount Identity, AuthenticationStateProvider Authentication);
+    private sealed record SelectionIntent(InventoryScope? Scope, Guid FileId, Guid? VersionId, int VersionsOffset);
     public string ProjectId { get; private set; } = string.Empty;
     public string? SearchName { get; private set; }
     public IReadOnlyList<ManagedFileInventoryResult> Files { get; private set; } = [];
@@ -289,16 +291,18 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         var token = request.Token;
         var project = projectId.Trim();
         if (refreshDlpSummary || !ProjectContext.Matches(ProjectId, project)) ClearDlpSummary();
-        var samePage = name is null && SearchName is null && string.Equals(ProjectId, project, StringComparison.Ordinal) && Offset == offset;
-        var cachedFiles = samePage ? Files : [];
-        var cachedAt = samePage ? LastUpdatedAt : null;
+        var samePage = ProjectContext.Matches(ProjectId, project) && string.Equals(SearchName, name, StringComparison.Ordinal) && Offset == offset;
+        var canRetainInventory = samePage && name is null;
+        var cachedFiles = canRetainInventory ? Files : [];
+        var cachedAt = canRetainInventory ? LastUpdatedAt : null;
         var cachedScope = _inventoryScope;
         var cachedHasMore = HasMore;
         var cachedLegacy = Legacy;
-        var selectedId = samePage ? Selected?.FileId : null;
+        var previousSelection = samePage ? _selectionIntent : null;
         ProjectId = project;
         SearchName = name;
         ClearInventory();
+        _selectionIntent = previousSelection;
         Offset = offset;
         PermissionDenied = Loading = false;
         Error = null;
@@ -313,6 +317,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
                 inventoryScope = new(DashboardProjectAccount.Read((await inventoryAuthentication.GetAuthenticationStateAsync()).User),
                     inventoryAuthentication);
             if (!Current(request, _pageRequest)) return;
+            if (_selectionIntent?.Scope != inventoryScope) _selectionIntent = null;
             if (_dlpSummaryScope != inventoryScope) ClearDlpSummary();
 
             var account = inventoryScope?.Identity.Account;
@@ -353,8 +358,16 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
             _inventoryScope = inventoryScope;
             LastUpdatedAt = DateTimeOffset.UtcNow;
             var dlpRead = refreshDlpSummary ? ReadDlpSummaryAsync(project, inventoryScope, cancellationToken) : Task.CompletedTask;
-            var selected = Files.FirstOrDefault(file => file.FileId == selectedId) ?? Files.FirstOrDefault();
-            if (selected is not null) await SelectAsync(selected, cancellationToken: cancellationToken);
+            var selection = _selectionIntent;
+            var selected = Files.FirstOrDefault(file => file.FileId == selection?.FileId);
+            if (selected is not null && selection is not null)
+                await SelectAsync(selected, selection.VersionId, selection.VersionsOffset, cancellationToken);
+            else if (selection?.VersionId is null)
+            {
+                _selectionIntent = null;
+                if (Files.FirstOrDefault() is { } first)
+                    await SelectAsync(first, cancellationToken: cancellationToken);
+            }
             await dlpRead;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -371,7 +384,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
             {
                 Files = cachedFiles;
                 _inventoryScope = cachedScope;
-                Selected = Files.FirstOrDefault(file => file.FileId == selectedId);
+                Selected = Files.FirstOrDefault(file => file.FileId == _selectionIntent?.FileId);
                 LastUpdatedAt = cachedAt;
                 Legacy = cachedLegacy;
                 HasMore = cachedHasMore;
@@ -432,6 +445,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         var scope = _inventoryScope;
         var account = scope?.Identity.Account;
         ClearSelection();
+        _selectionIntent = new(scope, file.FileId, versionId, versionsOffset);
         SelectionLoading = true;
         VersionsOffset = versionsOffset;
         PinnedVersion = versionId.HasValue;
@@ -590,6 +604,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
 
     private void ClearSelection()
     {
+        _selectionIntent = null;
         ClearParents();
         ClearCanonicalTags();
         ClearQuarantineReview();

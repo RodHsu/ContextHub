@@ -120,7 +120,7 @@
                                 }
                                 @if (version.Status == SkillLifecycleStatus.Draft)
                                 {
-                                    <button type="button" class="primary-button" @onclick="() => PreparePublish(version.Id)">準備發布</button>
+                                    <button type="button" class="primary-button" @onclick="() => PreparePublish(version.Id)">@(GetPendingPublication(version) is null ? "準備發布" : "核對發布版本")</button>
                                 }
                                 @if (version.Status == SkillLifecycleStatus.Published && selected.DefaultVersionId != version.Id)
                                 {
@@ -145,7 +145,8 @@
                     @if (PublishTarget is { } draft)
                     {
                         <SkillPublishPanel @key="(draft.Id, draft.ContentHash)" SkillName="@selected.Name" Version="draft"
-                                           IsCurrentSource="@(() => IsCurrentPublishTarget(draft))" OnPublished="RefreshAfterPublishAsync"
+                                           IsCurrentSource="@(() => IsCurrentPublishTarget(draft))" PendingReadback="@GetPendingPublication(draft)"
+                                           OnAccepted="RememberPublication" OnPublished="ApplyPublicationReadbackAsync"
                                            OnClose="ClosePublish" />
                     }
                     @if (_versionChange is { } change)
@@ -193,6 +194,7 @@
     private string _versionDiffError = string.Empty;
     private Guid? _selectedSkillId;
     private Guid? _publishVersionId;
+    private readonly Dictionary<Guid, SkillPublishPanel.AcceptedPublication> _pendingPublications = [];
     private SkillVersionChangePanel.ChangeSnapshot? _versionChange;
     private IndexSwitchPreview? _indexSwitch;
     private CancellationTokenSource? _indexRequest;
@@ -481,6 +483,7 @@
         _registryReadGeneration++;
         _indexReadGeneration++;
         CancelImportRegistryRead();
+        _pendingPublications.Clear();
         ClosePublish();
         CloseVersionChange();
         ClearIndexSwitch();
@@ -523,29 +526,43 @@
     private void PreparePublish(Guid versionId)
     {
         CloseVersionChange();
+        _notice = string.Empty;
         _publishVersionId = versionId;
     }
     private void ClosePublish() => _publishVersionId = null;
 
     private bool IsCurrentPublishTarget(SkillVersionSummaryResult version)
-        => PublishTarget is { } current && current.SkillId == version.SkillId && current.Id == version.Id &&
+        => !_disposed && PublishTarget is { } current && current.SkillId == version.SkillId && current.Id == version.Id &&
            string.Equals(current.ContentHash, version.ContentHash, StringComparison.OrdinalIgnoreCase);
 
-    private async Task RefreshAfterPublishAsync(SkillVersionSummaryResult published)
-    {
-        if (!IsCurrentPublishTarget(published)) return;
+    private SkillPublishPanel.AcceptedPublication? GetPendingPublication(SkillVersionSummaryResult version)
+        => _pendingPublications.TryGetValue(version.Id, out var receipt) && _registryAccount?.Account == receipt.Account &&
+           receipt.Version.SkillId == version.SkillId &&
+           string.Equals(receipt.Version.ContentHash, version.ContentHash, StringComparison.OrdinalIgnoreCase) ? receipt : null;
 
-        await LoadAsync();
-        if (_selectedSkillId == published.SkillId)
+    private void RememberPublication(SkillPublishPanel.AcceptedPublication receipt)
+    {
+        if (IsCurrentPublishTarget(receipt.Version) && _registryAccount?.Account == receipt.Account)
+            _pendingPublications[receipt.Version.Id] = receipt;
+    }
+
+    private async Task ApplyPublicationReadbackAsync(SkillPublishPanel.VerifiedPublication receipt)
+    {
+        var version = receipt.Version;
+        if (!IsCurrentPublishTarget(version) || _registryAccount is not { } registry || registry.Account != receipt.Account) return;
+        var accountVersion = _accountVersion;
+        if (!await ConfirmRegistryAccountAsync(registry, accountVersion) || !IsCurrentPublishTarget(version)) return;
+
+        _registryReadGeneration++;
+        _skills = _skills.Select(skill => skill.Id == receipt.Skill.Id ? receipt.Skill : skill).ToArray();
+        _pendingPublications.Remove(version.Id);
+        ClosePublish();
+        _notice = receipt switch
         {
-            _notice = published.PublishEvidence switch
-            {
-                { PublishApprovalGranted: true, SelfTestWaiverGranted: true } =>
-                    $"已確認發布版本 {published.Version}，回執載有沙箱自我測試豁免。",
-                { PublishApprovalGranted: true } => $"已確認發布版本 {published.Version}，並取得核准紀錄。",
-                _ => $"已確認發布版本 {published.Version}。"
-            };
-        }
+            { SelfTestWaiverVerified: true } => $"已確認發布版本 {version.Version}，回執載有沙箱自我測試豁免。",
+            { ApprovalVerified: true } => $"已確認發布版本 {version.Version}，並取得核准紀錄。",
+            _ => $"已確認發布版本 {version.Version}。"
+        };
     }
     private void PrepareVersionChange(SkillSummaryResult skill, SkillVersionSummaryResult version, SkillLifecycleStatus? target)
     {

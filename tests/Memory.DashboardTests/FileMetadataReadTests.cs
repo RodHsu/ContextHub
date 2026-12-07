@@ -797,6 +797,191 @@ public sealed class FileMetadataReadTests
         state.Rights.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task Refresh_keeps_exact_pinned_version_and_history_page_for_the_same_inventory(bool search, bool pinAvailable)
+    {
+        const int inventoryOffset = 25;
+        const int historyOffset = 50;
+        var authentication = new TestFileAuthenticationState();
+        var account = await DashboardExportAccount.RequireAsync(authentication);
+        var file = File();
+        var pin = file with { FileVersionId = Guid.NewGuid(), VersionNumber = 1 };
+        var available = true;
+        var pins = new List<Guid>();
+        var pages = new List<int>();
+        var api = Api((method, args) =>
+        {
+            args[^2].Should().Be(account);
+            switch (method)
+            {
+                case nameof(IContextHubApiClient.GetManagedFilePageAsync):
+                case nameof(IContextHubApiClient.SearchFileMetadataPageAsync):
+                    return Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, inventoryOffset, false));
+                case nameof(IContextHubApiClient.GetManagedFileMetadataAsync):
+                    return Task.FromResult<ManagedFileInventoryResult?>(file);
+                case nameof(IContextHubApiClient.GetManagedFileVersionAsync):
+                    pins.Add((Guid)args[2]!);
+                    return Task.FromResult<ManagedFileInventoryResult?>(available ? pin : null);
+                case nameof(IContextHubApiClient.GetManagedFileVersionsAsync):
+                    pages.Add((int)args[3]!);
+                    return Task.FromResult<ManagedFileMetadataPage?>(new([pin], 25, (int)args[3]!, false));
+                case nameof(IContextHubApiClient.GetEffectiveRightsAsync):
+                    return Task.FromResult(new EffectiveRightsResult("p", "reader", new(1, 1, 1, 1), []));
+                default:
+                    return null;
+            }
+        });
+        using var state = new FileMetadataReadState(api, authentication);
+
+        await RefreshAsync();
+        await state.SelectAsync(file, pin.FileVersionId, historyOffset);
+        available = pinAvailable;
+        await RefreshAsync();
+
+        state.Selected.Should().Be(file);
+        state.PinnedVersion.Should().BeTrue();
+        state.RequestedVersionId.Should().Be(pin.FileVersionId);
+        state.Version.Should().Be(pinAvailable ? pin : null);
+        state.VersionsOffset.Should().Be(historyOffset);
+        pins.Should().Equal(pin.FileVersionId, pin.FileVersionId);
+        pages.Should().Equal(0, historyOffset, historyOffset);
+
+        await state.SelectAsync(file, versionsOffset: historyOffset);
+        state.PinnedVersion.Should().BeFalse();
+        state.Version.Should().Be(file);
+
+        Task RefreshAsync() => search
+            ? state.SearchAsync("p", "Synthetic", authentication, inventoryOffset)
+            : state.LoadAsync("p", inventoryOffset);
+    }
+
+    [Theory]
+    [InlineData("project")]
+    [InlineData("account")]
+    [InlineData("query")]
+    [InlineData("inventory-page")]
+    public async Task Inventory_scope_change_drops_the_historical_pin_even_when_the_same_file_is_listed(string change)
+    {
+        var authentication = new TestFileAuthenticationState();
+        var file = File();
+        var pin = file with { FileVersionId = Guid.NewGuid(), VersionNumber = 1 };
+        var pinCalls = 0;
+        var api = Api((method, args) =>
+        {
+            var response = file with { ProjectId = args[0] as string ?? file.ProjectId };
+            switch (method)
+            {
+                case nameof(IContextHubApiClient.GetManagedFilePageAsync):
+                    return Task.FromResult<ManagedFileMetadataPage?>(new([response], 25, (int)args[2]!, false));
+                case nameof(IContextHubApiClient.SearchFileMetadataPageAsync):
+                    return Task.FromResult<ManagedFileMetadataPage?>(new([response], 25, (int)args[3]!, false));
+                case nameof(IContextHubApiClient.GetManagedFileMetadataAsync):
+                    return Task.FromResult<ManagedFileInventoryResult?>(response);
+                case nameof(IContextHubApiClient.GetManagedFileVersionAsync):
+                    pinCalls++;
+                    return Task.FromResult<ManagedFileInventoryResult?>(pin);
+                case nameof(IContextHubApiClient.GetEffectiveRightsAsync):
+                    return Task.FromResult(new EffectiveRightsResult(response.ProjectId, "reader", new(1, 1, 1, 1), []));
+                default:
+                    return null;
+            }
+        });
+        using var state = new FileMetadataReadState(api, authentication);
+        if (change == "query") await state.SearchAsync("p", "name", authentication);
+        else await state.LoadAsync("p");
+        await state.SelectAsync(file, pin.FileVersionId);
+        state.Version.Should().Be(pin);
+
+        if (change == "account") authentication.SwitchAccount();
+        if (change == "query") await state.SearchAsync("p", "new-name", authentication);
+        else await state.LoadAsync(change == "project" ? "new-project" : "p", change == "inventory-page" ? 25 : 0);
+
+        state.PinnedVersion.Should().BeFalse();
+        state.RequestedVersionId.Should().BeNull();
+        state.Version!.FileVersionId.Should().Be(file.FileVersionId);
+        pinCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Overlapping_refreshes_keep_the_pending_exact_selection_and_discard_older_replies()
+    {
+        var file = File();
+        var pin = file with { FileVersionId = Guid.NewGuid(), VersionNumber = 1 };
+        var oldPin = new TaskCompletionSource<ManagedFileInventoryResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var oldPage = new TaskCompletionSource<ManagedFileMetadataPage?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inventoryCalls = 0;
+        var pinCalls = 0;
+        var api = Api((method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => ++inventoryCalls == 2
+                ? oldPage.Task : Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false)),
+            nameof(IContextHubApiClient.GetManagedFileMetadataAsync) => Task.FromResult<ManagedFileInventoryResult?>(file),
+            nameof(IContextHubApiClient.GetManagedFileVersionAsync) => ++pinCalls == 1
+                ? oldPin.Task : Task.FromResult<ManagedFileInventoryResult?>(pin),
+            nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([pin], 25, (int)args[3]!, false)),
+            nameof(IContextHubApiClient.GetEffectiveRightsAsync) => Task.FromResult(new EffectiveRightsResult("p", "reader", new(1, 1, 1, 1), [])),
+            _ => null
+        });
+        using var state = new FileMetadataReadState(api);
+        await state.LoadAsync("p");
+        var pendingSelection = state.SelectAsync(file, pin.FileVersionId, versionsOffset: 25);
+        var pendingRefresh = state.LoadAsync("p");
+        try
+        {
+            await state.LoadAsync("p");
+            state.Version.Should().Be(pin);
+            state.VersionsOffset.Should().Be(25);
+        }
+        finally
+        {
+            oldPin.TrySetResult(null);
+            oldPage.TrySetResult(new([], 25, 0, false));
+            await Task.WhenAll(pendingSelection, pendingRefresh);
+        }
+
+        state.Files.Should().ContainSingle().Which.Should().Be(file);
+        state.Version.Should().Be(pin);
+        state.PinnedVersion.Should().BeTrue();
+        state.VersionsOffset.Should().Be(25);
+        pinCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Refresh_does_not_select_another_file_when_the_pinned_file_is_no_longer_visible()
+    {
+        var file = File();
+        var other = File(Guid.NewGuid()) with { FileVersionId = Guid.NewGuid() };
+        var pin = file with { FileVersionId = Guid.NewGuid(), VersionNumber = 1 };
+        var visible = true;
+        var api = Api((method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new(visible ? [file, other] : [other], 25, 0, false)),
+            nameof(IContextHubApiClient.GetManagedFileMetadataAsync) => Task.FromResult<ManagedFileInventoryResult?>((Guid)args[1]! == file.FileId ? file : other),
+            nameof(IContextHubApiClient.GetManagedFileVersionAsync) => Task.FromResult<ManagedFileInventoryResult?>(pin),
+            nameof(IContextHubApiClient.GetEffectiveRightsAsync) => Task.FromResult(new EffectiveRightsResult("p", "reader", new(1, 1, 1, 1), [])),
+            _ => null
+        });
+        using var state = new FileMetadataReadState(api);
+        await state.LoadAsync("p");
+        await state.SelectAsync(file, pin.FileVersionId);
+        visible = false;
+        await state.LoadAsync("p");
+
+        state.Files.Should().ContainSingle().Which.Should().Be(other);
+        state.Selected.Should().BeNull();
+        state.Version.Should().BeNull();
+        await state.LoadAsync("p");
+        state.Selected.Should().BeNull();
+        state.Version.Should().BeNull();
+
+        await state.SelectAsync(other);
+        state.Version.Should().Be(other);
+    }
+
     [Fact]
     public async Task Matching_project_alias_and_new_latest_version_should_preserve_version_reads()
     {

@@ -34,6 +34,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private readonly Dictionary<Guid, int> _initialSecretVersionFixtureAttempts = [];
     private readonly Dictionary<Guid, SecretVersionResult> _initialSecretVersionFixtureReceipts = [];
     private readonly Dictionary<Guid, SkillVersionSummaryResult> _publishedSkillVersions = [];
+    private DashboardExportAccount? _publicationFixtureAccount;
     private (SkillImportRequest Request, SkillImportResult Result)? _importedSkillFixture;
     private DashboardExportAccount? _lifecycleFixtureAccount;
     private DashboardExportAccount? _indexFixtureAccount;
@@ -3118,6 +3119,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         if (!UseSkillPublicationFixture()) throw new NotSupportedException();
         ArgumentNullException.ThrowIfNull(account);
         cancellationToken.ThrowIfCancellationRequested();
+        if (_publicationFixtureAccount is not null && _publicationFixtureAccount != account)
+            throw new UnauthorizedAccessException("Synthetic publication authentication changed.");
+        _publicationFixtureAccount = account;
 
         var ordinary = BrowserOrdinaryPublicationSkill.Versions[0];
         var risky = BrowserRiskyPublicationSkill.Versions[0];
@@ -3223,6 +3227,15 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<SkillSummaryResult?> GetBoundSkillAsync(Guid skillId, DashboardExportAccount account, CancellationToken cancellationToken)
     {
+        if (UseSkillPublicationFixture())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_publicationFixtureAccount != account)
+                throw new UnauthorizedAccessException("Synthetic publication readback must use the publishing account.");
+            var publication = new[] { BrowserOrdinaryPublicationSkill, BrowserRiskyPublicationSkill }.SingleOrDefault(item => item.Id == skillId);
+            return Task.FromResult(publication is null ? null : ReadSkillPublicationFixture(publication));
+        }
+
         RequireLifecycleFixtureAccount(account, cancellationToken);
         return Task.FromResult(_lifecycleFixtureSkills.TryGetValue(skillId, out var skill) ? skill : null);
     }
