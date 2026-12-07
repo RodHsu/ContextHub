@@ -283,13 +283,14 @@
                 return;
             }
 
+            var requestedProjectId = _projectId;
             DashboardOperationsResult? operations = null;
             Exception? failure = null;
             try
             {
                 operations = account.Account is { } owner
-                    ? await ApiClient.GetOperationsAsync(_projectId, owner, token)
-                    : await ApiClient.GetOperationsAsync(_projectId, token);
+                    ? await ApiClient.GetOperationsAsync(requestedProjectId, owner, token)
+                    : await ApiClient.GetOperationsAsync(requestedProjectId, token);
             }
             catch (Exception error)
             {
@@ -314,6 +315,13 @@
             }
 
             if (operations is null) return;
+            var expectedScope = ProjectContext.Normalize(requestedProjectId, ProjectContext.AllProjectIdsSentinel);
+            if (!ProjectContext.Matches(operations.ProjectScope, expectedScope))
+            {
+                _loadError = "無法確認營運資料的專案範圍。";
+                return;
+            }
+
             _operations = operations;
             _knownProjectIds = operations.KnownProjectIds;
             _lastUpdatedAt = DateTimeOffset.UtcNow;
