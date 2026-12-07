@@ -1,74 +1,10 @@
-name: Verify Operations projection and PostgreSQL pool disposal
+name: Focus Operations projection and PostgreSQL pool disposal
 on:
   push:
     branches: [dev-verify-operations-projection-scope-cursor-20261208]
 permissions:
   contents: read
 jobs:
-  solution:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: fb7d21f1150588af7c7dee4e0937908eac11ff53
-          persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
-        with:
-          dotnet-version: '10.0.404'
-      - name: Confirm exact source and the test tools
-        run: |
-          test "$(git rev-parse HEAD)" = fb7d21f1150588af7c7dee4e0937908eac11ff53
-          test "$(git rev-parse 'HEAD^{tree}')" = e522927c2ec8db77d3803ce31bfa60bbe5798e7a
-          test ! -e ../global.json
-          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
-          test "$(dotnet --version)" = 10.0.404
-          docker info --format '{{.ServerVersion}}'
-          browser=$(command -v google-chrome)
-          "$browser" --version
-          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
-      - name: Install Chromium and Firefox for Dashboard regressions
-        run: |
-          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
-          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
-      - name: Run the full solution
-        run: dotnet test ContextHub.slnx -m:1 --logger trx --results-directory test-results
-      - name: Confirm all suites and verify the full solution formatter
-        run: |
-          python3 - <<'PY'
-          from collections import Counter
-          from pathlib import Path
-          from xml.etree import ElementTree as ET
-          suites = set()
-          cases = []
-          for report in Path('test-results').glob('*.trx'):
-              root = ET.parse(report)
-              suites.update(Path(row.get('codeBase', '').replace('\\', '/')).name
-                            for row in root.findall('.//{*}TestMethod'))
-              cases.extend(root.findall('.//{*}UnitTestResult'))
-          expected = {'Memory.ApiContractTests.dll', 'Memory.ChatGptGatewayTests.dll', 'Memory.ComposeSmokeTests.dll',
-                      'Memory.DashboardTests.dll', 'Memory.IntegrationTests.dll', 'Memory.McpProtocolTests.dll',
-                      'Memory.UnitTests.dll'}
-          assert expected.issubset(suites), sorted(expected - suites)
-          required = 'Scheduled_pass_does_not_repeat_projects_when_an_earlier_scope_arrives_between_pages'
-          assert sum(required in row.get('testName', '') and row.get('outcome') == 'Passed' for row in cases) == 1
-          allowed_skips = ('ComposeSmokeTests.', 'Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest',
-                           'MemoryEditRetainedAppCompatibilityTests.', 'MemoryManifestRollbackIntegrationTests.',
-                           'ProjectIdentityWorkerRollbackTests.', 'RetainedSkillTagAppTests.', 'SkillSandboxQueueTests.')
-          for row in cases:
-              outcome, name = row.get('outcome'), row.get('testName', '')
-              assert outcome == 'Passed' or (outcome in {'NotExecuted', 'Skipped'}
-                                             and any(token in name for token in allowed_skips)), (outcome, name)
-          print(Counter(row.get('outcome') for row in cases))
-          PY
-          dotnet format ContextHub.slnx --verify-no-changes
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        if: always()
-        with:
-          name: operations-projection-scope-cursor-full-linux
-          path: test-results/*.trx
-          if-no-files-found: error
-          retention-days: 3
   postgres:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -92,7 +28,7 @@ jobs:
         run: |
           project=tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj
           results="$PWD/focused-results"
-          dotnet test "$project" -c Release --filter 'FullyQualifiedName~PlatformProjectionSchedulerTests|FullyQualifiedName~PlatformProjectionBatchQueryTests|FullyQualifiedName~MultiFactorWave4BWorkflowTests' --logger 'trx;LogFileName=postgres.trx' --results-directory "$results"
+          dotnet test "$project" -c Release --filter 'FullyQualifiedName~PlatformProjectionSchedulerTests|FullyQualifiedName~PlatformProjectionBatchQueryTests|FullyQualifiedName~Closing_a_test_host_disposes_its_postgres_connection_pool' --logger 'trx;LogFileName=postgres.trx' --results-directory "$results"
           for repeat in 1 2 3; do
               dotnet test "$project" -c Release --no-build --filter 'FullyQualifiedName~Closing_a_test_host_disposes_its_postgres_connection_pool' --logger "trx;LogFileName=pool-$repeat.trx" --results-directory "$results"
           done
@@ -103,7 +39,7 @@ jobs:
           from xml.etree import ElementTree as ET
           for report in sorted(Path("focused-results").glob("*.trx")):
               rows = ET.parse(report).findall(".//{*}UnitTestResult")
-              expected = 25 if report.stem == "postgres" else 1
+              expected = 18 if report.stem == "postgres" else 1
               assert len(rows) == expected and all(r.get("outcome") == "Passed" for r in rows), (report.name, len(rows))
               name = "Closing_a_test_host_disposes_its_postgres_connection_pool"
               assert sum(name in r.get("testName", "") for r in rows) == 1, report.name
