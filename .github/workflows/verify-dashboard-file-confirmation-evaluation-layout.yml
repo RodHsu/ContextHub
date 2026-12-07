@@ -49,9 +49,9 @@ jobs:
               'Changing_the_refreshed_project_clears_the_old_snapshot_while_waiting_and_after_failure',
               'Finishing_a_run_refreshes_its_submitted_project_even_if_the_create_draft_changed',
               'A_failed_refresh_for_the_same_project_keeps_its_last_result_and_suite',
-              'A_completed_create_reports_its_project_without_replacing_a_new_draft',
           ):
               assert sum(expected in name for name in names) == 1, expected
+          assert sum('A_completed_create_reports_its_result_without_replacing_a_new_draft' in name for name in names) == 2
           assert sum('Returning_to_the_initial_project_ignores_the_superseded_project_refresh' in name for name in names) == 2
           print(f'{len(rows)} passed, including {len(browser)} Chromium cases')
           PY
