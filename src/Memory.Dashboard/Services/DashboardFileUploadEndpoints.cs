@@ -267,7 +267,9 @@ internal static class DashboardFileUploadEndpoints
         {
             ManagedFileCreateOutcome.Created or ManagedFileCreateOutcome.ExactDuplicate when
                 result.FileId is Guid fileId && fileId != Guid.Empty &&
-                result.FileVersionId is Guid versionId && versionId != Guid.Empty
+                result.FileVersionId is Guid versionId && versionId != Guid.Empty &&
+                (result.Outcome != ManagedFileCreateOutcome.Created ||
+                 plan.Intent != ManagedFileCreateIntent.CreateNewVersion || fileId == plan.ExistingFileId)
                 => Results.Ok(new { outcome = result.Outcome.ToString(), fileId, fileVersionId = versionId }),
             ManagedFileCreateOutcome.PossibleExistingFile or ManagedFileCreateOutcome.RequiresSemanticPurposeDecision
                 => Results.Ok(new { outcome = result.Outcome.ToString() }),

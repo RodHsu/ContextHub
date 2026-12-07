@@ -60,6 +60,50 @@ public sealed class DashboardFileUploadEndpointTests
         upstream.Registered.Select(request => request.IdempotencyKey).Distinct().Should().ContainSingle();
     }
 
+    [Theory]
+    [InlineData(ManagedFileCreateOutcome.Created)]
+    [InlineData(ManagedFileCreateOutcome.ExactDuplicate)]
+    public async Task Append_upload_requires_a_created_receipt_for_its_original_file(ManagedFileCreateOutcome firstOutcome)
+    {
+        var selectedFileId = Guid.NewGuid();
+        var upstream = new FixtureUploadClient { RegistrationOutcome = firstOutcome };
+        await using var app = await CreateAppAsync(upstream);
+        using var client = app.GetTestClient();
+        var auth = await ReadTokenAsync(client, UserId);
+        var ticket = await AdmitAsync(client, auth, selectedFileId);
+        using var chunk = await WriteChunkAsync(client, auth, ticket);
+        chunk.EnsureSuccessStatusCode();
+
+        using var first = await CompleteAsync(client, auth, ticket);
+        var originalRequest = upstream.Registered.Should().ContainSingle().Which;
+        originalRequest.ProjectId.Should().Be(Project);
+        originalRequest.Intent.Should().Be(ManagedFileCreateIntent.CreateNewVersion);
+        originalRequest.ExistingFileId.Should().Be(selectedFileId);
+
+        if (firstOutcome == ManagedFileCreateOutcome.ExactDuplicate)
+        {
+            first.StatusCode.Should().Be(HttpStatusCode.OK);
+            var duplicate = await first.Content.ReadFromJsonAsync<JsonElement>();
+            duplicate.GetProperty("outcome").GetString().Should().Be("ExactDuplicate");
+            duplicate.GetProperty("fileId").GetGuid().Should().Be(upstream.FileId);
+            AssertNoProviderData(duplicate.GetRawText());
+            return;
+        }
+
+        await AssertOpaqueUnavailableAsync(first);
+        upstream.RegisteredFileId = selectedFileId;
+        using var replay = await CompleteAsync(client, auth, ticket);
+        replay.StatusCode.Should().Be(HttpStatusCode.OK);
+        replay.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var confirmed = await replay.Content.ReadFromJsonAsync<JsonElement>();
+        confirmed.GetProperty("outcome").GetString().Should().Be("Created");
+        confirmed.GetProperty("fileId").GetGuid().Should().Be(selectedFileId);
+        confirmed.GetProperty("fileVersionId").GetGuid().Should().NotBeEmpty();
+        AssertNoProviderData(confirmed.GetRawText());
+        upstream.CompletedCount.Should().Be(1);
+        upstream.Registered.Should().Equal(originalRequest, originalRequest);
+    }
+
     [Fact]
     public async Task Dashboard_upload_can_resume_after_the_upstream_commits_a_chunk_but_returns_malformed_json()
     {
@@ -307,9 +351,9 @@ public sealed class DashboardFileUploadEndpointTests
         return new(user, await response.Content.ReadAsStringAsync(), response.Headers.GetValues("Set-Cookie").Single().Split(';', 2)[0]);
     }
 
-    private static async Task<string> AdmitAsync(HttpClient client, UploadActor actor)
+    private static async Task<string> AdmitAsync(HttpClient client, UploadActor actor, Guid? existingFileId = null)
     {
-        using var response = await SendAdmissionAsync(client, actor);
+        using var response = await SendAdmissionAsync(client, actor, existingFileId);
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         var result = await response.Content.ReadFromJsonAsync<JsonElement>();
         result.GetProperty("outcome").GetString().Should().Be("UploadRequired");
@@ -317,7 +361,7 @@ public sealed class DashboardFileUploadEndpointTests
         return result.GetProperty("ticket").GetString()!;
     }
 
-    private static async Task<HttpResponseMessage> SendAdmissionAsync(HttpClient client, UploadActor actor)
+    private static async Task<HttpResponseMessage> SendAdmissionAsync(HttpClient client, UploadActor actor, Guid? existingFileId = null)
     {
         using var request = CreateRequest(HttpMethod.Post, "/files/uploads/admit", actor);
         request.Content = JsonContent.Create(new
@@ -329,7 +373,8 @@ public sealed class DashboardFileUploadEndpointTests
             plaintextSha256 = FixtureHash,
             plaintextLength = FixtureBytes.Length,
             requestId = Guid.NewGuid().ToString("N"),
-            intent = "CreateNewFile"
+            intent = existingFileId.HasValue ? "CreateNewVersion" : "CreateNewFile",
+            existingFileId
         });
         return await client.SendAsync(request);
     }
@@ -403,6 +448,8 @@ public sealed class DashboardFileUploadEndpointTests
         public int Cancellations { get; private set; }
         public string CompletedDigest { get; init; } = FixtureHash;
         public bool AdmissionLimited { get; init; }
+        public ManagedFileCreateOutcome RegistrationOutcome { get; init; } = ManagedFileCreateOutcome.Created;
+        public Guid? RegisteredFileId { get; set; }
         public List<CreateManagedFileRequest> Registered { get; } = [];
 
         public Task<ManagedFileUploadAdmissionResult> AdmitAsync(AdmitManagedFileUploadRequest request, DashboardExportAccount account,
@@ -469,7 +516,7 @@ public sealed class DashboardFileUploadEndpointTests
         public Task<ManagedFileCreateResult> RegisterAsync(CreateManagedFileRequest request, DashboardExportAccount account, CancellationToken ct)
         {
             Registered.Add(request);
-            return Task.FromResult(new ManagedFileCreateResult(ManagedFileCreateOutcome.Created, FileId, VersionId,
+            return Task.FromResult(new ManagedFileCreateResult(RegistrationOutcome, RegisteredFileId ?? FileId, VersionId,
                 1, FileClassification.Restricted, FileVersionLifecycle.IntegrityVerified, [], false));
         }
 
