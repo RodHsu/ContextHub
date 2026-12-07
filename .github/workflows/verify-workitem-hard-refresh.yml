@@ -1,0 +1,59 @@
+name: Verify Work Item recovery after a full page reload
+on:
+  push:
+    branches: [dev-verify-workitem-hard-refresh-recovery]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: c5bfd977ed50d474eb1ef45e65daff6629c4f022
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and Chromium
+        run: |
+          test "$(git rev-parse HEAD)" = c5bfd977ed50d474eb1ef45e65daff6629c4f022
+          test "$(git rev-parse 'HEAD^{tree}')" = 490829d5bff60c218069cde845efa11f8b7e6a04
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Build Dashboard tests
+        run: dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release
+      - name: Install pinned Playwright browsers
+        shell: pwsh
+        run: '& ./tests/Memory.DashboardTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium firefox'
+      - name: Run full Work Item editor and Chromium cases
+        run: >-
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          --configuration Release --no-build
+          --filter 'FullyQualifiedName~WorkItemEdit|FullyQualifiedName~Work_Item_Recovers|FullyQualifiedName~Work_Item_Checklist'
+          --logger 'trx;LogFileName=workitem-hard-refresh.trx' --results-directory test-results
+      - name: Require Chromium reload and storage safeguards
+        run: |
+          node --check src/Memory.Dashboard/wwwroot/dashboard-workitem-recovery.js
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/workitem-hard-refresh.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 108 and all(row.get('outcome') == 'Passed' for row in rows), len(rows)
+          names = [row.get('testName', '').lower() for row in rows]
+          assert any('work_item_recovers' in name and 'reload' in name for name in names)
+          assert any('ambiguous_reservation_acknowledgement' in name for name in names)
+          PY
+      - name: Verify solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: workitem-hard-refresh-linux
+          path: test-results/workitem-hard-refresh.trx
+          if-no-files-found: error
+          retention-days: 3
