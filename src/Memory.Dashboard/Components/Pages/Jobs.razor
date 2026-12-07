@@ -323,7 +323,6 @@
     private long _messageSequence;
     private PagedResult<JobListItemResult>? _jobs;
     private MaintenanceStatusResult? _maintenance;
-    private IReadOnlyList<MaintenanceRunResult> _maintenanceRuns = [];
     private MaintenanceRunResult? _lastRetentionRun;
     private MemoryDataRetentionRunResult? _retentionResult;
     private JobListItemResult? _selectedJob;
@@ -332,6 +331,7 @@
     private bool _retentionBusy;
     private DateTimeOffset? _lastUpdatedAt;
     private string? _loadError;
+    private long _loadVersion;
     private InstanceSettingsSnapshot? _settingsSnapshot;
     private int PollingIntervalSeconds => _settingsSnapshot?.Behavior.JobsPollingSeconds ?? DashboardOptionsAccessor.Value.Polling.JobsSeconds;
     private bool MaintenanceActionDisabled => _loading || _maintenanceBusy;
@@ -358,23 +358,41 @@
 
     private async Task LoadAsync()
     {
+        if (_cts.IsCancellationRequested)
+        {
+            return;
+        }
+
+        var loadVersion = ++_loadVersion;
+        var request = new JobListRequest(Parse<MemoryJobStatus>(_status), Parse<MemoryJobType>(_jobType));
         _loading = true;
         await InvokeAsync(StateHasChanged);
         try
         {
-            _maintenance = await ApiClient.GetMaintenanceStatusAsync(_cts.Token);
-            _maintenanceRuns = await ApiClient.GetMaintenanceRunsAsync(25, _cts.Token);
-            _lastRetentionRun = _maintenanceRuns
+            var maintenance = await ApiClient.GetMaintenanceStatusAsync(_cts.Token);
+            if (!IsCurrentLoad(loadVersion))
+            {
+                return;
+            }
+
+            _maintenance = maintenance;
+            var maintenanceRuns = await ApiClient.GetMaintenanceRunsAsync(25, _cts.Token);
+            if (!IsCurrentLoad(loadVersion))
+            {
+                return;
+            }
+
+            _lastRetentionRun = maintenanceRuns
                 .Where(x => x.MaintenanceType == MaintenanceRunType.MemoryDataRetention)
                 .OrderByDescending(x => x.StartedAt)
                 .FirstOrDefault();
-            _jobs = await ApiClient.GetJobsAsync(
-                new JobListRequest(
-                    Parse<MemoryJobStatus>(_status),
-                    Parse<MemoryJobType>(_jobType),
-                    1,
-                    25),
-                _cts.Token);
+            var jobs = await ApiClient.GetJobsAsync(request, _cts.Token);
+            if (!IsCurrentLoad(loadVersion))
+            {
+                return;
+            }
+
+            _jobs = jobs;
             _selectedJob = _selectedJob is null
                 ? _jobs.Items.FirstOrDefault()
                 : _jobs.Items.FirstOrDefault(x => x.Id == _selectedJob.Id) ?? _jobs.Items.FirstOrDefault();
@@ -386,13 +404,22 @@
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError("工作佇列", ex, _jobs is not null);
+            if (IsCurrentLoad(loadVersion))
+            {
+                _loadError = DashboardUiErrorFormatter.BuildLoadError("工作佇列", ex, _jobs is not null);
+            }
         }
         finally
         {
-            _loading = false;
+            if (IsCurrentLoad(loadVersion))
+            {
+                _loading = false;
+            }
         }
     }
+
+    private bool IsCurrentLoad(long version)
+        => version == _loadVersion && !_cts.IsCancellationRequested;
 
     private async Task RunReindexAsync()
     {
@@ -573,19 +600,14 @@
             {
                 while (await timer.WaitForNextTickAsync(_cts.Token))
                 {
-                    try
+                    await InvokeAsync(async () =>
                     {
                         await LoadAsync();
-                    }
-                    catch (OperationCanceledException) when (_cts.IsCancellationRequested)
-                    {
-                    }
-                    catch (Exception ex)
-                    {
-                        _loadError = DashboardUiErrorFormatter.BuildLoadError("工作佇列", ex, _jobs is not null);
-                    }
-
-                    await InvokeAsync(StateHasChanged);
+                        if (!_cts.IsCancellationRequested)
+                        {
+                            StateHasChanged();
+                        }
+                    });
                 }
             }
             catch (OperationCanceledException)
