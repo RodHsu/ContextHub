@@ -36,7 +36,8 @@ jobs:
         shell: pwsh
         run: |
           [xml] $trx = Get-Content -Raw -LiteralPath (Join-Path $env:RUNNER_TEMP 'results/effective-rights-timers.trx')
-          $result = @($trx.TestRun.Results.UnitTestResult | Where-Object testName -eq 'Each_hosted_replica_reconciles_its_nonempty_cache_on_its_own_timer')
+          $test = 'Memory.IntegrationTests.EffectiveRightsReconciliationPostgresTests.Each_hosted_replica_reconciles_its_nonempty_cache_on_its_own_timer'
+          $result = @($trx.TestRun.Results.UnitTestResult | Where-Object testName -eq $test)
           if ($result.Count -ne 1 -or $result[0].outcome -ne 'Passed') {
             throw 'The hosted two-replica test must execute and pass against PostgreSQL.'
           }
