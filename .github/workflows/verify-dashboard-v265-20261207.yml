@@ -1,0 +1,60 @@
+name: Verify v265 exact Dashboard integration
+on:
+  push:
+    branches: [dev-verify-dashboard-v265-20261207]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6494571d63fcfc9f26b7a65905e713c3fc999ce9
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and Chromium
+        run: |
+          test "$(git rev-parse HEAD)" = 6494571d63fcfc9f26b7a65905e713c3fc999ce9
+          test "$(git rev-parse 'HEAD^{tree}')" = 04f67d33b8e475596a214f765c2cd3277e98bbbb
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Build Dashboard tests
+        run: dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release
+      - name: Install pinned Playwright browsers
+        shell: pwsh
+        run: '& ./tests/Memory.DashboardTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium firefox'
+      - name: Run full Dashboard test project
+        run: >-
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          --configuration Release --no-build
+          --logger 'trx;LogFileName=dashboard-v265.trx' --results-directory test-results
+      - name: Verify browser interruption, hard reload and upload cases
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/dashboard-v265.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) > 29, len(rows)
+          passed = [row.get('testName', '') for row in rows if row.get('outcome') == 'Passed']
+          assert any('Dashboard_upload_can_resume_after_the_upstream_commits_a_chunk_but_returns_malformed_json' in name for name in passed)
+          assert any('File_Upload_Should_Check_Identity_Before_Sending_Same_Origin_Chunks' in name for name in passed)
+          assert any('Project_Work_Item_Recovers_The_Exact_Receipt_After_A_Hard_Reload' in name for name in passed)
+          assert any('Dashboard_Restart_With_The_Same_Keys_Should_Recover_An_Open_Authenticated_Graph' in name for name in passed)
+          print(f'Dashboard tests: {len(passed)} passed out of {len(rows)} results')
+          PY
+      - name: Verify solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: dashboard-v265-linux
+          path: test-results/dashboard-v265.trx
+          if-no-files-found: error
+          retention-days: 3
