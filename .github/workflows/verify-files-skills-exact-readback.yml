@@ -1,0 +1,99 @@
+name: Verify exact Dashboard file and skill readback
+
+on:
+  push:
+    branches: [dev-verify-files-skills-exact-readback-20261207]
+
+permissions:
+  contents: read
+
+jobs:
+  solution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 3a3b782054ea56f98aaaa644e720cb5928529e9c
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm the exact source and test dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = 3a3b782054ea56f98aaaa644e720cb5928529e9c
+          test "$(git rev-parse 'HEAD^{tree}')" = 3570b78d203eedbd1e9dbbac1c69d4c38074d6b8
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Build and install supported test browsers
+        run: |
+          dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Verify exact-version state, publish readback, and browser behavior
+        run: |
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --no-build \
+            --filter 'FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~File_Download_Should|FullyQualifiedName~SkillPublicationPanelTests|FullyQualifiedName~Skills_Should_Publish' \
+            --logger trx --results-directory focused-results
+      - name: Run the full solution
+        run: dotnet test ContextHub.slnx -m:1 --logger trx --results-directory test-results
+      - name: Require regression execution and expected suite coverage
+        run: |
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+
+          suites_expected = {'Memory.ApiContractTests.dll', 'Memory.ChatGptGatewayTests.dll',
+                             'Memory.ComposeSmokeTests.dll', 'Memory.DashboardTests.dll',
+                             'Memory.IntegrationTests.dll', 'Memory.McpProtocolTests.dll', 'Memory.UnitTests.dll'}
+          required = (
+              'Refresh_keeps_exact_pinned_version_and_history_page_for_the_same_inventory',
+              'Inventory_scope_change_drops_the_historical_pin_even_when_the_same_file_is_listed',
+              'Overlapping_refreshes_keep_the_pending_exact_selection_and_discard_older_replies',
+              'Refresh_does_not_select_another_file_when_the_pinned_file_is_no_longer_visible',
+              'Accepted_publication_can_only_be_rechecked_until_the_exact_version_is_read',
+              'Publication_confirmation_does_not_report_a_waiver_when_observed_evidence_disagrees',
+              'A_late_verification_is_ignored_after_the_selected_version_or_account_changes',
+              'File_Download_Should_Save_The_Selected_Historical_Version_Using_The_Native_Form',
+              'Skills_Should_Publish_Ordinary_And_Explicitly_Reviewed_Drafts_And_Clear_Evidence_On_Selection',
+          )
+          allowed_skips = ('ComposeSmokeTests.', 'Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest',
+                           'MemoryEditRetainedAppCompatibilityTests.', 'MemoryManifestRollbackIntegrationTests.',
+                           'ProjectIdentityWorkerRollbackTests.', 'RetainedSkillTagAppTests.', 'SkillSandboxQueueTests.')
+          for folder in ('focused-results', 'test-results'):
+              outcomes = []
+              suites = set()
+              for path in Path(folder).glob('*.trx'):
+                  root = ET.parse(path)
+                  outcomes.extend(root.findall('.//{*}UnitTestResult'))
+                  suites.update(Path(row.get('codeBase', '').replace('\\', '/')).name
+                                for row in root.findall('.//{*}TestMethod'))
+              if not outcomes or (folder == 'test-results' and not suites_expected.issubset(suites)):
+                  raise SystemExit(f'{folder}: missing results or suites {sorted(suites_expected - suites)}')
+              for test in required:
+                  if not any(test in row.get('testName', '') and row.get('outcome') == 'Passed' for row in outcomes):
+                      raise SystemExit(f'{folder}: missing executed pass for {test}')
+              for row in outcomes:
+                  outcome, name = row.get('outcome'), row.get('testName', '')
+                  if outcome == 'Passed':
+                      continue
+                  if folder == 'focused-results' or outcome not in {'NotExecuted', 'Skipped'} or not any(token in name for token in allowed_skips):
+                      raise SystemExit(f'{folder}: unexpected {outcome}: {name}')
+              print(folder, Counter(row.get('outcome') for row in outcomes))
+          PY
+      - name: Verify solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: files-skills-exact-readback
+          path: |
+            focused-results/*.trx
+            test-results/*.trx
+          if-no-files-found: warn
+          retention-days: 3
