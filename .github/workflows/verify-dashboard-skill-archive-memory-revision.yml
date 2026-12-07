@@ -1,4 +1,4 @@
-name: Verify Dashboard Skill archive and Memory revision handling
+name: Verify Dashboard Skill archive, Memory revision and topology confirmation
 on:
   push:
     branches: [dev-verify-dashboard-skill-archive-memory-revision]
@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 54d102dd94908917f6ae51c0beb678bebb2a4cd1
+          ref: b3fa3a1acf0a69b2578ad1639b35552391efb755
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact source and Chromium
         run: |
-          test "$(git rev-parse HEAD)" = 54d102dd94908917f6ae51c0beb678bebb2a4cd1
-          test "$(git rev-parse 'HEAD^{tree}')" = f4f3a40ebeef90b207f5255e7ce4222a693fa13d
+          test "$(git rev-parse HEAD)" = b3fa3a1acf0a69b2578ad1639b35552391efb755
+          test "$(git rev-parse 'HEAD^{tree}')" = 25b74b850c1aae3ec0f17d6cfcffbd964bf4f977
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -29,12 +29,12 @@ jobs:
       - name: Verify Skill archive observation and Memory conflict recovery
         run: >-
           dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~SkillVersionChangePanelTests|FullyQualifiedName~SkillLifecycleClientTests|FullyQualifiedName~DashboardBrowserUiTests.Skill_Lifecycle_|FullyQualifiedName~MemoryEditDraftStateTests|FullyQualifiedName~DashboardBrowserUiTests.Memory_editor_|FullyQualifiedName~AccountExportIdentityTests'
+          --filter 'FullyQualifiedName~SkillVersionChangePanelTests|FullyQualifiedName~SkillLifecycleClientTests|FullyQualifiedName~DashboardBrowserUiTests.Skill_Lifecycle_|FullyQualifiedName~MemoryEditDraftStateTests|FullyQualifiedName~DashboardBrowserUiTests.Memory_editor_|FullyQualifiedName~AccountExportIdentityTests|FullyQualifiedName~TopologyImpactPreviewPanelTests|FullyQualifiedName~TopologyImpactClientTransportTests|FullyQualifiedName~DashboardTopologyCookieSessionTests|FullyQualifiedName~DashboardBrowserUiTests.Project_Topology_Disable_'
           --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
       - name: Verify affected HTTP contracts
         run: >-
           dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~MemoryEditingEndpointTests|FullyQualifiedName~MemoryRevisionReadEndpointTests|FullyQualifiedName~SkillsAndAgentExecutionReadEndpointTests'
+          --filter 'FullyQualifiedName~MemoryEditingEndpointTests|FullyQualifiedName~MemoryRevisionReadEndpointTests|FullyQualifiedName~SkillsAndAgentExecutionReadEndpointTests|FullyQualifiedName~TopologyImpactCoverageEndpointTests|FullyQualifiedName~TopologyImpactPreviewEndpointTests'
           --logger 'trx;LogFileName=api-contract.trx' --results-directory test-results
       - name: Verify required cases and full formatting
         run: |
@@ -51,6 +51,8 @@ jobs:
               'Stale_edit_keeps_the_draft_and_requires_explicit_adoption_of_a_fresh_version': 2,
               'Skill_Lifecycle_Should_Verify_Archive_And_The_Settled_Default': 2,
               'Memory_editor_preserves_a_conflicted_draft_until_review_and_removes_it_on_scope_change': 1,
+              'Only_the_rendered_confirmation_for_the_current_review_can_apply_the_exact_edge': 2,
+              'Project_Topology_Disable_': 3,
           }
           for name, expected in requirements.items():
               assert sum(name in row for row in dashboard) >= expected, name
@@ -62,7 +64,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: dashboard-skill-archive-memory-revision-linux
+          name: dashboard-skill-memory-topology-linux
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
