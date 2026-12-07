@@ -131,17 +131,24 @@ public sealed class ManagedFileLogicalDownloadHttpTests(ContainerTestEnvironment
             received.Position = 0;
             (await SHA256.HashDataAsync(received, ct)).Should().Equal(SHA256.HashData(oversizedBytes));
 
-            (await sessions.CountAsync(ct)).Should().Be(2);
-            var gatewaySession = await sessions.SingleAsync(session => session.Id == transfer.SessionId, ct);
-            gatewaySession.FileVersionId.Should().Be(oversized.VersionId);
-            gatewaySession.TenantId.Should().Be(owner.TenantId);
-            gatewaySession.OwnerUserId.Should().Be(owner.Id);
-            gatewaySession.UsedBytes.Should().Be(oversizedBytes.Length);
-            var gatewayReceipts = await receipts.Where(receipt => receipt.SessionId == transfer.SessionId).ToArrayAsync(ct);
-            gatewayReceipts.Should().HaveCount(2);
-            gatewayReceipts.Should().ContainSingle(receipt => receipt.RequestId == transferRequestId && receipt.BytesTransferred == 0);
-            gatewayReceipts.Should().ContainSingle(receipt => receipt.RequestId == $"{transferRequestId}-content" &&
-                receipt.BytesTransferred == oversizedBytes.Length);
+            await db.ExecuteInTransactionAsync(async transactionToken =>
+            {
+                // The client can finish the declared body before the range transaction commits accounting.
+                await db.AcquireTransactionLockAsync(ManagedTransferService.SessionLockKey(transfer.SessionId), transactionToken);
+                (await sessions.CountAsync(transactionToken)).Should().Be(2);
+                var gatewaySession = await sessions.SingleAsync(session => session.Id == transfer.SessionId, transactionToken);
+                gatewaySession.FileVersionId.Should().Be(oversized.VersionId);
+                gatewaySession.TenantId.Should().Be(owner.TenantId);
+                gatewaySession.OwnerUserId.Should().Be(owner.Id);
+                gatewaySession.Revision.Should().Be(transfer.Revision + 1);
+                gatewaySession.UsedBytes.Should().Be(oversizedBytes.Length);
+                var gatewayReceipts = await receipts.Where(receipt => receipt.SessionId == transfer.SessionId).ToArrayAsync(transactionToken);
+                gatewayReceipts.Should().HaveCount(2);
+                gatewayReceipts.Should().ContainSingle(receipt => receipt.RequestId == transferRequestId && receipt.BytesTransferred == 0);
+                gatewayReceipts.Should().ContainSingle(receipt => receipt.RequestId == $"{transferRequestId}-content" &&
+                    receipt.BytesTransferred == oversizedBytes.Length);
+                return true;
+            }, ct);
 
             output.WriteLine(FormattableString.Invariant(
                 $"Synthetic Kestrel MCP read: bytes={boundaryBytes.Length}, base64 bytes={inlineBlob.Blob.Length}, elapsed ms={inlineElapsed.TotalMilliseconds:F2}."));
