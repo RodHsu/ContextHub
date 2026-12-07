@@ -7,6 +7,46 @@ namespace Memory.DashboardTests;
 public sealed partial class DashboardBrowserUiTests
 {
     [Fact]
+    public async Task Project_Work_Item_Recovers_The_Exact_Receipt_After_A_Hard_Reload()
+    {
+        const string text = "Saved once before a hard reload";
+        const string storedKeys = "Object.keys(sessionStorage).filter(key => key.startsWith('contexthub:workitem-recovery:v1:'))";
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("project-work-item-hard-reload", 1366, 768));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, $"/project-work-items?checklistEditFixture=hard-reload&checklistRun={Guid.NewGuid():N}");
+        var add = page.GetByTestId("editor-checklist-add");
+        var recover = page.GetByTestId("editor-recover");
+        await add.ClickAsync();
+        await page.GetByTestId("editor-checklist-input").FillAsync(text);
+        await page.GetByTestId("editor-checklist-input").PressAsync("Tab");
+        await page.GetByTestId("editor-checklist-submit").ClickAsync();
+        await Expect(recover).ToBeEnabledAsync();
+
+        var recoveryInfo = page.GetByText("查看核對資訊", new() { Exact = true });
+        var receiptMetadata = page.GetByTestId("editor-unknown").Locator("dd");
+        await recoveryInfo.ClickAsync();
+        var original = await receiptMetadata.AllInnerTextsAsync();
+        original.Should().HaveCount(3).And.OnlyContain(value => !string.IsNullOrWhiteSpace(value));
+        var ciphertext = await page.EvaluateAsync<string>($"sessionStorage.getItem(({storedKeys})[0])");
+        ciphertext.Should().NotBeNullOrWhiteSpace().And.NotContain(text).And.NotContain(original[0]);
+        await page.ReloadAsync();
+        (await page.EvaluateAsync<string>("performance.getEntriesByType('navigation')[0].type")).Should().Be("reload");
+        await Expect(recover).ToBeEnabledAsync();
+        await Expect(add).ToBeDisabledAsync();
+        await recoveryInfo.ClickAsync();
+        (await receiptMetadata.AllInnerTextsAsync()).Should().Equal(original);
+        (await page.EvaluateAsync<string>($"sessionStorage.getItem(({storedKeys})[0])")).Should().Be(ciphertext);
+
+        await recover.ClickAsync();
+        await Expect(recover).ToHaveCountAsync(0);
+        await Expect(add).ToBeEnabledAsync();
+        await Expect(page.GetByTestId("editor-original-revision")).ToHaveTextAsync("原讀取版本：2");
+        await Expect(page.GetByText(text, new() { Exact = true })).ToHaveCountAsync(1);
+        (await page.EvaluateAsync<int>($"({storedKeys}).length")).Should().Be(0);
+    }
+
+    [Fact]
     public async Task Project_Work_Item_Recovers_The_Original_Receipt_After_Route_Navigation()
     {
         await _fixture.EnsureDashboardRunningAsync();
