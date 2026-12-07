@@ -122,7 +122,10 @@ internal sealed class SecretMetadataReadState(IContextHubApiClient api, Authenti
                 ? await api.GetEffectiveRightsAsync(project, requestedRights, "Secret", resource, owner, token)
                 : await api.GetEffectiveRightsAsync(project, requestedRights, "Secret", resource, token);
             if (!await ConfirmSelectionAccountAsync()) return;
-            if (!ProjectContext.Matches(rights.ProjectId, project)) throw new InvalidOperationException("Secret rights scope does not match its request.");
+            if (!ProjectContext.Matches(rights.ProjectId, project) ||
+                (account.Account is { } authenticatedAccount &&
+                    (!Guid.TryParse(rights.PrincipalId, out var principal) || principal != authenticatedAccount.UserId)))
+                throw new InvalidOperationException("Secret rights scope does not match its request.");
             var reveal = await ReadRequirementAsync(StepUpOperationClass.SecretReveal, "secret:reveal");
             if (!await ConfirmSelectionAccountAsync()) return;
             var revoke = await ReadRequirementAsync(StepUpOperationClass.CredentialRevoke, "secret:revoke");
