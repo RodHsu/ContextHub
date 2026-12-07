@@ -532,7 +532,10 @@ public sealed class WorkItemEditorPanelTests
                 nameof(IWorkItemEditingApi.RecoverWorkItemEditAsync) => Api.RecoverAsync((WorkItemEditRecoveryRequest)args[0]!, (CancellationToken)args[1]!),
                 _ => throw new NotSupportedException("This component test permits only its explicit edit API boundary.")
             };
-            _services = new ServiceCollection().AddLogging().AddSingleton(client).AddScoped<WorkItemEditRecoveryJournal>().BuildServiceProvider();
+            _services = new ServiceCollection().AddLogging().AddSingleton(client)
+                .AddScoped<WorkItemEditRecoveryJournal>()
+                .AddScoped<IWorkItemEditBrowserRecoveryStore, TestWorkItemEditBrowserRecoveryStore>()
+                .BuildServiceProvider();
             Renderer = new(_services, _services.GetRequiredService<ILoggerFactory>());
         }
         public ParameterView Parameters(string project = Project, Guid? id = null, string identity = Identity)
