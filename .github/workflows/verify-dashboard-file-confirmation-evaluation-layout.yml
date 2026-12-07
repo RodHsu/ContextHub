@@ -1,7 +1,7 @@
-name: Verify Dashboard file confirmation and Evaluation form
+name: Verify Evaluation project snapshots on Linux
 on:
   push:
-    branches: [dev-verify-dashboard-file-confirmation-evaluation-layout]
+    branches: [dev-verify-evaluation-project-snapshot-20261208]
 permissions:
   contents: read
 jobs:
@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9182df3549fa30a08439074b31f357545b1a99ed
+          ref: 092754e61ea18d0e5d2c89fd9cc177ee3862b612
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact source and Chromium
         run: |
-          test "$(git rev-parse HEAD)" = 9182df3549fa30a08439074b31f357545b1a99ed
-          test "$(git rev-parse 'HEAD^{tree}')" = 543f1af0c86aa93e94c61ff83021263004d77445
+          test "$(git rev-parse HEAD)" = 092754e61ea18d0e5d2c89fd9cc177ee3862b612
+          test "$(git rev-parse 'HEAD^{tree}')" = cca4ce1e85706a07b5f68f743ac2defe792d5b34
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -31,46 +31,51 @@ jobs:
       - name: Install pinned Playwright browsers
         shell: pwsh
         run: '& ./tests/Memory.DashboardTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium firefox'
-      - name: Verify affected Dashboard and real browser paths
+      - name: Verify Evaluation state and Chromium behavior
         run: >-
           dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release --no-build
-          --filter 'FullyQualifiedName~DashboardAuthenticationBrowserTests|FullyQualifiedName~Evaluation|FullyQualifiedName~CanonicalTagSplit|FullyQualifiedName~CanonicalTagMergePreview|FullyQualifiedName~MemoryEditDraftStateTests|FullyQualifiedName~Memory_editor_|FullyQualifiedName~AccountExportIdentityTests|FullyQualifiedName~RetentionMemoryDeepLinkTests|FullyQualifiedName~ManagedFileDelete|FullyQualifiedName~File_Deletion_|FullyQualifiedName~File_Upload_|FullyQualifiedName~UploadClient|FullyQualifiedName~File_Upload_Should_Recheck_An_Unconfirmed_Admission_With_The_Original_Request'
-          --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
-      - name: Verify affected HTTP contracts
+          --filter 'FullyQualifiedName~EvaluationResultScopeTests|FullyQualifiedName~DashboardBrowserUiTests.Evaluation_'
+          --logger 'trx;LogFileName=evaluation.trx' --results-directory test-results
+      - name: Verify the Evaluation outcomes
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/evaluation.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 17 and all(row.get('outcome') == 'Passed' for row in rows), len(rows)
+          names = [row.get('testName', '') for row in rows]
+          browser = [name for name in names if '.DashboardBrowserUiTests.Evaluation_' in name]
+          assert len(browser) == 5, browser
+          for expected in (
+              'Changing_the_refreshed_project_clears_the_old_snapshot_while_waiting_and_after_failure',
+              'Finishing_a_run_refreshes_its_submitted_project_even_if_the_create_draft_changed',
+              'A_failed_refresh_for_the_same_project_keeps_its_last_result_and_suite',
+              'A_completed_create_reports_its_project_without_replacing_a_new_draft',
+          ):
+              assert sum(expected in name for name in names) == 1, expected
+          assert sum('Returning_to_the_initial_project_ignores_the_superseded_project_refresh' in name for name in names) == 2
+          print(f'{len(rows)} passed, including {len(browser)} Chromium cases')
+          PY
+      - name: Verify Evaluation API regression contracts
         run: >-
           dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~MemoryEditingEndpointTests|FullyQualifiedName~MemoryRevisionReadEndpointTests|FullyQualifiedName~CanonicalTagSplit|FullyQualifiedName~ManagedFile'
-          --logger 'trx;LogFileName=api-contract.trx' --results-directory test-results
-      - name: Validate browser and contract outcomes
+          --filter 'FullyQualifiedName~ApiContractTests.Evaluation_'
+          --logger 'trx;LogFileName=evaluation-api.trx' --results-directory test-results
+      - name: Confirm Evaluation API cases executed
         run: |
-          python3 - <<'PYTHON'
+          python3 - <<'PY'
           from xml.etree import ElementTree as ET
-          def passed(path):
-              rows = ET.parse(path).findall('.//{*}UnitTestResult')
-              assert rows and all(row.get('outcome') == 'Passed' for row in rows)
-              return [row.get('testName', '') for row in rows]
-          dashboard = passed('test-results/dashboard.trx')
-          api = passed('test-results/api-contract.trx')
-          required = {
-              'Login_Post_Should_Enter_Interactive_Graph_Without_Aborting_A_Login_Circuit': 2,
-              'Interactive_memory_editor_binds_review_apply_and_exact_recovery_without_ambient_http_context': 2,
-              'Evaluation_Create_Suite_Form_Should_Adapt_Without_Horizontal_Overflow': 3,
-              'Canonical_Tag_Split_Should_Require_Separate_Confirmation_And_Recover_The_Exact_Receipt': 1,
-              'Only_the_open_confirmation_can_submit_its_deletion_reason': 1,
-              'Only_the_retry_action_can_replay_the_original_deletion_after_an_unknown_outcome': 1,
-              'File_Upload_Should_Recheck_An_Unconfirmed_Admission_With_The_Original_Request': 3,
-          }
-          for test, count in required.items():
-              assert sum(test in name for name in dashboard) >= count, test
-          assert any('appendVersion: True' in name and 'File_Upload_Should_Recheck' in name for name in dashboard)
-          print(f'Dashboard {len(dashboard)}, API contracts {len(api)}')
-          PYTHON
+          rows = ET.parse('test-results/evaluation-api.trx').findall('.//{*}UnitTestResult')
+          expected = ('Evaluation_Create_Suite_Should_Return_Validation_Error_When_Query_Is_Blank',
+                      'Evaluation_Run_Should_Return_Validation_Error_When_Suite_Contains_Empty_Query')
+          assert len(rows) == len(expected) and all(row.get('outcome') == 'Passed' for row in rows)
+          assert all(sum(name in row.get('testName', '') for row in rows) == 1 for name in expected)
+          PY
       - name: Verify solution formatting
         run: dotnet format ContextHub.slnx --verify-no-changes
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: dashboard-file-confirmation-evaluation-linux
+          name: evaluation-project-snapshot-linux
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
