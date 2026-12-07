@@ -191,6 +191,7 @@
     private SkillMetadataGovernanceReviewResult? _governance;
     private SkillVersionDiffResult? _versionDiff;
     private CancellationTokenSource? _versionDiffRequest;
+    private CancellationTokenSource? _exportRequest;
     private string _versionDiffError = string.Empty;
     private Guid? _selectedSkillId;
     private Guid? _publishVersionId;
@@ -245,6 +246,7 @@
         ClosePublish();
         ClearIndexSwitch();
         ClearVersionDiff();
+        ClearExport();
         _indexReadGeneration++;
         _error = _notice = string.Empty;
         _canonicalTagsRefreshGeneration++;
@@ -354,7 +356,7 @@
         ClosePublish();
         CloseVersionChange();
         ClearIndexSwitch();
-        _exportJson = string.Empty;
+        ClearExport();
         ClearVersionDiff();
         return LoadSourceObservationsAsync(id);
     }
@@ -492,6 +494,7 @@
         CloseVersionChange();
         ClearIndexSwitch();
         ClearVersionDiff();
+        ClearExport();
         ClearSourceObservations();
         _skills = [];
         _selectedSkillId = null;
@@ -500,7 +503,7 @@
         _generations = [];
         _resolutions = [];
         _governance = null;
-        _error = _notice = _exportJson = string.Empty;
+        _error = _notice = string.Empty;
         _bindingScope = SkillBindingScope.Project;
         _bindingMode = SkillBindingMode.Recommended;
         _bindingScopeValue = "ContextHub";
@@ -524,6 +527,7 @@
         CancelPageLoad();
         ClearIndexSwitch();
         ClearVersionDiff();
+        ClearExport();
         CancelImportRegistryRead();
     }
 
@@ -621,16 +625,53 @@
         if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadAsync();
     });
 
-    private Task ExportAsync(Guid versionId) => RunAsync(async (identity, accountVersion) =>
+    private async Task ExportAsync(Guid versionId)
     {
-        _exportJson = string.Empty;
-        var account = await DashboardExportAccount.RequireAsync(AuthenticationState);
-        if (identity.Account != account || !await ConfirmRegistryAccountAsync(identity, accountVersion)) return;
-        var bundle = await ApiClient.ExportSkillVersionAsync(versionId, account, CancellationToken.None);
-        if (await ConfirmRegistryAccountAsync(identity, accountVersion) &&
-            SelectedSkill?.Versions.Any(version => version.Id == versionId) == true)
+        if (_disposed || _registryAccount is not { } identity || SelectedSkill is not { } skill ||
+            !skill.Versions.Any(version => version.Id == versionId)) return;
+
+        var accountVersion = _accountVersion;
+        ClearExport();
+        using var request = new CancellationTokenSource();
+        _exportRequest = request;
+        _error = _notice = string.Empty;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(AuthenticationState);
+            if (identity.Account != account || !await ConfirmRegistryAccountAsync(identity, accountVersion) ||
+                !IsCurrentExport(skill.Id, versionId, request)) return;
+
+            var bundle = await ApiClient.ExportSkillVersionAsync(versionId, account, request.Token);
+            if (!await ConfirmRegistryAccountAsync(identity, accountVersion) ||
+                !IsCurrentExport(skill.Id, versionId, request)) return;
+
             _exportJson = JsonSerializer.Serialize(bundle, new JsonSerializerOptions { WriteIndented = true });
-    });
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (IsCurrentExport(skill.Id, versionId, request) && await ConfirmRegistryAccountAsync(identity, accountVersion) &&
+                IsCurrentExport(skill.Id, versionId, request))
+                _error = ex.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_exportRequest, request)) _exportRequest = null;
+        }
+    }
+
+    private bool IsCurrentExport(Guid skillId, Guid versionId, CancellationTokenSource request)
+        => !_disposed && !request.IsCancellationRequested && ReferenceEquals(_exportRequest, request) &&
+            SelectedSkill is { } selected && selected.Id == skillId && selected.Versions.Any(version => version.Id == versionId);
+
+    private void ClearExport()
+    {
+        var request = _exportRequest;
+        _exportRequest = null;
+        request?.Cancel();
+        _exportJson = string.Empty;
+    }
+
     private async Task CompareWithPreviousAsync(Guid skillId, Guid previousVersionId, Guid versionId)
     {
         if (_disposed || _loading || skillId != _selectedSkillId || _registryAccount is not { } account) return;
