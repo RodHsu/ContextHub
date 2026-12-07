@@ -92,6 +92,39 @@ public sealed class SecretManagementReadTests
         f.Version.SecretId = Guid.NewGuid();
         var missing = await f.Service.ReadExpiryAsync("ContextHub", f.Secret.Id, default);
         missing!.CurrentVersion.Should().BeNull(); missing.ExpiresAt.Should().BeNull(); missing.VersionState.Should().BeNull();
+        f.Secret.CurrentVersionId = null;
+        (await f.Service.ReadExpiryAsync("ContextHub", f.Secret.Id, default)).Should()
+            .Be(new SecretManagementExpiry(f.Secret.Id, 7, null, null, null));
+        f.Proxy.Saves.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Expiry_rejects_the_authorized_pin_after_concurrent_rotation_and_readback_uses_the_new_version()
+    {
+        var f = new Fixture();
+        f.Version.State = SecretVersionState.Active;
+        var next = new SecretVersion
+        {
+            SecretId = f.Secret.Id,
+            VersionNumber = 4,
+            State = SecretVersionState.Active,
+            ExpiresAt = DateTimeOffset.UnixEpoch.AddDays(2)
+        };
+        f.Foundation.BeforeEvaluation = () =>
+        {
+            f.Foundation.BeforeEvaluation = null;
+            f.Version.State = SecretVersionState.Retired;
+            f.Versions.Add(next);
+            f.Secret.CurrentVersionId = next.Id;
+            f.Secret.Revision++;
+        };
+
+        (await f.Service.ReadExpiryAsync("ContextHub", f.Secret.Id, default)).Should().BeNull();
+        var expiry = await f.Service.ReadExpiryAsync("ContextHub", f.Secret.Id, default);
+        expiry.Should().Be(new SecretManagementExpiry(f.Secret.Id, 8, 4, SecretVersionState.Active, next.ExpiresAt));
+        AssertSafe(JsonSerializer.Serialize(expiry));
+        f.Versions.Should().HaveCount(2);
+        f.Version.State.Should().Be(SecretVersionState.Retired);
         f.Proxy.Saves.Should().Be(0);
     }
 
@@ -210,11 +243,14 @@ public sealed class SecretManagementReadTests
     }
     private sealed class Foundation : IPlatformFoundationStore
     {
+        public Action? BeforeEvaluation { get; set; }
         public HashSet<string> DeniedRights { get; } = [];
         public List<(string, string, string)> Requests { get; } = [];
         public Task<EffectiveRightsResult> EvaluateAsync(string projectId, string principalId, IReadOnlyList<string> rights, string? resourceType, string? resourceId, CancellationToken ct)
         {
-            ct.ThrowIfCancellationRequested(); Requests.Add((projectId, rights.Single(), resourceId!));
+            ct.ThrowIfCancellationRequested();
+            BeforeEvaluation?.Invoke();
+            Requests.Add((projectId, rights.Single(), resourceId!));
             return Task.FromResult(new EffectiveRightsResult(projectId, principalId, new(1, 1, 1, 1), [new(rights.Single(), !DeniedRights.Contains(rights.Single()), "Resource", [], "synthetic")]));
         }
         public Task<AuthorizationTopologyEdge> UpsertTopologyEdgeAsync(TopologyEdgeUpsertRequest request, CancellationToken ct) => throw new NotSupportedException();
