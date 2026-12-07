@@ -69,9 +69,9 @@
 
         @foreach (var recovery in VisibleDeleteRecoveries.Where(entry => !IsCurrentDeleteSource(entry.Source)))
         {
-            var selectionEpoch = _deleteSelectionEpoch;
+            var selectionEpoch = _selectionEpoch;
             <ManagedFileDeletePanel @key="(recovery, selectionEpoch)" Source="recovery.Source" RecoveryOnly="true"
-                                    IsCurrentSource="@(() => selectionEpoch == _deleteSelectionEpoch && IsVisibleDeleteRecovery(recovery))"
+                                    IsCurrentSource="@(() => selectionEpoch == _selectionEpoch && IsVisibleDeleteRecovery(recovery))"
                                     FindRecovery="@(account => FindDeleteRecovery(account, recovery.Source))"
                                     UpdateRecovery="@((account, request, retain) => UpdateDeleteRecovery(account, recovery.Source, request, retain))"
                                     OnConfirmed="@(receipt => PublishDeleteResultAsync(recovery.Source, receipt, recovery.Epoch, selectionEpoch))" />
@@ -216,6 +216,8 @@
                             }
                             else
                             {
+                                var historySelection = new FileHistorySelection(_selected, _selectionEpoch, _state.Versions,
+                                    _state.VersionsOffset, _state.RequestedVersionId);
                                 <section class="file-version-panel" aria-label="版本 metadata 與歷史">
                                     <div class="subpanel-title">版本 metadata（唯讀）</div>
                                     <p>最新版本：v@(_selected.VersionNumber) · @_selected.FileVersionId</p>
@@ -232,20 +234,23 @@
                                     {
                                         <p role="status">此固定版本目前不可讀或服務尚未提供；不以最新版本代替。</p>
                                     }
-                                    <button class="ghost-button" @onclick="LatestVersionAsync" disabled="@(!_state.PinnedVersion)">檢視最新版本</button>
-                                    @if (_state.Versions is { } history)
+                                    <button class="ghost-button" @onclick="() => SelectHistoryAsync(historySelection, null, historySelection.Offset)"
+                                            disabled="@(!historySelection.Pin.HasValue)">檢視最新版本</button>
+                                    @if (historySelection.Page is { } history)
                                     {
                                         <div class="file-history-list" aria-label="本頁可見版本">
                                             @foreach (var version in history.Items)
                                             {
-                                                <button class="ghost-button" @onclick="@(() => SelectVersionAsync(version.FileVersionId))" @key="version.FileVersionId">檢視 v@(version.VersionNumber) · @version.FileVersionId · @version.Lifecycle</button>
+                                                <button class="ghost-button" @onclick="() => SelectHistoryAsync(historySelection, version.FileVersionId, historySelection.Offset)" @key="version.FileVersionId">檢視 v@(version.VersionNumber) · @version.FileVersionId · @version.Lifecycle</button>
                                             }
                                             @if (history.Items.Count == 0) { <p>本頁沒有可見版本。</p> }
                                         </div>
                                         <nav class="file-pagination" aria-label="版本歷史分頁">
-                                            <button class="ghost-button" @onclick="PreviousVersionsAsync" disabled="@(_state.VersionsOffset == 0)">上一頁版本</button>
+                                            <button class="ghost-button" disabled="@(historySelection.Offset == 0)"
+                                                    @onclick="() => SelectHistoryAsync(historySelection, historySelection.Pin, Math.Max(0, historySelection.Offset - FileMetadataReadState.PageSize))">上一頁版本</button>
                                             <span>本頁起點 @_state.VersionsOffset；本頁可見 @history.Items.Count 筆</span>
-                                            <button class="ghost-button" @onclick="NextVersionsAsync" disabled="@(!history.HasMore)">下一頁版本</button>
+                                            <button class="ghost-button" disabled="@(!history.HasMore)"
+                                                    @onclick="() => SelectHistoryAsync(historySelection, historySelection.Pin, historySelection.Offset + FileMetadataReadState.PageSize)">下一頁版本</button>
                                         </nav>
                                     }
                                     else
@@ -473,10 +478,12 @@
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId, Guid VersionId, long Revision), ConfirmManagedFileReuseRequest> _reuseRecovery = [];
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId), ManagedFileCanonicalTagAssignmentRequest> _tagAssignmentRecovery = [];
     private sealed record FileDeleteRecovery(ManagedFileInventoryResult Source, FileDeleteRequest Request, int Epoch);
+    private sealed record FileHistorySelection(ManagedFileInventoryResult File, int Epoch, ManagedFileMetadataPage? Page,
+        int Offset, Guid? Pin);
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId, Guid VersionId, long Revision), FileDeleteRecovery> _deleteRecovery = [];
     private readonly HashSet<Guid> _deleteBlockedFileIds = [];
     private int _tagAssignmentEpoch;
-    private int _deleteSelectionEpoch;
+    private int _selectionEpoch;
     private CancellationTokenSource? _deleteRefresh;
     private string? _deleteStatus;
     private string? _deleteStatusFileName;
@@ -576,7 +583,7 @@
         {
             _tagAssignmentEpoch++;
             var epoch = _tagAssignmentEpoch;
-            _deleteSelectionEpoch++;
+            _selectionEpoch++;
             _deleteRefresh?.Cancel();
             ClearDeleteStatus();
             _fileNameSearch = _searchText = _contentPurpose = string.Empty;
@@ -599,7 +606,7 @@
         _contentPurpose = string.Empty;
         if (!ProjectContext.Matches(projectId, _projectId))
         {
-            _deleteSelectionEpoch++;
+            _selectionEpoch++;
             _deleteRefresh?.Cancel();
             ClearDeleteStatus();
         }
@@ -685,12 +692,11 @@
             ? _state.SearchAsync(_projectId, name, Authentication, offset, refreshDlpSummary, cancellationToken)
             : _state.LoadAsync(_projectId, offset, refreshDlpSummary, cancellationToken);
     private Task SelectAsync(ManagedFileInventoryResult file) => SelectDetailAsync(file);
-    private Task SelectVersionAsync(Guid versionId) => SelectDetailAsync(_selected, versionId, _state.VersionsOffset);
 
     private async Task SelectDetailAsync(ManagedFileInventoryResult? file, Guid? versionId = null, int versionsOffset = 0)
     {
         _contentPurpose = string.Empty;
-        _deleteSelectionEpoch++;
+        _selectionEpoch++;
         _deleteRefresh?.Cancel();
         _fileSelectionAccountEpoch = -1;
         if (file is null) return;
@@ -702,9 +708,12 @@
 
     private Task ReadContentMetadataAsync() => _state.ReadContentMetadataAsync(_contentPurpose, Authentication);
     private Task ReadAuditAsync() => _state.ReadAuditAsync(Authentication);
-    private Task LatestVersionAsync() => SelectDetailAsync(_selected, versionsOffset: _state.VersionsOffset);
-    private Task PreviousVersionsAsync() => SelectDetailAsync(_selected, _state.RequestedVersionId, Math.Max(0, _state.VersionsOffset - FileMetadataReadState.PageSize));
-    private Task NextVersionsAsync() => SelectDetailAsync(_selected, _state.RequestedVersionId, _state.VersionsOffset + FileMetadataReadState.PageSize);
+
+    private Task SelectHistoryAsync(FileHistorySelection selection, Guid? versionId, int offset)
+        => !_cts.IsCancellationRequested && selection.Epoch == _selectionEpoch && !_state.SelectionLoading &&
+           _loadError is null && _state.SelectionError is null && !_state.DetailUnavailable &&
+           ReferenceEquals(selection.File, _selected) && ReferenceEquals(selection.Page, _state.Versions)
+            ? SelectDetailAsync(selection.File, versionId, offset) : Task.CompletedTask;
 
     private Task WithFreshPurpose(Func<Task> read) { _contentPurpose = string.Empty; return read(); }
 
@@ -752,8 +761,8 @@
         int? recoveryEpoch = null, int? recoverySelectionEpoch = null)
     {
         var epoch = recoveryEpoch ?? _tagAssignmentEpoch;
-        var selectionEpoch = recoverySelectionEpoch ?? _deleteSelectionEpoch;
-        bool IsCurrent() => !_cts.IsCancellationRequested && epoch == _tagAssignmentEpoch && selectionEpoch == _deleteSelectionEpoch &&
+        var selectionEpoch = recoverySelectionEpoch ?? _selectionEpoch;
+        bool IsCurrent() => !_cts.IsCancellationRequested && epoch == _tagAssignmentEpoch && selectionEpoch == _selectionEpoch &&
             ProjectContext.Matches(source.ProjectId, _projectId) && (recoveryEpoch.HasValue || IsCurrentDeleteSource(source));
 
         var (account, request, result) = receipt;
