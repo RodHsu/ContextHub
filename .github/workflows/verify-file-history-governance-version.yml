@@ -1,7 +1,7 @@
-name: Verify Files metadata purpose binding
+name: Verify Memory conflict comparison adoption
 on:
   push:
-    branches: [dev-verify-files-metadata-purpose-binding-20261208]
+    branches: [dev-verify-memory-stale-comparison-adopt-20261208]
 permissions:
   contents: read
 jobs:
@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 1b31adec6acb72f440c8be0f6d376179d633876d
+          ref: 86ab9f3603551cbb9dcc04bbde094e8b78588f4a
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact source and browser runtime
         run: |
-          test "$(git rev-parse HEAD)" = 1b31adec6acb72f440c8be0f6d376179d633876d
-          test "$(git rev-parse 'HEAD^{tree}')" = 7db43fbefc14c6c93b303dd30d14adfecd9afbd4
+          test "$(git rev-parse HEAD)" = 86ab9f3603551cbb9dcc04bbde094e8b78588f4a
+          test "$(git rev-parse 'HEAD^{tree}')" = 1a6d6a2f18c5f0d9f6ce38fdefff52cbafeddc81
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -29,7 +29,7 @@ jobs:
       - name: Verify affected Dashboard components and HTTP transport
         run: >-
           dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~DashboardBrowserUiTests.File_'
+          --filter 'FullyQualifiedName~MemoryEditDraftStateTests|FullyQualifiedName~DashboardBrowserUiTests.Memory_editor|FullyQualifiedName~WorkItemEditorPanelTests'
           --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
       - name: Confirm no cases skipped and verify full formatting
         run: |
@@ -41,7 +41,7 @@ jobs:
               return [r.get('testName', '') for r in rows]
           dashboard = passed('test-results/dashboard.trx')
           required = {
-              'Changing_disclosure_purpose_invalidates_pending_or_displayed_metadata': 2,
+              'Interactive_memory_editor_ignores_adoption_of_a_replaced_comparison': 1,
           }
           for name, count in required.items():
               assert sum(name in row for row in dashboard) >= count, name
@@ -51,7 +51,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: files-metadata-purpose-binding-linux
+          name: memory-stale-comparison-adopt-linux
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
