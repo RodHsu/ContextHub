@@ -181,34 +181,50 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
     }
 
     [Fact]
-    public async Task Dashboard_Restart_With_The_Same_Keys_Should_Keep_The_Existing_Browser_Authenticated()
+    public async Task Dashboard_Restart_With_The_Same_Keys_Should_Recover_An_Open_Authenticated_Graph()
     {
         await fixture.EnsureDashboardRunningAsync();
         await using var context = await fixture.CreateContextAsync(new("graph-authenticated-restart", 1366, 768));
         var loginPosts = 0;
+        var loginNavigations = 0;
         context.Request += (_, request) =>
         {
-            if (request.Method == "POST" && new Uri(request.Url).AbsolutePath == "/account/login")
+            var path = new Uri(request.Url).AbsolutePath;
+            if (request.Method == "POST" && path == "/account/login")
                 Interlocked.Increment(ref loginPosts);
+            if (request.IsNavigationRequest && path == "/login")
+                Interlocked.Increment(ref loginNavigations);
         };
         var page = await context.NewPageAsync();
+        var initialSocket = new TaskCompletionSource<IWebSocket>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var initialSocketClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        page.WebSocket += (_, socket) =>
+        {
+            if (IsBlazorTransport(socket.Url) && initialSocket.TrySetResult(socket))
+                socket.Close += (_, _) => initialSocketClosed.TrySetResult();
+        };
         await OpenGraphThroughLoginAsync(page);
+        await initialSocket.Task.WaitAsync(TimeSpan.FromSeconds(15));
         var originalCookie = await ReadDashboardCookieAsync();
         await AssertSessionAcceptedAsync();
-        await page.CloseAsync();
+        var originalDocument = await page.EvaluateAsync<double>("performance.timeOrigin");
 
-        await fixture.RestartOwnedDashboardAsync();
+        await page.RunAndWaitForResponseAsync(fixture.RestartOwnedDashboardAsync,
+            response => response.Status == 200 && response.Request.IsNavigationRequest &&
+                response.Request.ResourceType == "document" && new Uri(response.Url).AbsolutePath == "/graph",
+            new() { Timeout = 45_000 });
 
+        await initialSocketClosed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await page.WaitForFunctionAsync("original => performance.timeOrigin > original", originalDocument);
+        await WaitForInteractiveShellAsync(page);
         var retainedCookie = await ReadDashboardCookieAsync();
         string.Equals(retainedCookie, originalCookie, StringComparison.Ordinal).Should().BeTrue("the browser kept the original cookie");
         await AssertSessionAcceptedAsync();
-        var reopened = await context.NewPageAsync();
-        await reopened.GotoAsync(new Uri(fixture.BaseUri, "/graph").ToString());
-        await WaitForInteractiveShellAsync(reopened);
-        new Uri(reopened.Url).AbsolutePath.Should().Be("/graph");
-        await reopened.GetByRole(AriaRole.Button, new() { Name = "全螢幕", Exact = true }).ClickAsync();
-        await Expect(reopened.GetByRole(AriaRole.Button, new() { Name = "收合圖表", Exact = true })).ToBeVisibleAsync();
+        new Uri(page.Url).AbsolutePath.Should().Be("/graph");
+        await page.GetByRole(AriaRole.Button, new() { Name = "全螢幕", Exact = true }).ClickAsync();
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = "收合圖表", Exact = true })).ToBeVisibleAsync();
         Volatile.Read(ref loginPosts).Should().Be(1);
+        Volatile.Read(ref loginNavigations).Should().Be(1);
 
         async Task<string> ReadDashboardCookieAsync()
         {
