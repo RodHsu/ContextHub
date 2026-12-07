@@ -16,13 +16,14 @@
     }
     @if (_pending is { } pending && _receipt is null)
     {
+        var retry = _uncertain;
         <p>準備在 @pending.ProjectId 建立「@pending.FileName」，用途為「@pending.Purpose」。</p>
-        <button type="button" class="primary-button" @onclick="ConfirmAsync" disabled="@_busy">
-            @(_uncertain ? "重試同一筆確認" : "確認建立檔案")
+        <button type="button" class="primary-button" @onclick="() => ConfirmAsync(pending, retry)" disabled="@_busy">
+            @(retry ? "重試同一筆確認" : "確認建立檔案")
         </button>
-        @if (!_uncertain)
+        @if (!retry)
         {
-            <button type="button" class="ghost-button" @onclick="EditDetails" disabled="@_busy">修改內容</button>
+            <button type="button" class="ghost-button" @onclick="() => EditDetails(pending)" disabled="@_busy">修改內容</button>
         }
     }
     <div role="status">@Status</div>
@@ -40,6 +41,7 @@
     private string _purpose = string.Empty;
     private string? _error;
     private bool _busy;
+    private bool _disposed;
     private bool _uncertain;
     private DashboardExportAccount? _account;
     private ConfirmManagedFileReuseRequest? _pending;
@@ -70,7 +72,7 @@
 
     private async Task PrepareAsync()
     {
-        if (_account is not { } account || _busy || _pending is not null || _receipt is not null) return;
+        if (_disposed || _account is not { } account || _busy || _pending is not null || _receipt is not null) return;
         _error = null;
         var fileName = _fileName.Trim();
         var purpose = _purpose.Trim();
@@ -102,9 +104,10 @@
         finally { _busy = false; }
     }
 
-    private async Task ConfirmAsync()
+    private async Task ConfirmAsync(ConfirmManagedFileReuseRequest request, bool retry)
     {
-        if (_account is not { } account || _busy || _pending is not { } request || _receipt is not null) return;
+        if (_disposed || _account is not { } account || _busy || _receipt is not null ||
+            !ReferenceEquals(_pending, request) || _uncertain != retry) return;
         _error = null;
         _busy = true;
         var token = _lifetime.Token;
@@ -122,7 +125,7 @@
             UpdateRecovery?.Invoke(account, request, false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (HttpRequestException exception) when (!_uncertain && exception.StatusCode is (HttpStatusCode.BadRequest
+        catch (HttpRequestException exception) when (!retry && exception.StatusCode is (HttpStatusCode.BadRequest
             or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Conflict))
         {
             if (token.IsCancellationRequested) return;
@@ -139,9 +142,9 @@
         finally { _busy = false; }
     }
 
-    private void EditDetails()
+    private void EditDetails(ConfirmManagedFileReuseRequest request)
     {
-        if (!_busy && !_uncertain) _pending = null;
+        if (!_disposed && !_busy && !_uncertain && ReferenceEquals(_pending, request)) _pending = null;
     }
 
     private async Task<bool> AccountIsCurrentAsync(DashboardExportAccount account, CancellationToken token)
@@ -163,6 +166,8 @@
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         _lifetime.Cancel();
         _lifetime.Dispose();
     }

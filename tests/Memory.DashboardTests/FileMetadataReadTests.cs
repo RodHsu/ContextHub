@@ -24,8 +24,10 @@ namespace Memory.DashboardTests;
 
 public sealed class FileMetadataReadTests
 {
-    [Fact]
-    public async Task Reuse_panel_requires_confirmation_and_retries_the_same_request_after_an_uncertain_response()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reuse_panel_only_acts_on_the_current_rendered_confirmation_or_exact_retry(bool replacePreparedRequest)
     {
         var file = File();
         List<ConfirmManagedFileReuseRequest> writes = [];
@@ -36,6 +38,7 @@ public sealed class FileMetadataReadTests
         var expectedAccount = await DashboardExportAccount.RequireAsync(authentication);
         var digest = new string('a', 64);
         var receipt = new ManagedFileReuseReceipt(Guid.NewGuid(), Guid.NewGuid(), file.FileId, file.FileVersionId, DateTimeOffset.UtcNow, true);
+        var sourceReads = 0;
         var api = Api((method, args) => method switch
         {
             nameof(IContextHubApiClient.ReadFileReuseSourceAsync) => Read(args),
@@ -49,16 +52,38 @@ public sealed class FileMetadataReadTests
             await renderer.MountAsync<ManagedFileReusePanel>(Parameters(file));
             await Click("核對來源版本");
             renderer.Elements().Single(x => Equals(x.Attribute("role"), "alert")).Text.Should().Contain("請填寫有效");
-            await Fill(0, " separate.txt ");
-            await Fill(1, " new purpose ");
-            await Click("核對來源版本");
+            if (replacePreparedRequest)
+            {
+                await Fill(0, "abandoned.txt");
+                await Fill(1, "abandoned purpose");
+                await Click("核對來源版本");
+                var abandonedConfirm = Button("確認建立檔案");
+                var abandonedEdit = Button("修改內容");
+                await Click("修改內容");
+                await Fill(0, " separate.txt ");
+                await Fill(1, " new purpose ");
+                await Click("核對來源版本");
+
+                await AssertInert(abandonedConfirm);
+                await AssertInert(abandonedEdit);
+            }
+            else
+            {
+                await Fill(0, " separate.txt ");
+                await Fill(1, " new purpose ");
+                await Click("核對來源版本");
+            }
             writes.Should().BeEmpty();
+            var initial = Button("確認建立檔案");
             await Click("確認建立檔案");
             renderer.Elements().Single(x => Equals(x.Attribute("role"), "alert")).Text.Should().Contain("尚未取得建立回執");
             renderer.Elements().Should().NotContain(x => x.Text.Trim() == "修改內容");
             recovery.Should().Be(writes.Single());
+            await AssertInert(initial);
 
+            var retiredRetry = Button("重試同一筆確認");
             await renderer.RemoveAsync();
+            await AssertInert(retiredRetry);
             await renderer.MountAsync<ManagedFileReusePanel>(Parameters(file with { FileVersionId = Guid.NewGuid() }));
             renderer.Elements().Should().NotContain(x => x.Text.Trim() == "重試同一筆確認");
             await renderer.RemoveAsync();
@@ -85,8 +110,27 @@ public sealed class FileMetadataReadTests
         }
         finally { await renderer.DisposeRendererAsync(); }
 
-        Task Click(string text) => renderer.DispatchAsync(renderer.Elements().Single(x => x.Tag == "button" && x.Text.Trim() == text),
-            "onclick", new MouseEventArgs());
+        WorkItemEditorElement Button(string text)
+            => renderer.Elements().Single(x => x.Tag == "button" && x.Text.Trim() == text);
+
+        Task Click(string text) => renderer.DispatchAsync(Button(text), "onclick", new MouseEventArgs());
+
+        async Task AssertInert(WorkItemEditorElement element)
+        {
+            var previousAuthReads = authentication.Reads;
+            var previousSourceReads = sourceReads;
+            var previousWrites = writes.Count;
+            await renderer.Dispatcher.InvokeAsync(() => element.Attribute("onclick") switch
+            {
+                EventCallback<MouseEventArgs> typed => typed.InvokeAsync(new MouseEventArgs()),
+                EventCallback callback => callback.InvokeAsync(new MouseEventArgs()),
+                MulticastDelegate callback => new EventCallbackWorkItem(callback).InvokeAsync(new MouseEventArgs()),
+                _ => throw new InvalidOperationException("Expected a captured rendered callback.")
+            });
+            authentication.Reads.Should().Be(previousAuthReads);
+            sourceReads.Should().Be(previousSourceReads);
+            writes.Should().HaveCount(previousWrites);
+        }
 
         Task Fill(int index, string value) => renderer.DispatchAsync(renderer.Elements().Where(x => x.Tag == "input").ElementAt(index),
             "oninput", new ChangeEventArgs { Value = value });
@@ -106,7 +150,9 @@ public sealed class FileMetadataReadTests
 
         Task<ManagedFileContentMetadata?> Read(object?[] args)
         {
-            args.Take(4).Should().Equal(file.ProjectId, file.FileId, file.FileVersionId, "new purpose");
+            var purpose = replacePreparedRequest && sourceReads == 0 ? "abandoned purpose" : "new purpose";
+            sourceReads++;
+            args.Take(4).Should().Equal(file.ProjectId, file.FileId, file.FileVersionId, purpose);
             args[4].Should().Be(expectedAccount);
             return Task.FromResult<ManagedFileContentMetadata?>(new(file.FileId, file.FileVersionId, 123, digest));
         }
@@ -2164,6 +2210,7 @@ public sealed class FileMetadataReadTests
         private readonly Guid _tenantId = Guid.NewGuid();
         public Guid UserId { get; set; } = Guid.NewGuid();
         public Guid SessionId { get; set; } = Guid.NewGuid();
+        public int Reads { get; private set; }
 
         public void SwitchAccount()
         {
@@ -2172,8 +2219,12 @@ public sealed class FileMetadataReadTests
             NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
         }
 
-        public override Task<AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(new AuthenticationState(
-            new ClaimsPrincipal(new ClaimsIdentity([new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", UserId.ToString("D")), new(DashboardExportAccount.SessionIdClaim, SessionId.ToString("D"))], "Test"))));
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+        {
+            Reads++;
+            return Task.FromResult(new AuthenticationState(
+                new ClaimsPrincipal(new ClaimsIdentity([new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", UserId.ToString("D")), new(DashboardExportAccount.SessionIdClaim, SessionId.ToString("D"))], "Test"))));
+        }
     }
 
     private sealed class NamedFileOwnerAuthenticationState : AuthenticationStateProvider
