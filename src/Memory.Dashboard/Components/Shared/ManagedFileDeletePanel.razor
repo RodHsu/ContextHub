@@ -12,22 +12,22 @@
 
     @if (_account is not null && !_confirmed)
     {
-        @if (_uncertain && _pending is not null)
+        @if (_uncertain && _pending is { } pending)
         {
-            <button type="button" class="ghost-button" @onclick="SubmitAsync" disabled="@_busy">重試同一筆刪除</button>
+            <button type="button" class="ghost-button" @onclick="() => RetryAsync(pending)" disabled="@_busy">重試同一筆刪除</button>
         }
-        else if (!RecoveryOnly && _showForm)
+        else if (!RecoveryOnly && _confirmation is { } confirmation)
         {
             <p>此操作會邏輯刪除「@Source.FileName」及其所有版本。</p>
             <form method="post" aria-labelledby="managed-file-delete-title"
-                  @onsubmit="SubmitAsync" @onsubmit:preventDefault="true">
+                  @onsubmit="() => ConfirmAsync(confirmation)" @onsubmit:preventDefault="true">
                 <fieldset disabled="@_busy" aria-labelledby="managed-file-delete-title">
                     <label for="managed-file-delete-reason">刪除原因（不要輸入秘密）</label>
                     <textarea id="managed-file-delete-reason" name="Reason" required maxlength="1000"
-                              autocomplete="off" @bind="_reason" @bind:event="oninput"></textarea>
+                              autocomplete="off" @bind="confirmation.Reason" @bind:event="oninput"></textarea>
                     <div class="detail-actions">
                         <button type="submit" class="primary-button">確認邏輯刪除</button>
-                        <button type="button" class="ghost-button" @onclick="Cancel">取消</button>
+                        <button type="button" class="ghost-button" @onclick="() => Cancel(confirmation)">取消</button>
                     </div>
                 </fieldset>
             </form>
@@ -59,9 +59,8 @@
     private readonly CancellationTokenSource _lifetime = new();
     private DashboardExportAccount? _account;
     private FileDeleteRequest? _pending;
-    private string _reason = string.Empty;
+    private DeleteConfirmation? _confirmation;
     private string? _error;
-    private bool _showForm;
     private bool _busy;
     private bool _uncertain;
     private bool _confirmed;
@@ -88,35 +87,42 @@
 
     private void Open()
     {
+        if (_busy || _confirmed || _uncertain) return;
         _error = null;
-        _showForm = true;
+        _confirmation ??= new();
     }
 
-    private void Cancel()
+    private void Cancel(DeleteConfirmation confirmation)
     {
+        if (_busy || !ReferenceEquals(_confirmation, confirmation)) return;
         _error = null;
-        _reason = string.Empty;
-        _showForm = false;
+        _confirmation = null;
     }
 
-    private async Task SubmitAsync()
+    private Task ConfirmAsync(DeleteConfirmation confirmation)
     {
-        if (_account is not { } account || _busy || _confirmed || !_showForm && _pending is null) return;
+        if (RecoveryOnly || _busy || _confirmed || _pending is not null || !ReferenceEquals(_confirmation, confirmation))
+            return Task.CompletedTask;
 
-        if (_pending is null)
+        var reason = confirmation.Reason.Trim();
+        if (reason.Length is < 1 or > 1000)
         {
-            var reason = _reason.Trim();
-            if (reason.Length is < 1 or > 1000)
-            {
-                _error = "請輸入有效的刪除原因（最多 1000 字）。";
-                return;
-            }
-
-            _pending = new FileDeleteRequest(Source.FileId, reason, Guid.NewGuid().ToString("N"),
-                new FileDeleteTarget(Source.ProjectId, Source.FileVersionId, Source.ClassificationRevision));
+            _error = "請輸入有效的刪除原因（最多 1000 字）。";
+            return Task.CompletedTask;
         }
 
-        var request = _pending;
+        return SubmitAsync(new FileDeleteRequest(Source.FileId, reason, Guid.NewGuid().ToString("N"),
+            new FileDeleteTarget(Source.ProjectId, Source.FileVersionId, Source.ClassificationRevision)));
+    }
+
+    private Task RetryAsync(FileDeleteRequest request)
+        => _uncertain && ReferenceEquals(_pending, request) ? SubmitAsync(request) : Task.CompletedTask;
+
+    private async Task SubmitAsync(FileDeleteRequest request)
+    {
+        if (_account is not { } account || _busy || _confirmed) return;
+
+        _pending = request;
         var token = _lifetime.Token;
         _error = null;
         _busy = true;
@@ -132,6 +138,7 @@
 
             _confirmed = true;
             _pending = null;
+            _confirmation = null;
             UpdateRecovery?.Invoke(account, request, false);
             await OnConfirmed.InvokeAsync((account, request, receipt));
         }
@@ -142,13 +149,14 @@
             if (!IsCurrent(token)) return;
             _error = "目前無法刪除這個檔案。請刷新後確認檔案狀態及權限。";
             _pending = null;
-            _showForm = false;
+            _confirmation = null;
             UpdateRecovery?.Invoke(account, request, false);
         }
         catch (Exception)
         {
             if (!IsCurrent(token) || _confirmed) return;
             _uncertain = true;
+            _confirmation = null;
             _error = "尚未取得刪除回執，可重試同一筆請求。";
         }
         finally { _busy = false; }
@@ -169,7 +177,7 @@
             if (!IsCurrent(token)) return false;
             _account = null;
             _pending = null;
-            _reason = string.Empty;
+            _confirmation = null;
             _error = "登入帳號已變更。請重新選取檔案後再操作。";
             return false;
         }
@@ -186,5 +194,10 @@
     {
         _lifetime.Cancel();
         _lifetime.Dispose();
+    }
+
+    private sealed class DeleteConfirmation
+    {
+        public string Reason { get; set; } = string.Empty;
     }
 }
