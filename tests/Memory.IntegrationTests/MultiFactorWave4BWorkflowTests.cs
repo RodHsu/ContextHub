@@ -34,19 +34,40 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
     [DockerRequiredFact]
     public async Task Closing_a_test_host_disposes_its_postgres_connection_pool()
     {
+        var poolDisposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         NpgsqlDataSource source;
-        await using (var host = environment.GetFactory().WithWebHostBuilder(_ => { }))
+        await using (var host = environment.GetFactory().WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services =>
+            {
+                var registration = services.Single(service => service.ServiceType == typeof(NpgsqlDataSource));
+                var createSource = registration.ImplementationFactory
+                    ?? throw new InvalidOperationException("Expected a host-owned PostgreSQL data source.");
+                services.AddSingleton(_ => new PoolDisposalMarker(poolDisposed));
+                services.Replace(ServiceDescriptor.Singleton<NpgsqlDataSource>(provider =>
+                {
+                    // DI releases singletons in reverse creation order. Observe completion
+                    // after the pool even if another host shutdown path began disposal.
+                    _ = provider.GetRequiredService<PoolDisposalMarker>();
+                    return (NpgsqlDataSource)createSource(provider);
+                }));
+            })))
         {
             source = host.Services.GetRequiredService<NpgsqlDataSource>();
             await using var connection = await source.OpenConnectionAsync();
             connection.State.Should().Be(System.Data.ConnectionState.Open);
         }
 
+        await poolDisposed.Task.WaitAsync(TimeSpan.FromSeconds(15));
         var reopen = async () =>
         {
             await using var connection = await source.OpenConnectionAsync();
         };
         await reopen.Should().ThrowAsync<ObjectDisposedException>();
+    }
+
+    private sealed class PoolDisposalMarker(TaskCompletionSource completion) : IDisposable
+    {
+        public void Dispose() => completion.TrySetResult();
     }
 
     [DockerRequiredFact]

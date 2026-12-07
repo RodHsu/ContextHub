@@ -150,6 +150,68 @@ public sealed class PlatformProjectionSchedulerTests(ContainerTestEnvironment en
     }
 
     [DockerRequiredFact]
+    public async Task Scheduled_pass_does_not_repeat_projects_when_an_earlier_scope_arrives_between_pages()
+    {
+        var fixtureId = Guid.NewGuid().ToString("N");
+        var tenant = Guid.NewGuid();
+        var projects = Enumerable.Range(1, 501).Select(index => Event($"scheduler-page-{fixtureId}-{index:D4}", tenant)).ToArray();
+        var earlier = Event($"scheduler-page-{fixtureId}-0000", tenant);
+        // System scopes sort after tenant scopes, so this receipt identifies the completed pass.
+        var sentinel = Event($"scheduler-page-final-{fixtureId}");
+        var triggerName = $"test_scheduler_paging_{fixtureId}";
+        var services = environment.GetFactory().Services;
+        await using (var scope = services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            db.AuthorityOutboxEvents.AddRange(projects);
+            db.AuthorityOutboxEvents.Add(sentinel);
+            await db.SaveChangesAsync();
+        }
+
+        var source = services.GetRequiredService<NpgsqlDataSource>();
+        // The first fixture scope is already dispatched from a fetched page when this commit
+        // makes the earlier scope visible to the next scope query.
+        await using (var install = source.CreateCommand($$"""
+            CREATE FUNCTION monitoring.{{triggerName}}() RETURNS trigger LANGUAGE plpgsql AS $body$
+            BEGIN
+                IF NEW.outbox_event_id = '{{projects[0].Id:D}}' THEN
+                    INSERT INTO audit.authority_outbox_events
+                        (id, tenant_id, project_id, category, aggregate_type, aggregate_id, event_type,
+                         authority_revision, security_critical, occurred_at)
+                    VALUES ('{{earlier.Id:D}}', '{{tenant:D}}', '{{earlier.ProjectId}}', 'Connections', 'SourceConnection',
+                            '{{earlier.AggregateId}}', 'Added', 1, true, CURRENT_TIMESTAMP)
+                    ON CONFLICT (id) DO NOTHING;
+                END IF;
+                RETURN NEW;
+            END $body$;
+            CREATE TRIGGER {{triggerName}} AFTER INSERT ON monitoring.activity_projections
+            FOR EACH ROW EXECUTE FUNCTION monitoring.{{triggerName}}();
+            """))
+            await install.ExecuteNonQueryAsync();
+
+        try
+        {
+            var finished = await RunScheduledPassAsync(sentinel.ProjectId, Guid.Empty);
+            await using var verification = services.CreateAsyncScope();
+            var db = verification.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            (await db.AuthorityOutboxEvents.AnyAsync(item => item.Id == earlier.Id)).Should().BeTrue();
+            var dispatched = await db.PlatformBackgroundRuns.AsNoTracking().Where(item => item.TenantId == tenant)
+                .Select(item => item.ProjectId).ToArrayAsync();
+            dispatched.Should().BeEquivalentTo(projects.Select(item => item.ProjectId));
+
+            await RunScheduledPassAsync(sentinel.ProjectId, finished.Id);
+            (await db.PlatformBackgroundRuns.AsNoTracking().CountAsync(item =>
+                item.TenantId == tenant && item.ProjectId == earlier.ProjectId && item.Status == PlatformBackgroundRunStatus.Completed))
+                .Should().Be(1);
+        }
+        finally
+        {
+            await using var remove = source.CreateCommand($"DROP TRIGGER IF EXISTS {triggerName} ON monitoring.activity_projections; DROP FUNCTION IF EXISTS monitoring.{triggerName}();");
+            await remove.ExecuteNonQueryAsync();
+        }
+    }
+
+    [DockerRequiredFact]
     public async Task Scheduled_pass_should_project_later_scope_when_earlier_scope_fails()
     {
         var fixtureId = Guid.NewGuid().ToString("N");
