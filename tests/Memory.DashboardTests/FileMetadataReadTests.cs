@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Claims;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Services;
@@ -1828,6 +1829,61 @@ public sealed class FileMetadataReadTests
         using var state = new FileMetadataReadState(api); await state.LoadAsync("p");
         if (audit) { await state.ReadAuditAsync(new TestFileAuthenticationState()); state.Audit.Should().BeNull(); state.AuditError.Should().NotBeNull(); }
         else { await state.ReadContentMetadataAsync("synthetic", new TestFileAuthenticationState()); state.ContentMetadata.Should().BeNull(); state.ContentError.Should().NotBeNull(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task File_audit_rejects_malformed_rows_and_recovers_with_a_valid_empty_page(bool duplicateId)
+    {
+        var file = File();
+        var authentication = new TestFileAuthenticationState();
+        var account = await DashboardExportAccount.RequireAsync(authentication);
+        var pageSize = FileMetadataReadState.PageSize;
+        var firstPage = Enumerable.Range(0, pageSize).Select(index =>
+            new ManagedFileAuditEntry(Guid.NewGuid(), FileOperation.Download, DateTimeOffset.UnixEpoch.AddSeconds(-index))).ToArray();
+        var entry = firstPage[0];
+        IReadOnlyList<ManagedFileAuditEntry> malformed = duplicateId
+            ? [entry, entry with { CreatedAt = entry.CreatedAt.AddSeconds(-1) }]
+            : [entry, null!];
+        var offsets = new List<int>();
+        var api = DisclosureApi(file, (method, args) =>
+        {
+            method.Should().Be(nameof(IContextHubApiClient.ReadFileAuditAsync));
+            args.Take(4).Should().Equal("p", file.FileId, file.FileVersionId, pageSize);
+            args[5].Should().Be(account);
+            var offset = (int)args[4]!;
+            offsets.Add(offset);
+            return Task.FromResult<ManagedFileAuditPage?>(offsets.Count switch
+            {
+                1 => new(file.FileId, file.FileVersionId, firstPage, pageSize, offset, true),
+                2 => new(file.FileId, file.FileVersionId, malformed, pageSize, offset, false),
+                _ => new(file.FileId, file.FileVersionId, [], pageSize, offset, false)
+            });
+        });
+        using var services = await CreatePageServicesAsync(api, authentication);
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            await renderer.MountAsync<Files>(ParameterView.Empty);
+            offsets.Should().BeEmpty();
+            await Click("讀取已遮罩稽核");
+            renderer.Elements().Should().Contain(element => element.Tag == "p" && Regex.IsMatch(element.Text, $@"本頁可顯示成功事件\s+{pageSize}\s+筆"));
+            renderer.Elements().Should().Contain(element => element.Tag == "p" && Regex.IsMatch(element.Text, @"Download\s+· 操作者：已遮罩 · 用途：已遮罩"));
+
+            await Click("下一頁稽核");
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "alert") && element.Text == "稽核資料不可用；不代表沒有稽核紀錄。");
+            renderer.Elements().Should().NotContain(element => element.Tag == "p" && element.Text.Contains("本頁可顯示成功事件"));
+
+            await Click("讀取已遮罩稽核");
+            renderer.Elements().Should().NotContain(element => Equals(element.Attribute("role"), "alert") && element.Text.Contains("稽核資料不可用"));
+            renderer.Elements().Should().Contain(element => element.Tag == "p" && Regex.IsMatch(element.Text, @"本頁可顯示成功事件\s+0\s+筆"));
+            offsets.Should().Equal(0, pageSize, 0);
+        }
+        finally { await renderer.DisposeRendererAsync(); }
+
+        Task Click(string text) => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text),
+            "onclick", new MouseEventArgs());
     }
 
     [Fact]

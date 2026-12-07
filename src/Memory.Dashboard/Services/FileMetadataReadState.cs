@@ -208,8 +208,10 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
             if (!IsCurrent()) return;
             var result = await api.ReadFileAuditAsync(project, version.FileId, version.FileVersionId, PageSize, offset, account, token);
             if (!IsCurrent() || !await IsDisclosureAccountCurrentAsync(authentication, account) || !IsCurrent()) return;
+            var auditIds = new HashSet<Guid>();
             if (result is null || result.FileId != version.FileId || result.FileVersionId != version.FileVersionId ||
-                result.Offset != offset || result.Limit != PageSize || result.Items is null || result.Items.Count > PageSize)
+                result.Offset != offset || result.Limit != PageSize || result.Items is null || result.Items.Count > PageSize ||
+                !result.Items.All(entry => entry is not null && auditIds.Add(entry.AuditId)))
                 AuditError = "稽核資料不可用；不代表沒有稽核紀錄。";
             else Audit = result;
         }
