@@ -1,0 +1,46 @@
+name: Verify Agent Execution audit read-back
+on:
+  push:
+    branches: [dev-verify-agent-execution-audit-milestone]
+permissions:
+  contents: read
+jobs:
+  execution-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cd34396518db0ae3345e4d9818f742d3333073a4
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact candidate and test runtime
+        run: |
+          test "$(git rev-parse HEAD)" = cd34396518db0ae3345e4d9818f742d3333073a4
+          test "$(git rev-parse 'HEAD^{tree}')" = a40355567d051085658c88c21d5ba5bf79140353
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify the complete HTTP execution lifecycle
+        run: |
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj -m:1 \
+            --filter 'FullyQualifiedName~Execution_dashboard_and_detail_read_the_same_lifecycle_without_exposing_the_lease_token' \
+            --logger 'trx;LogFileName=execution-audit-lifecycle.trx' --results-directory test-results
+      - name: Require the lifecycle case to execute and pass
+        run: |
+          python3 - <<'PYTHON'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/execution-audit-lifecycle.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 1 and rows[0].get('outcome') == 'Passed'
+          assert rows[0].get('testName').endswith('Execution_dashboard_and_detail_read_the_same_lifecycle_without_exposing_the_lease_token')
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: execution-audit-lifecycle
+          path: test-results/execution-audit-lifecycle.trx
+          if-no-files-found: error
+          retention-days: 3
