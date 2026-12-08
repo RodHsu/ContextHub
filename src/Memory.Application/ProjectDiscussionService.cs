@@ -88,9 +88,17 @@ public sealed class ProjectDiscussionService(
 
     public async Task<DiscussionThreadDetailResult?> GetThreadAsync(Guid threadId, string? readerProjectId, CancellationToken cancellationToken)
     {
+        var actor = actorAccessor.Current;
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+        if (!string.IsNullOrWhiteSpace(readerProjectId))
+            ActorAuthorization.EnsureProjectAllowed(actor, ProjectContext.Normalize(readerProjectId), write: false);
+
         var thread = await LoadThreadAsync(threadId, cancellationToken);
         if (thread is null) return null;
-        var reader = ResolveReaderProjectId(thread, readerProjectId);
+
+        string reader;
+        try { reader = ResolveReaderProjectId(thread, readerProjectId); }
+        catch (UnauthorizedAccessException) { return null; }
         return MapDetail(thread, reader);
     }
 

@@ -38,10 +38,15 @@ public sealed class TenantSecurityService(
         return ToResult(tenant);
     }
 
-    public async Task<IReadOnlyList<TenantResult>> ListTenantsAsync(bool includeArchived, int limit, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<TenantResult>> ListTenantsAsync(Guid? tenantId, bool includeArchived, int limit, CancellationToken cancellationToken)
     {
         var normalizedLimit = Math.Clamp(limit, 1, 200);
         var query = dbContext.Tenants.AsQueryable();
+        if (tenantId is Guid allowedTenantId)
+        {
+            query = query.Where(x => x.Id == allowedTenantId);
+        }
+
         if (!includeArchived)
         {
             query = query.Where(x => x.Status != TenantStatus.Archived);

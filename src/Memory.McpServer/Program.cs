@@ -887,15 +887,7 @@ if (requireAuthentication)
         return actor.IsAdmin ? await next(context) : Results.Forbid();
     });
 }
-security.MapGet("/tenants", async (
-    bool? includeArchived,
-    int? limit,
-    ITenantSecurityService service,
-    CancellationToken cancellationToken) =>
-{
-    var result = await service.ListTenantsAsync(includeArchived ?? false, limit ?? 100, cancellationToken);
-    return Results.Ok(result);
-});
+security.MapTenantMembershipReads();
 
 security.MapPost("/tenants", async (
     TenantCreateRequest request,
@@ -911,16 +903,6 @@ security.MapPost("/tenants", async (
     {
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["tenant"] = [ex.Message] });
     }
-});
-
-security.MapGet("/tenants/{tenantId:guid}/users", async (
-    Guid tenantId,
-    bool? includeArchived,
-    ITenantSecurityService service,
-    CancellationToken cancellationToken) =>
-{
-    var result = await service.ListUsersAsync(tenantId, includeArchived ?? false, cancellationToken);
-    return Results.Ok(result);
 });
 
 security.MapPost("/tenants/{tenantId:guid}/users", async (

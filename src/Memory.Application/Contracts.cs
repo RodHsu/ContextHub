@@ -2630,7 +2630,7 @@ public interface IContextHubBootstrapService
 public interface ITenantSecurityService
 {
     Task<TenantResult> CreateTenantAsync(TenantCreateRequest request, CancellationToken cancellationToken);
-    Task<IReadOnlyList<TenantResult>> ListTenantsAsync(bool includeArchived, int limit, CancellationToken cancellationToken);
+    Task<IReadOnlyList<TenantResult>> ListTenantsAsync(Guid? tenantId, bool includeArchived, int limit, CancellationToken cancellationToken);
     Task<TenantUserResult> CreateUserAsync(TenantUserCreateRequest request, CancellationToken cancellationToken);
     Task<TenantUserResult> UpdateUserAsync(Guid userId, TenantUserUpdateRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<TenantUserResult>> ListUsersAsync(Guid tenantId, bool includeArchived, CancellationToken cancellationToken);
