@@ -20,6 +20,12 @@ public sealed class ProjectWorkItemSearchTests(ContainerTestEnvironment environm
         var db = services.GetRequiredService<MemoryDbContext>();
         var owner = await db.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin", ct);
         var project = $"work-item-search-{Guid.NewGuid():N}";
+        var now = DateTimeOffset.UtcNow;
+        var foreignTenant = new Tenant { Slug = project, DisplayName = "Search fixture tenant", CreatedAt = now, UpdatedAt = now };
+        var peer = new TenantUser { TenantId = owner.TenantId, Username = project, DisplayName = "Search fixture peer", CreatedAt = now, UpdatedAt = now };
+        var foreignOwner = new TenantUser { Tenant = foreignTenant, Username = project, DisplayName = "Search fixture owner", CreatedAt = now, UpdatedAt = now };
+        db.TenantUsers.AddRange(peer, foreignOwner);
+        await db.SaveChangesAsync(ct);
         const string text = @"驗收\%_ Review";
         var title = Row($"Title {text}", 60);
         var description = Row("Description hit", 50);
@@ -27,11 +33,12 @@ public sealed class ProjectWorkItemSearchTests(ContainerTestEnvironment environm
         var tag = Row("Tag hit", 40);
         tag.Tags = [$"tag {text}"];
         var archived = Row($"Archived {text}", 90);
-        archived.ArchivedAt = DateTimeOffset.UtcNow;
+        archived.ArchivedAt = now;
         var otherOwner = Row($"Other owner {text}", 90);
-        otherOwner.OwnerUserId = Guid.NewGuid();
+        otherOwner.OwnerUserId = peer.Id;
         var otherTenant = Row($"Other tenant {text}", 90);
-        otherTenant.TenantId = Guid.NewGuid();
+        otherTenant.TenantId = foreignTenant.Id;
+        otherTenant.OwnerUserId = foreignOwner.Id;
         var otherProject = Row($"Other project {text}", 90);
         otherProject.ProjectId = $"{project}/other";
         var otherStatus = Row($"Other status {text}", 90);
@@ -66,8 +73,8 @@ public sealed class ProjectWorkItemSearchTests(ContainerTestEnvironment environm
             Priority = priority,
             Status = ProjectWorkItemStatus.InProgress,
             DefinitionState = ProjectWorkItemDefinitionState.Draft,
-            CreatedAt = DateTimeOffset.UtcNow,
-            UpdatedAt = DateTimeOffset.UtcNow
+            CreatedAt = now,
+            UpdatedAt = now
         };
     }
 }
