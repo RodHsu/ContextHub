@@ -4,14 +4,14 @@
 
 <section class="security-findings-panel" aria-labelledby="file-security-findings-title">
     <h3 class="subpanel-title" id="file-security-findings-title">安全發現</h3>
-    <button type="button" class="ghost-button" @onclick="() => LoadAsync(0)" disabled="@_loading">讀取安全發現</button>
+    <button type="button" class="ghost-button" @onclick="() => LoadAsync(null)" disabled="@_loading">讀取安全發現</button>
     @if (_loading)
     {
         <p role="status">正在讀取安全發現…</p>
     }
     else if (_unavailable)
     {
-        <p role="alert">目前無法讀取安全發現。請確認權限或刷新檔案後重試。</p>
+        <p role="alert">@(_retry is null ? "目前無法讀取安全發現。請確認權限或刷新檔案後重試。" : "安全發現暫時無法讀取。請再次讀取以重試同一頁。")</p>
     }
     else if (_page is { } page)
     {
@@ -53,38 +53,51 @@
     private const int MaxOffset = 10_000;
     private readonly CancellationTokenSource _lifetime = new();
     private ManagedFileSecurityFindingsPage? _page;
+    private (DashboardExportAccount Account, ManagedFileInventoryResult Source, int Offset)? _retry;
     private bool _loading;
     private bool _unavailable;
     private bool _disposed;
 
-    private async Task LoadAsync(int offset)
+    private async Task LoadAsync(int? offset)
     {
         if (_disposed || _loading || !IsCurrentSource() || offset is < 0 or > MaxOffset) return;
         var source = Source;
+        var isCurrentSource = IsCurrentSource;
         var token = _lifetime.Token;
+        var retry = _retry;
+        _retry = null;
         _loading = true;
         _unavailable = false;
         _page = null;
+        var requestedOffset = offset ?? 0;
+        DashboardExportAccount? account = null;
         try
         {
-            var account = await DashboardExportAccount.RequireAsync(Authentication);
+            account = await DashboardExportAccount.RequireAsync(Authentication);
             if (!IsCurrent()) return;
+            if (offset is null && retry is { } previous && previous.Account == account && previous.Source == source)
+                requestedOffset = previous.Offset;
             var page = await Api.GetManagedFileSecurityFindingsAsync(source.ProjectId, source.FileId, source.FileVersionId,
-                source.ClassificationRevision, PageSize, offset, account, token);
+                source.ClassificationRevision, PageSize, requestedOffset, account, token);
             if (!IsCurrent()) return;
             await account.EnsureCurrentAsync(Authentication);
             if (!IsCurrent()) return;
             if (page is not null && page.FileId == source.FileId && page.FileVersionId == source.FileVersionId &&
                 page.ClassificationRevision == source.ClassificationRevision && ProjectContext.Matches(page.ProjectId, source.ProjectId) &&
-                page.Offset == offset && page.Items is not null && page.Items.Count <= PageSize &&
+                page.Offset == requestedOffset && page.Items is not null && page.Items.Count <= PageSize &&
+                (!page.HasMore || page.Items.Count == PageSize) &&
                 page.Items.All(item => item is not null))
                 _page = page;
             else
                 _unavailable = true;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception)
+        catch (Exception exception)
         {
+            if (!IsCurrent()) return;
+            if (account is not null && FileMetadataReadState.IsTransientDisclosureFailure(exception) &&
+                await FileMetadataReadState.IsDisclosureAccountCurrentAsync(Authentication, account) && IsCurrent())
+                _retry = (account, source, requestedOffset);
             if (IsCurrent()) _unavailable = true;
         }
         finally
@@ -92,7 +105,7 @@
             if (IsCurrent()) _loading = false;
         }
 
-        bool IsCurrent() => !_disposed && IsCurrentSource();
+        bool IsCurrent() => !_disposed && !token.IsCancellationRequested && isCurrentSource();
     }
 
     public void Dispose()

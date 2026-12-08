@@ -39,6 +39,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     public StepUpAuthorizationResult? ReleaseRequirement { get; private set; }
     public int Offset { get; private set; }
     public int VersionsOffset { get; private set; }
+    public int? VersionsRetryOffset { get; private set; }
     public bool HasMore { get; private set; }
     public bool Legacy { get; private set; }
     public bool Loading { get; private set; }
@@ -281,12 +282,12 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         finally { if (IsCurrent()) AuditLoading = false; }
     }
 
-    private static bool IsTransientDisclosureFailure(Exception exception)
+    internal static bool IsTransientDisclosureFailure(Exception exception)
         => exception is OperationCanceledException ||
            exception is HttpRequestException http && (http.StatusCode is null or HttpStatusCode.RequestTimeout
                or HttpStatusCode.TooManyRequests || (int)http.StatusCode.Value is >= 500 and <= 599);
 
-    private static async Task<bool> IsDisclosureAccountCurrentAsync(AuthenticationStateProvider authentication, DashboardExportAccount account)
+    internal static async Task<bool> IsDisclosureAccountCurrentAsync(AuthenticationStateProvider authentication, DashboardExportAccount account)
     {
         try { return await DashboardExportAccount.RequireAsync(authentication) == account; }
         catch (Exception) { return false; }
@@ -546,9 +547,18 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
                 DetailUnavailable = true;
                 return;
             }
-            var versions = account is null
-                ? await api.GetManagedFileVersionsAsync(project, file.FileId, PageSize, versionsOffset, token)
-                : await api.GetManagedFileVersionsAsync(project, file.FileId, PageSize, versionsOffset, account, token);
+            ManagedFileMetadataPage? versions = null;
+            var versionsReadFailed = false;
+            try
+            {
+                versions = account is null
+                    ? await api.GetManagedFileVersionsAsync(project, file.FileId, PageSize, versionsOffset, token)
+                    : await api.GetManagedFileVersionsAsync(project, file.FileId, PageSize, versionsOffset, account, token);
+            }
+            catch (Exception exception) when (!token.IsCancellationRequested && IsTransientDisclosureFailure(exception))
+            {
+                versionsReadFailed = true;
+            }
             if (!await SelectionIsCurrentAsync()) return;
             string[] requestedRights = ["metadata", "read", "download", "searchindex", "securityrelease", "delete"];
             var resourceId = file.FileId.ToString("D");
@@ -569,6 +579,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
             Version = version;
             Versions = MatchesVersionPage(versions, project, file.FileId, versionsOffset) ? versions : null;
             VersionsOffset = Versions?.Offset ?? 0;
+            VersionsRetryOffset = versionsReadFailed ? versionsOffset : null;
             Rights = rights is not null && ProjectContext.Matches(rights.ProjectId, project) &&
                 (account is null || (Guid.TryParse(rights.PrincipalId, out var principal) && principal == account.UserId))
                 ? rights : null;
@@ -691,6 +702,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         SelectionError = null;
         SelectionLoading = DetailUnavailable = PinnedVersion = false;
         VersionsOffset = 0;
+        VersionsRetryOffset = null;
         RequestedVersionId = null;
     }
 

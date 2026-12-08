@@ -253,6 +253,12 @@
                                                     @onclick="() => SelectHistoryAsync(historySelection, historySelection.Pin, historySelection.Offset + FileMetadataReadState.PageSize)">下一頁版本</button>
                                         </nav>
                                     }
+                                    else if (_state.VersionsRetryOffset is { } retryOffset)
+                                    {
+                                        <p role="status">版本歷史暫時無法讀取。</p>
+                                        <button type="button" class="ghost-button"
+                                                @onclick="() => SelectHistoryAsync(historySelection, historySelection.Pin, retryOffset)">重試版本歷史</button>
+                                    }
                                     else
                                     {
                                         <p role="status">目前無法顯示版本歷史。</p>
