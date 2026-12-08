@@ -18,6 +18,34 @@ namespace Memory.DashboardTests;
 public sealed class ProjectWorkItemEditorPageTests
 {
     [Fact]
+    public async Task Catalog_list_counts_and_creation_use_the_signed_in_account_across_an_identity_change()
+    {
+        var api = new Api { CreateReceiptProject = "Other" };
+        using var services = Services(api);
+        var originalAuth = Auth();
+        var originalAccount = DashboardExportAccount.Require((await originalAuth).User);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(originalAuth));
+        await renderer.ChangeAsync("work-items-project", "ContextHub");
+        api.PageAccounts.Select(call => call.Operation).Should().Contain(["catalog", "list", "counts"]);
+        api.PageAccounts.Should().OnlyContain(call => call.Account == originalAccount);
+
+        api.PageAccounts.Clear();
+        var newAuth = Auth();
+        var newAccount = DashboardExportAccount.Require((await newAuth).User);
+        await renderer.UpdateAsync(Parameters(newAuth));
+        await renderer.ClickAsync("work-items-compose");
+        await renderer.ChangeAsync("work-items-create-title", "Keep this draft if the receipt is out of scope");
+        await renderer.ClickAsync("work-items-create-submit");
+
+        api.PageAccounts.Select(call => call.Operation).Should().Contain(["catalog", "list", "create"]);
+        api.PageAccounts.Should().OnlyContain(call => call.Account == newAccount);
+        api.Creates.Should().ContainSingle().Which.ProjectId.Should().Be("ContextHub");
+        renderer.Find("work-items-create-title").Attribute("value").Should().Be("Keep this draft if the receipt is out of scope");
+        renderer.Elements().Should().Contain(element => element.Text.Contains("建立結果未確認"));
+    }
+
+    [Fact]
     public async Task Actual_page_dispatches_versioned_save_and_updates_its_list_from_the_bound_receipt()
     {
         var api = new Api(); using var services = Services(api);
@@ -370,7 +398,7 @@ public sealed class ProjectWorkItemEditorPageTests
         renderer.Find("work-items-create-title").Attribute("value").Should().Be("new subject title");
         var submitError = await Record.ExceptionAsync(() => renderer.DispatchAsync(oldSubmit, "onclick", new Microsoft.AspNetCore.Components.Web.MouseEventArgs()));
         if (submitError is not null) submitError.Should().BeOfType<ArgumentException>();
-        api.LegacyWrites.Should().Be(0); api.Command.Should().BeNull();
+        api.LegacyWrites.Should().Be(0); api.Command.Should().BeNull(); api.Creates.Should().BeEmpty();
     }
 
     [Fact]
@@ -658,6 +686,9 @@ public sealed class ProjectWorkItemEditorPageTests
         public int LegacyWrites { get; private set; }
         public int Recoveries { get; private set; }
         public List<DashboardExportAccount> EditAccounts { get; } = [];
+        public List<(string Operation, DashboardExportAccount Account)> PageAccounts { get; } = [];
+        public List<ProjectWorkItemCreateRequest> Creates { get; } = [];
+        public string? CreateReceiptProject { get; init; }
         public WorkItemEditCommand? Command { get; private set; }
         public Exception? ApplyFailure { get; set; }
         public WorkItemEditReceipt? RecoveryReceipt { get; set; }
@@ -685,22 +716,32 @@ public sealed class ProjectWorkItemEditorPageTests
         {
             if (name == nameof(IContextHubApiClient.GetProjectInformationProjectsAsync))
             {
+                PageAccounts.Add(("catalog", (DashboardExportAccount)args[1]!));
                 Reads++; return Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([new(new(Guid.NewGuid(), "ContextHub", "ContextHub", "", DateTimeOffset.UnixEpoch), 1), new(new(Guid.NewGuid(), "Other", "Other", "", DateTimeOffset.UnixEpoch), 1)]);
             }
             if (name == nameof(IContextHubApiClient.GetProjectWorkItemCountsAsync))
             {
                 var projectId = (string)args[0]!;
+                PageAccounts.Add(("counts", (DashboardExportAccount)args[1]!));
                 CountProjects.Add(projectId);
-                return ReadCounts(projectId, (CancellationToken)args[1]!);
+                return ReadCounts(projectId, (CancellationToken)args[^1]!);
             }
             if (name == nameof(IContextHubApiClient.GetProjectWorkItemsAsync))
             {
                 Reads++; var request = (ProjectWorkItemListRequest)args[0]!;
-                if (ReadList is { } readList) return readList(request, (CancellationToken)args[1]!);
+                PageAccounts.Add(("list", (DashboardExportAccount)args[1]!));
+                if (ReadList is { } readList) return readList(request, (CancellationToken)args[^1]!);
                 var row = request.ProjectId == "ContextHub" ? First : Second;
                 if (row.Id == First.Id && PendingFirstList is { } pending) return pending.Task;
                 if (OmitFirstFromLists && row.Id == First.Id) return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([]);
                 return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([row with { Revision = ListRevision, Title = ListRevision > 7 ? "newer-list-title" : row.Title }]);
+            }
+            if (name == nameof(IContextHubApiClient.CreateProjectWorkItemAsync))
+            {
+                var request = (ProjectWorkItemCreateRequest)args[0]!;
+                PageAccounts.Add(("create", (DashboardExportAccount)args[1]!));
+                Creates.Add(request);
+                return Task.FromResult(Row(Guid.NewGuid(), CreateReceiptProject ?? request.ProjectId, request.Title));
             }
             if (name == nameof(IWorkItemEditingApi.GetWorkItemForEditAsync))
             {

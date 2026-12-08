@@ -79,4 +79,58 @@ public sealed class DashboardWorkItemEditingAcceptanceTests(ContainerTestEnviron
         stored.OwnerUserId.Should().Be(owner.Id);
         stored.Revision.Should().Be(receipt.Revision);
     }
+
+    [DockerRequiredFact]
+    public async Task Signed_in_work_item_page_lists_counts_and_creates_only_in_the_original_account()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var ct = deadline.Token;
+        await using var backend = environment.GetFactory().WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Dashboard:ApiToken"] = MemoryApplicationFactory.TestBootstrapToken })));
+        backend.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        using var backendHttp = backend.CreateClient();
+        await using var seed = backend.Services.CreateAsyncScope();
+        var db = seed.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var tenant = await db.TenantUsers.Where(user => user.Username == "contract-test-admin")
+            .Select(user => user.Tenant!).SingleAsync(ct);
+        var suffix = Guid.NewGuid().ToString("N");
+        var ownerPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        var otherPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        var owner = SignedInDashboardFixture.CreateAdmin(tenant.Id, $"page-owner-{suffix}", ownerPassword);
+        var other = SignedInDashboardFixture.CreateAdmin(tenant.Id, $"page-other-{suffix}", otherPassword);
+        db.TenantUsers.AddRange(owner, other);
+        await db.SaveChangesAsync(ct);
+
+        await using var dashboard = SignedInDashboardFixture.Create(backendHttp.BaseAddress!, environment.PostgresConnectionString);
+        var ownerAccount = await SignedInDashboardFixture.SignInAsync(dashboard, tenant.Slug, owner.Username, ownerPassword, "/project-work-items", ct);
+        var otherAccount = await SignedInDashboardFixture.SignInAsync(dashboard, tenant.Slug, other.Username, otherPassword, "/project-work-items", ct);
+        await using var clientScope = dashboard.Services.CreateAsyncScope();
+        var client = clientScope.ServiceProvider.GetRequiredService<DashboardApiClient>();
+        var project = $"page/{suffix}";
+        await client.UpsertProjectInformationAsync(new(project, "Page acceptance project", string.Empty), ownerAccount, ct);
+
+        var ownerProjects = await client.GetProjectInformationProjectsAsync(false, ownerAccount, ct);
+        ownerProjects.Should().Contain(row => row.Information.ProjectId == project);
+        var otherProjects = await client.GetProjectInformationProjectsAsync(false, otherAccount, ct);
+        otherProjects.Should().NotContain(row => row.Information.ProjectId == project);
+
+        var empty = await client.GetProjectWorkItemCountsAsync(project, ownerAccount, ct);
+        empty.Should().Be(new ProjectWorkItemCounts(0, 0));
+        var created = await client.CreateProjectWorkItemAsync(new(project, "Page isolation example",
+            DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment), ownerAccount, ct);
+        created.ProjectId.Should().Be(project);
+
+        var search = new ProjectWorkItemListRequest(project, Status: ProjectWorkItemStatus.Pending,
+            Limit: 1, DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment) { Query = "isolation" };
+        (await client.GetProjectWorkItemsAsync(search, ownerAccount, ct)).Should().ContainSingle(row => row.Id == created.Id);
+        (await client.GetProjectWorkItemsAsync(search with { Offset = 1 }, ownerAccount, ct)).Should().BeEmpty();
+        (await client.GetProjectWorkItemsAsync(search, otherAccount, ct)).Should().BeEmpty();
+        (await client.GetProjectWorkItemCountsAsync(project, ownerAccount, ct)).Should().Be(new ProjectWorkItemCounts(0, 1));
+        (await client.GetProjectWorkItemCountsAsync(project, otherAccount, ct)).Should().BeNull();
+
+        var stored = await db.ProjectWorkItems.AsNoTracking().SingleAsync(row => row.Id == created.Id, ct);
+        stored.TenantId.Should().Be(tenant.Id);
+        stored.OwnerUserId.Should().Be(owner.Id);
+    }
 }
