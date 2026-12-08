@@ -1,0 +1,53 @@
+name: Rehearse v272 application rollback in isolation
+on:
+  push:
+    branches: [dev-verify-phase1-rollback]
+permissions:
+  contents: read
+jobs:
+  application-rollback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: verifier
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6f522743dcf4f80561f7facd8c2e6d1bf96da163
+          path: retained
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ec2d185e24d7f6edd4a72e83c1d0032526db4e7d
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Verify sources and build isolated application binaries
+        run: |
+          test "$(git -C retained rev-parse HEAD)" = 6f522743dcf4f80561f7facd8c2e6d1bf96da163
+          test "$(git -C retained rev-parse 'HEAD^{tree}')" = abdd2ff37d58160d437575e00328076a2b486383
+          test "$(git -C candidate rev-parse HEAD)" = ec2d185e24d7f6edd4a72e83c1d0032526db4e7d
+          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = bfb1edce3a5af0adb1a68042957a0a31fdd76174
+          test "$(docker info --format '{{.OSType}}')" = linux
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > global.json
+          test "$(dotnet --version)" = 10.0.404
+          dotnet publish retained/src/Memory.McpServer/Memory.McpServer.csproj -c Release -m:1 -o "$RUNNER_TEMP/retained-app"
+          dotnet publish candidate/src/Memory.McpServer/Memory.McpServer.csproj -c Release -m:1 -o "$RUNNER_TEMP/candidate-app"
+      - name: Exercise retained, upgraded, rolled-back and upgraded application
+        shell: pwsh
+        run: |
+          ./verifier/.github/validation/Test-IsolatedApplicationRollback.ps1 `
+              -RetainedApp (Join-Path $env:RUNNER_TEMP retained-app) `
+              -CandidateApp (Join-Path $env:RUNNER_TEMP candidate-app)
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: phase1-isolated-rollback-proof
+          path: ${{ runner.temp }}/phase1-rollback-proof.json
+          if-no-files-found: error
+          retention-days: 3
