@@ -30,13 +30,20 @@ public sealed class DashboardTenantInvitationEntryTests(DashboardApplicationFact
         page.StatusCode.Should().Be(HttpStatusCode.OK);
         page.Headers.CacheControl!.NoStore.Should().BeTrue();
         var html = await page.Content.ReadAsStringAsync();
-        html.Should().Contain($"method=\"post\" action=\"{DashboardTenantInvitationRoutes.Redeem}\"")
+        html.Should().Contain($"method=\"post\" action=\"{DashboardTenantInvitationRoutes.Submit}\"")
             .And.Contain("for=\"invitation-code\"")
             .And.Contain("autocomplete=\"new-password\"");
-        Regex.IsMatch(html, "name=\"__RequestVerificationToken\"[^>]*value=\"[^\"]+\"").Should().BeTrue();
+        var token = Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"");
+        token.Success.Should().BeTrue();
 
-        using var invalid = await client.PostAsync(DashboardTenantInvitationRoutes.Redeem, new FormUrlEncodedContent(
-            new Dictionary<string, string> { ["Code"] = "synthetic", ["Password"] = "synthetic", ["Confirmation"] = "synthetic" }));
-        invalid.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var fields = new Dictionary<string, string> { ["Code"] = "synthetic", ["Password"] = "short", ["Confirmation"] = "short" };
+        using var invalid = await client.PostAsync(DashboardTenantInvitationRoutes.Submit, new FormUrlEncodedContent(fields));
+        invalid.StatusCode.Should().Be(HttpStatusCode.BadRequest, "unexpected redirect was {0}", invalid.Headers.Location);
+        invalid.Headers.Location.Should().BeNull();
+
+        fields["__RequestVerificationToken"] = WebUtility.HtmlDecode(token.Groups[1].Value);
+        using var valid = await client.PostAsync(DashboardTenantInvitationRoutes.Submit, new FormUrlEncodedContent(fields));
+        valid.StatusCode.Should().Be(HttpStatusCode.Found);
+        valid.Headers.Location!.OriginalString.Should().Be($"{DashboardTenantInvitationRoutes.Redeem}?error=invalid");
     }
 }

@@ -2,6 +2,7 @@ using System.Reflection;
 using Memory.Application;
 using Memory.Dashboard.Components.Pages;
 using Memory.Dashboard.Services;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.Configuration;
@@ -28,6 +29,7 @@ public sealed class PlatformSettingsIsolationTests
         var unrelatedCalls = new List<string>();
         using var services = new ServiceCollection().AddLogging()
             .AddSingleton<IConfiguration>(configuration)
+            .AddSingleton<NavigationManager, SettingsNavigationManager>()
             .AddSingleton(RejectCalls<IInstanceSettingsService>(settingsCalls))
             .AddSingleton(RejectCalls<IInstanceTransferService>(unrelatedCalls))
             .AddSingleton(RejectCalls<IDockerMetricsService>(unrelatedCalls))
@@ -51,6 +53,12 @@ public sealed class PlatformSettingsIsolationTests
 
         Assert.DoesNotContain(renderer.Elements(), element => element.Tag == "button" && element.Text.Trim() == "儲存設定");
         Assert.Empty(unrelatedCalls);
+    }
+
+    private sealed class SettingsNavigationManager : NavigationManager
+    {
+        public SettingsNavigationManager() =>
+            Initialize("https://context-hub.example.test/", "https://context-hub.example.test/settings");
     }
 
     private static T RejectCalls<T>(List<string> calls) where T : class
