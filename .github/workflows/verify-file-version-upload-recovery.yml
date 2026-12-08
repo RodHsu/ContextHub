@@ -1,0 +1,45 @@
+name: Accept file version upload recovery in an isolated runner
+on:
+  push:
+    branches: [dev-verify-file-version-broker-acceptance]
+permissions:
+  contents: read
+jobs:
+  file-version-upload-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: acafd9e5f919c90f0f99d8beec9f226f44e3c0ff
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and container runtime
+        run: |
+          test "$(git rev-parse HEAD)" = acafd9e5f919c90f0f99d8beec9f226f44e3c0ff
+          test "$(git rev-parse 'HEAD^{tree}')" = beeaea4f2f686138309840ef67fb95ee906dd1e5
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify the signed-in Dashboard to PostgreSQL and managed storage path
+        run: |
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1 \
+            --filter 'FullyQualifiedName~Dashboard_upload_recovers_a_committed_chunk_and_downloads_the_registered_exact_version' \
+            --logger 'trx;LogFileName=file-version-upload-recovery.trx' --results-directory test-results
+      - name: Require the authenticated end-to-end fixture to execute
+        run: |
+          python3 - <<'PYTHON'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/file-version-upload-recovery.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 1 and all(row.get('outcome') == 'Passed' for row in rows)
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: file-version-upload-recovery
+          path: test-results/*.trx
+          if-no-files-found: error
+          retention-days: 3
