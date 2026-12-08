@@ -1575,8 +1575,14 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
         => (await GetProjectWorkItemsAsync(new(projectId, IncludeArchived: true), cancellationToken)).FirstOrDefault(item => item.Id == workItemId);
     public Task<ProjectWorkItemResult?> GetWorkItemForEditAsync(string projectId, Guid workItemId, DashboardExportAccount account, CancellationToken cancellationToken)
         => GetWorkItemForEditAsync(projectId, workItemId, cancellationToken);
+    public Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(
+        ProjectWorkItemListRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetProjectWorkItemsAsync(request, cancellationToken);
     public Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(ProjectWorkItemCreateRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new ProjectWorkItemResult(Guid.NewGuid(), request.ProjectId, request.Title, request.Description ?? string.Empty, request.Tags ?? [], [], ProjectWorkItemStatus.Pending, request.Priority, request.DueAt, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null));
+    public Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(
+        ProjectWorkItemCreateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => CreateProjectWorkItemAsync(request, cancellationToken);
     public Task<ProjectWorkItemResult> UpdateProjectWorkItemAsync(ProjectWorkItemUpdateRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new ProjectWorkItemResult(request.Id, "ContextHub", request.Title ?? string.Empty, request.Description ?? string.Empty, request.Tags ?? [], [], request.Status ?? ProjectWorkItemStatus.Pending, request.Priority ?? 0, request.DueAt, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null));
 
