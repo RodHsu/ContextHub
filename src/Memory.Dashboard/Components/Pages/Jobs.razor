@@ -117,7 +117,7 @@
                             <option value="@type">@DashboardText.Label(type)</option>
                         }
                     </select>
-                    <button class="ghost-button" @onclick="LoadAsync">查詢</button>
+                    <button class="ghost-button" @onclick="ApplyJobFiltersAsync">查詢</button>
                 </div>
             </div>
         </div>
@@ -141,8 +141,9 @@
                     }
                 </div>
             }
-            else
+            else if (_jobs is { } jobs)
             {
+                var totalPages = TotalJobPages(jobs);
                 <div class="table-scroll-shell table-scroll-shell-tall jobs-table-shell">
                     <table class="data-table data-table-clickable jobs-table">
                         <colgroup>
@@ -160,9 +161,13 @@
                             </tr>
                         </thead>
                         <tbody>
-                            @foreach (var job in _jobs.Items)
+                            @if (jobs.Items.Count == 0)
                             {
-                                <tr class="@SelectedClass(job.Id)" @onclick="@(() => SelectJob(job))">
+                                <tr><td colspan="4">本頁沒有背景工作。</td></tr>
+                            }
+                            @foreach (var job in jobs.Items)
+                            {
+                                <tr class="@SelectedClass(job.Id)" @onclick="@(() => SelectJob(jobs, job))">
                                     <td class="jobs-time-cell"><ClientLocalTime Value="job.CreatedAt" /></td>
                                     <td class="jobs-job-cell">
                                         <div class="jobs-row-primary">@DashboardText.Label(job.JobType)</div>
@@ -185,6 +190,18 @@
                         </tbody>
                     </table>
                 </div>
+                @if (totalPages > 1 || jobs.Page > 1)
+                {
+                    <nav class="detail-actions" aria-label="工作分頁">
+                        <button type="button" class="ghost-button" disabled="@(_loading || jobs.Page <= 1)"
+                                @onclick="() => ChangeJobPageAsync(jobs, Math.Min(jobs.Page - 1, totalPages))">上一頁工作</button>
+                        <span class="stack-item-meta" role="status">@(jobs.Page > totalPages
+                            ? $"第 {jobs.Page} 頁已無工作，共 {totalPages} 頁"
+                            : $"第 {jobs.Page} 頁，共 {totalPages} 頁")</span>
+                        <button type="button" class="ghost-button" disabled="@(_loading || jobs.Page >= totalPages)"
+                                @onclick="() => ChangeJobPageAsync(jobs, jobs.Page + 1)">下一頁工作</button>
+                    </nav>
+                }
             }
         </div>
     </section>
@@ -314,6 +331,7 @@
     private Task? _pollingTask;
     private string? _status;
     private string? _jobType;
+    private JobListRequest _jobsRequest = new();
     private string? _modelKey;
     private string? _memoryItemId;
     private string _maintenanceReason = "Knowledge base update";
@@ -356,6 +374,35 @@
         return Task.CompletedTask;
     }
 
+    private Task ApplyJobFiltersAsync()
+    {
+        var request = new JobListRequest(Parse<MemoryJobStatus>(_status), Parse<MemoryJobType>(_jobType));
+        if (request.Status != _jobsRequest.Status || request.JobType != _jobsRequest.JobType)
+        {
+            _jobs = null;
+            _selectedJob = null;
+            _lastUpdatedAt = null;
+            _loadError = null;
+        }
+
+        _jobsRequest = request;
+        return LoadAsync();
+    }
+
+    private Task ChangeJobPageAsync(PagedResult<JobListItemResult> jobs, int page)
+    {
+        if (_loading || !ReferenceEquals(_jobs, jobs) || page < 1 || page > TotalJobPages(jobs))
+        {
+            return Task.CompletedTask;
+        }
+
+        _jobsRequest = _jobsRequest with { Page = page };
+        return LoadAsync();
+    }
+
+    private static int TotalJobPages(PagedResult<JobListItemResult> jobs)
+        => (int)Math.Max(1L, ((long)jobs.TotalCount + jobs.PageSize - 1) / jobs.PageSize);
+
     private async Task LoadAsync()
     {
         if (_cts.IsCancellationRequested)
@@ -364,7 +411,7 @@
         }
 
         var loadVersion = ++_loadVersion;
-        var request = new JobListRequest(Parse<MemoryJobStatus>(_status), Parse<MemoryJobType>(_jobType));
+        var request = _jobsRequest;
         _loading = true;
         await InvokeAsync(StateHasChanged);
         try
@@ -392,6 +439,12 @@
                 return;
             }
 
+            if (jobs.Page != request.Page || jobs.PageSize != request.PageSize || jobs.TotalCount < 0 ||
+                (jobs.Items.Count > 0 && jobs.Page > TotalJobPages(jobs)))
+            {
+                throw new InvalidDataException("The Jobs result did not match the requested page.");
+            }
+
             _jobs = jobs;
             _selectedJob = _selectedJob is null
                 ? _jobs.Items.FirstOrDefault()
@@ -406,6 +459,11 @@
         {
             if (IsCurrentLoad(loadVersion))
             {
+                if (_jobs is { } displayed)
+                {
+                    _jobsRequest = request with { Page = displayed.Page };
+                }
+
                 _loadError = DashboardUiErrorFormatter.BuildLoadError("工作佇列", ex, _jobs is not null);
             }
         }
@@ -534,20 +592,25 @@
         }
     }
 
-    private void SelectJob(JobListItemResult job)
-        => _selectedJob = job;
+    private void SelectJob(PagedResult<JobListItemResult> jobs, JobListItemResult job)
+    {
+        if (ReferenceEquals(_jobs, jobs))
+        {
+            _selectedJob = job;
+        }
+    }
 
     private async Task CopySelectedJobAsync()
     {
-        if (_selectedJob is null)
+        if (_selectedJob is not { } job)
         {
             return;
         }
 
         try
         {
-            await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", JobClipboardFormatter.Format(_selectedJob));
-            ShowMessage($"已複製工作 {_selectedJob.Id} 的 JSON。");
+            await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", JobClipboardFormatter.Format(job));
+            ShowMessage($"已複製工作 {job.Id} 的 JSON。");
         }
         catch (JSException)
         {
@@ -602,6 +665,7 @@
                 {
                     await InvokeAsync(async () =>
                     {
+                        if (_loading) return;
                         await LoadAsync();
                         if (!_cts.IsCancellationRequested)
                         {

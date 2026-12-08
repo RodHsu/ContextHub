@@ -49,6 +49,104 @@ public sealed class JobsReindexScopeTests
         }
     }
 
+    [Fact]
+    public async Task Jobs_can_browse_a_second_page_without_changing_the_submitted_filters()
+    {
+        var firstPage = Enumerable.Range(0, 25).Select(_ => Job(MemoryJobStatus.Completed, MemoryJobType.Reindex)).ToArray();
+        var secondPage = Job(MemoryJobStatus.Completed, MemoryJobType.Reindex);
+        var reads = new List<(string Page, string Status, string Type)>();
+        using var transport = new JobsTransport
+        {
+            ReadJobs = uri =>
+            {
+                var query = QueryHelpers.ParseQuery(uri.Query);
+                reads.Add((query["page"].ToString(), query["status"].ToString(), query["jobType"].ToString()));
+                var second = query["page"] == "2";
+                return Task.FromResult(JobsTransport.Json(new PagedResult<JobListItemResult>(
+                    second ? [secondPage] : firstPage, second ? 2 : 1, 25, 26)));
+            }
+        };
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = CreateServices(http);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Jobs>();
+        await SetFiltersAsync(renderer, firstPage[0]);
+        await RefreshAsync(renderer);
+        await SetFiltersAsync(renderer, Job(MemoryJobStatus.Pending, MemoryJobType.Cleanup));
+
+        var elements = renderer.Elements();
+        elements.Should().Contain(item => item.Tag == "nav" && Equals(item.Attribute("aria-label"), "工作分頁"));
+        await ClickAsync(renderer, "下一頁工作");
+        reads.Last().Should().Be(("2", "Completed", "Reindex"));
+        JobDetail(renderer).Should().Be(secondPage.Id.ToString("D"));
+        renderer.Elements().Where(item => Equals(item.Attribute("class"), "jobs-id-cell"))
+            .Select(item => item.Text).Should().Equal(secondPage.Id.ToString("D"));
+        AssertPage(renderer, "第 2 頁，共 2 頁");
+        Button(renderer, "下一頁工作").Disabled.Should().BeTrue();
+
+        await ClickAsync(renderer, "上一頁工作");
+        reads.Last().Should().Be(("1", "Completed", "Reindex"));
+        JobDetail(renderer).Should().Be(firstPage[0].Id.ToString("D"));
+        Button(renderer, "上一頁工作").Disabled.Should().BeTrue();
+
+        await ClickAsync(renderer, "下一頁工作");
+        await RefreshAsync(renderer);
+        reads.Last().Should().Be(("1", "Pending", "Cleanup"));
+        AssertPage(renderer, "第 1 頁，共 2 頁");
+        transport.ReindexRequests.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Jobs_keeps_the_confirmed_page_on_failure_and_can_retreat_from_an_empty_last_page(bool wrongPage)
+    {
+        var firstPage = Enumerable.Range(0, 25).Select(_ => Job(MemoryJobStatus.Completed, MemoryJobType.Reindex)).ToArray();
+        var oldPage = Job(MemoryJobStatus.Completed, MemoryJobType.Reindex);
+        var rejectNextPage = true;
+        using var transport = new JobsTransport
+        {
+            ReadJobs = uri =>
+            {
+                var query = QueryHelpers.ParseQuery(uri.Query);
+                if (query["page"] != "2")
+                {
+                    return Task.FromResult(JobsTransport.Json(new PagedResult<JobListItemResult>(firstPage, 1, 25, rejectNextPage ? 26 : 25)));
+                }
+
+                if (!rejectNextPage)
+                {
+                    return Task.FromResult(JobsTransport.Json(new PagedResult<JobListItemResult>([], 2, 25, 25)));
+                }
+
+                return Task.FromResult(wrongPage
+                    ? JobsTransport.Json(new PagedResult<JobListItemResult>([oldPage], 1, 25, 26))
+                    : new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
+            }
+        };
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = CreateServices(http);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Jobs>();
+
+        await ClickAsync(renderer, "下一頁工作");
+        AssertPage(renderer, "第 1 頁，共 2 頁");
+        JobDetail(renderer).Should().Be(firstPage[0].Id.ToString("D"));
+        renderer.Elements().Should().Contain(item => Equals(item.Attribute("class"), "inline-error"));
+        renderer.Elements().Where(item => Equals(item.Attribute("class"), "jobs-id-cell"))
+            .Select(item => item.Text).Should().Equal(firstPage.Select(job => job.Id.ToString("D")));
+
+        rejectNextPage = false;
+        await ClickAsync(renderer, "下一頁工作");
+        AssertPage(renderer, "第 2 頁已無工作，共 1 頁");
+        renderer.Elements().Should().NotContain(item => Equals(item.Attribute("class"), "job-detail-id") ||
+            Equals(item.Attribute("class"), "jobs-id-cell") || Equals(item.Attribute("class"), "inline-error"));
+        Button(renderer, "下一頁工作").Disabled.Should().BeTrue();
+        await ClickAsync(renderer, "上一頁工作");
+        JobDetail(renderer).Should().Be(firstPage[0].Id.ToString("D"));
+        renderer.Elements().Should().NotContain(item => item.Tag == "nav" && Equals(item.Attribute("aria-label"), "工作分頁"));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -152,18 +250,32 @@ public sealed class JobsReindexScopeTests
         var startedNextPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var polledResponse = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         var nextPollResponse = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completedSecondPage = false;
         var currentReads = 0;
         transport.ReadJobs = uri =>
         {
             var query = QueryHelpers.ParseQuery(uri.Query);
             if (query["status"] == "Pending" && query["jobType"] == "Reindex")
             {
+                if (query["page"] == "1")
+                {
+                    return Task.FromResult(JobsTransport.Json(new PagedResult<JobListItemResult>([polledJob], 1, 25, 26)));
+                }
+
+                query["page"].ToString().Should().Be("2");
+                if (!completedSecondPage)
+                {
+                    completedSecondPage = true;
+                    return Task.FromResult(JobsTransport.Json(new PagedResult<JobListItemResult>([polledJob], 2, 25, 26)));
+                }
+
                 startedPoll.TrySetResult();
                 return polledResponse.Task;
             }
 
             if (query["status"] == "Completed" && query["jobType"] == "Cleanup")
             {
+                query["page"].ToString().Should().Be("1");
                 if (Interlocked.Increment(ref currentReads) == 1)
                 {
                     return Task.FromResult(JobsTransport.Json(new PagedResult<JobListItemResult>([manualJob], 1, 25, 1)));
@@ -179,10 +291,12 @@ public sealed class JobsReindexScopeTests
         try
         {
             await SetFiltersAsync(renderer, polledJob);
+            await RefreshAsync(renderer).WaitAsync(timeout.Token);
+            await ClickAsync(renderer, "下一頁工作").WaitAsync(timeout.Token);
             await startedPoll.Task.WaitAsync(timeout.Token);
             await SetFiltersAsync(renderer, manualJob);
             await RefreshAsync(renderer).WaitAsync(timeout.Token);
-            polledResponse.SetResult(JobsTransport.Json(new PagedResult<JobListItemResult>([polledJob], 1, 25, 1)));
+            polledResponse.SetResult(JobsTransport.Json(new PagedResult<JobListItemResult>([polledJob], 2, 25, 26)));
             await startedNextPoll.Task.WaitAsync(timeout.Token);
 
             var elements = renderer.Elements();
@@ -276,8 +390,20 @@ public sealed class JobsReindexScopeTests
     }
 
     private static Task RefreshAsync(WorkItemEditorTestRenderer renderer)
-        => renderer.DispatchAsync(renderer.Elements().Single(item => item.Tag == "button" && item.Text.Trim() == "查詢"),
-            "onclick", new MouseEventArgs());
+        => ClickAsync(renderer, "查詢");
+
+    private static Task ClickAsync(WorkItemEditorTestRenderer renderer, string label)
+        => renderer.DispatchAsync(Button(renderer, label), "onclick", new MouseEventArgs());
+
+    private static WorkItemEditorElement Button(WorkItemEditorTestRenderer renderer, string label)
+        => renderer.Elements().Single(item => item.Tag == "button" && item.Text.Trim() == label);
+
+    private static string JobDetail(WorkItemEditorTestRenderer renderer)
+        => renderer.Elements().Single(item => Equals(item.Attribute("class"), "job-detail-id")).Text;
+
+    private static void AssertPage(WorkItemEditorTestRenderer renderer, string status)
+        => renderer.Elements().Where(item => Equals(item.Attribute("role"), "status"))
+            .Select(item => item.Text.Trim()).Should().Contain(status);
 
     private sealed class TestNavigationManager : NavigationManager
     {
