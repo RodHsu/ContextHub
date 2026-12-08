@@ -439,6 +439,7 @@
     private PagedResult<MemoryListItemResult>? _page;
     private MemoryDetailsResult? _selected;
     private long _selectionRequest;
+    private ((long Selection, string SubjectKey, DashboardExportAccount? Account) Source, int Version)? _editReadbackFloor;
     private long _scopeGeneration;
     private bool _loadedScope;
     private bool _deepLinkMode;
@@ -631,19 +632,27 @@
     {
         var receipt = edit.Receipt;
         var selection = _selectionRequest;
+        var source = (Selection: selection, edit.SubjectKey, edit.Account);
         bool IsCurrentSelection() => selection == _selectionRequest && _loadedScope &&
             _selected?.Document.Id == receipt.MemoryId && ProjectContext.Matches(_selected.Document.ProjectId, receipt.ProjectId);
+        int ConfirmedVersion() => _editReadbackFloor is { } floor && floor.Source == source ? floor.Version : 0;
 
         if (!IsCurrentSelection()) return;
         try
         {
             if (!await IsCurrentActorAsync() || !IsCurrentSelection()) return;
+
+            _editReadbackFloor = (source, Math.Max(ConfirmedVersion(), receipt.Version));
             var details = edit.Account is { } account
                 ? await ApiClient.GetMemoryDetailsAsync(receipt.MemoryId, account, CancellationToken.None)
                 : await ApiClient.GetMemoryDetailsAsync(receipt.MemoryId, CancellationToken.None);
-            if (IsCurrentSelection() && details?.Document.Id == receipt.MemoryId && details.Document.Version >= receipt.Version &&
-                ProjectContext.Matches(details.Document.ProjectId, receipt.ProjectId) &&
-                await IsCurrentActorAsync() && IsCurrentSelection())
+
+            if (!IsCurrentSelection() || details?.Document is not { } document || document.Id != receipt.MemoryId ||
+                document.Version < receipt.Version || !ProjectContext.Matches(document.ProjectId, receipt.ProjectId) || !await IsCurrentActorAsync() ||
+                !IsCurrentSelection() || _selected is not { } selected)
+                return;
+
+            if (document.Version >= Math.Max(selected.Document.Version, ConfirmedVersion()))
                 _selected = details;
         }
         catch (Exception error) when (error is HttpRequestException or InvalidOperationException or UnauthorizedAccessException or
