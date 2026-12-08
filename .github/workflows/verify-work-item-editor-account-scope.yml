@@ -1,0 +1,45 @@
+name: Verify signed-in Work Item editing
+on:
+  push:
+    branches: [dev-verify-work-item-editor-account-scope]
+permissions:
+  contents: read
+jobs:
+  editor-scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 38b1682743f6e799b520589d959bf81a7fab5921
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact candidate and Docker
+        run: |
+          test "$(git rev-parse HEAD)" = 38b1682743f6e799b520589d959bf81a7fab5921
+          test "$(git rev-parse 'HEAD^{tree}')" = f3547c46f6c8bc25e466ee797bc112ce5b770b37
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify real sign-in, project detail, editing and receipt recovery
+        run: >-
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1
+          --filter 'FullyQualifiedName~Signed_in_editor_reads_saves_and_recovers_under_the_original_account_and_project'
+          --logger 'trx;LogFileName=work-item-editor-postgres.trx' --results-directory test-results
+      - name: Require the selected test to execute
+        run: |
+          python3 - <<'PYTHON'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/work-item-editor-postgres.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 1 and rows[0].get('outcome') == 'Passed'
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: work-item-editor-postgres
+          path: test-results/*.trx
+          if-no-files-found: error
+          retention-days: 3
