@@ -12,7 +12,7 @@
                 <span>篩選標籤</span>
                 <input @bind="_search" maxlength="100" disabled="@(!CanChoose)" />
             </label>
-            <button type="button" class="ghost-button" disabled="@(!CanChoose)" @onclick="() => ReadCandidatesAsync(0)">查詢</button>
+            <button type="button" class="ghost-button" disabled="@(!CanChoose)" @onclick="() => ReadCandidatesAsync(0, submittedSearch: _search.Trim())">查詢</button>
         </div>
         @if (_page is { } page)
         {
@@ -80,14 +80,14 @@
         return ReadCandidatesAsync(0);
     }
 
-    private async Task ReadCandidatesAsync(int offset, bool keepNotice = false)
+    private async Task ReadCandidatesAsync(int offset, bool keepNotice = false, string? submittedSearch = null)
     {
         if (_disposed || Account != _account || !CanChoose) return;
 
         if (!keepNotice)
             _notice = string.Empty;
-        if (offset == 0)
-            _activeSearch = _search.Trim();
+        if (submittedSearch is not null)
+            _activeSearch = submittedSearch;
         var token = _lifetime.Token;
         var account = _account;
         _loading = true;
