@@ -1,7 +1,7 @@
-name: Verify file tag paging and Project Tree identity
+name: Verify Work Item filters and Skill version readback
 on:
   push:
-    branches: [dev-verify-file-tag-project-tree-20261208]
+    branches: [dev-verify-work-item-skill-reconciliation-20261208]
 permissions:
   contents: read
 jobs:
@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: bca0a9bce4b8aaf6aaae85f9623f2baeedb4faf7
+          ref: ceb1e83a506728eabdb3d98bdd2e21152a24c112
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact source, SDK and Chromium
         run: |
-          test "$(git rev-parse HEAD)" = bca0a9bce4b8aaf6aaae85f9623f2baeedb4faf7
-          test "$(git rev-parse 'HEAD^{tree}')" = abf0a3d23838d4c0b955aff12ec7f14b150c4a05
+          test "$(git rev-parse HEAD)" = ceb1e83a506728eabdb3d98bdd2e21152a24c112
+          test "$(git rev-parse 'HEAD^{tree}')" = 0744fbf1f9f38fe230386006a2213951bf087cd5
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -31,15 +31,15 @@ jobs:
       - name: Install pinned Playwright browsers
         shell: pwsh
         run: '& ./tests/Memory.DashboardTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium firefox'
-      - name: Verify Dashboard candidate paging and project identity
+      - name: Verify Work Item filters and Skill readback
         run: >-
           dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release --no-build
-          --filter 'FullyQualifiedName~ManagedFileCanonicalTagAssignmentPanelTests|FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~ContextHubApiClientTests|FullyQualifiedName~ProjectTreeAccountTests|FullyQualifiedName~DashboardBrowserUiTests.Project_Topology_Disable_Should_'
+          --filter 'FullyQualifiedName~ProjectWorkItemEditorPageTests|FullyQualifiedName~SkillVersionChangePanelTests|FullyQualifiedName~SkillLifecycleClientTests|FullyQualifiedName~DashboardBrowserUiTests.Skill_Lifecycle_Should_|FullyQualifiedName~DashboardBrowserUiTests.Project_Work_Items_Should_|FullyQualifiedName~DashboardBrowserUiTests.Work_Items_Should_Keep_Filters'
           --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
-      - name: Verify related API access and assignment contracts
+      - name: Verify existing Work Item and Skill APIs
         run: >-
           dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~ManagedFileCanonicalTagAssignmentEndpointTests|FullyQualifiedName~GraphProjectGrantApiTests|FullyQualifiedName~ProjectInformationWorkItemCountsEndpointTests'
+          --filter 'FullyQualifiedName~ProjectWorkItemReadEndpointTests|FullyQualifiedName~ProjectInformationWorkItemCountsEndpointTests|FullyQualifiedName~SkillsAndAgentExecutionReadEndpointTests'
           --logger 'trx;LogFileName=api.trx' --results-directory test-results
       - name: Confirm scoped results and no skipped cases
         run: |
@@ -51,9 +51,10 @@ jobs:
               return [case.get('testName', '') for case in cases]
           dashboard = passed('test-results/dashboard.trx')
           api = passed('test-results/api.trx')
-          assert sum('Candidate_paging_preserves_the_last_verified_page_only_after_transient_failure' in name for name in dashboard) == 2
-          assert sum('ProjectTreeAccountTests' in name for name in dashboard) >= 8
-          assert sum('Project_Topology_Disable_Should_' in name for name in dashboard) == 3
+          assert any('ProjectWorkItemEditorPageTests' in name for name in dashboard)
+          assert any('SkillVersionChangePanelTests' in name for name in dashboard)
+          assert any('Work_Items_Should_Keep_Filters' in name for name in dashboard)
+          assert any('Skill_Lifecycle_Should_' in name for name in dashboard)
           print(f'{len(dashboard)} Dashboard and {len(api)} API tests passed')
           PY
       - name: Verify solution formatting
@@ -61,7 +62,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: dashboard-file-tags-project-tree-linux
+          name: dashboard-work-item-skill-readback-linux
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
