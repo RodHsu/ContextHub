@@ -68,6 +68,94 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
     }
 
     [DockerRequiredFact]
+    public async Task Conversation_adjudication_review_pages_expire_after_a_confirmed_decision()
+    {
+        var factory = environment.GetFactory();
+        using var client = factory.CreateClient();
+        var project = $"adjudication-review-{Guid.NewGuid():N}";
+        using (var scope = factory.Services.CreateScope())
+        {
+            UseBootstrapActor(scope.ServiceProvider);
+            var actor = scope.ServiceProvider.GetRequiredService<IRequestActorAccessor>().Current!;
+            var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var now = DateTimeOffset.UtcNow;
+            var session = new ConversationSession
+            {
+                TenantId = actor.TenantId,
+                OwnerUserId = actor.UserId,
+                ProjectId = project,
+                ConversationId = project,
+                SourceSystem = "api-contract",
+                StartedAt = now,
+                LastCheckpointAt = now,
+                UpdatedAt = now
+            };
+            var checkpoint = new ConversationCheckpoint
+            {
+                SessionId = session.Id,
+                TenantId = actor.TenantId,
+                OwnerUserId = actor.UserId,
+                ProjectId = project,
+                ConversationId = project,
+                TurnId = "1",
+                SourceSystem = "api-contract",
+                DedupKey = project,
+                CreatedAt = now
+            };
+            db.AddRange(session, checkpoint);
+            db.ConversationInsights.AddRange(Enumerable.Range(1, 2).Select(index => new ConversationInsight
+            {
+                SessionId = session.Id,
+                CheckpointId = checkpoint.Id,
+                TenantId = actor.TenantId,
+                OwnerUserId = actor.UserId,
+                ProjectId = project,
+                ConversationId = project,
+                Title = $"Synthetic decision {index}",
+                Content = "Reviewed synthetic evidence",
+                DedupKey = $"{project}-{index}",
+                PromotionStatus = ConversationPromotionStatus.RequiresUserDecision,
+                CreatedAt = now,
+                UpdatedAt = now
+            }));
+            await db.SaveChangesAsync();
+        }
+
+        var url = $"/api/conversations/adjudication-preview?projectId={project}&limit=1&includeActions=true&includeInventoryToken=true";
+        var first = (await client.GetFromJsonAsync<ConversationAdjudicationReviewPage>(url))!;
+        var selected = first.Preview.Items.Should().ContainSingle().Which;
+        first.Preview.InventoryToken.Should().MatchRegex("^[0-9a-f]{64}$");
+        first.Preview.HasMore.Should().BeTrue();
+        first.Preview.UnresolvedHumanDecisionCount.Should().Be(2);
+        first.AllowedActions.Keys.Should().ContainSingle().Which.Should().Be(selected.InsightId);
+        first.AllowedActions[selected.InsightId].Should().Equal(ConversationAdjudicationAction.ResolveSkipped);
+
+        var continuation = $"{url}&offset=1&expectedInventoryToken={first.Preview.InventoryToken}";
+        var second = (await client.GetFromJsonAsync<ConversationAdjudicationReviewPage>(continuation))!;
+        second.Preview.InventoryToken.Should().Be(first.Preview.InventoryToken);
+        second.Preview.Items.Should().ContainSingle().Which.InsightId.Should().NotBe(selected.InsightId);
+        second.Preview.HasMore.Should().BeFalse();
+
+        var request = new ConversationAdjudicationRequest(project, selected.InsightId, Guid.NewGuid(),
+            ConversationAdjudicationAction.ResolveSkipped, selected.EvidenceToken, "Reviewed", "api-contract-review");
+        using var applied = await client.PostAsJsonAsync("/api/conversations/adjudications", request);
+        applied.EnsureSuccessStatusCode();
+        var receipt = (await applied.Content.ReadFromJsonAsync<ConversationAdjudicationReceipt>())!;
+        receipt.OperationId.Should().Be(request.OperationId);
+        receipt.PreviousStatus.Should().Be(nameof(ConversationPromotionStatus.RequiresUserDecision));
+        receipt.Outcome.Should().Be("ResolvedSkipped");
+        receipt.EvidenceFingerprint.Should().Be(selected.EvidenceFingerprint);
+
+        using var stale = await client.GetAsync(continuation);
+        stale.StatusCode.Should().Be(System.Net.HttpStatusCode.Conflict);
+        stale.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var fresh = (await client.GetFromJsonAsync<ConversationAdjudicationReviewPage>(url))!;
+        fresh.Preview.InventoryToken.Should().NotBe(first.Preview.InventoryToken);
+        fresh.Preview.UnresolvedHumanDecisionCount.Should().Be(1);
+        fresh.Preview.ResolvedHumanDecisionCount.Should().Be(1);
+    }
+
+    [DockerRequiredFact]
     public async Task Managed_file_security_contract_is_provider_neutral_and_does_not_expose_internal_object_identity()
     {
         Guid versionId;

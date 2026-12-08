@@ -10,6 +10,7 @@ using Memory.Domain;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -18,11 +19,22 @@ namespace Memory.DashboardTests;
 public sealed class ConversationAdjudicationPanelTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task An_unconfirmed_apply_recovers_only_with_the_exact_original_request_and_matching_receipt(bool resend)
+    [InlineData(false, "evidence")]
+    [InlineData(false, "previous-status")]
+    [InlineData(false, "outcome")]
+    [InlineData(true, "evidence")]
+    public async Task An_unconfirmed_apply_recovers_only_with_the_exact_original_request_and_matching_receipt(bool resend, string mismatch)
     {
-        using var fixture = new Fixture();
+        using var fixture = new Fixture
+        {
+            AlterSecondReceipt = receipt => mismatch switch
+            {
+                "evidence" => receipt with { EvidenceFingerprint = new string('c', 64) },
+                "previous-status" => receipt with { PreviousStatus = "Deferred" },
+                "outcome" => receipt with { Outcome = "ResolvedRejectedProposal" },
+                _ => throw new ArgumentOutOfRangeException(nameof(mismatch))
+            }
+        };
         await using var renderer = fixture.CreateRenderer();
         await renderer.MountAsync<ConversationAdjudicationPanel>();
         await ClickAsync(renderer, "載入可裁決專案");
@@ -61,6 +73,63 @@ public sealed class ConversationAdjudicationPanelTests
         fixture.Recovery.Read(original.Account).Should().BeNull();
         renderer.Elements().Should().Contain(element => element.Text.Contains("裁決已確認") &&
             element.Text.Contains(original.Request.OperationId.ToString("D")));
+    }
+
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("total")]
+    [InlineData("unavailable-action")]
+    public async Task Inconsistent_preview_never_offers_a_decision(string scenario)
+    {
+        using var fixture = new Fixture
+        {
+            AlterPreview = page => scenario switch
+            {
+                "duplicate" => page with
+                {
+                    Preview = page.Preview with { TotalCount = 2, Items = [page.Preview.Items[0], page.Preview.Items[0]] }
+                },
+                "total" => page with { Preview = page.Preview with { HasMore = true } },
+                "unavailable-action" => page with
+                {
+                    Preview = page.Preview with { Items = [page.Preview.Items[0] with { CanReconcile = false }] }
+                },
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            }
+        };
+        await using var renderer = fixture.CreateRenderer();
+        await renderer.MountAsync<ConversationAdjudicationPanel>();
+        await ClickAsync(renderer, "載入可裁決專案");
+        await ChangeAsync(renderer, "conversation-adjudication-project", fixture.ProjectId);
+        await SubmitAsync(renderer, "裁決預覽");
+
+        renderer.Elements().Should().Contain(element => element.Text.Contains("無法核對裁決預覽"));
+        renderer.Elements().Should().NotContain(element => element.Text.Contains(fixture.Candidate.Title));
+        fixture.Writes.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Pagination_requires_the_same_inventory_and_restarts_after_a_conflict()
+    {
+        using var fixture = new Fixture { PagedPreview = true };
+        await using var renderer = fixture.CreateRenderer();
+        await renderer.MountAsync<ConversationAdjudicationPanel>();
+        await ClickAsync(renderer, "載入可裁決專案");
+        await ChangeAsync(renderer, "conversation-adjudication-project", fixture.ProjectId);
+        await SubmitAsync(renderer, "裁決預覽");
+        await ClickAsync(renderer, "下一頁");
+
+        renderer.Elements().Should().Contain(element => element.Text.Contains(fixture.Candidate.Title));
+        fixture.RejectContinuation = true;
+        await ClickAsync(renderer, "上一頁");
+        renderer.Elements().Should().Contain(element => element.Text.Contains("無法核對裁決預覽"));
+        renderer.Elements().Should().NotContain(element => element.Text.Contains(fixture.Candidate.Title));
+        await SubmitAsync(renderer, "裁決預覽");
+
+        fixture.PreviewRequests.Should().Equal(
+            (0, null), (25, Fixture.InventoryToken), (0, Fixture.InventoryToken), (0, null));
+        renderer.Elements().Should().Contain(element => element.Text.Contains("Other candidate 1"));
+        fixture.Writes.Should().BeEmpty();
     }
 
     [Fact]
@@ -108,20 +177,32 @@ public sealed class ConversationAdjudicationPanelTests
 
     private sealed class Fixture : IDisposable
     {
+        public static readonly string InventoryToken = new('d', 64);
         private readonly HttpClient _http;
         private readonly ServiceProvider _services;
+        private readonly ConversationAdjudicationCandidate[] _firstPage;
         public string ProjectId { get; } = "Team/ContextHub";
         public ConversationAdjudicationCandidate Candidate { get; }
         public TestAuthentication Authentication { get; } = new();
         public ConversationAdjudicationRecovery Recovery { get; } = new();
         public List<Attempt> Writes { get; } = [];
         public List<Attempt> Lookups { get; } = [];
+        public List<(int Offset, string? Token)> PreviewRequests { get; } = [];
+        public bool PagedPreview { get; init; }
+        public bool RejectContinuation { get; set; }
         public Func<Task>? BeforePreview { get; set; }
+        public Func<ConversationAdjudicationReceipt, ConversationAdjudicationReceipt> AlterSecondReceipt { get; init; } = receipt => receipt;
+        public Func<ConversationAdjudicationReviewPage, ConversationAdjudicationReviewPage> AlterPreview { get; init; } = page => page;
 
         public Fixture()
         {
             Candidate = new(Guid.NewGuid(), ProjectId, "Archived synthetic decision", ConversationPromotionStatus.RequiresUserDecision,
                 new string('a', 64), new string('b', 64), "ResolvedWithoutDelete", true, false);
+            _firstPage = Enumerable.Range(1, 25).Select(index => Candidate with
+            {
+                InsightId = Guid.NewGuid(),
+                Title = $"Other candidate {index}"
+            }).ToArray();
             _http = new HttpClient(new Transport(HandleAsync)) { BaseAddress = new("https://backend.test") };
             _services = new ServiceCollection().AddLogging().AddSingleton<AuthenticationStateProvider>(Authentication)
                 .AddSingleton(Recovery).AddSingleton<IContextHubApiClient>(new ContextHubApiClient(_http)).BuildServiceProvider();
@@ -137,13 +218,24 @@ public sealed class ConversationAdjudicationPanelTests
                 case "/api/projects/information/":
                     return Json(new[] { new ProjectInformationListItem(new(Guid.NewGuid(), ProjectId, "ContextHub", "", DateTimeOffset.UnixEpoch), 1) });
                 case "/api/conversations/adjudication-preview":
-                    message.RequestUri.Query.Should().Contain("includeActions=true").And.Contain("offset=0");
+                    var query = QueryHelpers.ParseQuery(message.RequestUri.Query);
+                    query["includeActions"].ToString().Should().Be("true");
+                    query["includeInventoryToken"].ToString().Should().Be("true");
+                    var offset = int.Parse(query["offset"].ToString(), System.Globalization.CultureInfo.InvariantCulture);
+                    var token = query.TryGetValue("expectedInventoryToken", out var expected) ? expected.ToString() : null;
+                    PreviewRequests.Add((offset, token));
+                    if (RejectContinuation && token is not null)
+                        return new(HttpStatusCode.Conflict);
                     if (BeforePreview is { } wait) await wait();
-                    return Json(new ConversationAdjudicationReviewPage(new(ProjectId, 1, 1, 0, 0, false, [Candidate]),
-                        new Dictionary<Guid, IReadOnlyList<ConversationAdjudicationAction>>
-                        {
-                            [Candidate.InsightId] = [ConversationAdjudicationAction.Reconcile]
-                        }));
+                    var items = PagedPreview && offset == 0 ? _firstPage : [Candidate];
+                    var preview = new ConversationAdjudicationPreviewResult(ProjectId, PagedPreview ? 26 : 1,
+                        1, 0, offset, PagedPreview && offset == 0, items)
+                    {
+                        InventoryToken = InventoryToken
+                    };
+                    return Json(AlterPreview(new ConversationAdjudicationReviewPage(preview, items.ToDictionary(
+                        candidate => candidate.InsightId, _ => (IReadOnlyList<ConversationAdjudicationAction>)
+                            new[] { ConversationAdjudicationAction.Reconcile }))));
                 case "/api/conversations/adjudications":
                     var write = await ReadAttemptAsync(message, account!, ct);
                     Writes.Add(write);
@@ -157,7 +249,7 @@ public sealed class ConversationAdjudicationPanelTests
                     return Json(new ConversationAdjudicationReceiptLookupResult(request.OperationId, Lookups.Count switch
                     {
                         1 => null,
-                        2 => receipt with { EvidenceFingerprint = new string('c', 64) },
+                        2 => AlterSecondReceipt(receipt),
                         _ => receipt
                     }));
                 default:

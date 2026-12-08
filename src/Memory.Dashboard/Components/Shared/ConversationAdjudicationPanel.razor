@@ -184,21 +184,36 @@
         if (_projects.Count == 0 && Recovery.Read(account) is null) _message = "目前沒有可選擇的專案。";
     }, "無法讀取目前帳號的裁決專案。");
 
-    private Task PreviewAsync() => LoadPageAsync(0);
+    private Task PreviewAsync() => LoadPageAsync(0, restart: true);
 
-    private Task LoadPageAsync(int offset) => RunAsync(async (account, token) =>
+    private Task LoadPageAsync(int offset, bool restart = false) => RunAsync(async (account, token) =>
     {
         if (Recovery.Read(account) is not null || !_projects.Any(item => ProjectContext.Matches(item.Information.ProjectId, _project))) return;
         var project = _project;
+        var expectedInventoryToken = restart ? null : _page?.Preview.InventoryToken;
+        if (!restart && expectedInventoryToken is null) return;
         ClearSelection();
         _page = null;
-        var result = await ApiClient.GetConversationAdjudicationPageAsync(project, offset, account, token);
+        var result = await ApiClient.GetConversationAdjudicationPageAsync(project, offset, expectedInventoryToken, account, token);
         await EnsureCurrentAsync(account, token);
-        if (!ProjectContext.Matches(project, result.Preview.ProjectId) || result.Preview.Offset != offset ||
-            result.Preview.Items.Count > PageSize ||
-            result.Preview.Items.Any(item => !ProjectContext.Matches(project, item.ProjectId)) ||
-            !result.AllowedActions.Keys.ToHashSet().SetEquals(result.Preview.Items.Select(item => item.InsightId)) ||
-            result.AllowedActions.Values.Any(actions => actions is null || actions.Any(action => !Enum.IsDefined(action))))
+        var preview = result.Preview;
+        var ids = new HashSet<Guid>();
+        if (!ProjectContext.Matches(project, preview.ProjectId) || preview.Offset != offset ||
+            preview.InventoryToken is not { Length: 64 } inventoryToken ||
+            inventoryToken.Any(character => character is not (>= '0' and <= '9' or >= 'a' and <= 'f')) ||
+            (expectedInventoryToken is not null && inventoryToken != expectedInventoryToken) ||
+            preview.TotalCount < 0 || preview.UnresolvedHumanDecisionCount < 0 || preview.ResolvedHumanDecisionCount < 0 ||
+            (long)preview.UnresolvedHumanDecisionCount + preview.ResolvedHumanDecisionCount > preview.TotalCount ||
+            preview.Items.Count != Math.Min(PageSize, Math.Max(0, preview.TotalCount - offset)) ||
+            preview.HasMore != ((long)offset + preview.Items.Count < preview.TotalCount) ||
+            preview.Items.Any(item => item is null || item.InsightId == Guid.Empty || !ids.Add(item.InsightId) ||
+                !ProjectContext.Matches(project, item.ProjectId) ||
+                !result.AllowedActions.TryGetValue(item.InsightId, out var actions) || actions is null ||
+                actions.Any(action => !Enum.IsDefined(action) ||
+                    action == ConversationAdjudicationAction.Reconcile && !item.CanReconcile ||
+                    action == ConversationAdjudicationAction.Reopen && !item.CanReopen) ||
+                actions.Distinct().Count() != actions.Count) ||
+            result.AllowedActions.Count != ids.Count)
         {
             throw new InvalidDataException();
         }
@@ -233,7 +248,14 @@
 
         var pending = new PendingConversationAdjudication(
             new(selected.ProjectId, selected.InsightId, Guid.NewGuid(), action, selected.EvidenceToken, reason, runId),
-            selected.EvidenceFingerprint);
+            selected.EvidenceFingerprint, selected.Status.ToString(), action switch
+            {
+                ConversationAdjudicationAction.ResolveSkipped => "ResolvedSkipped",
+                ConversationAdjudicationAction.RejectProposal => "ResolvedRejected",
+                ConversationAdjudicationAction.Reconcile => selected.Classification,
+                ConversationAdjudicationAction.Reopen => "Reopened",
+                _ => throw new InvalidDataException()
+            });
         if (!Recovery.TryBegin(account, pending)) return;
         ClearPreview();
         await SendPendingAsync(account, pending, token);
@@ -278,8 +300,8 @@
         if (result.OperationId != request.OperationId || result.InsightId != request.InsightId ||
             !ProjectContext.Matches(result.ProjectId, request.ProjectId) || result.Action != request.Action.ToString() ||
             result.GovernanceRunId != request.GovernanceRunId || result.Reason != request.Reason ||
-            result.EvidenceFingerprint != pending.EvidenceFingerprint || result.ResultStatus != expectedStatus ||
-            string.IsNullOrWhiteSpace(result.Outcome))
+            result.EvidenceFingerprint != pending.EvidenceFingerprint || result.PreviousStatus != pending.PreviousStatus ||
+            result.ResultStatus != expectedStatus || result.Outcome != pending.ExpectedOutcome)
             throw new InvalidDataException();
         Recovery.Confirm(account, pending);
         _retry = null;
