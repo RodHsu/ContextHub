@@ -567,6 +567,7 @@ projectInformation.MapGet("/", async (bool? includeInactive, IProjectInformation
 projectInformation.MapGet("/{projectId}", async (string projectId, bool? includeWorkItemCounts, IProjectInformationService service,
     HttpContext context, CancellationToken cancellationToken) =>
 {
+    projectId = ProjectWorkspaceRouteId.Read(context, projectId);
     if (includeWorkItemCounts is true)
     {
         return await ReadProjectWorkItemCountsAsync(projectId, service, context, cancellationToken);
@@ -575,8 +576,10 @@ projectInformation.MapGet("/{projectId}", async (string projectId, bool? include
     var result = await service.GetAsync(projectId, cancellationToken);
     return result is null ? Results.NotFound() : Results.Ok(result);
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
-projectInformation.MapPut("/{projectId}", async (string projectId, ProjectInformationUpdateRequest request, IProjectInformationService service, CancellationToken cancellationToken) =>
+projectInformation.MapPut("/{projectId}", async (string projectId, ProjectInformationUpdateRequest request, IProjectInformationService service,
+    HttpContext context, CancellationToken cancellationToken) =>
 {
+    projectId = ProjectWorkspaceRouteId.Read(context, projectId);
     if (!ProjectContext.Matches(ProjectContext.Normalize(projectId), ProjectContext.Normalize(request.ProjectId)))
     {
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["projectId"] = ["Route and request ProjectId must match."] });
@@ -584,8 +587,10 @@ projectInformation.MapPut("/{projectId}", async (string projectId, ProjectInform
 
     return Results.Ok(await service.UpsertAsync(request, cancellationToken));
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
-projectInformation.MapPost("/{projectId}/lifecycle", async (string projectId, ProjectLifecycleUpdateRequest request, IProjectInformationService service, CancellationToken cancellationToken) =>
+projectInformation.MapPost("/{projectId}/lifecycle", async (string projectId, ProjectLifecycleUpdateRequest request, IProjectInformationService service,
+    HttpContext context, CancellationToken cancellationToken) =>
 {
+    projectId = ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1);
     if (!ProjectContext.Matches(ProjectContext.Normalize(projectId), ProjectContext.Normalize(request.ProjectId)))
     {
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["projectId"] = ["Route and request ProjectId must match."] });
@@ -909,6 +914,7 @@ security.MapPut("/tenants/{tenantId:guid}/project-grants/{projectId}", async (
     string projectId,
     TenantProjectGrantUpsertBody request,
     ITenantSecurityService service,
+    HttpContext context,
     CancellationToken cancellationToken) =>
 {
     try
@@ -916,7 +922,7 @@ security.MapPut("/tenants/{tenantId:guid}/project-grants/{projectId}", async (
         var result = await service.UpsertProjectGrantAsync(
             new TenantProjectGrantUpsertRequest(
                 tenantId,
-                projectId,
+                ProjectWorkspaceRouteId.Read(context, projectId),
                 request.CanRead,
                 request.CanWrite,
                 request.CanManageTokens),
@@ -1570,8 +1576,9 @@ agentExecutions.MapGet(string.Empty, async (string projectId, string? status, in
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["status"] = [error ?? "Unsupported AgentExecutionStatus value."] });
     return Results.Ok(await service.ListAsync(new AgentExecutionListRequest(projectId, parsedStatus, limit ?? 100, offset ?? 0), cancellationToken));
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.AgentExecutionsRead);
-agentExecutions.MapGet("/dashboard/{projectId}", async (string projectId, IAgentExecutionService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.GetDashboardAsync(projectId, cancellationToken)))
+agentExecutions.MapGet("/dashboard/{projectId}", async (string projectId, IAgentExecutionService service, HttpContext context,
+    CancellationToken cancellationToken)
+    => Results.Ok(await service.GetDashboardAsync(ProjectWorkspaceRouteId.Read(context, projectId), cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.AgentExecutionsRead);
 agentExecutions.MapPost("/{executionId:guid}/heartbeat", async (Guid executionId, AgentExecutionLeaseRequest request, IAgentExecutionService service, CancellationToken cancellationToken)
     => executionId == request.ExecutionId ? Results.Ok(await service.HeartbeatAsync(request, cancellationToken)) : Results.BadRequest("Route and body ExecutionId must match."))
@@ -1838,6 +1845,7 @@ projectHierarchy.MapGet("/{projectId}/effective-rights", async (
     string? resourceId,
     IPlatformFoundationStore service,
     IRequestActorAccessor actorAccessor,
+    HttpContext context,
     CancellationToken cancellationToken) =>
 {
     var requestedRights = rights.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -1851,12 +1859,16 @@ projectHierarchy.MapGet("/{projectId}/effective-rights", async (
     }
     var actor = actorAccessor.Current;
     var principalId = actor.UserId?.ToString("D") ?? actor.Username;
-    return Results.Ok(await service.EvaluateAsync(projectId, principalId, requestedRights, resourceType, resourceId, cancellationToken));
+    var project = ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1);
+    return Results.Ok(await service.EvaluateAsync(project, principalId, requestedRights, resourceType, resourceId, cancellationToken));
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
-projectHierarchy.MapGet("/{parentProjectId}", async (string parentProjectId, IProjectDiscussionService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.GetChildrenAsync(parentProjectId, cancellationToken)));
-projectHierarchy.MapPut("/{parentProjectId}", async (string parentProjectId, ProjectHierarchySetChildrenBody body, IProjectDiscussionService service, CancellationToken cancellationToken) =>
+projectHierarchy.MapGet("/{parentProjectId}", async (string parentProjectId, IProjectDiscussionService service, HttpContext context,
+    CancellationToken cancellationToken)
+    => Results.Ok(await service.GetChildrenAsync(ProjectWorkspaceRouteId.Read(context, parentProjectId), cancellationToken)));
+projectHierarchy.MapPut("/{parentProjectId}", async (string parentProjectId, ProjectHierarchySetChildrenBody body, IProjectDiscussionService service,
+    HttpContext context, CancellationToken cancellationToken) =>
 {
+    parentProjectId = ProjectWorkspaceRouteId.Read(context, parentProjectId);
     try { return Results.Ok(await service.SetChildrenAsync(new ProjectHierarchySetChildrenRequest(parentProjectId, body.ChildProjectIds ?? []), cancellationToken)); }
     catch (InvalidOperationException ex) { return Results.ValidationProblem(new Dictionary<string, string[]> { ["projectHierarchy"] = [ex.Message] }); }
 });
@@ -2622,6 +2634,7 @@ static async Task<IResult> ListCanonicalTagsAsync(string? projectId, string? sea
     int? offset, int? limit, ICanonicalTagGovernanceService service, HttpContext context)
 {
     context.Response.Headers.CacheControl = "no-store";
+    projectId = ReadCanonicalTagProject(projectId, context);
     if (!HasExplicitCanonicalTagProject(projectId, context))
         return Results.BadRequest(new { code = "InvalidCanonicalTagRegistryQuery" });
 
@@ -2643,6 +2656,11 @@ static bool HasExplicitCanonicalTagProject(string? projectId, HttpContext contex
     => !string.IsNullOrWhiteSpace(projectId) &&
         (context.Request.RouteValues.ContainsKey("projectId") || context.Request.Query["projectId"].Count == 1);
 
+static string? ReadCanonicalTagProject(string? projectId, HttpContext context)
+    => projectId is not null && context.Request.RouteValues.ContainsKey("projectId")
+        ? ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1)
+        : projectId;
+
 canonicalTags.MapPost("/telemetry", async (RecordTagTelemetryRequest request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
 {
     try
@@ -2655,23 +2673,29 @@ canonicalTags.MapPost("/telemetry", async (RecordTagTelemetryRequest request, IC
         return Results.BadRequest(new { code = "InvalidCanonicalTagTelemetryMetadata" });
     }
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
-canonicalTags.MapPost("/{projectId}/reconcile", async (string projectId, DateOnly? day, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
-    Results.Ok(new { processed = await service.ReconcileAsync(projectId, day, cancellationToken) }))
+canonicalTags.MapPost("/{projectId}/reconcile", async (string projectId, DateOnly? day, ICanonicalTagGovernanceService service, HttpContext context, CancellationToken cancellationToken) =>
+    Results.Ok(new
+    {
+        processed = await service.ReconcileAsync(ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1), day, cancellationToken)
+    }))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
-canonicalTags.MapGet("/{projectId}/quality", async (string projectId, int? days, int? minimumSamples, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
-    Results.Ok(await service.GetQualityAsync(projectId, days ?? 30, Math.Clamp(minimumSamples ?? 20, 5, 10000), cancellationToken)))
+canonicalTags.MapGet("/{projectId}/quality", async (string projectId, int? days, int? minimumSamples, ICanonicalTagGovernanceService service, HttpContext context, CancellationToken cancellationToken) =>
+    Results.Ok(await service.GetQualityAsync(ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1),
+        days ?? 30, Math.Clamp(minimumSamples ?? 20, 5, 10000), cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 canonicalTags.MapGet("/{projectId}/merge-preview", async (string projectId, Guid sourceId, Guid targetId,
     ICanonicalTagGovernanceService service, HttpContext context) =>
 {
     context.Response.Headers.CacheControl = "no-store";
-    return Results.Ok(await service.PreviewMergeAsync(projectId, sourceId, targetId, context.RequestAborted));
+    var project = ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1);
+    return Results.Ok(await service.PreviewMergeAsync(project, sourceId, targetId, context.RequestAborted));
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
-canonicalTags.MapPost("/{projectId}/merge", async (string projectId, CanonicalTagMergeBody request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
+canonicalTags.MapPost("/{projectId}/merge", async (string projectId, CanonicalTagMergeBody request, ICanonicalTagGovernanceService service, HttpContext context, CancellationToken cancellationToken) =>
 {
     try
     {
-        await service.ApplyMergeAsync(projectId, request.SourceId, request.TargetId, request.ExpectedSourceRevision, cancellationToken);
+        var project = ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1);
+        await service.ApplyMergeAsync(project, request.SourceId, request.TargetId, request.ExpectedSourceRevision, cancellationToken);
         return Results.NoContent();
     }
     catch (CanonicalTagHistoricalBindingConflictException conflict)
@@ -2685,7 +2709,8 @@ canonicalTags.MapPost("/{projectId}/merge/confirm", async (string projectId, Con
     context.Response.Headers.CacheControl = "no-store";
     try
     {
-        return Results.Ok(await service.ConfirmMergeAsync(projectId, request, context.RequestAborted));
+        var project = ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 2);
+        return Results.Ok(await service.ConfirmMergeAsync(project, request, context.RequestAborted));
     }
     catch (ArgumentException)
     {
@@ -2724,6 +2749,7 @@ static Task<IResult> PreviewCanonicalTagSplitAsync(string? projectId, CanonicalT
     ICanonicalTagGovernanceService service, HttpContext context)
 {
     context.Response.Headers.CacheControl = "no-store";
+    projectId = ReadCanonicalTagProject(projectId, context);
     if (!HasExplicitCanonicalTagProject(projectId, context) || request.CandidateResourceIds is null)
         return Task.FromResult(Results.BadRequest(new { code = "InvalidCanonicalTagSplitPreview" }));
 
@@ -2797,6 +2823,7 @@ static Task<IResult> ApplyCanonicalTagLifecycleAsync(string? projectId, Canonica
     ICanonicalTagGovernanceService service, HttpContext context)
 {
     context.Response.Headers.CacheControl = "no-store";
+    projectId = ReadCanonicalTagProject(projectId, context);
     var includeReceipt = false;
     var receiptParameter = context.Request.Query["includeReceipt"];
     if (!HasExplicitCanonicalTagProject(projectId, context) || receiptParameter.Count > 1 ||

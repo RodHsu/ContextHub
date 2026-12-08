@@ -11,12 +11,14 @@ internal static class MemoryCanonicalTagAssignmentEndpoints
         tags.RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 
         tags.MapGet("", (string projectId, int? offset, int? limit, IMemoryCanonicalTagAssignmentService service, HttpContext context)
-            => ReadAsync(ct => service.ListAsync(kind, projectId, null, offset ?? 0, limit ?? 25, ct), context));
+            => ReadAsync(ct => service.ListAsync(kind, ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1),
+                null, offset ?? 0, limit ?? 25, ct), context));
         tags.MapGet("/candidates", (string projectId, string? search, int? offset, int? limit, IMemoryCanonicalTagAssignmentService service, HttpContext context)
-            => ReadAsync(ct => service.ListCandidatesAsync(kind, projectId, null, search, offset ?? 0, limit ?? 25, ct), context))
+            => ReadAsync(ct => service.ListCandidatesAsync(kind, ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 2),
+                null, search, offset ?? 0, limit ?? 25, ct), context))
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
         tags.MapPost("", (string projectId, MemoryCanonicalTagAssignmentRequest request, IMemoryCanonicalTagAssignmentService service, HttpContext context)
-            => AssignAsync(kind, projectId, null, request, service, context))
+            => AssignAsync(kind, ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1), null, request, service, context))
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
     }
 
