@@ -19,6 +19,7 @@ public static class ContextHubAuthentication
     public const string ProjectClaim = "contexthub:project_id";
     public const string UsernameClaim = "contexthub:username";
     internal const string DashboardServiceClaim = "contexthub:dashboard_service";
+    internal const string BootstrapCredentialClaim = "contexthub:bootstrap_credential";
 }
 
 public sealed class ApiTokenAuthenticationHandler(
@@ -52,9 +53,14 @@ public sealed class ApiTokenAuthenticationHandler(
             new(ContextHubAuthentication.TokenIdClaim, result.ApiTokenId!.Value.ToString())
         };
 
-        if (Request.Headers.ContainsKey(ContextHubActAsHeaders.DashboardSessionId) && IsDashboardServiceToken(token))
+        if (Request.Headers.ContainsKey(ContextHubActAsHeaders.DashboardSessionId) && IsConfiguredToken(token, "Dashboard:ApiToken"))
         {
             claims.Add(new Claim(ContextHubAuthentication.DashboardServiceClaim, "true"));
+        }
+
+        if (IsConfiguredToken(token, "ContextHub:Security:BootstrapToken"))
+        {
+            claims.Add(new Claim(ContextHubAuthentication.BootstrapCredentialClaim, "true"));
         }
 
         if (!string.IsNullOrWhiteSpace(result.Username))
@@ -86,13 +92,13 @@ public sealed class ApiTokenAuthenticationHandler(
         return AuthenticateResult.Success(new AuthenticationTicket(principal, ContextHubAuthentication.Scheme));
     }
 
-    private bool IsDashboardServiceToken(string token)
+    private bool IsConfiguredToken(string token, string setting)
     {
-        var dashboardToken = configuration["Dashboard:ApiToken"]?.Trim();
-        return !string.IsNullOrEmpty(dashboardToken) &&
+        var configuredToken = configuration[setting]?.Trim();
+        return !string.IsNullOrEmpty(configuredToken) &&
             CryptographicOperations.FixedTimeEquals(
                 SHA256.HashData(Encoding.UTF8.GetBytes(token)),
-                SHA256.HashData(Encoding.UTF8.GetBytes(dashboardToken)));
+                SHA256.HashData(Encoding.UTF8.GetBytes(configuredToken)));
     }
 
     private string? ReadToken()
