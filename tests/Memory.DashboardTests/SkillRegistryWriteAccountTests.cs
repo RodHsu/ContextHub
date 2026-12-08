@@ -59,6 +59,44 @@ public sealed class SkillRegistryWriteAccountTests
     }
 
     [Theory]
+    [InlineData("confirmed", true)]
+    [InlineData("wrong-receipt", false)]
+    [InlineData("different-observation", false)]
+    [InlineData("wrong-skill-in-list", false)]
+    public async Task Source_observation_reports_success_only_after_the_same_account_reads_back_the_receipt(
+        string outcome, bool confirmed)
+    {
+        var skill = Skill("Source observation read-back fixture");
+        SkillSourceObservationResult? sent = null;
+        await using var fixture = new PageFixture(skill, _ => Task.FromResult(skill), call =>
+        {
+            var receipt = ObservationReceipt(Read<SkillSourceObservationRequest>(call));
+            sent = outcome == "wrong-receipt" ? receipt with { SourceRef = "wrong-source" } : receipt;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(sent) });
+        }, readObservations: (_, _) => Task.FromResult<IReadOnlyList<SkillSourceObservationResult>>(sent switch
+        {
+            null => [],
+            _ when outcome == "different-observation" => [sent with { ObservationId = Guid.NewGuid() }],
+            _ when outcome == "wrong-skill-in-list" => [sent with { SkillId = Guid.NewGuid() }],
+            _ => [sent]
+        }));
+        await fixture.OpenAsync();
+        var priorReads = fixture.ObservationAccounts.Count;
+        var registryReads = fixture.RegistryAccounts.Count;
+
+        await fixture.InvokeAsync(WriteOperation.ObserveSource);
+
+        fixture.Transport.Calls.Should().ContainSingle();
+        fixture.ObservationAccounts.Skip(priorReads).Should().HaveCount(outcome == "wrong-receipt" ? 0 : 1)
+            .And.OnlyContain(account => account == fixture.Account);
+        fixture.RegistryAccounts.Should().HaveCount(registryReads);
+        fixture.HasText("已核對新增的來源觀測").Should().Be(confirmed);
+        fixture.HasText("無法核對來源觀測回應").Should().Be(outcome == "wrong-receipt");
+        fixture.HasText("目前的來源觀測與回執不一致").Should().Be(outcome == "different-observation");
+        fixture.HasText("無法核對來源觀測清單").Should().Be(outcome == "wrong-skill-in-list");
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Skill_writes_preserve_method_body_and_act_as_route(bool legacy)
@@ -317,8 +355,7 @@ public sealed class SkillRegistryWriteAccountTests
         object payload = call.Path.Split('/')[^1] switch
         {
             "bindings" => SkillBinding(Read<SkillBindingUpsertRequest>(call).SkillId),
-            "source-observations" => new SkillSourceObservationResult(Guid.NewGuid(), Read<SkillSourceObservationRequest>(call).SkillId,
-                SkillSourceDriftStatus.InSync, "fixture", "", "", true, false, false, false, "{}", DateTimeOffset.UnixEpoch, false),
+            "source-observations" => ObservationReceipt(Read<SkillSourceObservationRequest>(call)),
             "reconcile" => new SkillTelemetryReconciliationResult(Guid.NewGuid(), 0, 0, 0, 0, 0, 90, 1095, DateTimeOffset.UnixEpoch, false),
             _ => throw new InvalidOperationException(call.Path)
         };
@@ -332,6 +369,11 @@ public sealed class SkillRegistryWriteAccountTests
 
     private static SkillBindingResult SkillBinding(Guid id)
         => new(Guid.NewGuid(), id, SkillBindingScope.Project, "ContextHub", SkillBindingMode.Recommended, "*", 17, DateTimeOffset.UnixEpoch);
+
+    private static SkillSourceObservationResult ObservationReceipt(SkillSourceObservationRequest request)
+        => new(Guid.NewGuid(), request.SkillId, SkillSourceDriftStatus.InSync, request.SourceRef.Trim(),
+            request.ObservedRevision.Trim(), request.ObservedContentHash.Trim().ToLowerInvariant(), request.SourceAvailable,
+            request.SignatureVerified, false, false, "{}", DateTimeOffset.UnixEpoch, false);
 
     private static SkillSummaryResult Skill(string name)
     {
@@ -384,7 +426,8 @@ public sealed class SkillRegistryWriteAccountTests
 
         public PageFixture(SkillSummaryResult original, Func<DashboardExportAccount?, Task<SkillSummaryResult>> readRegistry,
             Func<WriteCall, Task<HttpResponseMessage>> respond, bool legacy = false,
-            Func<DashboardExportAccount?, Task<SkillSummaryResult?>>? readBound = null)
+            Func<DashboardExportAccount?, Task<SkillSummaryResult?>>? readBound = null,
+            Func<Guid, DashboardExportAccount?, Task<IReadOnlyList<SkillSourceObservationResult>>>? readObservations = null)
         {
             this.original = original;
             this.legacy = legacy;
@@ -396,7 +439,7 @@ public sealed class SkillRegistryWriteAccountTests
             {
                 nameof(IContextHubApiClient.GetSkillsAsync) => ReadRegistryAsync(AccountArg(args, 2)),
                 nameof(IContextHubApiClient.GetBoundSkillAsync) => ReadBoundAsync((Guid)args[0]!, AccountArg(args, 1)),
-                nameof(IContextHubApiClient.GetSkillSourceObservationsAsync) => ReadObservations(AccountArg(args, 1)),
+                nameof(IContextHubApiClient.GetSkillSourceObservationsAsync) => ReadObservationsAsync((Guid)args[0]!, AccountArg(args, 1)),
                 nameof(IContextHubApiClient.GetSkillAnalyticsAsync) => Empty<SkillTelemetryAggregateResult>(),
                 nameof(IContextHubApiClient.GetSkillAnalyticsTrendAsync) => Empty<SkillTelemetryTrendPointResult>(),
                 nameof(IContextHubApiClient.GetSkillGovernanceAsync) => Task.FromResult<SkillMetadataGovernanceReviewResult>(null!),
@@ -430,6 +473,12 @@ public sealed class SkillRegistryWriteAccountTests
             {
                 BoundSkillReads.Add((skillId, account));
                 return readBound is null ? await readRegistry(account) : await readBound(account);
+            }
+
+            Task<IReadOnlyList<SkillSourceObservationResult>> ReadObservationsAsync(Guid skillId, DashboardExportAccount? account)
+            {
+                ObservationAccounts.Add(account);
+                return readObservations is null ? Empty<SkillSourceObservationResult>() : readObservations(skillId, account);
             }
         }
 
@@ -487,12 +536,6 @@ public sealed class SkillRegistryWriteAccountTests
         private Task ClickAsync(string text)
             => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text),
                 "onclick", new MouseEventArgs());
-
-        private Task<IReadOnlyList<SkillSourceObservationResult>> ReadObservations(DashboardExportAccount? account)
-        {
-            ObservationAccounts.Add(account);
-            return Empty<SkillSourceObservationResult>();
-        }
 
         private static DashboardExportAccount? AccountArg(object?[] args, int index) => args[index] as DashboardExportAccount;
         private static Task<IReadOnlyList<T>> Empty<T>() => Task.FromResult<IReadOnlyList<T>>([]);
