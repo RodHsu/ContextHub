@@ -28,6 +28,10 @@ LocalDotEnvConfiguration.AddFallbacks(
         ["CONTEXTHUB_SECURITY_BOOTSTRAP_ALLOWED_PROJECT_IDS"] = "ContextHub:Security:BootstrapAllowedProjectIds"
     });
 
+var platformIsolation = PlatformTenantCreation.ReadIsolationProfile(builder.Configuration);
+if (platformIsolation is not null)
+    builder.WebHost.ConfigureKestrel(platformIsolation.ConfigureListeners);
+
 builder.Services.Configure<Microsoft.AspNetCore.Http.Json.JsonOptions>(options =>
 {
     options.SerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
@@ -107,6 +111,9 @@ var app = builder.Build();
 const bool requireAuthentication = true;
 var allowedMcpOrigins = ResolveAllowedOrigins(
     builder.Configuration.GetSection("ContextHub:Security:AllowedMcpOrigins").Get<string[]>());
+
+if (platformIsolation is not null)
+    app.Use(platformIsolation.EnforceListenerAsync);
 
 app.UseForwardedHeaders();
 app.UseRequestArrivalObservations();
@@ -192,7 +199,11 @@ app.Use(async (context, next) =>
     await context.ChallengeAsync(ContextHubAuthentication.Scheme);
 });
 app.UseAuthorization();
-app.UseMiddleware<RequestActorMiddleware>();
+if (platformIsolation is null)
+    app.UseMiddleware<RequestActorMiddleware>();
+else
+    app.UseWhen(context => !PlatformTenantCreation.IsAuthorizedOperator(context), tenantApp =>
+        tenantApp.UseMiddleware<RequestActorMiddleware>());
 app.UseMcpProtocolCompatibility();
 app.Use(async (context, next) =>
 {
@@ -889,21 +900,7 @@ if (requireAuthentication)
 }
 security.MapTenantMembershipReads();
 
-security.MapPost("/tenants", async (
-    TenantCreateRequest request,
-    ITenantSecurityService service,
-    CancellationToken cancellationToken) =>
-{
-    try
-    {
-        var result = await service.CreateTenantAsync(request, cancellationToken);
-        return Results.Ok(result);
-    }
-    catch (InvalidOperationException ex)
-    {
-        return Results.ValidationProblem(new Dictionary<string, string[]> { ["tenant"] = [ex.Message] });
-    }
-});
+PlatformTenantCreation.Map(app, security, platformIsolation);
 
 security.MapTenantMembershipWrites();
 
