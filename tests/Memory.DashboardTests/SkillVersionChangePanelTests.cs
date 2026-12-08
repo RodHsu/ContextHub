@@ -17,7 +17,8 @@ public sealed class SkillVersionChangePanelTests
     public enum DefaultReadback
     {
         PointsToRemoved, Dangling, ClearedWithPublishedSuccessor, PublishedSuccessor,
-        ClearedWithoutPublishedSuccessor, InvalidDefaultStatus, DeprecatedDefault
+        ClearedWithoutPublishedSuccessor, InvalidDefaultStatus, DeprecatedDefault,
+        OlderMetadata, DefaultChangedWithoutRevision
     }
 
     [Theory]
@@ -36,6 +37,8 @@ public sealed class SkillVersionChangePanelTests
     [InlineData(SkillLifecycleStatus.Archived, DefaultReadback.PointsToRemoved, false)]
     [InlineData(SkillLifecycleStatus.Archived, DefaultReadback.InvalidDefaultStatus, false)]
     [InlineData(SkillLifecycleStatus.Archived, DefaultReadback.DeprecatedDefault, false)]
+    [InlineData(SkillLifecycleStatus.Archived, DefaultReadback.OlderMetadata, false)]
+    [InlineData(SkillLifecycleStatus.Revoked, DefaultReadback.DefaultChangedWithoutRevision, true)]
     public async Task Removing_a_version_requires_a_consistent_default_before_confirming(
         SkillLifecycleStatus target, DefaultReadback shape, bool removingDefault)
     {
@@ -65,6 +68,8 @@ public sealed class SkillVersionChangePanelTests
             {
                 Versions = [removed, replacement with { Status = SkillLifecycleStatus.Revoked }, newest]
             },
+            DefaultReadback.OlderMetadata => settled with { MetadataVersion = 2 },
+            DefaultReadback.DefaultChangedWithoutRevision => settled with { MetadataVersion = 3 },
             _ => settled
         };
         using var handler = new ReadbackHandler(account, removed, readback);
@@ -84,7 +89,8 @@ public sealed class SkillVersionChangePanelTests
 
         Assert.Equal(new[] { HttpMethod.Post, HttpMethod.Get }, handler.Requests);
         if (shape is DefaultReadback.PointsToRemoved or DefaultReadback.Dangling or
-            DefaultReadback.ClearedWithPublishedSuccessor or DefaultReadback.InvalidDefaultStatus)
+            DefaultReadback.ClearedWithPublishedSuccessor or DefaultReadback.InvalidDefaultStatus or
+            DefaultReadback.OlderMetadata or DefaultReadback.DefaultChangedWithoutRevision)
         {
             Assert.Empty(observed);
             Assert.DoesNotContain(renderer.Elements(), element => element.Text.Contains("已確認版本", StringComparison.Ordinal));

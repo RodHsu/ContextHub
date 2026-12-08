@@ -180,7 +180,8 @@
             var skill = await ApiClient.GetBoundSkillAsync(Snapshot.SkillId, account, active.Token);
             await account.EnsureCurrentAsync(Authentication);
             if (!IsCurrent(active)) return;
-            if (skill is null || skill.Id != Snapshot.SkillId ||
+            if (skill is null || skill.Id != Snapshot.SkillId || skill.MetadataVersion < Snapshot.MetadataVersion ||
+                (skill.MetadataVersion == Snapshot.MetadataVersion && skill.DefaultVersionId != Snapshot.DefaultVersionId) ||
                 skill.Versions.SingleOrDefault(IsMatchingVersion) is not { } observedVersion)
             {
                 SetUnconfirmedStatus();
