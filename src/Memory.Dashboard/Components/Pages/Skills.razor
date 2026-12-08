@@ -617,14 +617,47 @@
                 : string.Equals(binding.ScopeValue, matchingValue, StringComparison.Ordinal)));
         var request = new SkillBindingUpsertRequest(skill.Id, scope, scopeValue, _bindingMode,
             _bindingVersionConstraint, existing?.Revision, $"dashboard-binding-{Guid.NewGuid():N}");
+        var selection = _selectionIntentGeneration;
+        bool IsCurrentSelection() => selection == _selectionIntentGeneration && _selectedSkillId == request.SkillId;
         return RunAsync(async (account, accountVersion) =>
         {
-            if (_selectedSkillId != request.SkillId) return;
-            if (account.Account is { } identity)
-                await ApiClient.UpsertSkillBindingAsync(request, identity, CancellationToken.None);
-            else
-                await ApiClient.UpsertSkillBindingAsync(request, CancellationToken.None);
-            if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadAsync();
+            if (!IsCurrentSelection()) return;
+            var owner = account.Account;
+            var receipt = owner is null
+                ? await ApiClient.UpsertSkillBindingAsync(request, CancellationToken.None)
+                : await ApiClient.UpsertSkillBindingAsync(request, owner, CancellationToken.None);
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentSelection()) return;
+
+            var constraint = string.IsNullOrWhiteSpace(request.VersionConstraint) ? "*" : request.VersionConstraint.Trim();
+            var expectedRevision = request.ExpectedRevision.GetValueOrDefault() + 1;
+            if (receipt.SkillId != request.SkillId || receipt.Id == Guid.Empty ||
+                (existing is not null && receipt.Id != existing.Id) || receipt.Scope != scope ||
+                !(projectScope ? ProjectContext.Matches(receipt.ScopeValue, matchingValue) : receipt.ScopeValue == matchingValue) ||
+                receipt.Mode != request.Mode || receipt.VersionConstraint != constraint || receipt.Revision != expectedRevision)
+            {
+                _error = "無法核對綁定回應。請重新整理後確認目前的綁定。";
+                return;
+            }
+
+            var generation = ++_registryReadGeneration;
+            var current = owner is null
+                ? (await ReadRegistryAsync(account, CancellationToken.None)).SingleOrDefault(item => item.Id == request.SkillId)
+                : await ApiClient.GetBoundSkillAsync(request.SkillId, owner, CancellationToken.None);
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentSelection() ||
+                generation != _registryReadGeneration || SelectedSkill is not { } displayed) return;
+
+            var binding = current?.Bindings.SingleOrDefault(item => item.Id == receipt.Id);
+            if (current?.Id != request.SkillId || current.MetadataVersion < displayed.MetadataVersion ||
+                binding is null || binding.SkillId != receipt.SkillId || binding.Scope != receipt.Scope ||
+                binding.ScopeValue != receipt.ScopeValue || binding.Mode != receipt.Mode ||
+                binding.VersionConstraint != receipt.VersionConstraint || binding.Revision != receipt.Revision)
+            {
+                _error = "目前的綁定與回執不一致。請重新整理檢視最新狀態。";
+                return;
+            }
+
+            _skills = _skills.Select(item => item.Id == current.Id ? current : item).ToArray();
+            _notice = "已核對更新後的綁定。";
         });
     }
 

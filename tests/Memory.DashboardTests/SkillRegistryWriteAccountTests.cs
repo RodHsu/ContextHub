@@ -22,6 +22,43 @@ public sealed class SkillRegistryWriteAccountTests
     public enum WriteOperation { Binding, ObserveSource, Reconcile }
 
     [Theory]
+    [InlineData("confirmed")]
+    [InlineData("wrong-receipt")]
+    [InlineData("stale-read")]
+    public async Task Binding_only_updates_the_selected_skill_after_account_bound_readback(string outcome)
+    {
+        var skill = Skill("Binding read-back fixture");
+        var original = skill.Bindings.Single();
+        var committed = original with { Revision = original.Revision + 1 };
+        var persisted = skill with { MetadataVersion = skill.MetadataVersion + 1, Bindings = [committed] };
+        var readback = outcome == "stale-read" ? skill : persisted;
+        var receipt = outcome == "wrong-receipt" ? committed with { SkillId = Guid.NewGuid() } : committed;
+        await using var fixture = new PageFixture(skill, _ => Task.FromResult(skill),
+            _ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(receipt) }),
+            readBound: _ => Task.FromResult<SkillSummaryResult?>(readback));
+        await fixture.OpenAsync();
+        var registryReads = fixture.RegistryAccounts.Count;
+
+        await fixture.InvokeAsync(WriteOperation.Binding);
+
+        fixture.Transport.Calls.Should().ContainSingle();
+        fixture.RegistryAccounts.Should().HaveCount(registryReads);
+        if (outcome == "wrong-receipt")
+            fixture.BoundSkillReads.Should().BeEmpty();
+        else
+            fixture.BoundSkillReads.Should().ContainSingle().Which.Should().Be((skill.Id, fixture.Account));
+
+        fixture.HasText("已核對更新後的綁定").Should().Be(outcome == "confirmed");
+        fixture.HasText("無法核對綁定回應").Should().Be(outcome == "wrong-receipt");
+        fixture.HasText("目前的綁定與回執不一致").Should().Be(outcome == "stale-read");
+
+        await fixture.InvokeAsync(WriteOperation.Binding);
+        fixture.Transport.Calls.Should().HaveCount(2);
+        Read<SkillBindingUpsertRequest>(fixture.Transport.Calls[1]).ExpectedRevision
+            .Should().Be(outcome == "confirmed" ? committed.Revision : original.Revision);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Skill_writes_preserve_method_body_and_act_as_route(bool legacy)
@@ -343,9 +380,11 @@ public sealed class SkillRegistryWriteAccountTests
         public WriteTransport Transport { get; }
         public List<DashboardExportAccount?> RegistryAccounts { get; } = [];
         public List<DashboardExportAccount?> ObservationAccounts { get; } = [];
+        public List<(Guid SkillId, DashboardExportAccount? Account)> BoundSkillReads { get; } = [];
 
         public PageFixture(SkillSummaryResult original, Func<DashboardExportAccount?, Task<SkillSummaryResult>> readRegistry,
-            Func<WriteCall, Task<HttpResponseMessage>> respond, bool legacy = false)
+            Func<WriteCall, Task<HttpResponseMessage>> respond, bool legacy = false,
+            Func<DashboardExportAccount?, Task<SkillSummaryResult?>>? readBound = null)
         {
             this.original = original;
             this.legacy = legacy;
@@ -356,6 +395,7 @@ public sealed class SkillRegistryWriteAccountTests
             ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
             {
                 nameof(IContextHubApiClient.GetSkillsAsync) => ReadRegistryAsync(AccountArg(args, 2)),
+                nameof(IContextHubApiClient.GetBoundSkillAsync) => ReadBoundAsync((Guid)args[0]!, AccountArg(args, 1)),
                 nameof(IContextHubApiClient.GetSkillSourceObservationsAsync) => ReadObservations(AccountArg(args, 1)),
                 nameof(IContextHubApiClient.GetSkillAnalyticsAsync) => Empty<SkillTelemetryAggregateResult>(),
                 nameof(IContextHubApiClient.GetSkillAnalyticsTrendAsync) => Empty<SkillTelemetryTrendPointResult>(),
@@ -384,6 +424,12 @@ public sealed class SkillRegistryWriteAccountTests
             {
                 RegistryAccounts.Add(account);
                 return [await readRegistry(account)];
+            }
+
+            async Task<SkillSummaryResult?> ReadBoundAsync(Guid skillId, DashboardExportAccount? account)
+            {
+                BoundSkillReads.Add((skillId, account));
+                return readBound is null ? await readRegistry(account) : await readBound(account);
             }
         }
 
