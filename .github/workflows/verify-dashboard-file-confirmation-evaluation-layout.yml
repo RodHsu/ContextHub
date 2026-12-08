@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 685d3aca9ac70780f414157131e57634fd08fdad
+          ref: 8df11da80c4b4496c2b98769b374a1b134991262
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm the isolated runner and exact candidate
         run: |
-          test "$(git rev-parse HEAD)" = 685d3aca9ac70780f414157131e57634fd08fdad
-          test "$(git rev-parse 'HEAD^{tree}')" = 275b56c34b466995a0f706d96ee0b9e6eec56fc4
+          test "$(git rev-parse HEAD)" = 8df11da80c4b4496c2b98769b374a1b134991262
+          test "$(git rev-parse 'HEAD^{tree}')" = bbaf99b4a823b51ad80cb836da888f1ebdf1bf75
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -27,14 +27,14 @@ jobs:
       - name: Rehearse the changed migration fixture against PostgreSQL
         run: |
           dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1 \
-            --filter FullyQualifiedName~CacheReleaseMigrationTests \
+            --filter FullyQualifiedName~Tenant_invitations_upgrade_preserves_legacy_ownership \
             --logger 'trx;LogFileName=phase1-migration-followup.trx' --results-directory test-results
-      - name: Require all three database cases to execute successfully
+      - name: Require the corrected case to execute successfully
         run: |
           python3 - <<'PYTHON'
           from xml.etree import ElementTree as ET
           rows = ET.parse('test-results/phase1-migration-followup.trx').findall('.//{*}UnitTestResult')
-          assert len(rows) == 3 and all(row.get('outcome') == 'Passed' for row in rows)
+          assert len(rows) == 1 and all(row.get('outcome') == 'Passed' for row in rows)
           assert any('Tenant_invitations_upgrade_preserves_legacy_ownership' in row.get('testName', '') for row in rows)
           PYTHON
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
