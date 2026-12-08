@@ -11,15 +11,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: c7790270a79e2e0a73e3eaf45151fba9b47fa493
+          ref: 0184d2c51c815945523f3251ea5b74bf1e063354
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact candidate and Docker availability
+        id: candidate
         run: |
-          test "$(git rev-parse HEAD)" = c7790270a79e2e0a73e3eaf45151fba9b47fa493
-          test "$(git rev-parse 'HEAD^{tree}')" = d112260b6b59acd5990456a8b0c048a4c14a4737
+          test "$(git rev-parse HEAD)" = 0184d2c51c815945523f3251ea5b74bf1e063354
+          test "$(git rev-parse 'HEAD^{tree}')" = c7732cb4d763d34ea6a7b0d61bfc82da22788e5b
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -29,6 +30,12 @@ jobs:
           dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1 \
             --filter 'FullyQualifiedName~Signed_in_jobs_reads_and_reindex_keep_the_dashboard_account_and_role' \
             --logger 'trx;LogFileName=jobs-signed-in-account.trx' --results-directory test-results
+      - name: Verify existing maintenance and job API contracts
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        run: |
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj -m:1 \
+            --filter 'FullyQualifiedName~Maintenance_Endpoints_Should_Expose_Mode_And_Block_Mcp_When_Active|FullyQualifiedName~Maintenance_Windows_Should_Drain_Leases_And_Block_New_Writes|FullyQualifiedName~Summary_Refresh_Endpoint_Should_Enqueue_Refresh_Summary_Job' \
+            --logger 'trx;LogFileName=job-maintenance-contracts.trx' --results-directory test-results
       - name: Require the isolated acceptance case to execute
         run: |
           python3 - <<'PYTHON'
@@ -36,11 +43,13 @@ jobs:
           rows = ET.parse('test-results/jobs-signed-in-account.trx').findall('.//{*}UnitTestResult')
           assert len(rows) == 1 and rows[0].get('outcome') == 'Passed'
           assert rows[0].get('testName').endswith('Signed_in_jobs_reads_and_reindex_keep_the_dashboard_account_and_role')
+          contracts = ET.parse('test-results/job-maintenance-contracts.trx').findall('.//{*}UnitTestResult')
+          assert len(contracts) == 3 and all(row.get('outcome') == 'Passed' for row in contracts)
           PYTHON
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
           name: jobs-signed-in-account
-          path: test-results/jobs-signed-in-account.trx
+          path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
