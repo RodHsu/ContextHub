@@ -633,6 +633,19 @@ public sealed class ProjectWorkItemEditorPageTests
         }
     }
 
+    [Fact]
+    public async Task Account_bound_count_passes_the_complete_project_identifier_as_a_query_parameter()
+    {
+        var account = DashboardExportAccount.Require((await Auth()).User);
+        using var handler = new CountsHandler(HttpStatusCode.OK,
+            """{"information":{"projectId":"Team/One"},"workItemCounts":{"completed":2,"eligible":3}}""");
+        using var http = new HttpClient(handler) { BaseAddress = new("https://context-hub.example.test/") };
+        var result = await new ContextHubApiClient(http).GetProjectWorkItemCountsAsync("Team/One", account, CancellationToken.None);
+
+        handler.PathAndQuery.Should().Be("/api/work-items/counts?projectId=Team%2FOne");
+        result.Should().Be(new ProjectWorkItemCounts(2, 3));
+    }
+
     private sealed class CountsHandler(HttpStatusCode status, string payload) : HttpMessageHandler
     {
         public string? PathAndQuery { get; private set; }

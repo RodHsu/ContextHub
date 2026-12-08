@@ -569,16 +569,7 @@ projectInformation.MapGet("/{projectId}", async (string projectId, bool? include
 {
     if (includeWorkItemCounts is true)
     {
-        context.Response.Headers.CacheControl = "no-store";
-        try
-        {
-            var summary = await service.GetWithWorkItemCountsAsync(projectId, cancellationToken);
-            return summary is null ? Results.NotFound() : Results.Ok(summary);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return Results.NotFound();
-        }
+        return await ReadProjectWorkItemCountsAsync(projectId, service, context, cancellationToken);
     }
 
     var result = await service.GetAsync(projectId, cancellationToken);
@@ -1547,6 +1538,8 @@ discussions.MapPost("/threads/{threadId:guid}/messages", async (Guid threadId, D
 var workItems = app.MapGroup("/api/work-items");
 workItems.RequireAuthIfEnabled(requireAuthentication);
 workItems.MapWorkItemReadEndpoints(requireAuthentication);
+workItems.MapGet("/counts", ReadProjectWorkItemCountsAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 workItems.MapPost(string.Empty, async (ProjectWorkItemCreateRequest request, IProjectWorkItemService service, CancellationToken cancellationToken) =>
 {
     try { return Results.Created("/api/work-items", await service.CreateAsync(request, cancellationToken)); }
@@ -2900,6 +2893,21 @@ storage.MapGet("/{table}", async (
         });
     }
 });
+
+static async Task<IResult> ReadProjectWorkItemCountsAsync(
+    string projectId, IProjectInformationService service, HttpContext context, CancellationToken cancellationToken)
+{
+    context.Response.Headers.CacheControl = "no-store";
+    try
+    {
+        var summary = await service.GetWithWorkItemCountsAsync(projectId, cancellationToken);
+        return summary is null ? Results.NotFound() : Results.Ok(summary);
+    }
+    catch (UnauthorizedAccessException)
+    {
+        return Results.NotFound();
+    }
+}
 
 static void SetDataSource(HttpContext httpContext, string source)
 {

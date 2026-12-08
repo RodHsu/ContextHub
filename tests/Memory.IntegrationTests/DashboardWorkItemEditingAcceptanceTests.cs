@@ -108,7 +108,19 @@ public sealed class DashboardWorkItemEditingAcceptanceTests(ContainerTestEnviron
         await using var clientScope = dashboard.Services.CreateAsyncScope();
         var client = clientScope.ServiceProvider.GetRequiredService<DashboardApiClient>();
         var project = $"page/{suffix}";
-        await client.UpsertProjectInformationAsync(new(project, "Page acceptance project", string.Empty), ownerAccount, ct);
+        var actors = seed.ServiceProvider.GetRequiredService<IRequestActorAccessor>();
+        var previousActor = actors.Current;
+        try
+        {
+            actors.Current = new(tenant.Id, owner.Id, owner.Username, owner.Role,
+                [SecurityScopes.MemoryWrite], [project], IsAuthenticated: true, IsInteractiveUser: true);
+            await seed.ServiceProvider.GetRequiredService<IProjectInformationService>()
+                .UpsertAsync(new(project, "Page acceptance project", string.Empty), ct);
+        }
+        finally
+        {
+            actors.Current = previousActor;
+        }
 
         var ownerProjects = await client.GetProjectInformationProjectsAsync(false, ownerAccount, ct);
         ownerProjects.Should().Contain(row => row.Information.ProjectId == project);

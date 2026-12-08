@@ -1713,7 +1713,9 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         string projectId, DashboardExportAccount? account, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
-        var path = $"/api/projects/information/{Uri.EscapeDataString(projectId)}?includeWorkItemCounts=true";
+        var path = account is null
+            ? $"/api/projects/information/{Uri.EscapeDataString(projectId)}?includeWorkItemCounts=true"
+            : QueryHelpers.AddQueryString("/api/work-items/counts", "projectId", projectId);
         using var message = new HttpRequestMessage(HttpMethod.Get, path);
         if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
         using var response = await httpClient.SendAsync(message, cancellationToken);
