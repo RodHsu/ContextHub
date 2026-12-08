@@ -1573,6 +1573,8 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
 
     public async Task<ProjectWorkItemResult?> GetWorkItemForEditAsync(string projectId, Guid workItemId, CancellationToken cancellationToken)
         => (await GetProjectWorkItemsAsync(new(projectId, IncludeArchived: true), cancellationToken)).FirstOrDefault(item => item.Id == workItemId);
+    public Task<ProjectWorkItemResult?> GetWorkItemForEditAsync(string projectId, Guid workItemId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetWorkItemForEditAsync(projectId, workItemId, cancellationToken);
     public Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(ProjectWorkItemCreateRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new ProjectWorkItemResult(Guid.NewGuid(), request.ProjectId, request.Title, request.Description ?? string.Empty, request.Tags ?? [], [], ProjectWorkItemStatus.Pending, request.Priority, request.DueAt, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null));
     public Task<ProjectWorkItemResult> UpdateProjectWorkItemAsync(ProjectWorkItemUpdateRequest request, CancellationToken cancellationToken)

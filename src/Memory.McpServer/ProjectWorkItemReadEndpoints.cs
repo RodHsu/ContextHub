@@ -36,9 +36,10 @@ public static class ProjectWorkItemReadEndpoints
             response.Headers.CacheControl = "no-store";
             try
             {
-                var item = await service.GetAsync(id, includeArchived ?? false, cancellationToken);
-                return item is not null && (projectId is null || ProjectContext.Matches(item.ProjectId, projectId.Trim()))
-                    ? (IResult)Results.Ok(item) : Results.NotFound();
+                var item = projectId is null
+                    ? await service.GetAsync(id, includeArchived ?? false, cancellationToken)
+                    : await service.GetInProjectAsync(projectId, id, includeArchived ?? false, cancellationToken);
+                return item is not null ? (IResult)Results.Ok(item) : Results.NotFound();
             }
             catch (UnauthorizedAccessException)
             {

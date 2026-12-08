@@ -25,6 +25,21 @@ namespace Memory.ApiContractTests;
 public sealed class ProjectWorkItemReadEndpointTests
 {
     [Fact]
+    public async Task Detail_with_explicit_project_uses_the_project_bound_lookup()
+    {
+        var service = new Reads();
+        await using var app = await Host(service);
+        using var client = app.GetTestClient();
+        var id = Guid.NewGuid();
+        using var response = await client.GetAsync($"/api/work-items/{id}?projectId=Team%2FContextHub&includeArchived=true");
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        service.ScopedGetRequest.Should().Be(("Team/ContextHub", id, true));
+        service.GetRequest.Should().Be(default((Guid, bool)));
+    }
+
+    [Fact]
     public async Task List_binds_offset_and_existing_filters_without_changing_defaults()
     {
         var service = new Reads();
@@ -289,10 +304,15 @@ public sealed class ProjectWorkItemReadEndpointTests
     {
         public ProjectWorkItemListRequest? ListRequest { get; private set; }
         public (Guid, bool) GetRequest { get; private set; }
+        public (string Project, Guid Id, bool IncludeArchived)? ScopedGetRequest { get; private set; }
         public ProjectWorkItemResult? Result { get; set; }
         public Exception? Failure { get; init; }
         public Task<ProjectWorkItemResult?> GetAsync(Guid id, bool includeArchived, CancellationToken cancellationToken) { GetRequest = (id, includeArchived); return Failure is null ? Task.FromResult(Result) : Task.FromException<ProjectWorkItemResult?>(Failure); }
-        public Task<ProjectWorkItemResult?> GetInProjectAsync(string projectId, Guid workItemId, bool includeArchived, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<ProjectWorkItemResult?> GetInProjectAsync(string projectId, Guid workItemId, bool includeArchived, CancellationToken cancellationToken)
+        {
+            ScopedGetRequest = (projectId, workItemId, includeArchived);
+            return Failure is null ? Task.FromResult(Result) : Task.FromException<ProjectWorkItemResult?>(Failure);
+        }
         public Task<IReadOnlyList<ProjectWorkItemResult>> ListAsync(ProjectWorkItemListRequest request, CancellationToken cancellationToken) { ListRequest = request; return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([]); }
         public Task<ProjectWorkItemResult> CreateAsync(ProjectWorkItemCreateRequest request, CancellationToken ct) => throw new NotSupportedException();
         public Task<ProjectWorkItemResult> UpdateAsync(ProjectWorkItemUpdateRequest request, CancellationToken ct) => throw new NotSupportedException();

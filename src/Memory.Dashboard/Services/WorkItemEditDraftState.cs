@@ -17,6 +17,7 @@ public sealed class WorkItemEditDraftState : IDisposable
     private readonly Func<string> _requestId;
     private readonly WorkItemEditRecoveryJournal _recoveryJournal;
     private readonly IWorkItemEditBrowserRecoveryStore? _browserRecovery;
+    private DashboardExportAccount? _account;
     private CancellationTokenSource? _read, _write, _recovery, _browserRead;
     private PendingEdit? _pending;
     private long _generation;
@@ -55,14 +56,14 @@ public sealed class WorkItemEditDraftState : IDisposable
     public bool CanApply => ValidBinding && Base?.Revision is > 0 && !Loading && !Saving && !Recovering &&
         RecoveryStorageReady && !OutcomeUnknown && ConflictCode is null;
 
-    public void Bind(string projectId, Guid workItemId, string identityKey)
+    public void Bind(string projectId, Guid workItemId, string identityKey, DashboardExportAccount? account = null)
     {
         if (_disposed) return;
         var project = projectId.Trim(); var identity = identityKey.Trim();
-        if (ProjectContext.Matches(ProjectId, project) && WorkItemId == workItemId && IdentityKey == identity) return;
+        if (ProjectContext.Matches(ProjectId, project) && WorkItemId == workItemId && IdentityKey == identity && _account == account) return;
         _generation++;
         Cancel(ref _read); Cancel(ref _write); Cancel(ref _recovery); Cancel(ref _browserRead);
-        ProjectId = project; WorkItemId = workItemId; IdentityKey = identity;
+        ProjectId = project; WorkItemId = workItemId; IdentityKey = identity; _account = account;
         Base = Comparison = null; Draft = new(); HasDraft = false;
         Loading = Saving = Recovering = OutcomeUnknown = false;
         _browserReadAttempted = _browserReady = CheckingRecoveryStorage = false;
@@ -180,7 +181,9 @@ public sealed class WorkItemEditDraftState : IDisposable
         try
         {
             if (!await ReserveBrowserAsync(pending, generation, request)) return;
-            var receipt = await _api.ApplyWorkItemEditAsync(command, request.Token);
+            var receipt = _account is { } account
+                ? await _api.ApplyWorkItemEditAsync(command, account, request.Token)
+                : await _api.ApplyWorkItemEditAsync(command, request.Token);
             if (!Current(generation, request, _write)) return;
             if (!Matches(receipt, pending)) { Unknown("回應無法綁定原編輯；保留原請求並核對回執。"); return; }
             if (await ClearPendingAsync(pending, generation, request)) Complete(receipt, pending);
@@ -223,7 +226,9 @@ public sealed class WorkItemEditDraftState : IDisposable
                 await _browserRecovery.EnsureCurrentIdentityAsync(pending.Checkpoint.IdentityKey);
             if (!Current(generation, request, _recovery)) return;
             var recovery = Recovery(pending.Checkpoint);
-            var receipt = await _api.RecoverWorkItemEditAsync(recovery, request.Token);
+            var receipt = _account is { } account
+                ? await _api.RecoverWorkItemEditAsync(recovery, account, request.Token)
+                : await _api.RecoverWorkItemEditAsync(recovery, request.Token);
             if (!Current(generation, request, _recovery)) return;
             if (receipt is null) { Unknown("尚未取得原請求的已提交回執；結果仍未知，不會自動重送。"); return; }
             if (!Matches(receipt, pending)) { Unknown("回執不符合原編輯指紋；結果仍未知。"); return; }
@@ -266,7 +271,9 @@ public sealed class WorkItemEditDraftState : IDisposable
         if (comparison) Comparison = null; else Base = null;
         try
         {
-            var result = await _api.GetWorkItemForEditAsync(ProjectId, WorkItemId, request.Token);
+            var result = _account is { } account
+                ? await _api.GetWorkItemForEditAsync(ProjectId, WorkItemId, account, request.Token)
+                : await _api.GetWorkItemForEditAsync(ProjectId, WorkItemId, request.Token);
             if (!Current(generation, request, _read)) return;
             if (!ValidRow(result)) { Error = "目前範圍的待辦資料不可用。"; return; }
             if (!comparison) Base = result;
