@@ -21,7 +21,43 @@
         <section class="project-work-items-workspace">
             <aside class="project-work-items-list-panel">
                 <div class="panel-heading-row"><div><div class="panel-title">相關待辦</div><div class="panel-heading-meta">依專案、狀態或內容篩選，再選擇待辦檢視詳情。</div></div><button class="ghost-button" data-testid="work-items-refresh" @onclick="@(() => InIdentityAsync(renderedAuthGeneration, LoadAsync))" disabled="@_loading">重新整理</button></div>
-                <div class="project-work-items-filter-toolbar" aria-label="待辦篩選"><input value="@_query" @oninput="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => ChangeQueryFilter(args)))" placeholder="搜尋標題、內容或 tag" aria-label="搜尋專案待辦" /><select data-testid="work-items-project" value="@_projectId" @onchange="@((ChangeEventArgs args) => InIdentityAsync(renderedAuthGeneration, () => ChangeProjectFilterAsync(args)))" aria-label="選擇待辦專案"><option value="">所有專案</option>@foreach (var project in _projects) { <option value="@project.Information.ProjectId">@project.Information.DisplayName</option> }</select><select value="@_statusFilter" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => ChangeStatusFilter(args)))" aria-label="篩選待辦狀態"><option value="">所有狀態</option>@foreach (var status in WorkItemStatuses) { <option value="@status">@StatusLabel(status)</option> }</select><select value="@_definitionStateFilter" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => ChangeDefinitionFilter(args)))" aria-label="篩選定義成熟度"><option value="">所有成熟度</option>@foreach (var state in DefinitionStates) { <option value="@state">@DefinitionStateLabel(state)</option> }</select><label><input type="checkbox" checked="@_includeArchived" @onchange="@((ChangeEventArgs args) => InIdentityAsync(renderedAuthGeneration, () => ChangeArchivedFilterAsync(args)))" /> 顯示已封存</label></div>
+                <div class="project-work-items-filter-toolbar" aria-label="待辦篩選">
+                    <input value="@_query"
+                           @oninput="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => ChangeQueryFilter(args)))"
+                           placeholder="搜尋標題、內容或 tag" aria-label="搜尋專案待辦" />
+                    <select data-testid="work-items-project" value="@_projectId"
+                            @onchange="@((ChangeEventArgs args) => InIdentityAsync(renderedAuthGeneration, () => ChangeProjectFilterAsync(args)))"
+                            aria-label="選擇待辦專案">
+                        <option value="">所有專案</option>
+                        @foreach (var project in _projects)
+                        {
+                            <option value="@project.Information.ProjectId">@project.Information.DisplayName</option>
+                        }
+                    </select>
+                    <select value="@(_statusFilter?.ToString() ?? string.Empty)"
+                            @onchange="@((ChangeEventArgs args) => InIdentityAsync(renderedAuthGeneration, () => ChangeStatusFilterAsync(args)))"
+                            aria-label="篩選待辦狀態">
+                        <option value="">所有狀態</option>
+                        @foreach (var status in WorkItemStatuses)
+                        {
+                            <option value="@status">@StatusLabel(status)</option>
+                        }
+                    </select>
+                    <select value="@(_definitionStateFilter?.ToString() ?? string.Empty)"
+                            @onchange="@((ChangeEventArgs args) => InIdentityAsync(renderedAuthGeneration, () => ChangeDefinitionFilterAsync(args)))"
+                            aria-label="篩選定義成熟度">
+                        <option value="">所有成熟度</option>
+                        @foreach (var state in DefinitionStates)
+                        {
+                            <option value="@state">@DefinitionStateLabel(state)</option>
+                        }
+                    </select>
+                    <label>
+                        <input type="checkbox" checked="@_includeArchived"
+                               @onchange="@((ChangeEventArgs args) => InIdentityAsync(renderedAuthGeneration, () => ChangeArchivedFilterAsync(args)))" />
+                        顯示已封存
+                    </label>
+                </div>
                 <div class="panel-heading-meta" role="status" data-testid="work-items-project-counts">
                     @if (!string.IsNullOrWhiteSpace(_projectId))
                     {
@@ -75,8 +111,9 @@
     private bool _workItemCountsLoading;
     private long _workItemCountsGeneration;
     private string _projectId = string.Empty, _createProjectId = string.Empty, _title = string.Empty, _description = string.Empty,
-        _tags = string.Empty, _checklist = string.Empty, _query = string.Empty, _statusFilter = string.Empty,
-        _definitionStateFilter = string.Empty, _subjectKey = string.Empty;
+        _tags = string.Empty, _checklist = string.Empty, _query = string.Empty, _subjectKey = string.Empty;
+    private ProjectWorkItemStatus? _statusFilter;
+    private ProjectWorkItemDefinitionState? _definitionStateFilter;
     private ProjectWorkItemDefinitionState _createDefinitionState = ProjectWorkItemDefinitionState.Draft;
     private Guid? _selectedId;
     private ProjectWorkItemResult? _selectedItem;
@@ -90,11 +127,11 @@
     private readonly CancellationTokenSource _lifetime = new();
     private IReadOnlyList<ProjectWorkItemResult> FilteredItems => _items
         .Where(item => _includeArchived || !item.IsArchived)
-        .Where(item => string.IsNullOrWhiteSpace(_statusFilter) || string.Equals(item.Status.ToString(), _statusFilter, StringComparison.OrdinalIgnoreCase))
-        .Where(item => string.IsNullOrWhiteSpace(_definitionStateFilter) || string.Equals(item.DefinitionState.ToString(), _definitionStateFilter, StringComparison.OrdinalIgnoreCase))
+        .Where(item => _statusFilter is null || item.Status == _statusFilter)
+        .Where(item => _definitionStateFilter is null || item.DefinitionState == _definitionStateFilter)
         .Where(item => string.IsNullOrWhiteSpace(_query) || item.Title.Contains(_query, StringComparison.OrdinalIgnoreCase) || item.Description.Contains(_query, StringComparison.OrdinalIgnoreCase) || item.Tags.Any(tag => tag.Contains(_query, StringComparison.OrdinalIgnoreCase)))
         .OrderByDescending(item => item.UpdatedAt).ToArray();
-    private IReadOnlyList<ProjectWorkItemStatus> WorkItemStatuses => _items.Select(item => item.Status).Distinct().OrderBy(status => status).ToArray();
+    private static IReadOnlyList<ProjectWorkItemStatus> WorkItemStatuses => Enum.GetValues<ProjectWorkItemStatus>();
     private static IReadOnlyList<ProjectWorkItemDefinitionState> DefinitionStates => Enum.GetValues<ProjectWorkItemDefinitionState>();
     private ProjectWorkItemResult? Selected => _selectedItem;
     private void SelectItem(ProjectWorkItemResult? item) { _selectedItem = item; _selectedId = item?.Id; }
@@ -111,7 +148,7 @@
         _workItemCountsLoading = false;
         _items = []; _projects = []; SelectItem(null); _error = null; _creating = false; _loadedProjectFilter = null;
         _title = _description = _tags = _checklist = _query = _projectId = _createProjectId = string.Empty;
-        _statusFilter = _definitionStateFilter = string.Empty; _createDefinitionState = ProjectWorkItemDefinitionState.Draft; _includeArchived = false;
+        _statusFilter = null; _definitionStateFilter = null; _createDefinitionState = ProjectWorkItemDefinitionState.Draft; _includeArchived = false;
         AuthenticationState? state;
         try { state = AuthenticationState is null ? null : await AuthenticationState; }
         catch (Exception) { if (!_disposed && generation == _authGeneration) { _loading = false; _error = "無法確認目前身份，請重新登入。"; } return; }
@@ -130,24 +167,31 @@
         catch (Exception) { if (!_disposed && generation == _authGeneration) { _error = "無法載入目前身份的專案清單。"; _loading = false; } }
     }
 
-    private async Task LoadAsync()
+    private Task LoadAsync() => LoadAsync(refreshCounts: true);
+
+    private async Task LoadAsync(bool refreshCounts)
     {
         if (_disposed || _subjectKey.Length == 0) return;
         _read?.Cancel(); _read?.Dispose(); var request = _read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         var generation = ++_generation; var subject = _subjectKey;
         var filterProjectId = _projectId;
+        var status = _statusFilter;
+        var definitionState = _definitionStateFilter;
+        var includeArchived = _includeArchived;
         var scopeChanged = !string.Equals(_loadedProjectFilter, filterProjectId, StringComparison.Ordinal);
         _loading = true; _error = null;
         // Clear when changing project scope, but a same-scope refresh must not discard
         // a selected draft or substitute its original read revision from a new list.
         if (scopeChanged) { _items = []; SelectItem(null); }
         _loadedProjectFilter = filterProjectId;
-        var countsTask = LoadWorkItemCountsAsync(filterProjectId, generation, subject, request);
+        var countsTask = refreshCounts || _workItemCountsLoading
+            ? LoadWorkItemCountsAsync(filterProjectId, generation, subject, request)
+            : Task.CompletedTask;
         try
         {
             var projectIds = (string.IsNullOrWhiteSpace(filterProjectId) ? _projects.Select(project => project.Information.ProjectId) : [filterProjectId]).ToArray();
             var resultSets = await Task.WhenAll(projectIds.Select(projectId => ApiClient.GetProjectWorkItemsAsync(
-                new ProjectWorkItemListRequest(projectId, IncludeArchived: _includeArchived), request.Token)));
+                new ProjectWorkItemListRequest(projectId, Status: status, IncludeArchived: includeArchived, DefinitionState: definitionState), request.Token)));
             if (!Current(generation, subject, request)) return;
             if (resultSets.Where((items, index) => items.Any(item => !ProjectContext.Matches(item.ProjectId, projectIds[index]))).Any())
                 throw new InvalidDataException("Work item list response scope is inconsistent.");
@@ -233,8 +277,20 @@
     private Task ChangeProjectFilterAsync(ChangeEventArgs args) { _projectId = InputText(args); return LoadAsync(); }
     private Task ChangeArchivedFilterAsync(ChangeEventArgs args) { _includeArchived = args.Value is bool value && value; return LoadAsync(); }
     private void ChangeQueryFilter(ChangeEventArgs args) { _query = InputText(args); ApplyFilters(); }
-    private void ChangeStatusFilter(ChangeEventArgs args) { _statusFilter = InputText(args); ApplyFilters(); }
-    private void ChangeDefinitionFilter(ChangeEventArgs args) { _definitionStateFilter = InputText(args); ApplyFilters(); }
+    private Task ChangeStatusFilterAsync(ChangeEventArgs args)
+    {
+        _statusFilter = ParseFilter<ProjectWorkItemStatus>(args);
+        return LoadAsync(refreshCounts: false);
+    }
+
+    private Task ChangeDefinitionFilterAsync(ChangeEventArgs args)
+    {
+        _definitionStateFilter = ParseFilter<ProjectWorkItemDefinitionState>(args);
+        return LoadAsync(refreshCounts: false);
+    }
+
+    private static T? ParseFilter<T>(ChangeEventArgs args) where T : struct, Enum
+        => Enum.TryParse<T>(InputText(args), out var value) && Enum.IsDefined(value) ? value : null;
     private void InIdentity(long renderedGeneration, Action action)
     {
         if (!_disposed && _subjectKey.Length > 0 && renderedGeneration == _authGeneration) action();

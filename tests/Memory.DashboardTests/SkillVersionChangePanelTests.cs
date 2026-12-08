@@ -88,6 +88,49 @@ public sealed class SkillVersionChangePanelTests
     }
 
     [Fact]
+    public async Task Accepted_version_change_keeps_readback_available_when_the_first_read_is_unchanged()
+    {
+        var authentication = new SwitchableAuthentication();
+        var account = DashboardExportAccount.Require((await authentication.GetAuthenticationStateAsync()).User);
+        var version = CreateVersion();
+        var changed = version with { Status = SkillLifecycleStatus.Deprecated, DeprecatedAt = DateTimeOffset.UnixEpoch };
+        var original = new SkillSummaryResult(version.SkillId, "synthetic", "Synthetic skill", "", "", [], [], "", [],
+            default, 3, "", version.Id, [], [version], DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, null);
+        using var handler = new ReadbackHandler(account, changed, original);
+        using var http = new HttpClient(handler) { BaseAddress = new("https://dashboard.test") };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<AuthenticationStateProvider>(authentication)
+            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var observed = new List<SkillSummaryResult>();
+        var callback = EventCallback.Factory.Create<(DashboardExportAccount Account, SkillSummaryResult Skill)>(this, result =>
+        {
+            Assert.Equal(account, result.Account);
+            observed.Add(result.Skill);
+        });
+        await MountAndSubmitAsync(renderer, version, callback, SkillLifecycleStatus.Deprecated);
+
+        Assert.Equal(new[] { HttpMethod.Post, HttpMethod.Get }, handler.Requests);
+        Assert.Empty(observed);
+        Assert.Contains(renderer.Elements(), element => element.Tag == "p" && element.Text.Contains("已收到變更回執", StringComparison.Ordinal));
+        Assert.DoesNotContain(renderer.Elements(), element => element.Tag == "button" && element.Text == "重試同一筆變更");
+        var recheck = renderer.Elements().Single(element => element.Tag == "button" && element.Text == "重新核對狀態");
+
+        // This lifecycle change updates the version state without changing the Skill's metadata revision or default.
+        handler.Readback = original with { Versions = [changed] };
+        await renderer.DispatchAsync(recheck, "onclick", EventArgs.Empty);
+
+        Assert.Equal(new[] { HttpMethod.Post, HttpMethod.Get, HttpMethod.Get }, handler.Requests);
+        var confirmed = Assert.Single(observed);
+        Assert.Equal(original.MetadataVersion, confirmed.MetadataVersion);
+        Assert.Equal(original.DefaultVersionId, confirmed.DefaultVersionId);
+        Assert.Equal(SkillLifecycleStatus.Deprecated, Assert.Single(confirmed.Versions).Status);
+        Assert.Contains(renderer.Elements(), element => element.Tag == "p" && element.Text.Contains("已標記為過時", StringComparison.Ordinal));
+        Assert.DoesNotContain(renderer.Elements(), element => element.Tag == "button" && element.Text == "重新核對狀態");
+    }
+
+    [Fact]
     public async Task A_late_mutation_response_cannot_trigger_readback_under_a_different_account()
     {
         var authentication = new SwitchableAuthentication();
