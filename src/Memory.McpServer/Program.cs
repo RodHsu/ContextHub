@@ -1415,12 +1415,17 @@ conversations.MapGet("/insights/{insightId:guid}", async (Guid insightId, IConve
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 
 conversations.MapGet("/adjudication-preview", async (string projectId, int? offset, int? limit, string? governanceRunId,
-    bool? includeInventoryToken, string? expectedInventoryToken, IConversationAdjudicationService service, CancellationToken cancellationToken) =>
+    bool? includeInventoryToken, string? expectedInventoryToken, bool? includeActions,
+    IConversationAdjudicationService service, HttpResponse response, CancellationToken cancellationToken) =>
 {
+    response.Headers.CacheControl = "no-store";
     try
     {
-        return Results.Ok(await service.PreviewAsync(new ConversationAdjudicationPreviewRequest(
-            projectId, offset ?? 0, limit ?? 100, governanceRunId, includeInventoryToken ?? false, expectedInventoryToken), cancellationToken));
+        var preview = await service.PreviewAsync(new ConversationAdjudicationPreviewRequest(
+            projectId, offset ?? 0, limit ?? 100, governanceRunId, includeInventoryToken ?? false, expectedInventoryToken), cancellationToken);
+        return includeActions == true
+            ? Results.Ok(new ConversationAdjudicationReviewPage(preview, preview.Items.ToDictionary(item => item.InsightId, item => item.AllowedActions)))
+            : Results.Ok(preview);
     }
     catch (ConversationAdjudicationInventoryException ex) { return Results.Conflict(new { error = ex.Message }); }
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
@@ -1435,8 +1440,9 @@ conversations.MapPost("/adjudications/receipt-lookup", async (ConversationAdjudi
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 
 conversations.MapPost("/adjudications", async (ConversationAdjudicationRequest request,
-    IConversationAdjudicationService service, CancellationToken cancellationToken) =>
+    IConversationAdjudicationService service, HttpResponse response, CancellationToken cancellationToken) =>
 {
+    response.Headers.CacheControl = "no-store";
     try { return Results.Ok(await service.AdjudicateAsync(request, cancellationToken)); }
     catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
     catch (KeyNotFoundException) { return Results.NotFound(); }

@@ -14,6 +14,15 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
 {
     Task<SystemStatusResult> GetStatusAsync(CancellationToken cancellationToken);
     Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken);
+    Task<ConversationAdjudicationReviewPage> GetConversationAdjudicationPageAsync(string projectId, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<ConversationAdjudicationReviewPage>(new NotSupportedException());
+    Task<ConversationAdjudicationReceipt> ApplyConversationAdjudicationAsync(ConversationAdjudicationRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<ConversationAdjudicationReceipt>(new NotSupportedException());
+    Task<ConversationAdjudicationReceiptLookupResult> ReadConversationAdjudicationReceiptAsync(ConversationAdjudicationRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<ConversationAdjudicationReceiptLookupResult>(new NotSupportedException());
     Task<DashboardRuntimeResult> GetRuntimeAsync(CancellationToken cancellationToken);
     Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken);
     Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken)
@@ -398,6 +407,27 @@ public sealed class PersonalWebAuthnCompletion
 
 public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiClient
 {
+    public Task<ConversationAdjudicationReviewPage> GetConversationAdjudicationPageAsync(string projectId, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetRequiredAsync<ConversationAdjudicationReviewPage>(
+            QueryHelpers.AddQueryString("/api/conversations/adjudication-preview", new Dictionary<string, string?>
+            {
+                ["projectId"] = projectId,
+                ["offset"] = offset.ToString(CultureInfo.InvariantCulture),
+                ["limit"] = "25",
+                ["includeActions"] = "true"
+            }), cancellationToken, FailureStatus.Direct, account);
+
+    public Task<ConversationAdjudicationReceipt> ApplyConversationAdjudicationAsync(ConversationAdjudicationRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<ConversationAdjudicationRequest, ConversationAdjudicationReceipt>(
+            "/api/conversations/adjudications", request, account, cancellationToken);
+
+    public Task<ConversationAdjudicationReceiptLookupResult> ReadConversationAdjudicationReceiptAsync(ConversationAdjudicationRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<ConversationAdjudicationRequest, ConversationAdjudicationReceiptLookupResult>(
+            "/api/conversations/adjudications/receipt-lookup", request, account, cancellationToken);
+
     private static readonly JsonSerializerOptions AssessmentMonitorJsonOptions = new(JsonSerializerDefaults.Web)
     {
         NumberHandling = JsonNumberHandling.Strict,

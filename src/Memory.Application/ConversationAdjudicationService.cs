@@ -530,10 +530,23 @@ public sealed class ConversationAdjudicationService(
         {
             classification = "ProposalApplyFailed";
         }
+        var open = IsOpenException(row.PromotionStatus);
+        var protectedItem = classification is "ProtectedHold" or "HostBlocked";
+        var canReopen = terminal && receipt is not null && !protectedItem && receipt.EvidenceFingerprint != fingerprint;
+        var allowedActions = new List<ConversationAdjudicationAction>();
+        if (open && !protectedItem)
+        {
+            allowedActions.Add(ChatGptProposalService.IsProposal(row)
+                ? ConversationAdjudicationAction.RejectProposal
+                : ConversationAdjudicationAction.ResolveSkipped);
+            if (canReconcile) allowedActions.Add(ConversationAdjudicationAction.Reconcile);
+        }
+        if (canReopen) allowedActions.Add(ConversationAdjudicationAction.Reopen);
         return new(row.Id, row.ProjectId, row.Title, row.PromotionStatus, token, fingerprint, classification,
-            canReconcile && IsOpenException(row.PromotionStatus),
-            terminal && receipt is not null && classification is not ("ProtectedHold" or "HostBlocked") &&
-            receipt.EvidenceFingerprint != fingerprint);
+            canReconcile && open, canReopen)
+        {
+            AllowedActions = allowedActions
+        };
     }
 
     private static bool HasHold(ConversationInsight row)

@@ -24,6 +24,7 @@
                           CurrentHref="/governance"
                           Links="GovernanceLinks" />
         <div class="governance-page-stack">
+            <ConversationAdjudicationPanel />
             @if (!string.IsNullOrWhiteSpace(_loadError))
             {
                 <div class="inline-error">@_loadError</div>

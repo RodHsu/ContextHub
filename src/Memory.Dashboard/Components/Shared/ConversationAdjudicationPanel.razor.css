@@ -1,0 +1,19 @@
+.conversation-adjudication form,
+.conversation-adjudication fieldset {
+    display: grid;
+    gap: 0.5rem;
+    max-width: 36rem;
+    min-width: 0;
+}
+
+.conversation-adjudication form button {
+    justify-self: start;
+}
+
+.conversation-adjudication li,
+.conversation-adjudication nav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem;
+}

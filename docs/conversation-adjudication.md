@@ -2,6 +2,8 @@
 
 Owner/Admin users can resolve historical conversation exceptions through the general REST or MCP surface. This workflow changes the exception disposition only; it never executes a proposal or deletes, merges, or rewrites its target memory. Scheduled Governance keeps its separate four-tool catalog and cannot call adjudication, including with an admin role.
 
+In the Dashboard, open **治理檢查 → 人工裁決** and choose a project. The panel requests the optional REST `includeActions=true` projection, which lists the actions available in the same preview snapshot. It keeps an unconfirmed request in the signed-in circuit for receipt lookup. After a matching lookup returns no receipt, a user can explicitly resend that exact request. The page does not send it again on its own.
+
 ## Preview and apply
 
 1. Call `conversation_adjudication_preview` with an explicit `projectId`, `offset` and `limit` (maximum 200), or `GET /api/conversations/adjudication-preview`. Preview is read-only. Each page and its scoped counts use a single database snapshot.
