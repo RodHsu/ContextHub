@@ -20,6 +20,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     private (DashboardExportAccount Account, int Offset)? _auditRetry;
     private CancellationTokenSource? _quarantineReviewRequest;
     private CancellationTokenSource? _tagRequest;
+    private (DashboardExportAccount Account, int Offset)? _tagRetry;
     private CancellationTokenSource? _parentRequest;
     private (DashboardExportAccount Account, int Offset)? _parentRetry;
     private bool _disposed;
@@ -129,28 +130,34 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         }
     }
 
-    public async Task ReadCanonicalTagsAsync(AuthenticationStateProvider authentication, int offset = 0)
+    public async Task ReadCanonicalTagsAsync(AuthenticationStateProvider authentication, int? offset = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (offset is < 0 or > MaxCanonicalTagOffset) throw new ArgumentOutOfRangeException(nameof(offset));
         if (!CanReadCanonicalTags || Version is not { } version) return;
 
+        var retry = _tagRetry;
         ClearCanonicalTags();
         var request = _tagRequest = new();
         var token = request.Token;
         var project = ProjectId;
         var selection = _selectionRequest;
         CanonicalTagsLoading = true;
+        DashboardExportAccount? account = null;
+        var requestedOffset = offset ?? 0;
+        bool IsCurrent() => CurrentDisclosure(request, _tagRequest, selection, project, version);
         try
         {
-            var account = await DashboardExportAccount.RequireAsync(authentication);
-            if (!CurrentDisclosure(request, _tagRequest, selection, project, version)) return;
-            var page = await api.GetManagedFileCanonicalTagsAsync(project, version.FileId, PageSize, offset, account, token);
-            if (!CurrentDisclosure(request, _tagRequest, selection, project, version)) return;
+            account = await DashboardExportAccount.RequireAsync(authentication);
+            if (!IsCurrent()) return;
+            if (offset is null && retry is { } previous && previous.Account == account)
+                requestedOffset = previous.Offset;
+            var page = await api.GetManagedFileCanonicalTagsAsync(project, version.FileId, PageSize, requestedOffset, account, token);
+            if (!IsCurrent()) return;
             await account.EnsureCurrentAsync(authentication);
-            if (!CurrentDisclosure(request, _tagRequest, selection, project, version)) return;
+            if (!IsCurrent()) return;
             if (page is null || page.FileId != version.FileId || !ProjectContext.Matches(page.ProjectId, project) ||
-                page.Offset != offset || page.Items is null || page.Items.Count > PageSize ||
+                page.Offset != requestedOffset || page.Items is null || page.Items.Count > PageSize ||
                 (page.HasMore && page.Items.Count != PageSize) ||
                 page.Items.Any(tag => tag is null || tag.BindingId == Guid.Empty || tag.TagId == Guid.Empty ||
                     string.IsNullOrWhiteSpace(tag.Name) || tag.TagRevision <= 0) ||
@@ -160,14 +167,24 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
                 CanonicalTags = page;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception)
+        catch (Exception exception)
         {
-            if (CurrentDisclosure(request, _tagRequest, selection, project, version))
-                CanonicalTagsError = "標籤讀取未完成，請重試。";
+            if (IsCurrent() && (account is null || await IsDisclosureAccountCurrentAsync(authentication, account)) && IsCurrent())
+            {
+                if (account is not null && IsTransientDisclosureFailure(exception))
+                {
+                    _tagRetry = (account, requestedOffset);
+                    CanonicalTagsError = "檔案標籤暫時無法讀取。請再次讀取以重試同一頁。";
+                }
+                else
+                {
+                    CanonicalTagsError = "標籤讀取未完成，請重試。";
+                }
+            }
         }
         finally
         {
-            if (CurrentDisclosure(request, _tagRequest, selection, project, version))
+            if (IsCurrent())
                 CanonicalTagsLoading = false;
         }
     }
@@ -689,6 +706,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     internal void ClearCanonicalTags()
     {
         Cancel(ref _tagRequest);
+        _tagRetry = null;
         CanonicalTags = null;
         CanonicalTagsError = null;
         CanonicalTagsLoading = false;

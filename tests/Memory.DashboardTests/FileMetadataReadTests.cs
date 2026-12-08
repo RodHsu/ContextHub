@@ -2131,8 +2131,12 @@ public sealed class FileMetadataReadTests
             element.Text == "查核下載授權並讀取"), "onclick", new MouseEventArgs());
     }
 
-    [Fact]
-    public async Task File_tags_render_on_demand_and_distinguish_unavailable_from_a_valid_empty_page()
+    [Theory]
+    [InlineData(null, "目前無法取得檔案標籤", false)]
+    [InlineData(HttpStatusCode.TooManyRequests, "檔案標籤暫時無法讀取", true)]
+    [InlineData(HttpStatusCode.Forbidden, "標籤讀取未完成", false)]
+    public async Task File_tags_render_on_demand_and_retry_only_the_failed_transient_page(
+        HttpStatusCode? status, string expectedError, bool retrySamePage)
     {
         var row = File();
         var tag = new ManagedFileCanonicalTag(Guid.NewGuid(), Guid.NewGuid(), "Visible fixture label", 3);
@@ -2147,8 +2151,14 @@ public sealed class FileMetadataReadTests
             args[4].Should().Be(account);
             var offset = (int)args[3]!;
             offsets.Add(offset);
-            if (offset > 0) return Task.FromResult<ManagedFileCanonicalTagPage?>(null);
-            return Task.FromResult<ManagedFileCanonicalTagPage?>(new(row.FileId, "P", 0, offsets.Count == 1, offsets.Count == 1 ? fullPage : []));
+            if (offsets.Count == 2)
+            {
+                if (status is not null)
+                    throw new HttpRequestException("Synthetic tag read failure.", null, status);
+                return Task.FromResult<ManagedFileCanonicalTagPage?>(null);
+            }
+
+            return Task.FromResult<ManagedFileCanonicalTagPage?>(new(row.FileId, "P", offset, offsets.Count == 1, offsets.Count == 1 ? fullPage : []));
         });
         using var services = await CreatePageServicesAsync(api, authentication);
         var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
@@ -2160,15 +2170,40 @@ public sealed class FileMetadataReadTests
             renderer.Elements().Should().Contain(element => element.Tag == "li" && element.Text == tag.Name);
             await Click("下一頁標籤");
             renderer.Elements().Should().NotContain(element => element.Tag == "li" && element.Text == tag.Name);
-            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains("目前無法取得檔案標籤"));
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains(expectedError));
             await Click("讀取標籤");
             renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains("本頁沒有標籤"));
-            offsets.Should().Equal(0, 25, 0);
+            offsets.Should().Equal(0, 25, retrySamePage ? 25 : 0);
         }
         finally { await renderer.DisposeRendererAsync(); }
 
         Task Click(string text) => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text),
             "onclick", new MouseEventArgs());
+    }
+
+    [Fact]
+    public async Task File_tags_explicit_first_page_refresh_discards_pending_retry()
+    {
+        var file = File();
+        var authentication = new TestFileAuthenticationState();
+        var offsets = new List<int>();
+        var api = DisclosureApi(file, (_, args) =>
+        {
+            var offset = (int)args[3]!;
+            offsets.Add(offset);
+            return offsets.Count == 1
+                ? Task.FromException<ManagedFileCanonicalTagPage?>(new HttpRequestException("Synthetic unavailable response.", null, HttpStatusCode.ServiceUnavailable))
+                : Task.FromResult<ManagedFileCanonicalTagPage?>(new(file.FileId, "p", offset, false, []));
+        });
+        using var state = new FileMetadataReadState(api);
+        await state.LoadAsync("p");
+        await state.ReadCanonicalTagsAsync(authentication, offset: 25);
+        state.CanonicalTagsError.Should().Contain("重試同一頁");
+
+        await state.ReadCanonicalTagsAsync(authentication, offset: 0);
+        await state.ReadCanonicalTagsAsync(authentication);
+        offsets.Should().Equal(25, 0, 0);
+        state.CanonicalTags!.Offset.Should().Be(0);
     }
 
     [Theory]

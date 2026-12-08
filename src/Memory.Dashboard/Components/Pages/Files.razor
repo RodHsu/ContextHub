@@ -839,7 +839,7 @@
 
         await account.EnsureCurrentAsync(Authentication);
         if (_cts.IsCancellationRequested || epoch != _tagAssignmentEpoch || !IsCurrentTagAssignmentSource(source)) return false;
-        await _state.ReadCanonicalTagsAsync(Authentication);
+        await _state.ReadCanonicalTagsAsync(Authentication, offset: 0);
         await account.EnsureCurrentAsync(Authentication);
         if (_cts.IsCancellationRequested || epoch != _tagAssignmentEpoch || !IsCurrentTagAssignmentSource(source)) return false;
         await InvokeAsync(StateHasChanged);
