@@ -1778,11 +1778,16 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
         var foreignTenant = new Tenant { Slug = $"telemetry-{Guid.NewGuid():N}", DisplayName = "Synthetic telemetry tenant" };
         var foreignOwner = new TenantUser
         {
-            TenantId = foreignTenant.Id, Tenant = foreignTenant, Username = "foreign-owner", Role = TenantUserRole.Owner
+            TenantId = foreignTenant.Id,
+            Tenant = foreignTenant,
+            Username = "foreign-owner",
+            Role = TenantUserRole.Owner
         };
         var otherAdmin = new TenantUser
         {
-            TenantId = actor.TenantId!.Value, Username = "telemetry-admin-" + Guid.NewGuid().ToString("N"), Role = TenantUserRole.Admin
+            TenantId = actor.TenantId!.Value,
+            Username = "telemetry-admin-" + Guid.NewGuid().ToString("N"),
+            Role = TenantUserRole.Admin
         };
         db.Tenants.Add(foreignTenant);
         db.TenantUsers.AddRange(foreignOwner, otherAdmin);
