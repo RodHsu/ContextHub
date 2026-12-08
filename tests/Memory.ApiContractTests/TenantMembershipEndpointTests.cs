@@ -331,8 +331,10 @@ public sealed class TenantMembershipEndpointTests
                     [AdminToken] = Token(Admin, [SecurityScopes.SecurityManage]),
                     [ScopedMemberToken] = Token(Members[0], [SecurityScopes.SecurityManage, SecurityScopes.DashboardActAs,
                         SecurityScopes.GovernanceTrackerManage, SecurityScopes.ScheduledGovernance, SecurityScopes.InternalRetentionDelete,
-                        SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite, SecurityScopes.SkillsRead])
-                        with { AllowedProjectIds = ["open", "read-only", "denied", "foreign-denial"] },
+                        SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite, SecurityScopes.SkillsRead]) with
+                    {
+                        AllowedProjectIds = ["open", "read-only", "denied", "foreign-denial"]
+                    },
                     [BootstrapToken] = Token(BootstrapOwner, [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite,
                         SecurityScopes.TokenManage, SecurityScopes.SecurityManage, SecurityScopes.DashboardActAs])
                 };
