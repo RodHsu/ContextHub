@@ -1,0 +1,47 @@
+name: Verify signed-in Skill lifecycle
+on:
+  push:
+    branches: [dev-verify-signed-in-skill-lifecycle]
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 931e02a2992dd345a494f452f2f808157616f71b
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact candidate and Docker
+        run: |
+          test "$(git rev-parse HEAD)" = 931e02a2992dd345a494f452f2f808157616f71b
+          test "$(git rev-parse 'HEAD^{tree}')" = df3be2176990fb81920d26951ff86d2b883123dc
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify the authenticated lifecycle against PostgreSQL and Redis
+        run: >-
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1
+          --filter 'FullyQualifiedName~Signed_in_owner_changes_the_default_and_revokes_a_version_with_account_and_revision_checks'
+          --logger 'trx;LogFileName=skill-lifecycle.trx' --results-directory test-results
+      - name: Verify solution formatting
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - name: Require the selected test to execute
+        run: |
+          python3 - <<'PYTHON'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/skill-lifecycle.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 1 and rows[0].get('outcome') == 'Passed'
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: signed-in-skill-lifecycle
+          path: test-results/*.trx
+          if-no-files-found: error
+          retention-days: 3
