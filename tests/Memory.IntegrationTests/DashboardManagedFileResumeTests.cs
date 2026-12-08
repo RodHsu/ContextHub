@@ -195,8 +195,9 @@ public sealed class DashboardManagedFileResumeTests(ContainerTestEnvironment env
             var latestBytes = "synthetic second version, distinct from the historical bytes"u8.ToArray();
             var transfers = seed.ServiceProvider.GetRequiredService<IManagedTransferService>();
             var upload = await transfers.CreateUploadAsync(new(projectId, latestBytes.Length, latestPurpose, "fixture-v2-upload"), ct);
+            // The upload owns and clears its plaintext buffer.
             var latestChunk = await transfers.UploadChunkAsync(new(upload.SessionId, upload.Capability, upload.Revision,
-                "fixture-v2-chunk", 0, latestBytes, Digest(latestBytes)), ct);
+                "fixture-v2-chunk", 0, latestBytes.ToArray(), Digest(latestBytes)), ct);
             await transfers.CompleteUploadAsync(upload.SessionId, upload.Capability, latestChunk.Revision, "fixture-v2-complete", ct);
             var latest = await files.CreateAsync(new(upload.Object.ObjectId, fileName, "application/octet-stream", latestPurpose,
                 "fixture-v2-register", projectId, ManagedFileCreateIntent.CreateNewVersion, asset.Id), ct);
