@@ -46,17 +46,17 @@ internal sealed class EffectiveRightsReconciliationHostedService(
         var queried = false;
         try
         {
-            await cache.ReconcileCacheBatchAsync(async (scopes, cancellationToken) =>
+            await cache.ReconcileAuthorityCacheBatchAsync(async (scopes, cancellationToken) =>
             {
                 using var timeout = new CancellationTokenSource(BatchTimeout, timeProvider);
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var context = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
                 context.Database.SetCommandTimeout(QueryTimeout);
-                var revisions = await context.ReadEffectiveRightsRevisionsAsync(scopes, deadline.Token);
+                var generations = await context.ReadEffectiveRightsGenerationsAsync(scopes, deadline.Token);
                 deadline.Token.ThrowIfCancellationRequested();
                 queried = true;
-                return revisions;
+                return generations;
             }, stoppingToken);
         }
         catch (Exception) when (!stoppingToken.IsCancellationRequested)

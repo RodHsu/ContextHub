@@ -30,55 +30,72 @@ public sealed partial class MemoryDbContext
                 row.Kind == "Policy" ? AuthorizationRuleSource.PolicyDerived : AuthorizationRuleSource.ExplicitGrant,
                 row.EvidenceRef!, row.ResourceType, row.ResourceId))
             .ToArray();
-        var revisionRows = rows.Where(row => row.Kind == "Revision").ToArray();
+        var generation = rows.Single(row => row.Kind == "Generation");
         var revisions = new SecurityRevisionVector(
-            revisionRows.Sum(row => row.TopologyRevision), revisionRows.Sum(row => row.PolicyRevision),
-            revisionRows.Sum(row => row.GrantRevision), revisionRows.Sum(row => row.TagRevision));
-        return new EffectiveRightsAuthoritySnapshot(edges, rules, revisions);
+            generation.TopologyRevision, generation.PolicyRevision, generation.GrantRevision, generation.TagRevision);
+        return new EffectiveRightsAuthoritySnapshot(edges, rules, revisions)
+        {
+            AuthorityStamp = generation.AuthorityStamp ?? throw new InvalidOperationException("Effective rights authority identity is missing.")
+        };
     }
 
-    internal async Task<IReadOnlyDictionary<EffectiveRightsRevisionScope, SecurityRevisionVector>> ReadEffectiveRightsRevisionsAsync(
+    internal async Task<IReadOnlyDictionary<EffectiveRightsRevisionScope, EffectiveRightsAuthorityGeneration>> ReadEffectiveRightsGenerationsAsync(
         IReadOnlyList<EffectiveRightsRevisionScope> scopes, CancellationToken cancellationToken)
     {
-        var rows = await Database.SqlQueryRaw<EffectiveRightsRevisionRow>(
-            EffectiveRightsRevisionSql,
+        var rows = await Database.SqlQueryRaw<EffectiveRightsGenerationRow>(
+            EffectiveRightsGenerationsSql,
             new NpgsqlParameter<string[]>("projects", scopes.Select(scope => scope.ProjectKey).ToArray()),
             new NpgsqlParameter<Guid?[]>("tenants", scopes.Select(scope => scope.TenantId).ToArray()) { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid },
             new NpgsqlParameter<Guid?[]>("owners", scopes.Select(scope => scope.OwnerUserId).ToArray()) { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid })
             .ToArrayAsync(cancellationToken);
 
         return rows.ToDictionary(row => scopes[checked((int)row.BatchIndex - 1)], row =>
-            new SecurityRevisionVector(row.TopologyRevision, row.PolicyRevision, row.GrantRevision, row.TagRevision));
+            new EffectiveRightsAuthorityGeneration(
+                new SecurityRevisionVector(row.TopologyRevision, row.PolicyRevision, row.GrantRevision, row.TagRevision),
+                row.AuthorityStamp ?? throw new InvalidOperationException("Effective rights reconciliation identity is missing.")));
     }
 
-    // Match the request-time scope, inheritable ancestors and revision aggregation in one read.
+    // Both readers use the same scoped rows and ordering. Keep the public sums for callers,
+    // and distinguish the individual revision rows and ancestors even when no revision exists.
+    private const string EffectiveRightsGenerationProjection = """
+        COALESCE(SUM(revision.topology_revision), 0)::bigint AS "TopologyRevision",
+        COALESCE(SUM(revision.policy_revision), 0)::bigint AS "PolicyRevision",
+        COALESCE(SUM(revision.grant_revision), 0)::bigint AS "GrantRevision",
+        COALESCE(SUM(revision.tag_revision), 0)::bigint AS "TagRevision",
+        encode(sha256(convert_to(jsonb_agg(
+            jsonb_build_array(ancestor.project_key, ancestor.tenant_id, ancestor.owner_user_id,
+                revision.id, revision.tenant_id, revision.owner_user_id,
+                revision.topology_revision, revision.policy_revision, revision.grant_revision, revision.tag_revision)
+            ORDER BY ancestor.project_key COLLATE "C", revision.id)::text, 'UTF8')), 'hex') AS "AuthorityStamp"
+        """;
+
+    private const string EffectiveRightsGenerationSource = """
+        FROM authority_scope ancestor
+        LEFT JOIN project_security_revisions revision ON public.project_identity_key(revision.project_id) = ancestor.project_key
+          AND (ancestor.tenant_id IS NULL OR (revision.tenant_id = ancestor.tenant_id AND
+              (ancestor.owner_user_id IS NULL OR revision.owner_user_id = ancestor.owner_user_id)))
+        """;
+
     // UNION keeps a shared ancestor or cyclic edge from counting the same project twice.
-    private const string EffectiveRightsRevisionSql = """
+    private static readonly string EffectiveRightsGenerationsSql = $$"""
         WITH RECURSIVE requested AS (
             SELECT *
             FROM unnest(@projects, @tenants, @owners) WITH ORDINALITY AS input(project_key, tenant_id, owner_user_id, batch_index)
         ),
-        ancestors(batch_index, tenant_id, owner_user_id, project_key) AS (
+        authority_scope(batch_index, tenant_id, owner_user_id, project_key) AS (
             SELECT batch_index, tenant_id, owner_user_id, project_key
             FROM requested
             UNION
             SELECT ancestor.batch_index, ancestor.tenant_id, ancestor.owner_user_id,
                    public.project_identity_key(edge.parent_project_id)
-            FROM ancestors ancestor
+            FROM authority_scope ancestor
             JOIN project_hierarchies edge ON public.project_identity_key(edge.child_project_id) = ancestor.project_key
               AND edge.authorization_inheritable
               AND (ancestor.tenant_id IS NULL OR (edge.tenant_id = ancestor.tenant_id AND
                   (ancestor.owner_user_id IS NULL OR edge.owner_user_id = ancestor.owner_user_id)))
         )
-        SELECT ancestor.batch_index AS "BatchIndex",
-               COALESCE(SUM(revision.topology_revision), 0)::bigint AS "TopologyRevision",
-               COALESCE(SUM(revision.policy_revision), 0)::bigint AS "PolicyRevision",
-               COALESCE(SUM(revision.grant_revision), 0)::bigint AS "GrantRevision",
-               COALESCE(SUM(revision.tag_revision), 0)::bigint AS "TagRevision"
-        FROM ancestors ancestor
-        LEFT JOIN project_security_revisions revision ON public.project_identity_key(revision.project_id) = ancestor.project_key
-          AND (ancestor.tenant_id IS NULL OR (revision.tenant_id = ancestor.tenant_id AND
-              (ancestor.owner_user_id IS NULL OR revision.owner_user_id = ancestor.owner_user_id)))
+        SELECT ancestor.batch_index AS "BatchIndex", {{EffectiveRightsGenerationProjection}}
+        {{EffectiveRightsGenerationSource}}
         GROUP BY ancestor.batch_index
         """;
 
@@ -86,7 +103,7 @@ public sealed partial class MemoryDbContext
     // inheritable edges, including closing edges, for the evaluator's existing fail-closed check.
     // Folded principal/right values only select candidates. The evaluator compares the original
     // identifiers before applying an authorization rule.
-    private const string EffectiveRightsAuthoritySql = """
+    private static readonly string EffectiveRightsAuthoritySql = $$"""
         WITH RECURSIVE scoped_edges AS (
             SELECT parent_project_id, child_project_id, dimension, revision,
                    public.project_identity_key(parent_project_id) AS parent_key,
@@ -102,6 +119,13 @@ public sealed partial class MemoryDbContext
             FROM scoped_edges edge
             JOIN ancestors ancestor ON edge.child_key = ancestor.project_key
         ),
+        authority_scope AS (
+            SELECT project_key, @tenant AS tenant_id, @owner AS owner_user_id FROM ancestors
+        ),
+        authority_generation AS (
+            SELECT {{EffectiveRightsGenerationProjection}}
+            {{EffectiveRightsGenerationSource}}
+        ),
         rules AS (
             SELECT 'Policy' AS kind, project_id, principal_id, right_key, effect, evidence_ref,
                    resource_type, resource_id, tenant_id, owner_user_id
@@ -115,24 +139,22 @@ public sealed partial class MemoryDbContext
                edge.child_project_id AS "ChildProjectId", edge.dimension AS "Dimension", edge.revision AS "Revision",
                NULL::text AS "PrincipalId", NULL::text AS "Right", NULL::text AS "Effect", NULL::text AS "EvidenceRef",
                NULL::text AS "ResourceType", NULL::text AS "ResourceId", 0::bigint AS "TopologyRevision",
-               0::bigint AS "PolicyRevision", 0::bigint AS "GrantRevision", 0::bigint AS "TagRevision"
+               0::bigint AS "PolicyRevision", 0::bigint AS "GrantRevision", 0::bigint AS "TagRevision", NULL::text AS "AuthorityStamp"
         FROM scoped_edges edge
         JOIN ancestors ancestor ON edge.child_key = ancestor.project_key
         UNION ALL
         SELECT rule.kind, rule.project_id, NULL, NULL, 0,
                rule.principal_id, rule.right_key, rule.effect, rule.evidence_ref, rule.resource_type, rule.resource_id,
-               0, 0, 0, 0
+               0, 0, 0, 0, NULL
         FROM rules rule
         JOIN ancestors ancestor ON public.project_identity_key(rule.project_id) = ancestor.project_key
         WHERE (@tenant IS NULL OR (rule.tenant_id = @tenant AND (@owner IS NULL OR rule.owner_user_id = @owner)))
           AND (public.project_identity_key(rule.principal_id) = @principalKey OR rule.principal_id = '*')
           AND public.project_identity_key(rule.right_key) = ANY (@rightKeys)
         UNION ALL
-        SELECT 'Revision', revision.project_id, NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL,
-               revision.topology_revision, revision.policy_revision, revision.grant_revision, revision.tag_revision
-        FROM project_security_revisions revision
-        JOIN ancestors ancestor ON public.project_identity_key(revision.project_id) = ancestor.project_key
-        WHERE (@tenant IS NULL OR (revision.tenant_id = @tenant AND (@owner IS NULL OR revision.owner_user_id = @owner)))
+        SELECT 'Generation', '', NULL, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL,
+               "TopologyRevision", "PolicyRevision", "GrantRevision", "TagRevision", "AuthorityStamp"
+        FROM authority_generation
         """;
 
     private sealed class EffectiveRightsAuthorityRow
@@ -151,15 +173,19 @@ public sealed partial class MemoryDbContext
         public long TopologyRevision { get; set; }
         public long PolicyRevision { get; set; }
         public long GrantRevision { get; set; }
+
         public long TagRevision { get; set; }
+        public string? AuthorityStamp { get; set; }
     }
 
-    private sealed class EffectiveRightsRevisionRow
+    private sealed class EffectiveRightsGenerationRow
     {
         public long BatchIndex { get; set; }
         public long TopologyRevision { get; set; }
         public long PolicyRevision { get; set; }
         public long GrantRevision { get; set; }
+
         public long TagRevision { get; set; }
+        public string? AuthorityStamp { get; set; }
     }
 }
