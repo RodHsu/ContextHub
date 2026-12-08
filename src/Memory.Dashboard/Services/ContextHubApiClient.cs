@@ -198,6 +198,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<ProjectInformationResult?> GetProjectInformationAsync(string projectId, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<ProjectWorkItemCounts?> GetProjectWorkItemCountsAsync(string projectId, CancellationToken cancellationToken)
         => Task.FromResult<ProjectWorkItemCounts?>(null);
+    Task<ProjectWorkItemCounts?> GetProjectWorkItemCountsAsync(string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromResult<ProjectWorkItemCounts?>(null);
     Task<ProjectInformationResult> UpsertProjectInformationAsync(ProjectInformationUpdateRequest request, CancellationToken cancellationToken);
     Task<ProjectInformationResult> UpsertProjectInformationAsync(
         ProjectInformationUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken);
@@ -218,10 +220,16 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<DiscussionThreadDetailResult> CreateDiscussionThreadAsync(DiscussionThreadCreateRequest request, CancellationToken cancellationToken);
     Task<DiscussionMessageResult> CreateDiscussionMessageAsync(DiscussionMessageCreateRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(ProjectWorkItemListRequest request, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(
+        ProjectWorkItemListRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<IReadOnlyList<ProjectWorkItemResult>>(new NotSupportedException("Account-bound work item listing is unavailable."));
     Task<AgentExecutionDashboardResult> GetAgentExecutionDashboardAsync(string projectId, CancellationToken cancellationToken);
     Task<IReadOnlyList<AgentExecutionResult>> GetAgentExecutionsAsync(AgentExecutionListRequest request, CancellationToken cancellationToken);
     Task<AgentExecutionResult?> GetAgentExecutionAsync(Guid executionId, CancellationToken cancellationToken);
     Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(ProjectWorkItemCreateRequest request, CancellationToken cancellationToken);
+    Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(
+        ProjectWorkItemCreateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => Task.FromException<ProjectWorkItemResult>(new NotSupportedException("Account-bound work item creation is unavailable."));
     Task<ProjectWorkItemResult> UpdateProjectWorkItemAsync(ProjectWorkItemUpdateRequest request, CancellationToken cancellationToken);
     Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, CancellationToken cancellationToken);
     Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, DashboardExportAccount account, CancellationToken cancellationToken);
@@ -1694,11 +1702,23 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             account is null ? FailureStatus.None : FailureStatus.Direct);
     }
 
-    public async Task<ProjectWorkItemCounts?> GetProjectWorkItemCountsAsync(string projectId, CancellationToken cancellationToken)
+    public Task<ProjectWorkItemCounts?> GetProjectWorkItemCountsAsync(string projectId, CancellationToken cancellationToken)
+        => GetProjectWorkItemCountsCoreAsync(projectId, null, cancellationToken);
+
+    public Task<ProjectWorkItemCounts?> GetProjectWorkItemCountsAsync(
+        string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetProjectWorkItemCountsCoreAsync(projectId, account ?? throw new ArgumentNullException(nameof(account)), cancellationToken);
+
+    private async Task<ProjectWorkItemCounts?> GetProjectWorkItemCountsCoreAsync(
+        string projectId, DashboardExportAccount? account, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
-        var path = $"/api/projects/information/{Uri.EscapeDataString(projectId)}?includeWorkItemCounts=true";
-        using var response = await httpClient.GetAsync(path, cancellationToken);
+        var path = account is null
+            ? $"/api/projects/information/{Uri.EscapeDataString(projectId)}?includeWorkItemCounts=true"
+            : QueryHelpers.AddQueryString("/api/work-items/counts", "projectId", projectId);
+        using var message = new HttpRequestMessage(HttpMethod.Get, path);
+        if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             return null;
@@ -1833,6 +1853,14 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     public Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(ProjectWorkItemListRequest request, CancellationToken cancellationToken)
+        => GetProjectWorkItemsCoreAsync(request, null, cancellationToken);
+
+    public Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(
+        ProjectWorkItemListRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetProjectWorkItemsCoreAsync(request, account ?? throw new ArgumentNullException(nameof(account)), cancellationToken);
+
+    private Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsCoreAsync(
+        ProjectWorkItemListRequest request, DashboardExportAccount? account, CancellationToken cancellationToken)
         => GetRequiredAsync<IReadOnlyList<ProjectWorkItemResult>>(QueryHelpers.AddQueryString("/api/work-items", new Dictionary<string, string?>
         {
             ["projectId"] = request.ProjectId,
@@ -1842,13 +1870,18 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ["offset"] = request.Offset == 0 ? null : request.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["query"] = request.Query,
             ["includeArchived"] = request.IncludeArchived.ToString()
-        }), cancellationToken);
+        }), cancellationToken, account is null ? FailureStatus.None : FailureStatus.Direct, account);
 
     public async Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(ProjectWorkItemCreateRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/work-items", request, cancellationToken);
         return await ReadRequiredAsync<ProjectWorkItemResult>(response, cancellationToken);
     }
+
+    public Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(
+        ProjectWorkItemCreateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<ProjectWorkItemCreateRequest, ProjectWorkItemResult>(
+            "/api/work-items", request, account, cancellationToken);
 
     public async Task<ProjectWorkItemResult> UpdateProjectWorkItemAsync(ProjectWorkItemUpdateRequest request, CancellationToken cancellationToken)
     {

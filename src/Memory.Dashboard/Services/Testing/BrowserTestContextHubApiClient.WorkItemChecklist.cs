@@ -7,6 +7,14 @@ namespace Memory.Dashboard.Services.Testing;
 
 internal sealed partial class BrowserTestContextHubApiClient
 {
+    public Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(
+        ProjectWorkItemListRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetProjectWorkItemsAsync(request, cancellationToken);
+
+    public Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(
+        ProjectWorkItemCreateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => CreateProjectWorkItemAsync(request, cancellationToken);
+
     public Task<ProjectWorkItemResult?> GetWorkItemForEditAsync(string projectId, Guid workItemId, DashboardExportAccount account, CancellationToken cancellationToken)
         => GetWorkItemForEditAsync(projectId, workItemId, cancellationToken);
 
