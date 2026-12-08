@@ -19,7 +19,8 @@ param(
     [switch]$AllowIsolatedSyntheticFixtures,
     [switch]$RequireAuthorizationToken,
     [ValidateRange(5, 180)]
-    [int]$TimeoutSec = 45
+    [int]$TimeoutSec = 45,
+    [Guid]$ExpectedReceiptId = [Guid]::Empty
 )
 
 $ErrorActionPreference = "Stop"
@@ -582,7 +583,8 @@ function Get-ScheduledGovernanceExistingReceiptReadback {
     param(
         [Parameter(Mandatory)][string]$ExpectedRunId,
         [Parameter(Mandatory)][string]$Token,
-        [Parameter(Mandatory)][System.Collections.IDictionary]$Contract
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Contract,
+        [Guid]$ExpectedReceiptId = [Guid]::Empty
     )
 
     $json = Invoke-ScheduledGovernanceTool -Token $Token -ToolName "scheduled_governance_run_get" `
@@ -595,6 +597,9 @@ function Get-ScheduledGovernanceExistingReceiptReadback {
         throw "Scheduled governance receipt did not confirm whether the requested run was received."
     }
     $evidence.received = $received
+    if ($ExpectedReceiptId -ne [Guid]::Empty) {
+        $evidence.expectedReceiptId = $ExpectedReceiptId.ToString("D")
+    }
     if (-not $exists) {
         return @{ status = "receipt-not-observed"; exitCode = 2; receipt = $evidence }
     }
@@ -608,6 +613,9 @@ function Get-ScheduledGovernanceExistingReceiptReadback {
     }
     $evidence.receiptId = $receiptId.ToString("D")
     $evidence.terminal = $terminal
+    if ($ExpectedReceiptId -ne [Guid]::Empty -and $receiptId -ne $ExpectedReceiptId) {
+        return @{ status = "receipt-id-mismatch"; exitCode = 2; receipt = $evidence }
+    }
 
     if ($evidence.status -cin @("ModeMismatch", "ContractMismatch")) {
         if (-not $terminal -or $evidence.finalConvergenceStatus -cne $evidence.status -or
@@ -1353,6 +1361,10 @@ try {
     if ($Mode -ne "Receipt" -and $PSBoundParameters.ContainsKey("GovernanceRunId")) {
         throw "GovernanceRunId can be supplied only in Receipt mode."
     }
+    if ($PSBoundParameters.ContainsKey("ExpectedReceiptId") -and
+        ($Mode -ne "Receipt" -or $ExpectedReceiptId -eq [Guid]::Empty)) {
+        throw "ExpectedReceiptId requires Receipt mode and a nonempty receipt identifier."
+    }
     if ($Mode -eq "A1" -and [string]::IsNullOrWhiteSpace($A1CheckpointPath)) {
         if ([string]::IsNullOrWhiteSpace($EvidencePath)) { throw "A1 requires A1CheckpointPath or EvidencePath." }
         $A1CheckpointPath = "$EvidencePath.a1-checkpoint.json"
@@ -1621,7 +1633,7 @@ try {
             elseif ($Mode -eq "Receipt") {
                 $evidence.governanceRunId = $GovernanceRunId.Trim()
                 $readback = Get-ScheduledGovernanceExistingReceiptReadback -ExpectedRunId $evidence.governanceRunId `
-                    -Token $token -Contract $observedContract
+                    -Token $token -Contract $observedContract -ExpectedReceiptId $ExpectedReceiptId
                 $evidence.receipt.existing = $readback.receipt
                 $evidence.outcome.status = $readback.status
                 $exitCode = $readback.exitCode

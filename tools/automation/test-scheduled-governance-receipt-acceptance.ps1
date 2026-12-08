@@ -885,9 +885,11 @@ finally {
         return [pscustomobject]@{ result = [pscustomobject]@{ structuredContent = $wireReceipt } }
     }
 
-    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
+    $pinnedId = [Guid]$fixture.receiptId
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract -ExpectedReceiptId $pinnedId
     if ($observed.status -cne "receipt-read" -or $observed.exitCode -ne 0 -or
         $observed.receipt.receiptId -cne $fixture.receiptId -or $observed.receipt.hostDispatchCompletedStatus -cne "Unproven" -or
+        $observed.receipt.expectedReceiptId -cne $pinnedId.ToString("D") -or
         $observed.receipt.reliability.historyRows -ne 2 -or $observed.receipt.reliability.reportedGatePassed -ne $false -or
         $observed.receipt.reliability.receiptCorrelation -cne "Matched" -or
         $observed.receipt.reliability.proofCorrelation.Count -ne 11 -or
@@ -897,6 +899,13 @@ finally {
         $observed.receipt.reliability.matchingReceipt.countedTowardGate -ne $false -or
         $observed.receipt.reliability.matchingReceipt.qualificationStatus -cne "Excluded") {
         throw "Existing receipt readback did not preserve the exact receipt's evidence."
+    }
+    $differentId = [Guid]"874bf67d-d891-45af-8744-c02fd3ab7a7d"
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract -ExpectedReceiptId $differentId
+    if ($observed.status -cne "receipt-id-mismatch" -or $observed.exitCode -ne 2 -or
+        $observed.receipt.receiptId -cne $pinnedId.ToString("D") -or
+        $observed.receipt.expectedReceiptId -cne $differentId.ToString("D") -or $observed.receipt.Contains("reliability")) {
+        throw "A different receipt ID was accepted as the pinned run evidence."
     }
     $trustedRow = $exactRow.Clone()
     $trustedRow.countedTowardGate = $true
@@ -1035,14 +1044,14 @@ finally {
         $fixture.($case.field) = $original
         if (-not $rejected) { throw "Existing receipt accepted invalid field '$($case.field)'." }
     }
-    if ($calls.Count -ne 18) { throw "Existing receipt readback must make exactly one tool call per attempt." }
+    if ($calls.Count -ne 19) { throw "Existing receipt readback must make exactly one tool call per attempt." }
 }
 
 [ordered]@{
     valid = $true
     positiveCases = 24 + @($manifestCases | Where-Object expected -CEQ "verified").Count +
         @($humanDecisionCases | Where-Object expected).Count
-    negativeCases = $cases.Count + 21 + $invalidExecutions.Count + $preReplayCases.Count +
+    negativeCases = $cases.Count + 22 + $invalidExecutions.Count + $preReplayCases.Count +
         $postReplayCases.Count + $unknownReplayCases.Count + (2 * $noExecutionRejections.Count) + $readbackPathRejections.Count +
         @($manifestCases | Where-Object expected -CNE "verified").Count + $invalidCoverage.Count + $invalidContinuity.Count + 1 +
         @($humanDecisionCases | Where-Object { -not $_.expected }).Count + $invalidHumanDecisionCounts.Count + $uncertainExecutionCases.Count
