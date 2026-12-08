@@ -67,6 +67,78 @@ public sealed class TenantMembershipEndpointTests
     }
 
     [Fact]
+    public async Task Member_delegation_keeps_file_scopes_without_inheriting_privileged_service_scopes()
+    {
+        var fixture = new Fixture();
+        await using var app = await fixture.StartAsync();
+        using var client = app.GetTestClient();
+
+        using var ownFile = await SendAsAsync(client, "/fixture/file-management", fixture.Members[0]);
+        ownFile.StatusCode.Should().Be(HttpStatusCode.OK);
+        var actor = await ownFile.Content.ReadFromJsonAsync<JsonElement>();
+        actor.GetProperty("tenantId").GetGuid().Should().Be(fixture.OwnTenant.Id);
+        actor.GetProperty("userId").GetGuid().Should().Be(fixture.Members[0].Id);
+        actor.GetProperty("isAdmin").GetBoolean().Should().BeFalse();
+        actor.GetProperty("scopes").EnumerateArray().Select(value => value.GetString()).Should().BeEquivalentTo(
+            new[] { SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite, SecurityScopes.TokenManage });
+        (await SendAsAsync(client, "/fixture/file-security", fixture.Members[0])).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await SendAsAsync(client, "/fixture/file-security", fixture.Admin)).StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task Direct_member_tokens_cannot_use_privileged_scopes_or_delegate_despite_legacy_token_contents()
+    {
+        var fixture = new Fixture();
+        await using var app = await fixture.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", ScopedMemberToken);
+
+        using var ownFile = await client.GetAsync("/fixture/file-management");
+        ownFile.StatusCode.Should().Be(HttpStatusCode.OK);
+        var actor = await ownFile.Content.ReadFromJsonAsync<JsonElement>();
+        actor.GetProperty("isAdmin").GetBoolean().Should().BeFalse();
+        actor.GetProperty("scopes").EnumerateArray().Select(value => value.GetString()).Should().BeEquivalentTo(
+            new[] { SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite, SecurityScopes.SkillsRead });
+        (await client.GetAsync("/fixture/file-security")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        using var delegation = new HttpRequestMessage(HttpMethod.Get, "/fixture/file-management");
+        delegation.Headers.Add(ContextHubActAsHeaders.TenantId, fixture.Admin.TenantId.ToString("D"));
+        delegation.Headers.Add(ContextHubActAsHeaders.UserId, fixture.Admin.Id.ToString("D"));
+        (await client.SendAsync(delegation)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Member_project_access_preserves_token_scope_and_honors_durable_tenant_denials(bool delegated)
+    {
+        var fixture = new Fixture();
+        await using var app = await fixture.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", ScopedMemberToken);
+
+        foreach (var (project, read, write) in new[]
+        {
+            ("open", HttpStatusCode.OK, HttpStatusCode.OK),
+            ("READ-only", HttpStatusCode.OK, HttpStatusCode.Forbidden),
+            ("denied", HttpStatusCode.Forbidden, HttpStatusCode.Forbidden),
+            ("foreign-denial", HttpStatusCode.OK, HttpStatusCode.OK),
+            ("outside-token", delegated ? HttpStatusCode.OK : HttpStatusCode.Forbidden,
+               delegated ? HttpStatusCode.OK : HttpStatusCode.Forbidden)
+        })
+        {
+            (await ReadAsync(project, false)).StatusCode.Should().Be(read, project);
+            (await ReadAsync(project, true)).StatusCode.Should().Be(write, project);
+        }
+
+        Task<HttpResponseMessage> ReadAsync(string project, bool write)
+        {
+            var uri = $"/fixture/file-project/{project}?write={write}";
+            return delegated ? SendAsAsync(client, uri, fixture.Members[0]) : client.GetAsync(uri);
+        }
+    }
+
+    [Fact]
     public async Task Direct_bootstrap_read_preserves_initialization_but_no_other_credential_confers_that_access()
     {
         var fixture = new Fixture();
@@ -233,6 +305,12 @@ public sealed class TenantMembershipEndpointTests
             Data = (TenantData)db;
             Data.Tenants = new FixtureSet<Tenant>([OwnTenant, ForeignTenant]);
             Data.Users = new FixtureSet<TenantUser>([Admin, .. Members, BootstrapOwner]);
+            Data.Grants = new FixtureSet<TenantProjectGrant>(
+            [
+                new() { TenantId = OwnTenant.Id, ProjectId = "read-only", CanRead = true, CanWrite = false },
+                new() { TenantId = OwnTenant.Id, ProjectId = "denied", CanRead = false, CanWrite = true },
+                new() { TenantId = ForeignTenant.Id, ProjectId = "foreign-denial", CanRead = false, CanWrite = false }
+            ]);
             var cache = DispatchProxy.Create<ICacheVersionStore, CacheCounter>();
             Cache = (CacheCounter)cache;
 
@@ -251,8 +329,12 @@ public sealed class TenantMembershipEndpointTests
                 operations.Tokens = new Dictionary<string, ApiTokenAuthenticationResult>
                 {
                     [AdminToken] = Token(Admin, [SecurityScopes.SecurityManage]),
-                    [ScopedMemberToken] = Token(Members[0], [SecurityScopes.SecurityManage]),
-                    [BootstrapToken] = Token(BootstrapOwner, [SecurityScopes.SecurityManage, SecurityScopes.DashboardActAs])
+                    [ScopedMemberToken] = Token(Members[0], [SecurityScopes.SecurityManage, SecurityScopes.DashboardActAs,
+                        SecurityScopes.GovernanceTrackerManage, SecurityScopes.ScheduledGovernance, SecurityScopes.InternalRetentionDelete,
+                        SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite, SecurityScopes.SkillsRead])
+                        with { AllowedProjectIds = ["open", "read-only", "denied", "foreign-denial"] },
+                    [BootstrapToken] = Token(BootstrapOwner, [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite,
+                        SecurityScopes.TokenManage, SecurityScopes.SecurityManage, SecurityScopes.DashboardActAs])
                 };
                 return proxy;
             });
@@ -264,6 +346,26 @@ public sealed class TenantMembershipEndpointTests
             app.UseAuthentication();
             app.UseAuthorization();
             app.UseMiddleware<RequestActorMiddleware>();
+            app.MapGet("/fixture/file-management", (IRequestActorAccessor actor) => Results.Ok(new
+            {
+                actor.Current.TenantId,
+                actor.Current.UserId,
+                actor.Current.IsAdmin,
+                actor.Current.Scopes
+            }))
+                .RequireScopeIfEnabled(true, SecurityScopes.MemoryRead)
+                .RequireScopeIfEnabled(true, SecurityScopes.MemoryWrite);
+            app.MapGet("/fixture/file-security", () => Results.Ok())
+                .RequireScopeIfEnabled(true, SecurityScopes.SecurityManage);
+            app.MapGet("/fixture/file-project/{project}", (string project, bool write, IRequestActorAccessor actor) =>
+            {
+                try
+                {
+                    ActorAuthorization.EnsureProjectAllowed(actor.Current, project, write);
+                    return Results.Ok();
+                }
+                catch (UnauthorizedAccessException) { return Results.Forbid(); }
+            }).RequireScopeIfEnabled(true, SecurityScopes.MemoryRead);
             var security = app.MapGroup("/api/security").RequireAuthorization();
             security.MapTenantMembershipReads();
             security.MapTenantMembershipWrites();
@@ -297,6 +399,7 @@ public sealed class TenantMembershipEndpointTests
     {
         public DbSet<Tenant> Tenants { get; set; } = null!;
         public DbSet<TenantUser> Users { get; set; } = null!;
+        public DbSet<TenantProjectGrant> Grants { get; set; } = null!;
         public DbSet<SecurityAuditEvent> AuditEvents { get; } = new FixtureSet<SecurityAuditEvent>([]);
         public int SaveCount { get; private set; }
 
@@ -304,6 +407,7 @@ public sealed class TenantMembershipEndpointTests
         {
             "get_Tenants" => Tenants,
             "get_TenantUsers" => Users,
+            "get_TenantProjectGrants" => Grants,
             "get_SecurityAuditEvents" => AuditEvents,
             nameof(IApplicationDbContext.SaveChangesAsync) => Task.FromResult(++SaveCount),
             _ => throw new InvalidOperationException("Membership endpoints must not access other sets.")

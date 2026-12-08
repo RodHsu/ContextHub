@@ -25,7 +25,8 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     private (DashboardExportAccount Account, int Offset)? _parentRetry;
     private bool _disposed;
 
-    private sealed record InventoryScope(DashboardProjectAccount Identity, AuthenticationStateProvider Authentication);
+    private sealed record InventoryScope(
+        DashboardProjectAccount Identity, AuthenticationStateProvider Authentication, bool CanReviewFileSecurity);
     private sealed record SelectionIntent(InventoryScope? Scope, Guid FileId, Guid? VersionId, int VersionsOffset);
     public string ProjectId { get; private set; } = string.Empty;
     public string? SearchName { get; private set; }
@@ -59,7 +60,8 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     public string? AuditError { get; private set; }
     public string? QuarantineReviewStatus { get; private set; }
     public bool QuarantineReviewLoading { get; private set; }
-    public bool CanReadQuarantineReview => !Legacy && !SelectionLoading && !DetailUnavailable && SelectionError is null &&
+    internal bool CanReviewFileSecurity => _inventoryScope?.CanReviewFileSecurity == true;
+    public bool CanReadQuarantineReview => CanReviewFileSecurity && !Legacy && !SelectionLoading && !DetailUnavailable && SelectionError is null &&
         Version is { State: FileAssetState.Active, Lifecycle: FileVersionLifecycle.Quarantined, Classification: FileClassification.Quarantined } &&
         !string.IsNullOrWhiteSpace(ProjectId) && !ProjectId.Contains(ProjectContext.AllProjectIdsSentinel, StringComparison.Ordinal);
     public ManagedFileCanonicalTagPage? CanonicalTags { get; private set; }
@@ -380,11 +382,15 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         InventoryScope? inventoryScope = null;
         try
         {
-            if (name is not null)
-                inventoryScope = new(new(await DashboardExportAccount.RequireAsync(authentication!), null), authentication!);
-            else if (inventoryAuthentication is not null)
-                inventoryScope = new(DashboardProjectAccount.Read((await inventoryAuthentication.GetAuthenticationStateAsync()).User),
-                    inventoryAuthentication);
+            var provider = name is not null ? authentication : inventoryAuthentication;
+            if (provider is not null)
+            {
+                var user = (await provider.GetAuthenticationStateAsync()).User;
+                var identity = name is not null
+                    ? new DashboardProjectAccount(DashboardExportAccount.Require(user), null)
+                    : DashboardProjectAccount.Read(user);
+                inventoryScope = new(identity, provider, DashboardRouteAuthorization.IsAdmin(user));
+            }
             if (!Current(request, _pageRequest)) return;
             if (_selectionIntent?.Scope != inventoryScope) _selectionIntent = null;
             if (_dlpSummaryScope != inventoryScope) ClearDlpSummary();
@@ -560,14 +566,16 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
                 versionsReadFailed = true;
             }
             if (!await SelectionIsCurrentAsync()) return;
-            string[] requestedRights = ["metadata", "read", "download", "searchindex", "securityrelease", "delete"];
+            string[] requestedRights = scope?.CanReviewFileSecurity == true
+                ? ["metadata", "read", "download", "searchindex", "securityrelease", "delete"]
+                : ["metadata", "read", "download", "searchindex", "delete"];
             var resourceId = file.FileId.ToString("D");
             var rights = account is null
                 ? await api.GetEffectiveRightsAsync(project, requestedRights, "File", resourceId, token)
                 : await api.GetEffectiveRightsAsync(project, requestedRights, "File", resourceId, account, token);
             if (!await SelectionIsCurrentAsync()) return;
             StepUpAuthorizationResult? requirement = null;
-            if (version is not null)
+            if (version is not null && scope?.CanReviewFileSecurity == true)
             {
                 var versionResourceId = version.FileVersionId.ToString("D");
                 requirement = account is null
@@ -612,7 +620,8 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         try
         {
             var user = (await scope.Authentication.GetAuthenticationStateAsync()).User;
-            return DashboardProjectAccount.Read(user) == scope.Identity;
+            return DashboardProjectAccount.Read(user) == scope.Identity &&
+                DashboardRouteAuthorization.IsAdmin(user) == scope.CanReviewFileSecurity;
         }
         catch (UnauthorizedAccessException) { return false; }
     }
