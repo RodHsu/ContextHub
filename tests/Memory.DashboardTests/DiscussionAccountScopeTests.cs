@@ -109,11 +109,17 @@ public sealed class DiscussionAccountScopeTests
         using var services = new ServiceCollection().AddLogging()
             .AddSingleton<AuthenticationStateProvider>(auth)
             .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .AddSingleton<NavigationManager, TestNavigationManager>()
             .AddSingleton<IJSRuntime>(js)
             .BuildServiceProvider();
         await using var renderer = new DiscussionTextRenderer(services, services.GetRequiredService<ILoggerFactory>());
         var mount = renderer.MountAsync();
         var timeout = TimeSpan.FromSeconds(5);
+        if (await Task.WhenAny(firstStarted.Task, mount).WaitAsync(timeout) == mount && !firstStarted.Task.IsCompleted)
+        {
+            await mount;
+            Assert.Fail($"The discussion detail request did not start. {await renderer.ReadTextAsync()}");
+        }
         var previousToken = await firstStarted.Task.WaitAsync(timeout);
 
         await renderer.Dispatcher.InvokeAsync(() => auth.SwitchTo(secondUser));
@@ -177,6 +183,11 @@ public sealed class DiscussionAccountScopeTests
                 SecondThreadRendered.TrySetResult();
             return ValueTask.FromResult(default(TValue)!);
         }
+    }
+
+    private sealed class TestNavigationManager : NavigationManager
+    {
+        public TestNavigationManager() => Initialize("https://context-hub.example.test/", "https://context-hub.example.test/discussions");
     }
 
 #pragma warning disable BL0006
