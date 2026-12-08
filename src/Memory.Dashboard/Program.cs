@@ -393,7 +393,8 @@ var settingsApi = app.MapGroup("/api/settings");
 settingsApi.AddEndpointFilter(async (context, next) =>
 {
     var user = context.HttpContext.User;
-    if (user.Identity?.IsAuthenticated == true && DashboardRouteAuthorization.IsAdmin(user))
+    if (!DashboardRouteAuthorization.RequiresPrivatePlatformManagement(app.Configuration) &&
+        user.Identity?.IsAuthenticated == true && DashboardRouteAuthorization.IsAdmin(user))
     {
         return await next(context);
     }
@@ -773,6 +774,9 @@ internal static class DashboardHealthTokenAuthorization
 
 internal static class DashboardRouteAuthorization
 {
+    public static bool RequiresPrivatePlatformManagement(IConfiguration configuration)
+        => configuration.GetValue<bool>("ContextHub:PlatformIsolation:Enabled");
+
     private static readonly string[] MemberAllowedPrefixes =
     [
         "/memories",
