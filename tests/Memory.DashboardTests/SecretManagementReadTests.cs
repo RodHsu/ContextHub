@@ -54,6 +54,39 @@ public sealed class SecretManagementReadTests
         state.Expiry.Should().BeNull(); state.Requested.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(4L)]
+    [InlineData(6L)]
+    public async Task Expiry_from_a_different_revision_requires_fresh_inventory(long returnedRevision)
+    {
+        var id = Guid.NewGuid();
+        var expires = DateTimeOffset.UnixEpoch.AddDays(1);
+        var payload = new SecretManagementExpiry(id, returnedRevision, 2, SecretVersionState.Active, expires);
+        var calls = 0;
+        var api = Api((method, _) =>
+        {
+            method.Should().Be(nameof(IContextHubApiClient.GetSecretManagementExpiryAsync));
+            calls++;
+            return Task.FromResult<SecretManagementExpiry?>(payload);
+        });
+        using var state = CreateState(api);
+        state.Bind("p", id, 5);
+
+        await state.LoadAsync(SecretManagementTab.Expiry);
+
+        state.Expiry.Should().BeNull();
+        state.Revision.Should().Be(5);
+        state.Error.Should().Contain("重新載入");
+        calls.Should().Be(1);
+
+        state.Bind("p", id, returnedRevision);
+        await state.LoadAsync(SecretManagementTab.Expiry);
+
+        state.Expiry.Should().Be(payload);
+        state.Error.Should().BeNull();
+        calls.Should().Be(2);
+    }
+
     [Fact]
     public async Task New_tab_cancels_old_result_and_preserves_current_loading_state()
     {
