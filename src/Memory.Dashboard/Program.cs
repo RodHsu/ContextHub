@@ -801,6 +801,10 @@ internal static class DashboardRouteAuthorization
 
     private static readonly string[] MemberAllowedPrefixes =
     [
+        "/project-information",
+        "/project-work-items",
+        "/discussions",
+        "/files",
         "/memories",
         "/graph",
         "/preferences",
@@ -813,6 +817,11 @@ internal static class DashboardRouteAuthorization
 
     public static bool CanAccess(ClaimsPrincipal user, PathString path)
     {
+        if (user.Identity?.IsAuthenticated != true)
+        {
+            return false;
+        }
+
         if (IsAdmin(user))
         {
             return true;

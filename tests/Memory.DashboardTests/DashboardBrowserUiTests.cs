@@ -454,6 +454,30 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
     }
 
     [Fact]
+    public async Task Member_can_open_the_project_and_file_workspace_but_not_platform_management()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("member-workspace-routes", 1366, 768));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/account/authentication");
+
+        foreach (var route in new[] { "/project-information", "/project-work-items", "/discussions", "/files" })
+        {
+            await Expect(page.Locator($"aside a[href='{route}']")).ToHaveCountAsync(1);
+            await page.GotoAsync(new Uri(_fixture.BaseUri, route).ToString());
+            Assert.Equal(route, new Uri(page.Url).AbsolutePath);
+            await Expect(page.Locator(".dashboard-shell")).ToBeVisibleAsync();
+        }
+
+        foreach (var route in new[] { "/settings", "/security", "/project-tree", "/secrets" })
+        {
+            await Expect(page.Locator($"a[href='{route}']")).ToHaveCountAsync(0);
+            await page.GotoAsync(new Uri(_fixture.BaseUri, route).ToString());
+            Assert.Equal("/forbidden", new Uri(page.Url).AbsolutePath);
+        }
+    }
+
+    [Fact]
     public async Task Project_Information_Should_Restore_Selected_Project_After_Browser_Reload()
     {
         await _fixture.EnsureDashboardRunningAsync();

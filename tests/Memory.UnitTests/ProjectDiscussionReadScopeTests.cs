@@ -61,6 +61,10 @@ public sealed class ProjectDiscussionReadScopeTests
         var delegated = CreateService(context, actor with { IsServiceActor = true });
         Assert.Equal(otherOwner.Id, (await delegated.GetThreadAsync(otherOwner.Id, "partner", default))?.Id);
         Assert.Null(await delegated.GetThreadAsync(otherTenant.Id, "partner", default));
+
+        var revokedHost = CreateService(context, actor with { DeniedReadProjectIds = [" HOST "] });
+        Assert.Null(await revokedHost.GetThreadAsync(visible.Id, "partner", default));
+        Assert.Empty(await revokedHost.ListThreadsAsync(new("partner"), default));
         Assert.False(database.ChangeTracker.HasChanges());
     }
 

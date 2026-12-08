@@ -71,7 +71,7 @@ internal sealed class RequestActorMiddleware(RequestDelegate next)
         var tokenActor = BuildTokenActor(context.User);
         if (!HasActAsHeaders(context))
         {
-            return await BindMemberProjectGrantsAsync(tokenActor, dbContext, context.RequestAborted);
+            return await ActorAuthorization.BindMemberProjectGrantsAsync(tokenActor, dbContext, context.RequestAborted);
         }
 
         if (!tokenActor.HasScope(SecurityScopes.DashboardActAs) ||
@@ -135,31 +135,15 @@ internal sealed class RequestActorMiddleware(RequestDelegate next)
             IsServiceActor: false,
             IsInteractiveUser: true,
             AuthenticationSessionId: sessionId);
-        return await BindMemberProjectGrantsAsync(delegated, dbContext, context.RequestAborted);
-    }
-
-    private static async Task<ContextHubRequestActor> BindMemberProjectGrantsAsync(
-        ContextHubRequestActor actor, IApplicationDbContext dbContext, CancellationToken cancellationToken)
-    {
-        if (actor.Role != TenantUserRole.Member || actor.TenantId is not { } tenantId)
-            return actor;
-
-        var denied = await dbContext.TenantProjectGrants.AsNoTracking()
-            .Where(grant => grant.TenantId == tenantId && (!grant.CanRead || !grant.CanWrite))
-            .Select(grant => new { grant.ProjectId, grant.CanRead })
-            .ToArrayAsync(cancellationToken);
-        return actor with
-        {
-            DeniedReadProjectIds = denied.Where(grant => !grant.CanRead).Select(grant => grant.ProjectId).ToArray(),
-            DeniedWriteProjectIds = denied.Select(grant => grant.ProjectId).ToArray()
-        };
+        return await ActorAuthorization.BindMemberProjectGrantsAsync(delegated, dbContext, context.RequestAborted);
     }
 
     private static ContextHubRequestActor BuildTokenActor(ClaimsPrincipal user)
     {
         Guid.TryParse(user.FindFirstValue(ContextHubAuthentication.TenantIdClaim), out var tenantId);
         Guid.TryParse(user.FindFirstValue(ContextHubAuthentication.UserIdClaim), out var userId);
-        Enum.TryParse<TenantUserRole>(user.FindFirstValue(ClaimTypes.Role), out var role);
+        TenantUserRole? role = Enum.TryParse<TenantUserRole>(user.FindFirstValue(ClaimTypes.Role), out var parsedRole) && Enum.IsDefined(parsedRole)
+            ? parsedRole : null;
         var scopes = user.FindAll(ContextHubAuthentication.ScopeClaim).Select(claim => claim.Value);
         if (role == TenantUserRole.Member)
             scopes = scopes.Where(scope => !PrivilegedMemberScopes.Contains(scope));

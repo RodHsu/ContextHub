@@ -269,6 +269,11 @@ public sealed class ProjectInformationService(
             var allowed = ProjectContext.IdentityKeys(actor.AllowedProjectIds);
             visible = visible.Where(x => allowed.Contains(ProjectContext.IdentityKey(x.ProjectId)));
         }
+        if (actor.DeniedReadProjectIds is { Count: > 0 } deniedProjects)
+        {
+            var denied = ProjectContext.IdentityKeys(deniedProjects);
+            visible = visible.Where(x => !denied.Contains(ProjectContext.IdentityKey(x.ProjectId)));
+        }
         return visible;
     }
 
