@@ -509,8 +509,8 @@ public sealed class FileMetadataReadTests
             await read;
 
             renderer.Elements().Should().NotContain(element => element.Tag == "table");
-            renderer.Elements().Single(element => element.Tag == "section").Text.Should()
-                .Contain("role=\"alert\"").And.Contain("目前無法讀取安全發現");
+            renderer.Elements().Should().Contain(element => element.Tag == "p" &&
+                Equals(element.Attribute("role"), "alert") && element.Text.Contains("目前無法讀取安全發現"));
         }
         finally { await renderer.DisposeRendererAsync(); }
     }

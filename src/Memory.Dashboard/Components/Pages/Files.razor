@@ -792,6 +792,7 @@
         catch (UnauthorizedAccessException) { return; }
         if (!IsCurrent()) return;
 
+        UpdateDeleteRecovery(account, source, request, retain: false);
         _deleteStatusFileName = source.FileName;
         if (result.RequiresUserDecision)
         {

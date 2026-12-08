@@ -136,11 +136,14 @@
             if (!IsMatchingReceipt(request.FileId, receipt))
                 throw new InvalidDataException("The receipt does not confirm the requested logical deletion.");
 
+            await OnConfirmed.InvokeAsync((account, request, receipt));
+            if (!IsCurrent(token)) return;
+            if (FindRecovery?.Invoke(account) == request)
+                throw new InvalidDataException("The file list has not accepted the deletion receipt.");
+
             _confirmed = true;
             _pending = null;
             _confirmation = null;
-            UpdateRecovery?.Invoke(account, request, false);
-            await OnConfirmed.InvokeAsync((account, request, receipt));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (HttpRequestException exception) when (!_uncertain && exception.StatusCode is HttpStatusCode.BadRequest
