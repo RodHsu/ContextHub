@@ -1,7 +1,7 @@
-name: Verify Work Item filters and Skill version readback
+name: Verify isolated tenant membership and discussion compatibility
 on:
   push:
-    branches: [dev-verify-work-item-skill-reconciliation-20261208]
+    branches: [dev-verify-phase1-tenant-role-341]
 permissions:
   contents: read
 jobs:
@@ -11,58 +11,37 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ceb1e83a506728eabdb3d98bdd2e21152a24c112
+          ref: 8e8283872e134359f10757356c00282872dee306
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Confirm exact source, SDK and Chromium
+      - name: Confirm exact source and isolated Docker environment
         run: |
-          test "$(git rev-parse HEAD)" = ceb1e83a506728eabdb3d98bdd2e21152a24c112
-          test "$(git rev-parse 'HEAD^{tree}')" = 0744fbf1f9f38fe230386006a2213951bf087cd5
+          test "$(git rev-parse HEAD)" = 8e8283872e134359f10757356c00282872dee306
+          test "$(git rev-parse 'HEAD^{tree}')" = 6a47ba2340fd972e4991d27e003f544b4bafdf4a
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
-          browser=$(command -v google-chrome)
-          "$browser" --version
-          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
-      - name: Build Dashboard tests
-        run: dotnet build tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release
-      - name: Install pinned Playwright browsers
-        shell: pwsh
-        run: '& ./tests/Memory.DashboardTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium firefox'
-      - name: Verify Work Item filters and Skill readback
-        run: >-
-          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release --no-build
-          --filter 'FullyQualifiedName~ProjectWorkItemEditorPageTests|FullyQualifiedName~SkillVersionChangePanelTests|FullyQualifiedName~SkillLifecycleClientTests|FullyQualifiedName~DashboardBrowserUiTests.Skill_Lifecycle_Should_|FullyQualifiedName~DashboardBrowserUiTests.Project_Work_Items_Should_|FullyQualifiedName~DashboardBrowserUiTests.Work_Items_Should_Keep_Filters'
-          --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
-      - name: Verify existing Work Item and Skill APIs
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify PostgreSQL and Redis compatibility
         run: >-
           dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~ProjectWorkItemReadEndpointTests|FullyQualifiedName~ProjectInformationWorkItemCountsEndpointTests|FullyQualifiedName~SkillsAndAgentExecutionReadEndpointTests'
-          --logger 'trx;LogFileName=api.trx' --results-directory test-results
-      - name: Confirm scoped results and no skipped cases
+          --filter 'FullyQualifiedName~Security_Endpoints_Should_Create_Tenant_User_Project_Grant_And_Token_Usage_Metadata|FullyQualifiedName~Discussion_Archive_Should_Default_Hide_Block_Mutations_And_Restore_Closed_Status'
+          --logger 'trx;LogFileName=isolated-postgres-api.trx' --results-directory test-results
+      - name: Require both Docker cases to pass
         run: |
           python3 - <<'PY'
           from xml.etree import ElementTree as ET
-          def passed(report):
-              cases = ET.parse(report).findall('.//{*}UnitTestResult')
-              assert cases and all(case.get('outcome') == 'Passed' for case in cases)
-              return [case.get('testName', '') for case in cases]
-          dashboard = passed('test-results/dashboard.trx')
-          api = passed('test-results/api.trx')
-          assert any('ProjectWorkItemEditorPageTests' in name for name in dashboard)
-          assert any('SkillVersionChangePanelTests' in name for name in dashboard)
-          assert any('Work_Items_Should_Keep_Filters' in name for name in dashboard)
-          assert any('Skill_Lifecycle_Should_' in name for name in dashboard)
-          print(f'{len(dashboard)} Dashboard and {len(api)} API tests passed')
+          rows = ET.parse('test-results/isolated-postgres-api.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 2 and all(row.get('outcome') == 'Passed' for row in rows)
+          for test in rows:
+              print(test.get('testName'))
           PY
-      - name: Verify solution formatting
-        run: dotnet format ContextHub.slnx --verify-no-changes
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: dashboard-work-item-skill-readback-linux
+          name: phase1-tenant-role-isolated-postgres
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
