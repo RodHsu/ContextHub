@@ -69,9 +69,10 @@ public sealed class SkillCanonicalTagPanelTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Switching_projects_discards_old_success_or_error(bool fail)
+    [InlineData(null)]
+    [InlineData(typeof(HttpRequestException))]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    public async Task Switching_projects_discards_old_success_or_error(Type? failure)
     {
         var skill = Guid.NewGuid();
         var stale = new TaskCompletionSource<SkillCanonicalTagBindingsResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -89,7 +90,8 @@ public sealed class SkillCanonicalTagPanelTests
         var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await ChangeProjectAsync(fixture.Renderer, "other");
         token.IsCancellationRequested.Should().BeTrue();
-        if (fail) stale.SetException(new HttpRequestException("private origin"));
+        if (failure == typeof(HttpRequestException)) stale.SetException(new HttpRequestException("Synthetic read failure"));
+        else if (failure == typeof(UnauthorizedAccessException)) stale.SetException(new UnauthorizedAccessException("Previous project"));
         else stale.SetResult(Page(skill, "one", 0, "Stale tag"));
         await old;
 
@@ -577,8 +579,10 @@ public sealed class SkillCanonicalTagPanelTests
         HasText(fixture.Renderer, "已移除的標籤").Should().BeFalse();
     }
 
-    [Fact]
-    public async Task Late_binding_completion_cannot_change_another_project_panel()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Late_binding_completion_cannot_change_another_project_panel(bool unauthorized)
     {
         var skill = Guid.NewGuid();
         var started = new TaskCompletionSource<(SkillCanonicalTagBindingRequest Request, CancellationToken Token)>(
@@ -598,11 +602,13 @@ public sealed class SkillCanonicalTagPanelTests
         var (request, token) = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await ChangeProjectAsync(fixture.Renderer, "other");
         token.IsCancellationRequested.Should().BeTrue();
-        late.SetResult(new(Guid.NewGuid(), skill, request.ProjectId, request.DefinitionId, request.BindingId,
+        if (unauthorized) late.SetException(new UnauthorizedAccessException("Previous project"));
+        else late.SetResult(new(Guid.NewGuid(), skill, request.ProjectId, request.DefinitionId, request.BindingId,
             request.RequestId, request.Operation, null, request.ExpectedDefinitionRevision,
             request.ExpectedDefinitionRevision + 1, DateTimeOffset.UnixEpoch));
         await operation;
         HasText(fixture.Renderer, "已移除標籤。").Should().BeFalse();
+        HasText(fixture.Renderer, "登入身分已變更").Should().BeFalse();
         Button(fixture.Renderer, "移除").Disabled.Should().BeFalse();
     }
 

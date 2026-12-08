@@ -256,7 +256,10 @@
                 _failedRead = (offset, historyOffset);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (UnauthorizedAccessException) { InvalidateAccount(); }
+        catch (UnauthorizedAccessException)
+        {
+            if (IsCurrent(request, skill, project, offset)) InvalidateAccount();
+        }
         catch (Exception) { }
         finally
         {
@@ -326,7 +329,10 @@
                 _operationNotice = "暫時無法確認結果，可以重試原請求。";
             }
         }
-        catch (UnauthorizedAccessException) { InvalidateAccount(); }
+        catch (UnauthorizedAccessException)
+        {
+            if (ReferenceEquals(_operation, operation)) InvalidateAccount();
+        }
         catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest or
             HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
         {
