@@ -631,7 +631,7 @@
     private async Task ExportAsync(Guid versionId)
     {
         if (_disposed || _registryAccount is not { } identity || SelectedSkill is not { } skill ||
-            !skill.Versions.Any(version => version.Id == versionId)) return;
+            skill.Versions.FirstOrDefault(version => version.Id == versionId) is not { } selectedVersion) return;
 
         var accountVersion = _accountVersion;
         ClearExport();
@@ -648,6 +648,12 @@
             if (!await ConfirmRegistryAccountAsync(identity, accountVersion) ||
                 !IsCurrentExport(skill.Id, versionId, request)) return;
 
+            var receivedHash = PortableSkillBundleValidator.ComputeContentHash(bundle);
+            if (!string.Equals(receivedHash, selectedVersion.ContentHash, StringComparison.OrdinalIgnoreCase))
+            {
+                _error = "無法確認匯出套件的內容雜湊。請重新匯出。";
+                return;
+            }
             _exportJson = JsonSerializer.Serialize(bundle, new JsonSerializerOptions { WriteIndented = true });
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }

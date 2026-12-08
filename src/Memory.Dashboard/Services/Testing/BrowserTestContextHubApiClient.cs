@@ -2899,10 +2899,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         if (SkillImportFixtureMode() != "selection")
             return imported is null ? [] : [imported];
         if (imported is null)
-            return [BrowserRiskyPublicationSkill];
+            return [BrowserSkillImportSelection];
 
         await _releaseSkillImportRegistryRead.Task.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
-        return [BrowserRiskyPublicationSkill, imported];
+        return [BrowserSkillImportSelection, imported];
     }
 
     private SkillSummaryResult ReadSkillPublicationFixture(SkillSummaryResult skill)
@@ -3287,13 +3287,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<PortableSkillBundle> ExportSkillVersionAsync(Guid skillVersionId, DashboardExportAccount account, CancellationToken cancellationToken)
     {
-        if (SkillImportFixtureMode() != "selection" || skillVersionId != BrowserRiskyPublicationSkill.Versions[0].Id)
+        if (SkillImportFixtureMode() != "selection" || skillVersionId != BrowserSkillImportSelection.Versions[0].Id)
             throw new NotSupportedException();
 
         cancellationToken.ThrowIfCancellationRequested();
         // An independent read releases the delayed registry snapshot after the browser opens the review.
         _releaseSkillImportRegistryRead.TrySetResult();
-        return Task.FromResult(new PortableSkillBundle([new("SKILL.md", Convert.ToBase64String("synthetic fixture"u8))]));
+        return Task.FromResult(BrowserSkillImportExportBundle);
     }
 
     public Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId, CancellationToken cancellationToken)
@@ -3456,6 +3456,20 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private static readonly SkillSummaryResult BrowserRiskyPublicationSkill = CreateBrowserPublicationSkill(
         new Guid("9a3cc41f-c29d-4965-a65a-a8dd98b0635a"), new Guid("2ac78714-1e28-4a23-8d99-15d20a652c57"),
         "publication-fixture-risky", "Publication fixture risky", "2.0.0", '2', SkillRiskLevel.High);
+
+    private static readonly PortableSkillBundle BrowserSkillImportExportBundle =
+        new([new("SKILL.md", Convert.ToBase64String("synthetic fixture"u8))]);
+
+    private static readonly SkillSummaryResult BrowserSkillImportSelection = BrowserRiskyPublicationSkill with
+    {
+        Versions =
+        [
+            BrowserRiskyPublicationSkill.Versions[0] with
+            {
+                ContentHash = PortableSkillBundleValidator.ComputeContentHash(BrowserSkillImportExportBundle)
+            }
+        ]
+    };
 
     private static readonly SkillSummaryResult BrowserLifecycleAlpha = CreateLifecycleSkill(
         new Guid("d430b32e-1e84-4c39-ac86-6019ac265afb"), new Guid("0ec9ad72-1d34-4bc0-b751-d13bbbf258b2"),

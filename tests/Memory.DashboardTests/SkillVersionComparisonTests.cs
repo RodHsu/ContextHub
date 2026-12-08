@@ -116,6 +116,16 @@ public sealed class SkillVersionComparisonTests
     public async Task Skills_keeps_the_latest_export_when_an_older_export_returns(bool olderFails)
     {
         var skill = Skill("Export skill", "2.0.0", "1.0.0");
+        var olderBundle = new PortableSkillBundle([new("older-export.md", "Yg==")]);
+        var currentBundle = new PortableSkillBundle([new("current-export.md", "YQ==")]);
+        skill = skill with
+        {
+            Versions =
+            [
+                skill.Versions[0] with { ContentHash = PortableSkillBundleValidator.ComputeContentHash(olderBundle) },
+                skill.Versions[1] with { ContentHash = PortableSkillBundleValidator.ComputeContentHash(currentBundle) }
+            ]
+        };
         var requests = new List<(Guid Version, DashboardExportAccount Account)>();
         var older = new TaskCompletionSource<PortableSkillBundle>(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -124,7 +134,7 @@ public sealed class SkillVersionComparisonTests
             {
                 requests.Add((version, account));
                 if (version != skill.Versions[0].Id)
-                    return Task.FromResult(new PortableSkillBundle([new("current-export.md", "YQ==")]));
+                    return Task.FromResult(currentBundle);
                 started.SetResult(token);
                 return older.Task;
             });
@@ -137,7 +147,7 @@ public sealed class SkillVersionComparisonTests
             fixture.HasText("current-export.md").Should().BeTrue();
 
             if (olderFails) older.SetException(new HttpRequestException("older export failed"));
-            else older.SetResult(new PortableSkillBundle([new("older-export.md", "Yg==")]));
+            else older.SetResult(olderBundle);
             await pending.WaitAsync(TimeSpan.FromSeconds(5));
 
             fixture.HasText("current-export.md").Should().BeTrue();
@@ -151,6 +161,36 @@ public sealed class SkillVersionComparisonTests
         {
             older.TrySetCanceled();
         }
+    }
+
+    [Fact]
+    public async Task Skill_export_rejects_content_from_another_version_and_can_retry_the_selected_version()
+    {
+        var skill = Skill("Version-bound export", "2.0.0", "1.0.0");
+        var selectedBundle = new PortableSkillBundle([new("selected-export.md", "YQ==")]);
+        var otherBundle = new PortableSkillBundle([new("unselected-export.md", "Yg==")]);
+        var selectedVersion = skill.Versions[0] with { ContentHash = PortableSkillBundleValidator.ComputeContentHash(selectedBundle) };
+        var otherVersion = skill.Versions[1] with { ContentHash = PortableSkillBundleValidator.ComputeContentHash(otherBundle) };
+        skill = skill with { Versions = [selectedVersion, otherVersion] };
+        var requests = new List<Guid>();
+        await using var fixture = new Fixture([skill], (_, _, _, _) => throw new InvalidOperationException(),
+            readExport: (version, _, _) =>
+            {
+                requests.Add(version);
+                return Task.FromResult(requests.Count == 1 ? otherBundle : selectedBundle);
+            });
+        await fixture.OpenAsync(skill.Name);
+
+        await fixture.ExportAsync(0);
+
+        fixture.HasText("無法確認匯出套件的內容雜湊").Should().BeTrue();
+        fixture.HasText("unselected-export.md").Should().BeFalse();
+
+        await fixture.ExportAsync(0);
+
+        fixture.HasText("selected-export.md").Should().BeTrue();
+        fixture.HasText("無法確認匯出套件的內容雜湊").Should().BeFalse();
+        requests.Should().Equal(selectedVersion.Id, selectedVersion.Id);
     }
 
     [Fact]

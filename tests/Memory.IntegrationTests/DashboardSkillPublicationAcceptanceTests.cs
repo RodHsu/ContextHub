@@ -135,6 +135,15 @@ public sealed class DashboardSkillPublicationAcceptanceTests(ContainerTestEnviro
         var withSecondDefault = await client.SetSkillDefaultVersionAsync(changeDefault, ownerAccount, ct);
         withSecondDefault.DefaultVersionId.Should().Be(second.Id);
         withSecondDefault.MetadataVersion.Should().Be(initial.MetadataVersion + 1);
+
+        var firstBundle = await client.ExportSkillVersionAsync(first.Id, ownerAccount, ct);
+        var secondBundle = await client.ExportSkillVersionAsync(second.Id, ownerAccount, ct);
+        PortableSkillBundleValidator.ComputeContentHash(firstBundle).Should().Be(first.ContentHash);
+        PortableSkillBundleValidator.ComputeContentHash(secondBundle).Should().Be(second.ContentHash);
+        first.ContentHash.Should().NotBe(second.ContentHash);
+        Func<Task> otherExports = () => client.ExportSkillVersionAsync(first.Id, otherAccount, ct);
+        (await otherExports.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
         Func<Task> staleRevoke = () => client.ChangeSkillVersionLifecycleAsync(revoke, ownerAccount, ct);
         (await staleRevoke.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.Conflict);
         var afterConflict = Assert.IsType<SkillSummaryResult>(await client.GetBoundSkillAsync(first.SkillId, ownerAccount, ct));
