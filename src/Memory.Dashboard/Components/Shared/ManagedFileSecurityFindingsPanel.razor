@@ -76,7 +76,8 @@
             if (!IsCurrent()) return;
             if (page is not null && page.FileId == source.FileId && page.FileVersionId == source.FileVersionId &&
                 page.ClassificationRevision == source.ClassificationRevision && ProjectContext.Matches(page.ProjectId, source.ProjectId) &&
-                page.Offset == offset && page.Items is not null && page.Items.Count <= PageSize)
+                page.Offset == offset && page.Items is not null && page.Items.Count <= PageSize &&
+                page.Items.All(item => item is not null))
                 _page = page;
             else
                 _unavailable = true;

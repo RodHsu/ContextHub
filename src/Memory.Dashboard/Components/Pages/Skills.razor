@@ -37,7 +37,7 @@
             </tbody></table></div>
             <div class="panel-title">Daily telemetry trend</div>
             <div class="table-scroll"><table class="data-table"><thead><tr><th>Date</th><th>Impressions</th><th>Selected</th><th>Rejected</th><th>Invoked</th><th>Success</th><th>Failure</th></tr></thead><tbody>
-                @foreach (var point in _trend.TakeLast(Math.Min(_windowDays, 30))) { <tr><td>@point.Date</td><td>@point.SearchImpressionCount</td><td>@point.SelectedCount</td><td>@point.RejectedCount</td><td>@point.InvocationCount</td><td>@point.SuccessCount</td><td>@point.FailureCount</td></tr> }
+                @foreach (var point in _trend.TakeLast(_windowDays)) { <tr><td>@point.Date</td><td>@point.SearchImpressionCount</td><td>@point.SelectedCount</td><td>@point.RejectedCount</td><td>@point.InvocationCount</td><td>@point.SuccessCount</td><td>@point.FailureCount</td></tr> }
             </tbody></table></div>
         </section>
 
@@ -191,6 +191,7 @@
     private SkillMetadataGovernanceReviewResult? _governance;
     private SkillVersionDiffResult? _versionDiff;
     private CancellationTokenSource? _versionDiffRequest;
+    private CancellationTokenSource? _exportRequest;
     private string _versionDiffError = string.Empty;
     private Guid? _selectedSkillId;
     private Guid? _publishVersionId;
@@ -245,6 +246,7 @@
         ClosePublish();
         ClearIndexSwitch();
         ClearVersionDiff();
+        ClearExport();
         _indexReadGeneration++;
         _error = _notice = string.Empty;
         _canonicalTagsRefreshGeneration++;
@@ -354,7 +356,7 @@
         ClosePublish();
         CloseVersionChange();
         ClearIndexSwitch();
-        _exportJson = string.Empty;
+        ClearExport();
         ClearVersionDiff();
         return LoadSourceObservationsAsync(id);
     }
@@ -492,6 +494,7 @@
         CloseVersionChange();
         ClearIndexSwitch();
         ClearVersionDiff();
+        ClearExport();
         ClearSourceObservations();
         _skills = [];
         _selectedSkillId = null;
@@ -500,7 +503,7 @@
         _generations = [];
         _resolutions = [];
         _governance = null;
-        _error = _notice = _exportJson = string.Empty;
+        _error = _notice = string.Empty;
         _bindingScope = SkillBindingScope.Project;
         _bindingMode = SkillBindingMode.Recommended;
         _bindingScopeValue = "ContextHub";
@@ -524,6 +527,7 @@
         CancelPageLoad();
         ClearIndexSwitch();
         ClearVersionDiff();
+        ClearExport();
         CancelImportRegistryRead();
     }
 
@@ -601,9 +605,8 @@
         _registryReadGeneration++;
         _skills = _skills.Select(item => item.Id == receipt.Skill.Id ? receipt.Skill : item).ToArray();
     }
-    private Task UpsertBindingAsync(SkillSummaryResult skill) => RunAsync(async (account, accountVersion) =>
+    private Task UpsertBindingAsync(SkillSummaryResult skill)
     {
-        if (_selectedSkillId != skill.Id) return;
         var scope = _bindingScope;
         var scopeValue = _bindingScopeValue;
         var projectScope = scope == SkillBindingScope.Project;
@@ -614,23 +617,64 @@
                 : string.Equals(binding.ScopeValue, matchingValue, StringComparison.Ordinal)));
         var request = new SkillBindingUpsertRequest(skill.Id, scope, scopeValue, _bindingMode,
             _bindingVersionConstraint, existing?.Revision, $"dashboard-binding-{Guid.NewGuid():N}");
-        if (account.Account is { } identity)
-            await ApiClient.UpsertSkillBindingAsync(request, identity, CancellationToken.None);
-        else
-            await ApiClient.UpsertSkillBindingAsync(request, CancellationToken.None);
-        if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadAsync();
-    });
+        return RunAsync(async (account, accountVersion) =>
+        {
+            if (_selectedSkillId != request.SkillId) return;
+            if (account.Account is { } identity)
+                await ApiClient.UpsertSkillBindingAsync(request, identity, CancellationToken.None);
+            else
+                await ApiClient.UpsertSkillBindingAsync(request, CancellationToken.None);
+            if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadAsync();
+        });
+    }
 
-    private Task ExportAsync(Guid versionId) => RunAsync(async (identity, accountVersion) =>
+    private async Task ExportAsync(Guid versionId)
     {
-        _exportJson = string.Empty;
-        var account = await DashboardExportAccount.RequireAsync(AuthenticationState);
-        if (identity.Account != account || !await ConfirmRegistryAccountAsync(identity, accountVersion)) return;
-        var bundle = await ApiClient.ExportSkillVersionAsync(versionId, account, CancellationToken.None);
-        if (await ConfirmRegistryAccountAsync(identity, accountVersion) &&
-            SelectedSkill?.Versions.Any(version => version.Id == versionId) == true)
+        if (_disposed || _registryAccount is not { } identity || SelectedSkill is not { } skill ||
+            !skill.Versions.Any(version => version.Id == versionId)) return;
+
+        var accountVersion = _accountVersion;
+        ClearExport();
+        using var request = new CancellationTokenSource();
+        _exportRequest = request;
+        _error = _notice = string.Empty;
+        try
+        {
+            var account = await DashboardExportAccount.RequireAsync(AuthenticationState);
+            if (identity.Account != account || !await ConfirmRegistryAccountAsync(identity, accountVersion) ||
+                !IsCurrentExport(skill.Id, versionId, request)) return;
+
+            var bundle = await ApiClient.ExportSkillVersionAsync(versionId, account, request.Token);
+            if (!await ConfirmRegistryAccountAsync(identity, accountVersion) ||
+                !IsCurrentExport(skill.Id, versionId, request)) return;
+
             _exportJson = JsonSerializer.Serialize(bundle, new JsonSerializerOptions { WriteIndented = true });
-    });
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (IsCurrentExport(skill.Id, versionId, request) && await ConfirmRegistryAccountAsync(identity, accountVersion) &&
+                IsCurrentExport(skill.Id, versionId, request))
+                _error = ex.Message;
+        }
+        finally
+        {
+            if (ReferenceEquals(_exportRequest, request)) _exportRequest = null;
+        }
+    }
+
+    private bool IsCurrentExport(Guid skillId, Guid versionId, CancellationTokenSource request)
+        => !_disposed && !request.IsCancellationRequested && ReferenceEquals(_exportRequest, request) &&
+            SelectedSkill is { } selected && selected.Id == skillId && selected.Versions.Any(version => version.Id == versionId);
+
+    private void ClearExport()
+    {
+        var request = _exportRequest;
+        _exportRequest = null;
+        request?.Cancel();
+        _exportJson = string.Empty;
+    }
+
     private async Task CompareWithPreviousAsync(Guid skillId, Guid previousVersionId, Guid versionId)
     {
         if (_disposed || _loading || skillId != _selectedSkillId || _registryAccount is not { } account) return;
@@ -678,18 +722,21 @@
         _versionDiff = null;
         _versionDiffError = string.Empty;
     }
-    private Task ObserveSourceAsync(SkillSummaryResult skill) => RunAsync(async (account, accountVersion) =>
+    private Task ObserveSourceAsync(SkillSummaryResult skill)
     {
-        if (_selectedSkillId != skill.Id) return;
         var source = skill.Versions.FirstOrDefault()?.SourceRef ?? "repository:skill";
         var request = new SkillSourceObservationRequest(skill.Id, source, _observedRevision, _observedHash,
             _sourceAvailable, _signatureVerified, false, "dashboard:manual-refresh", $"dashboard-source-{Guid.NewGuid():N}");
-        if (account.Account is { } identity)
-            await ApiClient.RecordSkillSourceObservationAsync(request, identity, CancellationToken.None);
-        else
-            await ApiClient.RecordSkillSourceObservationAsync(request, CancellationToken.None);
-        if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadSourceObservationsAsync(skill.Id);
-    });
+        return RunAsync(async (account, accountVersion) =>
+        {
+            if (_selectedSkillId != request.SkillId) return;
+            if (account.Account is { } identity)
+                await ApiClient.RecordSkillSourceObservationAsync(request, identity, CancellationToken.None);
+            else
+                await ApiClient.RecordSkillSourceObservationAsync(request, CancellationToken.None);
+            if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadSourceObservationsAsync(request.SkillId);
+        });
+    }
 
 
     private sealed record IndexSwitchPreview(DashboardExportAccount Account, SkillSearchGenerationResult? Current,

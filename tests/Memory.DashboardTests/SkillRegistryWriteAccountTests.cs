@@ -154,6 +154,49 @@ public sealed class SkillRegistryWriteAccountTests
     }
 
     [Theory]
+    [InlineData(WriteOperation.Binding)]
+    [InlineData(WriteOperation.ObserveSource)]
+    public async Task Skills_page_sends_the_inputs_visible_when_the_user_submits(WriteOperation operation)
+    {
+        var skill = Skill("Fixture skill");
+        await using var fixture = new PageFixture(skill, _ => Task.FromResult(skill), request => Task.FromResult(Success(request)));
+        await fixture.OpenAsync();
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.PauseNextAccountRead(entered, resume.Task);
+        var pending = fixture.InvokeAsync(operation);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (operation == WriteOperation.Binding)
+                await fixture.SetBindingScopeAsync(SkillBindingScope.Project, "AnotherProject");
+            else
+                await fixture.SetSourceAvailabilityAsync(false);
+            fixture.Transport.Calls.Should().BeEmpty();
+        }
+        finally
+        {
+            resume.TrySetResult();
+            await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        var call = fixture.Transport.Calls.Should().ContainSingle().Which;
+        call.Account.Should().Be(fixture.Account);
+        if (operation == WriteOperation.Binding)
+        {
+            var request = Read<SkillBindingUpsertRequest>(call);
+            request.ScopeValue.Should().Be("ContextHub");
+            request.ExpectedRevision.Should().Be(17);
+        }
+        else
+        {
+            var request = Read<SkillSourceObservationRequest>(call);
+            request.SourceAvailable.Should().BeTrue();
+        }
+    }
+
+    [Theory]
     [InlineData(WriteOperation.Binding, false)]
     [InlineData(WriteOperation.ObserveSource, false)]
     [InlineData(WriteOperation.Reconcile, false)]
@@ -293,7 +336,7 @@ public sealed class SkillRegistryWriteAccountTests
         private readonly SkillSummaryResult original;
         private readonly ServiceProvider services;
         private readonly WorkItemEditorTestRenderer renderer;
-        private readonly SkillCanonicalTagPanelTests.TagAuthenticationState authentication = new();
+        private readonly PausableAuthentication authentication = new();
         private readonly bool legacy;
         private readonly HttpClient http;
         public DashboardExportAccount? Account => legacy ? null : authentication.Account;
@@ -366,6 +409,22 @@ public sealed class SkillRegistryWriteAccountTests
 
         public Task RefreshAsync() => ClickAsync("重新整理");
 
+        public void PauseNextAccountRead(TaskCompletionSource entered, Task resume)
+            => authentication.NextRead = async state =>
+            {
+                entered.SetResult();
+                await resume;
+                return state;
+            };
+
+        public Task SetSourceAvailabilityAsync(bool value)
+        {
+            var checkbox = renderer.Elements()
+                .SkipWhile(element => element.Tag != "label" || element.Text.Trim() != "Source available")
+                .Skip(1).First();
+            return renderer.DispatchAsync(checkbox, "onchange", new ChangeEventArgs { Value = value });
+        }
+
         public async Task SetBindingScopeAsync(SkillBindingScope scope, string value)
         {
             var scopeSelect = renderer.Elements().Single(element => element.Tag == "select" &&
@@ -397,6 +456,27 @@ public sealed class SkillRegistryWriteAccountTests
             await renderer.DisposeRendererAsync();
             services.Dispose();
             http.Dispose();
+        }
+    }
+
+    private sealed class PausableAuthentication : AuthenticationStateProvider
+    {
+        private readonly SkillCanonicalTagPanelTests.TagAuthenticationState current = new();
+        public DashboardExportAccount Account => current.Account;
+        public Func<AuthenticationState, Task<AuthenticationState>>? NextRead { get; set; }
+
+        public override async Task<AuthenticationState> GetAuthenticationStateAsync()
+        {
+            var read = NextRead;
+            NextRead = null;
+            var state = await current.GetAuthenticationStateAsync();
+            return read is null ? state : await read(state);
+        }
+
+        public void ChangeAccount()
+        {
+            current.ChangeAccount(notify: false);
+            NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
         }
     }
 

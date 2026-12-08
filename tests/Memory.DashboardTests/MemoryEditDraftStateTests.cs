@@ -1,16 +1,22 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Security.Claims;
 using FluentAssertions;
 using Memory.Application;
+using Memory.Dashboard.Components.Pages;
 using Memory.Dashboard.Components.Shared;
 using Memory.Dashboard.Services;
 using Memory.Domain;
+using Memory.Infrastructure;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Microsoft.JSInterop;
 
 namespace Memory.DashboardTests;
 
@@ -276,6 +282,73 @@ public sealed class MemoryEditDraftStateTests
     }
 
     [Fact]
+    public async Task Interactive_memory_editor_ignores_adoption_of_a_replaced_comparison()
+    {
+        var original = Document();
+        var tenant = Guid.NewGuid();
+        var actor = Guid.NewGuid();
+        using var transport = new BoundEditTransport(original, tenant, actor)
+        {
+            Save = _ => new(HttpStatusCode.Conflict)
+            {
+                Content = JsonContent.Create(new { code = SafeEditConflictCodes.StaleReadVersion, currentVersion = 5 })
+            }
+        };
+        using var handler = new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = transport };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://fixture.example.test") };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .AddSingleton<AuthenticationStateProvider>(new EditorAuthentication(tenant, actor)).BuildServiceProvider();
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            RenderFragment editor = builder =>
+            {
+                builder.OpenComponent<MemoryEditorPanel>(0);
+                builder.AddComponentParameter(1, nameof(MemoryEditorPanel.Document), original);
+                builder.CloseComponent();
+            };
+            await renderer.MountAsync<CascadingAuthenticationState>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(CascadingAuthenticationState.ChildContent)] = editor
+            }));
+            await renderer.ClickAsync("memory-edit-open");
+            await renderer.DispatchAsync(renderer.Find("memory-edit-title"), "oninput", new ChangeEventArgs { Value = "kept draft" });
+            await SubmitAsync();
+            transport.CurrentDocument = original with { Version = 5, Content = "first comparison" };
+            await renderer.ClickAsync("memory-edit-reload");
+            var previousAdopt = renderer.Find("memory-edit-adopt").Attribute("onclick");
+
+            transport.CurrentDocument = original with { Version = 6, Content = "second comparison" };
+            await renderer.ClickAsync("memory-edit-reload");
+            await renderer.Dispatcher.InvokeAsync(() => previousAdopt switch
+            {
+                EventCallback<MouseEventArgs> typed => typed.InvokeAsync(new()),
+                EventCallback callback => callback.InvokeAsync(new MouseEventArgs()),
+                MulticastDelegate callback => new EventCallbackWorkItem(callback).InvokeAsync(new MouseEventArgs()),
+                _ => throw new InvalidOperationException("Expected a rendered adoption callback.")
+            });
+
+            renderer.Find("memory-edit-submit").Disabled.Should().BeTrue();
+            renderer.Find("memory-edit-title").Attribute("value").Should().Be("kept draft");
+            transport.Commands.Should().ContainSingle().Which.ExpectedVersion.Should().Be(4);
+
+            await renderer.ClickAsync("memory-edit-adopt");
+            renderer.Find("memory-edit-submit").Disabled.Should().BeFalse();
+            transport.Save = command => new(HttpStatusCode.OK) { Content = JsonContent.Create(Receipt(command)) };
+            await SubmitAsync();
+            transport.Commands.Should().HaveCount(2);
+            transport.Commands[1].ExpectedVersion.Should().Be(6);
+            transport.Commands[1].Patch.Title.Should().Be("kept draft");
+        }
+        finally { await renderer.DisposeRendererAsync(); }
+
+        Task SubmitAsync() => renderer.DispatchAsync(
+            renderer.Elements().Single(element => element.Tag == "form" && element.Events.ContainsKey("onsubmit")),
+            "onsubmit", EventArgs.Empty);
+    }
+
+    [Fact]
     public async Task Interactive_memory_editor_does_not_dispatch_an_edit_after_its_authentication_changes()
     {
         var document = Document();
@@ -301,6 +374,147 @@ public sealed class MemoryEditDraftStateTests
         state.LastReceipt.Should().BeNull();
     }
 
+    public enum NewerReadback
+    {
+        Completed,
+        Failed,
+        Pending
+    }
+
+    [Theory]
+    [InlineData(NewerReadback.Completed)]
+    [InlineData(NewerReadback.Failed)]
+    [InlineData(NewerReadback.Pending)]
+    public async Task A_newer_confirmed_memory_edit_prevents_an_older_details_reply_from_replacing_the_view(NewerReadback newer)
+    {
+        var original = Document();
+        var actor = Guid.NewGuid();
+        var tenant = Guid.NewGuid();
+        var authentication = new EditorAuthentication(tenant, actor);
+        var first = new TaskCompletionSource<MemoryDetailsResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource<MemoryDetailsResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var commands = new List<MemoryEditCommand>();
+        var committedDetails = new List<MemoryDetailsResult>();
+        var currentDocument = original;
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetMemoryProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectSuggestionResult>>([]),
+            nameof(IContextHubApiClient.GetMemoriesAsync) => Task.FromResult(new PagedResult<MemoryListItemResult>(
+                [new(original.Id, original.ProjectId, original.ExternalKey, original.Scope, original.MemoryType, original.Title,
+                    original.Summary, original.SourceType, original.SourceRef, original.Tags, original.Importance, original.Confidence,
+                    original.Version, original.Status, original.UpdatedAt)], 1, 25, 1)),
+            nameof(IContextHubApiClient.GetMemoryDetailsAsync) when args.Length == 2 =>
+                Task.FromResult<MemoryDetailsResult?>(new(original, [], [])),
+            nameof(IContextHubApiClient.GetMemoryDetailsAsync) => ReadCommittedDetails((Guid)args[0]!, (DashboardExportAccount)args[1]!),
+            nameof(IContextHubApiClient.GetMemoryForEditAsync) => Task.FromResult<MemoryDocument?>(currentDocument),
+            nameof(IContextHubApiClient.ApplyMemoryEditAsync) => ApplyEdit((MemoryEditCommand)args[0]!),
+            nameof(IContextHubApiClient.GetMemoryCanonicalTagBindingsAsync) => Task.FromResult<MemoryCanonicalTagBindingsResult?>(null),
+            nameof(IContextHubApiClient.GetMemoryCanonicalTagCandidatesAsync) => Task.FromResult<MemoryCanonicalTagCandidatesResult?>(null),
+            _ => throw new InvalidOperationException($"Unexpected memory editor API method {method}.")
+        };
+        using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<AuthenticationStateProvider>(authentication)
+            .AddSingleton<NavigationManager, MemoryPageNavigation>()
+            .AddSingleton<IJSRuntime, MemoryPageJavaScript>()
+            .AddSingleton(Options.Create(new DashboardOptions()))
+            .AddSingleton(Options.Create(new MemoryOptions()))
+            .AddSingleton<IInstanceSettingsService, LocalOnlyInstanceSettingsService>()
+            .AddSingleton<IDashboardRuntimeSettingsAccessor, DashboardRuntimeSettingsAccessor>()
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        RenderFragment page = builder =>
+        {
+            builder.OpenComponent<Memories>(0);
+            builder.CloseComponent();
+        };
+        await renderer.MountAsync<CascadingAuthenticationState>(ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(CascadingAuthenticationState.ChildContent)] = page
+        }));
+        var row = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == original.Title);
+        await renderer.DispatchAsync(row, "onclick", new MouseEventArgs());
+        DisplayedContent().Should().Be(original.Content);
+
+        Task firstSave = Task.CompletedTask;
+        Task secondSave = Task.CompletedTask;
+        try
+        {
+            firstSave = EditAsync("first committed body");
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            secondSave = EditAsync("second committed body");
+            await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            renderer.Find("memory-edit-status").Text.Should().Contain($"提交版本 {original.Version + 2}");
+
+            if (newer == NewerReadback.Completed)
+                second.SetResult(committedDetails[1]);
+            else if (newer == NewerReadback.Failed)
+                second.SetException(new HttpRequestException("Synthetic details unavailable", null, HttpStatusCode.ServiceUnavailable));
+            if (newer != NewerReadback.Pending)
+                await secondSave;
+
+            var expected = newer == NewerReadback.Completed ? committedDetails[1].Document.Content : original.Content;
+            DisplayedContent().Should().Be(expected);
+            first.SetResult(committedDetails[0]);
+            await firstSave;
+            DisplayedContent().Should().Be(expected);
+
+            if (newer == NewerReadback.Pending)
+            {
+                second.SetResult(committedDetails[1]);
+                await secondSave;
+                DisplayedContent().Should().Be(committedDetails[1].Document.Content);
+            }
+
+            commands.Select(command => (command.MemoryId, command.ProjectId, command.ExpectedVersion)).Should().Equal(
+                (original.Id, original.ProjectId, original.Version), (original.Id, original.ProjectId, original.Version + 1));
+        }
+        finally
+        {
+            first.TrySetCanceled();
+            second.TrySetCanceled();
+            await Task.WhenAll(firstSave, secondSave);
+        }
+
+        Task<MemoryEditReceipt> ApplyEdit(MemoryEditCommand command)
+        {
+            commands.Add(command);
+            var receipt = Receipt(command);
+            currentDocument = currentDocument with { Content = command.Patch.Content!, Version = receipt.Version };
+            committedDetails.Add(new(currentDocument, [], []));
+            return Task.FromResult(receipt);
+        }
+
+        Task<MemoryDetailsResult?> ReadCommittedDetails(Guid id, DashboardExportAccount account)
+        {
+            id.Should().Be(original.Id);
+            account.UserId.Should().Be(actor);
+            account.TenantId.Should().Be(tenant);
+            if (commands.Count == 1)
+            {
+                firstStarted.TrySetResult();
+                return first.Task;
+            }
+
+            commands.Should().HaveCount(2);
+            secondStarted.TrySetResult();
+            return second.Task;
+        }
+
+        async Task EditAsync(string content)
+        {
+            await renderer.ClickAsync("memory-edit-open");
+            await renderer.DispatchAsync(renderer.Find("memory-edit-content"), "oninput", new ChangeEventArgs { Value = content });
+            var form = renderer.Elements().Single(element => element.Tag == "form" && element.Events.ContainsKey("onsubmit"));
+            await renderer.DispatchAsync(form, "onsubmit", EventArgs.Empty);
+        }
+
+        string DisplayedContent() => renderer.Elements().Single(element => element.Tag == "pre" &&
+            Equals(element.Attribute("class"), "detail-reader-body memory-detail-content-block")).Text.Trim();
+    }
+
     private static MemoryDocument Document() => new(Guid.NewGuid(), "fixture", MemoryScope.Project, MemoryType.Fact,
         "original title", "original body", "original summary", "fixture", "fixture", ["tag"], 0.5m, 0.5m, 4,
         MemoryStatus.Active, "{}", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, "ContextHub");
@@ -319,8 +533,23 @@ public sealed class MemoryEditDraftStateTests
                 [new("contexthub:tenant_id", tenant.ToString("D")), new("contexthub:user_id", Actor.ToString("D"))], "Test"))));
     }
 
+    private sealed class MemoryPageNavigation : NavigationManager
+    {
+        public MemoryPageNavigation() => Initialize("https://fixture.example.test/", "https://fixture.example.test/memories");
+    }
+
+    private sealed class MemoryPageJavaScript : IJSRuntime
+    {
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args) => ValueTask.FromResult(default(TValue)!);
+
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args)
+            => InvokeAsync<TValue>(identifier, args);
+    }
+
     private sealed class BoundEditTransport(MemoryDocument document, Guid tenant, Guid actor) : HttpMessageHandler
     {
+        public MemoryDocument CurrentDocument { get; set; } = document;
+        public Func<MemoryEditCommand, HttpResponseMessage>? Save { get; set; }
         public List<bool> BoundRequests { get; } = [];
         public List<MemoryEditCommand> Commands { get; } = [];
         public List<MemoryEditRecoveryRequest> Recoveries { get; } = [];
@@ -334,7 +563,7 @@ public sealed class MemoryEditDraftStateTests
             BoundRequests.Add(isBound);
             if (!isBound) return new(HttpStatusCode.Forbidden);
             if (request.Method == HttpMethod.Get)
-                return new(HttpStatusCode.OK) { Content = JsonContent.Create(document) };
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(CurrentDocument) };
             if (request.RequestUri!.AbsolutePath.EndsWith("/edits/receipt", StringComparison.Ordinal))
             {
                 var recovery = await request.Content!.ReadFromJsonAsync<MemoryEditRecoveryRequest>(cancellationToken);
@@ -346,6 +575,7 @@ public sealed class MemoryEditDraftStateTests
 
             var command = await request.Content!.ReadFromJsonAsync<MemoryEditCommand>(cancellationToken);
             Commands.Add(command!);
+            if (Save is not null) return Save(command!);
             _receipt = Receipt(command!);
             return new(HttpStatusCode.ServiceUnavailable);
 

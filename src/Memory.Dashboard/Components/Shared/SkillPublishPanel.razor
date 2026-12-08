@@ -7,7 +7,11 @@
     <h2 id="skill-publish-title" class="panel-title">發布 @SkillName</h2>
     <p>版本 @Version.Version</p>
     <div class="code-block">內容雜湊 @Version.ContentHash</div>
-    <form method="post" aria-labelledby="skill-publish-title" @onsubmit="PublishAsync" @onsubmit:preventDefault="true">
+    @{
+        var action = _busy || _accountChanged || _confirmed ? null : new PublicationAction(_formGeneration, _pending,
+            _acceptedPublication, new(_useKnownApproval, _reference, _reason, _canary, _selfTestWaiverGranted));
+    }
+    <form method="post" aria-labelledby="skill-publish-title" @onsubmit="() => PublishAsync(action)" @onsubmit:preventDefault="true">
         <fieldset disabled="@(_busy || _pending is not null || _acceptedPublication is not null || _accountChanged)">
             <legend>發布核准</legend>
             <input id="skill-publish-approved" name="approved" type="checkbox" @bind="_useKnownApproval" @bind:after="ClearWaiverWhenApprovalDisabled"
@@ -18,18 +22,20 @@
                 <div id="skill-publish-evidence" class="form-grid">
                     <label for="skill-publish-reference">核准參照
                         <input id="skill-publish-reference" name="approvalReference" required maxlength="300" autocomplete="off"
-                               spellcheck="false" @bind="_reference" />
+                               spellcheck="false" @bind="_reference" @bind:event="oninput" @bind:after="EvidenceChanged" />
                     </label>
                     <label for="skill-publish-reason">核准理由
-                        <textarea id="skill-publish-reason" name="approvalReason" required maxlength="500" rows="2" @bind="_reason"></textarea>
+                        <textarea id="skill-publish-reason" name="approvalReason" required maxlength="500" rows="2"
+                                  @bind="_reason" @bind:event="oninput" @bind:after="EvidenceChanged"></textarea>
                     </label>
                     <label for="skill-publish-canary">Canary 參照（選填）
                         <input id="skill-publish-canary" name="canaryReference" maxlength="300" autocomplete="off"
-                               spellcheck="false" @bind="_canary" />
+                               spellcheck="false" @bind="_canary" @bind:event="oninput" @bind:after="EvidenceChanged" />
                     </label>
                 </div>
                 <div>
-                    <input id="skill-publish-self-test-waiver" name="selfTestWaiverGranted" type="checkbox" @bind="_selfTestWaiverGranted" />
+                    <input id="skill-publish-self-test-waiver" name="selfTestWaiverGranted" type="checkbox"
+                           @bind="_selfTestWaiverGranted" @bind:after="EvidenceChanged" />
                     <label for="skill-publish-self-test-waiver">核准沙箱自我測試豁免</label>
                 </div>
             }
@@ -58,6 +64,11 @@
     public sealed record VerifiedPublication(DashboardExportAccount Account, SkillSummaryResult Skill,
         SkillVersionSummaryResult Version, bool ApprovalVerified, bool SelfTestWaiverVerified);
 
+    private sealed record PublicationAction(int Generation, SkillPublishRequest? Retry, SkillVersionSummaryResult? Readback,
+        ApprovalInput Approval);
+
+    private readonly record struct ApprovalInput(bool UseKnownApproval, string Reference, string Reason, string Canary, bool Waiver);
+
     private const string PendingReadbackStatus = "已收到發布回執，尚未核對發布版本。請重新核對狀態。";
     private readonly CancellationTokenSource _lifetime = new();
     private SkillPublishRequest? _pending;
@@ -74,6 +85,7 @@
     private bool _busy;
     private bool _confirmed;
     private bool _disposed;
+    private int _formGeneration;
 
     protected override void OnInitialized()
     {
@@ -84,36 +96,40 @@
         _status = PendingReadbackStatus;
     }
 
-    private async Task PublishAsync()
+    private async Task PublishAsync(PublicationAction? action)
     {
-        if (_disposed || _busy || _accountChanged || _confirmed) return;
+        if (_disposed || _busy || _accountChanged || _confirmed || action is null || action.Generation != _formGeneration ||
+            !ReferenceEquals(action.Retry, _pending) || !ReferenceEquals(action.Readback, _acceptedPublication)) return;
         var token = _lifetime.Token;
         if (!IsCurrent(token)) return;
-        if (_acceptedPublication is { } accepted && _account is { } acceptedAccount)
+        if (action.Readback is { } accepted)
         {
+            if (_account is not { } acceptedAccount) return;
+            _formGeneration++;
             await ReadPublicationAsync(acceptedAccount, accepted, token);
             return;
         }
 
-        var request = _pending;
+        var request = action.Retry;
         if (request is null)
         {
             SkillPublishApprovalEvidence? evidence = null;
-            if (_useKnownApproval)
+            if (action.Approval.UseKnownApproval)
             {
-                var reference = _reference.Trim();
-                var reason = _reason.Trim();
-                var canary = _canary.Trim();
+                var reference = action.Approval.Reference.Trim();
+                var reason = action.Approval.Reason.Trim();
+                var canary = action.Approval.Canary.Trim();
                 if (reference.Length is 0 or > 300 || reason.Length is 0 or > 500 || canary.Length > 300)
                 {
                     _status = "請填寫核准參照與理由，並確認欄位長度。";
                     return;
                 }
-                evidence = new(reference, reason, _selfTestWaiverGranted, CanaryReference: canary.Length == 0 ? null : canary);
+                evidence = new(reference, reason, action.Approval.Waiver, CanaryReference: canary.Length == 0 ? null : canary);
             }
             request = new(Version.Id, Version.ContentHash, evidence is not null, $"dashboard-publish-{Guid.NewGuid():N}", evidence);
         }
 
+        _formGeneration++;
         _busy = true;
         _status = "正在確認發布結果…";
         try
@@ -258,7 +274,10 @@
     {
         if (!_useKnownApproval)
             _selfTestWaiverGranted = false;
+        EvidenceChanged();
     }
+
+    private void EvidenceChanged() => _formGeneration++;
 
     private void ClearEvidence()
     {

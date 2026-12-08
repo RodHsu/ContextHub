@@ -516,6 +516,46 @@ public sealed class FileMetadataReadTests
     }
 
     [Fact]
+    public async Task Security_findings_panel_rejects_a_null_row_and_can_retry_the_same_version()
+    {
+        var file = File();
+        var authentication = new TestFileAuthenticationState();
+        var finding = new ManagedFileSecurityFinding(
+            SecurityFindingCategory.Malware, SecurityFindingSeverity.High, SecurityFindingDisposition.Open, DateTimeOffset.UtcNow);
+        var page = new ManagedFileSecurityFindingsPage(file.FileId, file.FileVersionId, file.ProjectId,
+            file.ClassificationRevision, 0, false, [finding, null!]);
+        using var handler = new MetadataHandler(_ => JsonContent.Create(page));
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = await CreatePageServicesAsync(new ContextHubApiClient(http), authentication);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<ManagedFileSecurityFindingsPanel>(ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(ManagedFileSecurityFindingsPanel.Source)] = file,
+            [nameof(ManagedFileSecurityFindingsPanel.IsCurrentSource)] = (Func<bool>)(() => true)
+        }));
+
+        await ReadAsync();
+        renderer.Elements().Should().NotContain(element => element.Tag == "table");
+        renderer.Elements().Single(element => element.Tag == "section").Text.Should()
+            .Contain("目前無法讀取安全發現").And.NotContain("這一頁沒有安全發現");
+
+        page = page with { Items = [] };
+        await ReadAsync();
+        renderer.Elements().Single(element => element.Tag == "section").Text.Should()
+            .Contain("這一頁沒有安全發現").And.NotContain("目前無法讀取安全發現");
+
+        page = page with { Items = [finding] };
+        await ReadAsync();
+        renderer.Elements().Single(element => element.Tag == "table").Text.Should().Contain("Malware");
+        renderer.Elements().Single(element => element.Tag == "section").Text.Should().NotContain("目前無法讀取安全發現");
+        handler.Requests.Should().HaveCount(3).And.OnlyContain(request => request.Method == HttpMethod.Get);
+
+        Task ReadAsync() => renderer.DispatchAsync(
+            renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "讀取安全發現"),
+            "onclick", new MouseEventArgs());
+    }
+
+    [Fact]
     public async Task File_tags_use_the_explicit_circuit_account_and_scope_for_get()
     {
         var file = File();
@@ -1524,9 +1564,11 @@ public sealed class FileMetadataReadTests
         try
         {
             await renderer.MountAsync<Files>();
-            var fileButton = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == file.FileName);
-            await renderer.DispatchAsync(fileButton, "onclick", new MouseEventArgs());
-            renderer.Elements().Should().ContainSingle(element => Equals(element.Attribute("id"), "managed-file-download"));
+            var automaticSelection = renderer.Elements().SingleOrDefault(element =>
+                Equals(element.Attribute("id"), "managed-file-download"));
+            automaticSelection.Should().NotBeNull("the automatically selected latest version already has download permission");
+            automaticSelection!.Attribute("method").Should().Be("post");
+            automaticSelection.Attribute("action").Should().Be($"/files/{file.FileId:D}/versions/{file.FileVersionId:D}/download");
 
             rightsProject = returnedProject;
             rightsPrincipal = returnedPrincipal ?? rightsPrincipal;
@@ -2005,6 +2047,76 @@ public sealed class FileMetadataReadTests
         calls.Should().Be(0);
         html.Should().Contain("基本資訊權限不會取得這些值").And.Contain("操作者、用途與拒絕詳細資訊預設遮罩");
         html.Should().NotContain(new string('a', 64)).And.NotContain("raw-actor").And.NotContain("raw-purpose");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Changing_disclosure_purpose_invalidates_pending_or_displayed_metadata(bool completedBeforeEdit)
+    {
+        var file = File();
+        var auth = new TestFileAuthenticationState();
+        var firstHash = new string('a', 64);
+        var firstReply = new TaskCompletionSource<ManagedFileContentMetadata?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var purposes = new List<string>();
+        var api = DisclosureApi(file, (method, args) =>
+        {
+            method.Should().Be(nameof(IContextHubApiClient.ReadFileContentMetadataAsync));
+            args.Take(3).Should().Equal("p", file.FileId, file.FileVersionId);
+            purposes.Add((string)args[3]!);
+            if (purposes.Count != 1) return Task.FromResult<ManagedFileContentMetadata?>(null);
+            firstStarted.SetResult((CancellationToken)args[^1]!);
+            return firstReply.Task;
+        });
+        using var services = await CreatePageServicesAsync(api, auth);
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            await renderer.MountAsync<Files>(ParameterView.Empty);
+            await ChangePurpose("original fixture purpose");
+            var originalRead = CheckAuthorization();
+            var originalToken = await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (completedBeforeEdit)
+            {
+                firstReply.SetResult(new(file.FileId, file.FileVersionId, 42, firstHash));
+                await originalRead.WaitAsync(TimeSpan.FromSeconds(5));
+                renderer.Elements().Should().Contain(element => element.Tag == "dd" && element.Text == firstHash);
+            }
+
+            await ChangePurpose("replacement fixture purpose");
+            if (!completedBeforeEdit)
+            {
+                firstReply.SetResult(new(file.FileId, file.FileVersionId, 42, firstHash));
+                await originalRead.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+
+            renderer.Elements().Should().NotContain(element => element.Tag == "dd" && element.Text == firstHash);
+            PurposeInput().Events.Should().ContainKey("oninput");
+            if (!completedBeforeEdit) originalToken.IsCancellationRequested.Should().BeTrue();
+            purposes.Should().Equal("original fixture purpose");
+            await CheckAuthorization();
+            purposes.Should().Equal("original fixture purpose", "replacement fixture purpose");
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "alert") &&
+                element.Text.Contains("尚未通過目前版本的下載授權"));
+            renderer.Elements().Should().NotContain(element => element.Tag == "dd" && element.Text == firstHash);
+        }
+        finally
+        {
+            firstReply.TrySetCanceled();
+            await renderer.DisposeRendererAsync();
+        }
+
+        WorkItemEditorElement PurposeInput() => renderer.Elements().Single(element => element.Tag == "input" &&
+            element.Attribute("maxlength")?.ToString() == "200" && element.Attribute("name") is null);
+        Task ChangePurpose(string text)
+        {
+            var input = PurposeInput();
+            return renderer.DispatchAsync(input, input.Events.ContainsKey("oninput") ? "oninput" : "onchange",
+                new ChangeEventArgs { Value = text });
+        }
+        Task CheckAuthorization() => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" &&
+            element.Text == "查核下載授權並讀取"), "onclick", new MouseEventArgs());
     }
 
     [Fact]

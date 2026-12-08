@@ -110,6 +110,49 @@ public sealed class SkillVersionComparisonTests
         fixture.HasText("reversed-file.md").Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Skills_keeps_the_latest_export_when_an_older_export_returns(bool olderFails)
+    {
+        var skill = Skill("Export skill", "2.0.0", "1.0.0");
+        var requests = new List<(Guid Version, DashboardExportAccount Account)>();
+        var older = new TaskCompletionSource<PortableSkillBundle>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var fixture = new Fixture([skill], (_, _, _, _) => throw new InvalidOperationException(),
+            readExport: (version, account, token) =>
+            {
+                requests.Add((version, account));
+                if (version != skill.Versions[0].Id)
+                    return Task.FromResult(new PortableSkillBundle([new("current-export.md", "YQ==")]));
+                started.SetResult(token);
+                return older.Task;
+            });
+        await fixture.OpenAsync(skill.Name);
+        var pending = fixture.ExportAsync(0);
+        try
+        {
+            var olderToken = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await fixture.ExportAsync(1);
+            fixture.HasText("current-export.md").Should().BeTrue();
+
+            if (olderFails) older.SetException(new HttpRequestException("older export failed"));
+            else older.SetResult(new PortableSkillBundle([new("older-export.md", "Yg==")]));
+            await pending.WaitAsync(TimeSpan.FromSeconds(5));
+
+            fixture.HasText("current-export.md").Should().BeTrue();
+            fixture.HasText("older-export.md").Should().BeFalse();
+            fixture.HasText("older export failed").Should().BeFalse();
+            olderToken.IsCancellationRequested.Should().BeTrue();
+            requests.Should().Equal((skill.Versions[0].Id, fixture.Authentication.Account),
+                (skill.Versions[1].Id, fixture.Authentication.Account));
+        }
+        finally
+        {
+            older.TrySetCanceled();
+        }
+    }
+
     [Fact]
     public async Task Registry_source_observations_and_version_comparison_send_the_supplied_account_without_ambient_http_context()
     {
@@ -246,6 +289,43 @@ public sealed class SkillVersionComparisonTests
         JsonSerializer.Deserialize<SkillMetadataGovernancePolicy>(transport.Requests[4].Body, json)
             .Should().BeEquivalentTo(new SkillMetadataGovernancePolicy());
         transport.Requests[5].Body.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Skills_displays_the_complete_selected_daily_trend_window()
+    {
+        var firstDay = new DateOnly(2026, 1, 1);
+        var days = Enumerable.Range(0, 90).Select(firstDay.AddDays).ToArray();
+        var trend = days.Select(day => new SkillTelemetryTrendPointResult(day, 0, 0, 0, 0, 0, 0)).ToArray();
+        var dates = days.Select(day => day.ToString()).ToArray();
+        var dateCells = dates.ToHashSet(StringComparer.Ordinal);
+        var requestedWindows = new List<int>();
+        var skill = Skill("Telemetry skill", "1.0.0");
+        await using var fixture = new Fixture([skill], (_, _, _, _) => throw new InvalidOperationException(), readTrend: (window, _, _) =>
+        {
+            requestedWindows.Add(window);
+            return Task.FromResult<IReadOnlyList<SkillTelemetryTrendPointResult>>(trend);
+        });
+
+        await fixture.OpenAsync(skill.Name);
+        VisibleDates().Should().Equal(dates.TakeLast(30));
+
+        await SelectWindowAsync(90);
+        VisibleDates().Should().HaveCount(90).And.Equal(dates);
+
+        await SelectWindowAsync(7);
+        VisibleDates().Should().Equal(dates.TakeLast(7));
+
+        await SelectWindowAsync(30);
+        VisibleDates().Should().Equal(dates.TakeLast(30));
+        requestedWindows.Should().Equal(90);
+
+        IEnumerable<string> VisibleDates()
+            => fixture.Renderer.Elements().Where(element => element.Tag == "td").Select(element => element.Text.Trim()).Where(dateCells.Contains);
+
+        Task SelectWindowAsync(int days)
+            => fixture.Renderer.DispatchAsync(fixture.Renderer.Elements().Single(element => element.Tag == "button" &&
+                string.Join(' ', element.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries)) == $"{days} 日"), "onclick", new MouseEventArgs());
     }
 
     [Theory]
@@ -617,7 +697,8 @@ public sealed class SkillVersionComparisonTests
             Func<int, DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillTelemetryAggregateResult>>>? readAnalytics = null,
             Func<DashboardExportAccount?, CancellationToken, Task<SkillMetadataGovernanceReviewResult>>? readGovernance = null,
             Func<DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillSearchGenerationResult>>>? readGenerations = null,
-            Func<int, DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillTelemetryTrendPointResult>>>? readTrend = null)
+            Func<int, DashboardExportAccount?, CancellationToken, Task<IReadOnlyList<SkillTelemetryTrendPointResult>>>? readTrend = null,
+            Func<Guid, DashboardExportAccount, CancellationToken, Task<PortableSkillBundle>>? readExport = null)
         {
             var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
             ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
@@ -645,6 +726,8 @@ public sealed class SkillVersionComparisonTests
                     ?? Empty<SkillSourceObservationResult>(),
                 nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Empty<ProjectInformationListItem>(),
                 nameof(IContextHubApiClient.DiffSkillVersionsAsync) => ReadDiff(args),
+                nameof(IContextHubApiClient.ExportSkillVersionAsync) when readExport is not null =>
+                    readExport((Guid)args[0]!, (DashboardExportAccount)args[1]!, (CancellationToken)args[2]!),
                 _ => throw new InvalidOperationException(method)
             };
             services = new ServiceCollection().AddLogging().AddSingleton(api)
@@ -692,6 +775,10 @@ public sealed class SkillVersionComparisonTests
 
         public Task CompareAsync(string previous, string current)
             => ClickAsync(element => (string?)element.Attribute("aria-label") == $"Diff previous: {previous} → {current}");
+
+        public Task ExportAsync(int position)
+            => Renderer.DispatchAsync(Renderer.Elements().Where(element => element.Tag == "button" && element.Text.Trim() == "Export").ElementAt(position),
+                "onclick", new MouseEventArgs());
 
         public bool HasText(string value)
             => Renderer.Elements().Any(element => string.Join(' ', element.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
