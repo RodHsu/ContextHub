@@ -1,0 +1,60 @@
+name: Verify integrated tenant isolation paths
+on:
+  push:
+    branches: [dev-verify-phase1-composition]
+permissions:
+  contents: read
+jobs:
+  isolated-composition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ec2d185e24d7f6edd4a72e83c1d0032526db4e7d
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Verify source tree and Linux container runtime
+        run: |
+          test "$(git rev-parse HEAD)" = ec2d185e24d7f6edd4a72e83c1d0032526db4e7d
+          test "$(git rev-parse 'HEAD^{tree}')" = bfb1edce3a5af0adb1a68042957a0a31fdd76174
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          test "$(docker info --format '{{.OSType}}')" = linux
+      - name: Exercise composed migrations, invitation state and resource scopes
+        run: >-
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1
+          --filter 'FullyQualifiedName~Tenant_invitations_upgrade_preserves_legacy_ownership|FullyQualifiedName~TenantMemberInvitationTests|FullyQualifiedName~Canonical_tag_telemetry_aggregates_quality_merge_split_and_query_redaction_are_governed|FullyQualifiedName~ProjectWorkItemSearchTests'
+          --logger 'trx;LogFileName=composition-postgres.trx' --results-directory test-results
+      - name: Verify platform TLS and authorized Work Item endpoints
+        run: >-
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj -m:1
+          --filter 'FullyQualifiedName~PlatformTenantCreationTests|FullyQualifiedName~ProjectWorkItemReadEndpointTests'
+          --logger 'trx;LogFileName=composition-api.trx' --results-directory test-results
+      - name: Verify Dashboard invitation routing and antiforgery
+        run: >-
+          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj -m:1
+          --filter 'FullyQualifiedName~DashboardTenantInvitationEntryTests'
+          --logger 'trx;LogFileName=composition-dashboard.trx' --results-directory test-results
+      - name: Require every selected test to execute and pass
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+
+          expected = {'postgres': 7, 'api': 17, 'dashboard': 2}
+          for lane, count in expected.items():
+              rows = ET.parse(f'test-results/composition-{lane}.trx').findall('.//{*}UnitTestResult')
+              assert len(rows) == count and all(row.get('outcome') == 'Passed' for row in rows), (
+                  lane, [row.attrib for row in rows]
+              )
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: phase1-isolation-composition
+          path: test-results/composition-*.trx
+          if-no-files-found: error
+          retention-days: 3
