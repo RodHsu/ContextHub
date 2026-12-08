@@ -1698,8 +1698,8 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             return null;
         }
 
-        return await ReadRequiredAsync<ProjectInformationResult>(response, cancellationToken,
-            account is null ? FailureStatus.None : FailureStatus.Direct);
+        return await ConfirmProjectInformationAsync(projectId, ReadRequiredAsync<ProjectInformationResult>(response, cancellationToken,
+            account is null ? FailureStatus.None : FailureStatus.Direct));
     }
 
     public Task<ProjectWorkItemCounts?> GetProjectWorkItemCountsAsync(string projectId, CancellationToken cancellationToken)
@@ -1757,13 +1757,13 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public async Task<ProjectInformationResult> UpsertProjectInformationAsync(ProjectInformationUpdateRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PutAsJsonAsync($"/api/projects/information/{Uri.EscapeDataString(request.ProjectId)}", request, cancellationToken);
-        return await ReadRequiredAsync<ProjectInformationResult>(response, cancellationToken);
+        return await ConfirmProjectInformationAsync(request.ProjectId, ReadRequiredAsync<ProjectInformationResult>(response, cancellationToken));
     }
 
     public Task<ProjectInformationResult> UpsertProjectInformationAsync(
         ProjectInformationUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
-        => PutAccountBoundAsync<ProjectInformationUpdateRequest, ProjectInformationResult>(
-            $"/api/projects/information/{Uri.EscapeDataString(request.ProjectId)}", request, account, cancellationToken);
+        => ConfirmProjectInformationAsync(request.ProjectId, PutAccountBoundAsync<ProjectInformationUpdateRequest, ProjectInformationResult>(
+            $"/api/projects/information/{Uri.EscapeDataString(request.ProjectId)}", request, account, cancellationToken));
 
     public async Task<ProjectInformationResult> UpdateProjectLifecycleAsync(ProjectLifecycleUpdateRequest request, CancellationToken cancellationToken)
     {
@@ -1771,13 +1771,13 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             $"/api/projects/information/{Uri.EscapeDataString(request.ProjectId)}/lifecycle",
             request,
             cancellationToken);
-        return await ReadRequiredAsync<ProjectInformationResult>(response, cancellationToken);
+        return await ConfirmProjectInformationAsync(request.ProjectId, ReadRequiredAsync<ProjectInformationResult>(response, cancellationToken));
     }
 
     public Task<ProjectInformationResult> UpdateProjectLifecycleAsync(
         ProjectLifecycleUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
-        => PostAccountBoundAsync<ProjectLifecycleUpdateRequest, ProjectInformationResult>(
-            $"/api/projects/information/{Uri.EscapeDataString(request.ProjectId)}/lifecycle", request, account, cancellationToken);
+        => ConfirmProjectInformationAsync(request.ProjectId, PostAccountBoundAsync<ProjectLifecycleUpdateRequest, ProjectInformationResult>(
+            $"/api/projects/information/{Uri.EscapeDataString(request.ProjectId)}/lifecycle", request, account, cancellationToken));
 
     public Task<ProjectHierarchyResult> GetProjectChildrenAsync(string parentProjectId, CancellationToken cancellationToken)
         => ConfirmHierarchyParentAsync(parentProjectId, GetRequiredAsync<ProjectHierarchyResult>(
@@ -1806,10 +1806,21 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     private static async Task<ProjectHierarchyResult> ConfirmHierarchyParentAsync(string requestedParent, Task<ProjectHierarchyResult> response)
     {
         var hierarchy = await response;
-        if (!ProjectContext.Matches(ProjectContext.Normalize(requestedParent), hierarchy.ParentProjectId))
-            throw new InvalidOperationException("無法確認回應所屬的父專案。請重新載入專案階層。");
-
+        ConfirmProjectIdentity(requestedParent, hierarchy.ParentProjectId);
         return hierarchy;
+    }
+
+    private static async Task<ProjectInformationResult> ConfirmProjectInformationAsync(string requestedProject, Task<ProjectInformationResult> response)
+    {
+        var information = await response;
+        ConfirmProjectIdentity(requestedProject, information.ProjectId);
+        return information;
+    }
+
+    private static void ConfirmProjectIdentity(string requestedProject, string receivedProject)
+    {
+        if (!ProjectContext.Matches(ProjectContext.Normalize(requestedProject), receivedProject))
+            throw new InvalidOperationException("無法確認回應所屬的專案。請重新載入專案資料。");
     }
 
     private async Task<TResult> PutAccountBoundAsync<TRequest, TResult>(

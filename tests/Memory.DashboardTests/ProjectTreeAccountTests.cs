@@ -129,6 +129,59 @@ public sealed class ProjectTreeAccountTests
         transport.Requests.Should().OnlyContain(request => request.User == (useAccount ? account.UserId.ToString("D") : string.Empty));
     }
 
+    [Theory]
+    [InlineData(false, "Other/Project", false)]
+    [InlineData(true, "Other/Project", false)]
+    [InlineData(false, "team/ſ", true)]
+    [InlineData(true, "team/ſ", true)]
+    public async Task Project_workspace_only_accepts_information_for_the_requested_project(
+        bool useAccount, string returnedProject, bool equivalent)
+    {
+        const string project = "Team/S";
+        var transport = new WorkspaceTransport { ReturnedInformationProject = returnedProject };
+        using var http = CreateClient(transport, new HttpContextAccessor());
+        var api = new ContextHubApiClient(http);
+        var account = DashboardExportAccount.Require(CreatePrincipal());
+        var update = new ProjectInformationUpdateRequest(project, "Name", "Description");
+        var lifecycle = new ProjectLifecycleUpdateRequest(project, ProjectLifecycleAction.Archive);
+
+        async Task<string?> Read()
+            => (useAccount
+                ? await api.GetProjectInformationAsync(project, account, CancellationToken.None)
+                : await api.GetProjectInformationAsync(project, CancellationToken.None))?.ProjectId;
+        async Task<string> Write()
+            => (useAccount
+                ? await api.UpsertProjectInformationAsync(update, account, CancellationToken.None)
+                : await api.UpsertProjectInformationAsync(update, CancellationToken.None)).ProjectId;
+        async Task<string> Archive()
+            => (useAccount
+                ? await api.UpdateProjectLifecycleAsync(lifecycle, account, CancellationToken.None)
+                : await api.UpdateProjectLifecycleAsync(lifecycle, CancellationToken.None)).ProjectId;
+
+        if (equivalent)
+        {
+            (await Read()).Should().Be(returnedProject);
+            (await Write()).Should().Be(returnedProject);
+            (await Archive()).Should().Be(returnedProject);
+        }
+        else
+        {
+            var failures = new[]
+            {
+                await Record.ExceptionAsync(Read),
+                await Record.ExceptionAsync(Write),
+                await Record.ExceptionAsync(Archive)
+            };
+            failures.Should().OnlyContain(failure => failure is InvalidOperationException);
+        }
+
+        transport.Requests.Select(request => request.Method + " " + request.Path).Should().Equal(
+            "GET /api/projects/information/Team%2FS",
+            "PUT /api/projects/information/Team%2FS",
+            "POST /api/projects/information/Team%2FS/lifecycle");
+        transport.Requests.Should().OnlyContain(request => request.User == (useAccount ? account.UserId.ToString("D") : string.Empty));
+    }
+
     [Fact]
     public async Task Project_workspace_does_not_send_a_mutation_for_a_replaced_account()
     {
@@ -446,6 +499,7 @@ public sealed class ProjectTreeAccountTests
     {
         public List<(string Method, string Path, string Tenant, string User, JsonElement? Body)> Requests { get; } = [];
         public string ReturnedHierarchyParent { get; init; } = "Project/Child";
+        public string? ReturnedInformationProject { get; init; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -458,8 +512,9 @@ public sealed class ProjectTreeAccountTests
             if (path == "/api/projects/information/") return Json(Array.Empty<ProjectInformationListItem>());
             if (path.StartsWith("/api/projects/hierarchy/", StringComparison.Ordinal))
                 return Json(new ProjectHierarchyResult(ReturnedHierarchyParent, [], DateTimeOffset.UtcNow));
-            if (request.Method == HttpMethod.Get) return new(HttpStatusCode.NotFound);
-            return Json(new ProjectInformationResult(Guid.NewGuid(), "Project/Child", "Synthetic project", "Description", DateTimeOffset.UtcNow));
+            if (request.Method == HttpMethod.Get && ReturnedInformationProject is null) return new(HttpStatusCode.NotFound);
+            return Json(new ProjectInformationResult(Guid.NewGuid(), ReturnedInformationProject ?? "Project/Child",
+                "Synthetic project", "Description", DateTimeOffset.UtcNow));
         }
     }
 
