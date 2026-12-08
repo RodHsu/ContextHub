@@ -1,7 +1,7 @@
-name: Verify Skill tag search and file upload cancellation
+name: Verify Jobs paging and Memory readback
 on:
   push:
-    branches: [dev-verify-dashboard-skill-tags-file-cancel-20261208]
+    branches: [dev-verify-dashboard-jobs-memory-readback-20261208]
 permissions:
   contents: read
 jobs:
@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 0724cdf2b395cfe8c4f948c448b5c458daabd879
+          ref: 054a5f076486b4236f330ffb3b33d9f92e1d77fb
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact source and Chromium
         run: |
-          test "$(git rev-parse HEAD)" = 0724cdf2b395cfe8c4f948c448b5c458daabd879
-          test "$(git rev-parse 'HEAD^{tree}')" = 45cacc2870868b7fe5489d7078bb33f8b7b43862
+          test "$(git rev-parse HEAD)" = 054a5f076486b4236f330ffb3b33d9f92e1d77fb
+          test "$(git rev-parse 'HEAD^{tree}')" = 15aa5f0bd9292a4b3ce1eee27d0d42c534501d0d
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -31,39 +31,45 @@ jobs:
       - name: Install pinned Playwright browsers
         shell: pwsh
         run: '& ./tests/Memory.DashboardTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium firefox'
-      - name: Check browser upload script syntax
-        run: node --check src/Memory.Dashboard/wwwroot/managed-file-upload.js
-      - name: Verify Skills tag and file upload behavior
+      - name: Verify Jobs and Memory Dashboard behavior
         run: >-
           dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release --no-build
-          --filter 'FullyQualifiedName~SkillCanonicalTagPanelTests|FullyQualifiedName~DashboardBrowserUiTests.Skill_Canonical_Tag|FullyQualifiedName~DashboardBrowserUiTests.File_Upload_|FullyQualifiedName~DashboardFileUploadEndpointTests'
+          --filter 'FullyQualifiedName~JobsReindexScopeTests|FullyQualifiedName~MemoryEditDraftStateTests|FullyQualifiedName~DashboardBrowserUiTests.Memory_editor_|FullyQualifiedName~RetentionGovernedActionsTests|FullyQualifiedName~DashboardBrowserUiTests.Tablet_Width_Should_Use_Drawer_And_Content_Scroll_Host|FullyQualifiedName~DashboardBrowserUiTests.Table_Frames_Should_Not_Create_Nested_Vertical_Scrollbars_Or_Overflow_Panels'
           --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
-      - name: Confirm every expected regression ran without skips
+      - name: Verify the existing Memory edit HTTP contract
+        run: >-
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --configuration Release
+          --filter 'FullyQualifiedName~MemoryEditingEndpointTests'
+          --logger 'trx;LogFileName=memory-api.trx' --results-directory test-results
+      - name: Confirm scoped regressions executed without skips
         run: |
           python3 - <<'PY'
           from xml.etree import ElementTree as ET
-          rows = ET.parse('test-results/dashboard.trx').findall('.//{*}UnitTestResult')
-          assert len(rows) == 50 and all(row.get('outcome') == 'Passed' for row in rows), len(rows)
-          names = [row.get('testName', '') for row in rows]
+          def passed(report):
+              cases = ET.parse(report).findall('.//{*}UnitTestResult')
+              assert cases and all(row.get('outcome') == 'Passed' for row in cases)
+              return [case.get('testName', '') for case in cases]
+          dashboard = passed('test-results/dashboard.trx')
+          api = passed('test-results/memory-api.trx')
+          assert len(dashboard) == 32 and sum('.DashboardBrowserUiTests.' in name for name in dashboard) == 3, len(dashboard)
           required = {
-              'Skill_Canonical_Tag_Should_Assign_Remove_And_Restore_Within_The_Selected_Project': 1,
-              'File_Upload_Cancel_Should_Retry_Recover_Or_Release_An_Unavailable_Ticket': 4,
-              'Candidate_paging_keeps_the_submitted_search_until_the_draft_is_explicitly_submitted': 1,
-              'Candidate_refresh_after_assignment_keeps_the_original_search': 2,
-              'firstCancelStatus: 404': 1,
+              'Memory_editor_preserves_a_conflicted_draft_until_review_and_removes_it_on_scope_change': 1,
+              'Jobs_can_browse_a_second_page_without_changing_the_submitted_filters': 1,
+              'Jobs_keeps_the_confirmed_page_on_failure_and_can_retreat_from_an_empty_last_page': 2,
+              'A_newer_confirmed_memory_edit_prevents_an_older_details_reply_from_replacing_the_view': 3,
+              'Tablet_Width_Should_Use_Drawer_And_Content_Scroll_Host': 1,
+              'Table_Frames_Should_Not_Create_Nested_Vertical_Scrollbars_Or_Overflow_Panels': 1,
           }
-          for name, count in required.items():
-              assert sum(name in test for test in names) == count, name
-          assert sum('.DashboardFileUploadEndpointTests.' in name for name in names) > 0
-          assert sum('.DashboardBrowserUiTests.' in name for name in names) == 11
-          print(f'{len(rows)} passed, {sum(".DashboardBrowserUiTests." in n for n in names)} browser cases')
+          for key, count in required.items():
+              assert sum(key in name for name in dashboard) == count, key
+          print(f'{len(dashboard)} Dashboard and {len(api)} API cases passed')
           PY
       - name: Verify solution formatting
         run: dotnet format ContextHub.slnx --verify-no-changes
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: dashboard-skill-tags-file-cancel-linux
+          name: dashboard-jobs-memory-readback-linux
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
