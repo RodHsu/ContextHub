@@ -16,6 +16,217 @@ namespace Memory.DashboardTests;
 public sealed class EvaluationResultScopeTests
 {
     [Fact]
+    public async Task Changing_the_refreshed_project_clears_the_old_snapshot_while_waiting_and_after_failure()
+    {
+        var first = Suite("First project suite");
+        var pending = new TaskCompletionSource<IReadOnlyList<EvaluationSuiteResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var services = Services([first], _ => Task.FromResult(Result(first)), project =>
+            project == "other" ? pending.Task : Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>([first]));
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Evaluation>();
+        await ClickAsync(renderer, "button", "執行目前評測組");
+        DisplayedResult(renderer).Should().Be("Completed");
+
+        await ChangeProjectAsync(renderer, "other");
+        var refresh = ClickAsync(renderer, "button", "重新整理");
+        try
+        {
+            await renderer.FlushAsync();
+            AssertNoOldSnapshot();
+            pending.SetException(new HttpRequestException("Fixture project load unavailable"));
+            await refresh;
+            AssertNoOldSnapshot();
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await refresh;
+        }
+
+        void AssertNoOldSnapshot()
+        {
+            renderer.Elements().Should().NotContain(element => element.Tag == "article" && element.Text.Contains(first.Name));
+            renderer.Elements().Should().NotContain(element => element.Tag == "button" && element.Text.Trim() == "執行目前評測組");
+            DisplayedResult(renderer).Should().Be("未執行");
+        }
+    }
+
+    [Fact]
+    public async Task A_failed_refresh_for_the_same_project_keeps_its_last_result_and_suite()
+    {
+        var first = Suite("First project suite");
+        var fail = false;
+        using var services = Services([first], _ => Task.FromResult(Result(first)), _ => fail
+            ? Task.FromException<IReadOnlyList<EvaluationSuiteResult>>(new HttpRequestException("Fixture project load unavailable"))
+            : Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>([first]));
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Evaluation>();
+        await ClickAsync(renderer, "button", "執行目前評測組");
+
+        fail = true;
+        await ClickAsync(renderer, "button", "重新整理");
+        renderer.Elements().Should().Contain(element => element.Tag == "article" && element.Text.Contains(first.Name));
+        DisplayedResult(renderer).Should().Be("Completed");
+    }
+
+    [Fact]
+    public async Task Finishing_a_run_refreshes_its_submitted_project_even_if_the_create_draft_changed()
+    {
+        var first = Suite("First project suite");
+        var requests = new List<string>();
+        var pending = new TaskCompletionSource<EvaluationRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var services = Services([first], _ => pending.Task, project =>
+        {
+            requests.Add(project);
+            return Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>([first]);
+        });
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Evaluation>();
+        var run = ClickAsync(renderer, "button", "執行目前評測組");
+        try
+        {
+            await renderer.FlushAsync();
+            await ChangeProjectAsync(renderer, "other");
+            pending.SetResult(Result(first));
+            await run;
+            requests.Should().Equal(first.ProjectId, first.ProjectId);
+            DisplayedResult(renderer).Should().Be("Completed");
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await run;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Returning_to_the_initial_project_ignores_the_superseded_project_refresh(bool fail)
+    {
+        var first = Suite("First project suite");
+        var current = Suite("Current project suite");
+        var other = Suite("Other project suite", "other");
+        var pending = new TaskCompletionSource<IReadOnlyList<EvaluationSuiteResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = new List<string>();
+        using var services = Services([first], _ => throw new InvalidOperationException("No run was requested"), project =>
+        {
+            requests.Add(project);
+            return project == other.ProjectId ? pending.Task :
+                Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>(requests.Count == 1 ? [first] : [current]);
+        });
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Evaluation>();
+        var refreshButton = renderer.Elements().Single(item => item.Tag == "button" && item.Text.Trim() == "重新整理");
+        await ChangeProjectAsync(renderer, other.ProjectId);
+        var oldRefresh = renderer.DispatchAsync(refreshButton, "onclick", new MouseEventArgs());
+        try
+        {
+            await renderer.FlushAsync();
+            await ChangeProjectAsync(renderer, first.ProjectId);
+            await renderer.DispatchAsync(refreshButton, "onclick", new MouseEventArgs());
+
+            if (fail)
+                pending.SetException(new HttpRequestException("Superseded project error"));
+            else
+                pending.SetResult([other]);
+
+            await oldRefresh;
+            requests.Should().Equal(first.ProjectId, other.ProjectId, first.ProjectId);
+            renderer.Elements().Should().Contain(element => element.Tag == "article" && element.Text.Contains(current.Name));
+            renderer.Elements().Should().NotContain(element => element.Tag == "article" && element.Text.Contains(other.Name));
+            renderer.Elements().Should().NotContain(element => Equals(element.Attribute("class"), "inline-error"));
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await oldRefresh;
+        }
+    }
+
+    [Fact]
+    public async Task Creating_a_suite_selects_it_after_loading_the_submitted_project()
+    {
+        var first = Suite("First project suite");
+        var earlier = Suite("Earlier other suite", "other");
+        var created = Suite("Created other suite", "other");
+        var pendingRun = new TaskCompletionSource<EvaluationRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pendingCreate = new TaskCompletionSource<EvaluationSuiteResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var services = Services([first], _ => pendingRun.Task, project =>
+            Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>(project == created.ProjectId ? [earlier, created] : [first]), request =>
+        {
+            request.ProjectId.Should().Be(created.ProjectId);
+            request.Name.Should().Be(created.Name);
+            return pendingCreate.Task;
+        });
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Evaluation>();
+
+        var run = ClickAsync(renderer, "button", "執行目前評測組");
+        Task submit = Task.CompletedTask;
+        try
+        {
+            await renderer.FlushAsync();
+            await FillCreateDraftAsync(renderer, created);
+            submit = ClickAsync(renderer, "button", "建立評測集");
+            await renderer.FlushAsync();
+            pendingRun.SetResult(Result(first));
+            await run;
+            pendingCreate.SetResult(created);
+            await submit;
+
+            renderer.Elements().Should().Contain(element => element.Tag == "article" &&
+                Equals(element.Attribute("class"), "stack-item stack-item-selectable stack-item-selected") && element.Text.Contains(created.Name));
+            renderer.Elements().Should().NotContain(element => element.Tag == "article" && element.Text.Contains(first.Name));
+        }
+        finally
+        {
+            pendingRun.TrySetCanceled();
+            pendingCreate.TrySetCanceled();
+            await Task.WhenAll(run, submit);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_completed_create_reports_its_result_without_replacing_a_new_draft(bool changeProject)
+    {
+        var first = Suite("First project suite");
+        var created = Suite("Created other suite", "other");
+        var pending = new TaskCompletionSource<EvaluationSuiteResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var services = Services([first], _ => throw new InvalidOperationException("No run was requested"), project =>
+            Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>(project == created.ProjectId ? [created] : [first]), _ => pending.Task);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Evaluation>();
+        await FillCreateDraftAsync(renderer, created);
+        var submit = ClickAsync(renderer, "button", "建立評測集");
+        try
+        {
+            await renderer.FlushAsync();
+            if (changeProject)
+                await ChangeProjectAsync(renderer, "new-draft-project");
+            await ChangeFieldAsync(renderer, "例如：基準檢索／重建索引回歸", "New draft suite");
+            pending.SetResult(created);
+            await submit;
+
+            var message = changeProject ? "已在專案「other」建立評測集" : "評測集已建立";
+            var activeSuite = changeProject ? first.Name : created.Name;
+            var inactiveSuite = changeProject ? created.Name : first.Name;
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("class"), "toast") &&
+                element.Text.Contains(message));
+            renderer.Elements().Should().Contain(element => element.Tag == "input" && Equals(element.Attribute("value"), "New draft suite"));
+            renderer.Elements().Should().Contain(element => element.Tag == "article" && element.Text.Contains(activeSuite));
+            renderer.Elements().Should().NotContain(element => element.Tag == "article" && element.Text.Contains(inactiveSuite));
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await submit;
+        }
+    }
+
+    [Fact]
     public async Task Selecting_another_suite_clears_the_previous_suites_result()
     {
         var first = Suite("First");
@@ -88,8 +299,8 @@ public sealed class EvaluationResultScopeTests
             element.Text.Contains("評測回應與請求的評測組或專案不符", StringComparison.Ordinal));
     }
 
-    private static EvaluationSuiteResult Suite(string name)
-        => new(Guid.NewGuid(), ProjectContext.DefaultProjectId, name, "", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, []);
+    private static EvaluationSuiteResult Suite(string name, string project = ProjectContext.DefaultProjectId)
+        => new(Guid.NewGuid(), project, name, "", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, []);
 
     private static EvaluationRunResult Result(EvaluationSuiteResult suite)
         => new(Guid.NewGuid(), suite.Id, suite.ProjectId, EvaluationRunStatus.Completed, "compact", MemoryQueryMode.CurrentOnly,
@@ -105,12 +316,33 @@ public sealed class EvaluationResultScopeTests
         return renderer.DispatchAsync(element, "onclick", new MouseEventArgs());
     }
 
-    private static ServiceProvider Services(IReadOnlyList<EvaluationSuiteResult> suites, Func<Guid, Task<EvaluationRunResult>> run)
+    private static Task ChangeProjectAsync(WorkItemEditorTestRenderer renderer, string project)
+        => ChangeFieldAsync(renderer, "ContextHub", project);
+
+    private static async Task FillCreateDraftAsync(WorkItemEditorTestRenderer renderer, EvaluationSuiteResult suite)
+    {
+        await ChangeProjectAsync(renderer, suite.ProjectId);
+        await ChangeFieldAsync(renderer, "例如：基準檢索／重建索引回歸", suite.Name);
+        await ChangeFieldAsync(renderer, "例如：儲存庫說明／合併請求摘要", "Fixture scenario");
+        await ChangeFieldAsync(renderer, "請填使用者真的會查的問題", "Fixture query");
+        await ChangeFieldAsync(renderer, "demo-memory", "fixture-key");
+    }
+
+    private static Task ChangeFieldAsync(WorkItemEditorTestRenderer renderer, string placeholder, string value)
+    {
+        var input = renderer.Elements().Single(item => item.Attribute("placeholder") is string text && text.StartsWith(placeholder, StringComparison.Ordinal));
+        return renderer.DispatchAsync(input, "onchange", new ChangeEventArgs { Value = value });
+    }
+
+    private static ServiceProvider Services(IReadOnlyList<EvaluationSuiteResult> suites, Func<Guid, Task<EvaluationRunResult>> run,
+        Func<string, Task<IReadOnlyList<EvaluationSuiteResult>>>? load = null,
+        Func<EvaluationSuiteCreateRequest, Task<EvaluationSuiteResult>>? create = null)
     {
         var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
         ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (name, args) => name switch
         {
-            nameof(IContextHubApiClient.GetEvaluationSuitesAsync) => Task.FromResult(suites),
+            nameof(IContextHubApiClient.GetEvaluationSuitesAsync) => load?.Invoke((string)args[0]!) ?? Task.FromResult(suites),
+            nameof(IContextHubApiClient.CreateEvaluationSuiteAsync) when create is not null => create((EvaluationSuiteCreateRequest)args[0]!),
             nameof(IContextHubApiClient.RunEvaluationAsync) => run(((EvaluationRunRequest)args[0]!).SuiteId),
             _ => throw new InvalidOperationException($"Unexpected evaluation client method {name}.")
         };
