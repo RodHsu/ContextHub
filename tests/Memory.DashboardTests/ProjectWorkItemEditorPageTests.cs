@@ -21,10 +21,13 @@ public sealed class ProjectWorkItemEditorPageTests
     public async Task Actual_page_dispatches_versioned_save_and_updates_its_list_from_the_bound_receipt()
     {
         var api = new Api(); using var services = Services(api);
-        await using var renderer = Renderer(services); await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        var auth = Auth();
+        await using var renderer = Renderer(services); await renderer.MountAsync<PageHost>(Parameters(auth));
         await renderer.ChangeAsync("editor-title", "saved-draft"); await renderer.ClickAsync("editor-save");
         api.Command!.ExpectedRevision.Should().Be(7); api.Command.WorkItemId.Should().Be(api.First.Id);
         api.Command.Patch.Title.Should().Be("saved-draft"); api.LegacyWrites.Should().Be(0);
+        var account = DashboardExportAccount.Require((await auth).User);
+        api.EditAccounts.Should().Equal(account, account);
         renderer.Find($"work-item-select-{api.First.Id:N}").Text.Should().Contain("saved-draft");
     }
 
@@ -654,6 +657,7 @@ public sealed class ProjectWorkItemEditorPageTests
         public int DetailReads { get; private set; }
         public int LegacyWrites { get; private set; }
         public int Recoveries { get; private set; }
+        public List<DashboardExportAccount> EditAccounts { get; } = [];
         public WorkItemEditCommand? Command { get; private set; }
         public Exception? ApplyFailure { get; set; }
         public WorkItemEditReceipt? RecoveryReceipt { get; set; }
@@ -700,14 +704,20 @@ public sealed class ProjectWorkItemEditorPageTests
             }
             if (name == nameof(IWorkItemEditingApi.GetWorkItemForEditAsync))
             {
+                EditAccounts.Add((DashboardExportAccount)args[2]!);
                 Reads++; DetailReads++; return Task.FromResult<ProjectWorkItemResult?>((Guid)args[1]! == First.Id ? First : Second);
             }
             if (name == nameof(IWorkItemEditingApi.ApplyWorkItemEditAsync))
             {
+                EditAccounts.Add((DashboardExportAccount)args[1]!);
                 Command = (WorkItemEditCommand)args[0]!;
                 return ApplyFailure is null ? Task.FromResult(Receipt(Command)) : Task.FromException<WorkItemEditReceipt>(ApplyFailure);
             }
-            if (name == nameof(IWorkItemEditingApi.RecoverWorkItemEditAsync)) { Recoveries++; return Task.FromResult(RecoveryReceipt); }
+            if (name == nameof(IWorkItemEditingApi.RecoverWorkItemEditAsync))
+            {
+                EditAccounts.Add((DashboardExportAccount)args[1]!);
+                Recoveries++; return Task.FromResult(RecoveryReceipt);
+            }
             LegacyWrites++; throw new NotSupportedException("Unexpected legacy or unrelated API path.");
         }
         private static ProjectWorkItemResult Row(Guid id, string project, string title) => new(id, project, title, "description", [], [], ProjectWorkItemStatus.Pending,

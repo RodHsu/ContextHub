@@ -1,10 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text.Json;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Services;
 using Memory.Domain;
+using Microsoft.AspNetCore.Http;
 
 namespace Memory.DashboardTests;
 
@@ -16,6 +18,34 @@ public sealed class WorkItemEditingClientTests
         0, null, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, null)
     { Revision = 7 };
     private static ContextHubApiClient Client(Handler handler) => new(new HttpClient(handler) { BaseAddress = new("https://synthetic.invalid") });
+
+    [Fact]
+    public async Task Account_bound_editing_preserves_the_signed_in_actor_without_an_ambient_http_request()
+    {
+        var tenantId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var account = DashboardExportAccount.Require(new ClaimsPrincipal(new ClaimsIdentity(
+            [new("contexthub:tenant_id", tenantId.ToString("D")), new("contexthub:user_id", userId.ToString("D"))], "synthetic-cookie")));
+        var handler = new Handler(request =>
+        {
+            request.Headers.GetValues("X-ContextHub-Act-As-TenantId").Should().Equal(tenantId.ToString("D"));
+            request.Headers.GetValues("X-ContextHub-Act-As-UserId").Should().Equal(userId.ToString("D"));
+            return new(HttpStatusCode.NotFound);
+        });
+        using var transport = new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = handler };
+        using var httpClient = new HttpClient(transport) { BaseAddress = new("https://synthetic.invalid") };
+        IWorkItemEditingApi client = new ContextHubApiClient(httpClient);
+
+        (await client.GetWorkItemForEditAsync("ContextHub", Id, account, default)).Should().BeNull();
+        handler.Path.Should().Contain("projectId=ContextHub");
+        var command = Command();
+        var rejected = await FluentActions.Awaiting(() => client.ApplyWorkItemEditAsync(command, account, default))
+            .Should().ThrowAsync<HttpRequestException>();
+        rejected.Which.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        var recovery = new WorkItemEditRecoveryRequest(command.ProjectId, Id, command.RequestId, WorkItemEditContract.Hash(command));
+        (await client.RecoverWorkItemEditAsync(recovery, account, default)).Should().BeNull();
+        handler.Calls.Should().Be(3);
+    }
 
     [Fact]
     public async Task Read_list_forwards_the_page_boundary_with_the_original_project_and_filters()

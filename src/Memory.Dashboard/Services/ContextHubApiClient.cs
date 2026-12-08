@@ -1869,11 +1869,19 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ?? throw new InvalidDataException("Work item response is unavailable.");
     }
 
-    public async Task<ProjectWorkItemResult?> GetWorkItemForEditAsync(string projectId, Guid workItemId, CancellationToken ct)
+    public Task<ProjectWorkItemResult?> GetWorkItemForEditAsync(string projectId, Guid workItemId, CancellationToken ct)
+        => GetWorkItemForEditCoreAsync(projectId, workItemId, null, ct);
+
+    public Task<ProjectWorkItemResult?> GetWorkItemForEditAsync(string projectId, Guid workItemId, DashboardExportAccount account, CancellationToken ct)
+        => GetWorkItemForEditCoreAsync(projectId, workItemId, account ?? throw new ArgumentNullException(nameof(account)), ct);
+
+    private async Task<ProjectWorkItemResult?> GetWorkItemForEditCoreAsync(string projectId, Guid workItemId, DashboardExportAccount? account, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(projectId) || workItemId == Guid.Empty) throw new ArgumentException("An explicit work item scope is required.");
         var url = QueryHelpers.AddQueryString($"/api/work-items/{workItemId:D}", new Dictionary<string, string?> { ["projectId"] = projectId, ["includeArchived"] = "true" });
-        using var response = await httpClient.GetAsync(url, ct);
+        using var message = new HttpRequestMessage(HttpMethod.Get, url);
+        if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, ct);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         var result = await response.Content.ReadFromJsonAsync<ProjectWorkItemResult>(cancellationToken: ct);
@@ -1882,12 +1890,23 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return result;
     }
 
-    public async Task<WorkItemEditReceipt> ApplyWorkItemEditAsync(WorkItemEditCommand command, CancellationToken ct)
+    public Task<WorkItemEditReceipt> ApplyWorkItemEditAsync(WorkItemEditCommand command, CancellationToken ct)
+        => ApplyWorkItemEditCoreAsync(command, null, ct);
+
+    public Task<WorkItemEditReceipt> ApplyWorkItemEditAsync(WorkItemEditCommand command, DashboardExportAccount account, CancellationToken ct)
+        => ApplyWorkItemEditCoreAsync(command, account ?? throw new ArgumentNullException(nameof(account)), ct);
+
+    private async Task<WorkItemEditReceipt> ApplyWorkItemEditCoreAsync(WorkItemEditCommand command, DashboardExportAccount? account, CancellationToken ct)
     {
         var normalized = WorkItemEditContract.Normalize(command);
         try
         {
-            using var response = await httpClient.PostAsJsonAsync($"/api/work-items/{normalized.WorkItemId:D}/edits", normalized, ct);
+            using var message = new HttpRequestMessage(HttpMethod.Post, $"/api/work-items/{normalized.WorkItemId:D}/edits")
+            {
+                Content = JsonContent.Create(normalized)
+            };
+            if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
+            using var response = await httpClient.SendAsync(message, ct);
             await EnsureWorkItemResponseAsync(response, ct);
             return await response.Content.ReadFromJsonAsync<WorkItemEditReceipt>(cancellationToken: ct)
                 ?? throw new InvalidDataException("Edit receipt response is unavailable.");
@@ -1900,7 +1919,13 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         }
     }
 
-    public async Task<WorkItemEditReceipt?> RecoverWorkItemEditAsync(WorkItemEditRecoveryRequest request, CancellationToken ct)
+    public Task<WorkItemEditReceipt?> RecoverWorkItemEditAsync(WorkItemEditRecoveryRequest request, CancellationToken ct)
+        => RecoverWorkItemEditCoreAsync(request, null, ct);
+
+    public Task<WorkItemEditReceipt?> RecoverWorkItemEditAsync(WorkItemEditRecoveryRequest request, DashboardExportAccount account, CancellationToken ct)
+        => RecoverWorkItemEditCoreAsync(request, account ?? throw new ArgumentNullException(nameof(account)), ct);
+
+    private async Task<WorkItemEditReceipt?> RecoverWorkItemEditCoreAsync(WorkItemEditRecoveryRequest request, DashboardExportAccount? account, CancellationToken ct)
     {
         var normalized = WorkItemEditRecovery.Normalize(request);
         var url = QueryHelpers.AddQueryString($"/api/work-items/{normalized.WorkItemId:D}/edit-receipts", new Dictionary<string, string?>
@@ -1910,7 +1935,9 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ["expectedRequestHash"] = normalized.ExpectedRequestHash,
             ["hashVersion"] = normalized.HashVersion
         });
-        using var response = await httpClient.GetAsync(url, ct);
+        using var message = new HttpRequestMessage(HttpMethod.Get, url);
+        if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, ct);
         if (response.StatusCode == HttpStatusCode.NotFound) return null; // Not proof the original request never arrived.
         await EnsureWorkItemResponseAsync(response, ct);
         return await response.Content.ReadFromJsonAsync<WorkItemEditReceipt>(cancellationToken: ct);
