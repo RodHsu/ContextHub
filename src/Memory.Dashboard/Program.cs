@@ -115,6 +115,7 @@ builder.Services.AddRazorComponents()
     });
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddScoped<WorkItemEditRecoveryJournal>();
+builder.Services.AddScoped<ConversationAdjudicationRecovery>();
 builder.Services.AddScoped<IWorkItemEditBrowserRecoveryStore, WorkItemEditBrowserRecoveryStore>();
 builder.Services.AddAuthorization();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)

@@ -28,6 +28,12 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
         preview!.ProjectId.Should().Be(project);
         preview.TotalCount.Should().Be(0);
         preview.InventoryToken.Should().BeNull();
+        using var review = await client.GetAsync($"/api/conversations/adjudication-preview?projectId={project}&includeActions=true");
+        review.EnsureSuccessStatusCode();
+        review.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var reviewPage = await review.Content.ReadFromJsonAsync<ConversationAdjudicationReviewPage>();
+        reviewPage!.Preview.ProjectId.Should().Be(project);
+        reviewPage.AllowedActions.Should().BeEmpty();
 
         var auditUrl = $"/api/conversations/adjudication-preview?projectId={project}&governanceRunId=preview-audit";
         var tracked = await client.GetFromJsonAsync<ConversationAdjudicationPreviewResult>(
@@ -58,6 +64,7 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
         var response = await client.PostAsJsonAsync("/api/conversations/adjudications", new ConversationAdjudicationRequest(
             project, Guid.NewGuid(), Guid.NewGuid(), ConversationAdjudicationAction.ResolveSkipped, "", "", ""));
         response.StatusCode.Should().Be(System.Net.HttpStatusCode.Conflict);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
     }
 
     [DockerRequiredFact]

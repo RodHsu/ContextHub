@@ -139,6 +139,7 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
         var outputSchema = tool.GetProperty("outputSchema").GetProperty("properties");
         outputSchema.TryGetProperty("inventoryToken", out _).Should().BeTrue();
         outputSchema.TryGetProperty("receiptLookup", out _).Should().BeTrue();
+        outputSchema.GetRawText().Should().NotContain("allowedActions");
 
         async Task<JsonElement> PreviewAsync(int id, object request)
         {

@@ -1,0 +1,344 @@
+@using System.Security.Claims
+@implements IDisposable
+@inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
+@inject ConversationAdjudicationRecovery Recovery
+
+@if (_account is { } account)
+{
+    <section class="panel conversation-adjudication" aria-labelledby="conversation-adjudication-title">
+        <h2 id="conversation-adjudication-title" class="panel-title">人工裁決</h2>
+        @if (!_opened)
+        {
+            <button type="button" class="ghost-button" @onclick="OpenAsync" disabled="@_busy">載入可裁決專案</button>
+        }
+        else
+        {
+            @if (Recovery.Read(account) is { } pending)
+            {
+                <p role="status">專案 @pending.Request.ProjectId 的裁決尚未確認。請核對原請求回執。</p>
+                <button type="button" class="ghost-button" @onclick="LookupAsync" disabled="@_busy">查詢裁決回執</button>
+                @if (ReferenceEquals(_retry, pending))
+                {
+                    <button type="button" class="ghost-button" @onclick="() => RetryAsync(pending)" disabled="@_busy">重送同一裁決請求</button>
+                }
+            }
+            else
+            {
+                <form aria-label="裁決預覽" @onsubmit="PreviewAsync" @onsubmit:preventDefault>
+                    <label for="conversation-adjudication-project">專案</label>
+                    <select id="conversation-adjudication-project" @bind="_project" @bind:after="ClearPreview" disabled="@_busy" required>
+                        <option value="">選擇專案</option>
+                        @foreach (var project in _projects)
+                        {
+                            <option value="@project.Information.ProjectId">@project.Information.DisplayName</option>
+                        }
+                    </select>
+                    <button type="submit" class="ghost-button" disabled="@(_busy || _project.Length == 0)">預覽裁決清單</button>
+                </form>
+                @if (_page is { } page)
+                {
+                    <p role="status">待決 @(page.Preview.UnresolvedHumanDecisionCount) 項，已裁決 @(page.Preview.ResolvedHumanDecisionCount) 項。</p>
+                    @if (page.Preview.Items.Count == 0)
+                    {
+                        <p>這個專案目前沒有可預覽的例外。</p>
+                    }
+                    else
+                    {
+                        <ul class="stack-list">
+                            @foreach (var item in page.Preview.Items)
+                            {
+                                <li>
+                                    <button type="button" class="ghost-button" @onclick="() => Select(item)"
+                                            disabled="@(_busy || ActionsFor(item).Count == 0)">@item.Title</button>
+                                    <span>@item.Classification</span>
+                                </li>
+                            }
+                        </ul>
+                    }
+                    @if (page.Preview.Offset > 0 || page.Preview.HasMore)
+                    {
+                        <nav aria-label="裁決預覽分頁">
+                            <button type="button" class="ghost-button" @onclick="() => LoadPageAsync(Math.Max(0, page.Preview.Offset - PageSize))"
+                                    disabled="@(_busy || page.Preview.Offset == 0)">上一頁</button>
+                            <button type="button" class="ghost-button" @onclick="() => LoadPageAsync(page.Preview.Offset + PageSize)"
+                                    disabled="@(_busy || !page.Preview.HasMore || page.Preview.Offset > int.MaxValue - PageSize)">下一頁</button>
+                        </nav>
+                    }
+                }
+                @if (_selected is { } selected)
+                {
+                    <form aria-labelledby="conversation-adjudication-confirm-title"
+                          @onsubmit="() => ApplyAsync(selected)" @onsubmit:preventDefault>
+                        <fieldset disabled="@_busy">
+                            <legend id="conversation-adjudication-confirm-title">裁決 @selected.Title</legend>
+                            <p>此操作只記錄例外處置。</p>
+                            <label for="conversation-adjudication-action">裁決動作</label>
+                            <select id="conversation-adjudication-action" @bind="_action" required>
+                                <option value="">選擇動作</option>
+                                @foreach (var action in ActionsFor(selected))
+                                {
+                                    <option value="@action">@ActionLabel(action)</option>
+                                }
+                            </select>
+                            <label for="conversation-adjudication-run">稽核關聯 ID</label>
+                            <input id="conversation-adjudication-run" @bind="_runId" maxlength="128" required />
+                            <label for="conversation-adjudication-reason">裁決理由</label>
+                            <textarea id="conversation-adjudication-reason" @bind="_reason" maxlength="2000" required></textarea>
+                            <button type="submit" class="primary-button" disabled="@(_action is null)">確認裁決</button>
+                            <button type="button" class="ghost-button" @onclick="ClearSelection">取消</button>
+                        </fieldset>
+                    </form>
+                }
+            }
+            @if (_receipt is { } receipt)
+            {
+                <p role="status">裁決已確認。結果 @receipt.Outcome，操作 ID <code>@receipt.OperationId</code>。</p>
+            }
+        }
+        @if (_message is { } message)
+        {
+            <p role="status">@message</p>
+        }
+    </section>
+}
+
+@code {
+    private const int PageSize = 25;
+    private CancellationTokenSource _scope = new();
+    private DashboardExportAccount? _account;
+    private IReadOnlyList<ProjectInformationListItem> _projects = [];
+    private ConversationAdjudicationReviewPage? _page;
+    private ConversationAdjudicationCandidate? _selected;
+    private ConversationAdjudicationReceipt? _receipt;
+    private PendingConversationAdjudication? _retry;
+    private ConversationAdjudicationAction? _action;
+    private string _project = string.Empty, _reason = string.Empty, _runId = string.Empty;
+    private string? _message;
+    private bool _busy, _opened, _disposed;
+    private int _authenticationGeneration;
+
+    protected override Task OnInitializedAsync()
+    {
+        Authentication.AuthenticationStateChanged += OnAuthenticationChanged;
+        return BindAsync(Authentication.GetAuthenticationStateAsync());
+    }
+
+    private void OnAuthenticationChanged(Task<AuthenticationState> state) => _ = InvokeAsync(async () =>
+    {
+        await BindAsync(state);
+        if (!_disposed) StateHasChanged();
+    });
+
+    private async Task BindAsync(Task<AuthenticationState> state)
+    {
+        if (_disposed) return;
+        var generation = ++_authenticationGeneration;
+        if (state.IsCompletedSuccessfully && TryReadAccount(state.Result.User) == _account) return;
+
+        _scope.Cancel();
+        _scope.Dispose();
+        _scope = new();
+        _account = null;
+        _opened = false;
+        _busy = false;
+        _project = string.Empty;
+        _projects = [];
+        _retry = null;
+        ClearPreview();
+        StateHasChanged();
+
+        DashboardExportAccount? account = null;
+        try { account = TryReadAccount((await state).User); }
+        catch (Exception) { }
+        if (!_disposed && generation == _authenticationGeneration) _account = account;
+    }
+
+    private static DashboardExportAccount? TryReadAccount(ClaimsPrincipal user)
+    {
+        try { return ReadAccount(user); }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    private static DashboardExportAccount ReadAccount(ClaimsPrincipal user)
+        => user.IsInRole(TenantUserRole.Owner.ToString()) || user.IsInRole(TenantUserRole.Admin.ToString())
+            ? DashboardExportAccount.Require(user)
+            : throw new UnauthorizedAccessException();
+
+    private async Task EnsureCurrentAsync(DashboardExportAccount account, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var state = await Authentication.GetAuthenticationStateAsync().WaitAsync(token);
+        if (_disposed || _account != account || ReadAccount(state.User) != account)
+            throw new UnauthorizedAccessException();
+    }
+
+    private Task OpenAsync() => RunAsync(async (account, token) =>
+    {
+        var projects = await ApiClient.GetProjectInformationProjectsAsync(false, account, token);
+        await EnsureCurrentAsync(account, token);
+        _projects = projects.Where(item => !string.IsNullOrWhiteSpace(item.Information.ProjectId) &&
+            !ProjectContext.IsShared(item.Information.ProjectId) && !ProjectContext.IsUser(item.Information.ProjectId) &&
+            item.Information.ProjectId != ProjectContext.AllProjectIdsSentinel).ToArray();
+        _opened = true;
+        if (_projects.Count == 0 && Recovery.Read(account) is null) _message = "目前沒有可選擇的專案。";
+    }, "無法讀取目前帳號的裁決專案。");
+
+    private Task PreviewAsync() => LoadPageAsync(0);
+
+    private Task LoadPageAsync(int offset) => RunAsync(async (account, token) =>
+    {
+        if (Recovery.Read(account) is not null || !_projects.Any(item => ProjectContext.Matches(item.Information.ProjectId, _project))) return;
+        var project = _project;
+        ClearSelection();
+        _page = null;
+        var result = await ApiClient.GetConversationAdjudicationPageAsync(project, offset, account, token);
+        await EnsureCurrentAsync(account, token);
+        if (!ProjectContext.Matches(project, result.Preview.ProjectId) || result.Preview.Offset != offset ||
+            result.Preview.Items.Count > PageSize ||
+            result.Preview.Items.Any(item => !ProjectContext.Matches(project, item.ProjectId)) ||
+            !result.AllowedActions.Keys.ToHashSet().SetEquals(result.Preview.Items.Select(item => item.InsightId)) ||
+            result.AllowedActions.Values.Any(actions => actions is null || actions.Any(action => !Enum.IsDefined(action))))
+        {
+            throw new InvalidDataException();
+        }
+        _page = result;
+    }, "無法核對裁決預覽，請重新讀取。");
+
+    private IReadOnlyList<ConversationAdjudicationAction> ActionsFor(ConversationAdjudicationCandidate item)
+        => _page?.AllowedActions.GetValueOrDefault(item.InsightId) ?? [];
+
+    private void Select(ConversationAdjudicationCandidate item)
+    {
+        if (_busy || _page?.Preview.Items.Any(candidate => ReferenceEquals(candidate, item)) != true ||
+            ActionsFor(item).Count == 0)
+            return;
+        ClearSelection();
+        _selected = item;
+    }
+
+    private Task ApplyAsync(ConversationAdjudicationCandidate selected) => RunAsync(async (account, token) =>
+    {
+        if (!ReferenceEquals(_selected, selected) || _action is not { } action ||
+            !ActionsFor(selected).Contains(action) || !Enum.IsDefined(action) ||
+            !ProjectContext.Matches(_project, selected.ProjectId))
+            return;
+        var reason = _reason.Trim();
+        var runId = _runId.Trim();
+        if (reason.Length is < 1 or > 2000 || runId.Length is < 1 or > 128)
+        {
+            _message = "請填寫裁決理由及稽核關聯 ID。";
+            return;
+        }
+
+        var pending = new PendingConversationAdjudication(
+            new(selected.ProjectId, selected.InsightId, Guid.NewGuid(), action, selected.EvidenceToken, reason, runId),
+            selected.EvidenceFingerprint);
+        if (!Recovery.TryBegin(account, pending)) return;
+        ClearPreview();
+        await SendPendingAsync(account, pending, token);
+    }, "尚未確認裁決結果，請查詢原請求回執。");
+
+    private Task LookupAsync() => RunAsync(async (account, token) =>
+    {
+        if (Recovery.Read(account) is not { } pending) return;
+        _retry = null;
+        var result = await ApiClient.ReadConversationAdjudicationReceiptAsync(pending.Request, account, token);
+        await EnsureCurrentAsync(account, token);
+        if (result.OperationId != pending.Request.OperationId) throw new InvalidDataException();
+        if (result.Receipt is not { } receipt)
+        {
+            _retry = pending;
+            _message = "尚未查到裁決回執。可再次查詢，或明確重送同一請求。";
+            return;
+        }
+        Confirm(account, pending, receipt);
+    }, "無法核對裁決回執。");
+
+    private Task RetryAsync(PendingConversationAdjudication pending) => RunAsync(async (account, token) =>
+    {
+        if (ReferenceEquals(_retry, pending) && ReferenceEquals(Recovery.Read(account), pending))
+            await SendPendingAsync(account, pending, token);
+    }, "尚未確認裁決結果，請查詢原請求回執。");
+
+    private async Task SendPendingAsync(DashboardExportAccount account, PendingConversationAdjudication pending, CancellationToken token)
+    {
+        _retry = null;
+        var result = await ApiClient.ApplyConversationAdjudicationAsync(pending.Request, account, token);
+        await EnsureCurrentAsync(account, token);
+        Confirm(account, pending, result);
+    }
+
+    private void Confirm(DashboardExportAccount account, PendingConversationAdjudication pending, ConversationAdjudicationReceipt result)
+    {
+        var request = pending.Request;
+        var expectedStatus = request.Action == ConversationAdjudicationAction.Reopen
+            ? nameof(ConversationPromotionStatus.RequiresUserDecision)
+            : nameof(ConversationPromotionStatus.Skipped);
+        if (result.OperationId != request.OperationId || result.InsightId != request.InsightId ||
+            !ProjectContext.Matches(result.ProjectId, request.ProjectId) || result.Action != request.Action.ToString() ||
+            result.GovernanceRunId != request.GovernanceRunId || result.Reason != request.Reason ||
+            result.EvidenceFingerprint != pending.EvidenceFingerprint || result.ResultStatus != expectedStatus ||
+            string.IsNullOrWhiteSpace(result.Outcome))
+            throw new InvalidDataException();
+        Recovery.Confirm(account, pending);
+        _retry = null;
+        _receipt = result;
+    }
+
+    private async Task RunAsync(Func<DashboardExportAccount, CancellationToken, Task> operation, string failure)
+    {
+        if (_busy || _disposed || _account is not { } account) return;
+        var token = _scope.Token;
+        _busy = true;
+        _message = null;
+        try
+        {
+            await EnsureCurrentAsync(account, token);
+            await operation(account, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            if (!token.IsCancellationRequested && !_disposed) _message = failure;
+        }
+        finally
+        {
+            if (!token.IsCancellationRequested && !_disposed) _busy = false;
+        }
+    }
+
+    private void ClearPreview()
+    {
+        _page = null;
+        _receipt = null;
+        _message = null;
+        ClearSelection();
+    }
+
+    private void ClearSelection()
+    {
+        _selected = null;
+        _action = null;
+        _reason = string.Empty;
+        _runId = string.Empty;
+    }
+
+    private static string ActionLabel(ConversationAdjudicationAction action) => action switch
+    {
+        ConversationAdjudicationAction.ResolveSkipped => "結案並略過",
+        ConversationAdjudicationAction.RejectProposal => "駁回提案例外",
+        ConversationAdjudicationAction.Reconcile => "依既有證據結案",
+        ConversationAdjudicationAction.Reopen => "重新開啟待決",
+        _ => action.ToString()
+    };
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationChanged;
+        _scope.Cancel();
+        _scope.Dispose();
+    }
+}

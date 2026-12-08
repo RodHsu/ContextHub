@@ -38,7 +38,15 @@ public sealed record ConversationAdjudicationCandidate(
     string EvidenceFingerprint,
     string Classification,
     bool CanReconcile,
-    bool CanReopen);
+    bool CanReopen)
+{
+    [JsonIgnore]
+    public IReadOnlyList<ConversationAdjudicationAction> AllowedActions { get; init; } = [];
+}
+
+public sealed record ConversationAdjudicationReviewPage(
+    ConversationAdjudicationPreviewResult Preview,
+    IReadOnlyDictionary<Guid, IReadOnlyList<ConversationAdjudicationAction>> AllowedActions);
 
 public sealed record ConversationAdjudicationPreviewResult(
     string ProjectId,
