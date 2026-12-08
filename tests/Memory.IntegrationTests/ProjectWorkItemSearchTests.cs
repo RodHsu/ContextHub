@@ -54,7 +54,8 @@ public sealed class ProjectWorkItemSearchTests(ContainerTestEnvironment environm
             owner.TenantId, owner.Id, owner.Username, owner.Role, [SecurityScopes.MemoryRead], [project], IsAuthenticated: true);
         var workItems = services.GetRequiredService<IProjectWorkItemService>();
         var request = new ProjectWorkItemListRequest(project, ProjectWorkItemStatus.InProgress, Limit: 2,
-            DefinitionState: ProjectWorkItemDefinitionState.Draft) { Query = @"  驗收\%_ rEVIEW  " };
+            DefinitionState: ProjectWorkItemDefinitionState.Draft)
+        { Query = @"  驗收\%_ rEVIEW  " };
         var first = await workItems.ListAsync(request, ct);
         first.Select(item => item.Id).Should().Equal(title.Id, description.Id);
         var second = await workItems.ListAsync(request with { Offset = 2 }, ct);

@@ -47,7 +47,8 @@ public sealed class ProjectWorkItemReadEndpointTests
         using var response = await client.GetAsync("/api/work-items?projectId=ContextHub&offset=100&limit=25&status=InProgress&definitionState=Draft&query=%20tag_%25%5C%20");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         service.ListRequest.Should().Be(new ProjectWorkItemListRequest("ContextHub", ProjectWorkItemStatus.InProgress, 25,
-            Offset: 100, DefinitionState: ProjectWorkItemDefinitionState.Draft) { Query = "tag_%\\" });
+            Offset: 100, DefinitionState: ProjectWorkItemDefinitionState.Draft)
+        { Query = "tag_%\\" });
         using var blank = await client.GetAsync("/api/work-items?projectId=ContextHub&query=%20");
         blank.StatusCode.Should().Be(HttpStatusCode.OK);
         service.ListRequest.Should().Be(new ProjectWorkItemListRequest("ContextHub"));

@@ -28,7 +28,7 @@ public static class ProjectWorkItemReadEndpoints
             }
             return Results.Ok(await service.ListAsync(new ProjectWorkItemListRequest(ProjectContext.Normalize(projectId), parsedStatus,
                 limit ?? 100, includeArchived ?? false, Offset: offset ?? 0, DefinitionState: parsedDefinitionState)
-                { Query = string.IsNullOrEmpty(term) ? null : term }, cancellationToken));
+            { Query = string.IsNullOrEmpty(term) ? null : term }, cancellationToken));
         }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
         workItems.MapGet("/{id:guid}", async (Guid id, bool? includeArchived, string? projectId, IProjectWorkItemService service,
             HttpResponse response, CancellationToken cancellationToken) =>
