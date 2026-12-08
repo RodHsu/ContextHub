@@ -17,4 +17,8 @@ internal sealed class ConversationAdjudicationRecovery
     }
 }
 
-internal sealed record PendingConversationAdjudication(ConversationAdjudicationRequest Request, string EvidenceFingerprint);
+internal sealed record PendingConversationAdjudication(
+    ConversationAdjudicationRequest Request,
+    string EvidenceFingerprint,
+    string PreviousStatus,
+    string ExpectedOutcome);
