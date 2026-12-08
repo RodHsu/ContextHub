@@ -21,6 +21,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     private CancellationTokenSource? _quarantineReviewRequest;
     private CancellationTokenSource? _tagRequest;
     private CancellationTokenSource? _parentRequest;
+    private (DashboardExportAccount Account, int Offset)? _parentRetry;
     private bool _disposed;
 
     private sealed record InventoryScope(DashboardProjectAccount Identity, AuthenticationStateProvider Authentication);
@@ -71,29 +72,34 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         SelectionError is null && Version is { State: FileAssetState.Active } &&
         !string.IsNullOrWhiteSpace(ProjectId) && !ProjectContext.Matches(ProjectId, ProjectContext.DefaultProjectId);
 
-    public async Task ReadParentsAsync(AuthenticationStateProvider authentication, int offset = 0)
+    public async Task ReadParentsAsync(AuthenticationStateProvider authentication, int? offset = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        if (offset < 0) throw new ArgumentOutOfRangeException(nameof(offset));
         if (!CanReadParents || Version is not { } version) return;
 
+        var retry = _parentRetry;
         ClearParents();
         var request = _parentRequest = new();
         var token = request.Token;
         var project = ProjectId;
         var selection = _selectionRequest;
         ParentsLoading = true;
+        DashboardExportAccount? account = null;
+        var requestedOffset = offset ?? 0;
         bool IsCurrent() => CurrentDisclosure(request, _parentRequest, selection, project, version);
         try
         {
-            var account = await DashboardExportAccount.RequireAsync(authentication);
+            account = await DashboardExportAccount.RequireAsync(authentication);
             if (!IsCurrent()) return;
-            var page = await api.GetManagedFileParentsAsync(project, version.FileId, PageSize, offset, account, token);
+            if (offset is null && retry is { } previous && previous.Account == account)
+                requestedOffset = previous.Offset;
+            var page = await api.GetManagedFileParentsAsync(project, version.FileId, PageSize, requestedOffset, account, token);
             if (!IsCurrent()) return;
             await account.EnsureCurrentAsync(authentication);
             if (!IsCurrent()) return;
             if (page is null || page.FileId != version.FileId || !ProjectContext.Matches(page.ProjectId, project) ||
-                page.Limit != PageSize || page.Offset != offset || page.ParentFileIds is null ||
+                page.Limit != PageSize || page.Offset != requestedOffset || page.ParentFileIds is null ||
                 page.ParentFileIds.Count > PageSize || (page.HasMore && page.ParentFileIds.Count != PageSize) ||
                 page.ParentFileIds.Any(id => id == Guid.Empty || id == version.FileId) ||
                 page.ParentFileIds.Distinct().Count() != page.ParentFileIds.Count)
@@ -102,9 +108,20 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
                 Parents = page;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception)
+        catch (Exception exception)
         {
-            if (IsCurrent()) ParentsError = "檔案沿革讀取未完成，請重試。";
+            if (IsCurrent() && (account is null || await IsDisclosureAccountCurrentAsync(authentication, account)) && IsCurrent())
+            {
+                if (account is not null && IsTransientDisclosureFailure(exception))
+                {
+                    _parentRetry = (account, requestedOffset);
+                    ParentsError = "檔案沿革暫時無法讀取。請再次讀取以重試同一頁。";
+                }
+                else
+                {
+                    ParentsError = "檔案沿革讀取未完成，請重試。";
+                }
+            }
         }
         finally
         {
@@ -233,9 +250,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         {
             if (IsCurrent() && (account is null || await IsDisclosureAccountCurrentAsync(authentication, account)) && IsCurrent())
             {
-                if (account is not null && (exception is OperationCanceledException ||
-                    exception is HttpRequestException http && (http.StatusCode is null or HttpStatusCode.RequestTimeout
-                        or HttpStatusCode.TooManyRequests || (int)http.StatusCode.Value is >= 500 and <= 599)))
+                if (account is not null && IsTransientDisclosureFailure(exception))
                 {
                     _auditRetry = (account, requestedOffset);
                     AuditError = "稽核暫時無法讀取。請再次讀取以重試同一頁。";
@@ -248,6 +263,11 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         }
         finally { if (IsCurrent()) AuditLoading = false; }
     }
+
+    private static bool IsTransientDisclosureFailure(Exception exception)
+        => exception is OperationCanceledException ||
+           exception is HttpRequestException http && (http.StatusCode is null or HttpStatusCode.RequestTimeout
+               or HttpStatusCode.TooManyRequests || (int)http.StatusCode.Value is >= 500 and <= 599);
 
     private static async Task<bool> IsDisclosureAccountCurrentAsync(AuthenticationStateProvider authentication, DashboardExportAccount account)
     {
@@ -660,6 +680,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     private void ClearParents()
     {
         Cancel(ref _parentRequest);
+        _parentRetry = null;
         Parents = null;
         ParentsError = null;
         ParentsLoading = false;

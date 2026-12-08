@@ -2213,8 +2213,12 @@ public sealed class FileMetadataReadTests
         state.CanonicalTagsError.Should().BeNull();
     }
 
-    [Fact]
-    public async Task File_parent_panel_requests_authorized_pages_and_distinguishes_unavailable_from_empty()
+    [Theory]
+    [InlineData(null, "目前無法取得檔案沿革", false)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "檔案沿革暫時無法讀取", true)]
+    [InlineData(HttpStatusCode.Forbidden, "檔案沿革讀取未完成", false)]
+    public async Task File_parent_panel_retries_only_the_failed_transient_page(
+        HttpStatusCode? status, string expectedError, bool retrySamePage)
     {
         var row = File();
         var parentIds = Enumerable.Range(0, 25).Select(_ => Guid.NewGuid()).ToArray();
@@ -2228,11 +2232,14 @@ public sealed class FileMetadataReadTests
             args[4].Should().Be(account);
             var offset = (int)args[3]!;
             offsets.Add(offset);
+            if (offsets.Count == 2 && status is not null)
+                throw new HttpRequestException("Synthetic lineage response.", null, status);
+
             return Task.FromResult<ManagedFileParentPage?>(offsets.Count switch
             {
-                1 => new(row.FileId, "P", 25, 0, true, parentIds),
-                2 => new(row.FileId, "other", 25, 25, false, [Guid.NewGuid()]),
-                _ => new(row.FileId, "P", 25, 0, false, [])
+                1 => new(row.FileId, "P", 25, offset, true, parentIds),
+                2 => new(row.FileId, "other", 25, offset, false, [Guid.NewGuid()]),
+                _ => new(row.FileId, "P", 25, offset, false, [])
             });
         });
         using var services = await CreatePageServicesAsync(api, authentication);
@@ -2245,15 +2252,50 @@ public sealed class FileMetadataReadTests
             renderer.Elements().Should().Contain(element => element.Tag == "code" && element.Text == parentIds[0].ToString("D"));
             await Click("下一頁沿革");
             renderer.Elements().Should().NotContain(element => element.Tag == "code" && element.Text == parentIds[0].ToString("D"));
-            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains("目前無法取得檔案沿革"));
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains(expectedError));
             await Click("讀取沿革");
             renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains("本頁沒有可讀取的來源檔案"));
-            offsets.Should().Equal(0, 25, 0);
+            offsets.Should().Equal(0, 25, retrySamePage ? 25 : 0);
         }
         finally { await renderer.DisposeRendererAsync(); }
 
         Task Click(string text) => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text),
             "onclick", new MouseEventArgs());
+    }
+
+    [Theory]
+    [InlineData("account")]
+    [InlineData("selection")]
+    public async Task File_parent_retry_never_reuses_an_offset_after_its_scope_changes(string change)
+    {
+        var file = File();
+        var authentication = new TestFileAuthenticationState();
+        var offsets = new List<int>();
+        var accounts = new List<DashboardExportAccount>();
+        var api = DisclosureApi(file, (_, args) =>
+        {
+            var offset = (int)args[3]!;
+            offsets.Add(offset);
+            accounts.Add((DashboardExportAccount)args[4]!);
+            return offsets.Count == 1
+                ? Task.FromException<ManagedFileParentPage?>(new HttpRequestException("Synthetic backlog.", null, HttpStatusCode.TooManyRequests))
+                : Task.FromResult<ManagedFileParentPage?>(new(file.FileId, "p", 25, offset, false, []));
+        });
+        using var state = new FileMetadataReadState(api);
+        await state.LoadAsync("p");
+        await state.ReadParentsAsync(authentication, 25);
+        state.ParentsError.Should().Contain("重試同一頁");
+
+        if (change == "account")
+            authentication.UserId = Guid.NewGuid();
+        else
+            await state.SelectAsync(state.Selected!);
+
+        await state.ReadParentsAsync(authentication);
+        offsets.Should().Equal(25, 0);
+        accounts.Distinct().Should().HaveCount(change == "account" ? 2 : 1);
+        state.Parents!.Offset.Should().Be(0);
+        state.ParentsError.Should().BeNull();
     }
 
     [Theory]
