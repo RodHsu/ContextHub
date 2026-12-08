@@ -188,6 +188,14 @@
             }
 
             var desiredState = IsDesiredState(skill, observedVersion);
+            var snapshotChanged = skill.MetadataVersion != Snapshot.MetadataVersion || skill.DefaultVersionId != Snapshot.DefaultVersionId ||
+                observedVersion.Status != Snapshot.Version.Status;
+            if (!desiredState && _postOutcome == PostOutcome.Accepted && !snapshotChanged)
+            {
+                SetUnconfirmedStatus();
+                return;
+            }
+
             if (!desiredState && Snapshot.TargetStatus is (SkillLifecycleStatus.Revoked or SkillLifecycleStatus.Archived) &&
                 Snapshot.DefaultVersionId == observedVersion.Id && observedVersion.Status == Snapshot.TargetStatus)
             {
@@ -201,9 +209,7 @@
                 _status = ConfirmedStatus(_postOutcome == PostOutcome.Accepted);
                 _finished = true;
             }
-            else if (_postOutcome is PostOutcome.Conflict or PostOutcome.Accepted ||
-                     skill.MetadataVersion != Snapshot.MetadataVersion || skill.DefaultVersionId != Snapshot.DefaultVersionId ||
-                     observedVersion.Status != Snapshot.Version.Status)
+            else if (_postOutcome is PostOutcome.Conflict or PostOutcome.Accepted || snapshotChanged)
             {
                 _status = $"正式讀回顯示版本 {observedVersion.Version} 目前為 {observedVersion.Status}。請核對目前狀態後重新準備操作。";
                 _finished = true;
