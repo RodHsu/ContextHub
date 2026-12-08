@@ -174,7 +174,7 @@
 @code {
     private readonly CancellationTokenSource _lifetime = new();
     private IReadOnlyList<ProjectInformationListItem> _projects = [];
-    private IReadOnlyDictionary<string, IReadOnlyList<string>> _childrenByProjectId = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyDictionary<string, IReadOnlyList<string>> _childrenByProjectId = new Dictionary<string, IReadOnlyList<string>>(ProjectContext.IdentityComparer);
     private DashboardProjectAccount? _identity;
     private string _query = string.Empty;
     private string? _selectedProjectId;
@@ -216,15 +216,15 @@
                 : ApiClient.GetProjectChildrenAsync(project.Information.ProjectId, account, token)));
             if (!await CanPublishAsync(identity)) return;
 
-            var projectIds = projects.Select(project => project.Information.ProjectId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var projectIds = projects.Select(project => project.Information.ProjectId).ToHashSet(ProjectContext.IdentityComparer);
             var children = hierarchyResults.ToDictionary(
                 hierarchy => hierarchy.ParentProjectId,
                 hierarchy => (IReadOnlyList<string>)hierarchy.ChildProjectIds
                     .Where(projectIds.Contains)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Distinct(ProjectContext.IdentityComparer)
                     .OrderBy(childProjectId => childProjectId, StringComparer.OrdinalIgnoreCase)
                     .ToArray(),
-                StringComparer.OrdinalIgnoreCase);
+                ProjectContext.IdentityComparer);
             _projects = projects;
             _childrenByProjectId = children;
             _selectedProjectId = ResolveSelectedProjectId();
@@ -286,7 +286,7 @@
     private void ClearProjects()
     {
         _projects = [];
-        _childrenByProjectId = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        _childrenByProjectId = new Dictionary<string, IReadOnlyList<string>>(ProjectContext.IdentityComparer);
         _selectedProjectId = null;
     }
 
@@ -315,9 +315,7 @@
     }
 
     private ProjectInformationResult? SelectedProject
-        => _projects
-            .Select(project => project.Information)
-            .FirstOrDefault(project => string.Equals(project.ProjectId, _selectedProjectId, StringComparison.OrdinalIgnoreCase));
+        => _selectedProjectId is { } projectId ? FindProject(projectId) : null;
 
     private IReadOnlyList<ProjectInformationResult> SelectedChildren
         => SelectedProject is null
@@ -329,7 +327,7 @@
                 .ToArray();
 
     private int SelectedItemCount
-        => _projects.FirstOrDefault(project => string.Equals(project.Information.ProjectId, SelectedProject?.ProjectId, StringComparison.OrdinalIgnoreCase))?.ItemCount ?? 0;
+        => _projects.FirstOrDefault(project => ProjectContext.Matches(project.Information.ProjectId, _selectedProjectId))?.ItemCount ?? 0;
 
     private int RootCount => RootProjectIds.Count;
 
@@ -347,7 +345,7 @@
         {
             var childIds = _childrenByProjectId.Values
                 .SelectMany(children => children)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                .ToHashSet(ProjectContext.IdentityComparer);
             return _projects
                 .Select(project => project.Information.ProjectId)
                 .Where(projectId => !childIds.Contains(projectId))
@@ -359,7 +357,7 @@
     private IReadOnlyList<ProjectTreeRow> BuildRows()
     {
         var rows = new List<ProjectTreeRow>();
-        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visited = new HashSet<string>(ProjectContext.IdentityComparer);
         foreach (var rootProjectId in RootProjectIds)
         {
             AppendRows(rootProjectId, 0, rows, visited);
@@ -396,13 +394,13 @@
     private ProjectInformationResult? FindProject(string projectId)
         => _projects
             .Select(project => project.Information)
-            .FirstOrDefault(project => string.Equals(project.ProjectId, projectId, StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(project => ProjectContext.Matches(project.ProjectId, projectId));
 
     private string ResolveSelectedProjectId()
     {
-        if (_selectedProjectId is not null && _projects.Any(project => string.Equals(project.Information.ProjectId, _selectedProjectId, StringComparison.OrdinalIgnoreCase)))
+        if (_selectedProjectId is { } selectedId && FindProject(selectedId) is { } project)
         {
-            return _selectedProjectId;
+            return project.ProjectId;
         }
 
         return RootProjectIds.FirstOrDefault() ?? _projects.FirstOrDefault()?.Information.ProjectId ?? string.Empty;
@@ -425,7 +423,7 @@
         => project.IsArchived ? "project-tree-status is-archived" : project.IsHidden ? "project-tree-status is-hidden" : "project-tree-status";
 
     private string TreeRowClass(ProjectTreeRow row)
-        => string.Equals(SelectedProject?.ProjectId, row.Project.ProjectId, StringComparison.OrdinalIgnoreCase)
+        => ProjectContext.Matches(_selectedProjectId, row.Project.ProjectId)
             ? "project-tree-row is-selected"
             : "project-tree-row";
 
