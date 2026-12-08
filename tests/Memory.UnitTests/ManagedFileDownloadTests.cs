@@ -119,20 +119,84 @@ public sealed class ManagedFileDownloadTests
     }
 
     [Theory]
-    [InlineData(false, false, false, false)]
-    [InlineData(true, false, false, true)]
-    [InlineData(false, true, false, true)]
-    [InlineData(false, true, true, false)]
-    [InlineData(true, false, true, true)]
-    public async Task Admin_service_and_unassigned_scope_preserve_existing_download_rules(bool admin, bool service, bool unassigned, bool allowed)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public async Task Assigned_downloads_preserve_existing_authority(bool admin, bool service, bool allowed)
     {
         var setup = new Fixture();
         setup.Actor.Current = setup.Actor.Current with { Role = admin ? TenantUserRole.Admin : TenantUserRole.Member, IsServiceActor = service };
         setup.Asset.OwnerUserId = Guid.NewGuid();
         setup.Object.OwnerUserId = setup.Asset.OwnerUserId;
-        if (unassigned) { setup.Asset.ProjectId = null; setup.Asset.State = FileAssetState.Unassigned; }
         ((await setup.Create()) is not null).Should().Be(allowed);
         setup.Sessions.Count.Should().Be(allowed ? 1 : 0);
+        if (allowed)
+        {
+            setup.Foundation.Requests.Should().ContainSingle().Which.Item2.Should().Be("download");
+            setup.Foundation.DeniedRights.Add("download");
+            (await setup.Create()).Should().BeNull();
+            setup.Sessions.Should().ContainSingle();
+        }
+    }
+
+    [Theory]
+    [InlineData(TenantUserRole.Member, false, false, "another")]
+    [InlineData(TenantUserRole.Admin, false, false, "another")]
+    [InlineData(TenantUserRole.Owner, false, false, "another")]
+    [InlineData(TenantUserRole.Member, false, true, "another")]
+    [InlineData(TenantUserRole.Member, true, false, "another")]
+    [InlineData(TenantUserRole.Admin, false, false, "missing")]
+    [InlineData(TenantUserRole.Admin, false, false, "empty")]
+    public async Task Unassigned_content_without_a_matching_uploader_is_unavailable(
+        TenantUserRole role, bool service, bool securityScope, string uploader)
+    {
+        var setup = new Fixture();
+        setup.Asset.ProjectId = null;
+        setup.Asset.State = FileAssetState.Unassigned;
+        setup.Asset.OwnerUserId = uploader switch { "missing" => null, "empty" => Guid.Empty, _ => Guid.NewGuid() };
+        setup.Object.OwnerUserId = setup.Asset.OwnerUserId;
+        setup.Actor.Current = setup.Actor.Current with
+        {
+            Role = role,
+            IsServiceActor = service,
+            UserId = uploader == "empty" ? Guid.Empty : setup.Actor.Current.UserId,
+            Scopes = securityScope ? [SecurityScopes.MemoryRead, SecurityScopes.SecurityManage] : [SecurityScopes.MemoryRead]
+        };
+
+        (await setup.Create()).Should().BeNull();
+        (await setup.Disclosure.ReadContentMetadataAsync("ContextHub", setup.Asset.Id, setup.Version.Id, "synthetic-review", default))
+            .Should().BeNull();
+        setup.Foundation.Requests.Should().BeEmpty();
+        setup.Sessions.Should().BeEmpty();
+        setup.Events.Should().BeEmpty();
+        setup.Proxy.Saves.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Range_read_rechecks_uploader_authority_under_the_current_file_scope()
+    {
+        var setup = new Fixture();
+        setup.Actor.Current = setup.Actor.Current with { Role = TenantUserRole.Admin };
+        setup.Asset.OwnerUserId = Guid.NewGuid();
+        setup.Object.OwnerUserId = setup.Asset.OwnerUserId;
+        var issued = await setup.Create();
+        issued.Should().NotBeNull();
+        var session = setup.Sessions.Single();
+        session.ManagedObject = setup.Object;
+        setup.Asset.ProjectId = null;
+        setup.Asset.State = FileAssetState.Unassigned;
+        setup.Version.NeedsRescan = true;
+        using var destination = new MemoryStream();
+
+        await FluentActions.Awaiting(() => setup.Transfers.CopyRangeAsync(new(issued!.SessionId, issued.Capability,
+            issued.Revision, "synthetic-range", 0, 1), destination, default)).Should().ThrowAsync<UnauthorizedAccessException>()
+            .WithMessage("Managed file download reference is invalid.");
+        destination.Length.Should().Be(0);
+        session.UsedBytes.Should().Be(0);
+        session.Revision.Should().Be(issued!.Revision);
+        session.Operations.Should().ContainSingle();
+        setup.Events.Should().BeEmpty();
+        setup.Proxy.Saves.Should().Be(1);
     }
 
     [Theory]
@@ -153,7 +217,10 @@ public sealed class ManagedFileDownloadTests
         var setup = new Fixture();
         setup.Asset.ProjectId = null;
         setup.Asset.State = FileAssetState.Unassigned;
+        setup.Version.ContentSha256 = new string('c', 64);
         (await setup.Create()).Should().NotBeNull();
+        var metadata = await setup.Disclosure.ReadContentMetadataAsync("ContextHub", setup.Asset.Id, setup.Version.Id, "synthetic-review", default);
+        metadata.Should().Be(new ManagedFileContentMetadata(setup.Asset.Id, setup.Version.Id, 100, new string('c', 64)));
         setup.Foundation.Requests.Should().BeEmpty();
         var foreign = new Fixture();
         foreign.Actor.Current = foreign.Actor.Current with { IsServiceActor = true, Role = TenantUserRole.Admin, TenantId = Guid.NewGuid() };
@@ -352,6 +419,7 @@ public sealed class ManagedFileDownloadTests
         public List<ManagedTransferSession> Sessions { get; } = [];
         public Foundation Foundation { get; } = new();
         public DbProxy Proxy { get; }
+        public ManagedTransferService Transfers { get; }
         public ManagedFileDownloadService Service { get; }
         public ManagedFileDisclosureService Disclosure { get; }
         public List<FileAccessEvent> Events { get; } = [];
@@ -405,8 +473,8 @@ public sealed class ManagedFileDownloadTests
             Proxy.Sets["get_ManagedObjectReclaimClaims"] = new TestSet<ManagedObjectReclaimClaim>(Claims);
             Proxy.Sets["get_ManagedTransferSessions"] = new TestSet<ManagedTransferSession>(Sessions);
             Proxy.Sets["get_FileAccessEvents"] = new TestSet<FileAccessEvent>(Events);
-            var transfers = new ManagedTransferService(db, Actor, new Clock(), new NoContentStore(), new NoKeys(), Foundation, Options.Create(new ManagedTransferOptions()));
-            Service = new(db, Actor, transfers);
+            Transfers = new ManagedTransferService(db, Actor, new Clock(), new NoContentStore(), new NoKeys(), Foundation, Options.Create(new ManagedTransferOptions()));
+            Service = new(db, Actor, Transfers);
             Disclosure = new(db, Actor, Foundation, new ManagedFileReadService(db, Actor, Foundation));
         }
         public Task<LogicalFileDownloadSessionResult?> Create() => Service.CreateAsync(Asset.Id, Version.Id, Request, default);
@@ -421,10 +489,13 @@ public sealed class ManagedFileDownloadTests
         {
             if (Sets.TryGetValue(targetMethod!.Name, out var set)) { if (targetMethod.Name == "get_FileAccessEvents") AuditReads++; return set; }
             if (targetMethod.Name == "SaveChangesAsync") { ((CancellationToken)args![0]!).ThrowIfCancellationRequested(); Saves++; return Task.FromResult(1); }
-            if (targetMethod.Name == "AcquireSharedTransactionLockAsync") return Task.CompletedTask;
-            if (targetMethod.Name == "ExecuteInTransactionAsync" &&
-                args![0] is Func<CancellationToken, Task<ManagedTransferSessionResult>> mint)
-                return mint((CancellationToken)args[1]!);
+            if (targetMethod.Name is "AcquireTransactionLockAsync" or "AcquireSharedTransactionLockAsync") return Task.CompletedTask;
+            if (targetMethod.Name == "ExecuteInTransactionAsync")
+            {
+                var token = (CancellationToken)args![1]!;
+                if (args[0] is Func<CancellationToken, Task<ManagedTransferSessionResult>> mint) return mint(token);
+                if (args[0] is Func<CancellationToken, Task<long>> range) return range(token);
+            }
             throw new NotSupportedException(targetMethod.Name);
         }
     }

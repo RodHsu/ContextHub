@@ -58,6 +58,11 @@
             <AntiforgeryToken />
             <input type="hidden" name="ReturnUrl" value="@ReturnUrl" />
 
+            <label for="login-tenant-slug" class="login-field">
+                <span>租戶識別碼（選填）</span>
+                <input id="login-tenant-slug" name="TenantSlug" type="text" autocapitalize="none" spellcheck="false" />
+            </label>
+
             <label class="login-field">
                 <span>帳號</span>
                 <input name="Username" autocomplete="username" placeholder="admin" autofocus />

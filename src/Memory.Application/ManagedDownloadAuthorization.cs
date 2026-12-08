@@ -49,6 +49,11 @@ internal static class ManagedDownloadAuthorization
         {
             throw new UnauthorizedAccessException("Managed file download reference is invalid.");
         }
+        if (asset.ProjectId is null && (!actor.IsAuthenticated || !actor.HasUser ||
+            asset.OwnerUserId is not Guid uploaderId || uploaderId == Guid.Empty || uploaderId != actor.UserId))
+        {
+            throw new UnauthorizedAccessException("Managed file download reference is invalid.");
+        }
         if (linked.Lifecycle != FileVersionLifecycle.Ready || linked.NeedsRescan)
         {
             throw new UnauthorizedAccessException("Managed file download requires a successfully scanned ready version.");
@@ -60,10 +65,6 @@ internal static class ManagedDownloadAuthorization
             var principal = actor.UserId?.ToString("D") ?? actor.Username;
             var rights = await foundation.EvaluateAsync(fileProjectId, principal, ["download"], "File", linked.FileAssetId.ToString("D"), cancellationToken);
             if (!rights.Decisions.Single().Allowed) throw new UnauthorizedAccessException("Managed file effective rights deny download.");
-        }
-        else if (!actor.IsAdmin && asset.OwnerUserId != actor.UserId)
-        {
-            throw new UnauthorizedAccessException("Unassigned files are uploader/admin only.");
         }
         return managedObject;
     }
