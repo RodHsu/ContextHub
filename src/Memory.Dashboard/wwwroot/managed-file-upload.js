@@ -326,6 +326,9 @@ export function attach(form) {
             if (signal.aborted || !form.isConnected) return;
             if (error instanceof UploadHttpError && error.status === 409) {
                 display("檔案已傳送完畢。請選擇「繼續上傳」確認登錄結果。");
+            } else if (error instanceof UploadHttpError && error.status === 404) {
+                clearAttempt();
+                display("這筆上傳目前無法取消或恢復。遠端狀態未確認，可重新選檔開始另一筆上傳。");
             } else {
                 display("尚未確認是否已取消。請重試「取消上傳」。");
             }
