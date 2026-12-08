@@ -61,6 +61,35 @@ public sealed class EffectiveRightsReconciliationTests
     }
 
     [Fact]
+    public async Task Authority_stamp_keeps_cache_generations_distinct_and_retires_only_the_old_generation()
+    {
+        var cache = new EffectiveRightsEvaluator();
+        var previous = Request("Project-A") with { AuthorityStamp = "earlier-fixture" };
+        var current = previous with { AuthorityStamp = "current-fixture" };
+        var unaffected = Request("Project-B") with { AuthorityStamp = "unaffected-fixture" };
+        var oldResult = cache.Evaluate(previous);
+        var newResult = cache.Evaluate(current);
+        var unaffectedResult = cache.Evaluate(unaffected);
+
+        newResult.Should().BeEquivalentTo(oldResult);
+        newResult.Should().NotBeSameAs(oldResult);
+        cache.Evaluate(current).Should().BeSameAs(newResult);
+        var generations = new Dictionary<EffectiveRightsRevisionScope, EffectiveRightsAuthorityGeneration>
+        {
+            [Scope(current)] = new(current.Revisions, current.AuthorityStamp),
+            [Scope(unaffected)] = new(unaffected.Revisions, unaffected.AuthorityStamp)
+        };
+
+        (await cache.ReconcileAuthorityCacheBatchAsync((_, _) =>
+            Task.FromResult<IReadOnlyDictionary<EffectiveRightsRevisionScope, EffectiveRightsAuthorityGeneration>>(generations), default))
+            .Should().Be(1);
+
+        cache.Evaluate(previous).Should().NotBeSameAs(oldResult);
+        cache.Evaluate(current).Should().BeSameAs(newResult);
+        cache.Evaluate(unaffected).Should().BeSameAs(unaffectedResult);
+    }
+
+    [Fact]
     public async Task Revision_read_cannot_remove_a_newer_result_or_a_replacement_at_the_same_key()
     {
         var cache = new EffectiveRightsEvaluator();

@@ -166,7 +166,8 @@ public sealed class PlatformFoundationStore(
         return evaluator.Evaluate(new EffectiveRightsRequest(
             project, principalId, rights, authority.Edges, authority.Rules, authority.Revisions, resourceType, resourceId)
         {
-            AuthorityScope = authorityScope
+            AuthorityScope = authorityScope,
+            AuthorityStamp = authority.AuthorityStamp
         });
     }
 
@@ -512,7 +513,10 @@ public sealed record SecurityRevisionVector(long Topology, long Policy, long Gra
 public sealed record EffectiveRightsAuthoritySnapshot(
     IReadOnlyList<AuthorizationTopologyEdge> Edges,
     IReadOnlyList<AuthorizationRule> Rules,
-    SecurityRevisionVector Revisions);
+    SecurityRevisionVector Revisions)
+{
+    internal string? AuthorityStamp { get; init; }
+}
 
 internal readonly record struct EffectiveRightsAuthorityScope(Guid? TenantId, Guid? OwnerUserId)
 {
@@ -531,6 +535,7 @@ public sealed record EffectiveRightsRequest(
     string? ResourceId = null)
 {
     internal EffectiveRightsAuthorityScope AuthorityScope { get; init; }
+    internal string? AuthorityStamp { get; init; }
 }
 
 public sealed record EffectiveRightDecision(
@@ -555,6 +560,8 @@ public interface IEffectiveRightsEvaluator
 
 public readonly record struct EffectiveRightsRevisionScope(string ProjectKey, Guid? TenantId, Guid? OwnerUserId);
 
+internal readonly record struct EffectiveRightsAuthorityGeneration(SecurityRevisionVector Revisions, string? AuthorityStamp);
+
 public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
 {
     private const int ReconciliationBatchSize = 64;
@@ -570,7 +577,7 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
             request.AuthorityScope.TenantId, request.AuthorityScope.OwnerUserId);
         var rights = NormalizeRights(request.Rights);
         var key = new CacheKey(scope, projectId, request.PrincipalId.Trim(), request.ResourceType, request.ResourceId,
-            request.Revisions, BuildRightsKey(rights));
+            request.Revisions, request.AuthorityStamp, BuildRightsKey(rights));
         if (cache.TryGetValue(key, out var hit))
             return hit.Result;
 
@@ -612,9 +619,17 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
         }
     }
 
-    public async Task<int> ReconcileCacheBatchAsync(
+    public Task<int> ReconcileCacheBatchAsync(
         Func<IReadOnlyList<EffectiveRightsRevisionScope>, CancellationToken,
             Task<IReadOnlyDictionary<EffectiveRightsRevisionScope, SecurityRevisionVector>>> readRevisions,
+        CancellationToken cancellationToken)
+        => ReconcileAuthorityCacheBatchAsync(async (scopes, token) =>
+            (await readRevisions(scopes, token)).ToDictionary(pair => pair.Key,
+                pair => new EffectiveRightsAuthorityGeneration(pair.Value, null)), cancellationToken);
+
+    internal async Task<int> ReconcileAuthorityCacheBatchAsync(
+        Func<IReadOnlyList<EffectiveRightsRevisionScope>, CancellationToken,
+            Task<IReadOnlyDictionary<EffectiveRightsRevisionScope, EffectiveRightsAuthorityGeneration>>> readGenerations,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -637,7 +652,7 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
             return 0;
 
         var scopes = batch.Select(entry => entry.Node.Value.Scope).Distinct().ToArray();
-        var revisions = await readRevisions(scopes, cancellationToken);
+        var generations = await readGenerations(scopes, cancellationToken);
         lock (cacheLock)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -645,7 +660,10 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
             foreach (var entry in batch)
             {
                 var key = entry.Node.Value;
-                if (revisions.TryGetValue(key.Scope, out var revision) && entry.Result.Revisions != revision &&
+                if (generations.TryGetValue(key.Scope, out var generation) &&
+                    (key.Revisions != generation.Revisions ||
+                        (key.AuthorityStamp is not null && generation.AuthorityStamp is not null &&
+                            key.AuthorityStamp != generation.AuthorityStamp)) &&
                     cache.TryGetValue(key, out var current) && ReferenceEquals(current, entry))
                 {
                     Remove(key, entry);
@@ -665,7 +683,7 @@ public sealed class EffectiveRightsEvaluator : IEffectiveRightsEvaluator
 
     private readonly record struct CacheKey(
         EffectiveRightsRevisionScope Scope, string ProjectId, string PrincipalId, string? ResourceType,
-        string? ResourceId, SecurityRevisionVector Revisions, string Rights);
+        string? ResourceId, SecurityRevisionVector Revisions, string? AuthorityStamp, string Rights);
     private sealed record CacheEntry(EffectiveRightsResult Result, LinkedListNode<CacheKey> Node);
 
     private static EffectiveRightsResult EvaluateCore(EffectiveRightsRequest request, IReadOnlyList<string> rights)
