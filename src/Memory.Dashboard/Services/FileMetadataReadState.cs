@@ -281,12 +281,12 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         finally { if (IsCurrent()) AuditLoading = false; }
     }
 
-    private static bool IsTransientDisclosureFailure(Exception exception)
+    internal static bool IsTransientDisclosureFailure(Exception exception)
         => exception is OperationCanceledException ||
            exception is HttpRequestException http && (http.StatusCode is null or HttpStatusCode.RequestTimeout
                or HttpStatusCode.TooManyRequests || (int)http.StatusCode.Value is >= 500 and <= 599);
 
-    private static async Task<bool> IsDisclosureAccountCurrentAsync(AuthenticationStateProvider authentication, DashboardExportAccount account)
+    internal static async Task<bool> IsDisclosureAccountCurrentAsync(AuthenticationStateProvider authentication, DashboardExportAccount account)
     {
         try { return await DashboardExportAccount.RequireAsync(authentication) == account; }
         catch (Exception) { return false; }
