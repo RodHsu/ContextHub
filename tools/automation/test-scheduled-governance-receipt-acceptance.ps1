@@ -819,12 +819,14 @@ finally {
     $fixture = (Get-ReceiptFixture).Receipt
     $fixture | Add-Member NoteProperty hostDispatchCompletedStatus "Unproven"
     $exactRow = @{
-        receiptId = $fixture.receiptId
+        receiptId = $fixture.receiptId.ToUpperInvariant()
         governanceRunId = $runId
         countedTowardGate = $false
         provenanceTrusted = $false
         platformSignedNaturalOriginAttested = $false
         naturalOriginStatus = "Unattested"
+        dispatchProvenance = "Unproven"
+        exclusionReason = "dispatch-provenance-unproven-excluded"
     }
     $otherRow = $exactRow.Clone()
     $otherRow.governanceRunId = "another-run"
@@ -853,12 +855,26 @@ finally {
     if ($observed.status -cne "receipt-read" -or $observed.exitCode -ne 0 -or
         $observed.receipt.receiptId -cne $fixture.receiptId -or $observed.receipt.hostDispatchCompletedStatus -cne "Unproven" -or
         $observed.receipt.reliability.historyRows -ne 2 -or $observed.receipt.reliability.reportedGatePassed -ne $false -or
+        $observed.receipt.reliability.receiptCorrelation -cne "Matched" -or
+        $observed.receipt.reliability.matchingReceipt.dispatchProvenance -cne "Unproven" -or
+        $observed.receipt.reliability.matchingReceipt.exclusionReason -cne "dispatch-provenance-unproven-excluded" -or
         $observed.receipt.reliability.matchingReceipt.countedTowardGate -ne $false) {
         throw "Existing receipt readback did not preserve the exact receipt's evidence."
     }
+    $duplicateRow = $exactRow.Clone()
+    $duplicateRow.receiptId = ([Guid]$fixture.receiptId).ToString("B")
+    $duplicateRow.countedTowardGate = $true
+    $fixture.reliability.runs = @([pscustomobject]$exactRow, [pscustomobject]$duplicateRow)
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
+    if ($observed.receipt.reliability.receiptCorrelation -cne "Ambiguous" -or
+        $null -ne $observed.receipt.reliability.matchingReceipt) {
+        throw "Duplicate candidate records were not identified as ambiguous."
+    }
+
     $fixture.reliability.runs = @([pscustomobject]$otherRow)
     $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
-    if ($null -ne $observed.receipt.reliability.matchingReceipt) {
+    if ($observed.receipt.reliability.receiptCorrelation -cne "NotFound" -or
+        $null -ne $observed.receipt.reliability.matchingReceipt) {
         throw "An unrelated run was treated as evidence for the requested receipt."
     }
 
@@ -869,7 +885,8 @@ finally {
     }
     $fixture.reliability.runs = $null
     $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
-    if ($null -ne $observed.receipt.reliability.historyRows) {
+    if ($observed.receipt.reliability.receiptCorrelation -cne "HistoryUnavailable" -or
+        $null -ne $observed.receipt.reliability.historyRows) {
         throw "Unavailable reliability history was represented as zero records."
     }
 
@@ -913,7 +930,7 @@ finally {
         $fixture.($case.field) = $original
         if (-not $rejected) { throw "Existing receipt accepted invalid field '$($case.field)'." }
     }
-    if ($calls.Count -ne 10) { throw "Existing receipt readback must make exactly one tool call per attempt." }
+    if ($calls.Count -ne 11) { throw "Existing receipt readback must make exactly one tool call per attempt." }
 }
 
 [ordered]@{
