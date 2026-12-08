@@ -546,6 +546,59 @@ public sealed class SecretMetadataReadTests
         }
     }
 
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("duplicate")]
+    [InlineData("unexpected")]
+    [InlineData("complete")]
+    public async Task Only_a_complete_set_of_secret_rights_can_load_assurance(string responseKind)
+    {
+        var authentication = new SecretDashboardAuthenticationFixture();
+        var principal = SecretDashboardAuthenticationFixture.TenantUser();
+        authentication.Set(principal);
+        var account = DashboardExportAccount.Require(principal);
+        var row = Row("p");
+        var rights = Rights("p", account);
+        var decisions = rights.Decisions;
+        rights = rights with
+        {
+            Decisions = responseKind switch
+            {
+                "missing" => decisions.Skip(1).ToArray(),
+                "duplicate" => [.. decisions.Skip(1), decisions[1] with { Right = decisions[1].Right.ToUpperInvariant() }],
+                "unexpected" => [.. decisions.Skip(1), decisions[0] with { Right = "file.metadata" }],
+                _ => decisions.Reverse().Select(decision => decision with { Right = decision.Right.ToUpperInvariant() }).ToArray()
+            }
+        };
+        var assuranceReads = 0;
+        var api = Api((method, _) =>
+        {
+            if (method == nameof(IContextHubApiClient.GetSecretsAsync))
+                return Task.FromResult<IReadOnlyList<SecretSummary>>([row]);
+            if (method == nameof(IContextHubApiClient.GetEffectiveRightsAsync))
+                return Task.FromResult(rights);
+
+            assuranceReads++;
+            return Task.FromResult(Requirement());
+        });
+        using var state = new SecretMetadataReadState(api, authentication);
+
+        await state.LoadAsync("p");
+
+        var complete = responseKind == "complete";
+        state.Selected.Should().Be(row);
+        state.Rights.Should().Be(complete ? rights : null);
+        assuranceReads.Should().Be(complete ? 2 : 0);
+        if (complete)
+            state.SelectionError.Should().BeNull();
+        else
+        {
+            state.SelectionError.Should().NotBeNull();
+            state.RevealRequirement.Should().BeNull();
+            state.RevokeRequirement.Should().BeNull();
+        }
+    }
+
     [Fact]
     public async Task Mounted_page_reloads_project_discovery_and_inventory_for_the_new_account()
     {
@@ -670,7 +723,9 @@ public sealed class SecretMetadataReadTests
     private static SecretSummary Row(string project, string name = "synthetic") => new(Guid.NewGuid(), project, name,
         SecretKind.ApiToken, SecretState.Active, 1, 2, DateTimeOffset.UnixEpoch);
     private static EffectiveRightsResult Rights(string project, DashboardExportAccount? account = null)
-        => new(project, account?.UserId.ToString("D") ?? "synthetic-reader", new(1, 1, 1, 1), []);
+        => new(project, account?.UserId.ToString("D") ?? "synthetic-reader", new(1, 1, 1, 1),
+            new[] { "secret.metadata", "secret.use", "secret.manage", "secret.rotate", "secret.revoke", "secret.reveal", "secret.export" }
+                .Select(right => new EffectiveRightDecision(right, false, "DefaultDeny", [], "Synthetic decision")).ToArray());
     private static StepUpAuthorizationResult Requirement(string tag = "synthetic-disabled") => new(StepUpRequirementOutcome.Disabled, AssuranceLevel.Aal2, tag);
     private static void Set(Secrets page, string name, object value)
         => typeof(Secrets).GetProperty(name, BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(page, value);
