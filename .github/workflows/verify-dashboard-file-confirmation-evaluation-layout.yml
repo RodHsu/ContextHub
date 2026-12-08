@@ -1,4 +1,4 @@
-name: Verify scoped Work Item search and paging
+name: Verify corrected Work Item search fixture
 on:
   push:
     branches: [dev-verify-work-item-search-pages]
@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ed67ad3b60ffcedf55c4f8f71892f275b740be5f
+          ref: de0059f2275f6ffa2276aaab0a828a335e263f01
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
@@ -19,61 +19,32 @@ jobs:
       - name: Confirm candidate source and runtime
         id: candidate
         run: |
-          test "$(git rev-parse HEAD)" = ed67ad3b60ffcedf55c4f8f71892f275b740be5f
-          test "$(git rev-parse 'HEAD^{tree}')" = 7928691160fbffc85cf44bebc4e32dcf3d65739c
+          test "$(git rev-parse HEAD)" = de0059f2275f6ffa2276aaab0a828a335e263f01
+          test "$(git rev-parse 'HEAD^{tree}')" = 2b3061d91d30256e307af4836b1ca518061f5fb8
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           docker info --format '{{.ServerVersion}}'
-          browser=$(command -v google-chrome)
-          "$browser" --version
-          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
       - name: Verify PostgreSQL search
         run: >-
           dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj --configuration Release -m:1
           --filter 'FullyQualifiedName~ProjectWorkItemSearchTests'
           --logger 'trx;LogFileName=postgres.trx' --results-directory test-results
-      - name: Verify Dashboard pages and Chromium
+      - name: Verify formatting of the changed fixture
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
-        run: >-
-          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release -m:1
-          --filter 'FullyQualifiedName~ProjectWorkItemEditorPageTests|FullyQualifiedName~WorkItemEditingClientTests|FullyQualifiedName~DashboardBrowserUiTests.Project_Work_Item|FullyQualifiedName~DashboardBrowserUiTests.Work_Items_Should_Keep_Filters'
-          --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
-      - name: Verify REST list contract
-        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
-        run: >-
-          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --configuration Release -m:1
-          --filter 'FullyQualifiedName~ProjectWorkItemReadEndpointTests'
-          --logger 'trx;LogFileName=api.trx' --results-directory test-results
-      - name: Verify existing published MCP schema
-        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
-        run: >-
-          dotnet test tests/Memory.McpProtocolTests/Memory.McpProtocolTests.csproj --configuration Release -m:1
-          --filter 'FullyQualifiedName~Raw_Http_Tools_List_And_Call_Should_Work_With_Modern_Stateless_Protocol|FullyQualifiedName~Streamable_http_work_item_definition_and_status_remain_independent'
-          --logger 'trx;LogFileName=mcp.trx' --results-directory test-results
-      - name: Verify solution formatting
-        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
-        run: dotnet format ContextHub.slnx --verify-no-changes
+        run: dotnet format ContextHub.slnx --verify-no-changes --include tests/Memory.IntegrationTests/ProjectWorkItemSearchTests.cs
       - name: Confirm tests executed without skips
         run: |
           python3 - <<'PYTHON'
           from xml.etree import ElementTree as ET
-          expected = {
-              'postgres': 'Literal_search_filters_title_description_and_tags',
-              'dashboard': 'Submitted_search_finds_work_outside_the_current_page',
-              'api': 'List_accepts_bounded_literal_search',
-              'mcp': 'Raw_Http_Tools_List_And_Call_Should_Work_With_Modern_Stateless_Protocol',
-          }
-          for report, required in expected.items():
-              rows = ET.parse(f'test-results/{report}.trx').findall('.//{*}UnitTestResult')
-              assert rows and all(row.get('outcome') == 'Passed' for row in rows), report
-              assert any(required in row.get('testName', '') for row in rows), required
-              print(f'{report}: {len(rows)} passed')
+          rows = ET.parse('test-results/postgres.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 1 and rows[0].get('outcome') == 'Passed'
+          assert 'Literal_search_filters_title_description_and_tags' in rows[0].get('testName', '')
           PYTHON
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: work-item-search-pages
+          name: work-item-search-postgres
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
