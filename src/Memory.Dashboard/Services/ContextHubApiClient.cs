@@ -1810,6 +1810,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ["definitionState"] = request.DefinitionState?.ToString(),
             ["limit"] = request.Limit.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["offset"] = request.Offset == 0 ? null : request.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["query"] = request.Query,
             ["includeArchived"] = request.IncludeArchived.ToString()
         }), cancellationToken);
 

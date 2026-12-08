@@ -38,7 +38,18 @@
     min-width: 0;
 }
 
-.project-work-items-filter-toolbar > input,
+.project-work-items-search {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.5rem;
+    grid-column: 1 / -1;
+}
+
+.project-work-items-search > label {
+    grid-column: 1 / -1;
+}
+
+.project-work-items-search > input,
 .project-work-items-filter-toolbar > select {
     width: 100%;
     min-width: 0;

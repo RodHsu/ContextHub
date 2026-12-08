@@ -23,13 +23,13 @@ public sealed class WorkItemEditingClientTests
         var handler = new Handler(_ => new(HttpStatusCode.OK) { Content = JsonContent.Create(new[] { Item() }) });
         var client = Client(handler);
         await client.GetProjectWorkItemsAsync(new("Team/ContextHub", Status: ProjectWorkItemStatus.InProgress,
-            Limit: 101, IncludeArchived: true, Offset: 100, DefinitionState: ProjectWorkItemDefinitionState.Draft), default);
+            Limit: 101, IncludeArchived: true, Offset: 100, DefinitionState: ProjectWorkItemDefinitionState.Draft) { Query = "tag_% & draft" }, default);
         handler.Path.Should().StartWith("/api/work-items?").And.Contain("projectId=Team%2FContextHub")
             .And.Contain("status=InProgress").And.Contain("definitionState=Draft").And.Contain("limit=101")
-            .And.Contain("offset=100").And.Contain("includeArchived=True");
+            .And.Contain("offset=100").And.Contain("query=tag_%25%20%26%20draft").And.Contain("includeArchived=True");
 
         await client.GetProjectWorkItemsAsync(new("Team/ContextHub", Limit: 101), default);
-        handler.Path.Should().NotContain("offset=");
+        handler.Path.Should().NotContain("offset=").And.NotContain("query=");
     }
 
     [Theory]

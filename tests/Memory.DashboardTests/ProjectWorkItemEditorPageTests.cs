@@ -240,6 +240,61 @@ public sealed class ProjectWorkItemEditorPageTests
     }
 
     [Fact]
+    public async Task Submitted_search_finds_work_outside_the_current_page_and_ignores_a_late_search_response()
+    {
+        var api = new Api();
+        var hit = api.First with { Id = Guid.NewGuid(), Title = "Archived project research" };
+        var oldHit = api.First with { Id = Guid.NewGuid(), Title = "Older search response" };
+        var rows = Enumerable.Range(0, 100).Select(index => api.First with { Id = Guid.NewGuid(), Title = $"Work item {index}" })
+            .Prepend(api.First).Append(hit).ToArray();
+        var pending = new TaskCompletionSource<IReadOnlyList<ProjectWorkItemResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = new List<ProjectWorkItemListRequest>();
+        api.ReadList = (request, _) =>
+        {
+            if (request.ProjectId != api.First.ProjectId) return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([]);
+            requests.Add(request);
+            if (request.Query == "older") return pending.Task;
+            var matching = request.Query == "research" ? [hit] : rows;
+            return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>(matching.Skip(request.Offset).Take(request.Limit).ToArray());
+        };
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        await renderer.ChangeAsync("work-items-project", api.First.ProjectId);
+        await renderer.ChangeAsync("editor-title", "original draft");
+        await renderer.ClickAsync("work-items-next");
+        requests.Clear();
+
+        await EnterAsync("older");
+        requests.Should().BeEmpty();
+        var previousSearch = SubmitAsync();
+        try
+        {
+            await renderer.FlushAsync();
+            await EnterAsync("  research  ");
+            await SubmitAsync();
+            previousSearch.IsCompleted.Should().BeFalse();
+        }
+        finally
+        {
+            pending.TrySetResult([oldHit]);
+            await previousSearch;
+        }
+
+        renderer.Find($"work-item-select-{hit.Id:N}").Text.Should().Contain(hit.Title);
+        renderer.Elements().Should().NotContain(element => Equals(element.Attribute("data-testid"), $"work-item-select-{oldHit.Id:N}"));
+        renderer.Find("editor-title").Attribute("value").Should().Be("original draft");
+        renderer.Find("editor-original-revision").Text.Should().Contain("7");
+        requests.Should().Equal(new ProjectWorkItemListRequest(api.First.ProjectId, Limit: 101) { Query = "older" },
+            new ProjectWorkItemListRequest(api.First.ProjectId, Limit: 101) { Query = "research" });
+
+        Task EnterAsync(string text) => renderer.DispatchAsync(renderer.Elements().Single(element =>
+            Equals(element.Attribute("id"), "work-items-search-input")), "oninput", new ChangeEventArgs { Value = text });
+        Task SubmitAsync() => renderer.DispatchAsync(renderer.Elements().Single(element =>
+            element.Tag == "form" && Equals(element.Attribute("role"), "search")), "onsubmit", EventArgs.Empty);
+    }
+
+    [Fact]
     public async Task A_late_maturity_filter_reply_cannot_replace_new_results_or_clear_the_same_project_draft()
     {
         var api = new Api();

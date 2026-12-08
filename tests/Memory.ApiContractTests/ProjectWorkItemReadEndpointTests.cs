@@ -39,6 +39,24 @@ public sealed class ProjectWorkItemReadEndpointTests
     }
 
     [Fact]
+    public async Task List_accepts_bounded_literal_search_and_preserves_scope_and_paging()
+    {
+        var service = new Reads();
+        await using var app = await Host(service);
+        using var client = app.GetTestClient();
+        using var response = await client.GetAsync("/api/work-items?projectId=ContextHub&offset=100&limit=25&status=InProgress&definitionState=Draft&query=%20tag_%25%5C%20");
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        service.ListRequest.Should().Be(new ProjectWorkItemListRequest("ContextHub", ProjectWorkItemStatus.InProgress, 25,
+            Offset: 100, DefinitionState: ProjectWorkItemDefinitionState.Draft) { Query = "tag_%\\" });
+        using var blank = await client.GetAsync("/api/work-items?projectId=ContextHub&query=%20");
+        blank.StatusCode.Should().Be(HttpStatusCode.OK);
+        service.ListRequest.Should().Be(new ProjectWorkItemListRequest("ContextHub"));
+        using var tooLong = await client.GetAsync($"/api/work-items?projectId=ContextHub&query={new string('x', ProjectWorkItemListRequest.MaxQueryLength + 1)}");
+        tooLong.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        service.ListRequest.Should().Be(new ProjectWorkItemListRequest("ContextHub"));
+    }
+
+    [Fact]
     public async Task Detail_returns_resource_or_404_and_binds_archive_option()
     {
         var service = new Reads();

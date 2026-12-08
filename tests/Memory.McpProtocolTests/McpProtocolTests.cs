@@ -978,7 +978,7 @@ public sealed class McpProtocolTests(ContainerTestEnvironment environment) : ICl
         workItemUpdateTool.GetProperty("inputSchema").GetProperty("properties").GetProperty("request")
             .GetProperty("properties").EnumerateObject().Select(x => x.Name).Should().Contain("definitionState");
         workItemListTool.GetProperty("inputSchema").GetProperty("properties").GetProperty("request")
-            .GetProperty("properties").EnumerateObject().Select(x => x.Name).Should().Contain("definitionState");
+            .GetProperty("properties").EnumerateObject().Select(x => x.Name).Should().Contain("definitionState").And.NotContain("query");
         workItemCreateTool.GetProperty("outputSchema").GetProperty("properties").EnumerateObject()
             .Select(x => x.Name).Should().Contain("definitionState");
         bootstrapResult.TryGetProperty("structuredContent", out var bootstrapStructuredContent).Should().BeTrue();

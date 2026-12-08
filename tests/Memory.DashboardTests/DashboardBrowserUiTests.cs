@@ -1348,10 +1348,12 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
             {
                 layout[2].Should().BeLessThanOrEqualTo(layout[3] + 1, "list and detail must flow vertically on narrow screens");
             }
-            var search = page.GetByRole(AriaRole.Textbox, new() { Name = "搜尋本頁待辦" });
+            var search = page.GetByRole(AriaRole.Searchbox, new() { Name = "搜尋待辦" });
             await search.FillAsync("no-matching-work-item");
+            await search.PressAsync("Enter");
             await page.Locator(".project-work-items-list-panel .empty-inline").WaitForAsync();
             await search.FillAsync("");
+            await page.GetByRole(AriaRole.Button, new() { Name = "搜尋", Exact = true }).ClickAsync();
             await page.Locator(".project-work-item-list-item").First.WaitForAsync();
             await CaptureScreenshotAsync(page, "work-items-layout", DashboardUiProfile.Dense, viewport, DashboardTheme.Dark);
         }

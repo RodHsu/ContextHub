@@ -2500,7 +2500,13 @@ public sealed record ProjectWorkItemGovernanceExclusionResult(string GovernanceR
 {
     public bool IsActive => RevokedAt is null;
 }
-public sealed record ProjectWorkItemListRequest(string ProjectId, ProjectWorkItemStatus? Status = null, int Limit = 100, bool IncludeArchived = false, int Offset = 0, ProjectWorkItemDefinitionState? DefinitionState = null);
+public sealed record ProjectWorkItemListRequest(string ProjectId, ProjectWorkItemStatus? Status = null, int Limit = 100, bool IncludeArchived = false, int Offset = 0, ProjectWorkItemDefinitionState? DefinitionState = null)
+{
+    public const int MaxQueryLength = 200;
+
+    [JsonIgnore]
+    public string? Query { get; init; }
+}
 public sealed record ProjectWorkItemArchiveRequest(Guid WorkItemId, bool Archived = true, long? ExpectedRevision = null, string? RequestId = null);
 public sealed record ProjectWorkItemChecklistUpdateRequest(Guid WorkItemId, Guid ChecklistItemId, bool IsCompleted, long? ExpectedRevision = null, string? RequestId = null);
 public sealed record ProjectWorkItemChecklistItemResult(Guid Id, string Content, bool IsCompleted, int SortOrder);
