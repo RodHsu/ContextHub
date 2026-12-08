@@ -567,6 +567,7 @@ projectInformation.MapGet("/", async (bool? includeInactive, IProjectInformation
 projectInformation.MapGet("/{projectId}", async (string projectId, bool? includeWorkItemCounts, IProjectInformationService service,
     HttpContext context, CancellationToken cancellationToken) =>
 {
+    projectId = ProjectWorkspaceRouteId.Read(context, projectId);
     if (includeWorkItemCounts is true)
     {
         return await ReadProjectWorkItemCountsAsync(projectId, service, context, cancellationToken);
@@ -575,8 +576,10 @@ projectInformation.MapGet("/{projectId}", async (string projectId, bool? include
     var result = await service.GetAsync(projectId, cancellationToken);
     return result is null ? Results.NotFound() : Results.Ok(result);
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
-projectInformation.MapPut("/{projectId}", async (string projectId, ProjectInformationUpdateRequest request, IProjectInformationService service, CancellationToken cancellationToken) =>
+projectInformation.MapPut("/{projectId}", async (string projectId, ProjectInformationUpdateRequest request, IProjectInformationService service,
+    HttpContext context, CancellationToken cancellationToken) =>
 {
+    projectId = ProjectWorkspaceRouteId.Read(context, projectId);
     if (!ProjectContext.Matches(ProjectContext.Normalize(projectId), ProjectContext.Normalize(request.ProjectId)))
     {
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["projectId"] = ["Route and request ProjectId must match."] });
@@ -584,8 +587,10 @@ projectInformation.MapPut("/{projectId}", async (string projectId, ProjectInform
 
     return Results.Ok(await service.UpsertAsync(request, cancellationToken));
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
-projectInformation.MapPost("/{projectId}/lifecycle", async (string projectId, ProjectLifecycleUpdateRequest request, IProjectInformationService service, CancellationToken cancellationToken) =>
+projectInformation.MapPost("/{projectId}/lifecycle", async (string projectId, ProjectLifecycleUpdateRequest request, IProjectInformationService service,
+    HttpContext context, CancellationToken cancellationToken) =>
 {
+    projectId = ProjectWorkspaceRouteId.Read(context, projectId, beforeAction: true);
     if (!ProjectContext.Matches(ProjectContext.Normalize(projectId), ProjectContext.Normalize(request.ProjectId)))
     {
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["projectId"] = ["Route and request ProjectId must match."] });
@@ -1853,10 +1858,13 @@ projectHierarchy.MapGet("/{projectId}/effective-rights", async (
     var principalId = actor.UserId?.ToString("D") ?? actor.Username;
     return Results.Ok(await service.EvaluateAsync(projectId, principalId, requestedRights, resourceType, resourceId, cancellationToken));
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
-projectHierarchy.MapGet("/{parentProjectId}", async (string parentProjectId, IProjectDiscussionService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.GetChildrenAsync(parentProjectId, cancellationToken)));
-projectHierarchy.MapPut("/{parentProjectId}", async (string parentProjectId, ProjectHierarchySetChildrenBody body, IProjectDiscussionService service, CancellationToken cancellationToken) =>
+projectHierarchy.MapGet("/{parentProjectId}", async (string parentProjectId, IProjectDiscussionService service, HttpContext context,
+    CancellationToken cancellationToken)
+    => Results.Ok(await service.GetChildrenAsync(ProjectWorkspaceRouteId.Read(context, parentProjectId), cancellationToken)));
+projectHierarchy.MapPut("/{parentProjectId}", async (string parentProjectId, ProjectHierarchySetChildrenBody body, IProjectDiscussionService service,
+    HttpContext context, CancellationToken cancellationToken) =>
 {
+    parentProjectId = ProjectWorkspaceRouteId.Read(context, parentProjectId);
     try { return Results.Ok(await service.SetChildrenAsync(new ProjectHierarchySetChildrenRequest(parentProjectId, body.ChildProjectIds ?? []), cancellationToken)); }
     catch (InvalidOperationException ex) { return Results.ValidationProblem(new Dictionary<string, string[]> { ["projectHierarchy"] = [ex.Message] }); }
 });
