@@ -1,47 +1,77 @@
-name: Verify isolated tenant membership and discussion compatibility
+name: Accept the tenant and role isolation milestone in an isolated runner
 on:
   push:
-    branches: [dev-verify-phase1-tenant-role-341]
+    branches: [dev-verify-phase1-isolation-341]
 permissions:
   contents: read
 jobs:
-  verify:
+  acceptance:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 8e8283872e134359f10757356c00282872dee306
+          ref: f70d8ce63a9b68a5863cf54d9dbd6af03dc8cace
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Confirm exact source and isolated Docker environment
+      - name: Confirm exact candidate and isolated tools
         run: |
-          test "$(git rev-parse HEAD)" = 8e8283872e134359f10757356c00282872dee306
-          test "$(git rev-parse 'HEAD^{tree}')" = 6a47ba2340fd972e4991d27e003f544b4bafdf4a
+          test "$(git rev-parse HEAD)" = f70d8ce63a9b68a5863cf54d9dbd6af03dc8cace
+          test "$(git rev-parse 'HEAD^{tree}')" = 24c1d65cb6b54751d7a78914661115409d8ea844
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           docker info --format '{{.ServerVersion}}'
-      - name: Verify PostgreSQL and Redis compatibility
-        run: >-
-          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~Security_Endpoints_Should_Create_Tenant_User_Project_Grant_And_Token_Usage_Metadata|FullyQualifiedName~Discussion_Archive_Should_Default_Hide_Block_Mutations_And_Restore_Closed_Status'
-          --logger 'trx;LogFileName=isolated-postgres-api.trx' --results-directory test-results
-      - name: Require both Docker cases to pass
+          browser=$(command -v google-chrome)
+          "$browser" --version
+          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
+      - name: Build the solution and install the pinned test browsers
+        run: |
+          dotnet build ContextHub.slnx -m:1
+          pwsh ./tests/Memory.DashboardTests/bin/Debug/net10.0/playwright.ps1 install --with-deps chromium firefox
+      - name: Run the fixed candidate once
+        run: dotnet test ContextHub.slnx -m:1 --no-build --logger trx --results-directory test-results
+      - name: Confirm required tenant, role and data isolation cases
         run: |
           python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
           from xml.etree import ElementTree as ET
-          rows = ET.parse('test-results/isolated-postgres-api.trx').findall('.//{*}UnitTestResult')
-          assert len(rows) == 2 and all(row.get('outcome') == 'Passed' for row in rows)
-          for test in rows:
-              print(test.get('testName'))
+          roots = [ET.parse(report) for report in Path('test-results').glob('*.trx')]
+          suites = {Path(row.get('codeBase', '').replace(chr(92), '/')).name
+                    for root in roots for row in root.findall('.//{*}TestMethod')}
+          rows = [row for root in roots for row in root.findall('.//{*}UnitTestResult')]
+          expected = {'Memory.ApiContractTests.dll', 'Memory.ChatGptGatewayTests.dll', 'Memory.ComposeSmokeTests.dll',
+                      'Memory.DashboardTests.dll', 'Memory.IntegrationTests.dll', 'Memory.McpProtocolTests.dll',
+                      'Memory.UnitTests.dll'}
+          assert expected.issubset(suites), sorted(expected - suites)
+          required = ('TenantMembershipEndpointTests.', 'PlatformTenantCreationTests.',
+                      'PlatformSettingsIsolationTests.', 'DashboardTenantLoginTests.',
+                      'DashboardTenantInvitationEntryTests.', 'TenantMemberInvitationTests.',
+                      'ProjectInformationCatalogScopeTests.', 'ProjectWorkItemReadTests.',
+                      'ProjectDiscussionReadScopeTests.', 'ManagedFileDownloadTests.',
+                      'ManagedFileReadTests.', 'ManagedFileReadEndpointTests.',
+                      'ManagedFilesWave3WorkflowTests.', 'CacheReleaseMigrationTests.')
+          for scope in required:
+              matches = [row for row in rows if scope in row.get('testName', '')]
+              assert matches and all(row.get('outcome') == 'Passed' for row in matches), scope
+          allowed_skips = ('ComposeSmokeTests.', 'Multi_gib_upload_resumes_across_scopes_and_download_matches_full_digest',
+                           'MemoryEditRetainedAppCompatibilityTests.', 'MemoryManifestRollbackIntegrationTests.',
+                           'ProjectIdentityWorkerRollbackTests.', 'RetainedSkillTagAppTests.', 'SkillSandboxQueueTests.')
+          for row in rows:
+              outcome, name = row.get('outcome'), row.get('testName', '')
+              assert outcome == 'Passed' or (outcome in {'NotExecuted', 'Skipped'}
+                                             and any(token in name for token in allowed_skips)), (outcome, name)
+          print(Counter(row.get('outcome') for row in rows))
           PY
+      - name: Verify the full solution formatter
+        run: dotnet format ContextHub.slnx --no-restore --verify-no-changes
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: phase1-tenant-role-isolated-postgres
+          name: phase1-tenant-role-data-isolation
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
