@@ -79,6 +79,17 @@ public sealed class DashboardNavigationAuthorizationTests
         DashboardRouteAuthorization.CanAccess(member, "/account/authentication-admin").Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("/files?projectId=Team%2FOne", "/files?projectId=Team%2FOne")]
+    [InlineData("/project-information", "/project-information")]
+    [InlineData("/project-work-items", "/project-work-items")]
+    [InlineData("/discussions", "/discussions")]
+    [InlineData("/settings", "/memories")]
+    [InlineData("/account/logout", "/memories")]
+    [InlineData("//external.test/files", "/memories")]
+    public void Member_login_returns_only_to_visible_workspace_routes(string returnUrl, string expected)
+        => DashboardRouting.NormalizeMemberReturnUrl(returnUrl).Should().Be(expected);
+
     [Fact]
     public void Anonymous_identity_has_no_management_identity_or_administrative_route_access()
     {

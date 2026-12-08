@@ -502,8 +502,9 @@ async Task<string> CreateDashboardSessionAsync(
         ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(sessionTimeoutMinutes)
     });
 
-    var normalizedReturnUrl = DashboardRouting.NormalizeReturnUrl(returnUrl);
-    return IsDashboardAdmin(user.Role) ? normalizedReturnUrl : NormalizeUserReturnUrl(normalizedReturnUrl);
+    return DashboardRouteAuthorization.IsAdmin(principal)
+        ? DashboardRouting.NormalizeReturnUrl(returnUrl)
+        : DashboardRouting.NormalizeMemberReturnUrl(returnUrl);
 }
 
 async Task<IResult> SignInLegacyAdminAsync(HttpContext context, DashboardAuthenticationSettings settings, string? returnUrl)
@@ -609,14 +610,6 @@ async Task<TenantUser> EnsureDashboardAdminUserAsync(
     await dbContext.SaveChangesAsync(cancellationToken);
     return admin;
 }
-
-bool IsDashboardAdmin(TenantUserRole role)
-    => role is TenantUserRole.Owner or TenantUserRole.Admin;
-
-string NormalizeUserReturnUrl(string returnUrl)
-    => returnUrl is "/memories" or "/graph" or "/preferences" or "/account/tokens" or "/account/authentication"
-        ? returnUrl
-        : "/memories";
 
 static void AddTrustedForwarders(ForwardedHeadersOptions options, IConfiguration configuration)
 {
@@ -843,6 +836,13 @@ internal static class DashboardRouteAuthorization
 
 internal static class DashboardRouting
 {
+    public static string NormalizeMemberReturnUrl(string? returnUrl)
+    {
+        var normalized = NormalizeReturnUrl(returnUrl);
+        return DashboardNavigation.VisibleGroups(isAdmin: false).SelectMany(group => group.Items)
+            .Any(item => DashboardNavigation.IsCurrent(item, normalized)) ? normalized : "/memories";
+    }
+
     public static string NormalizeReturnUrl(string? returnUrl)
     {
         if (string.IsNullOrWhiteSpace(returnUrl))
