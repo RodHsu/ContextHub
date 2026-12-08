@@ -86,6 +86,30 @@ public sealed class TenantMembershipEndpointTests
     }
 
     [Fact]
+    public async Task Invitation_mode_blocks_direct_member_creation_and_keeps_bootstrap_initialization()
+    {
+        var fixture = new Fixture();
+        await using var app = await fixture.StartAsync(invitationsEnabled: true);
+        using var client = app.GetTestClient();
+        var member = new TenantUserCreateBody("invited-member", "Invited member");
+
+        using var delegated = await SendAsAsync(client, Members(fixture.OwnTenant.Id), fixture.Admin, HttpMethod.Post, member);
+        delegated.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        client.DefaultRequestHeaders.Authorization = new("Bearer", AdminToken);
+        using var direct = await client.PostAsJsonAsync(Members(fixture.OwnTenant.Id), member);
+        direct.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        fixture.Data.SaveCount.Should().Be(0);
+        fixture.Data.AuditEvents.Should().BeEmpty();
+
+        client.DefaultRequestHeaders.Authorization = new("Bearer", BootstrapToken);
+        using var initialization = await client.PostAsJsonAsync(Members(fixture.OwnTenant.Id),
+            new TenantUserCreateBody("bootstrap-owner", "Bootstrap owner", Role: TenantUserRole.Owner));
+        initialization.StatusCode.Should().Be(HttpStatusCode.OK);
+        fixture.Data.SaveCount.Should().Be(1);
+    }
+
+    [Fact]
     public async Task Same_tenant_admin_creates_and_edits_a_member_and_preserves_audit_and_cache_writes()
     {
         var fixture = new Fixture();
@@ -203,7 +227,7 @@ public sealed class TenantMembershipEndpointTests
             BootstrapOwner = User(ForeignTenant, TenantUserRole.Owner, "bootstrap");
         }
 
-        public async Task<WebApplication> StartAsync()
+        public async Task<WebApplication> StartAsync(bool invitationsEnabled = false)
         {
             var db = DispatchProxy.Create<IApplicationDbContext, TenantData>();
             Data = (TenantData)db;
@@ -215,6 +239,7 @@ public sealed class TenantMembershipEndpointTests
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseTestServer();
             builder.Configuration["ContextHub:Security:BootstrapToken"] = BootstrapToken;
+            builder.Configuration["ContextHub:Security:TenantInvitationsEnabled"] = invitationsEnabled.ToString();
             builder.Services.AddSingleton(db);
             builder.Services.AddSingleton<IRequestActorAccessor, RequestActorAccessor>();
             builder.Services.AddSingleton<IPasswordHasher<object>, PasswordHasher<object>>();

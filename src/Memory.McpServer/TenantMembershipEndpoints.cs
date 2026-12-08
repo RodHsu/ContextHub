@@ -49,6 +49,7 @@ internal static class TenantMembershipEndpoints
             IRequestActorAccessor actorAccessor,
             ITenantSecurityService service,
             IPasswordHasher<object> passwordHasher,
+            IConfiguration configuration,
             Guid tenantId,
             TenantUserCreateBody request,
             CancellationToken cancellationToken) =>
@@ -58,8 +59,11 @@ internal static class TenantMembershipEndpoints
                 return Results.Forbid();
 
             var tenantScope = GetTenantScope(context, actor);
-            if (tenantScope is Guid scope && scope != tenantId)
+            if (tenantScope is Guid scope &&
+                (scope != tenantId || configuration.GetValue<bool>("ContextHub:Security:TenantInvitationsEnabled")))
+            {
                 return Results.Forbid();
+            }
 
             try
             {
