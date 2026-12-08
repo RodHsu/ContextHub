@@ -122,7 +122,23 @@ public sealed class DashboardSkillPublicationAcceptanceTests(ContainerTestEnviro
             observationReadback.SignatureVerified).Should().Be((observed.ObservationId, current.Id, observation.SourceRef,
                 observation.ObservedRevision, observation.ObservedContentHash, SkillSourceDriftStatus.InSync, true, false));
         Func<Task> readOtherObservations = () => client.GetSkillSourceObservationsAsync(current.Id, otherAccount, ct);
-        await readOtherObservations.Should().ThrowAsync<HttpRequestException>();
+        (await readOtherObservations.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        using var scopedHttp = new HttpClient(new DashboardActAsHandler(new HttpContextAccessor())
+        {
+            InnerHandler = new SocketsHttpHandler { AllowAutoRedirect = false }
+        })
+        { BaseAddress = backendHttp.BaseAddress };
+        scopedHttp.DefaultRequestHeaders.Authorization = new("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+        foreach (var skillId in new[] { current.Id, Guid.NewGuid() })
+        {
+            using var unavailable = new HttpRequestMessage(HttpMethod.Get, $"/api/skills/{skillId:D}/source-observations");
+            unavailable.Options.Set(DashboardAccount.RequestOption, otherAccount);
+            using var response = await scopedHttp.SendAsync(unavailable, ct);
+            response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            (await response.Content.ReadAsStringAsync(ct)).Should().BeEmpty();
+        }
 
         var row = await db.SkillSourceObservations.AsNoTracking().SingleAsync(item => item.SkillId == current.Id, ct);
         (row.Id, row.TenantId, row.OwnerUserId).Should().Be((observed.ObservationId, tenant.Id, owner.Id));

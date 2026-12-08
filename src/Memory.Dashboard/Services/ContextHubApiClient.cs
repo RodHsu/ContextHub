@@ -1580,13 +1580,13 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         });
 
     public Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, CancellationToken cancellationToken)
-        => GetRequiredAsync<IReadOnlyList<SkillSourceObservationResult>>(SkillSourceObservationsUrl(skillId), cancellationToken);
+        => GetRequiredAsync<IReadOnlyList<SkillSourceObservationResult>>(SkillSourceObservationsUrl(skillId), cancellationToken, FailureStatus.Direct);
 
     public Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, DashboardExportAccount account,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(account);
-        return GetRequiredAsync<IReadOnlyList<SkillSourceObservationResult>>(SkillSourceObservationsUrl(skillId), cancellationToken, exportAccount: account);
+        return GetRequiredAsync<IReadOnlyList<SkillSourceObservationResult>>(SkillSourceObservationsUrl(skillId), cancellationToken, FailureStatus.Direct, account);
     }
 
     private static string SkillSourceObservationsUrl(Guid skillId) => $"/api/skills/{skillId:D}/source-observations";
