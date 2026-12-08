@@ -105,7 +105,17 @@
         try
         {
             var dashboard = await ApiClient.GetAgentExecutionDashboardAsync(projectId, CancellationToken.None);
-            if (revision == _viewRevision) _dashboard = dashboard;
+            if (revision != _viewRevision) return;
+
+            if (!ProjectContext.Matches(dashboard.ProjectId, projectId)
+                || dashboard.Recent.Any(item => !ProjectContext.Matches(item.ProjectId, projectId)))
+            {
+                _dashboard = null;
+                _error = "執行清單的專案與查詢不符。請重新整理。";
+                return;
+            }
+
+            _dashboard = dashboard;
         }
         catch (Exception exception)
         {
@@ -119,15 +129,37 @@
 
     private async Task LoadDetailAsync(Guid executionId)
     {
-        if (_loading || _loadingDetail || _dashboard?.Recent.Any(item => item.Id == executionId) != true) return;
+        if (_loading || _loadingDetail) return;
+
+        var selected = _dashboard?.Recent.FirstOrDefault(item => item.Id == executionId);
+        if (selected is null) return;
 
         var revision = _viewRevision;
         _loadingDetail = true;
+        _detail = null;
         _error = string.Empty;
         try
         {
             var detail = await ApiClient.GetAgentExecutionAsync(executionId, CancellationToken.None);
-            if (revision == _viewRevision) _detail = detail;
+            if (revision != _viewRevision) return;
+
+            if (detail is null)
+            {
+                _error = "目前無法讀取此執行紀錄。";
+                return;
+            }
+
+            if (detail.Id != selected.Id || detail.WorkItemId != selected.WorkItemId
+                || !ProjectContext.Matches(detail.ProjectId, selected.ProjectId)
+                || detail.Package is null || detail.Package.ExecutionId != selected.Id
+                || detail.Package.WorkItemId != selected.WorkItemId
+                || !ProjectContext.Matches(detail.Package.ProjectId, selected.ProjectId))
+            {
+                _error = "執行紀錄的識別與所選項目不符。請重新整理。";
+                return;
+            }
+
+            _detail = detail;
         }
         catch (Exception exception)
         {
