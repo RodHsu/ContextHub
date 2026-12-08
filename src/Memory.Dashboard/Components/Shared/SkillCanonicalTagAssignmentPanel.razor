@@ -86,8 +86,8 @@
 
         if (!keepNotice)
             _notice = string.Empty;
-        if (submittedSearch is not null)
-            _activeSearch = submittedSearch;
+        var search = submittedSearch ?? _activeSearch;
+        var previousPage = submittedSearch is null && !keepNotice ? _page : null;
         var token = _lifetime.Token;
         var account = _account;
         _loading = true;
@@ -96,12 +96,14 @@
         {
             await account.EnsureCurrentAsync(Authentication);
             if (_disposed || Account != account) return;
-            var page = await ApiClient.GetSkillCanonicalTagCandidatesAsync(SkillId, ProjectId, _activeSearch, offset, PageSize, account, token);
+            var page = await ApiClient.GetSkillCanonicalTagCandidatesAsync(SkillId, ProjectId, search, offset, PageSize, account, token);
             await account.EnsureCurrentAsync(Authentication);
             if (_disposed || Account != account) return;
 
             _page = page is { Items: not null } && page.SkillId == SkillId && page.Offset == offset &&
                 ProjectContext.Matches(page.ProjectId, ProjectId) ? page : null;
+            if (_page is not null)
+                _activeSearch = search;
             _candidateReadFailed = false;
             _wasAvailable |= _page is not null;
             if (_page is null && _wasAvailable && _notice.Length == 0)
@@ -124,15 +126,24 @@
                 catch (UnauthorizedAccessException) { }
             }
         }
-        catch (Exception)
+        catch (Exception error)
         {
-            if (!_disposed)
+            try
             {
-                _page = null;
-                _candidateReadFailed = true;
-                if (_notice.Length == 0)
-                    _notice = "目前無法讀取可綁定的標籤。";
+                await account.EnsureCurrentAsync(Authentication);
             }
+            catch (UnauthorizedAccessException)
+            {
+                ClearAccountState();
+                return;
+            }
+            if (_disposed || Account != account) return;
+
+            _page = ContextHubApiClient.GetInventoryHttpFailure(error)?.StatusCode is { } status &&
+                ContextHubApiClient.IsTransientStatusCode(status) ? previousPage : null;
+            _candidateReadFailed = true;
+            if (_notice.Length == 0)
+                _notice = "目前無法讀取可綁定的標籤。";
         }
         finally { _loading = false; }
     }
