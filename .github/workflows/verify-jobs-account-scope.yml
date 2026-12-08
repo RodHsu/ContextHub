@@ -1,0 +1,46 @@
+name: Verify signed-in Jobs account isolation
+on:
+  push:
+    branches: [dev-verify-jobs-account-scope]
+permissions:
+  contents: read
+jobs:
+  jobs-account-scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: aff3dec8ab698e1460330e9619205bf28a621264
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact candidate and Docker availability
+        run: |
+          test "$(git rev-parse HEAD)" = aff3dec8ab698e1460330e9619205bf28a621264
+          test "$(git rev-parse 'HEAD^{tree}')" = 77103a4bd9ae4d7f4fa99702cec59ed416f3c75f
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify signed-in jobs reads and reindex ownership
+        run: |
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1 \
+            --filter 'FullyQualifiedName~Signed_in_jobs_reads_and_reindex_keep_the_dashboard_account_and_role' \
+            --logger 'trx;LogFileName=jobs-signed-in-account.trx' --results-directory test-results
+      - name: Require the isolated acceptance case to execute
+        run: |
+          python3 - <<'PYTHON'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/jobs-signed-in-account.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 1 and rows[0].get('outcome') == 'Passed'
+          assert rows[0].get('testName').endswith('Signed_in_jobs_reads_and_reindex_keep_the_dashboard_account_and_role')
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: jobs-signed-in-account
+          path: test-results/jobs-signed-in-account.trx
+          if-no-files-found: error
+          retention-days: 3
