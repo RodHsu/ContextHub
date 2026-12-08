@@ -5,7 +5,7 @@
 
 <section class="panel" aria-label="Canonical tag 綁定">
     <div class="panel-title">Canonical tag 綁定</div>
-    <span role="status">@_operationNotice</span>
+    <span role="status">@(_failedRead is not null ? "標籤資料暫時無法讀取，請重試同一頁。" : _operationNotice)</span>
     @if (_loadingProjects)
     {
         <p role="status">正在讀取專案清單。</p>
@@ -57,12 +57,12 @@
             @if (page.Offset > 0 || page.HasMore)
             {
                 <nav class="file-pagination" aria-label="標籤綁定分頁">
-                    <button type="button" class="ghost-button" disabled="@(page.Offset == 0)" @onclick="() => ReadPageAsync(Math.Max(0, page.Offset - PageSize))">上頁標籤</button>
-                    <button type="button" class="ghost-button" disabled="@(!page.HasMore || page.Offset >= MaxOffset)" @onclick="() => ReadPageAsync(page.Offset + PageSize)">下頁標籤</button>
+                    <button type="button" class="ghost-button" disabled="@(page.Offset == 0)" @onclick="() => ReadPageAsync(Math.Max(0, page.Offset - PageSize), _history?.Offset ?? 0, preserveOnTransient: true)">上頁標籤</button>
+                    <button type="button" class="ghost-button" disabled="@(!page.HasMore || page.Offset >= MaxOffset)" @onclick="() => ReadPageAsync(page.Offset + PageSize, _history?.Offset ?? 0, preserveOnTransient: true)">下頁標籤</button>
                 </nav>
             }
         }
-        else if (_project.Length > 0)
+        else if (_project.Length > 0 && _failedRead is null)
         {
             <p role="status">目前無法取得此專案的標籤綁定。</p>
         }
@@ -84,10 +84,15 @@
             @if (history.Offset > 0 || history.HasMore)
             {
                 <nav class="file-pagination" aria-label="已移除標籤分頁">
-                    <button type="button" class="ghost-button" disabled="@(history.Offset == 0)" @onclick="() => ReadPageAsync(_offset, Math.Max(0, history.Offset - PageSize))">上頁</button>
-                    <button type="button" class="ghost-button" disabled="@(!history.HasMore || history.Offset >= MaxOffset)" @onclick="() => ReadPageAsync(_offset, history.Offset + PageSize)">下頁</button>
+                    <button type="button" class="ghost-button" disabled="@(history.Offset == 0)" @onclick="() => ReadPageAsync(_offset, Math.Max(0, history.Offset - PageSize), preserveOnTransient: true)">上頁</button>
+                    <button type="button" class="ghost-button" disabled="@(!history.HasMore || history.Offset >= MaxOffset)" @onclick="() => ReadPageAsync(_offset, history.Offset + PageSize, preserveOnTransient: true)">下頁</button>
                 </nav>
             }
+        }
+        @if (_failedRead is { } failed)
+        {
+            <button type="button" class="ghost-button"
+                    @onclick="() => ReadPageAsync(failed.Offset, failed.HistoryOffset, preserveOnTransient: true)">重試讀取標籤</button>
         }
         @if (_pendingOperation is not null)
         {
@@ -116,6 +121,7 @@
     private RestorableSkillCanonicalTags? _history;
     private SkillCanonicalTagBindingRequest? _pendingOperation;
     private string _operationNotice = string.Empty;
+    private (int Offset, int HistoryOffset)? _failedRead;
     private string _project = string.Empty;
     private Guid _appliedSkillId;
     private long _appliedRefreshGeneration;
@@ -125,7 +131,7 @@
     private bool _disposed;
 
     private bool CanChangeBinding => !_disposed && _account is not null && !_loadingPage && _history is not null &&
-        _pendingOperation is null && _operation is null;
+        _pendingOperation is null && _operation is null && _failedRead is null;
 
     protected override async Task OnInitializedAsync()
     {
@@ -181,6 +187,7 @@
         _history = null;
         _loadingProjects = false;
         _loadingPage = false;
+        _failedRead = null;
         _operationNotice = "登入身分已變更，請重新開啟技能詳情。";
     }
 
@@ -208,12 +215,15 @@
         return ReadPageAsync(0);
     }
 
-    private async Task ReadPageAsync(int offset, int historyOffset = 0)
+    private async Task ReadPageAsync(int offset, int historyOffset = 0, bool preserveOnTransient = false)
     {
         CancelRequest();
+        var previousPage = preserveOnTransient ? _page : null;
+        var previousHistory = preserveOnTransient ? _history : null;
         _offset = offset;
         _page = null;
         _history = null;
+        _failedRead = null;
         _loadingPage = false;
         if (_disposed || _account is not { } account || _project.Length == 0 ||
             offset is < 0 or > MaxOffset || historyOffset is < 0 or > MaxOffset) return;
@@ -227,23 +237,23 @@
         {
             await account.EnsureCurrentAsync(Authentication);
             if (!IsCurrent(request, skill, project, offset)) return;
-            var historyRead = ReadHistoryAsync(skill, project, historyOffset, account, token);
-            var pageRead = ApiClient.GetSkillCanonicalTagsAsync(skill, project, offset, PageSize, account, token);
+            var pageRead = ReadTagPageAsync(ApiClient.GetSkillCanonicalTagsAsync(skill, project, offset, PageSize, account, token), token);
+            var historyRead = ReadTagPageAsync(ApiClient.GetRestorableSkillCanonicalTagsAsync(skill, project, historyOffset, PageSize, account, token), token);
             await Task.WhenAll(pageRead, historyRead);
             await account.EnsureCurrentAsync(Authentication);
-            var page = await pageRead;
-            if (IsCurrent(request, skill, project, offset) &&
-                page is { Items: not null } && page.SkillId == skill && page.Offset == offset &&
-                ProjectContext.Matches(page.ProjectId, project))
+            if (!IsCurrent(request, skill, project, offset)) return;
+
+            var (page, retryPage) = await pageRead;
+            var (history, retryHistory) = await historyRead;
+            _page = page is { Items: not null } && page.SkillId == skill && page.Offset == offset &&
+                ProjectContext.Matches(page.ProjectId, project) ? page : retryPage ? previousPage : null;
+            if (_page is not null)
             {
-                _page = page;
+                _history = history is { Items: not null } && history.SkillId == skill && history.Offset == historyOffset &&
+                    ProjectContext.Matches(history.ProjectId, project) ? history : retryHistory ? previousHistory : null;
             }
-            var history = await historyRead;
-            if (IsCurrent(request, skill, project, offset) && history is { Items: not null } && history.SkillId == skill &&
-                history.Offset == historyOffset && ProjectContext.Matches(history.ProjectId, project))
-            {
-                _history = history;
-            }
+            if (retryPage || retryHistory)
+                _failedRead = (offset, historyOffset);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (UnauthorizedAccessException) { InvalidateAccount(); }
@@ -252,6 +262,7 @@
         {
             if (IsCurrent(request, skill, project, offset))
             {
+                _offset = _page?.Offset ?? offset;
                 _loadingPage = false;
                 _request = null;
                 request.Dispose();
@@ -259,13 +270,16 @@
         }
     }
 
-    private async Task<RestorableSkillCanonicalTags?> ReadHistoryAsync(
-        Guid skill, string project, int offset, DashboardExportAccount account, CancellationToken token)
+    private static async Task<(T? Page, bool Transient)> ReadTagPageAsync<T>(Task<T?> read, CancellationToken token) where T : class
     {
-        try { return await ApiClient.GetRestorableSkillCanonicalTagsAsync(skill, project, offset, PageSize, account, token); }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
-        catch (UnauthorizedAccessException) { throw; }
-        catch (Exception) { return null; }
+        try { return (await read, false); }
+        catch (Exception error) when (error is not UnauthorizedAccessException && !token.IsCancellationRequested)
+        {
+            var status = ContextHubApiClient.GetInventoryHttpFailure(error)?.StatusCode;
+            if (status == HttpStatusCode.Unauthorized)
+                throw new UnauthorizedAccessException("Skill tag authorization is no longer available.", error);
+            return (null, status.HasValue && ContextHubApiClient.IsTransientStatusCode(status.Value));
+        }
     }
 
     private Task StartBindingOperationAsync(Guid definitionId, Guid bindingId, long revision, Guid? removalReceipt = null)

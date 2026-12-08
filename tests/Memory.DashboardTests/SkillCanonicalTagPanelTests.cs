@@ -249,6 +249,59 @@ public sealed class SkillCanonicalTagPanelTests
             (skill, "one", "alpha", 25), (skill, "one", "alpha", 0), (skill, "one", "beta", 0));
     }
 
+    [Fact]
+    public async Task Candidate_page_can_retry_the_same_submitted_search_after_a_transient_failure()
+    {
+        var skill = Guid.NewGuid();
+        var attempts = 0;
+        var assignments = 0;
+        await using var fixture = new Fixture(
+            (id, project, offset, _) => Task.FromResult<SkillCanonicalTagBindingsResult?>(Page(id, project, offset)),
+            (id, project, offset, _) => offset == 50 && ++attempts == 1
+                ? Task.FromException<SkillCanonicalTagCandidatesResult?>(new HttpRequestException("Synthetic outage", null, HttpStatusCode.ServiceUnavailable))
+                : Task.FromResult<SkillCanonicalTagCandidatesResult?>(new(id, project, offset, offset < 50, [new(Guid.NewGuid(), $"Page {offset}", 7)])),
+            (_, _) =>
+            {
+                assignments++;
+                throw new InvalidOperationException("A candidate read must not assign a tag.");
+            });
+        await fixture.Renderer.MountAsync<SkillCanonicalTagAssignmentPanel>(AssignmentParameters(skill, "one", fixture.Authentication.Account));
+        await ChangeSearchAsync(fixture.Renderer, " alpha ");
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "查詢"), "onclick", new MouseEventArgs());
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "下頁"), "onclick", new MouseEventArgs());
+        await ChangeSearchAsync(fixture.Renderer, "beta");
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "下頁"), "onclick", new MouseEventArgs());
+
+        HasText(fixture.Renderer, "Page 25").Should().BeTrue();
+        HasText(fixture.Renderer, "目前無法讀取可綁定的標籤。").Should().BeTrue();
+        Button(fixture.Renderer, "綁定標籤").Disabled.Should().BeTrue();
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "下頁"), "onclick", new MouseEventArgs());
+
+        fixture.CandidateRequests.Should().Equal((skill, "one", "", 0), (skill, "one", "alpha", 0),
+            (skill, "one", "alpha", 25), (skill, "one", "alpha", 50), (skill, "one", "alpha", 50));
+        HasText(fixture.Renderer, "Page 50").Should().BeTrue();
+        HasText(fixture.Renderer, "目前無法讀取可綁定的標籤。").Should().BeFalse();
+        assignments.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.NotFound)]
+    public async Task Candidate_page_does_not_keep_previous_results_after_a_scope_failure(HttpStatusCode status)
+    {
+        var skill = Guid.NewGuid();
+        await using var fixture = new Fixture(
+            (id, project, offset, _) => Task.FromResult<SkillCanonicalTagBindingsResult?>(Page(id, project, offset)),
+            (id, project, offset, _) => offset == 0
+                ? Task.FromResult<SkillCanonicalTagCandidatesResult?>(new(id, project, offset, true, [new(Guid.NewGuid(), "Previous tag", 7)]))
+                : Task.FromException<SkillCanonicalTagCandidatesResult?>(new HttpRequestException("Synthetic access failure", null, status)));
+        await fixture.Renderer.MountAsync<SkillCanonicalTagAssignmentPanel>(AssignmentParameters(skill, "one", fixture.Authentication.Account));
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "下頁"), "onclick", new MouseEventArgs());
+
+        HasText(fixture.Renderer, "Previous tag").Should().BeFalse();
+        fixture.Renderer.Elements().Should().NotContain(e => e.Tag == "button" && e.Text.Trim() == "下頁");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -401,6 +454,73 @@ public sealed class SkillCanonicalTagPanelTests
         await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "綁定標籤"), "onclick", new MouseEventArgs());
         submitted[1].ExpectedDefinitionRevision.Should().Be(8);
         submitted[1].RequestId.Should().NotBe(submitted[0].RequestId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Tag_management_retries_the_failed_bindings_or_history_page(bool historyFailure)
+    {
+        var skill = Guid.NewGuid();
+        var requests = new List<int>();
+        var histories = new List<int>();
+        var writes = 0;
+        await using var fixture = new Fixture(
+            (id, project, offset, _) =>
+            {
+                requests.Add(offset);
+                return !historyFailure && offset == 25 && requests.Count == 2
+                    ? Task.FromException<SkillCanonicalTagBindingsResult?>(new HttpRequestException("Synthetic outage", null, HttpStatusCode.ServiceUnavailable))
+                    : Task.FromResult<SkillCanonicalTagBindingsResult?>(Page(id, project, offset, $"Binding {offset}", hasMore: offset == 0));
+            },
+            history: (id, project, offset, _) =>
+            {
+                histories.Add(offset);
+                return historyFailure && offset == 25 && histories.Count == 2
+                    ? Task.FromException<RestorableSkillCanonicalTags?>(new HttpRequestException("Synthetic outage", null, HttpStatusCode.ServiceUnavailable))
+                    : Task.FromResult<RestorableSkillCanonicalTags?>(new(id, project, offset, offset == 0,
+                        [new(Guid.NewGuid(), Guid.NewGuid(), $"History {offset}", 1, Guid.NewGuid(), DateTimeOffset.UnixEpoch)]));
+            },
+            changeBinding: (_, _) =>
+            {
+                writes++;
+                throw new InvalidOperationException("A page read must not change a binding.");
+            });
+        await fixture.Renderer.MountAsync<SkillCanonicalTagPanel>(Parameters(skill));
+        await ChangeProjectAsync(fixture.Renderer, "one");
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, historyFailure ? "下頁" : "下頁標籤"), "onclick", new MouseEventArgs());
+
+        HasText(fixture.Renderer, "Binding 0").Should().BeTrue();
+        HasText(fixture.Renderer, "History 0").Should().BeTrue();
+        Button(fixture.Renderer, "移除").Disabled.Should().BeTrue();
+        Button(fixture.Renderer, "恢復").Disabled.Should().BeTrue();
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "重試讀取標籤"), "onclick", new MouseEventArgs());
+
+        requests.Should().Equal(0, historyFailure ? 0 : 25, historyFailure ? 0 : 25);
+        histories.Should().Equal(0, historyFailure ? 25 : 0, historyFailure ? 25 : 0);
+        HasText(fixture.Renderer, historyFailure ? "History 25" : "Binding 25").Should().BeTrue();
+        Button(fixture.Renderer, "移除").Disabled.Should().BeFalse();
+        Button(fixture.Renderer, "恢復").Disabled.Should().BeFalse();
+        writes.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Denied_bindings_page_drops_prior_bindings_and_history()
+    {
+        var skill = Guid.NewGuid();
+        await using var fixture = new Fixture(
+            (id, project, offset, _) => offset == 0
+                ? Task.FromResult<SkillCanonicalTagBindingsResult?>(Page(id, project, offset, "Previous binding", hasMore: true))
+                : Task.FromException<SkillCanonicalTagBindingsResult?>(new HttpRequestException("Synthetic access failure", null, HttpStatusCode.Forbidden)),
+            history: (id, project, offset, _) => Task.FromResult<RestorableSkillCanonicalTags?>(new(id, project, offset, false,
+                [new(Guid.NewGuid(), Guid.NewGuid(), "Previous history", 1, Guid.NewGuid(), DateTimeOffset.UnixEpoch)])));
+        await fixture.Renderer.MountAsync<SkillCanonicalTagPanel>(Parameters(skill));
+        await ChangeProjectAsync(fixture.Renderer, "one");
+        await fixture.Renderer.DispatchAsync(Button(fixture.Renderer, "下頁標籤"), "onclick", new MouseEventArgs());
+
+        HasText(fixture.Renderer, "Previous binding").Should().BeFalse();
+        HasText(fixture.Renderer, "Previous history").Should().BeFalse();
+        fixture.Renderer.Elements().Should().NotContain(e => e.Tag == "button" && e.Text.Trim() == "重試讀取標籤");
     }
 
     [Fact]
