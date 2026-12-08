@@ -9,9 +9,12 @@ using Memory.Domain;
 using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using DashboardAccount = dashboard::Memory.Dashboard.Services.DashboardExportAccount;
+using DashboardActAsHandler = dashboard::Memory.Dashboard.Services.DashboardActAsDelegatingHandler;
 using DashboardApiClient = dashboard::Memory.Dashboard.Services.IContextHubApiClient;
 
 namespace Memory.IntegrationTests;
@@ -135,6 +138,43 @@ public sealed class DashboardSkillPublicationAcceptanceTests(ContainerTestEnviro
         var withSecondDefault = await client.SetSkillDefaultVersionAsync(changeDefault, ownerAccount, ct);
         withSecondDefault.DefaultVersionId.Should().Be(second.Id);
         withSecondDefault.MetadataVersion.Should().Be(initial.MetadataVersion + 1);
+
+        var firstBundle = await client.ExportSkillVersionAsync(first.Id, ownerAccount, ct);
+        var secondBundle = await client.ExportSkillVersionAsync(second.Id, ownerAccount, ct);
+        PortableSkillBundleValidator.ComputeContentHash(firstBundle).Should().Be(first.ContentHash);
+        PortableSkillBundleValidator.ComputeContentHash(secondBundle).Should().Be(second.ContentHash);
+        first.ContentHash.Should().NotBe(second.ContentHash);
+
+        var diff = await client.DiffSkillVersionsAsync(first.SkillId, first.Id, second.Id, ownerAccount, ct);
+        diff.SkillId.Should().Be(first.SkillId);
+        (diff.Left.Id, diff.Left.Version, diff.Left.ContentHash).Should().Be((first.Id, first.Version, first.ContentHash));
+        (diff.Right.Id, diff.Right.Version, diff.Right.ContentHash).Should().Be((second.Id, second.Version, second.ContentHash));
+        diff.ChangedPaths.Should().Equal("SKILL.md");
+        diff.AddedPaths.Should().BeEmpty();
+        diff.RemovedPaths.Should().BeEmpty();
+
+        using var scopedHttp = new HttpClient(new DashboardActAsHandler(new HttpContextAccessor())
+        {
+            InnerHandler = new SocketsHttpHandler { AllowAutoRedirect = false }
+        })
+        { BaseAddress = backendHttp.BaseAddress };
+        scopedHttp.DefaultRequestHeaders.Authorization = new("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+        scopedHttp.DefaultRequestHeaders.Add(RequestTrafficConstants.DashboardRequestHeader, RequestTrafficConstants.DashboardRequestHeaderValue);
+        var protectedReads = new[]
+        {
+            $"/api/skills/versions/{first.Id:D}/export",
+            $"/api/skills/{first.SkillId:D}/versions/diff?leftVersionId={first.Id:D}&rightVersionId={second.Id:D}"
+        };
+        foreach (var path in protectedReads)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, path);
+            request.Options.Set(DashboardAccount.RequestOption, otherAccount);
+            using var denied = await scopedHttp.SendAsync(request, ct);
+            denied.StatusCode.Should().Be(HttpStatusCode.NotFound);
+            denied.Headers.CacheControl!.NoStore.Should().BeTrue();
+            (await denied.Content.ReadAsStringAsync(ct)).Should().BeEmpty();
+        }
+
         Func<Task> staleRevoke = () => client.ChangeSkillVersionLifecycleAsync(revoke, ownerAccount, ct);
         (await staleRevoke.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.Conflict);
         var afterConflict = Assert.IsType<SkillSummaryResult>(await client.GetBoundSkillAsync(first.SkillId, ownerAccount, ct));

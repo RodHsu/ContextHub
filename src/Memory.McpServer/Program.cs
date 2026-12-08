@@ -1699,10 +1699,11 @@ skills.MapPut("/{skillId:guid}/bindings", async (Guid skillId, SkillBindingUpser
     if (skillId != request.SkillId) return Results.BadRequest("Route and body SkillId must match.");
     return Results.Ok(await service.UpsertBindingAsync(request, cancellationToken));
 });
-skills.MapGet("/versions/{skillVersionId:guid}/export", async (Guid skillVersionId, ISkillService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.ExportAsync(skillVersionId, cancellationToken)));
-skills.MapGet("/{skillId:guid}/versions/diff", async (Guid skillId, Guid leftVersionId, Guid rightVersionId, ISkillService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.DiffVersionsAsync(skillId, leftVersionId, rightVersionId, cancellationToken)));
+skills.MapGet("/versions/{skillVersionId:guid}/export", (Guid skillVersionId, ISkillService service, HttpResponse response, CancellationToken cancellationToken)
+    => SkillVersionReadResultAsync(response, () => service.ExportAsync(skillVersionId, cancellationToken)));
+skills.MapGet("/{skillId:guid}/versions/diff", (Guid skillId, Guid leftVersionId, Guid rightVersionId,
+    ISkillService service, HttpResponse response, CancellationToken cancellationToken)
+    => SkillVersionReadResultAsync(response, () => service.DiffVersionsAsync(skillId, leftVersionId, rightVersionId, cancellationToken)));
 skills.MapGet("/{skillId:guid}/source-observations", async (Guid skillId, ISkillService service, CancellationToken cancellationToken)
     => Results.Ok(await service.ListSourceObservationsAsync(skillId, cancellationToken)));
 skills.MapPost("/{skillId:guid}/source-observations", async (Guid skillId, SkillSourceObservationRequest request, ISkillService service, CancellationToken cancellationToken) =>
@@ -2944,6 +2945,19 @@ static void SetDataSource(HttpContext httpContext, string source)
 static bool RequiresToken(PathString path)
     => path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase) ||
        path.StartsWithSegments("/mcp", StringComparison.OrdinalIgnoreCase);
+
+static async Task<IResult> SkillVersionReadResultAsync<T>(HttpResponse response, Func<Task<T>> read)
+{
+    response.Headers.CacheControl = "no-store";
+    try
+    {
+        return Results.Ok(await read());
+    }
+    catch (KeyNotFoundException)
+    {
+        return Results.NotFound();
+    }
+}
 
 static async Task<IResult> SkillVersionChangeResultAsync<T>(bool scoped, Func<Task<T>> operation)
 {

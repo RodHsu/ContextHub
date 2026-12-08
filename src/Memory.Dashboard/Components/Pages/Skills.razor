@@ -631,7 +631,7 @@
     private async Task ExportAsync(Guid versionId)
     {
         if (_disposed || _registryAccount is not { } identity || SelectedSkill is not { } skill ||
-            !skill.Versions.Any(version => version.Id == versionId)) return;
+            skill.Versions.FirstOrDefault(version => version.Id == versionId) is not { } selectedVersion) return;
 
         var accountVersion = _accountVersion;
         ClearExport();
@@ -648,6 +648,12 @@
             if (!await ConfirmRegistryAccountAsync(identity, accountVersion) ||
                 !IsCurrentExport(skill.Id, versionId, request)) return;
 
+            var receivedHash = PortableSkillBundleValidator.ComputeContentHash(bundle);
+            if (!string.Equals(receivedHash, selectedVersion.ContentHash, StringComparison.OrdinalIgnoreCase))
+            {
+                _error = "無法確認匯出套件的內容雜湊。請重新匯出。";
+                return;
+            }
             _exportJson = JsonSerializer.Serialize(bundle, new JsonSerializerOptions { WriteIndented = true });
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
@@ -677,7 +683,11 @@
 
     private async Task CompareWithPreviousAsync(Guid skillId, Guid previousVersionId, Guid versionId)
     {
-        if (_disposed || _loading || skillId != _selectedSkillId || _registryAccount is not { } account) return;
+        if (_disposed || _loading || SelectedSkill is not { } skill || skill.Id != skillId || _registryAccount is not { } account) return;
+        var previousVersion = skill.Versions.FirstOrDefault(version => version.Id == previousVersionId);
+        var selectedVersion = skill.Versions.FirstOrDefault(version => version.Id == versionId);
+        if (previousVersion is null || selectedVersion is null) return;
+
         var accountVersion = _accountVersion;
         ClearVersionDiff();
         using var request = new CancellationTokenSource();
@@ -689,8 +699,8 @@
                 ? await ApiClient.DiffSkillVersionsAsync(skillId, previousVersionId, versionId, owner, request.Token)
                 : await ApiClient.DiffSkillVersionsAsync(skillId, previousVersionId, versionId, request.Token);
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentVersionDiff(skillId, request)) return;
-            if (result.SkillId != skillId || result.Left.SkillId != skillId || result.Right.SkillId != skillId ||
-                result.Left.Id != previousVersionId || result.Right.Id != versionId)
+            if (result.SkillId != skillId || !MatchesComparedVersion(result.Left, previousVersion) ||
+                !MatchesComparedVersion(result.Right, selectedVersion))
             {
                 _versionDiffError = "無法確認回傳的比較版本。請重新比較。";
                 return;
@@ -710,6 +720,10 @@
             if (ReferenceEquals(_versionDiffRequest, request)) _versionDiffRequest = null;
         }
     }
+
+    private static bool MatchesComparedVersion(SkillVersionSummaryResult received, SkillVersionSummaryResult expected)
+        => received.SkillId == expected.SkillId && received.Id == expected.Id && received.Version == expected.Version &&
+            string.Equals(received.ContentHash, expected.ContentHash, StringComparison.OrdinalIgnoreCase);
 
     private bool IsCurrentVersionDiff(Guid skillId, CancellationTokenSource request)
         => !_disposed && !request.IsCancellationRequested && skillId == _selectedSkillId && ReferenceEquals(_versionDiffRequest, request);
