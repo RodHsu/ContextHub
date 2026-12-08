@@ -1936,7 +1936,7 @@ chatGpt.MapProposalDecisionEndpoints(requireAuthentication);
 
 var jobs = app.MapGroup("/api/jobs");
 jobs.RequireAuthIfEnabled(requireAuthentication);
-jobs.RequireAdminIfEnabled(requireAuthentication);
+jobs.RequireAdminIfEnabled(requireAuthentication, requireInteractiveManagementRole: true);
 jobs.MapGet(string.Empty, async (
     string? status,
     string? jobType,
@@ -1985,7 +1985,7 @@ jobs.MapPost("/summary-refresh", async (EnqueueSummaryRefreshRequest request, IM
 
 var maintenance = app.MapGroup("/api/maintenance");
 maintenance.RequireAuthIfEnabled(requireAuthentication);
-maintenance.RequireAdminIfEnabled(requireAuthentication);
+maintenance.RequireAdminIfEnabled(requireAuthentication, requireInteractiveManagementRole: true);
 maintenance.MapGet("/status", async (IMaintenanceCoordinator coordinator, CancellationToken cancellationToken) =>
 {
     var result = await coordinator.GetStatusAsync(cancellationToken);
@@ -3418,14 +3418,17 @@ internal static class EndpointAuthorizationExtensions
         return builder;
     }
 
-    public static TBuilder RequireAdminIfEnabled<TBuilder>(this TBuilder builder, bool enabled)
+    public static TBuilder RequireAdminIfEnabled<TBuilder>(this TBuilder builder, bool enabled, bool requireInteractiveManagementRole = false)
         where TBuilder : IEndpointConventionBuilder
     {
         _ = enabled;
         builder.AddEndpointFilter(async (context, next) =>
         {
             var actor = context.HttpContext.RequestServices.GetRequiredService<IRequestActorAccessor>().Current;
-            return actor.IsAdmin ? await next(context) : Results.Forbid();
+            var allowed = requireInteractiveManagementRole && actor.IsInteractiveUser
+                ? ActorAuthorization.IsTenantManagementRole(actor.Role)
+                : actor.IsAdmin;
+            return allowed ? await next(context) : Results.Forbid();
         });
         return builder;
     }
