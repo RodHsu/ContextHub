@@ -24,7 +24,7 @@
                 <div class="project-work-items-filter-toolbar" aria-label="待辦篩選">
                     <input value="@_query"
                            @oninput="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => ChangeQueryFilter(args)))"
-                           placeholder="搜尋標題、內容或 tag" aria-label="搜尋專案待辦" />
+                           placeholder="搜尋本頁標題、內容或標籤" aria-label="搜尋本頁待辦" />
                     <select data-testid="work-items-project" value="@_projectId"
                             @onchange="@((ChangeEventArgs args) => InIdentityAsync(renderedAuthGeneration, () => ChangeProjectFilterAsync(args)))"
                             aria-label="選擇待辦專案">
@@ -76,8 +76,8 @@
                     }
                 </div>
                 <div class="project-work-items-list-column-labels" aria-hidden="true"><span>專案</span><span>工作內容</span><span>進度</span></div>
-                <div class="project-work-items-list-scroll">
-                    @if (FilteredItems.Count == 0) { <div class="empty-inline">此專案尚未建立符合條件的待辦。</div> }
+                <div class="project-work-items-list-scroll" aria-busy="@(_loading ? "true" : "false")">
+                    @if (FilteredItems.Count == 0 && !_loading) { <div class="empty-inline">本頁沒有符合條件的待辦。</div> }
                     @foreach (var item in FilteredItems)
                     {
                         var completedCount = item.ChecklistItems.Count(check => check.IsCompleted);
@@ -88,6 +88,16 @@
                         </button>
                     }
                 </div>
+                @if (_offset > 0 || _hasNextPage)
+                {
+                    <nav class="project-work-items-pagination" aria-label="待辦清單分頁">
+                        <button type="button" class="ghost-button" data-testid="work-items-previous"
+                                @onclick="@(() => InIdentityAsync(renderedAuthGeneration, PreviousPageAsync))" disabled="@(_loading || _offset == 0)">上一頁</button>
+                        <span role="status">@PageLabel</span>
+                        <button type="button" class="ghost-button" data-testid="work-items-next"
+                                @onclick="@(() => InIdentityAsync(renderedAuthGeneration, NextPageAsync))" disabled="@(_loading || !_hasNextPage)">下一頁</button>
+                    </nav>
+                }
             </aside>
             <section class="project-work-item-detail-panel" aria-label="待辦詳情">
                 @if (Selected is { } retained && !FilteredItems.Any(item => item.Id == retained.Id && ProjectContext.Matches(item.ProjectId, retained.ProjectId)))
@@ -104,6 +114,7 @@
 </PageViewport>
 
 @code {
+    private const int PageSize = 100;
     [CascadingParameter] private Task<AuthenticationState>? AuthenticationState { get; set; }
     private IReadOnlyList<ProjectInformationListItem> _projects = [];
     private IReadOnlyList<ProjectWorkItemResult> _items = [];
@@ -118,6 +129,8 @@
     private Guid? _selectedId;
     private ProjectWorkItemResult? _selectedItem;
     private bool _creating, _loading, _includeArchived, _disposed;
+    private int _offset;
+    private bool _hasNextPage;
     private string? _error;
     private long _generation, _authGeneration;
     private Task<AuthenticationState>? _observedAuthenticationState;
@@ -134,6 +147,9 @@
     private static IReadOnlyList<ProjectWorkItemStatus> WorkItemStatuses => Enum.GetValues<ProjectWorkItemStatus>();
     private static IReadOnlyList<ProjectWorkItemDefinitionState> DefinitionStates => Enum.GetValues<ProjectWorkItemDefinitionState>();
     private ProjectWorkItemResult? Selected => _selectedItem;
+    private string PageLabel => string.IsNullOrWhiteSpace(_projectId)
+        ? $"各專案第 {_offset / PageSize + 1} 頁"
+        : $"第 {_offset / PageSize + 1} 頁";
     private void SelectItem(ProjectWorkItemResult? item) { _selectedItem = item; _selectedId = item?.Id; }
 
     protected override async Task OnParametersSetAsync()
@@ -149,6 +165,8 @@
         _items = []; _projects = []; SelectItem(null); _error = null; _creating = false; _loadedProjectFilter = null;
         _title = _description = _tags = _checklist = _query = _projectId = _createProjectId = string.Empty;
         _statusFilter = null; _definitionStateFilter = null; _createDefinitionState = ProjectWorkItemDefinitionState.Draft; _includeArchived = false;
+        _offset = 0;
+        _hasNextPage = false;
         AuthenticationState? state;
         try { state = AuthenticationState is null ? null : await AuthenticationState; }
         catch (Exception) { if (!_disposed && generation == _authGeneration) { _loading = false; _error = "無法確認目前身份，請重新登入。"; } return; }
@@ -167,9 +185,22 @@
         catch (Exception) { if (!_disposed && generation == _authGeneration) { _error = "無法載入目前身份的專案清單。"; _loading = false; } }
     }
 
-    private Task LoadAsync() => LoadAsync(refreshCounts: true);
+    private Task LoadAsync() => LoadAsync(_offset, refreshCounts: true);
 
-    private async Task LoadAsync(bool refreshCounts)
+    private Task ResetPageAsync(bool refreshCounts)
+    {
+        _offset = 0;
+        _hasNextPage = false;
+        return LoadAsync(0, refreshCounts);
+    }
+
+    private Task PreviousPageAsync()
+        => !_loading && _offset > 0 ? LoadAsync(_offset - PageSize, refreshCounts: false) : Task.CompletedTask;
+
+    private Task NextPageAsync()
+        => !_loading && _hasNextPage ? LoadAsync(_offset + PageSize, refreshCounts: false) : Task.CompletedTask;
+
+    private async Task LoadAsync(int offset, bool refreshCounts)
     {
         if (_disposed || _subjectKey.Length == 0) return;
         _read?.Cancel(); _read?.Dispose(); var request = _read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -191,16 +222,19 @@
         {
             var projectIds = (string.IsNullOrWhiteSpace(filterProjectId) ? _projects.Select(project => project.Information.ProjectId) : [filterProjectId]).ToArray();
             var resultSets = await Task.WhenAll(projectIds.Select(projectId => ApiClient.GetProjectWorkItemsAsync(
-                new ProjectWorkItemListRequest(projectId, Status: status, IncludeArchived: includeArchived, DefinitionState: definitionState), request.Token)));
+                new ProjectWorkItemListRequest(projectId, Status: status, Limit: PageSize + 1, IncludeArchived: includeArchived,
+                    Offset: offset, DefinitionState: definitionState), request.Token)));
             if (!Current(generation, subject, request)) return;
             if (resultSets.Where((items, index) => items.Any(item => !ProjectContext.Matches(item.ProjectId, projectIds[index]))).Any())
                 throw new InvalidDataException("Work item list response scope is inconsistent.");
             var selected = Selected;
             var currentItems = (selected is null ? _items : _items.Append(selected)).ToLookup(item => item.Id);
-            _items = resultSets.SelectMany(items => items)
+            _items = resultSets.SelectMany(items => items.Take(PageSize))
                 .Select(item => currentItems[item.Id].Where(current => ProjectContext.Matches(current.ProjectId, item.ProjectId))
                     .Aggregate(item, (candidate, current) => KeepNewer(current, candidate)))
                 .ToArray();
+            _offset = offset;
+            _hasNextPage = offset <= int.MaxValue - PageSize && resultSets.Any(items => items.Count > PageSize);
             if (selected is not null)
             {
                 var listed = _items.FirstOrDefault(item => item.Id == selected.Id && ProjectContext.Matches(item.ProjectId, selected.ProjectId));
@@ -274,19 +308,19 @@
     {
         if (Enum.TryParse<ProjectWorkItemDefinitionState>(InputText(args), out var state) && Enum.IsDefined(state)) _createDefinitionState = state;
     }
-    private Task ChangeProjectFilterAsync(ChangeEventArgs args) { _projectId = InputText(args); return LoadAsync(); }
-    private Task ChangeArchivedFilterAsync(ChangeEventArgs args) { _includeArchived = args.Value is bool value && value; return LoadAsync(); }
+    private Task ChangeProjectFilterAsync(ChangeEventArgs args) { _projectId = InputText(args); return ResetPageAsync(refreshCounts: true); }
+    private Task ChangeArchivedFilterAsync(ChangeEventArgs args) { _includeArchived = args.Value is bool value && value; return ResetPageAsync(refreshCounts: true); }
     private void ChangeQueryFilter(ChangeEventArgs args) { _query = InputText(args); ApplyFilters(); }
     private Task ChangeStatusFilterAsync(ChangeEventArgs args)
     {
         _statusFilter = ParseFilter<ProjectWorkItemStatus>(args);
-        return LoadAsync(refreshCounts: false);
+        return ResetPageAsync(refreshCounts: false);
     }
 
     private Task ChangeDefinitionFilterAsync(ChangeEventArgs args)
     {
         _definitionStateFilter = ParseFilter<ProjectWorkItemDefinitionState>(args);
-        return LoadAsync(refreshCounts: false);
+        return ResetPageAsync(refreshCounts: false);
     }
 
     private static T? ParseFilter<T>(ChangeEventArgs args) where T : struct, Enum
@@ -309,7 +343,7 @@
             await ApiClient.CreateProjectWorkItemAsync(new(project, _title, _description, Split(_tags), Split(_checklist), DefinitionState: _createDefinitionState), _lifetime.Token);
             if (_disposed || generation != _authGeneration || subject != _subjectKey) return;
             _title = _description = _tags = _checklist = string.Empty; _createDefinitionState = ProjectWorkItemDefinitionState.Draft; _creating = false;
-            await LoadAsync();
+            await ResetPageAsync(refreshCounts: true);
         }
         catch (Exception) { if (!_disposed && generation == _authGeneration) _error = "建立結果未確認；請先核對清單，避免重複建立。"; }
         finally { if (!_disposed && generation == _authGeneration && subject == _subjectKey) _loading = false; }

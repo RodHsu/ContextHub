@@ -17,6 +17,21 @@ public sealed class WorkItemEditingClientTests
     { Revision = 7 };
     private static ContextHubApiClient Client(Handler handler) => new(new HttpClient(handler) { BaseAddress = new("https://synthetic.invalid") });
 
+    [Fact]
+    public async Task Read_list_forwards_the_page_boundary_with_the_original_project_and_filters()
+    {
+        var handler = new Handler(_ => new(HttpStatusCode.OK) { Content = JsonContent.Create(new[] { Item() }) });
+        var client = Client(handler);
+        await client.GetProjectWorkItemsAsync(new("Team/ContextHub", Status: ProjectWorkItemStatus.InProgress,
+            Limit: 101, IncludeArchived: true, Offset: 100, DefinitionState: ProjectWorkItemDefinitionState.Draft), default);
+        handler.Path.Should().StartWith("/api/work-items?").And.Contain("projectId=Team%2FContextHub")
+            .And.Contain("status=InProgress").And.Contain("definitionState=Draft").And.Contain("limit=101")
+            .And.Contain("offset=100").And.Contain("includeArchived=True");
+
+        await client.GetProjectWorkItemsAsync(new("Team/ContextHub", Limit: 101), default);
+        handler.Path.Should().NotContain("offset=");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
