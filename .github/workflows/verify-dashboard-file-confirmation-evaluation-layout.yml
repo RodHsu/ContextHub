@@ -1,0 +1,51 @@
+name: Validate effective-rights authority identities against PostgreSQL
+on:
+  push:
+    branches: [dev-verify-effective-rights-authority-identity]
+permissions:
+  contents: read
+jobs:
+  effective-rights-authority:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 06d9f6da91595c9df02d7e7f02d4bb21dc67ac0b
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and container runtime
+        run: |
+          test "$(git rev-parse HEAD)" = 06d9f6da91595c9df02d7e7f02d4bb21dc67ac0b
+          test "$(git rev-parse 'HEAD^{tree}')" = 3dc6ccd1932c37ef8fae8869e14a09ee49aee5bc
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify scoped PostgreSQL reads, file enrollment and independent replicas
+        run: |
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1 \
+            --filter 'FullyQualifiedName~EffectiveRightsReconciliationPostgresTests|FullyQualifiedName~PlatformFoundationConsistentReadTests|FullyQualifiedName~DashboardTopologyReplicaAcceptanceTests|FullyQualifiedName~Registration_excludes_inherited_metadata_denials_from_all_candidate_outcomes_and_attachment' \
+            --logger 'trx;LogFileName=effective-rights-authority.trx' --results-directory test-results
+      - name: Verify the unchanged authenticated API contract on PostgreSQL
+        run: |
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj -m:1 \
+            --filter 'FullyQualifiedName~Hosted_current_rights_binds_account_and_slash_project_to_read_only_authority' \
+            --logger 'trx;LogFileName=effective-rights-api.trx' --results-directory test-results
+      - name: Require all PostgreSQL and HTTP cases to execute
+        run: |
+          python3 - <<'PYTHON'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/effective-rights-authority.trx').findall('.//{*}UnitTestResult')
+          rows += ET.parse('test-results/effective-rights-api.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 8 and all(row.get('outcome') == 'Passed' for row in rows)
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: effective-rights-authority
+          path: test-results/*.trx
+          if-no-files-found: error
+          retention-days: 3
