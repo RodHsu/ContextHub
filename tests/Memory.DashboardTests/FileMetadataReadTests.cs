@@ -1298,6 +1298,61 @@ public sealed class FileMetadataReadTests
     }
 
     [Fact]
+    public async Task Transient_history_failure_can_retry_the_same_page_without_losing_the_pinned_version()
+    {
+        var file = File();
+        var pin = file with { FileVersionId = Guid.NewGuid(), VersionNumber = 1 };
+        var authentication = new TestFileAuthenticationState();
+        var account = await DashboardExportAccount.RequireAsync(authentication);
+        var historyReads = new List<(int Offset, DashboardExportAccount Account)>();
+        var pinReads = new List<Guid>();
+        var api = Api((method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false)),
+            nameof(IContextHubApiClient.GetManagedFileMetadataAsync) => Task.FromResult<ManagedFileInventoryResult?>(file),
+            nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => ReadHistory((int)args[3]!, (DashboardExportAccount)args[4]!),
+            nameof(IContextHubApiClient.GetManagedFileVersionAsync) => ReadPin((Guid)args[2]!),
+            _ => null
+        });
+        using var services = await CreatePageServicesAsync(api, authentication);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Files>();
+        await ClickAsync(file.FileName);
+        var pinButton = renderer.Elements().Single(element =>
+            element.Tag == "button" && element.Text.Contains(pin.FileVersionId.ToString("D"), StringComparison.Ordinal));
+        await renderer.DispatchAsync(pinButton, "onclick", new MouseEventArgs());
+        await ClickAsync("下一頁版本");
+
+        renderer.Elements().Should().Contain(element => element.Text.Contains("（固定版本）", StringComparison.Ordinal));
+        renderer.Elements().Should().Contain(element => element.Text.Contains("版本歷史暫時無法讀取", StringComparison.Ordinal));
+        await ClickAsync("重試版本歷史");
+
+        historyReads.TakeLast(2).Should().Equal((25, account), (25, account));
+        pinReads.Should().Equal(pin.FileVersionId, pin.FileVersionId, pin.FileVersionId);
+        renderer.Elements().Should().Contain(element => element.Tag == "span" && Regex.IsMatch(element.Text, @"本頁起點\s+25"));
+        renderer.Elements().Should().NotContain(element => element.Tag == "button" && element.Text.Trim() == "重試版本歷史");
+
+        Task<ManagedFileMetadataPage?> ReadHistory(int offset, DashboardExportAccount readAccount)
+        {
+            historyReads.Add((offset, readAccount));
+            if (offset == 25 && historyReads.Count(read => read.Offset == 25) == 1)
+                return Task.FromException<ManagedFileMetadataPage?>(new HttpRequestException("Synthetic interruption",
+                    null, HttpStatusCode.ServiceUnavailable));
+            return Task.FromResult<ManagedFileMetadataPage?>(new(offset == 0 ? [pin] : [], 25, offset, offset == 0));
+        }
+
+        Task<ManagedFileInventoryResult?> ReadPin(Guid versionId)
+        {
+            pinReads.Add(versionId);
+            return Task.FromResult<ManagedFileInventoryResult?>(pin);
+        }
+
+        Task ClickAsync(string label) => renderer.DispatchAsync(renderer.Elements().Single(element =>
+            element.Tag == "button" && element.Text.Trim() == label), "onclick", new MouseEventArgs());
+    }
+
+    [Fact]
     public async Task Project_discovery_failure_can_be_retried_on_the_same_files_page()
     {
         var discovered = new ProjectInformationListItem(new(Guid.NewGuid(), "other", "other", "", DateTimeOffset.UnixEpoch), 0);
