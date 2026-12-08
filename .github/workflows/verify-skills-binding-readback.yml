@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 1cd3946eb21f1b058b934a1356105529c4237851
+          ref: 2f7790207416ff65747e1db019f8b315f39030dd
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact candidate and Docker availability
         run: |
-          test "$(git rev-parse HEAD)" = 1cd3946eb21f1b058b934a1356105529c4237851
-          test "$(git rev-parse 'HEAD^{tree}')" = e7589c28b1bf5e944482a85c135e68cb96ce5c64
+          test "$(git rev-parse HEAD)" = 2f7790207416ff65747e1db019f8b315f39030dd
+          test "$(git rev-parse 'HEAD^{tree}')" = 63cc4036381c784e5b183b323aafba38511a84b1
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -37,6 +37,13 @@ jobs:
           assert len(rows) == 1 and rows[0].get('outcome') == 'Passed'
           assert rows[0].get('testName').endswith('Signed_in_admin_reads_back_the_published_skill_binding_and_source_observation')
           PYTHON
+      - name: Check the affected source and acceptance formatting
+        run: |
+          dotnet format ContextHub.slnx --verify-no-changes --no-restore --include \
+            src/Memory.McpServer/Program.cs src/Memory.Dashboard/Services/ContextHubApiClient.cs \
+            src/Memory.Dashboard/Components/Pages/Skills.razor \
+            tests/Memory.DashboardTests/SkillRegistryWriteAccountTests.cs \
+            tests/Memory.IntegrationTests/DashboardSkillPublicationAcceptanceTests.cs
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
