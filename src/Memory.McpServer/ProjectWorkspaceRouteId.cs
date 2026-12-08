@@ -4,7 +4,7 @@ namespace Memory.McpServer;
 
 internal static class ProjectWorkspaceRouteId
 {
-    internal static string Read(HttpContext context, string routeValue, bool beforeAction = false)
+    internal static string Read(HttpContext context, string routeValue, int trailingSegments = 0)
     {
         if (!routeValue.Contains('%') ||
             context.Features.Get<IHttpRequestFeature>()?.RawTarget is not { Length: > 0 } target)
@@ -17,7 +17,7 @@ internal static class ProjectWorkspaceRouteId
         var queryStart = target.IndexOf('?');
         var path = (queryStart < 0 ? target.AsSpan() : target.AsSpan(0, queryStart)).TrimEnd('/');
         var lastSeparator = path.LastIndexOf('/');
-        if (beforeAction && lastSeparator >= 0)
+        for (var remaining = trailingSegments; remaining > 0 && lastSeparator >= 0; remaining--)
         {
             path = path[..lastSeparator];
             lastSeparator = path.LastIndexOf('/');

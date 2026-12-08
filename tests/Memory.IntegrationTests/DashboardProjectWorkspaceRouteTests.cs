@@ -6,6 +6,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using FluentAssertions;
 using Memory.Application;
+using Memory.Domain;
 using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.AspNetCore.Hosting;
@@ -103,5 +104,103 @@ public sealed class DashboardProjectWorkspaceRouteTests(ContainerTestEnvironment
             message.Headers.Add("X-ContextHub-Act-As-TenantId", tenant.Id.ToString("D"));
             message.Headers.Add("X-ContextHub-Act-As-UserId", owner.Id.ToString("D"));
         }
+    }
+
+    [DockerRequiredFact]
+    public async Task Signed_in_workspace_tags_and_resource_rights_use_the_exact_project_scope()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var ct = deadline.Token;
+        await using var backend = environment.GetFactory().WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Dashboard:ApiToken"] = MemoryApplicationFactory.TestBootstrapToken })));
+        backend.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        using var backendHttp = backend.CreateClient();
+        await using var seed = backend.Services.CreateAsyncScope();
+        var db = seed.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var tenant = await db.TenantUsers.Where(user => user.Username == "contract-test-admin")
+            .Select(user => user.Tenant!).SingleAsync(ct);
+        var suffix = Guid.NewGuid().ToString("N");
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        var owner = SignedInDashboardFixture.CreateAdmin(tenant.Id, $"tag-route-owner-{suffix}", password);
+        db.TenantUsers.Add(owner);
+        await db.SaveChangesAsync(ct);
+
+        await using var dashboard = SignedInDashboardFixture.Create(backendHttp.BaseAddress!, environment.PostgresConnectionString);
+        var account = await SignedInDashboardFixture.SignInAsync(dashboard, tenant.Slug, owner.Username, password, "/project-information", ct);
+        await using var clientScope = dashboard.Services.CreateAsyncScope();
+        var client = clientScope.ServiceProvider.GetRequiredService<DashboardApiClient>();
+        var nested = $"TagWorkspace-{suffix}/child";
+        var literal = $"TagWorkspace-{suffix}%2Fchild";
+        var nestedInfo = await client.UpsertProjectInformationAsync(new(nested, "Nested project", ""), account, ct);
+        var literalInfo = await client.UpsertProjectInformationAsync(new(literal, "Literal project", ""), account, ct);
+        var now = DateTimeOffset.UtcNow;
+        var nestedTag = CreateTag(nested, "nested-definition");
+        var literalTag = CreateTag(literal, "literal-definition");
+        db.CanonicalTagDefinitions.AddRange(nestedTag, literalTag);
+        await db.SaveChangesAsync(ct);
+        db.CanonicalTagDailyAggregates.AddRange(CreateQuality(nestedTag), CreateQuality(literalTag));
+        await db.SaveChangesAsync(ct);
+
+        const MemoryCanonicalTagTargetKind project = MemoryCanonicalTagTargetKind.Project;
+        var nestedCandidates = Assert.IsType<MemoryCanonicalTagCandidatesResult>(
+            await client.GetMemoryCanonicalTagCandidatesAsync(project, nested, nestedInfo.MemoryId, null, 25, 0, account, ct));
+        nestedCandidates.TargetId.Should().Be(nestedInfo.MemoryId);
+        nestedCandidates.ProjectId.Should().Be(nested);
+        nestedCandidates.Items.Should().ContainSingle(item => item.DefinitionId == nestedTag.Id);
+        var literalCandidates = Assert.IsType<MemoryCanonicalTagCandidatesResult>(
+            await client.GetMemoryCanonicalTagCandidatesAsync(project, literal, literalInfo.MemoryId, null, 25, 0, account, ct));
+        literalCandidates.TargetId.Should().Be(literalInfo.MemoryId);
+        literalCandidates.Items.Should().ContainSingle(item => item.DefinitionId == literalTag.Id);
+
+        var command = new MemoryCanonicalTagAssignmentRequest(nestedInfo.MemoryId, nested, nestedCandidates.TargetVersion,
+            nestedTag.Id, nestedTag.Revision, $"tag-{suffix}");
+        var receipt = await client.AssignMemoryCanonicalTagAsync(project, command, account, ct);
+        receipt.ProjectId.Should().Be(nested);
+        receipt.TargetId.Should().Be(nestedInfo.MemoryId);
+        (await client.GetMemoryCanonicalTagBindingsAsync(project, nested, nestedInfo.MemoryId, 25, 0, account, ct))!
+            .Items.Should().ContainSingle(item => item.BindingId == receipt.BindingId);
+        (await client.GetMemoryCanonicalTagBindingsAsync(project, literal, literalInfo.MemoryId, 25, 0, account, ct))!
+            .Items.Should().BeEmpty();
+
+        (await client.GetBoundCanonicalTagQualityAsync(nested, 7, account, ct))!
+            .Should().ContainSingle(window => window.DefinitionId == nestedTag.Id);
+        (await client.GetBoundCanonicalTagQualityAsync(literal, 7, account, ct))!
+            .Should().ContainSingle(window => window.DefinitionId == literalTag.Id);
+        var registry = Assert.IsType<CanonicalTagRegistryPage>(
+            await client.GetBoundCanonicalTagRegistryAsync(literal, "", null, 0, 25, account, ct));
+        registry.ProjectId.Should().Be(literal);
+        registry.Items.Should().ContainSingle(item => item.DefinitionId == literalTag.Id);
+
+        var resource = Guid.NewGuid().ToString("D");
+        var nestedRights = await client.GetEffectiveRightsAsync(nested, ["file.read"], "File", resource, account, ct);
+        var literalRights = await client.GetEffectiveRightsAsync(literal, ["file.read"], "File", resource, account, ct);
+        nestedRights.ProjectId.Should().Be(nested);
+        literalRights.ProjectId.Should().Be(literal);
+        nestedRights.PrincipalId.Should().Be(owner.Id.ToString("D"));
+        literalRights.PrincipalId.Should().Be(owner.Id.ToString("D"));
+
+        CanonicalTagDefinition CreateTag(string projectId, string name) => new()
+        {
+            TenantId = tenant.Id,
+            OwnerUserId = owner.Id,
+            ProjectId = projectId,
+            CanonicalName = name,
+            NormalizedName = name,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+
+        CanonicalTagDailyAggregate CreateQuality(CanonicalTagDefinition tag) => new()
+        {
+            TenantId = tenant.Id,
+            OwnerUserId = owner.Id,
+            ProjectId = tag.ProjectId,
+            DefinitionId = tag.Id,
+            Day = DateOnly.FromDateTime(now.UtcDateTime),
+            SearchImpressions = 25,
+            Selections = 5,
+            UpdatedAt = now
+        };
     }
 }
