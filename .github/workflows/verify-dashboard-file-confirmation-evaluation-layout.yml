@@ -1,0 +1,62 @@
+name: Verify Dashboard adjudication REST and MCP contracts
+on:
+  push:
+    branches: [dev-verify-dashboard-adjudication]
+permissions:
+  contents: read
+jobs:
+  dashboard-adjudication-backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 33a012df02f833dbd508f55c9ce5566113dc9325
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact candidate and Docker
+        id: candidate
+        run: |
+          test "$(git rev-parse HEAD)" = 33a012df02f833dbd508f55c9ce5566113dc9325
+          test "$(git rev-parse 'HEAD^{tree}')" = ff5175a23c20417b9876ec2735e04448c19edd81
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify PostgreSQL preview eligibility
+        run: >-
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1
+          --filter 'FullyQualifiedName~Preview_uses_latest_scoped_adjudication_evidence|FullyQualifiedName~Failed_linked_proposal_requires_manual_review|FullyQualifiedName~Archived_delete_proposal_should_close_without_deleting_target|FullyQualifiedName~Archive_proposal_reconciles_only_when_the_exact_scoped_target'
+          --logger 'trx;LogFileName=adjudication-postgres.trx' --results-directory test-results
+      - name: Verify REST review projection
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        run: >-
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj -m:1
+          --filter 'FullyQualifiedName~Conversation_adjudication_should_expose_scoped_preview'
+          --logger 'trx;LogFileName=adjudication-rest.trx' --results-directory test-results
+      - name: Verify General and scheduled MCP contracts
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        run: >-
+          dotnet test tests/Memory.ChatGptGatewayTests/Memory.ChatGptGatewayTests.csproj -m:1
+          --filter 'FullyQualifiedName~General_Adjudication_Preview_Should_Publish_And_Enforce_Inventory_Token|FullyQualifiedName~Automation_Surface_Should_Publish_Only_Four_Least_Privilege_Tools'
+          --logger 'trx;LogFileName=adjudication-mcp.trx' --results-directory test-results
+      - name: Verify solution formatting
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - name: Require all selected tests to execute
+        run: |
+          python3 - <<'PYTHON'
+          from xml.etree import ElementTree as ET
+          for scope, count in {'postgres': 4, 'rest': 1, 'mcp': 2}.items():
+              rows = ET.parse(f'test-results/adjudication-{scope}.trx').findall('.//{*}UnitTestResult')
+              assert len(rows) == count and all(row.get('outcome') == 'Passed' for row in rows), scope
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: dashboard-adjudication-backend
+          path: test-results/*.trx
+          if-no-files-found: error
+          retention-days: 3
