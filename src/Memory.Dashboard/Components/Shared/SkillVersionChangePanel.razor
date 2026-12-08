@@ -197,7 +197,7 @@
             }
 
             if (!desiredState && Snapshot.TargetStatus is (SkillLifecycleStatus.Revoked or SkillLifecycleStatus.Archived) &&
-                Snapshot.DefaultVersionId == observedVersion.Id && observedVersion.Status == Snapshot.TargetStatus)
+                observedVersion.Status == Snapshot.TargetStatus)
             {
                 SetUnconfirmedStatus();
                 return;
@@ -318,12 +318,14 @@
 
     private bool HasValidDefaultAfterRemoval(SkillSummaryResult skill)
     {
-        if (skill.DefaultVersionId == Snapshot.Version.Id) return false;
-        if (Snapshot.DefaultVersionId != Snapshot.Version.Id) return true;
+        if (skill.DefaultVersionId is not { } defaultId)
+            return !skill.Versions.Any(version => version.Status == SkillLifecycleStatus.Published);
+        if (defaultId == Snapshot.Version.Id) return false;
 
-        return skill.DefaultVersionId is { } defaultId
-            ? skill.Versions.Any(version => version.Id == defaultId && version.Status == SkillLifecycleStatus.Published)
-            : !skill.Versions.Any(version => version.Status == SkillLifecycleStatus.Published);
+        var observedDefault = skill.Versions.SingleOrDefault(version => version.Id == defaultId);
+        return observedDefault is not null && observedDefault.SkillId == skill.Id &&
+            (observedDefault.Status == SkillLifecycleStatus.Published ||
+                (Snapshot.DefaultVersionId != Snapshot.Version.Id && observedDefault.Status == SkillLifecycleStatus.Deprecated));
     }
 
     private string ConfirmedStatus(bool verifiedReceipt)
