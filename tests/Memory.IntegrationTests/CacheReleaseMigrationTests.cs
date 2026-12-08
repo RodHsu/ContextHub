@@ -37,11 +37,13 @@ public sealed class CacheReleaseMigrationTests(ContainerTestEnvironment environm
             await using var db = new MemoryDbContext(dbOptions);
             var tenant = new Tenant { Slug = "fixture-a", DisplayName = "Tenant A" };
             var foreignTenant = new Tenant { Slug = "fixture-b", DisplayName = "Tenant B" };
-            var owner = new TenantUser { TenantId = tenant.Id, Username = "fixture", Role = TenantUserRole.Admin };
-            var other = new TenantUser { TenantId = tenant.Id, Username = "other", Role = TenantUserRole.Member };
-            var foreign = new TenantUser { TenantId = foreignTenant.Id, Username = "fixture", Role = TenantUserRole.Admin };
+            var owner = new TenantUser { TenantId = tenant.Id, Tenant = tenant, Username = "fixture", Role = TenantUserRole.Admin };
+            var other = new TenantUser { TenantId = tenant.Id, Tenant = tenant, Username = "other", Role = TenantUserRole.Member };
+            var foreign = new TenantUser { TenantId = foreignTenant.Id, Tenant = foreignTenant, Username = "fixture", Role = TenantUserRole.Admin };
             db.Tenants.AddRange(tenant, foreignTenant);
             db.TenantUsers.AddRange(owner, other, foreign);
+            await db.SaveChangesAsync();
+
             var known = new ProjectWorkItem { TenantId = tenant.Id, OwnerUserId = owner.Id, ProjectId = project, Title = "Owned" };
             var unowned = new ProjectWorkItem { ProjectId = project, Title = "Unassigned" };
             db.ProjectWorkItems.AddRange(known, unowned);
