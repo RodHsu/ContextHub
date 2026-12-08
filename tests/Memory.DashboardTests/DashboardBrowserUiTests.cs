@@ -463,7 +463,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
 
         foreach (var route in new[] { "/project-information", "/project-work-items", "/discussions", "/files" })
         {
-            await Expect(page.Locator($"aside a[href='{route}']")).ToHaveCountAsync(1);
+            await Expect(page.Locator($"aside.sidebar a.nav-item[href='{route}']")).ToHaveCountAsync(1);
             await page.GotoAsync(new Uri(_fixture.BaseUri, route).ToString());
             Assert.Equal(route, new Uri(page.Url).AbsolutePath);
             await Expect(page.Locator(".dashboard-shell")).ToBeVisibleAsync();
