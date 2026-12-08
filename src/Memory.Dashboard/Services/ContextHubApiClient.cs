@@ -2472,7 +2472,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             !cancellationToken.IsCancellationRequested &&
             exception is HttpRequestException or TaskCanceledException;
 
-    private static bool IsTransientStatusCode(HttpStatusCode statusCode)
+    internal static bool IsTransientStatusCode(HttpStatusCode statusCode)
         => statusCode is
             HttpStatusCode.RequestTimeout or
             HttpStatusCode.BadGateway or

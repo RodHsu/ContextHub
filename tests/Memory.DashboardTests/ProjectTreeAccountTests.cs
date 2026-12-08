@@ -309,6 +309,78 @@ public sealed class ProjectTreeAccountTests
         }
     }
 
+    [Fact]
+    public async Task Project_tree_joins_visible_relations_by_project_identity_and_keeps_catalog_spelling()
+    {
+        const string parent = "Team/Root";
+        const string catalogChild = "Team/S";
+        const string equivalentChild = "Team/ſ";
+        const string otherRoot = "Team/S-1";
+        const string unavailable = "Unavailable/Project";
+        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState();
+        var account = authentication.Account;
+        var childSpelling = catalogChild;
+        var hierarchyRequests = new List<string>();
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Catalog((DashboardExportAccount)args[1]!),
+            nameof(IContextHubApiClient.GetProjectChildrenAsync) => Children((string)args[0]!, (DashboardExportAccount)args[1]!),
+            _ => throw new InvalidOperationException(method)
+        };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton(api)
+            .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<AuthenticationStateProvider>(authentication)
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<ProjectTree>();
+
+        renderer.Elements().Where(element => Equals(element.Attribute("class"), "metric-value")).Select(element => element.Text.Trim())
+            .Should().Equal("3", "2", "1", "0");
+        Rows().Select(element => element.Attribute("style")).Should().Equal("--tree-depth: 0", "--tree-depth: 1", "--tree-depth: 0");
+        var visibleChild = Rows().Single(element => element.Text.Contains("Child project", StringComparison.Ordinal));
+        visibleChild.Text.Should().Contain(catalogChild).And.NotContain(equivalentChild);
+        renderer.Elements().Should().NotContain(element => element.Text.Contains(unavailable, StringComparison.Ordinal));
+
+        await renderer.DispatchAsync(visibleChild, "onclick", new MouseEventArgs());
+        SelectedChildSpelling(catalogChild);
+
+        childSpelling = equivalentChild;
+        await renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "重新載入"),
+            "onclick", new MouseEventArgs());
+        SelectedChildSpelling(equivalentChild);
+        hierarchyRequests.Should().Equal(parent, catalogChild, otherRoot, parent, equivalentChild, otherRoot);
+
+        Task<IReadOnlyList<ProjectInformationListItem>> Catalog(DashboardExportAccount caller)
+        {
+            caller.Should().Be(account);
+            return Task.FromResult<IReadOnlyList<ProjectInformationListItem>>(
+                [Project(parent, "Parent project"), Project(childSpelling, "Child project"), Project(otherRoot, "Other root")]);
+        }
+
+        Task<ProjectHierarchyResult> Children(string projectId, DashboardExportAccount caller)
+        {
+            caller.Should().Be(account);
+            hierarchyRequests.Add(projectId);
+            return Task.FromResult(new ProjectHierarchyResult(projectId,
+                projectId == parent ? [equivalentChild, "team/ſ", unavailable] : [], DateTimeOffset.UnixEpoch));
+        }
+
+        IEnumerable<WorkItemEditorElement> Rows() => renderer.Elements().Where(element => element.Tag == "button" &&
+            element.Attribute("class") is string css && css.StartsWith("project-tree-row", StringComparison.Ordinal));
+
+        void SelectedChildSpelling(string expected)
+        {
+            renderer.Elements().Single(element => element.Tag == "h2").Text.Should().Be("Child project");
+            renderer.Elements().Single(element => element.Tag == "a" && element.Text.Trim() == "專案工作區").Attribute("href")
+                .Should().Be($"/project-information?projectId={Uri.EscapeDataString(expected)}");
+        }
+
+        static ProjectInformationListItem Project(string projectId, string name)
+            => new(new(Guid.NewGuid(), projectId, name, string.Empty, DateTimeOffset.UnixEpoch), 0);
+    }
+
     private static ClaimsPrincipal CreatePrincipal() => new(new ClaimsIdentity(
     [
         new("contexthub:tenant_id", Guid.NewGuid().ToString("D")),
