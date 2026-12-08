@@ -249,6 +249,12 @@ public sealed partial class DashboardBrowserUiTests
 
         var status = form.GetByRole(AriaRole.Status);
         await Expect(status).ToContainTextAsync("尚未確認是否已開始上傳");
+        if (appendVersion)
+        {
+            await page.GetByRole(AriaRole.Button, new() { NameRegex = new("^檢視 v1 ") }).ClickAsync();
+            await Expect(page.GetByText("v1 （固定版本）", new() { Exact = true })).ToBeVisibleAsync();
+            await Expect(status).ToContainTextAsync("尚未確認是否已開始上傳");
+        }
         var recheck = form.GetByRole(AriaRole.Button, new() { Name = "核對上傳請求", Exact = true });
         await Expect(recheck).ToBeVisibleAsync();
         var completion = appendVersion ? page.WaitForResponseAsync($"{origin}/files/uploads/complete") : null;
