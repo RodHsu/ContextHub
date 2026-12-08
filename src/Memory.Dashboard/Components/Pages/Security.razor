@@ -1,8 +1,10 @@
 @page "/security"
 @using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.Extensions.Configuration
 @using Microsoft.JSInterop
 @inject IContextHubApiClient ApiClient
 @inject IJSRuntime JsRuntime
+@inject IConfiguration Configuration
 
 <PageTitle>Context Hub | 安全管理</PageTitle>
 
@@ -57,7 +59,14 @@
             {
                 <div class="empty-inline">目前登入帳號 @_currentUsername 尚未在此租戶建立帳戶。</div>
                 <div class="settings-button-row">
-                    <button type="button" class="primary-button" @onclick="CreateCurrentUserAsync" disabled="@_loading">建立我的帳戶</button>
+                    @if (InvitationsEnabled)
+                    {
+                        <a class="primary-button" href="@DashboardTenantInvitationRoutes.Redeem">領取成員邀請</a>
+                    }
+                    else
+                    {
+                        <button type="button" class="primary-button" @onclick="CreateCurrentUserAsync" disabled="@_loading">建立我的帳戶</button>
+                    }
                 </div>
             }
             else
@@ -168,35 +177,44 @@
             }
             else
             {
-                <div class="settings-form-grid settings-query-grid">
-                    <label>
-                        <span>Username</span>
-                        <input @bind="_userUsername" />
-                    </label>
-                    <label>
-                        <span>顯示名稱</span>
-                        <input @bind="_userDisplayName" />
-                    </label>
-                    <label>
-                        <span>Email</span>
-                        <input @bind="_userEmail" />
-                    </label>
-                    <label>
-                        <span>初始密碼</span>
-                        <input type="password" @bind="_userPassword" />
-                    </label>
-                    <label>
-                        <span>角色</span>
-                        <select @bind="_userRole">
-                            <option value="@TenantUserRole.Owner">Owner</option>
-                            <option value="@TenantUserRole.Admin">Admin</option>
-                            <option value="@TenantUserRole.Member">Member</option>
-                        </select>
-                    </label>
-                </div>
-                <div class="settings-button-row">
-                    <button type="button" class="primary-button" @onclick="CreateUserAsync" disabled="@_loading">新增帳戶</button>
-                </div>
+                @if (InvitationsEnabled)
+                {
+                    <div class="settings-button-row">
+                        <a class="primary-button" href="@DashboardTenantInvitationRoutes.Manage">管理成員邀請</a>
+                    </div>
+                }
+                else
+                {
+                    <div class="settings-form-grid settings-query-grid">
+                        <label>
+                            <span>Username</span>
+                            <input @bind="_userUsername" />
+                        </label>
+                        <label>
+                            <span>顯示名稱</span>
+                            <input @bind="_userDisplayName" />
+                        </label>
+                        <label>
+                            <span>Email</span>
+                            <input @bind="_userEmail" />
+                        </label>
+                        <label>
+                            <span>初始密碼</span>
+                            <input type="password" @bind="_userPassword" />
+                        </label>
+                        <label>
+                            <span>角色</span>
+                            <select @bind="_userRole">
+                                <option value="@TenantUserRole.Owner">Owner</option>
+                                <option value="@TenantUserRole.Admin">Admin</option>
+                                <option value="@TenantUserRole.Member">Member</option>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="settings-button-row">
+                        <button type="button" class="primary-button" @onclick="CreateUserAsync" disabled="@_loading">新增帳戶</button>
+                    </div>
+                }
 
                 <div class="table-scroll-shell">
                     <table class="data-table">
@@ -445,6 +463,7 @@
 </PageViewport>
 
 @code {
+    private bool InvitationsEnabled => Configuration.GetValue<bool>(DashboardTenantInvitationRoutes.EnabledKey);
     private static readonly IReadOnlyList<DomainSurfaceLink> GovernanceLinks =
     [
         new("治理建議", "/inbox", "系統產生的同步、索引與治理建議"),
@@ -586,7 +605,7 @@
 
     private async Task CreateUserAsync()
     {
-        if (_selectedTenantId is not Guid tenantId)
+        if (InvitationsEnabled || _selectedTenantId is not Guid tenantId)
         {
             return;
         }
@@ -606,7 +625,7 @@
 
     private async Task CreateCurrentUserAsync()
     {
-        if (_selectedTenantId is not Guid tenantId)
+        if (InvitationsEnabled || _selectedTenantId is not Guid tenantId)
         {
             return;
         }

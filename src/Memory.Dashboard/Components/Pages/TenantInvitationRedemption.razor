@@ -1,0 +1,37 @@
+@page "/account/invitations/redeem"
+@layout LoginLayout
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+
+<PageTitle>ContextHub | 領取成員邀請</PageTitle>
+
+<section class="login-card" aria-labelledby="invitation-redemption-title">
+    <h1 id="invitation-redemption-title" class="login-card-title">領取成員邀請</h1>
+    <p>請輸入租戶管理者交付的一次性代碼，並設定登入密碼。</p>
+    @if (string.Equals(Error, "invalid", StringComparison.Ordinal))
+    {
+        <p role="alert">無法領取邀請。請核對代碼與密碼，或聯絡租戶管理者。</p>
+    }
+    <form method="post" action="@DashboardTenantInvitationRoutes.Redeem" class="login-form">
+        <AntiforgeryToken />
+        <label class="login-field" for="invitation-code">
+            <span>一次性代碼</span>
+            <input id="invitation-code" name="Code" type="password" autocomplete="off" maxlength="128" required />
+        </label>
+        <label class="login-field" for="invitation-password">
+            <span>新密碼（至少 8 個字元）</span>
+            <input id="invitation-password" name="Password" type="password" autocomplete="new-password" minlength="8" maxlength="1024" required />
+        </label>
+        <label class="login-field" for="invitation-confirmation">
+            <span>確認新密碼</span>
+            <input id="invitation-confirmation" name="Confirmation" type="password" autocomplete="new-password" minlength="8" maxlength="1024" required />
+        </label>
+        <button class="primary-button login-button" type="submit">領取邀請</button>
+    </form>
+    <a href="/login">返回登入</a>
+</section>
+
+@code {
+    [SupplyParameterFromQuery]
+    public string? Error { get; set; }
+}

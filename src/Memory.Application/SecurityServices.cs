@@ -661,7 +661,7 @@ public sealed class TenantSecurityService(
         return normalized;
     }
 
-    private static string NormalizeUsername(string value)
+    internal static string NormalizeUsername(string value)
     {
         var normalized = NormalizeRequired(value, nameof(value)).ToLowerInvariant();
         if (normalized.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_' and not '.'))

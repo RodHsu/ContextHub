@@ -2110,6 +2110,7 @@ public interface IApplicationDbContext
     DbSet<AgentConnectivitySummary> AgentConnectivitySummaries { get; }
     DbSet<Tenant> Tenants { get; }
     DbSet<TenantUser> TenantUsers { get; }
+    DbSet<TenantMemberInvitation> TenantMemberInvitations { get; }
     DbSet<TenantProjectGrant> TenantProjectGrants { get; }
     DbSet<ApiToken> ApiTokens { get; }
     DbSet<SecurityAuditEvent> SecurityAuditEvents { get; }

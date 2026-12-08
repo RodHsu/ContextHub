@@ -112,7 +112,7 @@ internal static class TenantMembershipEndpoints
     }
 
     private static bool HasTenantManagementRole(ContextHubRequestActor actor)
-        => actor.IsAuthenticated && actor.HasUser && actor.Role is TenantUserRole.Owner or TenantUserRole.Admin;
+        => actor.IsAuthenticated && actor.HasUser && ActorAuthorization.IsTenantManagementRole(actor.Role);
 
     private static Guid? GetTenantScope(HttpContext context, ContextHubRequestActor actor)
         => !actor.IsInteractiveUser &&

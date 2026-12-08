@@ -292,7 +292,10 @@ public enum SecurityAuditEventType
     GovernanceFindingGovernanceUpdated,
     ProjectWorkItemGovernanceExclusionUpdated,
     GovernanceBatchItemProcessed,
-    GovernanceBatchExecutionCompleted
+    GovernanceBatchExecutionCompleted,
+    TenantMemberInvitationIssued,
+    TenantMemberInvitationRevoked,
+    TenantMemberInvitationRedeemed
 }
 
 public enum AgentConnectivityStatus

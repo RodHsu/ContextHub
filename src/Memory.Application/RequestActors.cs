@@ -65,6 +65,9 @@ public static class SecurityScopes
 
 public static class ActorAuthorization
 {
+    public static bool IsTenantManagementRole(TenantUserRole? role)
+        => role is TenantUserRole.Owner or TenantUserRole.Admin;
+
     public static void EnsureAuthenticatedUser(ContextHubRequestActor actor)
     {
         if (!actor.IsAuthenticated)
