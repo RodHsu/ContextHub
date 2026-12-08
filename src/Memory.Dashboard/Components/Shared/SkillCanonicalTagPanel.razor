@@ -163,17 +163,18 @@
         => _ = InvokeAsync(async () =>
         {
             if (_disposed || _account is not { } account) return;
-            try
-            {
-                if (DashboardExportAccount.Require((await state).User) == account) return;
-            }
-            catch (Exception) { }
-            if (!_disposed && _account == account)
-            {
-                InvalidateAccount();
-                StateHasChanged();
-            }
+            if (await ReadAccountAsync(() => state) == account || _disposed || _account != account) return;
+            if (await ReadAccountAsync(Authentication.GetAuthenticationStateAsync) == account || _disposed || _account != account) return;
+
+            InvalidateAccount();
+            StateHasChanged();
         });
+
+    private static async Task<DashboardExportAccount?> ReadAccountAsync(Func<Task<AuthenticationState>> readState)
+    {
+        try { return DashboardExportAccount.Require((await readState()).User); }
+        catch (Exception) { return null; }
+    }
 
     private void InvalidateAccount()
     {

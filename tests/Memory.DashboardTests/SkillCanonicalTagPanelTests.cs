@@ -676,6 +676,21 @@ public sealed class SkillCanonicalTagPanelTests
     }
 
     [Fact]
+    public async Task A_delayed_authentication_notification_keeps_the_current_project_tags()
+    {
+        var skill = Guid.NewGuid();
+        await using var fixture = new Fixture((id, project, offset, _) =>
+            Task.FromResult<SkillCanonicalTagBindingsResult?>(Page(id, project, offset, "Current account tag")));
+        await fixture.Renderer.MountAsync<SkillCanonicalTagPanel>(Parameters(skill));
+        await ChangeProjectAsync(fixture.Renderer, "one");
+
+        await fixture.Renderer.Dispatcher.InvokeAsync(fixture.Authentication.NotifyPreviousAccount);
+
+        HasText(fixture.Renderer, "Current account tag").Should().BeTrue();
+        HasText(fixture.Renderer, "登入身分已變更").Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Assignment_retry_is_discarded_when_the_circuit_account_has_changed()
     {
         var skill = Guid.NewGuid();
@@ -814,7 +829,10 @@ public sealed class SkillCanonicalTagPanelTests
             if (notify) NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
         }
 
-        private ClaimsPrincipal Principal() => new(new ClaimsIdentity(
-            [new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", _userId.ToString("D"))], "Test"));
+        public void NotifyPreviousAccount()
+            => NotifyAuthenticationStateChanged(Task.FromResult(new AuthenticationState(Principal(Guid.NewGuid()))));
+
+        private ClaimsPrincipal Principal(Guid? userId = null) => new(new ClaimsIdentity(
+            [new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", (userId ?? _userId).ToString("D"))], "Test"));
     }
 }
