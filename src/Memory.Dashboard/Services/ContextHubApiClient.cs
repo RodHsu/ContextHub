@@ -224,8 +224,12 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         ProjectWorkItemListRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<IReadOnlyList<ProjectWorkItemResult>>(new NotSupportedException("Account-bound work item listing is unavailable."));
     Task<AgentExecutionDashboardResult> GetAgentExecutionDashboardAsync(string projectId, CancellationToken cancellationToken);
+    Task<AgentExecutionDashboardResult> GetAgentExecutionDashboardAsync(string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAgentExecutionDashboardAsync(projectId, cancellationToken);
     Task<IReadOnlyList<AgentExecutionResult>> GetAgentExecutionsAsync(AgentExecutionListRequest request, CancellationToken cancellationToken);
     Task<AgentExecutionResult?> GetAgentExecutionAsync(Guid executionId, CancellationToken cancellationToken);
+    Task<AgentExecutionResult?> GetAgentExecutionAsync(Guid executionId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetAgentExecutionAsync(executionId, cancellationToken);
     Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(ProjectWorkItemCreateRequest request, CancellationToken cancellationToken);
     Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(
         ProjectWorkItemCreateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
@@ -1295,7 +1299,10 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     public Task<AgentExecutionDashboardResult> GetAgentExecutionDashboardAsync(string projectId, CancellationToken cancellationToken)
-        => GetRequiredAsync<AgentExecutionDashboardResult>($"/api/agent-executions/dashboard/{Uri.EscapeDataString(projectId)}", cancellationToken);
+        => GetRequiredAsync<AgentExecutionDashboardResult>($"/api/agent-executions/dashboard/{Uri.EscapeDataString(projectId)}", cancellationToken, FailureStatus.Direct);
+
+    public Task<AgentExecutionDashboardResult> GetAgentExecutionDashboardAsync(string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetRequiredAsync<AgentExecutionDashboardResult>($"/api/agent-executions/dashboard/{Uri.EscapeDataString(projectId)}", cancellationToken, FailureStatus.Direct, account);
 
     public Task<IReadOnlyList<AgentExecutionResult>> GetAgentExecutionsAsync(AgentExecutionListRequest request, CancellationToken cancellationToken)
         => GetRequiredAsync<IReadOnlyList<AgentExecutionResult>>(QueryHelpers.AddQueryString("/api/agent-executions", new Dictionary<string, string?>
@@ -1306,15 +1313,23 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ["offset"] = request.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture)
         }), cancellationToken);
 
-    public async Task<AgentExecutionResult?> GetAgentExecutionAsync(Guid executionId, CancellationToken cancellationToken)
+    public Task<AgentExecutionResult?> GetAgentExecutionAsync(Guid executionId, CancellationToken cancellationToken)
+        => ReadAgentExecutionAsync(executionId, null, cancellationToken);
+
+    public Task<AgentExecutionResult?> GetAgentExecutionAsync(Guid executionId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => ReadAgentExecutionAsync(executionId, account, cancellationToken);
+
+    private async Task<AgentExecutionResult?> ReadAgentExecutionAsync(Guid executionId, DashboardExportAccount? account, CancellationToken cancellationToken)
     {
-        using var response = await httpClient.GetAsync($"/api/agent-executions/{executionId:D}", cancellationToken);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/agent-executions/{executionId:D}");
+        if (account is not null) request.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(request, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             return null;
         }
 
-        return await ReadRequiredAsync<AgentExecutionResult>(response, cancellationToken);
+        return await ReadRequiredAsync<AgentExecutionResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public async Task<IReadOnlyList<SkillTelemetryAggregateResult>> GetSkillAnalyticsAsync(string? projectId, int windowDays, CancellationToken cancellationToken)

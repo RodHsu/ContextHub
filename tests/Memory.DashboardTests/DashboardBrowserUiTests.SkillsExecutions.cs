@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Security.Claims;
 using System.Text.RegularExpressions;
 using FluentAssertions;
 using Memory.Application;
@@ -6,6 +7,7 @@ using Memory.Dashboard.Components.Pages;
 using Memory.Dashboard.Services;
 using Memory.Domain;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -120,6 +122,87 @@ public sealed partial class DashboardBrowserUiTests
 public sealed class AgentExecutionsScopeTests
 {
     [Fact]
+    public async Task Account_change_rebinds_the_same_project_and_discards_the_old_audit()
+    {
+        var authentication = new ExecutionAuthentication();
+        var originalAccount = await DashboardExportAccount.RequireAsync(authentication);
+        var original = CreateExecution("ContextHub", "original-account-repository");
+        var current = CreateExecution("ContextHub", "current-account-repository");
+        var pending = new TaskCompletionSource<AgentExecutionResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        var summaryAccounts = new List<DashboardExportAccount>();
+        var detailAccounts = new List<DashboardExportAccount>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (name, args) =>
+        {
+            args[1].Should().BeOfType<DashboardExportAccount>();
+            var account = (DashboardExportAccount)args[1]!;
+            if (name == nameof(IContextHubApiClient.GetAgentExecutionDashboardAsync))
+            {
+                summaryAccounts.Add(account);
+                return Task.FromResult(Summary(account == originalAccount ? original : current));
+            }
+            detailAccounts.Add(account);
+            if (account != originalAccount) return Task.FromResult<AgentExecutionResult?>(current);
+            started.TrySetResult();
+            return pending.Task;
+        };
+        using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<AuthenticationStateProvider>(authentication)
+            .AddSingleton<NavigationManager>(new ExecutionTestNavigation()).BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<AgentExecutions>();
+        RenderedText(renderer).Should().Contain(original.RepositoryId);
+        var oldRead = ClickAsync(renderer, "檢視");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        try
+        {
+            await started.Task.WaitAsync(timeout.Token);
+            await renderer.Dispatcher.InvokeAsync(authentication.SwitchAccount);
+            await renderer.FlushAsync();
+            var currentAccount = await DashboardExportAccount.RequireAsync(authentication);
+            RenderedText(renderer).Should().Contain(current.RepositoryId).And.NotContain(original.RepositoryId);
+
+            pending.SetResult(original);
+            await oldRead.WaitAsync(timeout.Token);
+            RenderedText(renderer).Should().NotContain(original.Id.ToString()).And.NotContain("Execution audit drill-down");
+            await ClickAsync(renderer, "檢視");
+            RenderedText(renderer).Should().Contain(current.Id.ToString());
+            summaryAccounts.Should().Equal(originalAccount, currentAccount);
+            detailAccounts.Should().Equal(originalAccount, currentAccount);
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await oldRead;
+        }
+    }
+
+    [Fact]
+    public async Task Authorization_failure_clears_the_previous_execution_queue()
+    {
+        var execution = CreateExecution("ContextHub", "previous-repository");
+        var reads = 0;
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (name, _) =>
+            name != nameof(IContextHubApiClient.GetAgentExecutionDashboardAsync)
+                ? throw new InvalidOperationException(name)
+                : ++reads == 1 ? Task.FromResult(Summary(execution))
+                    : Task.FromException<AgentExecutionDashboardResult>(
+                        new HttpRequestException("Synthetic denial.", null, System.Net.HttpStatusCode.Forbidden));
+        using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<AuthenticationStateProvider>(new ExecutionAuthentication())
+            .AddSingleton<NavigationManager>(new ExecutionTestNavigation()).BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<AgentExecutions>();
+        RenderedText(renderer).Should().Contain(execution.RepositoryId);
+
+        await ClickAsync(renderer, "重新整理");
+
+        RenderedText(renderer).Should().NotContain(execution.RepositoryId).And.Contain("目前帳號無法讀取此執行資料");
+    }
+
+    [Fact]
     public async Task Summary_with_mismatched_project_or_rows_is_cleared_before_retry()
     {
         var current = CreateExecution("contexthub", "current-repository");
@@ -133,6 +216,7 @@ public sealed class AgentExecutionsScopeTests
                 : throw new InvalidOperationException($"Unexpected Executions client method {name}.");
 
         using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<AuthenticationStateProvider>(new ExecutionAuthentication())
             .AddSingleton<NavigationManager>(new ExecutionTestNavigation()).BuildServiceProvider();
         await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.MountAsync<AgentExecutions>();
@@ -181,6 +265,7 @@ public sealed class AgentExecutionsScopeTests
         };
 
         using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<AuthenticationStateProvider>(new ExecutionAuthentication())
             .AddSingleton<NavigationManager>(new ExecutionTestNavigation()).BuildServiceProvider();
         await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.MountAsync<AgentExecutions>();
@@ -217,6 +302,7 @@ public sealed class AgentExecutionsScopeTests
         };
 
         using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<AuthenticationStateProvider>(new ExecutionAuthentication())
             .AddSingleton<NavigationManager>(new ExecutionTestNavigation()).BuildServiceProvider();
         await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.MountAsync<AgentExecutions>();
@@ -303,5 +389,22 @@ public sealed class AgentExecutionsScopeTests
     private sealed class ExecutionTestNavigation : NavigationManager
     {
         public ExecutionTestNavigation() => Initialize("https://context-hub.example.test/", "https://context-hub.example.test/agent-executions");
+    }
+
+    private sealed class ExecutionAuthentication : AuthenticationStateProvider
+    {
+        private Guid _tenant = Guid.NewGuid();
+        private Guid _user = Guid.NewGuid();
+
+        public void SwitchAccount()
+        {
+            _tenant = Guid.NewGuid();
+            _user = Guid.NewGuid();
+            NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+        }
+
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+            => Task.FromResult(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity(
+                [new("contexthub:tenant_id", _tenant.ToString("D")), new("contexthub:user_id", _user.ToString("D"))], "test"))));
     }
 }
