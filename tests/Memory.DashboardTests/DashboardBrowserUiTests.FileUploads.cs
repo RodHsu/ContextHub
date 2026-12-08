@@ -292,8 +292,9 @@ public sealed partial class DashboardBrowserUiTests
     [Theory]
     [InlineData(0)]
     [InlineData(202)]
+    [InlineData(404)]
     [InlineData(409)]
-    public async Task File_Upload_Cancel_Should_Retry_The_Same_Ticket_Or_Recover_A_Completed_Upload(int firstCancelStatus)
+    public async Task File_Upload_Cancel_Should_Retry_Recover_Or_Release_An_Unavailable_Ticket(int firstCancelStatus)
     {
         const string projectId = "dashboard-test";
         const string ticket = "opaque-cancellation-fixture";
@@ -338,6 +339,8 @@ public sealed partial class DashboardBrowserUiTests
                         await sendFirstCancelResponse.Task.WaitAsync(TimeSpan.FromSeconds(10));
                         if (firstCancelStatus == 0)
                             await route.AbortAsync();
+                        else if (firstCancelStatus == 404)
+                            await ReplyAsync(route, new { code = "UploadUnavailable" }, firstCancelStatus);
                         else
                             await ReplyAsync(route, new { state = "Revoked" }, firstCancelStatus);
                     }
@@ -382,27 +385,43 @@ public sealed partial class DashboardBrowserUiTests
         }
 
         var isCompleted = firstCancelStatus == 409;
-        await Expect(status).ToContainTextAsync(isCompleted ? "請選擇「繼續上傳」" : "尚未確認是否已取消");
-        Assert.Equal(fileName, await input.EvaluateAsync<string>("element => element.files[0]?.name"));
-        await Expect(purposeInput).ToHaveValueAsync(purpose);
-        await Expect(start).ToBeDisabledAsync();
-        if (isCompleted)
+        var isUnavailable = firstCancelStatus == 404;
+        if (isUnavailable)
         {
-            await resume.ClickAsync();
-            await Expect(status).ToHaveAttributeAsync("data-upload-outcome", "Created");
-        }
-        else
-        {
-            await cancel.ClickAsync();
-            await Expect(status).ToHaveTextAsync("已取消上傳。");
+            await Expect(status).ToHaveTextAsync("這筆上傳目前無法取消或恢復。遠端狀態未確認，可重新選檔開始另一筆上傳。");
+            await Expect(cancel).ToBeHiddenAsync();
+            await Expect(resume).ToBeHiddenAsync();
             await Expect(start).ToBeEnabledAsync();
             await Expect(input).ToHaveValueAsync("");
             await Expect(purposeInput).ToHaveValueAsync("");
         }
+        else
+        {
+            await Expect(status).ToContainTextAsync(isCompleted ? "請選擇「繼續上傳」" : "尚未確認是否已取消");
+            Assert.Equal(fileName, await input.EvaluateAsync<string>("element => element.files[0]?.name"));
+            await Expect(purposeInput).ToHaveValueAsync(purpose);
+            await Expect(start).ToBeDisabledAsync();
+            if (isCompleted)
+            {
+                await resume.ClickAsync();
+                await Expect(status).ToHaveAttributeAsync("data-upload-outcome", "Created");
+            }
+            else
+            {
+                await cancel.ClickAsync();
+                await Expect(status).ToHaveTextAsync("已取消上傳。");
+                await Expect(start).ToBeEnabledAsync();
+                await Expect(input).ToHaveValueAsync("");
+                await Expect(purposeInput).ToHaveValueAsync("");
+            }
+        }
 
-        string[] expectedPaths = isCompleted
-            ? ["/files/uploads/admit", "/files/uploads/chunks/0", "/files/uploads/cancel", "/files/uploads/status", "/files/uploads/complete"]
-            : ["/files/uploads/admit", "/files/uploads/chunks/0", "/files/uploads/cancel", "/files/uploads/cancel"];
+        string[] expectedPaths = firstCancelStatus switch
+        {
+            404 => ["/files/uploads/admit", "/files/uploads/chunks/0", "/files/uploads/cancel"],
+            409 => ["/files/uploads/admit", "/files/uploads/chunks/0", "/files/uploads/cancel", "/files/uploads/status", "/files/uploads/complete"],
+            _ => ["/files/uploads/admit", "/files/uploads/chunks/0", "/files/uploads/cancel", "/files/uploads/cancel"]
+        };
         Assert.Equal(expectedPaths, posted.Select(request => request.Path));
         foreach (var request in posted.Where(request => request.Path == "/files/uploads/cancel"))
         {
