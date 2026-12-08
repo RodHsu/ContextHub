@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Memory.DashboardTests" />
+    <InternalsVisibleTo Include="Memory.IntegrationTests" />
   </ItemGroup>
 
   <PropertyGroup>
