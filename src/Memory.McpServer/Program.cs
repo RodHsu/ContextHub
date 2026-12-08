@@ -914,6 +914,7 @@ security.MapPut("/tenants/{tenantId:guid}/project-grants/{projectId}", async (
     string projectId,
     TenantProjectGrantUpsertBody request,
     ITenantSecurityService service,
+    HttpContext context,
     CancellationToken cancellationToken) =>
 {
     try
@@ -921,7 +922,7 @@ security.MapPut("/tenants/{tenantId:guid}/project-grants/{projectId}", async (
         var result = await service.UpsertProjectGrantAsync(
             new TenantProjectGrantUpsertRequest(
                 tenantId,
-                projectId,
+                ProjectWorkspaceRouteId.Read(context, projectId),
                 request.CanRead,
                 request.CanWrite,
                 request.CanManageTokens),
@@ -1575,8 +1576,9 @@ agentExecutions.MapGet(string.Empty, async (string projectId, string? status, in
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["status"] = [error ?? "Unsupported AgentExecutionStatus value."] });
     return Results.Ok(await service.ListAsync(new AgentExecutionListRequest(projectId, parsedStatus, limit ?? 100, offset ?? 0), cancellationToken));
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.AgentExecutionsRead);
-agentExecutions.MapGet("/dashboard/{projectId}", async (string projectId, IAgentExecutionService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.GetDashboardAsync(projectId, cancellationToken)))
+agentExecutions.MapGet("/dashboard/{projectId}", async (string projectId, IAgentExecutionService service, HttpContext context,
+    CancellationToken cancellationToken)
+    => Results.Ok(await service.GetDashboardAsync(ProjectWorkspaceRouteId.Read(context, projectId), cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.AgentExecutionsRead);
 agentExecutions.MapPost("/{executionId:guid}/heartbeat", async (Guid executionId, AgentExecutionLeaseRequest request, IAgentExecutionService service, CancellationToken cancellationToken)
     => executionId == request.ExecutionId ? Results.Ok(await service.HeartbeatAsync(request, cancellationToken)) : Results.BadRequest("Route and body ExecutionId must match."))
