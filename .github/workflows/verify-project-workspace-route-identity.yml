@@ -1,17 +1,17 @@
-name: Verify project workspace route identity
+name: Accept the consolidated project identity batch
 on:
   push:
     branches: [dev-verify-project-workspace-route-identity]
 permissions:
   contents: read
 jobs:
-  project-workspace:
+  project-identity:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 3853de0c0485e0cce0a49bcf3c0fb9f4811ee892
+          ref: 5458ed802b2cf32a371572b2799715a39c266ee1
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
@@ -19,35 +19,38 @@ jobs:
       - name: Confirm exact candidate and Docker
         id: candidate
         run: |
-          test "$(git rev-parse HEAD)" = 3853de0c0485e0cce0a49bcf3c0fb9f4811ee892
-          test "$(git rev-parse 'HEAD^{tree}')" = 796263ad147bc0c3ad84290c9fcd6f87d3db2c4c
+          test "$(git rev-parse HEAD)" = 5458ed802b2cf32a371572b2799715a39c266ee1
+          test "$(git rev-parse 'HEAD^{tree}')" = 69fe3390e97d2d1715bb5b96087631d5abcc71f9
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           docker info --format '{{.ServerVersion}}'
-      - name: Verify real sign-in and independent project workspace round trips
+      - name: Verify signed-in project workspaces, tags and resource rights
         run: >-
           dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1
-          --filter 'FullyQualifiedName~Signed_in_workspace_routes_keep_nested_and_literal_percent_project_ids_distinct'
-          --logger 'trx;LogFileName=project-workspace-postgres.trx' --results-directory test-results
-      - name: Verify the existing project information count contract
+          --filter 'FullyQualifiedName~DashboardProjectWorkspaceRouteTests'
+          --logger 'trx;LogFileName=project-identity-workspace.trx' --results-directory test-results
+      - name: Verify project grants, executions and affected tag contracts
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
         run: >-
           dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj -m:1
-          --filter 'FullyQualifiedName~ProjectInformationWorkItemCountsEndpointTests'
-          --logger 'trx;LogFileName=project-workspace-counts.trx' --results-directory test-results
-      - name: Require the selected tests to execute
+          --filter 'FullyQualifiedName~ProjectScopedResourceEndpointTests|FullyQualifiedName~Project_and_knowledge_queries_use_the_current_owned_row_and_kind|FullyQualifiedName~Invalid_candidate_bindings_are_indistinguishable_and_legacy_path_still_returns_a_proposal_for_eligible_bindings|FullyQualifiedName~Deprecation_returns_a_durable_audit_and_legacy_calls_still_return_no_content|FullyQualifiedName~Invalid_inaccessible_and_conflicting_lifecycle_requests_leave_the_registry_unchanged'
+          --logger 'trx;LogFileName=project-identity-contracts.trx' --results-directory test-results
+      - name: Verify solution formatting
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        run: dotnet format ContextHub.slnx --verify-no-changes
+      - name: Require all selected cases to execute
         run: |
           python3 - <<'PYTHON'
           from xml.etree import ElementTree as ET
-          for name, count in {'postgres': 1, 'counts': 3}.items():
-              rows = ET.parse(f'test-results/project-workspace-{name}.trx').findall('.//{*}UnitTestResult')
+          for name, count in {'workspace': 2, 'contracts': 5}.items():
+              rows = ET.parse(f'test-results/project-identity-{name}.trx').findall('.//{*}UnitTestResult')
               assert len(rows) == count and all(row.get('outcome') == 'Passed' for row in rows), name
           PYTHON
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: project-workspace-route-identity
+          name: project-identity-milestone
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
