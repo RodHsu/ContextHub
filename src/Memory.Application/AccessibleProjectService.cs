@@ -17,10 +17,12 @@ public sealed class AccessibleProjectService(
             return actor.AllowedProjectIds
                 .Select(projectId => ProjectContext.Normalize(projectId))
                 .Where(id => !Memory.Application.ProjectContext.Matches(id, ProjectContext.DefaultProjectId))
+                .Where(id => ActorAuthorization.IsProjectAllowed(actor, id, write: false))
                 .Distinct(ProjectContext.IdentityComparer)
                 .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
                 .Take(take)
-                .Select(id => new AccessibleProjectResult(id, true, actor.HasScope(SecurityScopes.MemoryWrite)))
+                .Select(id => new AccessibleProjectResult(id, true,
+                    actor.HasScope(SecurityScopes.MemoryWrite) && ActorAuthorization.IsProjectAllowed(actor, id, write: true)))
                 .ToArray();
         }
 
@@ -44,10 +46,12 @@ public sealed class AccessibleProjectService(
         return knownProjectIds
             .Select(projectId => ProjectContext.Normalize(projectId))
             .Where(id => !Memory.Application.ProjectContext.Matches(id, ProjectContext.DefaultProjectId))
+            .Where(id => ActorAuthorization.IsProjectAllowed(actor, id, write: false))
             .Distinct(ProjectContext.IdentityComparer)
             .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
             .Take(take)
-            .Select(id => new AccessibleProjectResult(id, true, actor.HasScope(SecurityScopes.MemoryWrite)))
+            .Select(id => new AccessibleProjectResult(id, true,
+                actor.HasScope(SecurityScopes.MemoryWrite) && ActorAuthorization.IsProjectAllowed(actor, id, write: true)))
             .ToArray();
     }
 }

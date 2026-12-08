@@ -22,7 +22,7 @@
         <DomainSurfaceNav Title="專案與工作"
                           Authority="Project information / topology / DefinitionState / work authority"
                           CurrentHref="/project-information"
-                          Links="ProjectLinks" />
+                          Links="@(_canManageGovernance ? ProjectLinks : MemberProjectLinks)" />
         <section class="project-studio">
             <aside class="project-identity">
                 <div class="studio-eyebrow">目前專案</div>
@@ -129,7 +129,10 @@
         {
             <CanonicalTagQualityPanel />
         }
-        <CanonicalTagMergePreviewPanel ProjectId="@_projectId" />
+        @if (_canManageGovernance)
+        {
+            <CanonicalTagMergePreviewPanel ProjectId="@_projectId" />
+        }
     </ChildContent>
 </PageViewport>
 
@@ -143,6 +146,8 @@
         new("受管檔案", "/files", "Project-scoped file authority"),
         new("Secrets 與 MFA", "/secrets", "Project-scoped credential authority")
     ];
+    private static readonly IReadOnlyList<DomainSurfaceLink> MemberProjectLinks =
+        ProjectLinks.Where(link => link.Href is not ("/project-tree" or "/secrets")).ToArray();
     private string _projectId = string.Empty;
     private string _displayName = string.Empty;
     private string _description = string.Empty;
@@ -155,7 +160,9 @@
     private string[] _childProjectIds = [];
     private bool _initialized;
     private bool _disposed;
+    private bool _canManageGovernance;
     private int _generation;
+    private Task<AuthenticationState>? _latestAuthenticationChange;
     private string? _loadedProjectId;
     private DashboardProjectAccount? _identity;
     private readonly CancellationTokenSource _lifetime = new();
@@ -379,10 +386,12 @@
         var generation = ++_generation;
         var project = _projectId.Trim();
         var includeInactive = _includeInactive;
+        var authenticationChange = _latestAuthenticationChange;
         _loading = true;
         try
         {
-            var identity = DashboardProjectAccount.Read((await Authentication.GetAuthenticationStateAsync()).User);
+            var user = (await Authentication.GetAuthenticationStateAsync()).User;
+            var identity = DashboardProjectAccount.Read(user);
             if (_disposed || _generation != generation) return;
             if (_identity is { } previous && previous != identity)
             {
@@ -391,6 +400,8 @@
             }
 
             _identity = identity;
+            if (_latestAuthenticationChange == authenticationChange)
+                _canManageGovernance = DashboardRouteAuthorization.IsAdmin(user);
             await operation(new(generation, project, includeInactive, identity, _lifetime.Token));
         }
         catch (UnauthorizedAccessException)
@@ -421,27 +432,43 @@
         return string.Equals(_projectId.Trim(), request.ProjectId, StringComparison.OrdinalIgnoreCase);
     }
 
-    private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> notification)
         => _ = InvokeAsync(async () =>
         {
-            if (_disposed || _identity is not { } previous) return;
+            if (_disposed) return;
+            _latestAuthenticationChange = notification;
+            if (_identity is not { } previous) return;
+            DashboardProjectAccount? current = null;
+            var canManageGovernance = false;
             try
             {
-                if (DashboardProjectAccount.Read((await state).User) == previous) return;
+                var user = (await Authentication.GetAuthenticationStateAsync()).User;
+                current = DashboardProjectAccount.Read(user);
+                canManageGovernance = DashboardRouteAuthorization.IsAdmin(user);
             }
             catch (Exception) { }
 
-            if (!_disposed && _identity == previous)
+            if (_disposed || _identity != previous || _latestAuthenticationChange != notification) return;
+            if (current != previous)
             {
                 InvalidateAccount();
-                StateHasChanged();
             }
+            else if (_canManageGovernance != canManageGovernance)
+            {
+                _canManageGovernance = canManageGovernance;
+            }
+            else
+            {
+                return;
+            }
+            StateHasChanged();
         });
 
     private void InvalidateAccount()
     {
         _generation++;
         _identity = null;
+        _canManageGovernance = false;
         _projects = [];
         _projectId = string.Empty;
         ClearProjectDetails();

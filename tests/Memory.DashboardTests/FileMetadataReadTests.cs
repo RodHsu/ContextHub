@@ -1566,24 +1566,46 @@ public sealed class FileMetadataReadTests
         state.Error.Should().NotBeNull();
     }
 
-    [Fact]
-    public async Task Rendered_files_page_should_show_authorized_page_and_history_without_total_or_active_release()
+    [Theory]
+    [InlineData(TenantUserRole.Member)]
+    [InlineData(TenantUserRole.Admin)]
+    public async Task Rendered_files_page_should_show_authorized_page_and_history_without_total_or_active_release(TenantUserRole role)
     {
-        var file = File();
+        var file = File() with { Classification = FileClassification.Quarantined, Lifecycle = FileVersionLifecycle.Quarantined };
+        var releaseReads = 0;
         var api = Api((method, _) => method switch
         {
             nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, true)),
             nameof(IContextHubApiClient.GetManagedFileMetadataAsync) => Task.FromResult<ManagedFileInventoryResult?>(file),
             nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false)),
             nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
+            nameof(IContextHubApiClient.GetStepUpRequirementAsync) => ReadReleaseRequirementAsync(),
             _ => null
         });
-        var html = WebUtility.HtmlDecode(await RenderAsync(api));
+        var html = WebUtility.HtmlDecode(await RenderAsync(api, new TestFileAuthenticationState { Role = role }));
         html.Should().Contain("本頁可見檔案").And.Contain("本頁搜尋符合 1 筆");
         html.Should().Contain("版本 metadata（唯讀）").And.Contain(file.FileVersionId.ToString());
         html.Should().Contain("aria-label=\"版本歷史分頁\"");
-        html.Should().MatchRegex(@"<button[^>]*disabled[^>]*>\s*要求解除 quarantine");
+        html.Should().Contain("id=\"managed-file-upload\"");
+        if (role == TenantUserRole.Member)
+        {
+            html.Should().NotContain("要求解除 quarantine").And.NotContain("file-security-findings-title")
+                .And.NotContain("id=\"quarantine-review\"");
+            releaseReads.Should().Be(0);
+        }
+        else
+        {
+            html.Should().MatchRegex(@"<button[^>]*disabled[^>]*>\s*要求解除 quarantine")
+                .And.Contain("file-security-findings-title").And.Contain("id=\"quarantine-review\"");
+            releaseReads.Should().Be(1);
+        }
         html.Should().NotContain("pre-signed").And.NotContain("s3://");
+
+        Task<StepUpAuthorizationResult?> ReadReleaseRequirementAsync()
+        {
+            releaseReads++;
+            return Task.FromResult<StepUpAuthorizationResult?>(null);
+        }
     }
 
     [Theory]
@@ -2484,9 +2506,9 @@ public sealed class FileMetadataReadTests
         }
     }
 
-    private static async Task<string> RenderAsync(IContextHubApiClient api)
+    private static async Task<string> RenderAsync(IContextHubApiClient api, AuthenticationStateProvider? authentication = null)
     {
-        using var services = await CreatePageServicesAsync(api);
+        using var services = await CreatePageServicesAsync(api, authentication);
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         return await renderer.Dispatcher.InvokeAsync(async () =>
         {
@@ -2528,6 +2550,7 @@ public sealed class FileMetadataReadTests
     private sealed class TestFileAuthenticationState : AuthenticationStateProvider
     {
         private readonly Guid _tenantId = Guid.NewGuid();
+        public TenantUserRole Role { get; init; } = TenantUserRole.Admin;
         public Guid UserId { get; set; } = Guid.NewGuid();
         public Guid SessionId { get; set; } = Guid.NewGuid();
         public int Reads { get; private set; }
@@ -2543,7 +2566,12 @@ public sealed class FileMetadataReadTests
         {
             Reads++;
             return Task.FromResult(new AuthenticationState(
-                new ClaimsPrincipal(new ClaimsIdentity([new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", UserId.ToString("D")), new(DashboardExportAccount.SessionIdClaim, SessionId.ToString("D"))], "Test"))));
+                new ClaimsPrincipal(new ClaimsIdentity([
+                    new(ClaimTypes.Role, Role.ToString()),
+                    new("contexthub:tenant_id", _tenantId.ToString("D")),
+                    new("contexthub:user_id", UserId.ToString("D")),
+                    new(DashboardExportAccount.SessionIdClaim, SessionId.ToString("D"))
+                ], "Test"))));
         }
     }
 

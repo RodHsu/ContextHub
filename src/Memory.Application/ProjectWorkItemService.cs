@@ -183,6 +183,9 @@ public sealed class ProjectWorkItemService(
                 ProjectContext.Matches(item.ProjectId, ProjectContext.SharedProjectId) ||
                 ProjectContext.Matches(item.ProjectId, ProjectContext.UserProjectId));
         }
+        var denied = ProjectContext.IdentityKeys((actor.DeniedReadProjectIds ?? []).Concat(actor.DeniedWriteProjectIds ?? []));
+        if (denied.Length > 0)
+            targets = targets.Where(item => !denied.Contains(ProjectContext.IdentityKey(item.ProjectId)));
         if (expectedProject is not null)
             targets = targets.Where(item => ProjectContext.Matches(item.ProjectId, expectedProject));
         return targets.Select(item => item.ProjectId);

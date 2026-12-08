@@ -18,8 +18,10 @@ namespace Memory.IntegrationTests;
 public sealed class DashboardManagedFileDeletionAcceptanceTests(ContainerTestEnvironment environment)
     : IClassFixture<ContainerTestEnvironment>
 {
-    [DockerRequiredFact]
-    public async Task Signed_in_owner_replays_logical_deletion_without_affecting_a_held_file_or_exposing_storage()
+    [DockerRequiredTheory]
+    [InlineData(TenantUserRole.Admin)]
+    [InlineData(TenantUserRole.Member)]
+    public async Task Signed_in_file_owner_replays_logical_deletion_only_within_owned_resources(TenantUserRole role)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var ct = deadline.Token;
@@ -37,7 +39,13 @@ public sealed class DashboardManagedFileDeletionAcceptanceTests(ContainerTestEnv
         var otherPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
         var owner = SignedInDashboardFixture.CreateAdmin(tenant.Id, $"{project}-owner", ownerPassword);
         var other = SignedInDashboardFixture.CreateAdmin(tenant.Id, $"{project}-other", otherPassword);
-        db.TenantUsers.AddRange(owner, other);
+        owner.Role = other.Role = role;
+        var foreignTenant = new Tenant { Slug = project, DisplayName = "Foreign fixture tenant" };
+        var foreignPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        var foreign = SignedInDashboardFixture.CreateAdmin(foreignTenant.Id, $"{project}-foreign", foreignPassword);
+        foreign.Role = role;
+        db.Tenants.Add(foreignTenant);
+        db.TenantUsers.AddRange(owner, other, foreign);
         await db.SaveChangesAsync(ct);
 
         var now = DateTimeOffset.UtcNow;
@@ -58,7 +66,7 @@ public sealed class DashboardManagedFileDeletionAcceptanceTests(ContainerTestEnv
         });
         await db.SaveChangesAsync(ct);
         seed.ServiceProvider.GetRequiredService<IRequestActorAccessor>().Current = new ContextHubRequestActor(
-            tenant.Id, owner.Id, owner.Username, owner.Role, [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite],
+            tenant.Id, owner.Id, owner.Username, TenantUserRole.Admin, [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite],
             [project], IsAuthenticated: true);
         var foundation = seed.ServiceProvider.GetRequiredService<IPlatformFoundationStore>();
         foreach (var asset in new[] { ordinary, held })
@@ -70,6 +78,7 @@ public sealed class DashboardManagedFileDeletionAcceptanceTests(ContainerTestEnv
         await using var dashboard = SignedInDashboardFixture.Create(backendHttp.BaseAddress!, environment.PostgresConnectionString);
         var ownerAccount = await SignedInDashboardFixture.SignInAsync(dashboard, tenant.Slug, owner.Username, ownerPassword, "/files", ct);
         var otherAccount = await SignedInDashboardFixture.SignInAsync(dashboard, tenant.Slug, other.Username, otherPassword, "/files", ct);
+        var foreignAccount = await SignedInDashboardFixture.SignInAsync(dashboard, foreignTenant.Slug, foreign.Username, foreignPassword, "/files", ct);
         ownerAccount.UserId.Should().Be(owner.Id);
         otherAccount.UserId.Should().Be(other.Id);
         await using var clientScope = dashboard.Services.CreateAsyncScope();
@@ -80,10 +89,32 @@ public sealed class DashboardManagedFileDeletionAcceptanceTests(ContainerTestEnv
         target.FileVersionId.Should().Be(latest.Id);
         var request = DeleteRequest(target);
 
-        var denied = () => client.RequestManagedFileDeleteAsync(request, otherAccount, ct);
-        (await denied.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        foreach (var unauthorized in new[] { otherAccount, foreignAccount })
+        {
+            if (role == TenantUserRole.Member || unauthorized.TenantId != tenant.Id)
+            {
+                (await client.GetManagedFilePageAsync(project, 10, 0, unauthorized, ct))!.Items.Should()
+                    .NotContain(file => file.FileId == ordinary.Id || file.FileId == held.Id);
+            }
+            var denied = () => client.RequestManagedFileDeleteAsync(request, unauthorized, ct);
+            (await denied.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        }
         var ordinaryRecords = db.FileDeletionRecords.AsNoTracking().Where(record => record.FileAssetId == ordinary.Id);
         (await ordinaryRecords.AnyAsync(ct)).Should().BeFalse();
+
+        if (role == TenantUserRole.Member)
+        {
+            var grant = new TenantProjectGrant { TenantId = tenant.Id, ProjectId = project, CanRead = true, CanWrite = false };
+            db.TenantProjectGrants.Add(grant);
+            await db.SaveChangesAsync(ct);
+            (await client.GetManagedFilePageAsync(project, 10, 0, ownerAccount, ct))!.Items.Should().HaveCount(2);
+            var deniedByGrant = () => client.RequestManagedFileDeleteAsync(request, ownerAccount, ct);
+            (await deniedByGrant.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            (await ordinaryRecords.AnyAsync(ct)).Should().BeFalse();
+
+            grant.CanWrite = true;
+            await db.SaveChangesAsync(ct);
+        }
 
         var heldTarget = before.Single(file => file.FileId == held.Id);
         var heldRequest = DeleteRequest(heldTarget);

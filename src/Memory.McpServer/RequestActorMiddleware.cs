@@ -17,6 +17,24 @@ internal sealed record DashboardCookieSessionBinding(bool Required);
 
 internal sealed class RequestActorMiddleware(RequestDelegate next)
 {
+    private static readonly HashSet<string> DelegatedMemberScopes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        SecurityScopes.MemoryRead,
+        SecurityScopes.MemoryWrite,
+        SecurityScopes.PreferencesRead,
+        SecurityScopes.PreferencesWrite,
+        SecurityScopes.TokenManage
+    };
+
+    private static readonly HashSet<string> PrivilegedMemberScopes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        SecurityScopes.SecurityManage,
+        SecurityScopes.DashboardActAs,
+        SecurityScopes.GovernanceTrackerManage,
+        SecurityScopes.ScheduledGovernance,
+        SecurityScopes.InternalRetentionDelete
+    };
+
     public async Task InvokeAsync(HttpContext context, IRequestActorAccessor actorAccessor, IApplicationDbContext dbContext)
     {
         if (IsHealthCheck(context.Request.Path))
@@ -53,7 +71,7 @@ internal sealed class RequestActorMiddleware(RequestDelegate next)
         var tokenActor = BuildTokenActor(context.User);
         if (!HasActAsHeaders(context))
         {
-            return tokenActor;
+            return await ActorAuthorization.BindMemberProjectGrantsAsync(tokenActor, dbContext, context.RequestAborted);
         }
 
         if (!tokenActor.HasScope(SecurityScopes.DashboardActAs) ||
@@ -102,31 +120,40 @@ internal sealed class RequestActorMiddleware(RequestDelegate next)
             return tokenActor;
         }
 
-        return new ContextHubRequestActor(
+        var scopes = ActorAuthorization.IsTenantManagementRole(user.Role)
+            ? tokenActor.Scopes
+            : tokenActor.Scopes.Where(DelegatedMemberScopes.Contains).ToArray();
+
+        var delegated = new ContextHubRequestActor(
             user.TenantId,
             user.Id,
             user.Username,
             user.Role,
-            tokenActor.Scopes,
+            scopes,
             tokenActor.AllowedProjectIds,
             true,
             IsServiceActor: false,
             IsInteractiveUser: true,
             AuthenticationSessionId: sessionId);
+        return await ActorAuthorization.BindMemberProjectGrantsAsync(delegated, dbContext, context.RequestAborted);
     }
 
     private static ContextHubRequestActor BuildTokenActor(ClaimsPrincipal user)
     {
         Guid.TryParse(user.FindFirstValue(ContextHubAuthentication.TenantIdClaim), out var tenantId);
         Guid.TryParse(user.FindFirstValue(ContextHubAuthentication.UserIdClaim), out var userId);
-        Enum.TryParse<TenantUserRole>(user.FindFirstValue(ClaimTypes.Role), out var role);
+        TenantUserRole? role = Enum.TryParse<TenantUserRole>(user.FindFirstValue(ClaimTypes.Role), out var parsedRole) && Enum.IsDefined(parsedRole)
+            ? parsedRole : null;
+        var scopes = user.FindAll(ContextHubAuthentication.ScopeClaim).Select(claim => claim.Value);
+        if (role == TenantUserRole.Member)
+            scopes = scopes.Where(scope => !PrivilegedMemberScopes.Contains(scope));
         var authenticationSessionId = user.FindFirstValue(ContextHubAuthentication.TokenIdClaim) ?? string.Empty;
         return new ContextHubRequestActor(
             tenantId == Guid.Empty ? null : tenantId,
             userId == Guid.Empty ? null : userId,
             user.FindFirstValue(ContextHubAuthentication.UsernameClaim) ?? string.Empty,
             role,
-            user.FindAll(ContextHubAuthentication.ScopeClaim).Select(x => x.Value).ToArray(),
+            scopes.ToArray(),
             user.FindAll(ContextHubAuthentication.ProjectClaim).Select(x => x.Value).ToArray(),
             true,
             AuthenticationSessionId: authenticationSessionId);

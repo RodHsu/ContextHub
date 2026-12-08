@@ -17,6 +17,12 @@ namespace Memory.DashboardTests;
 
 public sealed class DashboardNavigationAuthorizationTests
 {
+    private static readonly string[] MemberRoutes =
+    [
+        "/project-information", "/project-work-items", "/discussions", "/files", "/memories", "/graph",
+        "/preferences", "/account/tokens", "/account/authentication"
+    ];
+
     [Fact]
     public void Member_navigation_must_not_advertise_routes_denied_by_the_existing_middleware()
     {
@@ -24,7 +30,7 @@ public sealed class DashboardNavigationAuthorizationTests
         var routes = DashboardNavigation.VisibleGroups(DashboardRouteAuthorization.IsAdmin(member))
             .SelectMany(group => group.Items).Select(item => item.Href).ToArray();
 
-        routes.Should().BeEquivalentTo(new[] { "/memories", "/graph", "/preferences", "/account/tokens", "/account/authentication" });
+        routes.Should().BeEquivalentTo(MemberRoutes);
         foreach (var route in routes)
         {
             DashboardRouteAuthorization.CanAccess(member, new PathString(route)).Should().BeTrue(route);
@@ -33,11 +39,11 @@ public sealed class DashboardNavigationAuthorizationTests
     }
 
     [Theory]
-    [InlineData("/project-information")]
     [InlineData("/project-tree")]
-    [InlineData("/discussions")]
-    [InlineData("/files")]
-    public void Administrative_project_routes_stay_in_the_catalog_but_not_in_member_navigation(string route)
+    [InlineData("/settings")]
+    [InlineData("/security")]
+    [InlineData("/secrets")]
+    public void Management_routes_stay_in_the_catalog_but_not_in_member_navigation(string route)
     {
         DashboardNavigation.Groups.SelectMany(group => group.Items).Should().ContainSingle(item => item.Href == route && item.RequiresAdmin);
         DashboardNavigation.VisibleGroups(false).SelectMany(group => group.Items).Should().NotContain(item => item.Href == route);
@@ -73,12 +79,23 @@ public sealed class DashboardNavigationAuthorizationTests
         DashboardRouteAuthorization.CanAccess(member, "/account/authentication-admin").Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("/files?projectId=Team%2FOne", "/files?projectId=Team%2FOne")]
+    [InlineData("/project-information", "/project-information")]
+    [InlineData("/project-work-items", "/project-work-items")]
+    [InlineData("/discussions", "/discussions")]
+    [InlineData("/settings", "/memories")]
+    [InlineData("/account/logout", "/memories")]
+    [InlineData("//external.test/files", "/memories")]
+    public void Member_login_returns_only_to_visible_workspace_routes(string returnUrl, string expected)
+        => DashboardRouting.NormalizeMemberReturnUrl(returnUrl).Should().Be(expected);
+
     [Fact]
     public void Anonymous_identity_has_no_management_identity_or_administrative_route_access()
     {
         var anonymous = new ClaimsPrincipal(new ClaimsIdentity());
         DashboardRouteAuthorization.IsAdmin(anonymous).Should().BeFalse();
-        foreach (var route in new[] { "/", "/project-information", "/project-tree", "/discussions", "/files", "/secrets" })
+        foreach (var route in MemberRoutes.Concat(["/", "/project-tree", "/settings", "/secrets"]))
             DashboardRouteAuthorization.CanAccess(anonymous, new PathString(route)).Should().BeFalse(route);
     }
 
@@ -91,9 +108,9 @@ public sealed class DashboardNavigationAuthorizationTests
     {
         var html = await RenderLayoutAsync(User(role));
         html.Should().Contain("主要導覽").And.Contain("workspace-mobile-nav").And.Contain("workspace-command");
-        foreach (var route in new[] { "/project-information", "/project-tree", "/discussions", "/files" })
+        foreach (var route in new[] { "/project-tree", "/settings", "/security", "/secrets" })
             AssertNavigationLinks(html, route, management);
-        foreach (var route in new[] { "/memories", "/graph", "/preferences", "/account/tokens", "/account/authentication" })
+        foreach (var route in MemberRoutes)
             AssertNavigationLinks(html, route, true);
     }
 

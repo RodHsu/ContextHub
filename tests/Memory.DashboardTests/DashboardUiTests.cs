@@ -902,7 +902,8 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         canonicalRoutes.Should().Contain("/jobs");
 
         var nonAdminRoutes = DashboardNavigation.VisibleGroups(false).SelectMany(group => group.Items).Select(item => item.Href).ToArray();
-        nonAdminRoutes.Should().NotContain(["/project-information", "/project-tree", "/files", "/discussions"]);
+        nonAdminRoutes.Should().Contain(["/project-information", "/project-work-items", "/files", "/discussions"]);
+        nonAdminRoutes.Should().NotContain(["/project-tree", "/settings", "/security", "/secrets"]);
         nonAdminRoutes.Should().Contain("/memories");
         nonAdminRoutes.Should().NotContain("/");
         nonAdminRoutes.Should().NotContain("/operations");

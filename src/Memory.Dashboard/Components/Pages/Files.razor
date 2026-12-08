@@ -435,7 +435,7 @@
                     </article>
                 </section>
 
-                @if (_selected is not null && _loadError is null)
+                @if (_state.CanReviewFileSecurity && _selected is not null && _loadError is null)
                 {
                     <HighRiskOperationGuard OperationName="解除 quarantine"
                                             Summary="Restricted file release 必須依 server policy 取得 human assurance。"
@@ -540,7 +540,7 @@
 
     private FileMetadataReadState _state = default!;
     private ManagedFileInventoryResult? FileSecurityFindingsSource =>
-        !_state.Legacy && !_state.SelectionLoading && !_state.DetailUnavailable && _state.SelectionError is null &&
+        _state.CanReviewFileSecurity && !_state.Legacy && !_state.SelectionLoading && !_state.DetailUnavailable && _state.SelectionError is null &&
         _state.Version is { ClassificationRevision: > 0 } version && HasExplicitProject &&
         ProjectContext.Matches(version.ProjectId, _projectId) ? version : null;
 
