@@ -91,6 +91,44 @@ public sealed class ProjectTreeAccountTests
             .Should().Equal("Project/Grandchild");
     }
 
+    [Theory]
+    [InlineData(false, "Other/Parent", false)]
+    [InlineData(true, "Other/Parent", false)]
+    [InlineData(false, "team/ſ", true)]
+    [InlineData(true, "team/ſ", true)]
+    public async Task Project_hierarchy_reads_and_writes_require_the_requested_parent(
+        bool useAccount, string returnedParent, bool equivalent)
+    {
+        const string requestedParent = "Team/S";
+        var transport = new WorkspaceTransport { ReturnedHierarchyParent = returnedParent };
+        using var http = CreateClient(transport, new HttpContextAccessor());
+        var api = new ContextHubApiClient(http);
+        var account = DashboardExportAccount.Require(CreatePrincipal());
+        var update = new ProjectHierarchySetChildrenRequest(requestedParent, ["Team/Child"]);
+
+        Task<ProjectHierarchyResult> Read() => useAccount
+            ? api.GetProjectChildrenAsync(requestedParent, account, CancellationToken.None)
+            : api.GetProjectChildrenAsync(requestedParent, CancellationToken.None);
+        Task<ProjectHierarchyResult> Write() => useAccount
+            ? api.SetProjectChildrenAsync(update, account, CancellationToken.None)
+            : api.SetProjectChildrenAsync(update, CancellationToken.None);
+
+        if (equivalent)
+        {
+            (await Read()).ParentProjectId.Should().Be(returnedParent);
+            (await Write()).ParentProjectId.Should().Be(returnedParent);
+        }
+        else
+        {
+            await FluentActions.Invoking(Read).Should().ThrowAsync<InvalidOperationException>();
+            await FluentActions.Invoking(Write).Should().ThrowAsync<InvalidOperationException>();
+        }
+
+        transport.Requests.Select(request => request.Method + " " + request.Path).Should()
+            .Equal("GET /api/projects/hierarchy/Team%2FS", "PUT /api/projects/hierarchy/Team%2FS");
+        transport.Requests.Should().OnlyContain(request => request.User == (useAccount ? account.UserId.ToString("D") : string.Empty));
+    }
+
     [Fact]
     public async Task Project_workspace_does_not_send_a_mutation_for_a_replaced_account()
     {
@@ -407,18 +445,19 @@ public sealed class ProjectTreeAccountTests
     private sealed class WorkspaceTransport : HttpMessageHandler
     {
         public List<(string Method, string Path, string Tenant, string User, JsonElement? Body)> Requests { get; } = [];
+        public string ReturnedHierarchyParent { get; init; } = "Project/Child";
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
-            var tenant = request.Headers.GetValues("X-ContextHub-Act-As-TenantId").Single();
-            var user = request.Headers.GetValues("X-ContextHub-Act-As-UserId").Single();
+            var tenant = request.Headers.TryGetValues("X-ContextHub-Act-As-TenantId", out var tenantValues) ? tenantValues.Single() : string.Empty;
+            var user = request.Headers.TryGetValues("X-ContextHub-Act-As-UserId", out var userValues) ? userValues.Single() : string.Empty;
             JsonElement? body = request.Content is null ? null : await request.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
             Requests.Add((request.Method.Method, path, tenant, user, body));
 
             if (path == "/api/projects/information/") return Json(Array.Empty<ProjectInformationListItem>());
             if (path.StartsWith("/api/projects/hierarchy/", StringComparison.Ordinal))
-                return Json(new ProjectHierarchyResult("Project/Child", [], DateTimeOffset.UtcNow));
+                return Json(new ProjectHierarchyResult(ReturnedHierarchyParent, [], DateTimeOffset.UtcNow));
             if (request.Method == HttpMethod.Get) return new(HttpStatusCode.NotFound);
             return Json(new ProjectInformationResult(Guid.NewGuid(), "Project/Child", "Synthetic project", "Description", DateTimeOffset.UtcNow));
         }

@@ -1780,27 +1780,37 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             $"/api/projects/information/{Uri.EscapeDataString(request.ProjectId)}/lifecycle", request, account, cancellationToken);
 
     public Task<ProjectHierarchyResult> GetProjectChildrenAsync(string parentProjectId, CancellationToken cancellationToken)
-        => GetRequiredAsync<ProjectHierarchyResult>($"/api/projects/hierarchy/{Uri.EscapeDataString(parentProjectId)}", cancellationToken);
+        => ConfirmHierarchyParentAsync(parentProjectId, GetRequiredAsync<ProjectHierarchyResult>(
+            $"/api/projects/hierarchy/{Uri.EscapeDataString(parentProjectId)}", cancellationToken));
 
     public Task<ProjectHierarchyResult> GetProjectChildrenAsync(
         string parentProjectId, DashboardExportAccount account, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(account);
-        return GetRequiredAsync<ProjectHierarchyResult>($"/api/projects/hierarchy/{Uri.EscapeDataString(parentProjectId)}",
-            cancellationToken, FailureStatus.Direct, account);
+        return ConfirmHierarchyParentAsync(parentProjectId, GetRequiredAsync<ProjectHierarchyResult>(
+            $"/api/projects/hierarchy/{Uri.EscapeDataString(parentProjectId)}", cancellationToken, FailureStatus.Direct, account));
     }
 
     public async Task<ProjectHierarchyResult> SetProjectChildrenAsync(ProjectHierarchySetChildrenRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PutAsJsonAsync($"/api/projects/hierarchy/{Uri.EscapeDataString(request.ParentProjectId)}", new { childProjectIds = request.ChildProjectIds }, cancellationToken);
-        return await ReadRequiredAsync<ProjectHierarchyResult>(response, cancellationToken);
+        return await ConfirmHierarchyParentAsync(request.ParentProjectId, ReadRequiredAsync<ProjectHierarchyResult>(response, cancellationToken));
     }
 
     public Task<ProjectHierarchyResult> SetProjectChildrenAsync(
         ProjectHierarchySetChildrenRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
-        => PutAccountBoundAsync<object, ProjectHierarchyResult>(
+        => ConfirmHierarchyParentAsync(request.ParentProjectId, PutAccountBoundAsync<object, ProjectHierarchyResult>(
             $"/api/projects/hierarchy/{Uri.EscapeDataString(request.ParentProjectId)}",
-            new { childProjectIds = request.ChildProjectIds }, account, cancellationToken);
+            new { childProjectIds = request.ChildProjectIds }, account, cancellationToken));
+
+    private static async Task<ProjectHierarchyResult> ConfirmHierarchyParentAsync(string requestedParent, Task<ProjectHierarchyResult> response)
+    {
+        var hierarchy = await response;
+        if (!ProjectContext.Matches(ProjectContext.Normalize(requestedParent), hierarchy.ParentProjectId))
+            throw new InvalidOperationException("無法確認回應所屬的父專案。請重新載入專案階層。");
+
+        return hierarchy;
+    }
 
     private async Task<TResult> PutAccountBoundAsync<TRequest, TResult>(
         string path, TRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
