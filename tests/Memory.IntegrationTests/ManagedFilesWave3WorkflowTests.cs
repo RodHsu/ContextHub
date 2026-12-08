@@ -1201,11 +1201,29 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
             var memberUnassignedObject = await UploadAsync(transfer, projectId, "member unassigned"u8.ToArray(), "member-unassigned-upload");
             var memberUnassigned = await scope.ServiceProvider.GetRequiredService<IManagedFileService>().CreateAsync(
                 new(memberUnassignedObject, "member-private-draft.txt", "text/plain", "member draft", "member-unassigned-create", Intent: ManagedFileCreateIntent.CreateNewFile), CancellationToken.None);
+            var files = scope.ServiceProvider.GetRequiredService<IManagedFileService>();
+            var privateVersionId = memberUnassigned.FileVersionId!.Value;
+            (await files.AuthorizeOperationAsync(privateVersionId, FileOperation.Metadata, "uploader-inspect", CancellationToken.None))
+                .Allowed.Should().BeTrue();
+            (await files.AuthorizeOperationAsync(privateVersionId, FileOperation.Read, "uploader-read", CancellationToken.None))
+                .ReasonCode.Should().Be("SecurityScanRequired");
 
+            var readService = scope.ServiceProvider.GetRequiredService<IManagedFileReadService>();
             accessor.Current = owner;
-            var adminDecision = await scope.ServiceProvider.GetRequiredService<IManagedFileService>().AuthorizeOperationAsync(
-                memberUnassigned.FileVersionId!.Value, FileOperation.Metadata, "admin-inspect", CancellationToken.None);
-            adminDecision.Allowed.Should().BeTrue("tenant admins must be able to inspect another uploader's unassigned file");
+            const string privateReadPurpose = "non-uploader-business-read";
+            foreach (var operation in new[] { FileOperation.Metadata, FileOperation.Read })
+            {
+                var authorize = () => files.AuthorizeOperationAsync(privateVersionId, operation, privateReadPurpose, CancellationToken.None);
+                await authorize.Should().ThrowAsync<UnauthorizedAccessException>().WithMessage("File version is not available.");
+            }
+
+            (await db.FileAccessEvents.AnyAsync(entry => entry.FileVersionId == privateVersionId && entry.Purpose == privateReadPurpose))
+                .Should().BeFalse();
+            (await files.ListAsync(projectId, 100, CancellationToken.None))
+                .Should().NotContain(item => item.FileId == memberUnassigned.FileId);
+            (await readService.ListVersionsAsync(projectId, memberUnassigned.FileId, 20, 0, CancellationToken.None)).Should().BeNull();
+            (await files.AuthorizeOperationAsync(privateVersionId, FileOperation.SecurityRescan, "security-review", CancellationToken.None))
+                .Allowed.Should().BeTrue();
         }
         finally
         {

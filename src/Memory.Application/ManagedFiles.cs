@@ -889,7 +889,8 @@ public sealed class ManagedFileService(
     public async Task<FileOperationDecision> AuthorizeOperationAsync(Guid fileVersionId, FileOperation operation, string purpose, CancellationToken cancellationToken)
     {
         var actor = RequireActor(SecurityScopes.MemoryRead);
-        var version = await LoadVersionAsync(fileVersionId, actor, cancellationToken, track: false);
+        var version = await LoadVersionAsync(fileVersionId, actor, cancellationToken, track: false,
+            requireUploaderForUnassigned: operation is FileOperation.Metadata or FileOperation.Read);
         EnsureFileSecurityScope(version, actor, write: false);
         var projectId = version.FileAsset!.ProjectId;
         var normalizedPurpose = purpose?.Trim() ?? string.Empty;
@@ -1306,11 +1307,20 @@ public sealed class ManagedFileService(
     private static bool IsContentReady(FileVersion version)
         => version.Lifecycle == FileVersionLifecycle.Ready && !version.NeedsRescan;
 
-    private async Task<FileVersion> LoadVersionAsync(Guid id, ContextHubRequestActor actor, CancellationToken cancellationToken, bool track = true)
+    private async Task<FileVersion> LoadVersionAsync(Guid id, ContextHubRequestActor actor, CancellationToken cancellationToken,
+        bool track = true, bool requireUploaderForUnassigned = false)
     {
         var versions = dbContext.FileVersions.Include(x => x.FileAsset);
         var query = track ? versions.Include(x => x.Representations) : versions.AsNoTracking();
-        var version = await ScopeByAsset(query, actor).SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+        query = ScopeByAsset(query, actor);
+        if (requireUploaderForUnassigned)
+        {
+            var identifiedUploader = actor.IsAuthenticated && actor.HasUser && actor.UserId != Guid.Empty;
+            query = query.Where(version => version.FileAsset!.ProjectId != null ||
+                (identifiedUploader && version.FileAsset.OwnerUserId == actor.UserId));
+        }
+
+        var version = await query.SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
         return version ?? throw new UnauthorizedAccessException("File version is not available.");
     }
 
