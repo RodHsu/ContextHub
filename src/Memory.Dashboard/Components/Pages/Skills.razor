@@ -361,7 +361,7 @@
         return LoadSourceObservationsAsync(id);
     }
 
-    private async Task LoadSourceObservationsAsync(Guid id)
+    private async Task LoadSourceObservationsAsync(Guid id, SkillSourceObservationResult? expected = null)
     {
         if (_selectedSkillId != id || _registryAccount is not { } account) return;
 
@@ -374,10 +374,23 @@
             var observations = account.Account is { } owner
                 ? await ApiClient.GetSkillSourceObservationsAsync(id, owner, CancellationToken.None)
                 : await ApiClient.GetSkillSourceObservationsAsync(id, CancellationToken.None);
-            if (IsCurrentSourceObservationRequest(id, generation) &&
-                await ConfirmRegistryAccountAsync(account, accountVersion) &&
-                IsCurrentSourceObservationRequest(id, generation))
-                _sourceObservations = observations;
+            if (!IsCurrentSourceObservationRequest(id, generation) ||
+                !await ConfirmRegistryAccountAsync(account, accountVersion) ||
+                !IsCurrentSourceObservationRequest(id, generation)) return;
+
+            var ids = new HashSet<Guid>();
+            if (observations.Any(row => row is null || row.SkillId != id || row.ObservationId == Guid.Empty || !ids.Add(row.ObservationId)))
+            {
+                _sourceObservationError = "無法核對來源觀測清單。請重新整理後再查閱。";
+                return;
+            }
+            if (expected is not null && !observations.Any(row => MatchesSourceObservation(row, expected)))
+            {
+                _sourceObservationError = "目前的來源觀測與回執不一致。請重新整理檢視最新狀態。";
+                return;
+            }
+            _sourceObservations = observations;
+            if (expected is not null) _notice = "已核對新增的來源觀測。";
         }
         catch (Exception ex)
         {
@@ -390,6 +403,13 @@
 
     private bool IsCurrentSourceObservationRequest(Guid id, long generation)
         => !_disposed && _selectedSkillId == id && _sourceObservationGeneration == generation;
+
+    private static bool MatchesSourceObservation(SkillSourceObservationResult row, SkillSourceObservationResult receipt)
+        => row.ObservationId == receipt.ObservationId && row.SkillId == receipt.SkillId &&
+           row.SourceRef == receipt.SourceRef && row.ObservedRevision == receipt.ObservedRevision &&
+           row.ObservedContentHash == receipt.ObservedContentHash && row.Status == receipt.Status &&
+           row.SourceAvailable == receipt.SourceAvailable && row.SignatureVerified == receipt.SignatureVerified &&
+           row.RequiresNewDraft == receipt.RequiresNewDraft && row.EmergencyRevocationRecommended == receipt.EmergencyRevocationRecommended;
 
     private void ClearSourceObservations()
     {
@@ -617,14 +637,47 @@
                 : string.Equals(binding.ScopeValue, matchingValue, StringComparison.Ordinal)));
         var request = new SkillBindingUpsertRequest(skill.Id, scope, scopeValue, _bindingMode,
             _bindingVersionConstraint, existing?.Revision, $"dashboard-binding-{Guid.NewGuid():N}");
+        var selection = _selectionIntentGeneration;
+        bool IsCurrentSelection() => selection == _selectionIntentGeneration && _selectedSkillId == request.SkillId;
         return RunAsync(async (account, accountVersion) =>
         {
-            if (_selectedSkillId != request.SkillId) return;
-            if (account.Account is { } identity)
-                await ApiClient.UpsertSkillBindingAsync(request, identity, CancellationToken.None);
-            else
-                await ApiClient.UpsertSkillBindingAsync(request, CancellationToken.None);
-            if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadAsync();
+            if (!IsCurrentSelection()) return;
+            var owner = account.Account;
+            var receipt = owner is null
+                ? await ApiClient.UpsertSkillBindingAsync(request, CancellationToken.None)
+                : await ApiClient.UpsertSkillBindingAsync(request, owner, CancellationToken.None);
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentSelection()) return;
+
+            var constraint = string.IsNullOrWhiteSpace(request.VersionConstraint) ? "*" : request.VersionConstraint.Trim();
+            var expectedRevision = request.ExpectedRevision.GetValueOrDefault() + 1;
+            if (receipt.SkillId != request.SkillId || receipt.Id == Guid.Empty ||
+                (existing is not null && receipt.Id != existing.Id) || receipt.Scope != scope ||
+                !(projectScope ? ProjectContext.Matches(receipt.ScopeValue, matchingValue) : receipt.ScopeValue == matchingValue) ||
+                receipt.Mode != request.Mode || receipt.VersionConstraint != constraint || receipt.Revision != expectedRevision)
+            {
+                _error = "無法核對綁定回應。請重新整理後確認目前的綁定。";
+                return;
+            }
+
+            var generation = ++_registryReadGeneration;
+            var current = owner is null
+                ? (await ReadRegistryAsync(account, CancellationToken.None)).SingleOrDefault(item => item.Id == request.SkillId)
+                : await ApiClient.GetBoundSkillAsync(request.SkillId, owner, CancellationToken.None);
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentSelection() ||
+                generation != _registryReadGeneration || SelectedSkill is not { } displayed) return;
+
+            var binding = current?.Bindings.SingleOrDefault(item => item.Id == receipt.Id);
+            if (current?.Id != request.SkillId || current.MetadataVersion < displayed.MetadataVersion ||
+                binding is null || binding.SkillId != receipt.SkillId || binding.Scope != receipt.Scope ||
+                binding.ScopeValue != receipt.ScopeValue || binding.Mode != receipt.Mode ||
+                binding.VersionConstraint != receipt.VersionConstraint || binding.Revision != receipt.Revision)
+            {
+                _error = "目前的綁定與回執不一致。請重新整理檢視最新狀態。";
+                return;
+            }
+
+            _skills = _skills.Select(item => item.Id == current.Id ? current : item).ToArray();
+            _notice = "已核對更新後的綁定。";
         });
     }
 
@@ -741,14 +794,24 @@
         var source = skill.Versions.FirstOrDefault()?.SourceRef ?? "repository:skill";
         var request = new SkillSourceObservationRequest(skill.Id, source, _observedRevision, _observedHash,
             _sourceAvailable, _signatureVerified, false, "dashboard:manual-refresh", $"dashboard-source-{Guid.NewGuid():N}");
+        var selection = _selectionIntentGeneration;
+        bool IsCurrentSelection() => selection == _selectionIntentGeneration && _selectedSkillId == request.SkillId;
         return RunAsync(async (account, accountVersion) =>
         {
-            if (_selectedSkillId != request.SkillId) return;
-            if (account.Account is { } identity)
-                await ApiClient.RecordSkillSourceObservationAsync(request, identity, CancellationToken.None);
-            else
-                await ApiClient.RecordSkillSourceObservationAsync(request, CancellationToken.None);
-            if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadSourceObservationsAsync(request.SkillId);
+            if (!IsCurrentSelection()) return;
+            var receipt = account.Account is { } identity
+                ? await ApiClient.RecordSkillSourceObservationAsync(request, identity, CancellationToken.None)
+                : await ApiClient.RecordSkillSourceObservationAsync(request, CancellationToken.None);
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentSelection()) return;
+            if (receipt.ObservationId == Guid.Empty || receipt.SkillId != request.SkillId || receipt.SourceRef != request.SourceRef.Trim() ||
+                receipt.ObservedRevision != request.ObservedRevision.Trim() ||
+                !string.Equals(receipt.ObservedContentHash, request.ObservedContentHash.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                receipt.SourceAvailable != request.SourceAvailable || receipt.SignatureVerified != request.SignatureVerified)
+            {
+                _error = "無法核對來源觀測回應。請重新整理後確認目前的觀測。";
+                return;
+            }
+            await LoadSourceObservationsAsync(request.SkillId, receipt);
         });
     }
 

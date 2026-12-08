@@ -23,7 +23,7 @@ public sealed class DashboardSkillPublicationAcceptanceTests(ContainerTestEnviro
     : IClassFixture<ContainerTestEnvironment>
 {
     [DockerRequiredFact]
-    public async Task Signed_in_admin_imports_and_publishes_the_first_skill_version()
+    public async Task Signed_in_admin_reads_back_the_published_skill_binding_and_source_observation()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var ct = deadline.Token;
@@ -87,6 +87,61 @@ public sealed class DashboardSkillPublicationAcceptanceTests(ContainerTestEnviro
             version.Status == SkillLifecycleStatus.Published && version.ContentHash == preview.ContentHash);
         var otherRegistry = await client.GetSkillsAsync(null, false, otherAccount, ct);
         otherRegistry.Should().NotContain(skill => skill.Id == draft.Skill.Id);
+
+        var initialBinding = new SkillBindingUpsertRequest(current.Id, SkillBindingScope.Project, $"Skills/{id}",
+            SkillBindingMode.Recommended, "*", null, $"binding-create-{id}");
+        var createdBinding = await client.UpsertSkillBindingAsync(initialBinding, ownerAccount, ct);
+        createdBinding.Revision.Should().Be(1);
+        var changedBinding = await client.UpsertSkillBindingAsync(initialBinding with
+        {
+            Mode = SkillBindingMode.Required,
+            ExpectedRevision = createdBinding.Revision,
+            IdempotencyKey = $"binding-change-{id}"
+        }, ownerAccount, ct);
+        changedBinding.Id.Should().Be(createdBinding.Id);
+        changedBinding.Revision.Should().Be(createdBinding.Revision + 1);
+
+        var skillReadback = Assert.IsType<SkillSummaryResult>(await client.GetBoundSkillAsync(current.Id, ownerAccount, ct));
+        var storedBinding = skillReadback.Bindings.Should().ContainSingle().Which;
+        (storedBinding.Id, storedBinding.SkillId, storedBinding.Scope, storedBinding.ScopeValue, storedBinding.Mode,
+            storedBinding.VersionConstraint, storedBinding.Revision).Should().Be(
+            (changedBinding.Id, current.Id, initialBinding.Scope, initialBinding.ScopeValue, SkillBindingMode.Required,
+                initialBinding.VersionConstraint, changedBinding.Revision));
+        skillReadback.DefaultVersionId.Should().Be(published.Id);
+        (await client.GetBoundSkillAsync(current.Id, otherAccount, ct)).Should().BeNull();
+
+        var observation = new SkillSourceObservationRequest(current.Id, published.SourceRef, published.SourceRevision, published.ContentHash,
+            SourceAvailable: true, SignatureVerified: false, CompromiseReported: false, EvidenceRef: "fixture:source",
+            IdempotencyKey: $"observe-{id}");
+        var observed = await client.RecordSkillSourceObservationAsync(observation, ownerAccount, ct);
+        observed.Status.Should().Be(SkillSourceDriftStatus.InSync);
+        observed.Replayed.Should().BeFalse();
+        var observationReadback = (await client.GetSkillSourceObservationsAsync(current.Id, ownerAccount, ct)).Should().ContainSingle().Which;
+        (observationReadback.ObservationId, observationReadback.SkillId, observationReadback.SourceRef, observationReadback.ObservedRevision,
+            observationReadback.ObservedContentHash, observationReadback.Status, observationReadback.SourceAvailable,
+            observationReadback.SignatureVerified).Should().Be((observed.ObservationId, current.Id, observation.SourceRef,
+                observation.ObservedRevision, observation.ObservedContentHash, SkillSourceDriftStatus.InSync, true, false));
+        Func<Task> readOtherObservations = () => client.GetSkillSourceObservationsAsync(current.Id, otherAccount, ct);
+        (await readOtherObservations.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        using var scopedHttp = new HttpClient(new DashboardActAsHandler(new HttpContextAccessor())
+        {
+            InnerHandler = new SocketsHttpHandler { AllowAutoRedirect = false }
+        })
+        { BaseAddress = backendHttp.BaseAddress };
+        scopedHttp.DefaultRequestHeaders.Authorization = new("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+        foreach (var skillId in new[] { current.Id, Guid.NewGuid() })
+        {
+            using var unavailable = new HttpRequestMessage(HttpMethod.Get, $"/api/skills/{skillId:D}/source-observations");
+            unavailable.Options.Set(DashboardAccount.RequestOption, otherAccount);
+            using var response = await scopedHttp.SendAsync(unavailable, ct);
+            response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+            response.Headers.CacheControl!.NoStore.Should().BeTrue();
+            (await response.Content.ReadAsStringAsync(ct)).Should().BeEmpty();
+        }
+
+        var row = await db.SkillSourceObservations.AsNoTracking().SingleAsync(item => item.SkillId == current.Id, ct);
+        (row.Id, row.TenantId, row.OwnerUserId).Should().Be((observed.ObservationId, tenant.Id, owner.Id));
     }
 
     [DockerRequiredFact]
