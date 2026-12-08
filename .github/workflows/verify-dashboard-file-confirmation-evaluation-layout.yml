@@ -1,0 +1,45 @@
+name: Accept authenticated topology revocation on two isolated backends
+on:
+  push:
+    branches: [dev-verify-topology-replica-acceptance]
+permissions:
+  contents: read
+jobs:
+  topology-replica-acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 18c036bd9a48fdb79c99e4fe604119ac017de823
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and container runtime
+        run: |
+          test "$(git rev-parse HEAD)" = 18c036bd9a48fdb79c99e4fe604119ac017de823
+          test "$(git rev-parse 'HEAD^{tree}')" = 01672f7e51ecb7cc4bba7fc8413fbc4da9ac3e72
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify two real cookie sessions and two backend authorization caches
+        run: |
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1 \
+            --filter 'FullyQualifiedName~Authenticated_topology_disable_revokes_warm_rights_on_both_backends_before_reconciliation' \
+            --logger 'trx;LogFileName=topology-replica-acceptance.trx' --results-directory test-results
+      - name: Require the authenticated end-to-end fixture to execute
+        run: |
+          python3 - <<'PYTHON'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/topology-replica-acceptance.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 1 and all(row.get('outcome') == 'Passed' for row in rows)
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: topology-replica-acceptance
+          path: test-results/*.trx
+          if-no-files-found: error
+          retention-days: 3
