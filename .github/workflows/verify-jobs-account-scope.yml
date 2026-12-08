@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: aff3dec8ab698e1460330e9619205bf28a621264
+          ref: c7790270a79e2e0a73e3eaf45151fba9b47fa493
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
       - name: Confirm exact candidate and Docker availability
         run: |
-          test "$(git rev-parse HEAD)" = aff3dec8ab698e1460330e9619205bf28a621264
-          test "$(git rev-parse 'HEAD^{tree}')" = 77103a4bd9ae4d7f4fa99702cec59ed416f3c75f
+          test "$(git rev-parse HEAD)" = c7790270a79e2e0a73e3eaf45151fba9b47fa493
+          test "$(git rev-parse 'HEAD^{tree}')" = d112260b6b59acd5990456a8b0c048a4c14a4737
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
