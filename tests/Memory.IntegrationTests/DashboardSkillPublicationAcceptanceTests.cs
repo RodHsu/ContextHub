@@ -130,7 +130,7 @@ public sealed class DashboardSkillPublicationAcceptanceTests(ContainerTestEnviro
         Func<Task> otherChangesDefault = () => client.SetSkillDefaultVersionAsync(changeDefault, otherAccount, ct);
         (await otherChangesDefault.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.NotFound);
         Func<Task> otherRevokes = () => client.ChangeSkillVersionLifecycleAsync(revoke, otherAccount, ct);
-        (await otherRevokes.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await otherRevokes.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.NotFound);
 
         var withSecondDefault = await client.SetSkillDefaultVersionAsync(changeDefault, ownerAccount, ct);
         withSecondDefault.DefaultVersionId.Should().Be(second.Id);
