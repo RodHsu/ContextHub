@@ -18,13 +18,44 @@ namespace Memory.DashboardTests;
 public sealed class ProjectWorkItemEditorPageTests
 {
     [Fact]
+    public async Task Catalog_list_counts_and_creation_use_the_signed_in_account_across_an_identity_change()
+    {
+        var api = new Api { CreateReceiptProject = "Other" };
+        using var services = Services(api);
+        var originalAuth = Auth();
+        var originalAccount = DashboardExportAccount.Require((await originalAuth).User);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(originalAuth));
+        await renderer.ChangeAsync("work-items-project", "ContextHub");
+        api.PageAccounts.Select(call => call.Operation).Should().Contain(["catalog", "list", "counts"]);
+        api.PageAccounts.Should().OnlyContain(call => call.Account == originalAccount);
+
+        api.PageAccounts.Clear();
+        var newAuth = Auth();
+        var newAccount = DashboardExportAccount.Require((await newAuth).User);
+        await renderer.UpdateAsync(Parameters(newAuth));
+        await renderer.ClickAsync("work-items-compose");
+        await renderer.ChangeAsync("work-items-create-title", "Keep this draft if the receipt is out of scope");
+        await renderer.ClickAsync("work-items-create-submit");
+
+        api.PageAccounts.Select(call => call.Operation).Should().Contain(["catalog", "list", "create"]);
+        api.PageAccounts.Should().OnlyContain(call => call.Account == newAccount);
+        api.Creates.Should().ContainSingle().Which.ProjectId.Should().Be("ContextHub");
+        renderer.Find("work-items-create-title").Attribute("value").Should().Be("Keep this draft if the receipt is out of scope");
+        renderer.Elements().Should().Contain(element => element.Text.Contains("建立結果未確認"));
+    }
+
+    [Fact]
     public async Task Actual_page_dispatches_versioned_save_and_updates_its_list_from_the_bound_receipt()
     {
         var api = new Api(); using var services = Services(api);
-        await using var renderer = Renderer(services); await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        var auth = Auth();
+        await using var renderer = Renderer(services); await renderer.MountAsync<PageHost>(Parameters(auth));
         await renderer.ChangeAsync("editor-title", "saved-draft"); await renderer.ClickAsync("editor-save");
         api.Command!.ExpectedRevision.Should().Be(7); api.Command.WorkItemId.Should().Be(api.First.Id);
         api.Command.Patch.Title.Should().Be("saved-draft"); api.LegacyWrites.Should().Be(0);
+        var account = DashboardExportAccount.Require((await auth).User);
+        api.EditAccounts.Should().Equal(account, account);
         renderer.Find($"work-item-select-{api.First.Id:N}").Text.Should().Contain("saved-draft");
     }
 
@@ -96,6 +127,251 @@ public sealed class ProjectWorkItemEditorPageTests
         api.Command.Patch.Title.Should().Be("other-draft"); api.LegacyWrites.Should().Be(0);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Both_typed_filters_apply_before_the_list_limit_in_either_order(bool statusFirst)
+    {
+        var api = new Api();
+        var runningDraft = api.First with { Status = ProjectWorkItemStatus.InProgress, DefinitionState = ProjectWorkItemDefinitionState.Draft };
+        var ready = runningDraft with { Id = Guid.NewGuid(), Title = "running ready outside initial page", DefinitionState = ProjectWorkItemDefinitionState.ReadyForDevelopment };
+        var pendingReady = ready with { Id = Guid.NewGuid(), Title = "pending ready outside initial page", Status = ProjectWorkItemStatus.Pending };
+        var rows = Enumerable.Range(0, 99).Select(index => api.First with { Id = Guid.NewGuid(), Title = $"Pending draft {index}" })
+            .Prepend(runningDraft).Append(ready).Append(pendingReady).ToArray();
+        var requests = new List<ProjectWorkItemListRequest>();
+        api.ReadList = (request, _) =>
+        {
+            requests.Add(request);
+            var matching = rows.Where(item => item.ProjectId == request.ProjectId &&
+                (request.Status is null || item.Status == request.Status) && (request.DefinitionState is null || item.DefinitionState == request.DefinitionState));
+            return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>(matching.Take(request.Limit).ToArray());
+        };
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        await renderer.ChangeAsync("work-items-project", "ContextHub");
+        Visible(ready).Should().BeFalse();
+        requests.Clear();
+
+        if (statusFirst)
+        {
+            await ChangeFilterAsync(renderer, "篩選待辦狀態", ProjectWorkItemStatus.InProgress.ToString());
+            await ChangeFilterAsync(renderer, "篩選定義成熟度", ProjectWorkItemDefinitionState.ReadyForDevelopment.ToString());
+        }
+        else
+        {
+            await ChangeFilterAsync(renderer, "篩選定義成熟度", ProjectWorkItemDefinitionState.ReadyForDevelopment.ToString());
+            await ChangeFilterAsync(renderer, "篩選待辦狀態", ProjectWorkItemStatus.InProgress.ToString());
+        }
+
+        Visible(ready).Should().BeTrue();
+        Visible(runningDraft).Should().BeFalse();
+        Visible(pendingReady).Should().BeFalse();
+
+        await ChangeFilterAsync(renderer, "篩選定義成熟度", string.Empty);
+        Visible(ready).Should().BeTrue();
+        Visible(runningDraft).Should().BeTrue();
+        Visible(pendingReady).Should().BeFalse();
+        ProjectWorkItemListRequest[] expectedRequests =
+        [
+            statusFirst ? new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101)
+                : new("ContextHub", Limit: 101, DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment),
+            new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101, DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment),
+            new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101)
+        ];
+        requests.Should().Equal(expectedRequests);
+        Filter(renderer, "篩選待辦狀態").Text.Should().Contain("已完成");
+        api.CountProjects.Should().Equal("ContextHub");
+
+        bool Visible(ProjectWorkItemResult item) => renderer.Elements().Any(element =>
+            Equals(element.Attribute("data-testid"), $"work-item-select-{item.Id:N}"));
+    }
+
+    [Fact]
+    public async Task Pagination_displays_the_next_scoped_window_without_rebinding_the_active_draft()
+    {
+        var api = new Api();
+        var rows = Enumerable.Range(0, 100).Select(index => api.First with { Id = Guid.NewGuid(), Title = $"Work item {index}" })
+            .Prepend(api.First).ToArray();
+        var last = rows[^1];
+        var requests = new List<ProjectWorkItemListRequest>();
+        api.ReadList = (request, _) =>
+        {
+            requests.Add(request);
+            return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>(rows.Where(item => item.ProjectId == request.ProjectId)
+                .Skip(request.Offset).Take(request.Limit).ToArray());
+        };
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        renderer.Elements().Should().Contain(element => element.Text.Contains("各專案第 1 頁"));
+        await renderer.ChangeAsync("work-items-project", api.First.ProjectId);
+        renderer.Elements().Should().NotContain(element => Equals(element.Attribute("data-testid"), $"work-item-select-{last.Id:N}"));
+        await renderer.ChangeAsync("editor-title", "keep draft on a different list page");
+        var detailReads = api.DetailReads;
+        requests.Clear();
+
+        await renderer.ClickAsync("work-items-next");
+        renderer.Find($"work-item-select-{last.Id:N}").Text.Should().Contain(last.Title);
+        renderer.Elements().Should().NotContain(element => Equals(element.Attribute("data-testid"), $"work-item-select-{api.First.Id:N}"));
+        renderer.Find("editor-title").Attribute("value").Should().Be("keep draft on a different list page");
+        renderer.Find("editor-original-revision").Text.Should().Contain("7");
+        renderer.Find("work-items-next").Attribute("disabled").Should().Be(true);
+        api.DetailReads.Should().Be(detailReads);
+
+        await renderer.ClickAsync("work-items-previous");
+        renderer.Find($"work-item-select-{api.First.Id:N}").Text.Should().Contain(api.First.Title);
+        renderer.Find("work-items-previous").Attribute("disabled").Should().Be(true);
+        renderer.Find("editor-title").Attribute("value").Should().Be("keep draft on a different list page");
+        requests.Should().Equal(new ProjectWorkItemListRequest(api.First.ProjectId, Limit: 101, Offset: 100),
+            new ProjectWorkItemListRequest(api.First.ProjectId, Limit: 101));
+        api.CountProjects.Should().Equal(api.First.ProjectId);
+    }
+
+    [Fact]
+    public async Task A_pending_next_page_cannot_replace_results_after_a_filter_change()
+    {
+        var api = new Api();
+        var rows = Enumerable.Range(0, 100).Select(index => api.First with { Id = Guid.NewGuid(), Title = $"Work item {index}" })
+            .Prepend(api.First).ToArray();
+        var last = rows[^1];
+        var pending = new TaskCompletionSource<IReadOnlyList<ProjectWorkItemResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = new List<ProjectWorkItemListRequest>();
+        api.ReadList = (request, _) =>
+        {
+            if (request.ProjectId != api.First.ProjectId) return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([]);
+            requests.Add(request);
+            if (request.Offset == 100) return pending.Task;
+            return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>(request.Status.HasValue ? [api.First] : rows);
+        };
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        await renderer.ChangeAsync("work-items-project", api.First.ProjectId);
+        requests.Clear();
+
+        var next = renderer.ClickAsync("work-items-next");
+        try
+        {
+            await renderer.FlushAsync();
+            await ChangeFilterAsync(renderer, "篩選待辦狀態", ProjectWorkItemStatus.Pending.ToString());
+            next.IsCompleted.Should().BeFalse();
+        }
+        finally
+        {
+            pending.TrySetResult([last]);
+            await next;
+        }
+
+        renderer.Find($"work-item-select-{api.First.Id:N}").Text.Should().Contain(api.First.Title);
+        renderer.Elements().Should().NotContain(element => Equals(element.Attribute("data-testid"), $"work-item-select-{last.Id:N}"));
+        renderer.Elements().Should().NotContain(element => Equals(element.Attribute("data-testid"), "work-items-next"));
+        requests.Should().Equal(new ProjectWorkItemListRequest(api.First.ProjectId, Limit: 101, Offset: 100),
+            new ProjectWorkItemListRequest(api.First.ProjectId, Status: ProjectWorkItemStatus.Pending, Limit: 101));
+    }
+
+    [Fact]
+    public async Task Submitted_search_finds_work_outside_the_current_page_and_ignores_a_late_search_response()
+    {
+        var api = new Api();
+        var hit = api.First with { Id = Guid.NewGuid(), Title = "Archived project research" };
+        var oldHit = api.First with { Id = Guid.NewGuid(), Title = "Older search response" };
+        var rows = Enumerable.Range(0, 100).Select(index => api.First with { Id = Guid.NewGuid(), Title = $"Work item {index}" })
+            .Prepend(api.First).Append(hit).ToArray();
+        var pending = new TaskCompletionSource<IReadOnlyList<ProjectWorkItemResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = new List<ProjectWorkItemListRequest>();
+        api.ReadList = (request, _) =>
+        {
+            if (request.ProjectId != api.First.ProjectId) return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([]);
+            requests.Add(request);
+            if (request.Query == "older") return pending.Task;
+            var matching = request.Query == "research" ? [hit] : rows;
+            return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>(matching.Skip(request.Offset).Take(request.Limit).ToArray());
+        };
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        await renderer.ChangeAsync("work-items-project", api.First.ProjectId);
+        await renderer.ChangeAsync("editor-title", "original draft");
+        await renderer.ClickAsync("work-items-next");
+        requests.Clear();
+
+        await EnterAsync("older");
+        requests.Should().BeEmpty();
+        var previousSearch = SubmitAsync();
+        try
+        {
+            await renderer.FlushAsync();
+            await EnterAsync("  research  ");
+            await SubmitAsync();
+            previousSearch.IsCompleted.Should().BeFalse();
+        }
+        finally
+        {
+            pending.TrySetResult([oldHit]);
+            await previousSearch;
+        }
+
+        renderer.Find($"work-item-select-{hit.Id:N}").Text.Should().Contain(hit.Title);
+        renderer.Elements().Should().NotContain(element => Equals(element.Attribute("data-testid"), $"work-item-select-{oldHit.Id:N}"));
+        renderer.Find("editor-title").Attribute("value").Should().Be("original draft");
+        renderer.Find("editor-original-revision").Text.Should().Contain("7");
+        requests.Should().Equal(new ProjectWorkItemListRequest(api.First.ProjectId, Limit: 101) { Query = "older" },
+            new ProjectWorkItemListRequest(api.First.ProjectId, Limit: 101) { Query = "research" });
+
+        Task EnterAsync(string text) => renderer.DispatchAsync(renderer.Elements().Single(element =>
+            Equals(element.Attribute("id"), "work-items-search-input")), "oninput", new ChangeEventArgs { Value = text });
+        Task SubmitAsync() => renderer.DispatchAsync(renderer.Elements().Single(element =>
+            element.Tag == "form" && Equals(element.Attribute("role"), "search")), "onsubmit", EventArgs.Empty);
+    }
+
+    [Fact]
+    public async Task A_late_maturity_filter_reply_cannot_replace_new_results_or_clear_the_same_project_draft()
+    {
+        var api = new Api();
+        var outdated = api.First with { Id = Guid.NewGuid(), Title = "old maturity response", DefinitionState = ProjectWorkItemDefinitionState.Draft };
+        var current = api.First with { Id = Guid.NewGuid(), Title = "current maturity response", DefinitionState = ProjectWorkItemDefinitionState.Frozen };
+        var delayed = new TaskCompletionSource<IReadOnlyList<ProjectWorkItemResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.ReadList = (request, _) => request.ProjectId != api.First.ProjectId ? Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([])
+            : request.DefinitionState switch
+            {
+                ProjectWorkItemDefinitionState.Draft => delayed.Task,
+                ProjectWorkItemDefinitionState.Frozen => Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([current]),
+                _ => Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([api.First])
+            };
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        await renderer.ChangeAsync("work-items-project", api.First.ProjectId);
+        await renderer.ChangeAsync("editor-title", "draft kept across maturity filters");
+
+        var oldFilter = ChangeFilterAsync(renderer, "篩選定義成熟度", ProjectWorkItemDefinitionState.Draft.ToString());
+        try
+        {
+            await renderer.FlushAsync();
+            await ChangeFilterAsync(renderer, "篩選定義成熟度", ProjectWorkItemDefinitionState.Frozen.ToString());
+            renderer.Find($"work-item-select-{current.Id:N}").Text.Should().Contain(current.Title);
+            oldFilter.IsCompleted.Should().BeFalse();
+        }
+        finally
+        {
+            delayed.TrySetResult([outdated]);
+            await oldFilter;
+        }
+
+        renderer.Find($"work-item-select-{current.Id:N}").Text.Should().Contain(current.Title);
+        renderer.Elements().Should().NotContain(element => Equals(element.Attribute("data-testid"), $"work-item-select-{outdated.Id:N}"));
+        renderer.Find("editor-title").Attribute("value").Should().Be("draft kept across maturity filters");
+        renderer.Elements().Should().Contain(element => element.Text.Contains("不代表已失去存取權"));
+        api.CountProjects.Should().Equal(api.First.ProjectId);
+    }
+
+    private static Task ChangeFilterAsync(WorkItemEditorTestRenderer renderer, string label, string value) => renderer.DispatchAsync(
+        Filter(renderer, label), "onchange", new ChangeEventArgs { Value = value });
+
+    private static WorkItemEditorElement Filter(WorkItemEditorTestRenderer renderer, string label)
+        => renderer.Elements().Single(element => element.Tag == "select" && Equals(element.Attribute("aria-label"), label));
+
     [Fact]
     public async Task Sign_out_clears_private_list_and_editor_without_another_api_read()
     {
@@ -122,7 +398,7 @@ public sealed class ProjectWorkItemEditorPageTests
         renderer.Find("work-items-create-title").Attribute("value").Should().Be("new subject title");
         var submitError = await Record.ExceptionAsync(() => renderer.DispatchAsync(oldSubmit, "onclick", new Microsoft.AspNetCore.Components.Web.MouseEventArgs()));
         if (submitError is not null) submitError.Should().BeOfType<ArgumentException>();
-        api.LegacyWrites.Should().Be(0); api.Command.Should().BeNull();
+        api.LegacyWrites.Should().Be(0); api.Command.Should().BeNull(); api.Creates.Should().BeEmpty();
     }
 
     [Fact]
@@ -357,6 +633,19 @@ public sealed class ProjectWorkItemEditorPageTests
         }
     }
 
+    [Fact]
+    public async Task Account_bound_count_passes_the_complete_project_identifier_as_a_query_parameter()
+    {
+        var account = DashboardExportAccount.Require((await Auth()).User);
+        using var handler = new CountsHandler(HttpStatusCode.OK,
+            """{"information":{"projectId":"Team/One"},"workItemCounts":{"completed":2,"eligible":3}}""");
+        using var http = new HttpClient(handler) { BaseAddress = new("https://context-hub.example.test/") };
+        var result = await new ContextHubApiClient(http).GetProjectWorkItemCountsAsync("Team/One", account, CancellationToken.None);
+
+        handler.PathAndQuery.Should().Be("/api/work-items/counts?projectId=Team%2FOne");
+        result.Should().Be(new ProjectWorkItemCounts(2, 3));
+    }
+
     private sealed class CountsHandler(HttpStatusCode status, string payload) : HttpMessageHandler
     {
         public string? PathAndQuery { get; private set; }
@@ -409,10 +698,15 @@ public sealed class ProjectWorkItemEditorPageTests
         public int DetailReads { get; private set; }
         public int LegacyWrites { get; private set; }
         public int Recoveries { get; private set; }
+        public List<DashboardExportAccount> EditAccounts { get; } = [];
+        public List<(string Operation, DashboardExportAccount Account)> PageAccounts { get; } = [];
+        public List<ProjectWorkItemCreateRequest> Creates { get; } = [];
+        public string? CreateReceiptProject { get; init; }
         public WorkItemEditCommand? Command { get; private set; }
         public Exception? ApplyFailure { get; set; }
         public WorkItemEditReceipt? RecoveryReceipt { get; set; }
         public TaskCompletionSource<IReadOnlyList<ProjectWorkItemResult>>? PendingFirstList { get; set; }
+        public Func<ProjectWorkItemListRequest, CancellationToken, Task<IReadOnlyList<ProjectWorkItemResult>>>? ReadList { get; set; }
         public Func<string, CancellationToken, Task<ProjectWorkItemCounts?>> ReadCounts { get; set; }
             = (_, _) => Task.FromResult<ProjectWorkItemCounts?>(null);
         public List<string> CountProjects { get; } = [];
@@ -435,31 +729,49 @@ public sealed class ProjectWorkItemEditorPageTests
         {
             if (name == nameof(IContextHubApiClient.GetProjectInformationProjectsAsync))
             {
+                PageAccounts.Add(("catalog", (DashboardExportAccount)args[1]!));
                 Reads++; return Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([new(new(Guid.NewGuid(), "ContextHub", "ContextHub", "", DateTimeOffset.UnixEpoch), 1), new(new(Guid.NewGuid(), "Other", "Other", "", DateTimeOffset.UnixEpoch), 1)]);
             }
             if (name == nameof(IContextHubApiClient.GetProjectWorkItemCountsAsync))
             {
                 var projectId = (string)args[0]!;
+                PageAccounts.Add(("counts", (DashboardExportAccount)args[1]!));
                 CountProjects.Add(projectId);
-                return ReadCounts(projectId, (CancellationToken)args[1]!);
+                return ReadCounts(projectId, (CancellationToken)args[^1]!);
             }
             if (name == nameof(IContextHubApiClient.GetProjectWorkItemsAsync))
             {
-                Reads++; var request = (ProjectWorkItemListRequest)args[0]!; var row = request.ProjectId == "ContextHub" ? First : Second;
+                Reads++; var request = (ProjectWorkItemListRequest)args[0]!;
+                PageAccounts.Add(("list", (DashboardExportAccount)args[1]!));
+                if (ReadList is { } readList) return readList(request, (CancellationToken)args[^1]!);
+                var row = request.ProjectId == "ContextHub" ? First : Second;
                 if (row.Id == First.Id && PendingFirstList is { } pending) return pending.Task;
                 if (OmitFirstFromLists && row.Id == First.Id) return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([]);
                 return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([row with { Revision = ListRevision, Title = ListRevision > 7 ? "newer-list-title" : row.Title }]);
             }
+            if (name == nameof(IContextHubApiClient.CreateProjectWorkItemAsync))
+            {
+                var request = (ProjectWorkItemCreateRequest)args[0]!;
+                PageAccounts.Add(("create", (DashboardExportAccount)args[1]!));
+                Creates.Add(request);
+                return Task.FromResult(Row(Guid.NewGuid(), CreateReceiptProject ?? request.ProjectId, request.Title));
+            }
             if (name == nameof(IWorkItemEditingApi.GetWorkItemForEditAsync))
             {
+                EditAccounts.Add((DashboardExportAccount)args[2]!);
                 Reads++; DetailReads++; return Task.FromResult<ProjectWorkItemResult?>((Guid)args[1]! == First.Id ? First : Second);
             }
             if (name == nameof(IWorkItemEditingApi.ApplyWorkItemEditAsync))
             {
+                EditAccounts.Add((DashboardExportAccount)args[1]!);
                 Command = (WorkItemEditCommand)args[0]!;
                 return ApplyFailure is null ? Task.FromResult(Receipt(Command)) : Task.FromException<WorkItemEditReceipt>(ApplyFailure);
             }
-            if (name == nameof(IWorkItemEditingApi.RecoverWorkItemEditAsync)) { Recoveries++; return Task.FromResult(RecoveryReceipt); }
+            if (name == nameof(IWorkItemEditingApi.RecoverWorkItemEditAsync))
+            {
+                EditAccounts.Add((DashboardExportAccount)args[1]!);
+                Recoveries++; return Task.FromResult(RecoveryReceipt);
+            }
             LegacyWrites++; throw new NotSupportedException("Unexpected legacy or unrelated API path.");
         }
         private static ProjectWorkItemResult Row(Guid id, string project, string title) => new(id, project, title, "description", [], [], ProjectWorkItemStatus.Pending,

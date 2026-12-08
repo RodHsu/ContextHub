@@ -36,4 +36,7 @@ public sealed class DashboardPollingOptions
 public sealed record DashboardLoginForm(
     string Username,
     string Password,
-    string? ReturnUrl);
+    string? ReturnUrl)
+{
+    public string? TenantSlug { get; init; }
+}

@@ -39,27 +39,35 @@ internal sealed class ManagedCiphertextAuditHostedService(
     internal async Task AuditOnceAsync(CancellationToken stoppingToken)
     {
         var startedAt = Stopwatch.GetTimestamp();
+        var result = await RunAuditAsync(stoppingToken);
         try
         {
-            var result = await RunAuditAsync(stoppingToken);
             ManagedStorageReconciliationMetrics.RecordCiphertext(result, Stopwatch.GetElapsedTime(startedAt));
-            if (result is { Status: ManagedCiphertextAuditTickStatus.PassFinished, Totals: { } totals })
-                logger.LogInformation("Managed ciphertext audit pass finished. Verified={Verified} Missing={Missing} IntegrityFailures={IntegrityFailures} InvalidManifests={InvalidManifests} DeferredObjects={DeferredObjects} ObservedBytes={ObservedBytes}.",
-                    totals.VerifiedChunks, totals.MissingChunks, totals.IntegrityFailures, totals.InvalidManifests,
-                    totals.DeferredObjects, totals.ObservedBytes);
-            else if (result?.Status == ManagedCiphertextAuditTickStatus.StorageUnavailable)
-                logger.LogWarning("Managed ciphertext audit will retry after a storage read was unavailable.");
-            else if (result is null)
-                ReportFailure();
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            throw;
         }
         catch (Exception)
         {
-            // Reporting failures must not end the scheduler or be recorded as additional audit attempts.
-            ReportFailure();
+            // Metrics observers must not replace or suppress the audit outcome.
+        }
+
+        try
+        {
+            if (result is { Status: ManagedCiphertextAuditTickStatus.PassFinished, Totals: { } totals })
+            {
+                var level = totals.MissingChunks > 0 || totals.IntegrityFailures > 0 || totals.InvalidManifests > 0
+                    ? LogLevel.Warning
+                    : LogLevel.Information;
+                logger.Log(level, "Managed ciphertext audit pass finished. Verified={Verified} Missing={Missing} IntegrityFailures={IntegrityFailures} InvalidManifests={InvalidManifests} DeferredObjects={DeferredObjects} ObservedBytes={ObservedBytes}.",
+                    totals.VerifiedChunks, totals.MissingChunks, totals.IntegrityFailures, totals.InvalidManifests,
+                    totals.DeferredObjects, totals.ObservedBytes);
+            }
+            else if (result?.Status == ManagedCiphertextAuditTickStatus.StorageUnavailable)
+                logger.LogWarning("Managed ciphertext audit will retry after a storage read was unavailable.");
+            else if (result is null)
+                logger.LogWarning("Managed ciphertext audit could not record progress.");
+        }
+        catch (Exception)
+        {
+            // Logging providers must not stop subsequent ticks or expose private failure details.
         }
     }
 
@@ -78,19 +86,6 @@ internal sealed class ManagedCiphertextAuditHostedService(
         catch (Exception)
         {
             return null;
-        }
-    }
-
-    private void ReportFailure()
-    {
-        // Provider and database messages can include private identifiers or locations.
-        try
-        {
-            logger.LogWarning("Managed ciphertext audit could not record progress.");
-        }
-        catch (Exception)
-        {
-            // A failed logging provider must not stop subsequent audit ticks.
         }
     }
 }

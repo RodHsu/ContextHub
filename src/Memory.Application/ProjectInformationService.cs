@@ -239,10 +239,7 @@ public sealed class ProjectInformationService(
     {
         var actor = actorAccessor.Current;
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
-        var items = await dbContext.MemoryItems.AsNoTracking()
-            .Where(x => !ProjectContext.Matches(x.ProjectId, ProjectContext.SharedProjectId) && !ProjectContext.Matches(x.ProjectId, ProjectContext.UserProjectId))
-            .Where(x => !actor.HasUser || (x.TenantId == actor.TenantId && (actor.IsServiceActor || x.OwnerUserId == actor.UserId)))
-            .ToListAsync(cancellationToken);
+        var items = await ReadableCatalogItems(dbContext.MemoryItems.AsNoTracking(), actor).ToListAsync(cancellationToken);
         var informationByProject = items
             .Where(x => x.ExternalKey == ExternalKey)
             .GroupBy(x => x.ProjectId, ProjectContext.IdentityComparer)
@@ -260,6 +257,24 @@ public sealed class ProjectInformationService(
             .Where(item => includeInactive || (!item.Information.IsHidden && !item.Information.IsArchived))
             .OrderBy(item => item.Information.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
+
+    internal static IQueryable<MemoryItem> ReadableCatalogItems(IQueryable<MemoryItem> items, ContextHubRequestActor actor)
+    {
+        var visible = items
+            .Where(x => !ProjectContext.Matches(x.ProjectId, ProjectContext.SharedProjectId) && !ProjectContext.Matches(x.ProjectId, ProjectContext.UserProjectId))
+            .Where(x => !actor.HasUser || (x.TenantId == actor.TenantId && (actor.IsServiceActor || x.OwnerUserId == actor.UserId)));
+        if (actor.HasUser && actor.AllowedProjectIds.Count > 0)
+        {
+            var allowed = ProjectContext.IdentityKeys(actor.AllowedProjectIds);
+            visible = visible.Where(x => allowed.Contains(ProjectContext.IdentityKey(x.ProjectId)));
+        }
+        if (actor.DeniedReadProjectIds is { Count: > 0 } deniedProjects)
+        {
+            var denied = ProjectContext.IdentityKeys(deniedProjects);
+            visible = visible.Where(x => !denied.Contains(ProjectContext.IdentityKey(x.ProjectId)));
+        }
+        return visible;
     }
 
     public async Task<IReadOnlyList<string>> GetArchivedProjectIdsAsync(IReadOnlyList<string> projectIds, CancellationToken cancellationToken)

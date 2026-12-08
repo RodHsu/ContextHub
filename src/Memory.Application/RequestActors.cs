@@ -1,4 +1,5 @@
 using Memory.Domain;
+using Microsoft.EntityFrameworkCore;
 
 namespace Memory.Application;
 
@@ -12,7 +13,9 @@ public sealed record ContextHubRequestActor(
     bool IsAuthenticated,
     bool IsServiceActor = false,
     bool IsInteractiveUser = false,
-    string AuthenticationSessionId = "")
+    string AuthenticationSessionId = "",
+    IReadOnlyList<string>? DeniedReadProjectIds = null,
+    IReadOnlyList<string>? DeniedWriteProjectIds = null)
 {
     public static ContextHubRequestActor Unrestricted { get; } = new(
         null,
@@ -65,6 +68,26 @@ public static class SecurityScopes
 
 public static class ActorAuthorization
 {
+    public static bool IsTenantManagementRole(TenantUserRole? role)
+        => role is TenantUserRole.Owner or TenantUserRole.Admin;
+
+    public static async Task<ContextHubRequestActor> BindMemberProjectGrantsAsync(
+        ContextHubRequestActor actor, IApplicationDbContext dbContext, CancellationToken cancellationToken)
+    {
+        if (actor.Role != TenantUserRole.Member || actor.TenantId is not { } tenantId)
+            return actor;
+
+        var denied = await dbContext.TenantProjectGrants.AsNoTracking()
+            .Where(grant => grant.TenantId == tenantId && (!grant.CanRead || !grant.CanWrite))
+            .Select(grant => new { grant.ProjectId, grant.CanRead })
+            .ToArrayAsync(cancellationToken);
+        return actor with
+        {
+            DeniedReadProjectIds = denied.Where(grant => !grant.CanRead).Select(grant => grant.ProjectId).ToArray(),
+            DeniedWriteProjectIds = denied.Select(grant => grant.ProjectId).ToArray()
+        };
+    }
+
     public static void EnsureAuthenticatedUser(ContextHubRequestActor actor)
     {
         if (!actor.IsAuthenticated)
@@ -96,20 +119,26 @@ public static class ActorAuthorization
         }
     }
 
-    public static void EnsureProjectAllowed(ContextHubRequestActor actor, string projectId, bool write)
+    public static bool IsProjectAllowed(ContextHubRequestActor actor, string projectId, bool write)
     {
         if (!actor.HasUser)
         {
-            return;
+            return true;
         }
 
-        if (ProjectContext.IsShared(projectId) || ProjectContext.IsUser(projectId))
+        if (actor.DeniedReadProjectIds?.Contains(projectId, ProjectContext.IdentityComparer) == true ||
+            (write && actor.DeniedWriteProjectIds?.Contains(projectId, ProjectContext.IdentityComparer) == true))
         {
-            return;
+            return false;
         }
 
-        if (actor.AllowedProjectIds.Count == 0 ||
-            actor.AllowedProjectIds.Any(x => ProjectContext.Matches(x, projectId)))
+        return ProjectContext.IsShared(projectId) || ProjectContext.IsUser(projectId) || actor.AllowedProjectIds.Count == 0 ||
+            actor.AllowedProjectIds.Contains(projectId, ProjectContext.IdentityComparer);
+    }
+
+    public static void EnsureProjectAllowed(ContextHubRequestActor actor, string projectId, bool write)
+    {
+        if (IsProjectAllowed(actor, projectId, write))
         {
             return;
         }

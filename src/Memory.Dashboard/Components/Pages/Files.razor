@@ -58,7 +58,7 @@
         @if (CanUploadToProject)
         {
             var target = UploadAppendSource;
-            <ManagedFileUploadPanel @key="(_tagAssignmentEpoch, _projectId, _state.Version?.FileVersionId)"
+            <ManagedFileUploadPanel @key="(_tagAssignmentEpoch, _projectId)"
                                     ProjectId="@_projectId" AppendFileId="target?.FileId" AppendFileName="@(target?.FileName)" />
         }
 
@@ -253,6 +253,12 @@
                                                     @onclick="() => SelectHistoryAsync(historySelection, historySelection.Pin, historySelection.Offset + FileMetadataReadState.PageSize)">下一頁版本</button>
                                         </nav>
                                     }
+                                    else if (_state.VersionsRetryOffset is { } retryOffset)
+                                    {
+                                        <p role="status">版本歷史暫時無法讀取。</p>
+                                        <button type="button" class="ghost-button"
+                                                @onclick="() => SelectHistoryAsync(historySelection, historySelection.Pin, retryOffset)">重試版本歷史</button>
+                                    }
                                     else
                                     {
                                         <p role="status">目前無法顯示版本歷史。</p>
@@ -429,7 +435,7 @@
                     </article>
                 </section>
 
-                @if (_selected is not null && _loadError is null)
+                @if (_state.CanReviewFileSecurity && _selected is not null && _loadError is null)
                 {
                     <HighRiskOperationGuard OperationName="解除 quarantine"
                                             Summary="Restricted file release 必須依 server policy 取得 human assurance。"
@@ -534,7 +540,7 @@
 
     private FileMetadataReadState _state = default!;
     private ManagedFileInventoryResult? FileSecurityFindingsSource =>
-        !_state.Legacy && !_state.SelectionLoading && !_state.DetailUnavailable && _state.SelectionError is null &&
+        _state.CanReviewFileSecurity && !_state.Legacy && !_state.SelectionLoading && !_state.DetailUnavailable && _state.SelectionError is null &&
         _state.Version is { ClassificationRevision: > 0 } version && HasExplicitProject &&
         ProjectContext.Matches(version.ProjectId, _projectId) ? version : null;
 
@@ -786,6 +792,7 @@
         catch (UnauthorizedAccessException) { return; }
         if (!IsCurrent()) return;
 
+        UpdateDeleteRecovery(account, source, request, retain: false);
         _deleteStatusFileName = source.FileName;
         if (result.RequiresUserDecision)
         {
@@ -839,7 +846,7 @@
 
         await account.EnsureCurrentAsync(Authentication);
         if (_cts.IsCancellationRequested || epoch != _tagAssignmentEpoch || !IsCurrentTagAssignmentSource(source)) return false;
-        await _state.ReadCanonicalTagsAsync(Authentication);
+        await _state.ReadCanonicalTagsAsync(Authentication, offset: 0);
         await account.EnsureCurrentAsync(Authentication);
         if (_cts.IsCancellationRequested || epoch != _tagAssignmentEpoch || !IsCurrentTagAssignmentSource(source)) return false;
         await InvokeAsync(StateHasChanged);

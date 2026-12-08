@@ -38,10 +38,15 @@ public sealed class TenantSecurityService(
         return ToResult(tenant);
     }
 
-    public async Task<IReadOnlyList<TenantResult>> ListTenantsAsync(bool includeArchived, int limit, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<TenantResult>> ListTenantsAsync(Guid? tenantId, bool includeArchived, int limit, CancellationToken cancellationToken)
     {
         var normalizedLimit = Math.Clamp(limit, 1, 200);
         var query = dbContext.Tenants.AsQueryable();
+        if (tenantId is Guid allowedTenantId)
+        {
+            query = query.Where(x => x.Id == allowedTenantId);
+        }
+
         if (!includeArchived)
         {
             query = query.Where(x => x.Status != TenantStatus.Archived);
@@ -54,9 +59,10 @@ public sealed class TenantSecurityService(
         return tenants.Select(ToResult).ToList();
     }
 
-    public async Task<TenantUserResult> CreateUserAsync(TenantUserCreateRequest request, CancellationToken cancellationToken)
+    public async Task<TenantUserResult> CreateUserAsync(Guid? tenantScope, TenantUserCreateRequest request, CancellationToken cancellationToken)
     {
-        var tenant = await dbContext.Tenants.FirstOrDefaultAsync(x => x.Id == request.TenantId, cancellationToken)
+        var tenant = await dbContext.Tenants.FirstOrDefaultAsync(
+            x => x.Id == request.TenantId && (tenantScope == null || x.Id == tenantScope), cancellationToken)
             ?? throw new InvalidOperationException("Tenant not found.");
         if (tenant.Status != TenantStatus.Active)
         {
@@ -88,9 +94,10 @@ public sealed class TenantSecurityService(
         return ToResult(user);
     }
 
-    public async Task<TenantUserResult> UpdateUserAsync(Guid userId, TenantUserUpdateRequest request, CancellationToken cancellationToken)
+    public async Task<TenantUserResult> UpdateUserAsync(Guid? tenantScope, Guid userId, TenantUserUpdateRequest request, CancellationToken cancellationToken)
     {
-        var user = await dbContext.TenantUsers.FirstOrDefaultAsync(x => x.Id == userId, cancellationToken)
+        var user = await dbContext.TenantUsers.FirstOrDefaultAsync(
+            x => x.Id == userId && (tenantScope == null || x.TenantId == tenantScope), cancellationToken)
             ?? throw new InvalidOperationException("Tenant user not found.");
 
         if (request.DisplayName is not null)
@@ -654,7 +661,7 @@ public sealed class TenantSecurityService(
         return normalized;
     }
 
-    private static string NormalizeUsername(string value)
+    internal static string NormalizeUsername(string value)
     {
         var normalized = NormalizeRequired(value, nameof(value)).ToLowerInvariant();
         if (normalized.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_' and not '.'))

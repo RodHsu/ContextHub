@@ -611,6 +611,7 @@ chunk 命中後再 regroup 成 item，避免同一份 memory 因多個 chunk 重
 - `GET/PUT/POST /api/project-information/*`
 - `GET/POST/PUT /api/discussions/threads/*`
 - `GET/POST/PUT /api/work-items/*`
+  - 待辦清單的選用 `query` 會在既有專案、執行狀態、定義成熟度及封存條件內，比對標題、描述和標籤，然後依原排序與 `offset`、`limit` 分頁。搜尋文字最多 200 字元，空白沿用原清單查詢。
 - `POST /api/knowledge-reviews`
 
 ### 10.3 MCP 與 REST 的關係
@@ -936,6 +937,8 @@ To complete the approved review, a security-authorized assessment must supply th
 Logical deletion is archive-first and preserves legal holds and references. Primary deletion, backup-retention pending, fully expired, and verified states remain distinct so user-visible status does not claim provider backup deletion before evidence exists. Reconciliation is bounded and idempotent.
 
 Canonical tag telemetry stores a normalized query hash, result count, selected tag, locale, and source but not the raw query. Daily aggregates feed deterministic 7/30/90-day quality windows. Merge preview and apply preserve bindings and a redirect from the superseded tag; split preview never guesses membership and requires an explicit candidate set. Rename and deprecation are lifecycle operations, while background reconciliation rebuilds aggregates and expires stale suggestions without silently deleting canonical history.
+
+The explicit telemetry endpoint accepts optional `resultCount` and `locale` fields. It records events only for a canonical tag owned by the authenticated caller in an authorized project. A result count of zero represents a search with no results. Omitting either field leaves its stored value unset, including for historical events. The endpoint validates the locale and stores its canonical form. Existing telemetry events remain the unit counted by daily quality aggregates.
 
 `POST /api/canonical-tags/split-preview?projectId=…` prepares a pending split proposal for the tag owner with security-management and project-write access. The existing project-in-path route uses the same checks. Send the source tag ID and up to 5,000 explicit resource IDs. Each distinct ID must identify one active binding of the source tag in the same tenant, owner, and project. Missing, historical, and ambiguous bindings all return the same conflict. Validation and proposal creation share the tag mutation lock. A successful response includes the pending proposal ID, source revision, candidate IDs, and active binding total. Repeating the same verified snapshot returns the existing pending proposal. The preview records a proposal and leaves bindings unchanged.
 

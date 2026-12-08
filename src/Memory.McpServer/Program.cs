@@ -28,6 +28,10 @@ LocalDotEnvConfiguration.AddFallbacks(
         ["CONTEXTHUB_SECURITY_BOOTSTRAP_ALLOWED_PROJECT_IDS"] = "ContextHub:Security:BootstrapAllowedProjectIds"
     });
 
+var platformIsolation = PlatformTenantCreation.ReadIsolationProfile(builder.Configuration);
+if (platformIsolation is not null)
+    builder.WebHost.ConfigureKestrel(platformIsolation.ConfigureListeners);
+
 builder.Services.Configure<Microsoft.AspNetCore.Http.Json.JsonOptions>(options =>
 {
     options.SerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
@@ -107,6 +111,9 @@ var app = builder.Build();
 const bool requireAuthentication = true;
 var allowedMcpOrigins = ResolveAllowedOrigins(
     builder.Configuration.GetSection("ContextHub:Security:AllowedMcpOrigins").Get<string[]>());
+
+if (platformIsolation is not null)
+    app.Use(platformIsolation.EnforceListenerAsync);
 
 app.UseForwardedHeaders();
 app.UseRequestArrivalObservations();
@@ -192,7 +199,11 @@ app.Use(async (context, next) =>
     await context.ChallengeAsync(ContextHubAuthentication.Scheme);
 });
 app.UseAuthorization();
-app.UseMiddleware<RequestActorMiddleware>();
+if (platformIsolation is null)
+    app.UseMiddleware<RequestActorMiddleware>();
+else
+    app.UseWhen(context => !PlatformTenantCreation.IsAuthorizedOperator(context), tenantApp =>
+        tenantApp.UseMiddleware<RequestActorMiddleware>());
 app.UseMcpProtocolCompatibility();
 app.Use(async (context, next) =>
 {
@@ -556,25 +567,19 @@ projectInformation.MapGet("/", async (bool? includeInactive, IProjectInformation
 projectInformation.MapGet("/{projectId}", async (string projectId, bool? includeWorkItemCounts, IProjectInformationService service,
     HttpContext context, CancellationToken cancellationToken) =>
 {
+    projectId = ProjectWorkspaceRouteId.Read(context, projectId);
     if (includeWorkItemCounts is true)
     {
-        context.Response.Headers.CacheControl = "no-store";
-        try
-        {
-            var summary = await service.GetWithWorkItemCountsAsync(projectId, cancellationToken);
-            return summary is null ? Results.NotFound() : Results.Ok(summary);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return Results.NotFound();
-        }
+        return await ReadProjectWorkItemCountsAsync(projectId, service, context, cancellationToken);
     }
 
     var result = await service.GetAsync(projectId, cancellationToken);
     return result is null ? Results.NotFound() : Results.Ok(result);
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
-projectInformation.MapPut("/{projectId}", async (string projectId, ProjectInformationUpdateRequest request, IProjectInformationService service, CancellationToken cancellationToken) =>
+projectInformation.MapPut("/{projectId}", async (string projectId, ProjectInformationUpdateRequest request, IProjectInformationService service,
+    HttpContext context, CancellationToken cancellationToken) =>
 {
+    projectId = ProjectWorkspaceRouteId.Read(context, projectId);
     if (!ProjectContext.Matches(ProjectContext.Normalize(projectId), ProjectContext.Normalize(request.ProjectId)))
     {
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["projectId"] = ["Route and request ProjectId must match."] });
@@ -582,8 +587,10 @@ projectInformation.MapPut("/{projectId}", async (string projectId, ProjectInform
 
     return Results.Ok(await service.UpsertAsync(request, cancellationToken));
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
-projectInformation.MapPost("/{projectId}/lifecycle", async (string projectId, ProjectLifecycleUpdateRequest request, IProjectInformationService service, CancellationToken cancellationToken) =>
+projectInformation.MapPost("/{projectId}/lifecycle", async (string projectId, ProjectLifecycleUpdateRequest request, IProjectInformationService service,
+    HttpContext context, CancellationToken cancellationToken) =>
 {
+    projectId = ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1);
     if (!ProjectContext.Matches(ProjectContext.Normalize(projectId), ProjectContext.Normalize(request.ProjectId)))
     {
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["projectId"] = ["Route and request ProjectId must match."] });
@@ -887,101 +894,11 @@ if (requireAuthentication)
         return actor.IsAdmin ? await next(context) : Results.Forbid();
     });
 }
-security.MapGet("/tenants", async (
-    bool? includeArchived,
-    int? limit,
-    ITenantSecurityService service,
-    CancellationToken cancellationToken) =>
-{
-    var result = await service.ListTenantsAsync(includeArchived ?? false, limit ?? 100, cancellationToken);
-    return Results.Ok(result);
-});
+security.MapTenantMembershipReads();
 
-security.MapPost("/tenants", async (
-    TenantCreateRequest request,
-    ITenantSecurityService service,
-    CancellationToken cancellationToken) =>
-{
-    try
-    {
-        var result = await service.CreateTenantAsync(request, cancellationToken);
-        return Results.Ok(result);
-    }
-    catch (InvalidOperationException ex)
-    {
-        return Results.ValidationProblem(new Dictionary<string, string[]> { ["tenant"] = [ex.Message] });
-    }
-});
+PlatformTenantCreation.Map(app, security, platformIsolation);
 
-security.MapGet("/tenants/{tenantId:guid}/users", async (
-    Guid tenantId,
-    bool? includeArchived,
-    ITenantSecurityService service,
-    CancellationToken cancellationToken) =>
-{
-    var result = await service.ListUsersAsync(tenantId, includeArchived ?? false, cancellationToken);
-    return Results.Ok(result);
-});
-
-security.MapPost("/tenants/{tenantId:guid}/users", async (
-    Guid tenantId,
-    TenantUserCreateBody request,
-    ITenantSecurityService service,
-    IPasswordHasher<object> passwordHasher,
-    CancellationToken cancellationToken) =>
-{
-    try
-    {
-        var passwordHash = string.IsNullOrWhiteSpace(request.Password)
-            ? string.Empty
-            : passwordHasher.HashPassword(new object(), request.Password);
-        var result = await service.CreateUserAsync(
-            new TenantUserCreateRequest(
-                tenantId,
-                request.Username,
-                request.DisplayName,
-                request.Email,
-                request.Role,
-                passwordHash),
-            cancellationToken);
-        return Results.Ok(result);
-    }
-    catch (InvalidOperationException ex)
-    {
-        return Results.ValidationProblem(new Dictionary<string, string[]> { ["user"] = [ex.Message] });
-    }
-});
-
-security.MapPatch("/users/{userId:guid}", async (
-    Guid userId,
-    TenantUserUpdateBody request,
-    ITenantSecurityService service,
-    IPasswordHasher<object> passwordHasher,
-    CancellationToken cancellationToken) =>
-{
-    try
-    {
-        var passwordHash = request.Password is null
-            ? null
-            : string.IsNullOrWhiteSpace(request.Password)
-                ? string.Empty
-                : passwordHasher.HashPassword(new object(), request.Password);
-        var result = await service.UpdateUserAsync(
-            userId,
-            new TenantUserUpdateRequest(
-                request.DisplayName,
-                request.Email,
-                request.Role,
-                request.Status,
-                passwordHash),
-            cancellationToken);
-        return Results.Ok(result);
-    }
-    catch (InvalidOperationException ex)
-    {
-        return Results.ValidationProblem(new Dictionary<string, string[]> { ["user"] = [ex.Message] });
-    }
-});
+security.MapTenantMembershipWrites();
 
 security.MapGet("/tenants/{tenantId:guid}/project-grants", async (
     Guid tenantId,
@@ -997,6 +914,7 @@ security.MapPut("/tenants/{tenantId:guid}/project-grants/{projectId}", async (
     string projectId,
     TenantProjectGrantUpsertBody request,
     ITenantSecurityService service,
+    HttpContext context,
     CancellationToken cancellationToken) =>
 {
     try
@@ -1004,7 +922,7 @@ security.MapPut("/tenants/{tenantId:guid}/project-grants/{projectId}", async (
         var result = await service.UpsertProjectGrantAsync(
             new TenantProjectGrantUpsertRequest(
                 tenantId,
-                projectId,
+                ProjectWorkspaceRouteId.Read(context, projectId),
                 request.CanRead,
                 request.CanWrite,
                 request.CanManageTokens),
@@ -1494,12 +1412,17 @@ conversations.MapGet("/insights/{insightId:guid}", async (Guid insightId, IConve
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 
 conversations.MapGet("/adjudication-preview", async (string projectId, int? offset, int? limit, string? governanceRunId,
-    bool? includeInventoryToken, string? expectedInventoryToken, IConversationAdjudicationService service, CancellationToken cancellationToken) =>
+    bool? includeInventoryToken, string? expectedInventoryToken, bool? includeActions,
+    IConversationAdjudicationService service, HttpResponse response, CancellationToken cancellationToken) =>
 {
+    response.Headers.CacheControl = "no-store";
     try
     {
-        return Results.Ok(await service.PreviewAsync(new ConversationAdjudicationPreviewRequest(
-            projectId, offset ?? 0, limit ?? 100, governanceRunId, includeInventoryToken ?? false, expectedInventoryToken), cancellationToken));
+        var preview = await service.PreviewAsync(new ConversationAdjudicationPreviewRequest(
+            projectId, offset ?? 0, limit ?? 100, governanceRunId, includeInventoryToken ?? false, expectedInventoryToken), cancellationToken);
+        return includeActions == true
+            ? Results.Ok(new ConversationAdjudicationReviewPage(preview, preview.Items.ToDictionary(item => item.InsightId, item => item.AllowedActions)))
+            : Results.Ok(preview);
     }
     catch (ConversationAdjudicationInventoryException ex) { return Results.Conflict(new { error = ex.Message }); }
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
@@ -1514,8 +1437,9 @@ conversations.MapPost("/adjudications/receipt-lookup", async (ConversationAdjudi
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 
 conversations.MapPost("/adjudications", async (ConversationAdjudicationRequest request,
-    IConversationAdjudicationService service, CancellationToken cancellationToken) =>
+    IConversationAdjudicationService service, HttpResponse response, CancellationToken cancellationToken) =>
 {
+    response.Headers.CacheControl = "no-store";
     try { return Results.Ok(await service.AdjudicateAsync(request, cancellationToken)); }
     catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
     catch (KeyNotFoundException) { return Results.NotFound(); }
@@ -1620,6 +1544,8 @@ discussions.MapPost("/threads/{threadId:guid}/messages", async (Guid threadId, D
 var workItems = app.MapGroup("/api/work-items");
 workItems.RequireAuthIfEnabled(requireAuthentication);
 workItems.MapWorkItemReadEndpoints(requireAuthentication);
+workItems.MapGet("/counts", ReadProjectWorkItemCountsAsync)
+    .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 workItems.MapPost(string.Empty, async (ProjectWorkItemCreateRequest request, IProjectWorkItemService service, CancellationToken cancellationToken) =>
 {
     try { return Results.Created("/api/work-items", await service.CreateAsync(request, cancellationToken)); }
@@ -1650,8 +1576,9 @@ agentExecutions.MapGet(string.Empty, async (string projectId, string? status, in
         return Results.ValidationProblem(new Dictionary<string, string[]> { ["status"] = [error ?? "Unsupported AgentExecutionStatus value."] });
     return Results.Ok(await service.ListAsync(new AgentExecutionListRequest(projectId, parsedStatus, limit ?? 100, offset ?? 0), cancellationToken));
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.AgentExecutionsRead);
-agentExecutions.MapGet("/dashboard/{projectId}", async (string projectId, IAgentExecutionService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.GetDashboardAsync(projectId, cancellationToken)))
+agentExecutions.MapGet("/dashboard/{projectId}", async (string projectId, IAgentExecutionService service, HttpContext context,
+    CancellationToken cancellationToken)
+    => Results.Ok(await service.GetDashboardAsync(ProjectWorkspaceRouteId.Read(context, projectId), cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.AgentExecutionsRead);
 agentExecutions.MapPost("/{executionId:guid}/heartbeat", async (Guid executionId, AgentExecutionLeaseRequest request, IAgentExecutionService service, CancellationToken cancellationToken)
     => executionId == request.ExecutionId ? Results.Ok(await service.HeartbeatAsync(request, cancellationToken)) : Results.BadRequest("Route and body ExecutionId must match."))
@@ -1772,12 +1699,13 @@ skills.MapPut("/{skillId:guid}/bindings", async (Guid skillId, SkillBindingUpser
     if (skillId != request.SkillId) return Results.BadRequest("Route and body SkillId must match.");
     return Results.Ok(await service.UpsertBindingAsync(request, cancellationToken));
 });
-skills.MapGet("/versions/{skillVersionId:guid}/export", async (Guid skillVersionId, ISkillService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.ExportAsync(skillVersionId, cancellationToken)));
-skills.MapGet("/{skillId:guid}/versions/diff", async (Guid skillId, Guid leftVersionId, Guid rightVersionId, ISkillService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.DiffVersionsAsync(skillId, leftVersionId, rightVersionId, cancellationToken)));
-skills.MapGet("/{skillId:guid}/source-observations", async (Guid skillId, ISkillService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.ListSourceObservationsAsync(skillId, cancellationToken)));
+skills.MapGet("/versions/{skillVersionId:guid}/export", (Guid skillVersionId, ISkillService service, HttpResponse response, CancellationToken cancellationToken)
+    => SkillReadResultAsync(response, () => service.ExportAsync(skillVersionId, cancellationToken)));
+skills.MapGet("/{skillId:guid}/versions/diff", (Guid skillId, Guid leftVersionId, Guid rightVersionId,
+    ISkillService service, HttpResponse response, CancellationToken cancellationToken)
+    => SkillReadResultAsync(response, () => service.DiffVersionsAsync(skillId, leftVersionId, rightVersionId, cancellationToken)));
+skills.MapGet("/{skillId:guid}/source-observations", (Guid skillId, ISkillService service, HttpResponse response, CancellationToken cancellationToken)
+    => SkillReadResultAsync(response, () => service.ListSourceObservationsAsync(skillId, cancellationToken)));
 skills.MapPost("/{skillId:guid}/source-observations", async (Guid skillId, SkillSourceObservationRequest request, ISkillService service, CancellationToken cancellationToken) =>
 {
     if (skillId != request.SkillId) return Results.BadRequest("Route and body SkillId must match.");
@@ -1918,6 +1846,7 @@ projectHierarchy.MapGet("/{projectId}/effective-rights", async (
     string? resourceId,
     IPlatformFoundationStore service,
     IRequestActorAccessor actorAccessor,
+    HttpContext context,
     CancellationToken cancellationToken) =>
 {
     var requestedRights = rights.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -1931,12 +1860,16 @@ projectHierarchy.MapGet("/{projectId}/effective-rights", async (
     }
     var actor = actorAccessor.Current;
     var principalId = actor.UserId?.ToString("D") ?? actor.Username;
-    return Results.Ok(await service.EvaluateAsync(projectId, principalId, requestedRights, resourceType, resourceId, cancellationToken));
+    var project = ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1);
+    return Results.Ok(await service.EvaluateAsync(project, principalId, requestedRights, resourceType, resourceId, cancellationToken));
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
-projectHierarchy.MapGet("/{parentProjectId}", async (string parentProjectId, IProjectDiscussionService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.GetChildrenAsync(parentProjectId, cancellationToken)));
-projectHierarchy.MapPut("/{parentProjectId}", async (string parentProjectId, ProjectHierarchySetChildrenBody body, IProjectDiscussionService service, CancellationToken cancellationToken) =>
+projectHierarchy.MapGet("/{parentProjectId}", async (string parentProjectId, IProjectDiscussionService service, HttpContext context,
+    CancellationToken cancellationToken)
+    => Results.Ok(await service.GetChildrenAsync(ProjectWorkspaceRouteId.Read(context, parentProjectId), cancellationToken)));
+projectHierarchy.MapPut("/{parentProjectId}", async (string parentProjectId, ProjectHierarchySetChildrenBody body, IProjectDiscussionService service,
+    HttpContext context, CancellationToken cancellationToken) =>
 {
+    parentProjectId = ProjectWorkspaceRouteId.Read(context, parentProjectId);
     try { return Results.Ok(await service.SetChildrenAsync(new ProjectHierarchySetChildrenRequest(parentProjectId, body.ChildProjectIds ?? []), cancellationToken)); }
     catch (InvalidOperationException ex) { return Results.ValidationProblem(new Dictionary<string, string[]> { ["projectHierarchy"] = [ex.Message] }); }
 });
@@ -2003,7 +1936,7 @@ chatGpt.MapProposalDecisionEndpoints(requireAuthentication);
 
 var jobs = app.MapGroup("/api/jobs");
 jobs.RequireAuthIfEnabled(requireAuthentication);
-jobs.RequireAdminIfEnabled(requireAuthentication);
+jobs.RequireAdminIfEnabled(requireAuthentication, requireInteractiveManagementRole: true);
 jobs.MapGet(string.Empty, async (
     string? status,
     string? jobType,
@@ -2052,7 +1985,7 @@ jobs.MapPost("/summary-refresh", async (EnqueueSummaryRefreshRequest request, IM
 
 var maintenance = app.MapGroup("/api/maintenance");
 maintenance.RequireAuthIfEnabled(requireAuthentication);
-maintenance.RequireAdminIfEnabled(requireAuthentication);
+maintenance.RequireAdminIfEnabled(requireAuthentication, requireInteractiveManagementRole: true);
 maintenance.MapGet("/status", async (IMaintenanceCoordinator coordinator, CancellationToken cancellationToken) =>
 {
     var result = await coordinator.GetStatusAsync(cancellationToken);
@@ -2702,6 +2635,7 @@ static async Task<IResult> ListCanonicalTagsAsync(string? projectId, string? sea
     int? offset, int? limit, ICanonicalTagGovernanceService service, HttpContext context)
 {
     context.Response.Headers.CacheControl = "no-store";
+    projectId = ReadCanonicalTagProject(projectId, context);
     if (!HasExplicitCanonicalTagProject(projectId, context))
         return Results.BadRequest(new { code = "InvalidCanonicalTagRegistryQuery" });
 
@@ -2723,28 +2657,46 @@ static bool HasExplicitCanonicalTagProject(string? projectId, HttpContext contex
     => !string.IsNullOrWhiteSpace(projectId) &&
         (context.Request.RouteValues.ContainsKey("projectId") || context.Request.Query["projectId"].Count == 1);
 
+static string? ReadCanonicalTagProject(string? projectId, HttpContext context)
+    => projectId is not null && context.Request.RouteValues.ContainsKey("projectId")
+        ? ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1)
+        : projectId;
+
 canonicalTags.MapPost("/telemetry", async (RecordTagTelemetryRequest request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
 {
-    await service.RecordAsync(request, cancellationToken);
-    return Results.NoContent();
+    try
+    {
+        await service.RecordAsync(request, cancellationToken);
+        return Results.NoContent();
+    }
+    catch (InvalidCanonicalTagTelemetryMetadataException)
+    {
+        return Results.BadRequest(new { code = "InvalidCanonicalTagTelemetryMetadata" });
+    }
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
-canonicalTags.MapPost("/{projectId}/reconcile", async (string projectId, DateOnly? day, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
-    Results.Ok(new { processed = await service.ReconcileAsync(projectId, day, cancellationToken) }))
+canonicalTags.MapPost("/{projectId}/reconcile", async (string projectId, DateOnly? day, ICanonicalTagGovernanceService service, HttpContext context, CancellationToken cancellationToken) =>
+    Results.Ok(new
+    {
+        processed = await service.ReconcileAsync(ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1), day, cancellationToken)
+    }))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.SecurityManage);
-canonicalTags.MapGet("/{projectId}/quality", async (string projectId, int? days, int? minimumSamples, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
-    Results.Ok(await service.GetQualityAsync(projectId, days ?? 30, Math.Clamp(minimumSamples ?? 20, 5, 10000), cancellationToken)))
+canonicalTags.MapGet("/{projectId}/quality", async (string projectId, int? days, int? minimumSamples, ICanonicalTagGovernanceService service, HttpContext context, CancellationToken cancellationToken) =>
+    Results.Ok(await service.GetQualityAsync(ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1),
+        days ?? 30, Math.Clamp(minimumSamples ?? 20, 5, 10000), cancellationToken)))
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 canonicalTags.MapGet("/{projectId}/merge-preview", async (string projectId, Guid sourceId, Guid targetId,
     ICanonicalTagGovernanceService service, HttpContext context) =>
 {
     context.Response.Headers.CacheControl = "no-store";
-    return Results.Ok(await service.PreviewMergeAsync(projectId, sourceId, targetId, context.RequestAborted));
+    var project = ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1);
+    return Results.Ok(await service.PreviewMergeAsync(project, sourceId, targetId, context.RequestAborted));
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
-canonicalTags.MapPost("/{projectId}/merge", async (string projectId, CanonicalTagMergeBody request, ICanonicalTagGovernanceService service, CancellationToken cancellationToken) =>
+canonicalTags.MapPost("/{projectId}/merge", async (string projectId, CanonicalTagMergeBody request, ICanonicalTagGovernanceService service, HttpContext context, CancellationToken cancellationToken) =>
 {
     try
     {
-        await service.ApplyMergeAsync(projectId, request.SourceId, request.TargetId, request.ExpectedSourceRevision, cancellationToken);
+        var project = ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 1);
+        await service.ApplyMergeAsync(project, request.SourceId, request.TargetId, request.ExpectedSourceRevision, cancellationToken);
         return Results.NoContent();
     }
     catch (CanonicalTagHistoricalBindingConflictException conflict)
@@ -2758,7 +2710,8 @@ canonicalTags.MapPost("/{projectId}/merge/confirm", async (string projectId, Con
     context.Response.Headers.CacheControl = "no-store";
     try
     {
-        return Results.Ok(await service.ConfirmMergeAsync(projectId, request, context.RequestAborted));
+        var project = ProjectWorkspaceRouteId.Read(context, projectId, trailingSegments: 2);
+        return Results.Ok(await service.ConfirmMergeAsync(project, request, context.RequestAborted));
     }
     catch (ArgumentException)
     {
@@ -2797,6 +2750,7 @@ static Task<IResult> PreviewCanonicalTagSplitAsync(string? projectId, CanonicalT
     ICanonicalTagGovernanceService service, HttpContext context)
 {
     context.Response.Headers.CacheControl = "no-store";
+    projectId = ReadCanonicalTagProject(projectId, context);
     if (!HasExplicitCanonicalTagProject(projectId, context) || request.CandidateResourceIds is null)
         return Task.FromResult(Results.BadRequest(new { code = "InvalidCanonicalTagSplitPreview" }));
 
@@ -2870,6 +2824,7 @@ static Task<IResult> ApplyCanonicalTagLifecycleAsync(string? projectId, Canonica
     ICanonicalTagGovernanceService service, HttpContext context)
 {
     context.Response.Headers.CacheControl = "no-store";
+    projectId = ReadCanonicalTagProject(projectId, context);
     var includeReceipt = false;
     var receiptParameter = context.Request.Query["includeReceipt"];
     if (!HasExplicitCanonicalTagProject(projectId, context) || receiptParameter.Count > 1 ||
@@ -2967,6 +2922,21 @@ storage.MapGet("/{table}", async (
     }
 });
 
+static async Task<IResult> ReadProjectWorkItemCountsAsync(
+    string projectId, IProjectInformationService service, HttpContext context, CancellationToken cancellationToken)
+{
+    context.Response.Headers.CacheControl = "no-store";
+    try
+    {
+        var summary = await service.GetWithWorkItemCountsAsync(projectId, cancellationToken);
+        return summary is null ? Results.NotFound() : Results.Ok(summary);
+    }
+    catch (UnauthorizedAccessException)
+    {
+        return Results.NotFound();
+    }
+}
+
 static void SetDataSource(HttpContext httpContext, string source)
 {
     httpContext.Response.Headers["X-ContextHub-Data-Source"] = source;
@@ -2975,6 +2945,19 @@ static void SetDataSource(HttpContext httpContext, string source)
 static bool RequiresToken(PathString path)
     => path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase) ||
        path.StartsWithSegments("/mcp", StringComparison.OrdinalIgnoreCase);
+
+static async Task<IResult> SkillReadResultAsync<T>(HttpResponse response, Func<Task<T>> read)
+{
+    response.Headers.CacheControl = "no-store";
+    try
+    {
+        return Results.Ok(await read());
+    }
+    catch (KeyNotFoundException)
+    {
+        return Results.NotFound();
+    }
+}
 
 static async Task<IResult> SkillVersionChangeResultAsync<T>(bool scoped, Func<Task<T>> operation)
 {
@@ -3435,14 +3418,17 @@ internal static class EndpointAuthorizationExtensions
         return builder;
     }
 
-    public static TBuilder RequireAdminIfEnabled<TBuilder>(this TBuilder builder, bool enabled)
+    public static TBuilder RequireAdminIfEnabled<TBuilder>(this TBuilder builder, bool enabled, bool requireInteractiveManagementRole = false)
         where TBuilder : IEndpointConventionBuilder
     {
         _ = enabled;
         builder.AddEndpointFilter(async (context, next) =>
         {
             var actor = context.HttpContext.RequestServices.GetRequiredService<IRequestActorAccessor>().Current;
-            return actor.IsAdmin ? await next(context) : Results.Forbid();
+            var allowed = requireInteractiveManagementRole && actor.IsInteractiveUser
+                ? ActorAuthorization.IsTenantManagementRole(actor.Role)
+                : actor.IsAdmin;
+            return allowed ? await next(context) : Results.Forbid();
         });
         return builder;
     }

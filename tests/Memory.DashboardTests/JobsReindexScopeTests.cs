@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Security.Claims;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Components.Pages;
@@ -6,6 +7,7 @@ using Memory.Dashboard.Services;
 using Memory.Domain;
 using Memory.Infrastructure;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,6 +19,154 @@ namespace Memory.DashboardTests;
 
 public sealed class JobsReindexScopeTests
 {
+    [Theory]
+    [InlineData("執行 Reindex", "/api/jobs/reindex", false)]
+    [InlineData("排程", "/api/maintenance/windows", false)]
+    [InlineData("快速產生清單", "/api/maintenance/memory-data-retention/run", false)]
+    [InlineData("執行 Reindex", "/api/jobs/reindex", true)]
+    public async Task Jobs_binds_mutations_and_does_not_publish_an_old_account_receipt(string button, string path, bool fails)
+    {
+        var authentication = new JobsAuthentication();
+        var original = await DashboardExportAccount.RequireAsync(authentication);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var receiptId = Guid.NewGuid();
+        using var transport = new JobsTransport
+        {
+            MutationResponse = (route, account) =>
+            {
+                route.Should().Be(path);
+                account.Should().Be(original);
+                started.TrySetResult();
+                return pending.Task;
+            }
+        };
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = CreateServices(http, authentication: authentication);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Jobs>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var action = ClickAsync(renderer, button);
+        try
+        {
+            await started.Task.WaitAsync(timeout.Token);
+            authentication.SwitchAccount(notify: true);
+            await RefreshAsync(renderer);
+            var current = await DashboardExportAccount.RequireAsync(authentication);
+            transport.ReadAccounts.TakeLast(3).Should().Equal(current, current, current);
+            var readsBeforeReceipt = transport.ReadAccounts.Count;
+
+            pending.SetResult(fails ? new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable) : path switch
+            {
+                "/api/jobs/reindex" => JobsTransport.Json(new EnqueueReindexResult(receiptId, MemoryJobStatus.Pending)),
+                "/api/maintenance/windows" => JobsTransport.Json(new MaintenanceStatusResult(
+                    MaintenancePhase.Scheduled, true, "old-maintenance-receipt", "", null, null, null, receiptId, "", 15, 0, [])),
+                _ => JobsTransport.Json(new MemoryDataRetentionRunResult(
+                    receiptId, DateTimeOffset.UnixEpoch, 0, 0, 0, 0, 0, [], false, MemoryDataRetentionRunMode.Classify,
+                    new MemoryDataRetentionPolicyThresholds(365, 180, 0, 0, 0.55m, 0.70m, 50, 90, 20, 5000),
+                    9137, 0, [], [], [], [], DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, "{}"))
+            });
+            await action.WaitAsync(timeout.Token);
+
+            transport.ReadAccounts.Should().HaveCount(readsBeforeReceipt);
+            renderer.Elements().Should().NotContain(item => item.Text.Contains(receiptId.ToString("D")) ||
+                item.Text.Contains("old-maintenance-receipt") || item.Text.Contains("9137") ||
+                item.Text.Contains("建立 Reindex 工作失敗") || item.Text.Contains("排程維護 已送出"));
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await action;
+        }
+    }
+
+    [Fact]
+    public async Task Jobs_does_not_submit_a_displayed_action_after_a_silent_account_change()
+    {
+        var authentication = new JobsAuthentication();
+        using var transport = new JobsTransport();
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = CreateServices(http, authentication: authentication);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Jobs>();
+
+        authentication.SwitchAccount();
+        await ClickAsync(renderer, "執行 Reindex");
+
+        transport.ReindexRequests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Jobs_reads_bind_all_sections_and_replace_the_snapshot_on_account_change()
+    {
+        var authentication = new JobsAuthentication();
+        var originalAccount = await DashboardExportAccount.RequireAsync(authentication);
+        var originalJob = Job(MemoryJobStatus.Pending, MemoryJobType.Reindex);
+        var staleJob = Job(MemoryJobStatus.Completed, MemoryJobType.Reindex);
+        var currentJob = Job(MemoryJobStatus.Completed, MemoryJobType.Cleanup);
+        using var transport = new JobsTransport
+        {
+            ReadJobs = _ => Task.FromResult(JobsTransport.Json(new PagedResult<JobListItemResult>([originalJob], 1, 25, 1)))
+        };
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = CreateServices(http, authentication: authentication);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Jobs>();
+        JobDetail(renderer).Should().Be(originalJob.Id.ToString("D"));
+        transport.ReadAccounts.Should().Equal(originalAccount, originalAccount, originalAccount);
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        transport.ReadJobs = _ =>
+        {
+            started.TrySetResult();
+            return pending.Task;
+        };
+        var olderRead = RefreshAsync(renderer);
+        try
+        {
+            await started.Task.WaitAsync(timeout.Token);
+            authentication.SwitchAccount();
+            var currentAccount = await DashboardExportAccount.RequireAsync(authentication);
+            transport.ReadJobs = _ => Task.FromResult(JobsTransport.Json(new PagedResult<JobListItemResult>([currentJob], 1, 25, 1)));
+            await RefreshAsync(renderer);
+            transport.ReadAccounts.TakeLast(3).Should().Equal(currentAccount, currentAccount, currentAccount);
+            JobDetail(renderer).Should().Be(currentJob.Id.ToString("D"));
+
+            pending.SetResult(JobsTransport.Json(new PagedResult<JobListItemResult>([staleJob], 1, 25, 1)));
+            await olderRead.WaitAsync(timeout.Token);
+            JobDetail(renderer).Should().Be(currentJob.Id.ToString("D"));
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await olderRead;
+        }
+    }
+
+    [Fact]
+    public async Task Jobs_permission_denial_clears_existing_rows_and_detail()
+    {
+        var existing = Job(MemoryJobStatus.Pending, MemoryJobType.Reindex);
+        using var transport = new JobsTransport
+        {
+            ReadJobs = _ => Task.FromResult(JobsTransport.Json(new PagedResult<JobListItemResult>([existing], 1, 25, 1)))
+        };
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = CreateServices(http);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Jobs>();
+        JobDetail(renderer).Should().Be(existing.Id.ToString("D"));
+        transport.ReadJobs = _ => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden));
+
+        await RefreshAsync(renderer);
+
+        renderer.Elements().Should().NotContain(item => item.Text == existing.Id.ToString("D"));
+        renderer.Elements().Should().Contain(item => Equals(item.Attribute("class"), "inline-error"));
+    }
+
     [Theory]
     [InlineData("invalid-id", "執行 Reindex", false, null)]
     [InlineData("00000000-0000-0000-0000-000000000000", "排入佇列", false, null)]
@@ -365,10 +515,11 @@ public sealed class JobsReindexScopeTests
         }
     }
 
-    private static ServiceProvider CreateServices(HttpClient http, int pollingSeconds = 0)
+    private static ServiceProvider CreateServices(HttpClient http, int pollingSeconds = 0, JobsAuthentication? authentication = null)
         => new ServiceCollection()
             .AddLogging()
             .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .AddSingleton<AuthenticationStateProvider>(authentication ?? new JobsAuthentication())
             .AddSingleton<IJSRuntime, TagSplitInputFileJavaScript>()
             .AddSingleton<NavigationManager, TestNavigationManager>()
             .AddSingleton(Options.Create(new DashboardOptions()))
@@ -413,6 +564,23 @@ public sealed class JobsReindexScopeTests
             => throw new InvalidOperationException("Navigation is not supported by this rendering fixture.");
     }
 
+    private sealed class JobsAuthentication : AuthenticationStateProvider
+    {
+        private Guid _tenant = Guid.NewGuid();
+        private Guid _user = Guid.NewGuid();
+
+        public void SwitchAccount(bool notify = false)
+        {
+            _tenant = Guid.NewGuid();
+            _user = Guid.NewGuid();
+            if (notify) NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+        }
+
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+            => Task.FromResult(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity(
+                [new("contexthub:tenant_id", _tenant.ToString("D")), new("contexthub:user_id", _user.ToString("D"))], "test"))));
+    }
+
     private sealed class JobsRuntimeSettings(IInstanceSettingsService settings, int pollingSeconds) : IDashboardRuntimeSettingsAccessor
     {
         public async Task<InstanceSettingsSnapshot> GetCurrentAsync(CancellationToken cancellationToken)
@@ -426,13 +594,19 @@ public sealed class JobsReindexScopeTests
 
     private sealed class JobsTransport : HttpMessageHandler
     {
+        public List<DashboardExportAccount?> ReadAccounts { get; } = [];
         public List<EnqueueReindexRequest> ReindexRequests { get; } = [];
         public TaskCompletionSource ReindexStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<EnqueueReindexResult>? ReindexResponse { get; set; }
         public Func<Uri, Task<HttpResponseMessage>>? ReadJobs { get; set; }
+        public Func<string, DashboardExportAccount?, Task<HttpResponseMessage>>? MutationResponse { get; set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var account);
+            if (request.Method == HttpMethod.Post && MutationResponse is { } mutate)
+                return await mutate(request.RequestUri!.AbsolutePath, account).WaitAsync(cancellationToken);
+
             if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/api/jobs/reindex")
             {
                 ReindexRequests.Add((await request.Content!.ReadFromJsonAsync<EnqueueReindexRequest>(cancellationToken))!);
@@ -443,6 +617,7 @@ public sealed class JobsReindexScopeTests
                 return Json(result);
             }
 
+            ReadAccounts.Add(account);
             return request.RequestUri!.AbsolutePath switch
             {
                 "/api/maintenance/status" => Json(new MaintenanceStatusResult(

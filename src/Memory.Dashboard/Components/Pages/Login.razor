@@ -3,6 +3,8 @@
 @attribute [AllowAnonymous]
 @attribute [ExcludeFromInteractiveRouting]
 @using Memory.Application
+@using Microsoft.Extensions.Configuration
+@inject IConfiguration Configuration
 
 <PageTitle>ContextHub | 登入管理主控台</PageTitle>
 
@@ -58,6 +60,11 @@
             <AntiforgeryToken />
             <input type="hidden" name="ReturnUrl" value="@ReturnUrl" />
 
+            <label for="login-tenant-slug" class="login-field">
+                <span>租戶識別碼（選填）</span>
+                <input id="login-tenant-slug" name="TenantSlug" type="text" autocapitalize="none" spellcheck="false" />
+            </label>
+
             <label class="login-field">
                 <span>帳號</span>
                 <input name="Username" autocomplete="username" placeholder="admin" autofocus />
@@ -79,6 +86,11 @@
                 <script type="module" src="@Assets["dashboard-passkey-signin.js"]"></script>
             }
         </form>
+
+        @if (Configuration.GetValue<bool>(DashboardTenantInvitationRoutes.EnabledKey))
+        {
+            <a href="@DashboardTenantInvitationRoutes.Redeem">領取成員邀請</a>
+        }
 
         <div class="login-footer">
             <div>Context Hub Dashboard</div>

@@ -91,6 +91,97 @@ public sealed class ProjectTreeAccountTests
             .Should().Equal("Project/Grandchild");
     }
 
+    [Theory]
+    [InlineData(false, "Other/Parent", false)]
+    [InlineData(true, "Other/Parent", false)]
+    [InlineData(false, "team/ſ", true)]
+    [InlineData(true, "team/ſ", true)]
+    public async Task Project_hierarchy_reads_and_writes_require_the_requested_parent(
+        bool useAccount, string returnedParent, bool equivalent)
+    {
+        const string requestedParent = "Team/S";
+        var transport = new WorkspaceTransport { ReturnedHierarchyParent = returnedParent };
+        using var http = CreateClient(transport, new HttpContextAccessor());
+        var api = new ContextHubApiClient(http);
+        var account = DashboardExportAccount.Require(CreatePrincipal());
+        var update = new ProjectHierarchySetChildrenRequest(requestedParent, ["Team/Child"]);
+
+        Task<ProjectHierarchyResult> Read() => useAccount
+            ? api.GetProjectChildrenAsync(requestedParent, account, CancellationToken.None)
+            : api.GetProjectChildrenAsync(requestedParent, CancellationToken.None);
+        Task<ProjectHierarchyResult> Write() => useAccount
+            ? api.SetProjectChildrenAsync(update, account, CancellationToken.None)
+            : api.SetProjectChildrenAsync(update, CancellationToken.None);
+
+        if (equivalent)
+        {
+            (await Read()).ParentProjectId.Should().Be(returnedParent);
+            (await Write()).ParentProjectId.Should().Be(returnedParent);
+        }
+        else
+        {
+            await FluentActions.Invoking(Read).Should().ThrowAsync<InvalidOperationException>();
+            await FluentActions.Invoking(Write).Should().ThrowAsync<InvalidOperationException>();
+        }
+
+        transport.Requests.Select(request => request.Method + " " + request.Path).Should()
+            .Equal("GET /api/projects/hierarchy/Team%2FS", "PUT /api/projects/hierarchy/Team%2FS");
+        transport.Requests.Should().OnlyContain(request => request.User == (useAccount ? account.UserId.ToString("D") : string.Empty));
+    }
+
+    [Theory]
+    [InlineData(false, "Other/Project", false)]
+    [InlineData(true, "Other/Project", false)]
+    [InlineData(false, "team/ſ", true)]
+    [InlineData(true, "team/ſ", true)]
+    public async Task Project_workspace_only_accepts_information_for_the_requested_project(
+        bool useAccount, string returnedProject, bool equivalent)
+    {
+        const string project = "Team/S";
+        var transport = new WorkspaceTransport { ReturnedInformationProject = returnedProject };
+        using var http = CreateClient(transport, new HttpContextAccessor());
+        var api = new ContextHubApiClient(http);
+        var account = DashboardExportAccount.Require(CreatePrincipal());
+        var update = new ProjectInformationUpdateRequest(project, "Name", "Description");
+        var lifecycle = new ProjectLifecycleUpdateRequest(project, ProjectLifecycleAction.Archive);
+
+        async Task<string?> Read()
+            => (useAccount
+                ? await api.GetProjectInformationAsync(project, account, CancellationToken.None)
+                : await api.GetProjectInformationAsync(project, CancellationToken.None))?.ProjectId;
+        async Task<string> Write()
+            => (useAccount
+                ? await api.UpsertProjectInformationAsync(update, account, CancellationToken.None)
+                : await api.UpsertProjectInformationAsync(update, CancellationToken.None)).ProjectId;
+        async Task<string> Archive()
+            => (useAccount
+                ? await api.UpdateProjectLifecycleAsync(lifecycle, account, CancellationToken.None)
+                : await api.UpdateProjectLifecycleAsync(lifecycle, CancellationToken.None)).ProjectId;
+
+        if (equivalent)
+        {
+            (await Read()).Should().Be(returnedProject);
+            (await Write()).Should().Be(returnedProject);
+            (await Archive()).Should().Be(returnedProject);
+        }
+        else
+        {
+            var failures = new[]
+            {
+                await Record.ExceptionAsync(Read),
+                await Record.ExceptionAsync(Write),
+                await Record.ExceptionAsync(Archive)
+            };
+            failures.Should().OnlyContain(failure => failure is InvalidOperationException);
+        }
+
+        transport.Requests.Select(request => request.Method + " " + request.Path).Should().Equal(
+            "GET /api/projects/information/Team%2FS",
+            "PUT /api/projects/information/Team%2FS",
+            "POST /api/projects/information/Team%2FS/lifecycle");
+        transport.Requests.Should().OnlyContain(request => request.User == (useAccount ? account.UserId.ToString("D") : string.Empty));
+    }
+
     [Fact]
     public async Task Project_workspace_does_not_send_a_mutation_for_a_replaced_account()
     {
@@ -309,6 +400,78 @@ public sealed class ProjectTreeAccountTests
         }
     }
 
+    [Fact]
+    public async Task Project_tree_joins_visible_relations_by_project_identity_and_keeps_catalog_spelling()
+    {
+        const string parent = "Team/Root";
+        const string catalogChild = "Team/S";
+        const string equivalentChild = "Team/ſ";
+        const string otherRoot = "Team/S-1";
+        const string unavailable = "Unavailable/Project";
+        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState();
+        var account = authentication.Account;
+        var childSpelling = catalogChild;
+        var hierarchyRequests = new List<string>();
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Catalog((DashboardExportAccount)args[1]!),
+            nameof(IContextHubApiClient.GetProjectChildrenAsync) => Children((string)args[0]!, (DashboardExportAccount)args[1]!),
+            _ => throw new InvalidOperationException(method)
+        };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton(api)
+            .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<AuthenticationStateProvider>(authentication)
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<ProjectTree>();
+
+        renderer.Elements().Where(element => Equals(element.Attribute("class"), "metric-value")).Select(element => element.Text.Trim())
+            .Should().Equal("3", "2", "1", "0");
+        Rows().Select(element => element.Attribute("style")).Should().Equal("--tree-depth: 0", "--tree-depth: 1", "--tree-depth: 0");
+        var visibleChild = Rows().Single(element => element.Text.Contains("Child project", StringComparison.Ordinal));
+        visibleChild.Text.Should().Contain(catalogChild).And.NotContain(equivalentChild);
+        renderer.Elements().Should().NotContain(element => element.Text.Contains(unavailable, StringComparison.Ordinal));
+
+        await renderer.DispatchAsync(visibleChild, "onclick", new MouseEventArgs());
+        SelectedChildSpelling(catalogChild);
+
+        childSpelling = equivalentChild;
+        await renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "重新載入"),
+            "onclick", new MouseEventArgs());
+        SelectedChildSpelling(equivalentChild);
+        hierarchyRequests.Should().Equal(parent, catalogChild, otherRoot, parent, equivalentChild, otherRoot);
+
+        Task<IReadOnlyList<ProjectInformationListItem>> Catalog(DashboardExportAccount caller)
+        {
+            caller.Should().Be(account);
+            return Task.FromResult<IReadOnlyList<ProjectInformationListItem>>(
+                [Project(parent, "Parent project"), Project(childSpelling, "Child project"), Project(otherRoot, "Other root")]);
+        }
+
+        Task<ProjectHierarchyResult> Children(string projectId, DashboardExportAccount caller)
+        {
+            caller.Should().Be(account);
+            hierarchyRequests.Add(projectId);
+            return Task.FromResult(new ProjectHierarchyResult(projectId,
+                projectId == parent ? [equivalentChild, "team/ſ", unavailable] : [], DateTimeOffset.UnixEpoch));
+        }
+
+        IEnumerable<WorkItemEditorElement> Rows() => renderer.Elements().Where(element => element.Tag == "button" &&
+            element.Attribute("class") is string css && css.StartsWith("project-tree-row", StringComparison.Ordinal));
+
+        void SelectedChildSpelling(string expected)
+        {
+            renderer.Elements().Single(element => element.Tag == "h2").Text.Should().Be("Child project");
+            renderer.Elements().Single(element => element.Tag == "a" && element.Text.Trim() == "專案工作區").Attribute("href")
+                .Should().Be($"/project-information?projectId={Uri.EscapeDataString(expected)}");
+        }
+
+        static ProjectInformationListItem Project(string projectId, string name)
+            => new(new(Guid.NewGuid(), projectId, name, string.Empty, DateTimeOffset.UnixEpoch), 0);
+    }
+
     private static ClaimsPrincipal CreatePrincipal() => new(new ClaimsIdentity(
     [
         new("contexthub:tenant_id", Guid.NewGuid().ToString("D")),
@@ -335,20 +498,23 @@ public sealed class ProjectTreeAccountTests
     private sealed class WorkspaceTransport : HttpMessageHandler
     {
         public List<(string Method, string Path, string Tenant, string User, JsonElement? Body)> Requests { get; } = [];
+        public string ReturnedHierarchyParent { get; init; } = "Project/Child";
+        public string? ReturnedInformationProject { get; init; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
-            var tenant = request.Headers.GetValues("X-ContextHub-Act-As-TenantId").Single();
-            var user = request.Headers.GetValues("X-ContextHub-Act-As-UserId").Single();
+            var tenant = request.Headers.TryGetValues("X-ContextHub-Act-As-TenantId", out var tenantValues) ? tenantValues.Single() : string.Empty;
+            var user = request.Headers.TryGetValues("X-ContextHub-Act-As-UserId", out var userValues) ? userValues.Single() : string.Empty;
             JsonElement? body = request.Content is null ? null : await request.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
             Requests.Add((request.Method.Method, path, tenant, user, body));
 
             if (path == "/api/projects/information/") return Json(Array.Empty<ProjectInformationListItem>());
             if (path.StartsWith("/api/projects/hierarchy/", StringComparison.Ordinal))
-                return Json(new ProjectHierarchyResult("Project/Child", [], DateTimeOffset.UtcNow));
-            if (request.Method == HttpMethod.Get) return new(HttpStatusCode.NotFound);
-            return Json(new ProjectInformationResult(Guid.NewGuid(), "Project/Child", "Synthetic project", "Description", DateTimeOffset.UtcNow));
+                return Json(new ProjectHierarchyResult(ReturnedHierarchyParent, [], DateTimeOffset.UtcNow));
+            if (request.Method == HttpMethod.Get && ReturnedInformationProject is null) return new(HttpStatusCode.NotFound);
+            return Json(new ProjectInformationResult(Guid.NewGuid(), ReturnedInformationProject ?? "Project/Child",
+                "Synthetic project", "Description", DateTimeOffset.UtcNow));
         }
     }
 

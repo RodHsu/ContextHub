@@ -37,7 +37,7 @@ public sealed class ManagedObjectReconciliationHostedServiceTests
 
         await worker.ReconcileOnceAsync(CancellationToken.None);
         queue.TryRead(out var success).Should().BeTrue();
-        success.Level.Should().Be("Information");
+        success.Level.Should().Be("Warning");
         success.Message.Should().Be("Managed object reconciliation checked 4; orphaned 1; missing 2. Outcome: Succeeded.");
         success.Exception.Should().BeEmpty();
         success.CreatedAt.Should().BeOnOrAfter(failure.CreatedAt);
@@ -88,7 +88,7 @@ public sealed class ManagedObjectReconciliationHostedServiceTests
         {
             await worker.ReconcileOnceAsync(CancellationToken.None);
             queue.TryRead(out var success).Should().BeTrue();
-            success.Level.Should().Be("Information");
+            success.Level.Should().Be("Warning");
             success.Message.Should().Be("Managed object reconciliation checked 4; orphaned 1; missing 2. Outcome: Succeeded.");
             success.Exception.Should().BeEmpty();
         }
@@ -152,19 +152,57 @@ public sealed class ManagedObjectReconciliationHostedServiceTests
             new MetricSample("completed.bytes", 1024, "check=ciphertext"));
     }
 
-    [Fact]
-    public async Task Ciphertext_audit_continues_after_a_metrics_listener_throws()
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(2, true)]
+    public async Task Presence_database_warning_threshold_keeps_confirmed_missing_but_not_routine_orphans(int missing, bool warns)
+    {
+        var queue = new DatabaseLogQueue();
+        var services = new ServiceCollection();
+        services.AddLogging(builder => builder.AddProvider(new DatabaseLoggerProvider(queue, Options.Create(new DatabaseLoggingOptions
+        {
+            MinimumLevel = LogLevel.Warning
+        }))));
+        services.AddScoped<IManagedObjectReconciliationService>(_ => new ReconciliationProbe(2, new(1, missing, 4)));
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        using var worker = new ManagedObjectReconciliationHostedService(
+            provider.GetRequiredService<IServiceScopeFactory>(), Options.Create(new ManagedTransferOptions()),
+            provider.GetRequiredService<ILogger<ManagedObjectReconciliationHostedService>>());
+
+        await worker.ReconcileOnceAsync(CancellationToken.None);
+        queue.TryRead(out var entry).Should().Be(warns);
+        if (warns)
+        {
+            entry.Level.Should().Be("Warning");
+            entry.Message.Should().Be($"Managed object reconciliation checked 4; orphaned 1; missing {missing}. Outcome: Succeeded.");
+            entry.Exception.Should().BeEmpty();
+        }
+        queue.TryRead(out _).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0, false)]
+    [InlineData(1, 0, 0, true)]
+    [InlineData(0, 1, 0, true)]
+    [InlineData(0, 0, 1, true)]
+    public async Task Ciphertext_audit_preserves_the_completion_outcome_when_a_metrics_observer_throws(
+        int missing, int corrupt, int invalid, bool warns)
     {
         var attemptedMeasurements = 0;
         using var measurements = new StorageMeasurements(() =>
         {
-            if (++attemptedMeasurements == 1) throw new IOException("synthetic-private-listener-exception");
+            if (++attemptedMeasurements <= 2) throw new IOException("synthetic-private-listener-exception");
         });
         var queue = new DatabaseLogQueue();
+        var totals = new ManagedCiphertextAuditTotals(MissingChunks: missing, IntegrityFailures: corrupt,
+            InvalidManifests: invalid, DeferredObjects: 3);
         var ticks = new Queue<ManagedCiphertextAuditTickResult?>(
         [
-            new(ManagedCiphertextAuditTickStatus.Progressed),
-            new(ManagedCiphertextAuditTickStatus.PassFinished, new ManagedCiphertextAuditTotals(VerifiedChunks: 7))
+            new(ManagedCiphertextAuditTickStatus.Progressed, totals),
+            new(ManagedCiphertextAuditTickStatus.PassFinished, totals),
+            new(ManagedCiphertextAuditTickStatus.PassFinished, new ManagedCiphertextAuditTotals(VerifiedChunks: 7)),
+            new(ManagedCiphertextAuditTickStatus.StorageUnavailable, totals),
+            null
         ]);
         var services = new ServiceCollection();
         services.AddLogging(builder => builder.AddProvider(new DatabaseLoggerProvider(queue, Options.Create(new DatabaseLoggingOptions
@@ -178,16 +216,36 @@ public sealed class ManagedObjectReconciliationHostedServiceTests
             provider.GetRequiredService<ILogger<ManagedCiphertextAuditHostedService>>());
 
         await worker.AuditOnceAsync(CancellationToken.None);
-        queue.TryRead(out var warning).Should().BeTrue();
-        warning.Message.Should().Be("Managed ciphertext audit could not record progress.");
-        warning.Exception.Should().BeEmpty();
+        queue.TryRead(out _).Should().BeFalse();
 
         await worker.AuditOnceAsync(CancellationToken.None);
-        ticks.Should().BeEmpty();
+        queue.TryRead(out var completion).Should().Be(warns);
+        if (warns)
+        {
+            completion.Level.Should().Be("Warning");
+            completion.Message.Should().Be($"Managed ciphertext audit pass finished. Verified=0 Missing={missing} IntegrityFailures={corrupt} InvalidManifests={invalid} DeferredObjects=3 ObservedBytes=0.");
+            completion.Exception.Should().BeEmpty();
+        }
         queue.TryRead(out _).Should().BeFalse();
+
+        await worker.AuditOnceAsync(CancellationToken.None);
+        queue.TryRead(out _).Should().BeFalse();
+        await worker.AuditOnceAsync(CancellationToken.None);
+        queue.TryRead(out var retry).Should().BeTrue();
+        retry.Message.Should().Be("Managed ciphertext audit will retry after a storage read was unavailable.");
+        retry.Exception.Should().BeEmpty();
+        await worker.AuditOnceAsync(CancellationToken.None);
+        queue.TryRead(out var failure).Should().BeTrue();
+        failure.Message.Should().Be("Managed ciphertext audit could not record progress.");
+        failure.Exception.Should().BeEmpty();
+        queue.TryRead(out _).Should().BeFalse();
+        ticks.Should().BeEmpty();
         measurements.Attempts.Should().Equal(
             new MetricSample("attempts", 1, "check=ciphertext,outcome=progressed"),
-            new MetricSample("attempts", 1, "check=ciphertext,outcome=pass_finished"));
+            new MetricSample("attempts", 1, "check=ciphertext,outcome=pass_finished"),
+            new MetricSample("attempts", 1, "check=ciphertext,outcome=pass_finished"),
+            new MetricSample("attempts", 1, "check=ciphertext,outcome=storage_unavailable"),
+            new MetricSample("attempts", 1, "check=ciphertext,outcome=failed"));
         measurements.Completed.Should().ContainSingle(sample =>
             sample == new MetricSample("completed.chunks", 7, "check=ciphertext,kind=verified"));
     }
@@ -246,14 +304,14 @@ public sealed class ManagedObjectReconciliationHostedServiceTests
         }
     }
 
-    private sealed class ReconciliationProbe(int attempt) : IManagedObjectReconciliationService
+    private sealed class ReconciliationProbe(int attempt, ManagedObjectReconciliationResult? result = null) : IManagedObjectReconciliationService
     {
         public Task<ManagedObjectReconciliationResult> RunAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             return attempt == 1
                 ? Task.FromException<ManagedObjectReconciliationResult>(new IOException("synthetic-private-provider-location"))
-                : Task.FromResult(new ManagedObjectReconciliationResult(1, 2, 4));
+                : Task.FromResult(result ?? new ManagedObjectReconciliationResult(1, 2, 4));
         }
     }
 }

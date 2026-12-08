@@ -61,6 +61,51 @@ public sealed class ManagedFileCanonicalTagAssignmentPanelTests
     }
 
     [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable, true)]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    public async Task Candidate_paging_preserves_the_last_verified_page_only_after_transient_failure(
+        HttpStatusCode failureStatus, bool canRetry)
+    {
+        await using var fixture = new Fixture();
+        var source = Source();
+        var nextTag = new ManagedFileCanonicalTagCandidate(Guid.NewGuid(), "Planning", 3);
+        fixture.Read = _ =>
+        {
+            var offset = fixture.ReadOffsets.Last();
+            if (fixture.ReadOffsets.Count == 3)
+                throw new HttpRequestException("Synthetic page failure", null, failureStatus);
+
+            var page = Candidates(source, offset == 50 ? nextTag : fixture.Tag);
+            return Task.FromResult<ManagedFileCanonicalTagCandidatesResult?>(page with { Offset = offset, HasMore = offset < 50 });
+        };
+
+        await fixture.MountAsync(source);
+        await fixture.SubmitAsync("get");
+        await fixture.PageForwardAsync();
+        var select = fixture.Renderer.Elements().Single(element => element.Tag == "select");
+        await fixture.Renderer.DispatchAsync(select, "onchange",
+            new ChangeEventArgs { Value = fixture.Tag.DefinitionId.ToString("D") });
+        await fixture.PageForwardAsync();
+
+        fixture.Status.Should().Contain("請重試");
+        fixture.ReadOffsets.Should().Equal(0, 25, 50);
+        if (canRetry)
+        {
+            fixture.Renderer.Elements().Single(element => element.Tag == "select").Text.Should().Contain(fixture.Tag.Name);
+            await fixture.SubmitAsync("post");
+            await fixture.PageForwardAsync();
+            fixture.ReadOffsets.Should().Equal(0, 25, 50, 50);
+            fixture.Renderer.Elements().Single(element => element.Tag == "select").Text.Should().Contain(nextTag.Name);
+        }
+        else
+        {
+            fixture.Renderer.Elements().Should().NotContain(element => element.Tag == "select");
+            fixture.Renderer.Elements().Should().NotContain(element => element.Tag == "nav");
+        }
+        fixture.Requests.Should().BeEmpty();
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Candidate_response_is_ignored_after_account_or_file_selection_changes(bool accountChanged)
@@ -155,6 +200,7 @@ public sealed class ManagedFileCanonicalTagAssignmentPanelTests
         public Func<ManagedFileCanonicalTagAssignmentRequest, Task<ManagedFileCanonicalTagAssignmentReceipt>> Assign { get; set; }
             = _ => throw new InvalidOperationException("Unexpected assignment.");
         public Dictionary<DashboardExportAccount, ManagedFileCanonicalTagAssignmentRequest> Recovery { get; } = [];
+        public List<int> ReadOffsets { get; } = [];
         public List<ManagedFileCanonicalTagAssignmentRequest> Requests { get; } = [];
         public List<ManagedFileCanonicalTagAssignmentRequest> Refreshes { get; } = [];
 
@@ -163,7 +209,8 @@ public sealed class ManagedFileCanonicalTagAssignmentPanelTests
             var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
             ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) => method switch
             {
-                nameof(IContextHubApiClient.GetManagedFileCanonicalTagCandidatesAsync) => Read((DashboardExportAccount)args[5]!),
+                nameof(IContextHubApiClient.GetManagedFileCanonicalTagCandidatesAsync) => ReadPage(
+                    (int)args[4]!, (DashboardExportAccount)args[5]!),
                 nameof(IContextHubApiClient.AssignManagedFileCanonicalTagAsync) => Save((ManagedFileCanonicalTagAssignmentRequest)args[0]!),
                 _ => throw new InvalidOperationException(method)
             };
@@ -180,6 +227,9 @@ public sealed class ManagedFileCanonicalTagAssignmentPanelTests
 
         public Task SubmitAsync(string method) => Renderer.DispatchAsync(Form(method), "onsubmit", EventArgs.Empty);
 
+        public Task PageForwardAsync() => Renderer.DispatchAsync(Renderer.Elements().Single(element =>
+            element.Tag == "button" && element.Text.Trim() == "下一頁候選"), "onclick", EventArgs.Empty);
+
         public Task MountAsync(ManagedFileInventoryResult source) => Renderer.MountAsync<ManagedFileCanonicalTagAssignmentPanel>(
             ParameterView.FromDictionary(new Dictionary<string, object?>
             {
@@ -193,6 +243,12 @@ public sealed class ManagedFileCanonicalTagAssignmentPanelTests
                 [nameof(ManagedFileCanonicalTagAssignmentPanel.RefreshBoundTags)] =
                     (Func<DashboardExportAccount, ManagedFileCanonicalTagAssignmentRequest, Task<bool>>)Refresh
             }));
+
+        private Task<ManagedFileCanonicalTagCandidatesResult?> ReadPage(int offset, DashboardExportAccount account)
+        {
+            ReadOffsets.Add(offset);
+            return Read(account);
+        }
 
         private Task<ManagedFileCanonicalTagAssignmentReceipt> Save(ManagedFileCanonicalTagAssignmentRequest request)
         {

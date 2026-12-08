@@ -91,11 +91,16 @@
         catch (UnauthorizedAccessException) { ClearAccount(token); }
     }
 
-    private Task SearchAsync() => ReadCandidatesAsync(_search.Trim(), 0);
+    private Task SearchAsync() => ReadCandidatesAsync(_search.Trim(), 0, preservePageOnFailure: false);
 
-    private async Task ReadCandidatesAsync(string search, int offset)
+    private async Task ReadCandidatesAsync(string search, int offset, bool preservePageOnFailure = true)
     {
         if (_account is not { } account || _busy || _pending is not null || offset is < 0 or > MaxOffset) return;
+        var previousPage = preservePageOnFailure && string.Equals(search, _appliedSearch, StringComparison.Ordinal) &&
+            _candidates is { } page &&
+            MatchesSource(page.FileId, page.ProjectId, page.FileVersionId, page.ClassificationRevision)
+            ? page
+            : null;
         _busy = true;
         _candidates = null;
         _selection = string.Empty;
@@ -122,9 +127,17 @@
             _status = candidates.Items.Count == 0 ? "本頁沒有可指派的標籤。" : $"本頁有 {candidates.Items.Count} 個候選標籤。";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception)
+        catch (Exception exception)
         {
-            if (await IsCurrentAsync(account, token)) _status = "候選標籤讀取未完成，請重試。";
+            if (!await IsCurrentAsync(account, token)) return;
+            if (previousPage is not null &&
+                ContextHubApiClient.GetInventoryHttpFailure(exception)?.StatusCode is { } statusCode &&
+                ContextHubApiClient.IsTransientStatusCode(statusCode) &&
+                MatchesSource(previousPage.FileId, previousPage.ProjectId, previousPage.FileVersionId, previousPage.ClassificationRevision))
+            {
+                _candidates = previousPage;
+            }
+            _status = "候選標籤讀取未完成，請重試。";
         }
         finally { _busy = false; }
     }

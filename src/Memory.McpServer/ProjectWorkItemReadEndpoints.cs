@@ -7,7 +7,8 @@ public static class ProjectWorkItemReadEndpoints
 {
     public static RouteGroupBuilder MapWorkItemReadEndpoints(this RouteGroupBuilder workItems, bool requireAuthentication)
     {
-        workItems.MapGet(string.Empty, async (string projectId, string? status, string? definitionState, int? limit, int? offset, bool? includeArchived, IProjectWorkItemService service, CancellationToken cancellationToken) =>
+        workItems.MapGet(string.Empty, async (string projectId, string? status, string? definitionState, int? limit, int? offset,
+            bool? includeArchived, string? query, IProjectWorkItemService service, CancellationToken cancellationToken) =>
         {
             if (!EnumParser.TryParse(status, out ProjectWorkItemStatus? parsedStatus, out var error))
             {
@@ -17,7 +18,17 @@ public static class ProjectWorkItemReadEndpoints
             {
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["definitionState"] = [definitionError ?? "Unsupported ProjectWorkItemDefinitionState value."] });
             }
-            return Results.Ok(await service.ListAsync(new ProjectWorkItemListRequest(ProjectContext.Normalize(projectId), parsedStatus, limit ?? 100, includeArchived ?? false, Offset: offset ?? 0, DefinitionState: parsedDefinitionState), cancellationToken));
+            var term = query?.Trim();
+            if (term?.Length > ProjectWorkItemListRequest.MaxQueryLength)
+            {
+                return Results.ValidationProblem(new Dictionary<string, string[]>
+                {
+                    ["query"] = [$"Search text must not exceed {ProjectWorkItemListRequest.MaxQueryLength} characters."]
+                });
+            }
+            return Results.Ok(await service.ListAsync(new ProjectWorkItemListRequest(ProjectContext.Normalize(projectId), parsedStatus,
+                limit ?? 100, includeArchived ?? false, Offset: offset ?? 0, DefinitionState: parsedDefinitionState)
+            { Query = string.IsNullOrEmpty(term) ? null : term }, cancellationToken));
         }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
         workItems.MapGet("/{id:guid}", async (Guid id, bool? includeArchived, string? projectId, IProjectWorkItemService service,
             HttpResponse response, CancellationToken cancellationToken) =>
@@ -25,9 +36,10 @@ public static class ProjectWorkItemReadEndpoints
             response.Headers.CacheControl = "no-store";
             try
             {
-                var item = await service.GetAsync(id, includeArchived ?? false, cancellationToken);
-                return item is not null && (projectId is null || ProjectContext.Matches(item.ProjectId, projectId.Trim()))
-                    ? (IResult)Results.Ok(item) : Results.NotFound();
+                var item = projectId is null
+                    ? await service.GetAsync(id, includeArchived ?? false, cancellationToken)
+                    : await service.GetInProjectAsync(projectId, id, includeArchived ?? false, cancellationToken);
+                return item is not null ? (IResult)Results.Ok(item) : Results.NotFound();
             }
             catch (UnauthorizedAccessException)
             {

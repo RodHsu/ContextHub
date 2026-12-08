@@ -27,6 +27,7 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
     public DbSet<AgentConnectivitySummary> AgentConnectivitySummaries => Set<AgentConnectivitySummary>();
     public DbSet<Tenant> Tenants => Set<Tenant>();
     public DbSet<TenantUser> TenantUsers => Set<TenantUser>();
+    public DbSet<TenantMemberInvitation> TenantMemberInvitations => Set<TenantMemberInvitation>();
     public DbSet<TenantProjectGrant> TenantProjectGrants => Set<TenantProjectGrant>();
     public DbSet<ApiToken> ApiTokens => Set<ApiToken>();
     public DbSet<SecurityAuditEvent> SecurityAuditEvents => Set<SecurityAuditEvent>();
@@ -581,6 +582,27 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_at");
             entity.HasIndex(x => new { x.TenantId, x.Username }).IsUnique();
             entity.HasMany(x => x.ApiTokens).WithOne(x => x.OwnerUser).HasForeignKey(x => x.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TenantMemberInvitation>(entity =>
+        {
+            entity.ToTable("tenant_member_invitations");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).HasColumnName("id");
+            entity.Property(x => x.TenantId).HasColumnName("tenant_id");
+            entity.Property(x => x.IssuedByUserId).HasColumnName("issued_by_user_id");
+            entity.Property(x => x.Username).HasColumnName("username");
+            entity.Property(x => x.DisplayName).HasColumnName("display_name");
+            entity.Property(x => x.Role).HasColumnName("role").HasConversion<string>();
+            entity.Property(x => x.CodeDigest).HasColumnName("code_digest");
+            entity.Property(x => x.IssuedAt).HasColumnName("issued_at");
+            entity.Property(x => x.ExpiresAt).HasColumnName("expires_at");
+            entity.Property(x => x.RevokedAt).HasColumnName("revoked_at");
+            entity.Property(x => x.RedeemedAt).HasColumnName("redeemed_at");
+            entity.HasOne<Tenant>().WithMany().HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(x => x.CodeDigest).IsUnique();
+            entity.HasIndex(x => new { x.TenantId, x.Username, x.ExpiresAt });
+            entity.HasIndex(x => new { x.TenantId, x.IssuedAt });
         });
 
         modelBuilder.Entity<TenantProjectGrant>(entity =>
@@ -2696,6 +2718,8 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
             entity.Property(x => x.QueryHash).HasColumnName("query_hash");
             entity.Property(x => x.ResourceType).HasColumnName("resource_type");
             entity.Property(x => x.ActorType).HasColumnName("actor_type");
+            entity.Property(x => x.ResultCount).HasColumnName("result_count");
+            entity.Property(x => x.Locale).HasColumnName("locale").HasMaxLength(64);
             entity.Property(x => x.CreatedAt).HasColumnName("created_at");
             entity.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.ProjectId, x.DefinitionId, x.CreatedAt });
         });

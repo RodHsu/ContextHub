@@ -37,6 +37,8 @@ public sealed class ManagedFileTagMigrationTests
         var options = new DbContextOptionsBuilder<MemoryDbContext>().UseNpgsql(source).Options;
         await using var db = new MemoryDbContext(options);
         var retained = await SeedAsync(db);
+        var legacyTelemetryId = Guid.NewGuid();
+        await InsertLegacyTelemetryAsync(legacyTelemetryId);
         var clock = new SystemClock();
         var actor = new RequestActorAccessor
         {
@@ -74,12 +76,23 @@ public sealed class ManagedFileTagMigrationTests
         await ExecuteAsync(connection, "DROP TABLE public.file_canonical_tag_assignment_audits");
         await migrator.StartAsync(default);
         var upgradedLedger = await ReadLedgerAsync(connection);
-        upgradedLedger.Should().ContainKey(Migration);
+        upgradedLedger.Should().ContainKey(Migration)
+            .And.ContainKey("077_tenant_member_invitations.sql")
+            .And.ContainKey("078_canonical_tag_telemetry_event_metadata.sql");
+        upgradedLedger["078_canonical_tag_telemetry_event_metadata.sql"]
+            .Should().BeOnOrAfter(upgradedLedger["077_tenant_member_invitations.sql"]);
         foreach (var (name, timestamp) in retainedLedger)
             upgradedLedger[name].Should().Be(timestamp);
         await migrator.StartAsync(default);
         (await ReadLedgerAsync(connection)).Should().BeEquivalentTo(upgradedLedger);
         await AssertOldReadAsync();
+        await InsertLegacyTelemetryAsync(Guid.NewGuid());
+        var telemetry = await db.CanonicalTagTelemetryEvents.AsNoTracking()
+            .Where(entry => entry.DefinitionId == retained.Tag.TagId).ToArrayAsync();
+        telemetry.Should().HaveCount(2).And.OnlyContain(entry =>
+            entry.ResultCount == null && entry.Locale == null &&
+            entry.ReasonCode == "FilterApplied" && entry.QueryHash == "");
+        telemetry.Should().ContainSingle(entry => entry.Id == legacyTelemetryId);
         (await ScalarAsync<long>(connection, "SELECT count(*) FROM authority.managed_ciphertext_audit_state WHERE scope = 1"))
             .Should().Be(1);
 
@@ -136,6 +149,13 @@ public sealed class ManagedFileTagMigrationTests
             result.Should().NotBeNull();
             result!.Items.Should().Equal(retained.Tag);
         }
+
+        Task InsertLegacyTelemetryAsync(Guid id) => db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO canonical_tag_telemetry_events
+              (id, tenant_id, owner_user_id, definition_id, project_id, kind, reason_code, query_hash, resource_type, actor_type, created_at)
+            VALUES ({id}, {retained.TenantId}, {retained.OwnerId}, {retained.Tag.TagId}, {Project},
+                    'FilterUse', 'FilterApplied', '', 'File', 'Agent', now())
+            """);
     }
 
     [DockerRequiredFact]

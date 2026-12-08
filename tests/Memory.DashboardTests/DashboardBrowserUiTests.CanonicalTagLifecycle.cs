@@ -98,7 +98,7 @@ public sealed partial class DashboardBrowserUiTests
     }
 
     [Fact]
-    public async Task Canonical_Tag_Lifecycle_Should_Reject_A_Member_Before_Opening_The_Registry()
+    public async Task Canonical_Tag_Lifecycle_Should_Keep_Management_Outside_The_Member_Workspace()
     {
         await _fixture.EnsureDashboardRunningAsync();
         await using var context = await _fixture.CreateContextAsync(new("canonical-tag-lifecycle-member", 390, 844));
@@ -106,9 +106,12 @@ public sealed partial class DashboardBrowserUiTests
         await LoginAndOpenAsync(page, "/account/authentication");
         await page.GotoAsync(new Uri(_fixture.BaseUri, TagLifecycleOwnerRoute).ToString());
 
-        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "無權限", Exact = true })).ToBeVisibleAsync();
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "專案工作區", Exact = true })).ToBeVisibleAsync();
+        await Expect(page.GetByRole(AriaRole.Combobox, new() { Name = "選擇專案", Exact = true })).ToBeVisibleAsync();
         await Expect(TagLifecycleRegistry(page)).ToHaveCountAsync(0);
-        Assert.Equal("/forbidden", new Uri(page.Url).AbsolutePath);
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = "標籤合併影響預覽", Exact = true })).ToHaveCountAsync(0);
+        await Expect(page.Locator("a[href='/project-tree'], a[href='/secrets'], a[href='/settings']")).ToHaveCountAsync(0);
+        Assert.Equal("/project-information", new Uri(page.Url).AbsolutePath);
     }
 
     private static ILocator TagLifecycleRegistry(IPage page)

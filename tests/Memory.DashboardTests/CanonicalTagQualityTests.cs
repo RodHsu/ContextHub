@@ -342,10 +342,31 @@ public sealed class CanonicalTagQualityTests
         }
     }
 
+    [Fact]
+    public async Task Workspace_keeps_account_bound_project_information_but_removes_governance_after_a_role_downgrade()
+    {
+        await using var fixture = new WorkspaceQualityFixture(_ => Task.FromResult(Json(Array.Empty<CanonicalTagQualityWindow>())));
+        fixture.Authentication.ChangeRole(TenantUserRole.Admin);
+        await fixture.MountAsync();
+
+        fixture.HasText("標籤合併影響預覽").Should().BeTrue();
+        fixture.Renderer.Elements().Should().Contain(element => Equals(element.Attribute("href"), "/project-tree"));
+
+        await fixture.Renderer.Dispatcher.InvokeAsync(() => fixture.Authentication.ChangeRole(TenantUserRole.Member));
+
+        fixture.HasText("標籤合併影響預覽").Should().BeFalse();
+        fixture.Renderer.Elements().Should().NotContain(element =>
+            Equals(element.Attribute("href"), "/project-tree") || Equals(element.Attribute("href"), "/secrets"));
+        fixture.Renderer.Elements().Should().Contain(element => Equals(element.Attribute("href"), "/project-work-items"));
+        fixture.Renderer.Elements().Should().Contain(element => element.Tag == "button" && element.Text == "編輯內容" && !element.Disabled);
+        fixture.Transport.Requests.Should().ContainSingle().Which.User.Should().Be(fixture.Authentication.Account!.UserId.ToString("D"));
+    }
+
     private sealed class WorkspaceQualityAuthentication(bool legacy) : AuthenticationStateProvider
     {
         private readonly Guid tenant = Guid.NewGuid();
         private Guid user = Guid.NewGuid();
+        private TenantUserRole role = TenantUserRole.Member;
         public DashboardExportAccount? Account => legacy ? null : DashboardExportAccount.Require(Principal());
 
         public override Task<AuthenticationState> GetAuthenticationStateAsync()
@@ -359,10 +380,17 @@ public sealed class CanonicalTagQualityTests
             Revalidate();
         }
 
+        public void ChangeRole(TenantUserRole role)
+        {
+            this.role = role;
+            Revalidate();
+        }
+
         private ClaimsPrincipal Principal()
             => new(new ClaimsIdentity(legacy
                 ? [new(ClaimTypes.Name, "LegacyOwner"), new(ClaimTypes.Role, TenantUserRole.Owner.ToString())]
-                : [new("contexthub:tenant_id", tenant.ToString("D")), new("contexthub:user_id", user.ToString("D"))], "Cookies"));
+                : [new("contexthub:tenant_id", tenant.ToString("D")), new("contexthub:user_id", user.ToString("D")),
+                    new(ClaimTypes.Role, role.ToString())], "Cookies"));
     }
 
     private sealed class WorkspaceQualityFixture : IAsyncDisposable

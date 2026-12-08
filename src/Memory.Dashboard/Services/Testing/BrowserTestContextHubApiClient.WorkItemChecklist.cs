@@ -7,6 +7,23 @@ namespace Memory.Dashboard.Services.Testing;
 
 internal sealed partial class BrowserTestContextHubApiClient
 {
+    public Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(
+        ProjectWorkItemListRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetProjectWorkItemsAsync(request, cancellationToken);
+
+    public Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(
+        ProjectWorkItemCreateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => CreateProjectWorkItemAsync(request, cancellationToken);
+
+    public Task<ProjectWorkItemResult?> GetWorkItemForEditAsync(string projectId, Guid workItemId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetWorkItemForEditAsync(projectId, workItemId, cancellationToken);
+
+    public Task<WorkItemEditReceipt> ApplyWorkItemEditAsync(WorkItemEditCommand command, DashboardExportAccount account, CancellationToken cancellationToken)
+        => ApplyWorkItemEditAsync(command, cancellationToken);
+
+    public Task<WorkItemEditReceipt?> RecoverWorkItemEditAsync(WorkItemEditRecoveryRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => RecoverWorkItemEditAsync(request, cancellationToken);
+
     private static readonly Guid ChecklistEditFixtureId = Guid.Parse("a9486ac7-a277-4f8c-be3d-7c9bceff1bd3");
     private static readonly ConcurrentDictionary<Guid, ChecklistFixture> ChecklistReloadFixtures = new();
     private readonly ChecklistFixture _localChecklistFixture = new();

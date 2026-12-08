@@ -20,6 +20,8 @@ This file contains repository-specific instructions that are safe to keep in the
 - Use short-lived `dev-<topic>` branches for isolated changes, for example `dev-mcp-protocol` or `dev-governance-retention`.
 - Do not create new `codex/*` branches. Existing published branches may be removed only after ancestry and worktree checks prove that `origin/main` contains them and no uncommitted work depends on them.
 - Do not force-push shared release history. Merge or fast-forward verified work through `dev` and then `main` with an auditable commit lineage.
+- Keep routine `dev` integration, isolated milestone acceptance, and production promotion separate. Follow the [milestone release and evidence rules](docs/target-branch-deployment.md#release-stages-and-test-evidence).
+- The first milestone is tenant, role, and data isolation. Complete and report isolated acceptance for one fixed candidate. A later release decision is required before submitting a production target.
 
 ## ContextHub Usage
 
@@ -52,6 +54,8 @@ docker compose down
 ```
 
 Run the focused tests that cover the touched code first. Escalate to the full solution when changes affect shared infrastructure, cross-module behavior, database schema/migrations, authentication, authorization, build/deploy flow, or broad refactoring.
+
+Collect related small edits locally and verify their combined affected scope once the batch is ready. Reuse successful checks for unchanged inputs and equivalent conditions. Record the evidence and the reason for any repeat. Run required branch checks.
 
 ## Testing Rules
 

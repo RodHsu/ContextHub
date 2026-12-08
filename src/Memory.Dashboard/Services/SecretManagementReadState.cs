@@ -39,6 +39,7 @@ public sealed class SecretManagementReadState(IContextHubApiClient api, Authenti
         if (_disposed || string.IsNullOrWhiteSpace(ProjectId) || SecretId == Guid.Empty) return;
         Cancel(); Clear();
         var project = ProjectId; var secret = SecretId;
+        var revision = Revision;
         var isCurrentSelection = _isCurrentSelection;
         var request = _request = new(); var token = request.Token;
         Tab = tab; Offset = Math.Max(0, offset); Requested = Loading = true;
@@ -58,6 +59,11 @@ public sealed class SecretManagementReadState(IContextHubApiClient api, Authenti
                         : await api.GetSecretManagementExpiryAsync(project, secret, owner, token);
                     if (!await ConfirmAccountAsync(account)) return;
                     if (expiry is null || expiry.SecretId != secret) throw new InvalidOperationException();
+                    if (expiry.Revision != revision)
+                    {
+                        Error = "版本期限的修訂與目前選取項目不符。請重新載入機密清冊後再查詢。";
+                        return;
+                    }
                     Expiry = expiry; break;
                 case SecretManagementTab.Leases:
                     var leases = owner is null

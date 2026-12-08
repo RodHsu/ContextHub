@@ -4,6 +4,7 @@
 @inject IJSRuntime JsRuntime
 @inject IOptions<DashboardOptions> DashboardOptionsAccessor
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Authentication
 @using Memory.Dashboard.Services
 
 <PageTitle>Context Hub | 工作佇列</PageTitle>
@@ -347,9 +348,12 @@
     private bool _loading;
     private bool _maintenanceBusy;
     private bool _retentionBusy;
+    private bool _reindexBusy;
     private DateTimeOffset? _lastUpdatedAt;
     private string? _loadError;
     private long _loadVersion;
+    private long _authenticationVersion;
+    private DashboardProjectAccount? _readAccount;
     private InstanceSettingsSnapshot? _settingsSnapshot;
     private int PollingIntervalSeconds => _settingsSnapshot?.Behavior.JobsPollingSeconds ?? DashboardOptionsAccessor.Value.Polling.JobsSeconds;
     private bool MaintenanceActionDisabled => _loading || _maintenanceBusy;
@@ -360,6 +364,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        Authentication.AuthenticationStateChanged += AccountChanged;
         _settingsSnapshot = await RuntimeSettingsAccessor.GetCurrentAsync(_cts.Token);
         await LoadAsync();
     }
@@ -411,31 +416,50 @@
         }
 
         var loadVersion = ++_loadVersion;
+        var authenticationVersion = Volatile.Read(ref _authenticationVersion);
         var request = _jobsRequest;
+        DashboardProjectAccount? account = null;
+        bool IsCurrent() => IsCurrentLoad(loadVersion) && authenticationVersion == Volatile.Read(ref _authenticationVersion);
         _loading = true;
         await InvokeAsync(StateHasChanged);
         try
         {
-            var maintenance = await ApiClient.GetMaintenanceStatusAsync(_cts.Token);
-            if (!IsCurrentLoad(loadVersion))
+            account = await DashboardProjectAccount.TryReadAsync(Authentication, _cts.Token);
+            if (!IsCurrent()) return;
+            if (account != _readAccount || account is null)
             {
+                ClearAccountScope();
+                _readAccount = account;
+                request = _jobsRequest;
+                StateHasChanged();
+            }
+
+            if (account is null)
+            {
+                _loadError = "目前無法確認工作佇列的登入帳號。";
                 return;
             }
 
-            _maintenance = maintenance;
-            var maintenanceRuns = await ApiClient.GetMaintenanceRunsAsync(25, _cts.Token);
-            if (!IsCurrentLoad(loadVersion))
-            {
-                return;
-            }
+            var owner = account.Account;
+            var maintenance = owner is null
+                ? await ApiClient.GetMaintenanceStatusAsync(_cts.Token)
+                : await ApiClient.GetMaintenanceStatusAsync(owner, _cts.Token);
+            if (!IsCurrent()) return;
+            var maintenanceRuns = owner is null
+                ? await ApiClient.GetMaintenanceRunsAsync(25, _cts.Token)
+                : await ApiClient.GetMaintenanceRunsAsync(25, owner, _cts.Token);
+            if (!IsCurrent()) return;
+            var jobs = owner is null
+                ? await ApiClient.GetJobsAsync(request, _cts.Token)
+                : await ApiClient.GetJobsAsync(request, owner, _cts.Token);
+            if (!IsCurrent()) return;
 
-            _lastRetentionRun = maintenanceRuns
-                .Where(x => x.MaintenanceType == MaintenanceRunType.MemoryDataRetention)
-                .OrderByDescending(x => x.StartedAt)
-                .FirstOrDefault();
-            var jobs = await ApiClient.GetJobsAsync(request, _cts.Token);
-            if (!IsCurrentLoad(loadVersion))
+            var currentAccount = await DashboardProjectAccount.TryReadAsync(Authentication, _cts.Token);
+            if (!IsCurrent()) return;
+            if (currentAccount != account)
             {
+                ClearAccountScope();
+                _loadError = "工作佇列的登入帳號已變更，請重新整理。";
                 return;
             }
 
@@ -445,6 +469,11 @@
                 throw new InvalidDataException("The Jobs result did not match the requested page.");
             }
 
+            _maintenance = maintenance;
+            _lastRetentionRun = maintenanceRuns
+                .Where(x => x.MaintenanceType == MaintenanceRunType.MemoryDataRetention)
+                .OrderByDescending(x => x.StartedAt)
+                .FirstOrDefault();
             _jobs = jobs;
             _selectedJob = _selectedJob is null
                 ? _jobs.Items.FirstOrDefault()
@@ -457,8 +486,16 @@
         }
         catch (Exception ex)
         {
-            if (IsCurrentLoad(loadVersion))
+            if (IsCurrent())
             {
+                var currentAccount = await DashboardProjectAccount.TryReadAsync(Authentication, _cts.Token);
+                if (!IsCurrent()) return;
+                if (currentAccount != account || ex is UnauthorizedAccessException ||
+                    ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized })
+                {
+                    ClearAccountScope();
+                }
+
                 if (_jobs is { } displayed)
                 {
                     _jobsRequest = request with { Page = displayed.Page };
@@ -469,7 +506,7 @@
         }
         finally
         {
-            if (IsCurrentLoad(loadVersion))
+            if (IsCurrent())
             {
                 _loading = false;
             }
@@ -479,8 +516,34 @@
     private bool IsCurrentLoad(long version)
         => version == _loadVersion && !_cts.IsCancellationRequested;
 
+    private void AccountChanged(Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> authentication)
+    {
+        var version = Interlocked.Increment(ref _authenticationVersion);
+        _ = InvokeAsync(async () =>
+        {
+            if (_cts.IsCancellationRequested || version != Volatile.Read(ref _authenticationVersion)) return;
+            ClearAccountScope();
+            await LoadAsync();
+        });
+    }
+
+    private void ClearAccountScope()
+    {
+        _readAccount = null;
+        _jobs = null;
+        _selectedJob = null;
+        _maintenance = null;
+        _lastRetentionRun = null;
+        _retentionResult = null;
+        _lastUpdatedAt = null;
+        _loadError = null;
+        _message = null;
+        _jobsRequest = _jobsRequest with { Page = 1 };
+    }
+
     private async Task RunReindexAsync()
     {
+        if (_reindexBusy) return;
         Guid? memoryItemId = null;
         if (!string.IsNullOrWhiteSpace(_memoryItemId))
         {
@@ -493,65 +556,62 @@
             memoryItemId = parsed;
         }
 
+        var request = new EnqueueReindexRequest(_modelKey, memoryItemId);
+        _reindexBusy = true;
         try
         {
-            var result = await ApiClient.EnqueueReindexAsync(new EnqueueReindexRequest(_modelKey, memoryItemId), _cts.Token);
-            ShowMessage($"已建立 reindex job: {result.JobId}");
-            await LoadAsync();
+            await RunAccountActionAsync("建立 Reindex 工作",
+                account => account is null ? ApiClient.EnqueueReindexAsync(request, _cts.Token)
+                    : ApiClient.EnqueueReindexAsync(request, account, _cts.Token),
+                result => ShowMessage($"已建立 reindex job: {result.JobId}"));
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError("建立 Reindex 工作", ex));
-        }
+        finally { _reindexBusy = false; }
     }
 
-    private async Task ScheduleMaintenanceAsync()
+    private Task ScheduleMaintenanceAsync()
     {
-        await RunMaintenanceActionAsync(
-            "排程維護",
-            () => ApiClient.ScheduleMaintenanceAsync(
-                new MaintenanceWindowRequest(
-                    Reason: _maintenanceReason,
-                    Message: _maintenanceMessage,
-                    MaxDrainWaitMinutes: _maintenanceMaxDrainWaitMinutes),
-                _cts.Token));
+        var request = new MaintenanceWindowRequest(Reason: _maintenanceReason, Message: _maintenanceMessage,
+            MaxDrainWaitMinutes: _maintenanceMaxDrainWaitMinutes);
+        return RunMaintenanceActionAsync("排程維護", account => account is null
+            ? ApiClient.ScheduleMaintenanceAsync(request, _cts.Token)
+            : ApiClient.ScheduleMaintenanceAsync(request, account, _cts.Token));
     }
 
-    private async Task StartDrainAsync()
-        => await RunMaintenanceActionAsync("開始 Drain", () => ApiClient.StartMaintenanceDrainAsync(_maintenance?.RunId, _cts.Token));
+    private Task StartDrainAsync()
+        => RunMaintenanceTransitionAsync("開始 Drain", ApiClient.StartMaintenanceDrainAsync, ApiClient.StartMaintenanceDrainAsync);
 
-    private async Task StartMaintenanceAsync()
-        => await RunMaintenanceActionAsync("開始維護", () => ApiClient.StartMaintenanceAsync(_maintenance?.RunId, _cts.Token));
+    private Task StartMaintenanceAsync()
+        => RunMaintenanceTransitionAsync("開始維護", ApiClient.StartMaintenanceAsync, ApiClient.StartMaintenanceAsync);
 
-    private async Task CompleteMaintenanceAsync()
-        => await RunMaintenanceActionAsync("完成維護", () => ApiClient.CompleteMaintenanceAsync(_maintenance?.RunId, _cts.Token));
+    private Task CompleteMaintenanceAsync()
+        => RunMaintenanceTransitionAsync("完成維護", ApiClient.CompleteMaintenanceAsync, ApiClient.CompleteMaintenanceAsync);
 
-    private async Task CancelMaintenanceAsync()
-        => await RunMaintenanceActionAsync("取消維護", () => ApiClient.CancelMaintenanceAsync(_maintenance?.RunId, _cts.Token));
+    private Task CancelMaintenanceAsync()
+        => RunMaintenanceTransitionAsync("取消維護", ApiClient.CancelMaintenanceAsync, ApiClient.CancelMaintenanceAsync);
 
-    private async Task RunMaintenanceActionAsync(string actionName, Func<Task<MaintenanceStatusResult>> action)
+    private Task RunMaintenanceTransitionAsync(string actionName,
+        Func<Guid?, CancellationToken, Task<MaintenanceStatusResult>> legacy,
+        Func<Guid?, DashboardExportAccount, CancellationToken, Task<MaintenanceStatusResult>> bound)
     {
+        var runId = _maintenance?.RunId;
+        return RunMaintenanceActionAsync(actionName, account => account is null
+            ? legacy(runId, _cts.Token)
+            : bound(runId, account, _cts.Token));
+    }
+
+    private async Task RunMaintenanceActionAsync(string actionName, Func<DashboardExportAccount?, Task<MaintenanceStatusResult>> action)
+    {
+        if (_maintenanceBusy) return;
         _maintenanceBusy = true;
         try
         {
-            _maintenance = await action();
-            ShowMessage($"{actionName} 已送出，目前階段: {_maintenance.Phase}");
-            await LoadAsync();
+            await RunAccountActionAsync(actionName, action, result =>
+            {
+                _maintenance = result;
+                ShowMessage($"{actionName} 已送出，目前階段: {result.Phase}");
+            });
         }
-        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(actionName, ex));
-        }
-        finally
-        {
-            _maintenanceBusy = false;
-        }
+        finally { _maintenanceBusy = false; }
     }
 
     private async Task ClassifyRetentionAsync()
@@ -572,11 +632,34 @@
 
     private async Task RunRetentionAsync(string actionName, MemoryDataRetentionRunRequest request)
     {
+        if (_retentionBusy) return;
         _retentionBusy = true;
         try
         {
-            _retentionResult = await ApiClient.RunMemoryDataRetentionAsync(request, _cts.Token);
-            ShowMessage($"{actionName} 已完成：自動刪除 {_retentionResult.AutoDeleteCandidateCount}，人工審核 {_retentionResult.ReviewCandidateCount}。");
+            await RunAccountActionAsync(actionName,
+                account => account is null ? ApiClient.RunMemoryDataRetentionAsync(request, _cts.Token)
+                    : ApiClient.RunMemoryDataRetentionAsync(request, account, _cts.Token),
+                result =>
+                {
+                    _retentionResult = result;
+                    ShowMessage($"{actionName} 已完成：自動刪除 {result.AutoDeleteCandidateCount}，人工審核 {result.ReviewCandidateCount}。");
+                });
+        }
+        finally { _retentionBusy = false; }
+    }
+
+    private async Task RunAccountActionAsync<TResult>(string actionName,
+        Func<DashboardExportAccount?, Task<TResult>> send, Action<TResult> publish)
+    {
+        var account = _readAccount;
+        var version = Volatile.Read(ref _authenticationVersion);
+        if (account is null || !await IsCurrentAccountAsync(account, version)) return;
+
+        try
+        {
+            var result = await send(account.Account);
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            publish(result);
             await LoadAsync();
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -584,12 +667,22 @@
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(actionName, ex));
+            if (await IsCurrentAccountAsync(account, version))
+                ShowMessage(DashboardUiErrorFormatter.BuildActionError(actionName, ex));
         }
-        finally
-        {
-            _retentionBusy = false;
-        }
+    }
+
+    private async Task<bool> IsCurrentAccountAsync(DashboardProjectAccount account, long version)
+    {
+        bool OwnsScope() => !_cts.IsCancellationRequested && account == _readAccount &&
+            version == Volatile.Read(ref _authenticationVersion);
+        if (!OwnsScope()) return false;
+        var current = await DashboardProjectAccount.TryReadAsync(Authentication, _cts.Token);
+        if (!OwnsScope()) return false;
+        if (current == account) return true;
+        ClearAccountScope();
+        StateHasChanged();
+        return false;
     }
 
     private void SelectJob(PagedResult<JobListItemResult> jobs, JobListItemResult job)
@@ -743,6 +836,7 @@
 
     public ValueTask DisposeAsync()
     {
+        Authentication.AuthenticationStateChanged -= AccountChanged;
         _cts.Cancel();
         if (_pollingTask is not null)
         {

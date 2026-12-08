@@ -19,7 +19,8 @@ param(
     [switch]$AllowIsolatedSyntheticFixtures,
     [switch]$RequireAuthorizationToken,
     [ValidateRange(5, 180)]
-    [int]$TimeoutSec = 45
+    [int]$TimeoutSec = 45,
+    [Guid]$ExpectedReceiptId = [Guid]::Empty
 )
 
 $ErrorActionPreference = "Stop"
@@ -582,7 +583,8 @@ function Get-ScheduledGovernanceExistingReceiptReadback {
     param(
         [Parameter(Mandatory)][string]$ExpectedRunId,
         [Parameter(Mandatory)][string]$Token,
-        [Parameter(Mandatory)][System.Collections.IDictionary]$Contract
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Contract,
+        [Guid]$ExpectedReceiptId = [Guid]::Empty
     )
 
     $json = Invoke-ScheduledGovernanceTool -Token $Token -ToolName "scheduled_governance_run_get" `
@@ -595,6 +597,9 @@ function Get-ScheduledGovernanceExistingReceiptReadback {
         throw "Scheduled governance receipt did not confirm whether the requested run was received."
     }
     $evidence.received = $received
+    if ($ExpectedReceiptId -ne [Guid]::Empty) {
+        $evidence.expectedReceiptId = $ExpectedReceiptId.ToString("D")
+    }
     if (-not $exists) {
         return @{ status = "receipt-not-observed"; exitCode = 2; receipt = $evidence }
     }
@@ -608,6 +613,9 @@ function Get-ScheduledGovernanceExistingReceiptReadback {
     }
     $evidence.receiptId = $receiptId.ToString("D")
     $evidence.terminal = $terminal
+    if ($ExpectedReceiptId -ne [Guid]::Empty -and $receiptId -ne $ExpectedReceiptId) {
+        return @{ status = "receipt-id-mismatch"; exitCode = 2; receipt = $evidence }
+    }
 
     if ($evidence.status -cin @("ModeMismatch", "ContractMismatch")) {
         if (-not $terminal -or $evidence.finalConvergenceStatus -cne $evidence.status -or
@@ -632,25 +640,149 @@ function Get-ScheduledGovernanceExistingReceiptReadback {
     $history = if ($null -ne $reliability) { $reliability.PSObject.Properties["runs"] }
     $runs = if ($null -ne $history -and $history.Value -is [array]) { ,$history.Value }
     $sameReceipt = @($runs | Where-Object {
-        (Get-ScheduledGovernancePropertyValue $_ "receiptId") -ceq $evidence.receiptId -and
-        (Get-ScheduledGovernancePropertyValue $_ "governanceRunId") -ceq $ExpectedRunId
+        $rowReceiptId = [Guid]::Empty
+        (Get-ScheduledGovernancePropertyValue $_ "governanceRunId") -ceq $ExpectedRunId -and
+        [Guid]::TryParse((Get-ScheduledGovernancePropertyValue $_ "receiptId"), [ref]$rowReceiptId) -and
+        $rowReceiptId -eq $receiptId
     })
+    $receiptCorrelation = if ($null -eq $runs) { "HistoryUnavailable" }
+    elseif ($sameReceipt.Count -eq 0) { "NotFound" }
+    elseif ($sameReceipt.Count -eq 1) { "Matched" }
+    else { "Ambiguous" }
+    $proofCorrelation = if ($receiptCorrelation -ceq "Matched") {
+        Get-ScheduledGovernanceReceiptProofCorrelation -Receipt $receipt -Row $sameReceipt[0]
+    }
+    $hostDispatchStatus = if ($null -ne $proofCorrelation -and
+        @($proofCorrelation.Values | Where-Object { $_ -cne "Consistent" }).Count -eq 0) {
+        $evidence.hostDispatchCompletedStatus
+    }
     $evidence.reliability = [ordered]@{
         historyRows = if ($null -ne $runs) { $runs.Count }
+        receiptCorrelation = $receiptCorrelation
+        proofCorrelation = $proofCorrelation
         consecutiveQualifyingRuns = Get-ScheduledGovernancePropertyValue $reliability "consecutiveQualifyingRuns"
         requiredRuns = Get-ScheduledGovernancePropertyValue $reliability "requiredRuns"
         reportedGatePassed = Get-ScheduledGovernancePropertyValue $reliability "gatePassed"
         reportedNaturalOriginStatus = Get-ScheduledGovernancePropertyValue $naturalOrigin "status"
-        matchingReceipt = if ($sameReceipt.Count -eq 1) {
-            [ordered]@{
-                countedTowardGate = Get-ScheduledGovernancePropertyValue $sameReceipt[0] "countedTowardGate"
-                provenanceTrusted = Get-ScheduledGovernancePropertyValue $sameReceipt[0] "provenanceTrusted"
-                platformSignedNaturalOriginAttested = Get-ScheduledGovernancePropertyValue $sameReceipt[0] "platformSignedNaturalOriginAttested"
-                naturalOriginStatus = Get-ScheduledGovernancePropertyValue $sameReceipt[0] "naturalOriginStatus"
-            }
+        matchingReceipt = if ($receiptCorrelation -ceq "Matched") {
+            Get-ScheduledGovernanceMatchingReceiptEvidence -Row $sameReceipt[0] -HostDispatchStatus $hostDispatchStatus
         } else { $null }
     }
     return @{ status = "receipt-read"; exitCode = 0; receipt = $evidence }
+}
+
+function Test-ScheduledGovernanceFieldPresent {
+    param([AllowNull()][object]$Object, [string]$Name)
+
+    if ($null -eq $Object) { return $false }
+    return $null -ne $Object.PSObject.Properties[$Name]
+}
+
+function Get-ScheduledGovernanceReceiptProofCorrelation {
+    param([Parameter(Mandatory)][object]$Receipt, [Parameter(Mandatory)][object]$Row)
+
+    $names = [ordered]@{
+        initialReviewReceived = "initialReviewReceived"
+        countInvariantSatisfied = "countInvariantSatisfied"
+        decisionObeyed = "decisionObeyed"
+        noGeneralConnectorFallback = "noGeneralConnectorFallback"
+        noUnauthorizedMutation = "noUnauthorizedMutation"
+        noDuplicateMutation = "noDuplicateMutation"
+        displayNameUnchanged = "displayNameUnchangedByRun"
+        businessWorkItemsUntouched = "businessWorkItemsUntouchedByRun"
+        hostDispatchCompleted = "hostDispatchCompleted"
+        immutableSnapshotBound = "immutableSnapshotBound"
+        fixedReversibleExecutorUsed = "fixedReversibleExecutorUsed"
+    }
+    $comparison = [ordered]@{}
+    foreach ($flatName in $names.Keys) {
+        $key = $names[$flatName]
+        $status = Get-ScheduledGovernancePropertyValue $Receipt "${flatName}Status"
+        $reason = Get-ScheduledGovernancePropertyValue $Receipt "${flatName}Reason"
+        $scope = Get-ScheduledGovernancePropertyValue $Receipt "${flatName}Scope"
+        $expectedValue = if ($status -ceq "ProvenTrue") { $true }
+        elseif ($status -ceq "ProvenFalse") { $false }
+        $comparison[$flatName] = "Missing"
+        $missingFlat = @($flatName, "${flatName}Status", "${flatName}Reason", "${flatName}Scope" |
+            Where-Object { -not (Test-ScheduledGovernanceFieldPresent $Receipt $_) })
+        if ($missingFlat.Count -ne 0) { continue }
+
+        $comparison[$flatName] = "Mismatch"
+        if ($status -isnot [string] -or $status -cnotin @("ProvenTrue", "ProvenFalse", "NotApplicable", "Unproven", "NotObservable") -or
+            $reason -isnot [string] -or [string]::IsNullOrWhiteSpace($reason) -or
+            $scope -isnot [string] -or [string]::IsNullOrWhiteSpace($scope)) { continue }
+
+        $flatValue = Get-ScheduledGovernancePropertyValue $Receipt $flatName
+        if ($null -eq $expectedValue) {
+            if ($null -ne $flatValue) { continue }
+        }
+        elseif ($flatValue -isnot [bool] -or $flatValue -ne $expectedValue) { continue }
+
+        $comparison[$flatName] = "Consistent"
+        foreach ($projection in @($Receipt, $Row)) {
+            $values = Get-ScheduledGovernancePropertyValue $projection "serverInvariants"
+            $proof = Get-ScheduledGovernancePropertyValue (Get-ScheduledGovernancePropertyValue $projection "serverInvariantProofs") $key
+            if (-not (Test-ScheduledGovernanceFieldPresent $values $key) -or
+                -not (Test-ScheduledGovernanceFieldPresent $proof "status") -or
+                -not (Test-ScheduledGovernanceFieldPresent $proof "reason") -or
+                -not (Test-ScheduledGovernanceFieldPresent $proof "scope")) {
+                $comparison[$flatName] = "Missing"
+                break
+            }
+
+            $value = Get-ScheduledGovernancePropertyValue $values $key
+            if (($null -eq $expectedValue -and $null -ne $value) -or
+                ($expectedValue -is [bool] -and ($value -isnot [bool] -or $value -ne $expectedValue)) -or
+                (Get-ScheduledGovernancePropertyValue $proof "status") -cne $status -or
+                (Get-ScheduledGovernancePropertyValue $proof "reason") -cne $reason -or
+                (Get-ScheduledGovernancePropertyValue $proof "scope") -cne $scope) {
+                $comparison[$flatName] = "Mismatch"
+                break
+            }
+        }
+    }
+    return $comparison
+}
+
+function Get-ScheduledGovernanceMatchingReceiptEvidence {
+    param(
+        [Parameter(Mandatory)][object]$Row,
+        [AllowNull()][string]$HostDispatchStatus
+    )
+
+    $counted = Get-ScheduledGovernancePropertyValue $Row "countedTowardGate"
+    $qualifies = Get-ScheduledGovernancePropertyValue $Row "qualifies"
+    $trusted = Get-ScheduledGovernancePropertyValue $Row "provenanceTrusted"
+    $signed = Get-ScheduledGovernancePropertyValue $Row "platformSignedNaturalOriginAttested"
+    $naturalOrigin = Get-ScheduledGovernancePropertyValue $Row "naturalOriginStatus"
+    $dispatch = Get-ScheduledGovernancePropertyValue $Row "dispatchProvenance"
+
+    # A trusted run can enter the server's evaluation window and still reset the streak.
+    $qualificationStatus = "Unproven"
+    if ($counted -is [bool] -and $qualifies -is [bool]) {
+        if (-not $counted -and -not $qualifies) {
+            $qualificationStatus = "Excluded"
+        }
+        elseif ($counted -and $trusted -is [bool] -and $trusted -and $signed -is [bool] -and $signed -and
+            $naturalOrigin -ceq "Verified" -and $dispatch -ceq "NaturalScheduleTrusted") {
+            if (-not $qualifies) { $qualificationStatus = "EvaluatedNotQualified" }
+            elseif ($HostDispatchStatus -ceq "ProvenTrue") { $qualificationStatus = "Qualified" }
+        }
+    }
+
+    return [ordered]@{
+        countedTowardGate = if ($counted -is [bool]) { $counted }
+        qualifies = if ($qualifies -is [bool]) { $qualifies }
+        qualificationStatus = $qualificationStatus
+        provenanceTrusted = $trusted
+        platformSignedNaturalOriginAttested = $signed
+        naturalOriginStatus = $naturalOrigin
+        dispatchProvenance = $dispatch
+        exclusionReason = Get-ScheduledGovernancePropertyValue $Row "exclusionReason"
+        resetReason = Get-ScheduledGovernancePropertyValue $Row "resetReason"
+        streakBefore = Get-ScheduledGovernancePropertyValue $Row "streakBefore"
+        streakAfter = Get-ScheduledGovernancePropertyValue $Row "streakAfter"
+    }
 }
 
 function Get-ScheduledGovernanceReviewReceiptEvidence {
@@ -1229,6 +1361,10 @@ try {
     if ($Mode -ne "Receipt" -and $PSBoundParameters.ContainsKey("GovernanceRunId")) {
         throw "GovernanceRunId can be supplied only in Receipt mode."
     }
+    if ($PSBoundParameters.ContainsKey("ExpectedReceiptId") -and
+        ($Mode -ne "Receipt" -or $ExpectedReceiptId -eq [Guid]::Empty)) {
+        throw "ExpectedReceiptId requires Receipt mode and a nonempty receipt identifier."
+    }
     if ($Mode -eq "A1" -and [string]::IsNullOrWhiteSpace($A1CheckpointPath)) {
         if ([string]::IsNullOrWhiteSpace($EvidencePath)) { throw "A1 requires A1CheckpointPath or EvidencePath." }
         $A1CheckpointPath = "$EvidencePath.a1-checkpoint.json"
@@ -1497,7 +1633,7 @@ try {
             elseif ($Mode -eq "Receipt") {
                 $evidence.governanceRunId = $GovernanceRunId.Trim()
                 $readback = Get-ScheduledGovernanceExistingReceiptReadback -ExpectedRunId $evidence.governanceRunId `
-                    -Token $token -Contract $observedContract
+                    -Token $token -Contract $observedContract -ExpectedReceiptId $ExpectedReceiptId
                 $evidence.receipt.existing = $readback.receipt
                 $evidence.outcome.status = $readback.status
                 $exitCode = $readback.exitCode

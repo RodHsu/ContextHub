@@ -45,20 +45,23 @@ public sealed class EffectiveRightsReconciliationPostgresTests(ContainerTestEnvi
         var differentTenant = new EffectiveRightsRevisionScope(projectKey, Guid.NewGuid(), null);
         var missing = new EffectiveRightsRevisionScope(ProjectContext.IdentityKey(prefix), owner.TenantId, owner.Id);
         EffectiveRightsRevisionScope[] requests = [owned, tenantWide, differentOwner, differentTenant, missing];
-        var results = await db.ReadEffectiveRightsRevisionsAsync(requests, default);
+        var results = await db.ReadEffectiveRightsGenerationsAsync(requests, default);
 
         results.Keys.Should().BeEquivalentTo(requests);
         foreach (var request in requests)
         {
             var authority = await db.ReadEffectiveRightsAuthorityAsync(request.ProjectKey, principal, ["metadata"],
                 request.TenantId, request.OwnerUserId, default);
-            results[request].Should().Be(authority.Revisions);
+            results[request].Revisions.Should().Be(authority.Revisions);
+            results[request].AuthorityStamp.Should().Be(authority.AuthorityStamp).And.HaveLength(64);
         }
-        results[owned].Should().Be(new SecurityRevisionVector(15, 15, 15, 15));
-        results[tenantWide].Should().Be(results[owned]);
-        results[differentOwner].Should().Be(new SecurityRevisionVector(0, 0, 0, 0));
-        results[differentTenant].Should().Be(new SecurityRevisionVector(0, 0, 0, 0));
-        results[missing].Should().Be(new SecurityRevisionVector(0, 0, 0, 0));
+        results.Values.Select(result => result.AuthorityStamp).Should().OnlyHaveUniqueItems();
+        (await db.ReadEffectiveRightsGenerationsAsync(requests, default)).Should().BeEquivalentTo(results);
+        results[owned].Revisions.Should().Be(new SecurityRevisionVector(15, 15, 15, 15));
+        results[tenantWide].Revisions.Should().Be(results[owned].Revisions);
+        results[differentOwner].Revisions.Should().Be(new SecurityRevisionVector(0, 0, 0, 0));
+        results[differentTenant].Revisions.Should().Be(new SecurityRevisionVector(0, 0, 0, 0));
+        results[missing].Revisions.Should().Be(new SecurityRevisionVector(0, 0, 0, 0));
 
         var evaluator = new EffectiveRightsEvaluator();
         var cached = new EffectiveRightsRequest(child, principal, ["metadata"], [], [], new(0, 0, 0, 0))
@@ -138,11 +141,20 @@ public sealed class EffectiveRightsReconciliationPostgresTests(ContainerTestEnvi
         var firstMetrics = firstHost.Services.GetRequiredService<CacheMetricsBuffer>();
         var secondMetrics = secondHost.Services.GetRequiredService<CacheMetricsBuffer>();
         firstMetrics.BootId.Should().NotBe(secondMetrics.BootId);
-        var request = new EffectiveRightsRequest(project, "timer-fixture", ["metadata"], [], [], new(0, 1, 0, 0))
+        var projectScope = new EffectiveRightsRevisionScope(ProjectContext.IdentityKey(project), owner.TenantId, owner.Id);
+        var controlScope = projectScope with { ProjectKey = ProjectContext.IdentityKey(unchangedProject) };
+        var initial = await db.ReadEffectiveRightsGenerationsAsync([projectScope, controlScope], deadline.Token);
+        var request = new EffectiveRightsRequest(project, "timer-fixture", ["metadata"], [], [], initial[projectScope].Revisions)
         {
-            AuthorityScope = new(owner.TenantId, owner.Id)
+            AuthorityScope = new(owner.TenantId, owner.Id),
+            AuthorityStamp = initial[projectScope].AuthorityStamp
         };
-        var control = request with { ProjectId = unchangedProject, Revisions = new(0, 0, 0, 0) };
+        var control = request with
+        {
+            ProjectId = unchangedProject,
+            Revisions = initial[controlScope].Revisions,
+            AuthorityStamp = initial[controlScope].AuthorityStamp
+        };
         var firstStale = firstCache.Evaluate(request);
         var secondStale = secondCache.Evaluate(request);
         var firstUnchanged = firstCache.Evaluate(control);
@@ -150,7 +162,15 @@ public sealed class EffectiveRightsReconciliationPostgresTests(ContainerTestEnvi
 
         revision.PolicyRevision = 2;
         await db.SaveChangesAsync(deadline.Token);
-        var current = request with { Revisions = new(0, 2, 0, 0) };
+        var updated = await db.ReadEffectiveRightsGenerationsAsync([projectScope, controlScope], deadline.Token);
+        updated[projectScope].Revisions.Should().Be(new SecurityRevisionVector(0, 2, 0, 0));
+        updated[projectScope].AuthorityStamp.Should().NotBe(initial[projectScope].AuthorityStamp);
+        updated[controlScope].Should().Be(initial[controlScope]);
+        var current = request with
+        {
+            Revisions = updated[projectScope].Revisions,
+            AuthorityStamp = updated[projectScope].AuthorityStamp
+        };
         var firstCurrent = firstCache.Evaluate(current);
         var secondCurrent = secondCache.Evaluate(current);
 

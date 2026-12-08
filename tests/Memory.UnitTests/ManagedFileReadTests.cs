@@ -50,6 +50,23 @@ public sealed class ManagedFileReadTests
     }
 
     [Fact]
+    public async Task Project_inventory_and_history_exclude_unassigned_assets_for_a_tenant_admin()
+    {
+        var setup = new Fixture(admin: true);
+        var unassigned = setup.AddFile(owner: Guid.NewGuid(), project: null);
+        var unassignedVersion = setup.Versions.Single(version => version.FileAssetId == unassigned);
+        var assigned = setup.AddFile();
+
+        var page = await setup.Service.ListAsync("ContextHub", 1, 0, default);
+        page.Items.Select(row => row.FileId).Should().Equal(assigned);
+        page.HasMore.Should().BeFalse();
+        (await setup.Service.GetAsync("ContextHub", unassigned, default)).Should().BeNull();
+        (await setup.Service.ListVersionsAsync("ContextHub", unassigned, 10, 0, default)).Should().BeNull();
+        (await setup.Service.GetVersionAsync("ContextHub", unassigned, unassignedVersion.Id, default)).Should().BeNull();
+        setup.Proxy.Mutations.Should().Be(0);
+    }
+
+    [Fact]
     public async Task Old_pins_are_bound_to_file_and_deleted_or_hidden_resources_are_absent()
     {
         var setup = new Fixture();
@@ -191,13 +208,14 @@ public sealed class ManagedFileReadTests
             Service = new(db, Accessor, Foundation, timeProvider);
         }
 
-        public Guid AddFile(bool allowed = true, Guid? tenant = null, Guid? owner = null, string project = "ContextHub")
+        public Guid AddFile(bool allowed = true, Guid? tenant = null, Guid? owner = null, string? project = "ContextHub")
         {
             var asset = new FileAsset
             {
                 TenantId = tenant ?? Accessor.Current.TenantId,
                 OwnerUserId = owner ?? Accessor.Current.UserId,
                 ProjectId = project,
+                State = project is null ? FileAssetState.Unassigned : FileAssetState.Active,
                 LogicalFileName = "safe-name",
                 UpdatedAt = DateTimeOffset.UnixEpoch.AddSeconds(-sequence++)
             };

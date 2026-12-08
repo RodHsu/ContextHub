@@ -124,7 +124,9 @@ internal sealed class SecretMetadataReadState(IContextHubApiClient api, Authenti
             if (!await ConfirmSelectionAccountAsync()) return;
             if (!ProjectContext.Matches(rights.ProjectId, project) ||
                 (account.Account is { } authenticatedAccount &&
-                    (!Guid.TryParse(rights.PrincipalId, out var principal) || principal != authenticatedAccount.UserId)))
+                    (!Guid.TryParse(rights.PrincipalId, out var principal) || principal != authenticatedAccount.UserId)) ||
+                rights.Decisions?.Count != requestedRights.Length ||
+                !rights.Decisions.Select(decision => decision.Right).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(requestedRights))
                 throw new InvalidOperationException("Secret rights scope does not match its request.");
             var reveal = await ReadRequirementAsync(StepUpOperationClass.SecretReveal, "secret:reveal");
             if (!await ConfirmSelectionAccountAsync()) return;

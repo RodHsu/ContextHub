@@ -51,10 +51,13 @@ public sealed class ManagedFileDeletePanelTests
         call.Body.GetProperty("reason").GetString().Should().Be(request.Reason);
     }
 
-    [Fact]
-    public async Task Only_the_retry_action_can_replay_the_original_deletion_after_an_unknown_outcome()
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Only_the_retry_action_can_replay_the_original_deletion_after_an_unknown_outcome(
+        bool loseFirstResponse, bool contradictFirstResponse)
     {
-        await using var fixture = new DeletePanelFixture(loseFirstResponse: true);
+        await using var fixture = new DeletePanelFixture(loseFirstResponse, contradictFirstResponse);
         await fixture.MountAsync();
         await fixture.ClickAsync("準備刪除");
         await fixture.FillReasonAsync("Original reason");
@@ -81,14 +84,33 @@ public sealed class ManagedFileDeletePanelTests
         fixture.Recovery.Should().Equal(pending, (pending.Request, true), (pending.Request, false));
     }
 
+    [Fact]
+    public async Task A_receipt_declined_by_the_parent_keeps_the_original_recovery()
+    {
+        await using var fixture = new DeletePanelFixture(publishReceipt: false);
+        await fixture.MountAsync();
+        await fixture.ClickAsync("準備刪除");
+        await fixture.FillReasonAsync("Original reason");
+        await fixture.SubmitAsync();
+
+        fixture.Confirmed.Should().BeEmpty();
+        var pending = fixture.Recovery.Should().ContainSingle().Which;
+        pending.Keep.Should().BeTrue();
+        fixture.Calls.Should().ContainSingle().Which.Body.GetProperty("requestId").GetString().Should().Be(pending.Request.RequestId);
+        await fixture.ClickAsync("重試同一筆刪除");
+        fixture.Calls.Should().HaveCount(2);
+        fixture.Calls[1].Body.GetRawText().Should().Be(fixture.Calls[0].Body.GetRawText());
+    }
+
     private sealed class DeletePanelFixture : IAsyncDisposable
     {
         private readonly ServiceProvider _services;
         private readonly HttpClient _http;
         private readonly WorkItemEditorTestRenderer _renderer;
 
-        public DeletePanelFixture(bool loseFirstResponse = false)
+        public DeletePanelFixture(bool loseFirstResponse = false, bool contradictFirstResponse = false, bool publishReceipt = true)
         {
+            PublishReceipt = publishReceipt;
             _http = new HttpClient(new DeleteHandler(async (request, token) =>
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token));
@@ -102,7 +124,16 @@ public sealed class ManagedFileDeletePanelTests
                         requestId = body.RootElement.GetProperty("requestId").GetString(),
                         requiresUserDecision = false,
                         state = FileDeletionState.LogicalDeleted,
-                        records = new[] { new { deletionId = Guid.NewGuid(), fileAssetId = Source.FileId, state = FileDeletionState.LogicalDeleted } }
+                        records = new[]
+                        {
+                            new
+                            {
+                                deletionId = Guid.NewGuid(),
+                                fileAssetId = Source.FileId,
+                                state = FileDeletionState.LogicalDeleted,
+                                legalHold = contradictFirstResponse && Calls.Count == 1
+                            }
+                        }
                     })
                 };
             }))
@@ -116,6 +147,7 @@ public sealed class ManagedFileDeletePanelTests
         public List<(string Url, JsonElement Body)> Calls { get; } = [];
         public List<(FileDeleteRequest Request, bool Keep)> Recovery { get; } = [];
         public List<FileDeleteRequest> Confirmed { get; } = [];
+        private bool PublishReceipt { get; }
         public WorkItemEditorElement Form => _renderer.Elements().Single(element => element.Tag == "form");
 
         public Task MountAsync() => _renderer.MountAsync<ManagedFileDeletePanel>(ParameterView.FromDictionary(
@@ -123,10 +155,17 @@ public sealed class ManagedFileDeletePanelTests
             {
                 [nameof(ManagedFileDeletePanel.Source)] = Source,
                 [nameof(ManagedFileDeletePanel.IsCurrentSource)] = (Func<bool>)(() => true),
+                [nameof(ManagedFileDeletePanel.FindRecovery)] = (Func<DashboardExportAccount, FileDeleteRequest?>)(
+                    _ => Recovery.LastOrDefault() is { Keep: true } pending ? pending.Request : null),
                 [nameof(ManagedFileDeletePanel.UpdateRecovery)] =
                     (Action<DashboardExportAccount, FileDeleteRequest, bool>)((_, request, keep) => Recovery.Add((request, keep))),
                 [nameof(ManagedFileDeletePanel.OnConfirmed)] = EventCallback.Factory.Create<(
-                    DashboardExportAccount Account, FileDeleteRequest Request, FileDeleteResult Result)>(this, result => Confirmed.Add(result.Request))
+                    DashboardExportAccount Account, FileDeleteRequest Request, FileDeleteResult Result)>(this, result =>
+                    {
+                        if (!PublishReceipt) return;
+                        Confirmed.Add(result.Request);
+                        Recovery.Add((result.Request, false));
+                    })
             }));
 
         public Task ClickAsync(string label) => _renderer.DispatchAsync(

@@ -2110,6 +2110,7 @@ public interface IApplicationDbContext
     DbSet<AgentConnectivitySummary> AgentConnectivitySummaries { get; }
     DbSet<Tenant> Tenants { get; }
     DbSet<TenantUser> TenantUsers { get; }
+    DbSet<TenantMemberInvitation> TenantMemberInvitations { get; }
     DbSet<TenantProjectGrant> TenantProjectGrants { get; }
     DbSet<ApiToken> ApiTokens { get; }
     DbSet<SecurityAuditEvent> SecurityAuditEvents { get; }
@@ -2499,7 +2500,13 @@ public sealed record ProjectWorkItemGovernanceExclusionResult(string GovernanceR
 {
     public bool IsActive => RevokedAt is null;
 }
-public sealed record ProjectWorkItemListRequest(string ProjectId, ProjectWorkItemStatus? Status = null, int Limit = 100, bool IncludeArchived = false, int Offset = 0, ProjectWorkItemDefinitionState? DefinitionState = null);
+public sealed record ProjectWorkItemListRequest(string ProjectId, ProjectWorkItemStatus? Status = null, int Limit = 100, bool IncludeArchived = false, int Offset = 0, ProjectWorkItemDefinitionState? DefinitionState = null)
+{
+    public const int MaxQueryLength = 200;
+
+    [JsonIgnore]
+    public string? Query { get; init; }
+}
 public sealed record ProjectWorkItemArchiveRequest(Guid WorkItemId, bool Archived = true, long? ExpectedRevision = null, string? RequestId = null);
 public sealed record ProjectWorkItemChecklistUpdateRequest(Guid WorkItemId, Guid ChecklistItemId, bool IsCompleted, long? ExpectedRevision = null, string? RequestId = null);
 public sealed record ProjectWorkItemChecklistItemResult(Guid Id, string Content, bool IsCompleted, int SortOrder);
@@ -2630,9 +2637,9 @@ public interface IContextHubBootstrapService
 public interface ITenantSecurityService
 {
     Task<TenantResult> CreateTenantAsync(TenantCreateRequest request, CancellationToken cancellationToken);
-    Task<IReadOnlyList<TenantResult>> ListTenantsAsync(bool includeArchived, int limit, CancellationToken cancellationToken);
-    Task<TenantUserResult> CreateUserAsync(TenantUserCreateRequest request, CancellationToken cancellationToken);
-    Task<TenantUserResult> UpdateUserAsync(Guid userId, TenantUserUpdateRequest request, CancellationToken cancellationToken);
+    Task<IReadOnlyList<TenantResult>> ListTenantsAsync(Guid? tenantId, bool includeArchived, int limit, CancellationToken cancellationToken);
+    Task<TenantUserResult> CreateUserAsync(Guid? tenantScope, TenantUserCreateRequest request, CancellationToken cancellationToken);
+    Task<TenantUserResult> UpdateUserAsync(Guid? tenantScope, Guid userId, TenantUserUpdateRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<TenantUserResult>> ListUsersAsync(Guid tenantId, bool includeArchived, CancellationToken cancellationToken);
     Task<TenantProjectGrantResult> UpsertProjectGrantAsync(TenantProjectGrantUpsertRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<TenantProjectGrantResult>> ListProjectGrantsAsync(Guid tenantId, CancellationToken cancellationToken);

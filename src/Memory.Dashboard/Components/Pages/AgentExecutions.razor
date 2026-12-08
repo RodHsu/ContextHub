@@ -1,5 +1,7 @@
 @page "/agent-executions"
+@implements IDisposable
 @inject IContextHubApiClient ApiClient
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Authentication
 
 <PageTitle>Context Hub | Agent Executions</PageTitle>
 
@@ -73,30 +75,45 @@
     private string _projectId = "ContextHub";
     private string? _requestedProjectId;
     private long _viewRevision;
+    private long _authenticationVersion;
+    private DashboardProjectAccount? _account;
+    private bool _disposed;
     private AgentExecutionDashboardResult? _dashboard;
     private AgentExecutionResult? _detail;
     private bool _loading;
     private bool _loadingDetail;
     private string _error = string.Empty;
 
-    protected override Task OnInitializedAsync() => LoadAsync();
+    protected override Task OnInitializedAsync()
+    {
+        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        return LoadAsync();
+    }
 
     private void OnProjectChanged()
     {
         if (string.Equals(_projectId.Trim(), _requestedProjectId, StringComparison.Ordinal)) return;
 
         _viewRevision++;
+        ClearReadState();
+        _loading = false;
+    }
+
+    private void ClearReadState()
+    {
         _dashboard = null;
         _detail = null;
         _error = string.Empty;
-        _loading = false;
         _loadingDetail = false;
     }
 
     private async Task LoadAsync()
     {
+        if (_disposed) return;
         var projectId = _projectId.Trim();
         var revision = ++_viewRevision;
+        var authenticationVersion = Volatile.Read(ref _authenticationVersion);
+        bool IsCurrent() => IsCurrentView(revision, authenticationVersion);
         _requestedProjectId = projectId;
         _loading = true;
         _loadingDetail = false;
@@ -104,39 +121,142 @@
         _error = string.Empty;
         try
         {
-            var dashboard = await ApiClient.GetAgentExecutionDashboardAsync(projectId, CancellationToken.None);
-            if (revision == _viewRevision) _dashboard = dashboard;
+            var account = await DashboardProjectAccount.TryReadAsync(Authentication, CancellationToken.None);
+            if (!IsCurrent()) return;
+            if (_account != account || account is null)
+            {
+                ClearReadState();
+                _account = account;
+                StateHasChanged();
+            }
+
+            if (account is null)
+            {
+                _error = "目前無法確認執行看板的登入帳號。";
+                return;
+            }
+
+            var dashboard = account.Account is { } owner
+                ? await ApiClient.GetAgentExecutionDashboardAsync(projectId, owner, CancellationToken.None)
+                : await ApiClient.GetAgentExecutionDashboardAsync(projectId, CancellationToken.None);
+            if (!await ConfirmAccountAsync(account, revision, authenticationVersion)) return;
+
+            if (!ProjectContext.Matches(dashboard.ProjectId, projectId)
+                || dashboard.Recent.Any(item => !ProjectContext.Matches(item.ProjectId, projectId)))
+            {
+                _dashboard = null;
+                _error = "執行清單的專案與查詢不符。請重新整理。";
+                return;
+            }
+
+            _dashboard = dashboard;
         }
         catch (Exception exception)
         {
-            if (revision == _viewRevision) _error = exception.Message;
+            if (_account is { } account && await ConfirmAccountAsync(account, revision, authenticationVersion))
+                ApplyReadFailure(exception);
         }
         finally
         {
-            if (revision == _viewRevision) _loading = false;
+            if (IsCurrent()) _loading = false;
         }
     }
 
     private async Task LoadDetailAsync(Guid executionId)
     {
-        if (_loading || _loadingDetail || _dashboard?.Recent.Any(item => item.Id == executionId) != true) return;
+        if (_disposed || _loading || _loadingDetail || _account is not { } account) return;
+
+        var selected = _dashboard?.Recent.FirstOrDefault(item => item.Id == executionId);
+        if (selected is null) return;
 
         var revision = _viewRevision;
+        var authenticationVersion = Volatile.Read(ref _authenticationVersion);
         _loadingDetail = true;
+        _detail = null;
         _error = string.Empty;
         try
         {
-            var detail = await ApiClient.GetAgentExecutionAsync(executionId, CancellationToken.None);
-            if (revision == _viewRevision) _detail = detail;
+            if (!await ConfirmAccountAsync(account, revision, authenticationVersion)) return;
+            var detail = account.Account is { } owner
+                ? await ApiClient.GetAgentExecutionAsync(executionId, owner, CancellationToken.None)
+                : await ApiClient.GetAgentExecutionAsync(executionId, CancellationToken.None);
+            if (!await ConfirmAccountAsync(account, revision, authenticationVersion)) return;
+
+            if (detail is null)
+            {
+                _error = "目前無法讀取此執行紀錄。";
+                return;
+            }
+
+            if (detail.Id != selected.Id || detail.WorkItemId != selected.WorkItemId
+                || !ProjectContext.Matches(detail.ProjectId, selected.ProjectId)
+                || detail.Package is null || detail.Package.ExecutionId != selected.Id
+                || detail.Package.WorkItemId != selected.WorkItemId
+                || !ProjectContext.Matches(detail.Package.ProjectId, selected.ProjectId))
+            {
+                _error = "執行紀錄的識別與所選項目不符。請重新整理。";
+                return;
+            }
+
+            _detail = detail;
         }
         catch (Exception exception)
         {
-            if (revision == _viewRevision) _error = exception.Message;
+            if (await ConfirmAccountAsync(account, revision, authenticationVersion))
+                ApplyReadFailure(exception);
         }
         finally
         {
-            if (revision == _viewRevision) _loadingDetail = false;
+            if (IsCurrentView(revision, authenticationVersion)) _loadingDetail = false;
         }
+    }
+
+    private bool IsCurrentView(long revision, long authenticationVersion)
+        => !_disposed && revision == _viewRevision && authenticationVersion == Volatile.Read(ref _authenticationVersion);
+
+    private async Task<bool> ConfirmAccountAsync(DashboardProjectAccount account, long revision, long authenticationVersion)
+    {
+        if (!IsCurrentView(revision, authenticationVersion)) return false;
+        var current = await DashboardProjectAccount.TryReadAsync(Authentication, CancellationToken.None);
+        if (!IsCurrentView(revision, authenticationVersion)) return false;
+        if (current == account) return true;
+        _account = null;
+        ClearReadState();
+        _error = "執行看板的登入帳號已變更。請重新整理。";
+        return false;
+    }
+
+    private void ApplyReadFailure(Exception exception)
+    {
+        if (exception is UnauthorizedAccessException ||
+            exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden })
+        {
+            ClearReadState();
+            _error = "目前帳號無法讀取此執行資料。";
+        }
+        else
+        {
+            _error = "執行資料暫時無法讀取。請重新整理。";
+        }
+    }
+
+    private void OnAuthenticationStateChanged(Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> authentication)
+    {
+        var version = Interlocked.Increment(ref _authenticationVersion);
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed || version != Volatile.Read(ref _authenticationVersion)) return;
+            _account = null;
+            ClearReadState();
+            await LoadAsync();
+            if (!_disposed && version == Volatile.Read(ref _authenticationVersion)) StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
     }
 
     private string Count(AgentExecutionStatus status) => DisplayCount(_dashboard?.Counts.GetValueOrDefault(status));

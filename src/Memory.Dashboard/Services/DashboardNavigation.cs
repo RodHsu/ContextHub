@@ -12,13 +12,13 @@ public static class DashboardNavigation
     [
         new("總覽", [new("O", "總覽", "/", "健康、風險與待決事項", NavLinkMatch.All)]),
         new("專案與協作", [
-            new("P", "專案工作區", "/project-information", "專案背景與生命週期"),
+            new("P", "專案工作區", "/project-information", "專案背景與生命週期", RequiresAdmin: false),
             new("H", "專案拓撲", "/project-tree", "階層、關係與權限影響"),
-            new("W", "專案待辦", "/project-work-items", "可執行工作與 checklist"),
-            new("D", "跨專案討論", "/discussions", "參與者範圍內的協作")
+            new("W", "專案待辦", "/project-work-items", "可執行工作與 checklist", RequiresAdmin: false),
+            new("D", "跨專案討論", "/discussions", "參與者範圍內的協作", RequiresAdmin: false)
         ]),
         new("知識與檔案", [
-            new("F", "受管檔案", "/files", "檔案、版本、隔離與權限"),
+            new("F", "受管檔案", "/files", "檔案、版本、隔離與權限", RequiresAdmin: false),
             new("M", "記憶資料", "/memories", "搜尋、內容與 revisions", RequiresAdmin: false),
             new("G", "記憶圖譜", "/graph", "關係與整合視圖", RequiresAdmin: false),
             new("S", "資料來源", "/sources", "來源與同步狀態"),

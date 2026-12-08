@@ -14,6 +14,41 @@ image. Review the contract before promoting a new release. The runner checks the
 source against the configured migration baseline and rejects SQL migration changes.
 The source tree on the target branch has no role in the build.
 
+## Release stages and test evidence
+
+1. Collect related small changes locally. Verify the combined affected scope
+   once the batch is ready, then merge the verified batch into `dev`. Routine
+   integration leaves the production target untouched. The repository
+   maintainer owns the candidate and evidence list and coordinates test
+   ownership across agents.
+2. Once the first milestone for tenant, role, and data isolation is ready, pin
+   one candidate and run its complete acceptance in an isolated environment.
+   Include the tenant and role matrix, migration rehearsal, and rollback. Report
+   the result before deciding the production host, exposure, or rollout.
+3. After a separate release decision, the authorized release owner records the
+   approved source on the protected target branch. The controller handles
+   apply, health gates, and rollback. After deployment, verify the live version,
+   health, smoke checks for affected behavior, and the retained rollback.
+   Handle urgent fixes or production incidents as separate releases.
+
+Each test receipt records the candidate Git tree, tested inputs and scope, test
+commands, dependencies, relevant configuration and fixtures, execution
+environment, outcome, and a stable evidence reference. Record CI duration and
+token usage when measurable. Keep private details and credentials out of the
+receipt.
+
+Reuse a successful receipt when the tested inputs and conditions are equivalent.
+A different branch, PR, or commit ID alone does not require a repeat. When the
+tree differs, compare the affected inputs and record why the receipt still
+applies. Recheck the affected scope when code, dependencies, configuration,
+migrations, or execution conditions change. Follow required branch checks.
+Review and promotion can cite the same receipt. Isolated milestone acceptance
+adds the integration, isolation, and rollback evidence the candidate still needs.
+
+Report merged changes, verified scope, and actual deployment status separately.
+Include the count of reused receipts and repeated runs, with the reason for each
+repeat. Report CI duration and token usage when they are available.
+
 ## Configure the controller
 
 Install Invoke-TargetDeployment.ps1 and TargetDeployment.Transaction.ps1 together in a

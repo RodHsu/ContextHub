@@ -116,6 +116,13 @@ public sealed class ProjectWorkItemService(
         if (!request.IncludeArchived) query = query.Where(x => x.ArchivedAt == null);
         if (request.Status.HasValue) query = query.Where(x => x.Status == request.Status.Value);
         if (request.DefinitionState.HasValue) query = query.Where(x => x.DefinitionState == request.DefinitionState.Value);
+        var term = request.Query?.Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(term))
+        {
+            query = query.Where(item => item.Title.ToLower().Contains(term) || item.Description.ToLower().Contains(term) ||
+                item.Tags.Any(tag => tag.ToLower().Contains(term)));
+        }
+
         var items = await query.OrderBy(x => x.Status == ProjectWorkItemStatus.Completed || x.Status == ProjectWorkItemStatus.Cancelled)
             .ThenByDescending(x => x.Priority).ThenBy(x => x.DueAt).ThenByDescending(x => x.UpdatedAt).ThenBy(x => x.Id)
             .Skip(Math.Max(0, request.Offset))
@@ -148,16 +155,40 @@ public sealed class ProjectWorkItemService(
     {
         var actor = actorAccessor.Current;
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryWrite);
+        if (expectedProject is not null)
+        {
+            expectedProject = ProjectContext.Normalize(expectedProject);
+            try { ActorAuthorization.EnsureProjectAllowed(actor, expectedProject, write: true); }
+            catch (UnauthorizedAccessException) { throw new KeyNotFoundException("Work item is unavailable."); }
+        }
+
         // Resolve only authorized scope, never an original-version precondition on behalf of a caller.
-        var project = await ApplyActorScope(dbContext.ProjectWorkItems.AsNoTracking(), actor).Where(row => row.Id == workItemId)
-            .Select(row => row.ProjectId).SingleOrDefaultAsync(cancellationToken) ?? throw new KeyNotFoundException("Work item is unavailable.");
+        var project = await VersionedTargetProjects(dbContext.ProjectWorkItems.AsNoTracking(), actor, workItemId, expectedProject)
+            .SingleOrDefaultAsync(cancellationToken) ?? throw new KeyNotFoundException("Work item is unavailable.");
         ActorAuthorization.EnsureProjectAllowed(actor, project, write: true);
-        if (expectedProject is not null && !ProjectContext.Matches(project, ProjectContext.Normalize(expectedProject)))
-            throw new UnauthorizedAccessException("Work item is unavailable.");
         var command = WorkItemEditContract.Normalize(new(project, workItemId, expectedRevision, requestId ?? string.Empty, operation, patch));
         var service = editing?.Invoke() ?? throw new NotSupportedException("Versioned work item editing is not configured.");
         var receipt = await service.ApplyAsync(command, cancellationToken);
         return receipt.Result with { EditReceipt = WorkItemEditReceiptMetadata.From(receipt) };
+    }
+
+    internal static IQueryable<string> VersionedTargetProjects(IQueryable<ProjectWorkItem> items,
+        ContextHubRequestActor actor, Guid workItemId, string? expectedProject)
+    {
+        var targets = ApplyActorScope(items, actor).Where(item => item.Id == workItemId);
+        if (actor.HasUser && actor.AllowedProjectIds.Count > 0)
+        {
+            var projects = ProjectContext.IdentityKeys(actor.AllowedProjectIds);
+            targets = targets.Where(item => projects.Contains(ProjectContext.IdentityKey(item.ProjectId)) ||
+                ProjectContext.Matches(item.ProjectId, ProjectContext.SharedProjectId) ||
+                ProjectContext.Matches(item.ProjectId, ProjectContext.UserProjectId));
+        }
+        var denied = ProjectContext.IdentityKeys((actor.DeniedReadProjectIds ?? []).Concat(actor.DeniedWriteProjectIds ?? []));
+        if (denied.Length > 0)
+            targets = targets.Where(item => !denied.Contains(ProjectContext.IdentityKey(item.ProjectId)));
+        if (expectedProject is not null)
+            targets = targets.Where(item => ProjectContext.Matches(item.ProjectId, expectedProject));
+        return targets.Select(item => item.ProjectId);
     }
 
     internal static IQueryable<ProjectWorkItem> ApplyActorScope(IQueryable<ProjectWorkItem> query, ContextHubRequestActor actor)

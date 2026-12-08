@@ -509,8 +509,8 @@ public sealed class FileMetadataReadTests
             await read;
 
             renderer.Elements().Should().NotContain(element => element.Tag == "table");
-            renderer.Elements().Single(element => element.Tag == "section").Text.Should()
-                .Contain("role=\"alert\"").And.Contain("目前無法讀取安全發現");
+            renderer.Elements().Should().Contain(element => element.Tag == "p" &&
+                Equals(element.Attribute("role"), "alert") && element.Text.Contains("目前無法讀取安全發現"));
         }
         finally { await renderer.DisposeRendererAsync(); }
     }
@@ -1298,6 +1298,61 @@ public sealed class FileMetadataReadTests
     }
 
     [Fact]
+    public async Task Transient_history_failure_can_retry_the_same_page_without_losing_the_pinned_version()
+    {
+        var file = File();
+        var pin = file with { FileVersionId = Guid.NewGuid(), VersionNumber = 1 };
+        var authentication = new TestFileAuthenticationState();
+        var account = await DashboardExportAccount.RequireAsync(authentication);
+        var historyReads = new List<(int Offset, DashboardExportAccount Account)>();
+        var pinReads = new List<Guid>();
+        var api = Api((method, args) => method switch
+        {
+            nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
+            nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false)),
+            nameof(IContextHubApiClient.GetManagedFileMetadataAsync) => Task.FromResult<ManagedFileInventoryResult?>(file),
+            nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => ReadHistory((int)args[3]!, (DashboardExportAccount)args[4]!),
+            nameof(IContextHubApiClient.GetManagedFileVersionAsync) => ReadPin((Guid)args[2]!),
+            _ => null
+        });
+        using var services = await CreatePageServicesAsync(api, authentication);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Files>();
+        await ClickAsync(file.FileName);
+        var pinButton = renderer.Elements().Single(element =>
+            element.Tag == "button" && element.Text.Contains(pin.FileVersionId.ToString("D"), StringComparison.Ordinal));
+        await renderer.DispatchAsync(pinButton, "onclick", new MouseEventArgs());
+        await ClickAsync("下一頁版本");
+
+        renderer.Elements().Should().Contain(element => element.Text.Contains("（固定版本）", StringComparison.Ordinal));
+        renderer.Elements().Should().Contain(element => element.Text.Contains("版本歷史暫時無法讀取", StringComparison.Ordinal));
+        await ClickAsync("重試版本歷史");
+
+        historyReads.TakeLast(2).Should().Equal((25, account), (25, account));
+        pinReads.Should().Equal(pin.FileVersionId, pin.FileVersionId, pin.FileVersionId);
+        renderer.Elements().Should().Contain(element => element.Tag == "span" && Regex.IsMatch(element.Text, @"本頁起點\s+25"));
+        renderer.Elements().Should().NotContain(element => element.Tag == "button" && element.Text.Trim() == "重試版本歷史");
+
+        Task<ManagedFileMetadataPage?> ReadHistory(int offset, DashboardExportAccount readAccount)
+        {
+            historyReads.Add((offset, readAccount));
+            if (offset == 25 && historyReads.Count(read => read.Offset == 25) == 1)
+                return Task.FromException<ManagedFileMetadataPage?>(new HttpRequestException("Synthetic interruption",
+                    null, HttpStatusCode.ServiceUnavailable));
+            return Task.FromResult<ManagedFileMetadataPage?>(new(offset == 0 ? [pin] : [], 25, offset, offset == 0));
+        }
+
+        Task<ManagedFileInventoryResult?> ReadPin(Guid versionId)
+        {
+            pinReads.Add(versionId);
+            return Task.FromResult<ManagedFileInventoryResult?>(pin);
+        }
+
+        Task ClickAsync(string label) => renderer.DispatchAsync(renderer.Elements().Single(element =>
+            element.Tag == "button" && element.Text.Trim() == label), "onclick", new MouseEventArgs());
+    }
+
+    [Fact]
     public async Task Project_discovery_failure_can_be_retried_on_the_same_files_page()
     {
         var discovered = new ProjectInformationListItem(new(Guid.NewGuid(), "other", "other", "", DateTimeOffset.UnixEpoch), 0);
@@ -1511,24 +1566,46 @@ public sealed class FileMetadataReadTests
         state.Error.Should().NotBeNull();
     }
 
-    [Fact]
-    public async Task Rendered_files_page_should_show_authorized_page_and_history_without_total_or_active_release()
+    [Theory]
+    [InlineData(TenantUserRole.Member)]
+    [InlineData(TenantUserRole.Admin)]
+    public async Task Rendered_files_page_should_show_authorized_page_and_history_without_total_or_active_release(TenantUserRole role)
     {
-        var file = File();
+        var file = File() with { Classification = FileClassification.Quarantined, Lifecycle = FileVersionLifecycle.Quarantined };
+        var releaseReads = 0;
         var api = Api((method, _) => method switch
         {
             nameof(IContextHubApiClient.GetManagedFilePageAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, true)),
             nameof(IContextHubApiClient.GetManagedFileMetadataAsync) => Task.FromResult<ManagedFileInventoryResult?>(file),
             nameof(IContextHubApiClient.GetManagedFileVersionsAsync) => Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false)),
             nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([]),
+            nameof(IContextHubApiClient.GetStepUpRequirementAsync) => ReadReleaseRequirementAsync(),
             _ => null
         });
-        var html = WebUtility.HtmlDecode(await RenderAsync(api));
+        var html = WebUtility.HtmlDecode(await RenderAsync(api, new TestFileAuthenticationState { Role = role }));
         html.Should().Contain("本頁可見檔案").And.Contain("本頁搜尋符合 1 筆");
         html.Should().Contain("版本 metadata（唯讀）").And.Contain(file.FileVersionId.ToString());
         html.Should().Contain("aria-label=\"版本歷史分頁\"");
-        html.Should().MatchRegex(@"<button[^>]*disabled[^>]*>\s*要求解除 quarantine");
+        html.Should().Contain("id=\"managed-file-upload\"");
+        if (role == TenantUserRole.Member)
+        {
+            html.Should().NotContain("要求解除 quarantine").And.NotContain("file-security-findings-title")
+                .And.NotContain("id=\"quarantine-review\"");
+            releaseReads.Should().Be(0);
+        }
+        else
+        {
+            html.Should().MatchRegex(@"<button[^>]*disabled[^>]*>\s*要求解除 quarantine")
+                .And.Contain("file-security-findings-title").And.Contain("id=\"quarantine-review\"");
+            releaseReads.Should().Be(1);
+        }
         html.Should().NotContain("pre-signed").And.NotContain("s3://");
+
+        Task<StepUpAuthorizationResult?> ReadReleaseRequirementAsync()
+        {
+            releaseReads++;
+            return Task.FromResult<StepUpAuthorizationResult?>(null);
+        }
     }
 
     [Theory]
@@ -1984,9 +2061,12 @@ public sealed class FileMetadataReadTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task File_audit_rejects_malformed_rows_and_recovers_with_a_valid_empty_page(bool duplicateId)
+    [InlineData("null-entry", "稽核資料不可用", false)]
+    [InlineData("duplicate", "稽核資料不可用", false)]
+    [InlineData("unavailable", "稽核暫時無法讀取", true)]
+    [InlineData("forbidden", "需要既有稽核讀取資格", false)]
+    public async Task File_audit_retries_the_failed_page_only_after_a_transient_failure(
+        string failure, string expectedError, bool retrySamePage)
     {
         var file = File();
         var authentication = new TestFileAuthenticationState();
@@ -1995,9 +2075,6 @@ public sealed class FileMetadataReadTests
         var firstPage = Enumerable.Range(0, pageSize).Select(index =>
             new ManagedFileAuditEntry(Guid.NewGuid(), FileOperation.Download, DateTimeOffset.UnixEpoch.AddSeconds(-index))).ToArray();
         var entry = firstPage[0];
-        IReadOnlyList<ManagedFileAuditEntry> malformed = duplicateId
-            ? [entry, entry with { CreatedAt = entry.CreatedAt.AddSeconds(-1) }]
-            : [entry, null!];
         var offsets = new List<int>();
         var api = DisclosureApi(file, (method, args) =>
         {
@@ -2006,10 +2083,22 @@ public sealed class FileMetadataReadTests
             args[5].Should().Be(account);
             var offset = (int)args[4]!;
             offsets.Add(offset);
+            if (offsets.Count == 2)
+            {
+                if (failure == "unavailable")
+                    throw new HttpRequestException("Synthetic unavailable response.", null, HttpStatusCode.ServiceUnavailable);
+                if (failure == "forbidden")
+                    throw new HttpRequestException("Synthetic forbidden response.", null, HttpStatusCode.Forbidden);
+
+                IReadOnlyList<ManagedFileAuditEntry> malformed = failure == "duplicate"
+                    ? [entry, entry with { CreatedAt = entry.CreatedAt.AddSeconds(-1) }]
+                    : [entry, null!];
+                return Task.FromResult<ManagedFileAuditPage?>(new(file.FileId, file.FileVersionId, malformed, pageSize, offset, false));
+            }
+
             return Task.FromResult<ManagedFileAuditPage?>(offsets.Count switch
             {
                 1 => new(file.FileId, file.FileVersionId, firstPage, pageSize, offset, true),
-                2 => new(file.FileId, file.FileVersionId, malformed, pageSize, offset, false),
                 _ => new(file.FileId, file.FileVersionId, [], pageSize, offset, false)
             });
         });
@@ -2024,13 +2113,13 @@ public sealed class FileMetadataReadTests
             renderer.Elements().Should().Contain(element => element.Tag == "p" && Regex.IsMatch(element.Text, @"Download\s+· 操作者：已遮罩 · 用途：已遮罩"));
 
             await Click("下一頁稽核");
-            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "alert") && element.Text == "稽核資料不可用；不代表沒有稽核紀錄。");
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "alert") && element.Text.Contains(expectedError));
             renderer.Elements().Should().NotContain(element => element.Tag == "p" && element.Text.Contains("本頁可顯示成功事件"));
 
             await Click("讀取已遮罩稽核");
-            renderer.Elements().Should().NotContain(element => Equals(element.Attribute("role"), "alert") && element.Text.Contains("稽核資料不可用"));
+            renderer.Elements().Should().NotContain(element => Equals(element.Attribute("role"), "alert") && element.Text.Contains(expectedError));
             renderer.Elements().Should().Contain(element => element.Tag == "p" && Regex.IsMatch(element.Text, @"本頁可顯示成功事件\s+0\s+筆"));
-            offsets.Should().Equal(0, pageSize, 0);
+            offsets.Should().Equal(0, pageSize, retrySamePage ? pageSize : 0);
         }
         finally { await renderer.DisposeRendererAsync(); }
 
@@ -2119,8 +2208,12 @@ public sealed class FileMetadataReadTests
             element.Text == "查核下載授權並讀取"), "onclick", new MouseEventArgs());
     }
 
-    [Fact]
-    public async Task File_tags_render_on_demand_and_distinguish_unavailable_from_a_valid_empty_page()
+    [Theory]
+    [InlineData(null, "目前無法取得檔案標籤", false)]
+    [InlineData(HttpStatusCode.TooManyRequests, "檔案標籤暫時無法讀取", true)]
+    [InlineData(HttpStatusCode.Forbidden, "標籤讀取未完成", false)]
+    public async Task File_tags_render_on_demand_and_retry_only_the_failed_transient_page(
+        HttpStatusCode? status, string expectedError, bool retrySamePage)
     {
         var row = File();
         var tag = new ManagedFileCanonicalTag(Guid.NewGuid(), Guid.NewGuid(), "Visible fixture label", 3);
@@ -2135,8 +2228,14 @@ public sealed class FileMetadataReadTests
             args[4].Should().Be(account);
             var offset = (int)args[3]!;
             offsets.Add(offset);
-            if (offset > 0) return Task.FromResult<ManagedFileCanonicalTagPage?>(null);
-            return Task.FromResult<ManagedFileCanonicalTagPage?>(new(row.FileId, "P", 0, offsets.Count == 1, offsets.Count == 1 ? fullPage : []));
+            if (offsets.Count == 2)
+            {
+                if (status is not null)
+                    throw new HttpRequestException("Synthetic tag read failure.", null, status);
+                return Task.FromResult<ManagedFileCanonicalTagPage?>(null);
+            }
+
+            return Task.FromResult<ManagedFileCanonicalTagPage?>(new(row.FileId, "P", offset, offsets.Count == 1, offsets.Count == 1 ? fullPage : []));
         });
         using var services = await CreatePageServicesAsync(api, authentication);
         var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
@@ -2148,15 +2247,40 @@ public sealed class FileMetadataReadTests
             renderer.Elements().Should().Contain(element => element.Tag == "li" && element.Text == tag.Name);
             await Click("下一頁標籤");
             renderer.Elements().Should().NotContain(element => element.Tag == "li" && element.Text == tag.Name);
-            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains("目前無法取得檔案標籤"));
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains(expectedError));
             await Click("讀取標籤");
             renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains("本頁沒有標籤"));
-            offsets.Should().Equal(0, 25, 0);
+            offsets.Should().Equal(0, 25, retrySamePage ? 25 : 0);
         }
         finally { await renderer.DisposeRendererAsync(); }
 
         Task Click(string text) => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text),
             "onclick", new MouseEventArgs());
+    }
+
+    [Fact]
+    public async Task File_tags_explicit_first_page_refresh_discards_pending_retry()
+    {
+        var file = File();
+        var authentication = new TestFileAuthenticationState();
+        var offsets = new List<int>();
+        var api = DisclosureApi(file, (_, args) =>
+        {
+            var offset = (int)args[3]!;
+            offsets.Add(offset);
+            return offsets.Count == 1
+                ? Task.FromException<ManagedFileCanonicalTagPage?>(new HttpRequestException("Synthetic unavailable response.", null, HttpStatusCode.ServiceUnavailable))
+                : Task.FromResult<ManagedFileCanonicalTagPage?>(new(file.FileId, "p", offset, false, []));
+        });
+        using var state = new FileMetadataReadState(api);
+        await state.LoadAsync("p");
+        await state.ReadCanonicalTagsAsync(authentication, offset: 25);
+        state.CanonicalTagsError.Should().Contain("重試同一頁");
+
+        await state.ReadCanonicalTagsAsync(authentication, offset: 0);
+        await state.ReadCanonicalTagsAsync(authentication);
+        offsets.Should().Equal(25, 0, 0);
+        state.CanonicalTags!.Offset.Should().Be(0);
     }
 
     [Theory]
@@ -2201,8 +2325,12 @@ public sealed class FileMetadataReadTests
         state.CanonicalTagsError.Should().BeNull();
     }
 
-    [Fact]
-    public async Task File_parent_panel_requests_authorized_pages_and_distinguishes_unavailable_from_empty()
+    [Theory]
+    [InlineData(null, "目前無法取得檔案沿革", false)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "檔案沿革暫時無法讀取", true)]
+    [InlineData(HttpStatusCode.Forbidden, "檔案沿革讀取未完成", false)]
+    public async Task File_parent_panel_retries_only_the_failed_transient_page(
+        HttpStatusCode? status, string expectedError, bool retrySamePage)
     {
         var row = File();
         var parentIds = Enumerable.Range(0, 25).Select(_ => Guid.NewGuid()).ToArray();
@@ -2216,11 +2344,14 @@ public sealed class FileMetadataReadTests
             args[4].Should().Be(account);
             var offset = (int)args[3]!;
             offsets.Add(offset);
+            if (offsets.Count == 2 && status is not null)
+                throw new HttpRequestException("Synthetic lineage response.", null, status);
+
             return Task.FromResult<ManagedFileParentPage?>(offsets.Count switch
             {
-                1 => new(row.FileId, "P", 25, 0, true, parentIds),
-                2 => new(row.FileId, "other", 25, 25, false, [Guid.NewGuid()]),
-                _ => new(row.FileId, "P", 25, 0, false, [])
+                1 => new(row.FileId, "P", 25, offset, true, parentIds),
+                2 => new(row.FileId, "other", 25, offset, false, [Guid.NewGuid()]),
+                _ => new(row.FileId, "P", 25, offset, false, [])
             });
         });
         using var services = await CreatePageServicesAsync(api, authentication);
@@ -2233,15 +2364,50 @@ public sealed class FileMetadataReadTests
             renderer.Elements().Should().Contain(element => element.Tag == "code" && element.Text == parentIds[0].ToString("D"));
             await Click("下一頁沿革");
             renderer.Elements().Should().NotContain(element => element.Tag == "code" && element.Text == parentIds[0].ToString("D"));
-            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains("目前無法取得檔案沿革"));
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains(expectedError));
             await Click("讀取沿革");
             renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "status") && element.Text.Contains("本頁沒有可讀取的來源檔案"));
-            offsets.Should().Equal(0, 25, 0);
+            offsets.Should().Equal(0, 25, retrySamePage ? 25 : 0);
         }
         finally { await renderer.DisposeRendererAsync(); }
 
         Task Click(string text) => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text),
             "onclick", new MouseEventArgs());
+    }
+
+    [Theory]
+    [InlineData("account")]
+    [InlineData("selection")]
+    public async Task File_parent_retry_never_reuses_an_offset_after_its_scope_changes(string change)
+    {
+        var file = File();
+        var authentication = new TestFileAuthenticationState();
+        var offsets = new List<int>();
+        var accounts = new List<DashboardExportAccount>();
+        var api = DisclosureApi(file, (_, args) =>
+        {
+            var offset = (int)args[3]!;
+            offsets.Add(offset);
+            accounts.Add((DashboardExportAccount)args[4]!);
+            return offsets.Count == 1
+                ? Task.FromException<ManagedFileParentPage?>(new HttpRequestException("Synthetic backlog.", null, HttpStatusCode.TooManyRequests))
+                : Task.FromResult<ManagedFileParentPage?>(new(file.FileId, "p", 25, offset, false, []));
+        });
+        using var state = new FileMetadataReadState(api);
+        await state.LoadAsync("p");
+        await state.ReadParentsAsync(authentication, 25);
+        state.ParentsError.Should().Contain("重試同一頁");
+
+        if (change == "account")
+            authentication.UserId = Guid.NewGuid();
+        else
+            await state.SelectAsync(state.Selected!);
+
+        await state.ReadParentsAsync(authentication);
+        offsets.Should().Equal(25, 0);
+        accounts.Distinct().Should().HaveCount(change == "account" ? 2 : 1);
+        state.Parents!.Offset.Should().Be(0);
+        state.ParentsError.Should().BeNull();
     }
 
     [Theory]
@@ -2340,9 +2506,9 @@ public sealed class FileMetadataReadTests
         }
     }
 
-    private static async Task<string> RenderAsync(IContextHubApiClient api)
+    private static async Task<string> RenderAsync(IContextHubApiClient api, AuthenticationStateProvider? authentication = null)
     {
-        using var services = await CreatePageServicesAsync(api);
+        using var services = await CreatePageServicesAsync(api, authentication);
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         return await renderer.Dispatcher.InvokeAsync(async () =>
         {
@@ -2384,6 +2550,7 @@ public sealed class FileMetadataReadTests
     private sealed class TestFileAuthenticationState : AuthenticationStateProvider
     {
         private readonly Guid _tenantId = Guid.NewGuid();
+        public TenantUserRole Role { get; init; } = TenantUserRole.Admin;
         public Guid UserId { get; set; } = Guid.NewGuid();
         public Guid SessionId { get; set; } = Guid.NewGuid();
         public int Reads { get; private set; }
@@ -2399,7 +2566,12 @@ public sealed class FileMetadataReadTests
         {
             Reads++;
             return Task.FromResult(new AuthenticationState(
-                new ClaimsPrincipal(new ClaimsIdentity([new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", UserId.ToString("D")), new(DashboardExportAccount.SessionIdClaim, SessionId.ToString("D"))], "Test"))));
+                new ClaimsPrincipal(new ClaimsIdentity([
+                    new(ClaimTypes.Role, Role.ToString()),
+                    new("contexthub:tenant_id", _tenantId.ToString("D")),
+                    new("contexthub:user_id", UserId.ToString("D")),
+                    new(DashboardExportAccount.SessionIdClaim, SessionId.ToString("D"))
+                ], "Test"))));
         }
     }
 

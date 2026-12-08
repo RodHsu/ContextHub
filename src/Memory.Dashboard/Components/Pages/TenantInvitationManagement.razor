@@ -1,0 +1,214 @@
+@page "/security/invitations"
+@attribute [Authorize]
+@attribute [ExcludeFromInteractiveRouting]
+@inject TenantMemberInvitationService Invitations
+@inject IClock Clock
+
+<PageTitle>ContextHub | 成員邀請</PageTitle>
+
+<PageViewport Title="成員邀請" Subtitle="在目前租戶建立、查看及撤銷成員邀請。">
+    <ChildContent>
+        <a href="/security">返回安全管理</a>
+        @if (_error is not null)
+        {
+            <p role="alert">@_error</p>
+        }
+        @if (_account is not null)
+        {
+            <section class="settings-panel" aria-labelledby="issue-tenant-invitation">
+                <h2 id="issue-tenant-invitation">發放成員邀請</h2>
+                <p>有效期 24 小時。請手動將代碼與租戶識別碼交給受邀人。</p>
+                <EditForm Model="Issue" FormName="@IssueForm" OnValidSubmit="IssueAsync" method="post">
+                    <div class="settings-form-grid">
+                        <label for="invite-username">
+                            <span>帳號</span>
+                            <InputText id="invite-username" @bind-Value="Issue!.Username" maxlength="128" required />
+                        </label>
+                        <label for="invite-display-name">
+                            <span>顯示名稱</span>
+                            <InputText id="invite-display-name" @bind-Value="Issue!.DisplayName" maxlength="160" required />
+                        </label>
+                    </div>
+                    <button type="submit" class="primary-button">建立邀請</button>
+                </EditForm>
+
+                @if (_issued is { } issued)
+                {
+                    <dl>
+                        <dt>租戶識別碼</dt>
+                        <dd>@issued.TenantSlug</dd>
+                        <dt>帳號</dt>
+                        <dd>@issued.Invitation.Username</dd>
+                        <dt>一次性代碼</dt>
+                        <dd><code>@issued.Code</code></dd>
+                    </dl>
+                    <p role="status">邀請已建立。代碼只在這次顯示。</p>
+                }
+            </section>
+
+            <section class="settings-panel" aria-labelledby="tenant-invitation-history">
+                <h2 id="tenant-invitation-history">邀請清單</h2>
+                @if (_revoked)
+                {
+                    <p role="status">已撤銷邀請。</p>
+                }
+                @if (_items.Count == 0)
+                {
+                    <p>這一頁沒有邀請。</p>
+                }
+                else
+                {
+                    <ul>
+                        @foreach (var invitation in _items)
+                        {
+                            <li>
+                                @invitation.Username · @Status(invitation)
+                                <time datetime="@invitation.ExpiresAt.ToString("O")">@invitation.ExpiresAt.ToString("yyyy-MM-dd HH:mm 'UTC'") 到期</time>
+                            </li>
+                        }
+                    </ul>
+                    @if (_items.Any(IsPending))
+                    {
+                        <EditForm Model="Revoke" FormName="@RevokeForm" OnValidSubmit="RevokeAsync" method="post">
+                            <label for="invite-revoke">
+                                <span>要撤銷的邀請</span>
+                                <InputSelect id="invite-revoke" @bind-Value="Revoke!.InvitationId" required>
+                                    <option value="">請選擇邀請</option>
+                                    @foreach (var invitation in _items.Where(IsPending))
+                                    {
+                                        <option value="@invitation.Id">@invitation.Username</option>
+                                    }
+                                </InputSelect>
+                            </label>
+                            <button type="submit" class="ghost-button">撤銷邀請</button>
+                        </EditForm>
+                    }
+                }
+                @if (CurrentPage > 1)
+                {
+                    <a href="@PageLink(CurrentPage - 1)">上一頁</a>
+                }
+                @if (_hasNext)
+                {
+                    <a href="@PageLink(CurrentPage + 1)">下一頁</a>
+                }
+            </section>
+        }
+    </ChildContent>
+</PageViewport>
+
+@code {
+    private const string IssueForm = "issue-tenant-invitation";
+    private const string RevokeForm = "revoke-tenant-invitation";
+
+    [CascadingParameter] private HttpContext? RequestContext { get; set; }
+    [SupplyParameterFromForm(FormName = IssueForm)] private IssueFields? Issue { get; set; }
+    [SupplyParameterFromForm(FormName = RevokeForm)] private RevokeFields? Revoke { get; set; }
+    [SupplyParameterFromQuery] public int Page { get; set; }
+
+    private DashboardExportAccount? _account;
+    private IssuedTenantMemberInvitation? _issued;
+    private IReadOnlyList<TenantMemberInvitationSummary> _items = [];
+    private string? _error;
+    private bool _hasNext;
+    private bool _revoked;
+    private int CurrentPage => Math.Clamp(Page, 1, int.MaxValue / TenantMemberInvitationService.PageSize);
+
+    protected override async Task OnInitializedAsync()
+    {
+        Issue ??= new();
+        Revoke ??= new();
+        try
+        {
+            var account = DashboardExportAccount.Require(RequestContext?.User);
+            if (account.SessionId is null)
+                throw new UnauthorizedAccessException();
+
+            await ReloadAsync(account);
+            _account = account;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            _error = "無法管理租戶邀請。請確認登入身分與租戶管理權限。";
+        }
+    }
+
+    private async Task IssueAsync()
+    {
+        if (_account is not { } account || Issue is not { } issue)
+            return;
+
+        try
+        {
+            _issued = await Invitations.IssueAsync(account.TenantId, account.UserId, issue.Username, issue.DisplayName,
+                RequestContext!.RequestAborted);
+            if (_issued is null)
+                _error = "此帳號已有成員或尚未到期的可用邀請。";
+            else
+                await ReloadAsync(account);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            ClearManagement();
+        }
+        catch (InvalidOperationException)
+        {
+            _error = "無法建立邀請，請核對帳號與顯示名稱。";
+        }
+    }
+
+    private async Task RevokeAsync()
+    {
+        if (_account is not { } account || !Guid.TryParse(Revoke?.InvitationId, out var id))
+            return;
+
+        try
+        {
+            _revoked = await Invitations.RevokeAsync(account.TenantId, account.UserId, id, RequestContext!.RequestAborted);
+            if (_revoked)
+                await ReloadAsync(account);
+            else
+                _error = "這筆邀請目前無法撤銷。";
+        }
+        catch (UnauthorizedAccessException)
+        {
+            ClearManagement();
+        }
+    }
+
+    private async Task ReloadAsync(DashboardExportAccount account)
+    {
+        var offset = (CurrentPage - 1) * TenantMemberInvitationService.PageSize;
+        var items = await Invitations.ListAsync(account.TenantId, account.UserId, offset, RequestContext!.RequestAborted);
+        _hasNext = items.Count > TenantMemberInvitationService.PageSize && CurrentPage < int.MaxValue / TenantMemberInvitationService.PageSize;
+        _items = items.Take(TenantMemberInvitationService.PageSize).ToArray();
+    }
+
+    private void ClearManagement()
+    {
+        _account = null;
+        _issued = null;
+        _error = "無法管理租戶邀請。請確認登入身分與租戶管理權限。";
+    }
+
+    private bool IsPending(TenantMemberInvitationSummary invitation)
+        => invitation.RevokedAt is null && invitation.RedeemedAt is null && invitation.ExpiresAt > Clock.UtcNow;
+
+    private string Status(TenantMemberInvitationSummary invitation)
+        => invitation.RevokedAt is not null ? "已撤銷"
+            : invitation.RedeemedAt is not null ? "已領取"
+            : invitation.ExpiresAt <= Clock.UtcNow ? "已到期" : "待領取";
+
+    private static string PageLink(int page) => $"{DashboardTenantInvitationRoutes.Manage}?page={page}";
+
+    public sealed class IssueFields
+    {
+        public string Username { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+    }
+
+    public sealed class RevokeFields
+    {
+        public string? InvitationId { get; set; }
+    }
+}

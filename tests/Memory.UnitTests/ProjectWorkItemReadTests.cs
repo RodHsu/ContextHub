@@ -4,6 +4,7 @@ using System.Reflection;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Domain;
+using Memory.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
 
@@ -64,31 +65,116 @@ public sealed class ProjectWorkItemReadTests
         editing.Command.Should().BeNull(); item.Revision.Should().Be(900);
     }
 
-    [Fact]
-    public async Task Typed_writer_resolves_only_authorized_project_and_preserves_the_callers_stale_revision()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Typed_writer_resolves_the_canonical_project_with_original_revision_and_receipt_identity(bool serviceActor)
     {
-        var item = Item(); item.Revision = 900;
-        var editing = new Editing(); var service = EditingService(Actor() with { Scopes = [SecurityScopes.MemoryWrite] }, editing, item);
+        var item = Item(owner: serviceActor ? Guid.NewGuid() : null);
+        item.ProjectId = "contexthub";
+        item.Revision = 900;
+        var editing = new Editing();
+        var service = EditingService(Actor(serviceActor) with { Scopes = [SecurityScopes.MemoryWrite] }, editing, item);
         var result = await service.UpdateAsync(new(item.Id, ExpectedRevision: 7, RequestId: "original-key",
             Edit: new(DueAt: new(EditDueAtMode.Clear))), default);
-        editing.Command!.ExpectedRevision.Should().Be(7); editing.Command.ProjectId.Should().Be("ContextHub");
-        editing.Command.RequestId.Should().Be("original-key"); editing.Command.Patch.DueAt!.Mode.Should().Be(EditDueAtMode.Clear);
-        result.EditReceipt!.RequestHash.Should().Be(WorkItemEditContract.Hash(editing.Command));
+        editing.Command!.ExpectedRevision.Should().Be(7);
+        editing.Command.ProjectId.Should().Be(item.ProjectId);
+        editing.Command.RequestId.Should().Be("original-key");
+        editing.Command.Patch.DueAt!.Mode.Should().Be(EditDueAtMode.Clear);
+        result.EditReceipt!.RequestId.Should().Be("original-key");
+        result.EditReceipt.RequestHash.Should().Be(WorkItemEditContract.Hash(editing.Command));
         // The fake only observes adapter dispatch. It does not accept a stale write or simulate persistence.
     }
 
     [Theory]
     [InlineData("owner")]
+    [InlineData("admin-owner")]
     [InlineData("tenant")]
+    [InlineData("service-tenant")]
     [InlineData("project")]
-    public async Task Unauthorized_target_never_reaches_the_versioned_editor(string boundary)
+    [InlineData("service-project")]
+    [InlineData("missing")]
+    public async Task Unavailable_target_never_reaches_the_versioned_editor(string boundary)
     {
-        var item = boundary == "owner" ? Item(Guid.NewGuid()) : boundary == "tenant" ? Item(tenant: Guid.NewGuid()) : Item();
-        if (boundary == "project") item.ProjectId = "Other";
-        var editing = new Editing(); var service = EditingService(Actor() with { Scopes = [SecurityScopes.MemoryWrite] }, editing, item);
-        var error = await Record.ExceptionAsync(() => service.UpdateAsync(new(item.Id, ExpectedRevision: 1, RequestId: "key"), default));
-        error.Should().BeAssignableTo<Exception>();
-        (error is KeyNotFoundException or UnauthorizedAccessException).Should().BeTrue();
+        var item = boundary switch
+        {
+            "owner" or "admin-owner" => Item(owner: Guid.NewGuid()),
+            "tenant" or "service-tenant" => Item(tenant: Guid.NewGuid()),
+            _ => Item()
+        };
+        if (boundary is "project" or "service-project") item.ProjectId = "Other";
+        var editing = new Editing();
+        var actor = Actor(service: boundary is "service-project" or "service-tenant") with
+        {
+            Role = boundary == "admin-owner" ? TenantUserRole.Admin : TenantUserRole.Member,
+            Scopes = [SecurityScopes.MemoryWrite]
+        };
+        var service = EditingService(actor, editing, boundary == "missing" ? [] : [item]);
+        await FluentActions.Awaiting(() => service.UpdateAsync(new(item.Id, ExpectedRevision: 1, RequestId: "key"), default))
+            .Should().ThrowAsync<KeyNotFoundException>().WithMessage("Work item is unavailable.");
+        editing.Command.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("Other", false)]
+    [InlineData("AnotherAllowed", false)]
+    [InlineData(" contexthub ", true)]
+    public async Task Explicit_governance_project_must_be_authorized_and_match_the_target(string project, bool allowed)
+    {
+        var item = Item();
+        var editing = new Editing();
+        var actor = Actor() with
+        {
+            Role = TenantUserRole.Owner,
+            AllowedProjectIds = ["ContextHub", "AnotherAllowed"],
+            Scopes = [SecurityScopes.MemoryWrite, SecurityScopes.GovernanceTrackerManage]
+        };
+        var service = EditingService(actor, editing, item);
+        var request = new ProjectWorkItemGovernanceExclusionRequest(item.Id, project, "run", "synthetic reason",
+            ExpectedRevision: 1, RequestId: "governance-key");
+        if (allowed)
+        {
+            await service.SetGovernanceExclusionAsync(request, default);
+            editing.Command!.ProjectId.Should().Be(item.ProjectId);
+            editing.Command.Operation.Should().Be(WorkItemEditOperation.GovernanceExclusion);
+        }
+        else
+        {
+            await FluentActions.Awaiting(() => service.SetGovernanceExclusionAsync(request, default))
+                .Should().ThrowAsync<KeyNotFoundException>().WithMessage("Work item is unavailable.");
+            editing.Command.Should().BeNull();
+        }
+    }
+
+    [Fact]
+    public void Versioned_target_query_uses_the_existing_project_identity_functions_in_postgresql_sql()
+    {
+        using var db = new MemoryDbContext(new DbContextOptionsBuilder<MemoryDbContext>()
+            .UseNpgsql("Host=localhost;Database=unused;Username=unused;Password=unused").Options);
+        var query = ProjectWorkItemService.VersionedTargetProjects(db.ProjectWorkItems.AsNoTracking(), Actor(), Guid.NewGuid(), "contexthub");
+
+        query.ToQueryString().Should().Contain("project_identity_key").And.Contain("project_identity_equals")
+            .And.Contain("tenant_id").And.Contain("owner_user_id");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_service_actor_without_a_resolved_tenant_user_cannot_access_the_work_item_store(bool missingTenant)
+    {
+        var context = DispatchProxy.Create<IApplicationDbContext, ReadContext>();
+        var editing = new Editing();
+        var actor = Actor(service: true) with
+        {
+            TenantId = missingTenant ? null : Tenant,
+            UserId = missingTenant ? Owner : null,
+            Scopes = [SecurityScopes.MemoryWrite]
+        };
+        var service = new ProjectWorkItemService(context, new RequestActorAccessor { Current = actor }, new Clock(), () => editing);
+
+        await FluentActions.Awaiting(() => service.UpdateAsync(new(Guid.NewGuid(), ExpectedRevision: 1, RequestId: "synthetic"), default))
+            .Should().ThrowAsync<UnauthorizedAccessException>();
+        ((ReadContext)context).WorkItemReads.Should().Be(0);
         editing.Command.Should().BeNull();
     }
 
@@ -238,8 +324,15 @@ public sealed class ProjectWorkItemReadTests
     public class ReadContext : DispatchProxy
     {
         public DbSet<ProjectWorkItem> Items { get; set; } = null!;
+        public int WorkItemReads { get; private set; }
         protected override object? Invoke(MethodInfo? method, object?[]? args)
-            => method!.Name == "get_ProjectWorkItems" ? Items : throw new InvalidOperationException("Read path must not save or access unrelated sets.");
+        {
+            if (method?.Name != "get_ProjectWorkItems")
+                throw new InvalidOperationException("Read path must not save or access unrelated sets.");
+
+            WorkItemReads++;
+            return Items;
+        }
     }
     private sealed class ReadSet<T>(IEnumerable<T> items) : DbSet<T>, IQueryable<T> where T : class
     {

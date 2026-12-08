@@ -139,7 +139,7 @@ internal sealed class ChatGptGatewayActorMiddleware(RequestDelegate next)
             };
 
         var previous = actorAccessor.Current;
-        actorAccessor.Current = new ContextHubRequestActor(
+        var actor = new ContextHubRequestActor(
             contextHubUser.TenantId,
             contextHubUser.Id,
             contextHubUser.Username,
@@ -148,6 +148,7 @@ internal sealed class ChatGptGatewayActorMiddleware(RequestDelegate next)
             [],
             IsAuthenticated: true,
             IsServiceActor: false);
+        actorAccessor.Current = await ActorAuthorization.BindMemberProjectGrantsAsync(actor, dbContext, context.RequestAborted);
         try
         {
             await next(context);

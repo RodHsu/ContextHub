@@ -3,6 +3,7 @@ using Memory.Application;
 using Memory.Dashboard.Services;
 using Memory.Domain;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
 
 namespace Memory.Dashboard.Components.Shared;
 
@@ -12,6 +13,7 @@ public partial class WorkItemEditorPanel
     [Parameter] public Guid WorkItemId { get; set; }
     [Parameter] public string IdentityKey { get; set; } = string.Empty;
     [Parameter] public EventCallback<ProjectWorkItemResult> Committed { get; set; }
+    [CascadingParameter] private Task<AuthenticationState>? EditingAuthenticationState { get; set; }
     [Inject] private WorkItemEditRecoveryJournal RecoveryJournal { get; set; } = null!;
     [Inject] private IWorkItemEditBrowserRecoveryStore BrowserRecovery { get; set; } = null!;
 
@@ -20,6 +22,7 @@ public partial class WorkItemEditorPanel
     private bool _disposed, _priorityValid = true, _dueValid = true;
     private string _boundProject = string.Empty, _boundIdentity = string.Empty, _priorityInput = string.Empty, _dueInput = string.Empty;
     private Guid _boundId;
+    private DashboardExportAccount? _boundAccount;
     private Guid? _lastNotifiedReceipt;
     private ChecklistDraft? _checklistDraft;
     private long _generation;
@@ -57,9 +60,21 @@ public partial class WorkItemEditorPanel
     {
         if (_disposed) return;
         var project = ProjectId?.Trim() ?? string.Empty; var identity = IdentityKey?.Trim() ?? string.Empty;
-        if (_boundId == WorkItemId && _boundIdentity == identity && ProjectContext.Matches(_boundProject, project)) return;
+        DashboardExportAccount? account = null;
+        if (identity.StartsWith("tenant:", StringComparison.Ordinal))
+        {
+            if (EditingAuthenticationState?.IsCompletedSuccessfully == true &&
+                WorkItemEditorIdentity.SubjectKey(EditingAuthenticationState.Result.User) == identity)
+            {
+                account = DashboardExportAccount.Require(EditingAuthenticationState.Result.User);
+            }
+            else identity = string.Empty;
+        }
+        if (_boundId == WorkItemId && _boundIdentity == identity && _boundAccount == account &&
+            ProjectContext.Matches(_boundProject, project)) return;
         _generation++; _boundProject = project; _boundId = WorkItemId; _boundIdentity = identity; _lastNotifiedReceipt = null;
-        ResetValidation(); _checklistDraft = null; State.Bind(project, WorkItemId, identity);
+        _boundAccount = account;
+        ResetValidation(); _checklistDraft = null; State.Bind(project, WorkItemId, identity, account);
         if (ValidSelection) await State.LoadAsync();
     }
 

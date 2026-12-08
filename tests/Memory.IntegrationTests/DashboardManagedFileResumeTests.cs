@@ -68,7 +68,20 @@ public sealed class DashboardManagedFileResumeTests(ContainerTestEnvironment env
                 CreatedAt = now,
                 UpdatedAt = now
             };
-            db.TenantUsers.Add(owner);
+            var otherPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+            var other = new TenantUser
+            {
+                TenantId = serviceUser.TenantId,
+                Username = $"{projectId}-other",
+                DisplayName = "Synthetic ungranted tenant administrator",
+                Email = $"{projectId}-other@example.test",
+                PasswordHash = new PasswordHasher<object>().HashPassword(new object(), otherPassword),
+                Role = TenantUserRole.Admin,
+                Status = TenantUserStatus.Active,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.TenantUsers.AddRange(owner, other);
             await db.SaveChangesAsync(ct);
 
             await using var dashboardFactory = new WebApplicationFactory<dashboard::Program>().WithWebHostBuilder(builder =>
@@ -86,18 +99,15 @@ public sealed class DashboardManagedFileResumeTests(ContainerTestEnvironment env
                 AllowAutoRedirect = false
             });
 
-            var loginToken = await ReadFormTokenAsync(browser, "/login", ct);
-            using var loginForm = new FormUrlEncodedContent(new Dictionary<string, string>
+            using var otherBrowser = dashboardFactory.CreateClient(new WebApplicationFactoryClientOptions
             {
-                ["__RequestVerificationToken"] = loginToken,
-                ["Username"] = owner.Username,
-                ["Password"] = password,
-                ["ReturnUrl"] = "/files"
+                BaseAddress = new Uri("https://dashboard.test"),
+                AllowAutoRedirect = false
             });
-            using var login = await browser.PostAsync("/account/login", loginForm, ct);
-            login.StatusCode.Should().Be(HttpStatusCode.Redirect);
-            login.Headers.Location!.OriginalString.Should().Be("/files");
-            var token = await ReadFormTokenAsync(browser, "/files", ct);
+            var tenantSlug = await db.Tenants.AsNoTracking().Where(tenant => tenant.Id == owner.TenantId)
+                .Select(tenant => tenant.Slug).SingleAsync(ct);
+            var token = await SignInAsync(browser, owner.Username, password, tenantSlug, ct);
+            var otherToken = await SignInAsync(otherBrowser, other.Username, otherPassword, tenantSlug, ct);
 
             var bytes = Enumerable.Range(0, chunkBytes + 17).Select(index => (byte)(index % 251)).ToArray();
             var sha256 = Digest(bytes);
@@ -181,25 +191,121 @@ public sealed class DashboardManagedFileResumeTests(ContainerTestEnvironment env
             (await db.FileAccessEvents.AsNoTracking().CountAsync(item => item.FileAssetId == asset.Id &&
                 item.FileVersionId == version.Id && item.ReasonCode.StartsWith("Created:dashboard-file-upload-register-"), ct)).Should().Be(1);
 
-            using var downloadForm = new FormUrlEncodedContent(new Dictionary<string, string>
+            const string latestPurpose = "synthetic latest file verification";
+            var latestBytes = "synthetic second version, distinct from the historical bytes"u8.ToArray();
+            var latestDigest = Digest(latestBytes);
+            using var append = CreateUploadRequest(HttpMethod.Post, "/files/uploads/admit", token);
+            append.Content = JsonContent.Create(new
             {
-                ["__RequestVerificationToken"] = token,
-                ["ProjectId"] = projectId,
-                ["Purpose"] = purpose
+                projectId,
+                fileName,
+                contentType = "application/octet-stream",
+                purpose = latestPurpose,
+                plaintextSha256 = latestDigest,
+                plaintextLength = latestBytes.Length,
+                requestId = Guid.NewGuid().ToString("N"),
+                intent = nameof(ManagedFileCreateIntent.CreateNewVersion),
+                existingFileId = asset.Id
             });
-            using var download = await browser.PostAsync($"/files/{asset.Id:D}/versions/{version.Id:D}/download", downloadForm, ct);
-            download.StatusCode.Should().Be(HttpStatusCode.OK);
-            download.Headers.CacheControl!.NoStore.Should().BeTrue();
-            download.Content.Headers.ContentDisposition!.DispositionType.Should().Be("attachment");
-            download.Content.Headers.ContentLength.Should().Be(bytes.Length);
-            var received = await download.Content.ReadAsByteArrayAsync(ct);
-            received.Should().Equal(bytes);
-            Digest(received).Should().Be(sha256);
+            using var appendResponse = await browser.SendAsync(append, ct);
+            var admittedVersion = await ReadReceiptAsync<AdmissionReceipt>(appendResponse, ct);
+            admittedVersion.Outcome.Should().Be(nameof(ManagedFileUploadAdmissionOutcome.UploadRequired));
+            admittedVersion.Ticket.Should().NotBeNullOrWhiteSpace();
+
+            using var appendChunk = CreateChunkRequest(0, latestBytes, token, admittedVersion.Ticket, admittedVersion.Revision);
+            using var appendChunkResponse = await browser.SendAsync(appendChunk, ct);
+            var appendedChunk = await ReadReceiptAsync<ChunkReceipt>(appendChunkResponse, ct);
+            appendedChunk.Should().Be(new ChunkReceipt(admittedVersion.Revision + 1, latestBytes.Length));
+
+            using var appendComplete = CreateUploadRequest(HttpMethod.Post, "/files/uploads/complete", token,
+                admittedVersion.Ticket, appendedChunk.Revision);
+            var lostAppendResponse = await Assert.ThrowsAsync<HttpRequestException>(() =>
+                LoseSuccessfulResponseAsync(browser, appendComplete, ct));
+            lostAppendResponse.HttpRequestError.Should().Be(HttpRequestError.ResponseEnded);
+
+            var fileVersions = db.FileVersions.AsNoTracking().Where(item => item.FileAssetId == asset.Id);
+            var latestVersion = await fileVersions.SingleAsync(item => item.Id != version.Id, ct);
+            latestVersion.VersionNumber.Should().Be(2);
+            latestVersion.ContentSha256.Should().Be(latestDigest);
+            (await CompleteAsync(browser, token, admittedVersion.Ticket, appendedChunk.Revision, ct))
+                .Should().Be(new RegistrationReceipt(nameof(ManagedFileCreateOutcome.Created), asset.Id, latestVersion.Id));
+            (await db.FileAssets.AsNoTracking().CountAsync(file => file.ProjectId == projectId, ct)).Should().Be(1);
+            (await fileVersions.CountAsync(ct)).Should().Be(2);
+            (await db.FileAccessEvents.AsNoTracking().CountAsync(item => item.FileAssetId == asset.Id &&
+                item.FileVersionId == latestVersion.Id && item.ReasonCode.StartsWith("Created:dashboard-file-upload-register-"), ct)).Should().Be(1);
+            var latestId = latestVersion.Id;
+            (await files.ApplySecurityAssessmentAsync(latestId, assessment, ct)).Lifecycle.Should().Be(FileVersionLifecycle.Ready);
+
+            await AssertDownloadAsync(browser, token, version.Id, purpose, bytes);
+            await AssertDownloadAsync(browser, token, latestId, latestPurpose, latestBytes);
+
+            var downloads = db.ManagedTransferSessions.AsNoTracking().Where(session =>
+                session.ProjectId == projectId && session.Operation == ManagedTransferOperation.Download);
+            var successful = await downloads.ToArrayAsync(ct);
+            successful.Should().HaveCount(2).And.OnlyContain(download => download.OwnerUserId == owner.Id && download.TenantId == owner.TenantId);
+            successful.Should().ContainSingle(download =>
+                download.FileVersionId == version.Id && download.Purpose == purpose && download.UsedBytes == bytes.Length);
+            successful.Should().ContainSingle(download =>
+                download.FileVersionId == latestId && download.Purpose == latestPurpose && download.UsedBytes == latestBytes.Length);
+            var operationCount = await db.ManagedTransferOperationRecords.CountAsync(record =>
+                downloads.Any(download => download.Id == record.SessionId), ct);
+            operationCount.Should().BeGreaterThan(0);
+
+            using var denial = await DownloadVersionAsync(otherBrowser, otherToken, asset.Id, version.Id, projectId, purpose, ct);
+            denial.StatusCode.Should().Be(HttpStatusCode.Redirect);
+            denial.Headers.Location!.OriginalString.Should().Be("/files?downloadStatus=unavailable");
+            denial.Headers.CacheControl!.NoStore.Should().BeTrue();
+            denial.Content.Headers.ContentDisposition.Should().BeNull();
+            (await denial.Content.ReadAsByteArrayAsync(ct)).Should().BeEmpty();
+            (await downloads.Select(download => download.Id).ToArrayAsync(ct)).Should().BeEquivalentTo(successful.Select(download => download.Id));
+            (await db.ManagedTransferOperationRecords.CountAsync(record =>
+                downloads.Any(download => download.Id == record.SessionId), ct)).Should().Be(operationCount);
+
+            async Task AssertDownloadAsync(HttpClient client, string formToken, Guid versionId, string use, byte[] expected)
+            {
+                using var response = await DownloadVersionAsync(client, formToken, asset.Id, versionId, projectId, use, ct);
+                response.StatusCode.Should().Be(HttpStatusCode.OK);
+                response.Headers.CacheControl!.NoStore.Should().BeTrue();
+                response.Content.Headers.ContentDisposition!.DispositionType.Should().Be("attachment");
+                response.Content.Headers.ContentLength.Should().Be(expected.Length);
+                var received = await response.Content.ReadAsByteArrayAsync(ct);
+                received.Should().Equal(expected);
+                Digest(received).Should().Be(Digest(expected));
+            }
         }
         finally
         {
             storage.Delete(recursive: true);
         }
+    }
+
+    private static async Task<string> SignInAsync(HttpClient client, string username, string password, string tenantSlug, CancellationToken ct)
+    {
+        var loginToken = await ReadFormTokenAsync(client, "/login", ct);
+        using var form = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["__RequestVerificationToken"] = loginToken,
+            ["TenantSlug"] = tenantSlug,
+            ["Username"] = username,
+            ["Password"] = password,
+            ["ReturnUrl"] = "/files"
+        });
+        using var login = await client.PostAsync("/account/login", form, ct);
+        login.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        login.Headers.Location!.OriginalString.Should().Be("/files");
+        return await ReadFormTokenAsync(client, "/files", ct);
+    }
+
+    private static async Task<HttpResponseMessage> DownloadVersionAsync(HttpClient client, string token, Guid fileId, Guid versionId,
+        string projectId, string purpose, CancellationToken ct)
+    {
+        using var form = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["__RequestVerificationToken"] = token,
+            ["ProjectId"] = projectId,
+            ["Purpose"] = purpose
+        });
+        return await client.PostAsync($"/files/{fileId:D}/versions/{versionId:D}/download", form, ct);
     }
 
     private static async Task<string> ReadFormTokenAsync(HttpClient browser, string path, CancellationToken ct)

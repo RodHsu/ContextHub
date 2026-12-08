@@ -88,9 +88,17 @@ public sealed class ProjectDiscussionService(
 
     public async Task<DiscussionThreadDetailResult?> GetThreadAsync(Guid threadId, string? readerProjectId, CancellationToken cancellationToken)
     {
+        var actor = actorAccessor.Current;
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+        if (!string.IsNullOrWhiteSpace(readerProjectId))
+            ActorAuthorization.EnsureProjectAllowed(actor, ProjectContext.Normalize(readerProjectId), write: false);
+
         var thread = await LoadThreadAsync(threadId, cancellationToken);
         if (thread is null) return null;
-        var reader = ResolveReaderProjectId(thread, readerProjectId);
+
+        string reader;
+        try { reader = ResolveReaderProjectId(thread, readerProjectId); }
+        catch (UnauthorizedAccessException) { return null; }
         return MapDetail(thread, reader);
     }
 
@@ -189,16 +197,25 @@ public sealed class ProjectDiscussionService(
             return requested;
         }
 
-        var readable = thread.Participants.Select(x => x.ProjectId).FirstOrDefault(project => actor.AllowedProjectIds.Count == 0 || actor.AllowedProjectIds.Contains(project, ProjectContext.IdentityComparer));
+        var readable = thread.Participants.Select(x => x.ProjectId)
+            .FirstOrDefault(project => ActorAuthorization.IsProjectAllowed(actor, project, write: false));
         return readable ?? throw new UnauthorizedAccessException("No readable discussion participant is available for the current token.");
     }
     private void EnsureActorCanReadParticipants(IReadOnlyList<string> projects) { var actor = actorAccessor.Current; ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead); ActorAuthorization.EnsureProjectsAllowed(actor, projects, false); }
     private static IQueryable<DiscussionThread> ApplyActorScope(IQueryable<DiscussionThread> query, ContextHubRequestActor actor)
-        => !actor.HasUser
-            ? query
-            : actor.IsServiceActor
-                ? query.Where(x => x.TenantId == actor.TenantId)
-                : query.Where(x => x.TenantId == actor.TenantId && x.OwnerUserId == actor.UserId);
+    {
+        if (!actor.HasUser) return query;
+        var visible = actor.IsServiceActor
+            ? query.Where(x => x.TenantId == actor.TenantId)
+            : query.Where(x => x.TenantId == actor.TenantId && x.OwnerUserId == actor.UserId);
+        if (actor.DeniedReadProjectIds is { Count: > 0 } deniedProjects)
+        {
+            var denied = ProjectContext.IdentityKeys(deniedProjects);
+            visible = visible.Where(thread => !thread.Participants.Any(participant =>
+                denied.Contains(ProjectContext.IdentityKey(participant.ProjectId))));
+        }
+        return visible;
+    }
 
     private static IQueryable<ProjectHierarchy> ApplyActorScope(IQueryable<ProjectHierarchy> query, ContextHubRequestActor actor)
         => !actor.HasUser

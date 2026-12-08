@@ -21,6 +21,7 @@ public sealed class ConversationAdjudicationTests(ContainerTestEnvironment envir
         using var scope = CreateScope(out var db, out var service, out var actor);
         var insight = await SeedAsync(db, actor);
         var initial = (await Preview(service, insight)).Items.Single();
+        initial.AllowedActions.Should().Equal(ConversationAdjudicationAction.ResolveSkipped);
         var resolved = await service.AdjudicateAsync(Request(insight, initial, ConversationAdjudicationAction.ResolveSkipped), default);
         var tiedAt = resolved.CreatedAt.AddSeconds(1);
         const int olderReceiptCount = 512;
@@ -78,7 +79,9 @@ public sealed class ConversationAdjudicationTests(ContainerTestEnvironment envir
 
         await db.ConversationInsights.Where(x => x.Id == insight.Id)
             .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Content, "Changed decision evidence"));
-        (await Preview(service, insight)).Items.Single().CanReopen.Should().BeTrue();
+        var changed = (await Preview(service, insight)).Items.Single();
+        changed.CanReopen.Should().BeTrue();
+        changed.AllowedActions.Should().Equal(ConversationAdjudicationAction.Reopen);
     }
 
     [DockerRequiredTheory]
@@ -523,6 +526,7 @@ public sealed class ConversationAdjudicationTests(ContainerTestEnvironment envir
         blocked.Classification.Should().Be("HostBlocked");
         blocked.CanReconcile.Should().BeFalse();
         blocked.CanReopen.Should().BeFalse();
+        blocked.AllowedActions.Should().BeEmpty();
         await FluentActions.Invoking(() => service.AdjudicateAsync(reconcile, default))
             .Should().ThrowAsync<InvalidOperationException>().WithMessage("*evidence changed*");
         await FluentActions.Invoking(() => service.AdjudicateAsync(
@@ -802,6 +806,7 @@ public sealed class ConversationAdjudicationTests(ContainerTestEnvironment envir
         await db.SaveChangesAsync();
         var candidate = (await Preview(service, row)).Items.Single();
         candidate.Classification.Should().Be("ResolvedWithoutDelete");
+        candidate.AllowedActions.Should().Equal(ConversationAdjudicationAction.RejectProposal, ConversationAdjudicationAction.Reconcile);
         target.Content = "Changed archived evidence";
         await db.SaveChangesAsync();
         await FluentActions.Invoking(() => service.AdjudicateAsync(Request(row, candidate, ConversationAdjudicationAction.Reconcile), default))
@@ -853,6 +858,7 @@ public sealed class ConversationAdjudicationTests(ContainerTestEnvironment envir
         var protectedTarget = (await Preview(service, row)).Items.Single();
         protectedTarget.Classification.Should().Be("ProtectedHold");
         protectedTarget.CanReconcile.Should().BeFalse();
+        protectedTarget.AllowedActions.Should().BeEmpty();
 
         target.Tags = [];
         await db.SaveChangesAsync();

@@ -30,6 +30,11 @@ LocalDotEnvConfiguration.AddFallbacks(
         ["DASHBOARD_API_TOKEN"] = $"{DashboardOptions.SectionName}:ApiToken"
     });
 var useBrowserTestDoubles = builder.Configuration.GetValue<bool>($"{DashboardOptions.SectionName}:UseBrowserTestDoubles");
+var tenantInvitationsEnabled = builder.Configuration.GetValue<bool>(DashboardTenantInvitationRoutes.EnabledKey);
+if (tenantInvitationsEnabled)
+{
+    builder.Services.AddScoped<TenantMemberInvitationService>();
+}
 
 if (useBrowserTestDoubles || builder.Environment.IsEnvironment("Testing"))
 {
@@ -110,6 +115,7 @@ builder.Services.AddRazorComponents()
     });
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddScoped<WorkItemEditRecoveryJournal>();
+builder.Services.AddScoped<ConversationAdjudicationRecovery>();
 builder.Services.AddScoped<IWorkItemEditBrowserRecoveryStore, WorkItemEditBrowserRecoveryStore>();
 builder.Services.AddAuthorization();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
@@ -207,7 +213,19 @@ app.Use(CloudflareCacheHeaders.ApplyDashboardPolicyAsync);
 app.UseAuthentication();
 app.Use(async (context, next) =>
 {
-    if (AnonymousPaths.IsAllowed(context.Request.Path))
+    var isInvitationRedemption = context.Request.Path.StartsWithSegments(DashboardTenantInvitationRoutes.Redeem);
+    if (isInvitationRedemption || context.Request.Path.StartsWithSegments(DashboardTenantInvitationRoutes.Manage))
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers["Referrer-Policy"] = "no-referrer";
+        if (!tenantInvitationsEnabled)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+    }
+
+    if (isInvitationRedemption || AnonymousPaths.IsAllowed(context.Request.Path))
     {
         await next();
         return;
@@ -241,6 +259,10 @@ app.MapStaticAssets();
 app.MapDashboardFileDownload();
 app.MapDashboardFileUploads();
 app.MapDashboardPasskeyLogin(CreateDashboardSessionAsync);
+if (tenantInvitationsEnabled)
+{
+    app.MapDashboardTenantInvitationRedemption();
+}
 
 app.MapGet("/health/live", (HttpContext context, IOptions<DashboardOptions> options) =>
 {
@@ -278,23 +300,33 @@ var loginEndpoint = app.MapPost("/account/login", async (
     IInstanceSettingsService instanceSettingsService,
     IPasswordHasher<object> passwordHasher) =>
 {
+    var tenantSlug = form.TenantSlug?.Trim().ToLowerInvariant();
     var dbContext = context.RequestServices.GetService<MemoryDbContext>();
     if (dbContext is not null)
     {
         var username = (form.Username ?? string.Empty).Trim();
-        var user = await dbContext.TenantUsers
+        var query = dbContext.TenantUsers
             .Include(x => x.Tenant)
-            .FirstOrDefaultAsync(
-                x => x.Username == username &&
-                     x.Status == TenantUserStatus.Active &&
-                     x.Tenant!.Status == TenantStatus.Active,
-                context.RequestAborted);
+            .Where(x => x.Username == username &&
+                        x.Status == TenantUserStatus.Active &&
+                        x.Tenant!.Status == TenantStatus.Active);
+        if (!string.IsNullOrEmpty(tenantSlug))
+        {
+            query = query.Where(x => x.Tenant!.Slug == tenantSlug);
+        }
 
+        var candidates = await query.Take(2).ToListAsync(context.RequestAborted);
+        if (candidates.Count > 1)
+        {
+            return InvalidDashboardLogin(form.ReturnUrl);
+        }
+
+        var user = candidates.SingleOrDefault();
         if (user is not null && !string.IsNullOrWhiteSpace(user.PasswordHash))
         {
             if (app.Environment.IsProduction() && DashboardOptions.IsDefaultAdminPasswordHash(user.PasswordHash))
             {
-                return Results.Redirect($"/login?error=invalid&returnUrl={Uri.EscapeDataString(DashboardRouting.NormalizeReturnUrl(form.ReturnUrl))}");
+                return InvalidDashboardLogin(form.ReturnUrl);
             }
 
             var userVerification = passwordHasher.VerifyHashedPassword(new object(), user.PasswordHash, form.Password ?? string.Empty);
@@ -313,6 +345,11 @@ var loginEndpoint = app.MapPost("/account/login", async (
         }
     }
 
+    if (!string.IsNullOrEmpty(tenantSlug))
+    {
+        return InvalidDashboardLogin(form.ReturnUrl);
+    }
+
     var settings = await instanceSettingsService.GetDashboardAuthenticationSettingsAsync(context.RequestAborted);
     if (app.Environment.IsProduction() && DashboardOptions.IsDefaultAdminPasswordHash(settings.AdminPasswordHash))
     {
@@ -323,7 +360,7 @@ var loginEndpoint = app.MapPost("/account/login", async (
     if (!string.Equals(form.Username, settings.AdminUsername, StringComparison.Ordinal) ||
         verification == PasswordVerificationResult.Failed)
     {
-        return Results.Redirect($"/login?error=invalid&returnUrl={Uri.EscapeDataString(DashboardRouting.NormalizeReturnUrl(form.ReturnUrl))}");
+        return InvalidDashboardLogin(form.ReturnUrl);
     }
 
     if (dbContext is not null)
@@ -378,7 +415,8 @@ var settingsApi = app.MapGroup("/api/settings");
 settingsApi.AddEndpointFilter(async (context, next) =>
 {
     var user = context.HttpContext.User;
-    if (user.Identity?.IsAuthenticated == true && DashboardRouteAuthorization.IsAdmin(user))
+    if (!DashboardRouteAuthorization.RequiresPrivatePlatformManagement(app.Configuration) &&
+        user.Identity?.IsAuthenticated == true && DashboardRouteAuthorization.IsAdmin(user))
     {
         return await next(context);
     }
@@ -435,6 +473,9 @@ app.MapRazorComponents<App>()
 
 app.Run();
 
+static IResult InvalidDashboardLogin(string? returnUrl)
+    => Results.Redirect($"/login?error=invalid&returnUrl={Uri.EscapeDataString(DashboardRouting.NormalizeReturnUrl(returnUrl))}");
+
 async Task<IResult> SignInDashboardUserAsync(HttpContext context, TenantUser user, string? returnUrl, int sessionTimeoutMinutes = 60)
     => Results.Redirect(await CreateDashboardSessionAsync(context, user, returnUrl, sessionTimeoutMinutes));
 
@@ -461,8 +502,9 @@ async Task<string> CreateDashboardSessionAsync(
         ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(sessionTimeoutMinutes)
     });
 
-    var normalizedReturnUrl = DashboardRouting.NormalizeReturnUrl(returnUrl);
-    return IsDashboardAdmin(user.Role) ? normalizedReturnUrl : NormalizeUserReturnUrl(normalizedReturnUrl);
+    return DashboardRouteAuthorization.IsAdmin(principal)
+        ? DashboardRouting.NormalizeReturnUrl(returnUrl)
+        : DashboardRouting.NormalizeMemberReturnUrl(returnUrl);
 }
 
 async Task<IResult> SignInLegacyAdminAsync(HttpContext context, DashboardAuthenticationSettings settings, string? returnUrl)
@@ -568,14 +610,6 @@ async Task<TenantUser> EnsureDashboardAdminUserAsync(
     await dbContext.SaveChangesAsync(cancellationToken);
     return admin;
 }
-
-bool IsDashboardAdmin(TenantUserRole role)
-    => role is TenantUserRole.Owner or TenantUserRole.Admin;
-
-string NormalizeUserReturnUrl(string returnUrl)
-    => returnUrl is "/memories" or "/graph" or "/preferences" or "/account/tokens" or "/account/authentication"
-        ? returnUrl
-        : "/memories";
 
 static void AddTrustedForwarders(ForwardedHeadersOptions options, IConfiguration configuration)
 {
@@ -755,8 +789,15 @@ internal static class DashboardHealthTokenAuthorization
 
 internal static class DashboardRouteAuthorization
 {
+    public static bool RequiresPrivatePlatformManagement(IConfiguration configuration)
+        => configuration.GetValue<bool>("ContextHub:PlatformIsolation:Enabled");
+
     private static readonly string[] MemberAllowedPrefixes =
     [
+        "/project-information",
+        "/project-work-items",
+        "/discussions",
+        "/files",
         "/memories",
         "/graph",
         "/preferences",
@@ -769,6 +810,11 @@ internal static class DashboardRouteAuthorization
 
     public static bool CanAccess(ClaimsPrincipal user, PathString path)
     {
+        if (user.Identity?.IsAuthenticated != true)
+        {
+            return false;
+        }
+
         if (IsAdmin(user))
         {
             return true;
@@ -790,6 +836,13 @@ internal static class DashboardRouteAuthorization
 
 internal static class DashboardRouting
 {
+    public static string NormalizeMemberReturnUrl(string? returnUrl)
+    {
+        var normalized = NormalizeReturnUrl(returnUrl);
+        return DashboardNavigation.VisibleGroups(isAdmin: false).SelectMany(group => group.Items)
+            .Any(item => DashboardNavigation.IsCurrent(item, normalized)) ? normalized : "/memories";
+    }
+
     public static string NormalizeReturnUrl(string? returnUrl)
     {
         if (string.IsNullOrWhiteSpace(returnUrl))

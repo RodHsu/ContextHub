@@ -400,6 +400,61 @@ public sealed class McpProtocolTests(ContainerTestEnvironment environment) : ICl
     }
 
     [DockerRequiredFact]
+    public async Task Streamable_http_member_discussion_read_requires_ownership_and_a_readable_project()
+    {
+        var factory = environment.GetFactory();
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var tenantId = await db.TenantUsers.Where(user => user.Username == "contract-test-admin").Select(user => user.TenantId).SingleAsync();
+        var reader = $"member-reader-{Guid.NewGuid():N}";
+        var host = $"member-host-{Guid.NewGuid():N}";
+        var foreignTenant = new Tenant { Slug = host, DisplayName = "Other MCP tenant" };
+        var member = new TenantUser { TenantId = tenantId, Username = reader, Role = TenantUserRole.Member };
+        var peer = new TenantUser { TenantId = tenantId, Username = host, Role = TenantUserRole.Member };
+        var foreign = new TenantUser { TenantId = foreignTenant.Id, Username = reader, Role = TenantUserRole.Member };
+        var ownedThread = Thread(member);
+        var peerThread = Thread(peer);
+        var foreignThread = Thread(foreign);
+        db.AddRange(foreignTenant, member, peer, foreign);
+        await db.SaveChangesAsync();
+        db.AddRange(ownedThread, peerThread, foreignThread);
+        await db.SaveChangesAsync();
+
+        client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-TenantId", tenantId.ToString("D"));
+        client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-UserId", member.Id.ToString("D"));
+
+        var visible = ExtractToolJson(await ReadAsync(90, ownedThread.Id));
+        visible.GetProperty("id").GetGuid().Should().Be(ownedThread.Id);
+        visible.GetProperty("readerProjectId").GetString().Should().Be(reader);
+        var unavailable = ExtractSseJson(await ReadAsync(91, Guid.NewGuid())).GetProperty("result").GetRawText();
+        ExtractSseJson(await ReadAsync(92, peerThread.Id)).GetProperty("result").GetRawText().Should().Be(unavailable);
+        ExtractSseJson(await ReadAsync(93, foreignThread.Id)).GetProperty("result").GetRawText().Should().Be(unavailable);
+
+        db.TenantProjectGrants.Add(new TenantProjectGrant { TenantId = tenantId, ProjectId = host, CanRead = false, CanWrite = false });
+        await db.SaveChangesAsync();
+        ExtractSseJson(await ReadAsync(94, ownedThread.Id)).GetProperty("result").GetRawText().Should().Be(unavailable);
+
+        DiscussionThread Thread(TenantUser owner) => new()
+        {
+            TenantId = owner.TenantId,
+            OwnerUserId = owner.Id,
+            HostProjectId = host,
+            Title = "Synthetic participant-scoped discussion",
+            Participants = [new() { ProjectId = host }, new() { ProjectId = reader }],
+            Messages = [new() { SenderProjectId = host, Content = "Synthetic discussion message" }]
+        };
+
+        Task<string> ReadAsync(int messageId, Guid threadId)
+            => SendMcpAsync(client, null, messageId, "tools/call", new
+            {
+                name = "discussion_thread_get",
+                arguments = new { threadId, readerProjectId = reader }
+            });
+    }
+
+    [DockerRequiredFact]
     public async Task Streamable_http_project_aliases_update_one_record_and_preserve_its_original_spelling()
     {
         var factory = environment.GetFactory();
@@ -978,7 +1033,7 @@ public sealed class McpProtocolTests(ContainerTestEnvironment environment) : ICl
         workItemUpdateTool.GetProperty("inputSchema").GetProperty("properties").GetProperty("request")
             .GetProperty("properties").EnumerateObject().Select(x => x.Name).Should().Contain("definitionState");
         workItemListTool.GetProperty("inputSchema").GetProperty("properties").GetProperty("request")
-            .GetProperty("properties").EnumerateObject().Select(x => x.Name).Should().Contain("definitionState");
+            .GetProperty("properties").EnumerateObject().Select(x => x.Name).Should().Contain("definitionState").And.NotContain("query");
         workItemCreateTool.GetProperty("outputSchema").GetProperty("properties").EnumerateObject()
             .Select(x => x.Name).Should().Contain("definitionState");
         bootstrapResult.TryGetProperty("structuredContent", out var bootstrapStructuredContent).Should().BeTrue();

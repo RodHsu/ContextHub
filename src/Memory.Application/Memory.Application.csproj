@@ -1,10 +1,11 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\Memory.Domain\Memory.Domain.csproj" />
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Memory.Infrastructure" />
     <InternalsVisibleTo Include="Memory.UnitTests" />
     <InternalsVisibleTo Include="Memory.IntegrationTests" />
     <InternalsVisibleTo Include="Memory.ApiContractTests" />

@@ -368,7 +368,8 @@ public sealed class ManagedObjectReconciliationHostedService(
         }
 
         ReportMetrics(result, startedAt);
-        logger.LogInformation("Managed object reconciliation checked {Checked}; orphaned {Orphaned}; missing {Missing}. Outcome: {Outcome}.",
+        var level = result.Missing > 0 ? LogLevel.Warning : LogLevel.Information;
+        logger.Log(level, "Managed object reconciliation checked {Checked}; orphaned {Orphaned}; missing {Missing}. Outcome: {Outcome}.",
             result.Checked, result.Orphaned, result.Missing, "Succeeded");
     }
 

@@ -1201,11 +1201,30 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
             var memberUnassignedObject = await UploadAsync(transfer, projectId, "member unassigned"u8.ToArray(), "member-unassigned-upload");
             var memberUnassigned = await scope.ServiceProvider.GetRequiredService<IManagedFileService>().CreateAsync(
                 new(memberUnassignedObject, "member-private-draft.txt", "text/plain", "member draft", "member-unassigned-create", Intent: ManagedFileCreateIntent.CreateNewFile), CancellationToken.None);
+            var files = scope.ServiceProvider.GetRequiredService<IManagedFileService>();
+            var privateVersionId = memberUnassigned.FileVersionId!.Value;
+            (await files.AuthorizeOperationAsync(privateVersionId, FileOperation.Metadata, "uploader-inspect", CancellationToken.None))
+                .Allowed.Should().BeTrue();
+            (await files.AuthorizeOperationAsync(privateVersionId, FileOperation.Read, "uploader-read", CancellationToken.None))
+                .ReasonCode.Should().Be("SecurityScanRequired");
 
+            var readService = scope.ServiceProvider.GetRequiredService<IManagedFileReadService>();
             accessor.Current = owner;
-            var adminDecision = await scope.ServiceProvider.GetRequiredService<IManagedFileService>().AuthorizeOperationAsync(
-                memberUnassigned.FileVersionId!.Value, FileOperation.Metadata, "admin-inspect", CancellationToken.None);
-            adminDecision.Allowed.Should().BeTrue("tenant admins must be able to inspect another uploader's unassigned file");
+            const string privateReadPurpose = "non-uploader-business-read";
+            foreach (var operation in new[] { FileOperation.Metadata, FileOperation.Read })
+            {
+                var authorize = () => files.AuthorizeOperationAsync(privateVersionId, operation, privateReadPurpose, CancellationToken.None);
+                await authorize.Should().ThrowAsync<UnauthorizedAccessException>().WithMessage("File version is not available.");
+            }
+
+            (await db.FileAccessEvents.AnyAsync(entry => entry.FileVersionId == privateVersionId && entry.Purpose == privateReadPurpose))
+                .Should().BeFalse();
+            (await files.ListAsync(projectId, 100, CancellationToken.None))
+                .Should().NotContain(item => item.FileId == memberUnassigned.FileId);
+            var privateFileId = Assert.IsType<Guid>(memberUnassigned.FileId);
+            (await readService.ListVersionsAsync(projectId, privateFileId, 20, 0, CancellationToken.None)).Should().BeNull();
+            (await files.AuthorizeOperationAsync(privateVersionId, FileOperation.SecurityRescan, "security-review", CancellationToken.None))
+                .Allowed.Should().BeTrue();
         }
         finally
         {
@@ -1734,17 +1753,83 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
         await db.SaveChangesAsync();
 
         const string sensitiveQuery = "customer secret query must not persist";
-        for (var index = 0; index < 25; index++)
+        const string telemetryEndpoint = "/api/canonical-tags/telemetry";
+        using var client = environment.GetFactory().CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", MemoryApplicationFactory.TestBootstrapToken);
+        var impression = new RecordTagTelemetryRequest(source.Id, projectId, CanonicalTagTelemetryKind.SearchImpression,
+            CanonicalTagReasonCodes.SearchCandidateShown, sensitiveQuery, "File", "Agent");
+        using var recorded = await client.PostAsJsonAsync(telemetryEndpoint, impression with { ResultCount = 0, Locale = "zh-tw" });
+        recorded.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        foreach (var invalid in new[]
         {
-            await service.RecordAsync(new(source.Id, projectId, CanonicalTagTelemetryKind.SearchImpression, CanonicalTagReasonCodes.SearchCandidateShown, sensitiveQuery, "File", "Agent"), CancellationToken.None);
+            impression with { ResultCount = -1 },
+            impression with { Locale = sensitiveQuery },
+            impression with { Locale = new string('a', 65) }
+        })
+        {
+            using var rejected = await client.PostAsJsonAsync(telemetryEndpoint, invalid);
+            rejected.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            using var payload = JsonDocument.Parse(await rejected.Content.ReadAsStringAsync());
+            payload.RootElement.GetProperty("code").GetString().Should().Be("InvalidCanonicalTagTelemetryMetadata");
+        }
+
+        var recordedAt = await db.CanonicalTagDefinitions.AsNoTracking().Where(x => x.Id == source.Id)
+            .Select(x => x.LastUsedAt).SingleAsync();
+        var foreignTenant = new Tenant { Slug = $"telemetry-{Guid.NewGuid():N}", DisplayName = "Synthetic telemetry tenant" };
+        var foreignOwner = new TenantUser
+        {
+            TenantId = foreignTenant.Id,
+            Tenant = foreignTenant,
+            Username = "foreign-owner",
+            Role = TenantUserRole.Owner
+        };
+        var otherAdmin = new TenantUser
+        {
+            TenantId = actor.TenantId!.Value,
+            Username = "telemetry-admin-" + Guid.NewGuid().ToString("N"),
+            Role = TenantUserRole.Admin
+        };
+        db.Tenants.Add(foreignTenant);
+        db.TenantUsers.AddRange(foreignOwner, otherAdmin);
+        await db.SaveChangesAsync();
+        var security = scope.ServiceProvider.GetRequiredService<ITenantSecurityService>();
+        foreach (var (accountTenant, accountId, allowedProject) in new[]
+        {
+            (foreignOwner.TenantId, foreignOwner.Id, projectId),
+            (otherAdmin.TenantId, otherAdmin.Id, projectId),
+            (actor.TenantId!.Value, actor.UserId!.Value, "telemetry-other-project")
+        })
+        {
+            var token = await security.CreateTokenAsync(new(accountTenant, accountId, "Synthetic telemetry authorization",
+                Scopes: [SecurityScopes.MemoryWrite], AllowedProjectIds: [allowedProject]), CancellationToken.None);
+            using var request = new HttpRequestMessage(HttpMethod.Post, telemetryEndpoint)
+            {
+                Content = JsonContent.Create(impression with { ResultCount = 4, Locale = "en-US" })
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.PlainToken);
+            using var denied = await client.SendAsync(request);
+            denied.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        }
+        (await db.CanonicalTagTelemetryEvents.CountAsync(x => x.DefinitionId == source.Id)).Should().Be(1);
+        (await db.CanonicalTagDefinitions.AsNoTracking().Where(x => x.Id == source.Id)
+            .Select(x => x.LastUsedAt).SingleAsync()).Should().Be(recordedAt);
+
+        for (var index = 1; index < 25; index++)
+        {
+            await service.RecordAsync(impression, CancellationToken.None);
         }
         await service.RecordAsync(new(source.Id, projectId, CanonicalTagTelemetryKind.Selection, CanonicalTagReasonCodes.ResultSelected, sensitiveQuery, "File", "Agent"), CancellationToken.None);
         await service.RecordAsync(new(source.Id, projectId, CanonicalTagTelemetryKind.Rejection, CanonicalTagReasonCodes.UserRejected, sensitiveQuery, "File", "Agent"), CancellationToken.None);
         await service.RecordAsync(new(source.Id, projectId, CanonicalTagTelemetryKind.Mismatch, CanonicalTagReasonCodes.IntentMismatch, sensitiveQuery, "File", "Agent"), CancellationToken.None);
         await service.ReconcileAsync(projectId, DateOnly.FromDateTime(DateTime.UtcNow), CancellationToken.None);
 
-        var telemetry = await db.CanonicalTagTelemetryEvents.Where(x => x.DefinitionId == source.Id).ToArrayAsync();
+        var telemetry = await db.CanonicalTagTelemetryEvents.AsNoTracking().Where(x => x.DefinitionId == source.Id).ToArrayAsync();
+        telemetry.Should().HaveCount(28);
         telemetry.Should().OnlyContain(x => x.QueryHash.Length == 64);
+        var observed = telemetry.Should().ContainSingle(x => x.ResultCount != null).Subject;
+        observed.ResultCount.Should().Be(0);
+        observed.Locale.Should().Be("zh-TW");
+        telemetry.Should().ContainSingle(x => x.Locale != null);
         JsonSerializer.Serialize(telemetry).Should().NotContain(sensitiveQuery);
         var quality = (await service.GetQualityAsync(projectId, 7, 20, CancellationToken.None)).Single(x => x.DefinitionId == source.Id);
         quality.MeetsGovernanceThreshold.Should().BeTrue();

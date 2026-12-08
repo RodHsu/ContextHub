@@ -1667,14 +1667,22 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new DiscussionMessageResult(Guid.NewGuid(), request.SenderProjectId, request.Content, DateTimeOffset.UtcNow));
 
     public Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(ProjectWorkItemListRequest request, CancellationToken cancellationToken)
-        => ReadChecklistFixture(request.ProjectId) is { } checklist ? Task.FromResult(checklist)
-        : !ProjectContext.Matches(request.ProjectId, "dashboard-test") ? Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([])
-        : Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>(
-        [new ProjectWorkItemResult(Guid.Parse("88000000-0000-0000-0000-000000000001"), "dashboard-test", "完成 Dashboard 驗證", "測試自訂專案代辦。", ["release", "ui"], [new(Guid.Parse("88000000-0000-0000-0000-000000000011"), "完成 API 測試", true, 0), new(Guid.Parse("88000000-0000-0000-0000-000000000012"), "完成瀏覽器測試", false, 1)], ProjectWorkItemStatus.InProgress, 80, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null)
-        {
-            DefinitionState = ProjectWorkItemDefinitionState.ReadyForDevelopment,
-            Revision = 1
-        }]);
+    {
+        IReadOnlyList<ProjectWorkItemResult> rows = ReadChecklistFixture(request.ProjectId)
+            ?? (ProjectContext.Matches(request.ProjectId, "dashboard-test")
+                ? [new ProjectWorkItemResult(Guid.Parse("88000000-0000-0000-0000-000000000001"), "dashboard-test", "完成 Dashboard 驗證", "測試自訂專案代辦。", ["release", "ui"], [new(Guid.Parse("88000000-0000-0000-0000-000000000011"), "完成 API 測試", true, 0), new(Guid.Parse("88000000-0000-0000-0000-000000000012"), "完成瀏覽器測試", false, 1)], ProjectWorkItemStatus.InProgress, 80, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null)
+                {
+                    DefinitionState = ProjectWorkItemDefinitionState.ReadyForDevelopment,
+                    Revision = 1
+                }]
+                : []);
+        var term = request.Query?.Trim();
+        return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>(rows.Where(row =>
+            string.IsNullOrEmpty(term) || row.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            row.Description.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            row.Tags.Any(tag => tag.Contains(term, StringComparison.OrdinalIgnoreCase)))
+            .Skip(request.Offset).Take(request.Limit).ToArray());
+    }
 
     public async Task<ProjectWorkItemResult?> GetWorkItemForEditAsync(string projectId, Guid workItemId, CancellationToken cancellationToken)
         => (await GetProjectWorkItemsAsync(new(projectId, IncludeArchived: true), cancellationToken)).SingleOrDefault(item => item.Id == workItemId);
@@ -2891,10 +2899,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         if (SkillImportFixtureMode() != "selection")
             return imported is null ? [] : [imported];
         if (imported is null)
-            return [BrowserRiskyPublicationSkill];
+            return [BrowserSkillImportSelection];
 
         await _releaseSkillImportRegistryRead.Task.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
-        return [BrowserRiskyPublicationSkill, imported];
+        return [BrowserSkillImportSelection, imported];
     }
 
     private SkillSummaryResult ReadSkillPublicationFixture(SkillSummaryResult skill)
@@ -3279,13 +3287,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<PortableSkillBundle> ExportSkillVersionAsync(Guid skillVersionId, DashboardExportAccount account, CancellationToken cancellationToken)
     {
-        if (SkillImportFixtureMode() != "selection" || skillVersionId != BrowserRiskyPublicationSkill.Versions[0].Id)
+        if (SkillImportFixtureMode() != "selection" || skillVersionId != BrowserSkillImportSelection.Versions[0].Id)
             throw new NotSupportedException();
 
         cancellationToken.ThrowIfCancellationRequested();
         // An independent read releases the delayed registry snapshot after the browser opens the review.
         _releaseSkillImportRegistryRead.TrySetResult();
-        return Task.FromResult(new PortableSkillBundle([new("SKILL.md", Convert.ToBase64String("synthetic fixture"u8))]));
+        return Task.FromResult(BrowserSkillImportExportBundle);
     }
 
     public Task<SkillVersionDiffResult> DiffSkillVersionsAsync(Guid skillId, Guid leftVersionId, Guid rightVersionId, CancellationToken cancellationToken)
@@ -3448,6 +3456,20 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private static readonly SkillSummaryResult BrowserRiskyPublicationSkill = CreateBrowserPublicationSkill(
         new Guid("9a3cc41f-c29d-4965-a65a-a8dd98b0635a"), new Guid("2ac78714-1e28-4a23-8d99-15d20a652c57"),
         "publication-fixture-risky", "Publication fixture risky", "2.0.0", '2', SkillRiskLevel.High);
+
+    private static readonly PortableSkillBundle BrowserSkillImportExportBundle =
+        new([new("SKILL.md", Convert.ToBase64String("synthetic fixture"u8))]);
+
+    private static readonly SkillSummaryResult BrowserSkillImportSelection = BrowserRiskyPublicationSkill with
+    {
+        Versions =
+        [
+            BrowserRiskyPublicationSkill.Versions[0] with
+            {
+                ContentHash = PortableSkillBundleValidator.ComputeContentHash(BrowserSkillImportExportBundle)
+            }
+        ]
+    };
 
     private static readonly SkillSummaryResult BrowserLifecycleAlpha = CreateLifecycleSkill(
         new Guid("d430b32e-1e84-4c39-ac86-6019ac265afb"), new Guid("0ec9ad72-1d34-4bc0-b751-d13bbbf258b2"),
