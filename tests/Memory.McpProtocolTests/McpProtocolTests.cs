@@ -417,7 +417,9 @@ public sealed class McpProtocolTests(ContainerTestEnvironment environment) : ICl
         var ownedThread = Thread(member);
         var peerThread = Thread(peer);
         var foreignThread = Thread(foreign);
-        db.AddRange(foreignTenant, member, peer, foreign, ownedThread, peerThread, foreignThread);
+        db.AddRange(foreignTenant, member, peer, foreign);
+        await db.SaveChangesAsync();
+        db.AddRange(ownedThread, peerThread, foreignThread);
         await db.SaveChangesAsync();
 
         client.DefaultRequestHeaders.Add("X-ContextHub-Act-As-TenantId", tenantId.ToString("D"));
