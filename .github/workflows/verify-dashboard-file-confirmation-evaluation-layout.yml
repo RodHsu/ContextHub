@@ -1,7 +1,7 @@
-name: Verify Jobs paging and Memory readback
+name: Verify file tag paging and Project Tree identity
 on:
   push:
-    branches: [dev-verify-dashboard-jobs-memory-readback-20261208]
+    branches: [dev-verify-file-tag-project-tree-20261208]
 permissions:
   contents: read
 jobs:
@@ -11,15 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 054a5f076486b4236f330ffb3b33d9f92e1d77fb
+          ref: bca0a9bce4b8aaf6aaae85f9623f2baeedb4faf7
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Confirm exact source and Chromium
+      - name: Confirm exact source, SDK and Chromium
         run: |
-          test "$(git rev-parse HEAD)" = 054a5f076486b4236f330ffb3b33d9f92e1d77fb
-          test "$(git rev-parse 'HEAD^{tree}')" = 15aa5f0bd9292a4b3ce1eee27d0d42c534501d0d
+          test "$(git rev-parse HEAD)" = bca0a9bce4b8aaf6aaae85f9623f2baeedb4faf7
+          test "$(git rev-parse 'HEAD^{tree}')" = abf0a3d23838d4c0b955aff12ec7f14b150c4a05
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
@@ -31,45 +31,37 @@ jobs:
       - name: Install pinned Playwright browsers
         shell: pwsh
         run: '& ./tests/Memory.DashboardTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium firefox'
-      - name: Verify Jobs and Memory Dashboard behavior
+      - name: Verify Dashboard candidate paging and project identity
         run: >-
           dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj --configuration Release --no-build
-          --filter 'FullyQualifiedName~JobsReindexScopeTests|FullyQualifiedName~MemoryEditDraftStateTests|FullyQualifiedName~DashboardBrowserUiTests.Memory_editor_|FullyQualifiedName~RetentionGovernedActionsTests|FullyQualifiedName~DashboardBrowserUiTests.Tablet_Width_Should_Use_Drawer_And_Content_Scroll_Host|FullyQualifiedName~DashboardBrowserUiTests.Table_Frames_Should_Not_Create_Nested_Vertical_Scrollbars_Or_Overflow_Panels'
+          --filter 'FullyQualifiedName~ManagedFileCanonicalTagAssignmentPanelTests|FullyQualifiedName~FileMetadataReadTests|FullyQualifiedName~ContextHubApiClientTests|FullyQualifiedName~ProjectTreeAccountTests|FullyQualifiedName~DashboardBrowserUiTests.Project_Topology_Disable_Should_'
           --logger 'trx;LogFileName=dashboard.trx' --results-directory test-results
-      - name: Verify the existing Memory edit HTTP contract
+      - name: Verify related API access and assignment contracts
         run: >-
           dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj --configuration Release
-          --filter 'FullyQualifiedName~MemoryEditingEndpointTests'
-          --logger 'trx;LogFileName=memory-api.trx' --results-directory test-results
-      - name: Confirm scoped regressions executed without skips
+          --filter 'FullyQualifiedName~ManagedFileCanonicalTagAssignmentEndpointTests|FullyQualifiedName~GraphProjectGrantApiTests|FullyQualifiedName~ProjectInformationWorkItemCountsEndpointTests'
+          --logger 'trx;LogFileName=api.trx' --results-directory test-results
+      - name: Confirm scoped results and no skipped cases
         run: |
           python3 - <<'PY'
           from xml.etree import ElementTree as ET
           def passed(report):
               cases = ET.parse(report).findall('.//{*}UnitTestResult')
-              assert cases and all(row.get('outcome') == 'Passed' for row in cases)
+              assert cases and all(case.get('outcome') == 'Passed' for case in cases)
               return [case.get('testName', '') for case in cases]
           dashboard = passed('test-results/dashboard.trx')
-          api = passed('test-results/memory-api.trx')
-          assert len(dashboard) == 32 and sum('.DashboardBrowserUiTests.' in name for name in dashboard) == 3, len(dashboard)
-          required = {
-              'Memory_editor_preserves_a_conflicted_draft_until_review_and_removes_it_on_scope_change': 1,
-              'Jobs_can_browse_a_second_page_without_changing_the_submitted_filters': 1,
-              'Jobs_keeps_the_confirmed_page_on_failure_and_can_retreat_from_an_empty_last_page': 2,
-              'A_newer_confirmed_memory_edit_prevents_an_older_details_reply_from_replacing_the_view': 3,
-              'Tablet_Width_Should_Use_Drawer_And_Content_Scroll_Host': 1,
-              'Table_Frames_Should_Not_Create_Nested_Vertical_Scrollbars_Or_Overflow_Panels': 1,
-          }
-          for key, count in required.items():
-              assert sum(key in name for name in dashboard) == count, key
-          print(f'{len(dashboard)} Dashboard and {len(api)} API cases passed')
+          api = passed('test-results/api.trx')
+          assert sum('Candidate_paging_preserves_the_last_verified_page_only_after_transient_failure' in name for name in dashboard) == 2
+          assert sum('ProjectTreeAccountTests' in name for name in dashboard) >= 8
+          assert sum('Project_Topology_Disable_Should_' in name for name in dashboard) == 3
+          print(f'{len(dashboard)} Dashboard and {len(api)} API tests passed')
           PY
       - name: Verify solution formatting
         run: dotnet format ContextHub.slnx --verify-no-changes
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: dashboard-jobs-memory-readback-linux
+          name: dashboard-file-tags-project-tree-linux
           path: test-results/*.trx
           if-no-files-found: error
           retention-days: 3
