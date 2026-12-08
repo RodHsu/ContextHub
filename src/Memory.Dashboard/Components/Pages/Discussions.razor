@@ -1,34 +1,38 @@
 @page "/discussions"
+@implements IDisposable
 @inject IContextHubApiClient ApiClient
 @inject IJSRuntime JsRuntime
+@inject AuthenticationStateProvider Authentication
 
 <PageTitle>ContextHub | 跨專案討論</PageTitle>
 
+@{ var renderedScope = _scope; }
+
 <PageViewport Title="跨專案討論" Subtitle="只顯示目前專案可參與的討論；主責專案與參與者會決定每一串的可見範圍。" BodyClass="page-viewport-body discussions-page-body">
     <Actions>
-        <div class="page-actions-primary"><button class="primary-button" @onclick="ToggleComposer" disabled="@_loading">建立跨專案討論</button></div>
+        <div class="page-actions-primary"><button class="primary-button" @onclick="() => ToggleComposer(renderedScope)" disabled="@(_loading || renderedScope is null || _projects.Count == 0)">建立跨專案討論</button></div>
     </Actions>
     <ChildContent>
         @if (!string.IsNullOrWhiteSpace(_error)) { <div class="inline-error">@_error</div> }
         @if (_creating)
         {
             <section class="discussion-compose panel">
-                <div class="panel-heading-row"><div><div class="panel-title">建立跨專案討論</div><div class="panel-heading-meta">先選主責專案，再填入可見的參與專案。</div></div><button class="ghost-button" @onclick="ToggleComposer">取消</button></div>
+                <div class="panel-heading-row"><div><div class="panel-title">建立跨專案討論</div><div class="panel-heading-meta">先選主責專案，再填入可見的參與專案。</div></div><button class="ghost-button" @onclick="() => ToggleComposer(renderedScope)">取消</button></div>
                 <div class="discussion-compose-grid">
-                    <label><span>主責專案</span><select @bind="_newHostProjectId">@foreach (var project in _projects) { <option value="@project.Information.ProjectId">@project.Information.DisplayName</option> }</select></label>
-                    <label><span>發送專案</span><select @bind="_newSenderProjectId">@foreach (var project in _projects) { <option value="@project.Information.ProjectId">@project.Information.DisplayName</option> }</select></label>
-                    <label><span>討論標題</span><input @bind="_newTitle" placeholder="例如：API contract 對齊" /></label>
-                    <label class="discussion-compose-wide"><span>參與專案</span><input @bind="_newParticipants" placeholder="Vital_AirMeet, Vital_AirMeet_BackEnd" /><small>以逗號分隔；建立者與主責專案會自動加入。</small></label>
-                    <label class="discussion-compose-wide"><span>第一則訊息</span><textarea @bind="_newMessage" placeholder="說明要討論的決策、問題或交接事項。"></textarea></label>
+                    <label><span>主責專案</span><select value="@_newHostProjectId" @onchange="args => UpdateDraft(renderedScope, args, value => _newHostProjectId = value)">@foreach (var project in _projects) { <option value="@project.Information.ProjectId">@project.Information.DisplayName</option> }</select></label>
+                    <label><span>發送專案</span><select value="@_newSenderProjectId" @onchange="args => UpdateDraft(renderedScope, args, value => _newSenderProjectId = value)">@foreach (var project in _projects) { <option value="@project.Information.ProjectId">@project.Information.DisplayName</option> }</select></label>
+                    <label><span>討論標題</span><input value="@_newTitle" @onchange="args => UpdateDraft(renderedScope, args, value => _newTitle = value)" placeholder="例如：API contract 對齊" /></label>
+                    <label class="discussion-compose-wide"><span>參與專案</span><input value="@_newParticipants" @onchange="args => UpdateDraft(renderedScope, args, value => _newParticipants = value)" placeholder="Vital_AirMeet, Vital_AirMeet_BackEnd" /><small>以逗號分隔；建立者與主責專案會自動加入。</small></label>
+                    <label class="discussion-compose-wide"><span>第一則訊息</span><textarea value="@_newMessage" @onchange="args => UpdateDraft(renderedScope, args, value => _newMessage = value)" placeholder="說明要討論的決策、問題或交接事項。"></textarea></label>
                 </div>
-                <div class="discussion-compose-actions"><button class="primary-button" @onclick="CreateAsync" disabled="@_loading">建立並送出</button></div>
+                <div class="discussion-compose-actions"><button class="primary-button" @onclick="() => CreateAsync(renderedScope)" disabled="@_loading">建立並送出</button></div>
             </section>
         }
         <section class="discussions-workspace">
             <aside class="discussion-list-panel">
-                <div class="panel-heading-row discussion-list-heading"><div><div class="panel-title">相關討論</div><div class="panel-heading-meta">依專案、參與者、狀態或內容篩選</div></div><button class="ghost-button" @onclick="LoadAsync" disabled="@_loading">重新整理</button></div>
+                <div class="panel-heading-row discussion-list-heading"><div><div class="panel-title">相關討論</div><div class="panel-heading-meta">依專案、參與者、狀態或內容篩選</div></div><button class="ghost-button" @onclick="() => LoadAsync(renderedScope)" disabled="@(_loading || renderedScope is null)">重新整理</button></div>
                 <div class="discussion-filter-toolbar" aria-label="討論篩選">
-                    <select @bind="_readerProjectId" @bind:after="ReaderProjectChangedAsync" aria-label="讀取身分">
+                    <select value="@_readerProjectId" @onchange="args => ReaderProjectChangedAsync(renderedScope, args)" aria-label="讀取身分">
                         @foreach (var project in _projects)
                         {
                             <option value="@project.Information.ProjectId">以 @project.Information.DisplayName 讀取</option>
@@ -38,7 +42,7 @@
                     <select @bind="_hostProjectFilter" @bind:after="ApplyFiltersAsync" aria-label="篩選主責專案"><option value="">所有主責專案</option>@foreach (var project in HostProjects) { <option value="@project">@project</option> }</select>
                     <select @bind="_participantProjectFilter" @bind:after="ApplyFiltersAsync" aria-label="篩選參與專案"><option value="">所有參與專案</option>@foreach (var project in ParticipantProjects) { <option value="@project">@project</option> }</select>
                     <select @bind="_statusFilter" @bind:after="ApplyFiltersAsync" aria-label="篩選狀態"><option value="">所有狀態</option>@foreach (var status in Statuses) { <option value="@status">@status</option> }</select>
-                    <label><input type="checkbox" @bind="_includeArchived" @bind:after="LoadAsync" /> 顯示已封存</label>
+                    <label><input type="checkbox" @bind="_includeArchived" @bind:after="() => LoadAsync(renderedScope)" /> 顯示已封存</label>
                 </div>
                 <div class="discussion-list-column-labels" aria-hidden="true"><span></span><span>專案與參與者</span><span>討論內容</span><span>最後活動</span></div>
                 <div class="discussion-list-scroll" data-scroll-viewport="true">
@@ -47,7 +51,7 @@
                     {
                         var unreadCount = EffectiveUnreadCount(thread);
                         <button class="discussion-list-item @(_selectedThreadId == thread.Id ? "selected" : string.Empty) @(unreadCount > 0 ? "unread" : string.Empty)"
-                                @onclick="() => SelectThreadAsync(thread.Id)"
+                                @onclick="() => SelectThreadAsync(renderedScope, thread.Id)"
                                 aria-label="@DiscussionItemLabel(thread, unreadCount)">
                             <span class="discussion-unread-dot" aria-hidden="true"></span>
                             <span class="discussion-list-project"><code>@thread.HostProjectId</code><span class="discussion-list-participants">@string.Join(" · ", thread.ParticipantProjectIds)</span></span>
@@ -62,12 +66,12 @@
                 </footer>
             </aside>
             <main class="discussion-thread-panel">
-                @if (_selected is null) { <div class="empty-state">從左側選擇一個討論串。</div> }
+                @if (_selected is not { } renderedThread) { <div class="empty-state">從左側選擇一個討論串。</div> }
                 else
                 {
-                    <div class="discussion-thread-heading"><div><div class="studio-eyebrow">主責專案 <code>@_selected.HostProjectId</code></div><h2>@_selected.Title</h2><div class="discussion-participant-chips">@foreach (var participant in _selected.ParticipantProjectIds) { <span class="discussion-chip @(string.Equals(participant, _selected.HostProjectId, StringComparison.OrdinalIgnoreCase) ? "host" : string.Empty)">@participant</span> }</div></div><div class="discussion-heading-side"><span class="status-badge @(IsOpenThread(_selected) ? "success" : "neutral")">@(_selected.IsArchived ? "已封存" : _selected.Status)</span>@if (CanCloseSelected) { <button class="ghost-button" @onclick="CloseSelectedAsync" disabled="@_loading">關閉討論</button> }@if (CanArchiveSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(true)" disabled="@_loading">封存</button> }@if (CanRestoreSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(false)" disabled="@_loading">還原</button> } else if (ShowClosePermissionHint) { <span class="discussion-close-permission">僅主責專案 <code>@_selected.HostProjectId</code> 可關閉或封存</span> }<span><ClientLocalTime Value="_selected.UpdatedAt" /></span></div></div>
+                    <div class="discussion-thread-heading"><div><div class="studio-eyebrow">主責專案 <code>@_selected.HostProjectId</code></div><h2>@_selected.Title</h2><div class="discussion-participant-chips">@foreach (var participant in _selected.ParticipantProjectIds) { <span class="discussion-chip @(string.Equals(participant, _selected.HostProjectId, StringComparison.OrdinalIgnoreCase) ? "host" : string.Empty)">@participant</span> }</div></div><div class="discussion-heading-side"><span class="status-badge @(IsOpenThread(_selected) ? "success" : "neutral")">@(_selected.IsArchived ? "已封存" : _selected.Status)</span>@if (CanCloseSelected) { <button class="ghost-button" @onclick="() => CloseSelectedAsync(renderedScope, renderedThread)" disabled="@_loading">關閉討論</button> }@if (CanArchiveSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(renderedScope, renderedThread, true)" disabled="@_loading">封存</button> }@if (CanRestoreSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(renderedScope, renderedThread, false)" disabled="@_loading">還原</button> } else if (ShowClosePermissionHint) { <span class="discussion-close-permission">僅主責專案 <code>@_selected.HostProjectId</code> 可關閉或封存</span> }<span><ClientLocalTime Value="_selected.UpdatedAt" /></span></div></div>
                     <div class="discussion-thread-meta"><span>參與專案 @(_selected.ParticipantProjectIds.Count)</span><span>讀取身分 @_selected.ReaderProjectId</span><span>內容僅對參與專案可見</span></div>
-                    <div class="discussion-message-stream" data-scroll-viewport="true" @onscroll="MessageStreamScrolledAsync">
+                    <div class="discussion-message-stream" data-scroll-viewport="true" @onscroll="() => MessageStreamScrolledAsync(renderedScope, renderedThread)">
                         @foreach (var message in _selected.Messages)
                         {
                             var isUnread = IsUnreadMessage(message.Id);
@@ -89,7 +93,7 @@
                             </article>
                         }
                     </div>
-                    <div class="discussion-reply"><select @bind="_replyProjectId" aria-label="回覆專案" disabled="@(!CanReplySelected)">@foreach (var participant in _selected.ParticipantProjectIds) { <option value="@participant">以 @participant 回覆</option> }</select><textarea @bind="_reply" placeholder="@(CanReplySelected ? "回覆討論…" : "此討論串已關閉或封存，無法回覆。")" disabled="@(!CanReplySelected)"></textarea><button class="primary-button" @onclick="ReplyAsync" disabled="@(_loading || !CanReplySelected || string.IsNullOrWhiteSpace(_reply))">送出</button></div>
+                    <div class="discussion-reply"><select value="@_replyProjectId" @onchange="args => UpdateDraft(renderedScope, args, value => _replyProjectId = value, renderedThread)" aria-label="回覆專案" disabled="@(!CanReplySelected)">@foreach (var participant in _selected.ParticipantProjectIds.Where(IsKnownReplyProject)) { <option value="@participant">以 @participant 回覆</option> }</select><textarea value="@_reply" @onchange="args => UpdateDraft(renderedScope, args, value => _reply = value, renderedThread)" placeholder="@(CanReplySelected ? "回覆討論…" : "此討論串已關閉或封存，無法回覆。")" disabled="@(!CanReplySelected)"></textarea><button class="primary-button" @onclick="() => ReplyAsync(renderedScope, renderedThread)" disabled="@(_loading || !CanReplySelected || string.IsNullOrWhiteSpace(_reply))">送出</button></div>
                 }
             </main>
         </section>
@@ -112,6 +116,10 @@
     private readonly HashSet<Guid> _selectedUnreadMessageIds = [];
     private Guid? _pendingMessageScrollThreadId;
     private string _pendingReadProjectId = string.Empty;
+    private readonly CancellationTokenSource _lifetime = new();
+    private DiscussionScope? _scope;
+    private bool _disposed;
+    private long _authenticationGeneration, _listGeneration, _selectionGeneration;
 
     private IReadOnlyList<DiscussionThreadResult> FilteredThreads => _threads
         .Where(thread => string.IsNullOrWhiteSpace(_hostProjectFilter) || string.Equals(thread.HostProjectId, _hostProjectFilter, StringComparison.OrdinalIgnoreCase))
@@ -127,190 +135,362 @@
     private int PageCount => Math.Max(1, (int)Math.Ceiling(FilteredThreads.Count / (double)PageSize));
     private string PageRangeLabel => FilteredThreads.Count == 0 ? "顯示 0 筆" : $"顯示 {((_currentPage - 1) * PageSize) + 1}–{Math.Min(_currentPage * PageSize, FilteredThreads.Count)}，共 {FilteredThreads.Count} 筆";
 
-    protected override async Task OnInitializedAsync()
+    protected override Task OnInitializedAsync()
     {
-        _projects = await ApiClient.GetProjectInformationProjectsAsync(false, CancellationToken.None);
-        _newHostProjectId = _projects.FirstOrDefault()?.Information.ProjectId ?? string.Empty;
-        _newSenderProjectId = _newHostProjectId;
-        await LoadAsync();
+        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        return BindAccountAsync();
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
+        => _ = InvokeAsync(async () =>
+        {
+            await BindAccountAsync();
+            if (!_disposed) StateHasChanged();
+        });
+
+    private async Task BindAccountAsync()
+    {
+        if (_disposed) return;
+        var generation = ++_authenticationGeneration;
+        var pending = DashboardProjectAccount.TryReadAsync(Authentication, _lifetime.Token);
+        if (!pending.IsCompletedSuccessfully)
+        {
+            ReplaceScope(null);
+            ClearAccountState();
+            StateHasChanged();
+        }
+        var identity = await pending;
+        if (_disposed || generation != _authenticationGeneration || (identity is not null && _scope?.Identity == identity)) return;
+
+        var scope = ReplaceScope(identity);
+        ClearAccountState();
+        StateHasChanged();
+        if (scope is null) return;
+
+        await InScopeAsync(scope, async active =>
+        {
+            var projects = await active.SendAsync(
+                ct => ApiClient.GetProjectInformationProjectsAsync(false, ct),
+                (account, ct) => ApiClient.GetProjectInformationProjectsAsync(false, account, ct));
+            if (!await CanPublishAsync(active)) return;
+            _projects = projects;
+            _newHostProjectId = projects.FirstOrDefault()?.Information.ProjectId ?? string.Empty;
+            _newSenderProjectId = _newHostProjectId;
+            if (active.Identity.Account is not null)
+                _readerProjectId = _newHostProjectId;
+            await LoadAsync(active);
+        });
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_pendingMessageScrollThreadId is not { } threadId || !string.Equals(_selected?.ReaderProjectId, _pendingReadProjectId, StringComparison.OrdinalIgnoreCase))
-        {
+        if (_pendingMessageScrollThreadId is not { } threadId || _selected is not { } selected || selected.Id != threadId ||
+            !ProjectContext.Matches(selected.ReaderProjectId, _pendingReadProjectId))
             return;
-        }
 
         _pendingMessageScrollThreadId = null;
-        var scrollTarget = await JsRuntime.InvokeAsync<string?>("contextHubDiscussions.scrollToFirstUnreadOrLatest", threadId.ToString("D"));
-        if (string.IsNullOrWhiteSpace(scrollTarget))
-        {
-            return;
-        }
-
+        await JsRuntime.InvokeAsync<string?>("contextHubDiscussions.scrollToFirstUnreadOrLatest", threadId.ToString("D"));
     }
 
-    private async Task LoadAsync()
+    private Task LoadAsync(DiscussionScope? scope) => InScopeAsync(scope, async active =>
     {
-        _loading = true; _error = null; _currentPage = 1;
+        if (active.Identity.Account is not null && !IsKnownProject(_readerProjectId)) return;
+        var generation = ++_listGeneration;
+        _loading = true;
+        _error = null;
+        _currentPage = 1;
         try
         {
-            _threads = await ApiClient.GetDiscussionThreadsAsync(new DiscussionThreadListRequest(ProjectId: ReaderProjectIdOrNull, Limit: 100, IncludeArchived: _includeArchived), CancellationToken.None);
+            var request = new DiscussionThreadListRequest(ProjectId: ReaderProjectIdOrNull, Limit: 100, IncludeArchived: _includeArchived);
+            var threads = await ReadThreadsAsync(active, request);
+            if (!IsCurrentList(active, generation) || !await CanPublishAsync(active) || !IsCurrentList(active, generation)) return;
             if (string.IsNullOrWhiteSpace(_readerProjectId))
             {
-                _readerProjectId = ResolveInitialReaderProjectId(_threads);
+                _readerProjectId = ResolveInitialReaderProjectId(threads);
                 if (!string.IsNullOrWhiteSpace(_readerProjectId))
                 {
-                    _threads = await ApiClient.GetDiscussionThreadsAsync(new DiscussionThreadListRequest(ProjectId: _readerProjectId, Limit: 100, IncludeArchived: _includeArchived), CancellationToken.None);
+                    threads = await ReadThreadsAsync(active, request with { ProjectId = _readerProjectId });
+                    if (!IsCurrentList(active, generation) || !await CanPublishAsync(active) || !IsCurrentList(active, generation)) return;
                 }
             }
-
-            await EnsureSelectionAsync(refreshSelectedDetail: true);
+            _threads = threads;
+            await EnsureSelectionAsync(active, refreshSelectedDetail: true);
         }
-        catch (Exception ex) { _error = ex.Message; }
-        finally { _loading = false; }
-    }
+        finally
+        {
+            if (IsCurrentList(active, generation)) _loading = false;
+        }
+    });
 
-    private async Task ReaderProjectChangedAsync()
+    private Task<IReadOnlyList<DiscussionThreadResult>> ReadThreadsAsync(DiscussionScope scope, DiscussionThreadListRequest request)
+        => scope.SendAsync(
+            ct => ApiClient.GetDiscussionThreadsAsync(request, ct),
+            (account, ct) => ApiClient.GetDiscussionThreadsAsync(request, account, ct));
+
+    private Task ReaderProjectChangedAsync(DiscussionScope? scope, ChangeEventArgs args)
     {
+        var selectedProject = args.Value?.ToString() ?? string.Empty;
+        if (scope is null || !IsCurrent(scope) || !IsKnownProject(selectedProject) ||
+            ProjectContext.Matches(selectedProject, _readerProjectId))
+            return Task.CompletedTask;
+
+        var next = ReplaceScope(scope.Identity);
+        _readerProjectId = selectedProject;
+        _threads = [];
         _uiReadAt.Clear();
-        _selectedUnreadMessageIds.Clear();
-        _selected = null;
-        _selectedThreadId = null;
-        await LoadAsync();
+        ResetSelection();
+        return LoadAsync(next);
     }
 
-    private async Task ApplyFiltersAsync()
+    private Task ApplyFiltersAsync()
     {
         _currentPage = 1;
-        await EnsureSelectionAsync();
+        return EnsureSelectionAsync(_scope);
     }
 
-    private async Task PreviousPageAsync() => await GoToPageAsync(_currentPage - 1);
-    private async Task NextPageAsync() => await GoToPageAsync(_currentPage + 1);
-    private async Task GoToPageAsync(int page)
+    private Task PreviousPageAsync() => GoToPageAsync(_currentPage - 1);
+    private Task NextPageAsync() => GoToPageAsync(_currentPage + 1);
+
+    private Task GoToPageAsync(int page)
     {
         _currentPage = Math.Clamp(page, 1, PageCount);
-        await EnsureSelectionAsync();
+        return EnsureSelectionAsync(_scope);
     }
 
-    private async Task EnsureSelectionAsync(bool refreshSelectedDetail = false)
+    private async Task EnsureSelectionAsync(DiscussionScope? scope, bool refreshSelectedDetail = false)
     {
+        if (scope is null || !IsCurrent(scope)) return;
+
         _currentPage = Math.Clamp(_currentPage, 1, PageCount);
         var selectedIsVisible = PagedThreads.Any(thread => thread.Id == _selectedThreadId);
-        if (selectedIsVisible && refreshSelectedDetail && _selectedThreadId is { } selectedThreadId) await SelectThreadAsync(selectedThreadId, scrollToTarget: false);
-        else if (!selectedIsVisible && PagedThreads.FirstOrDefault() is { } first) await SelectThreadAsync(first.Id);
-        else if (PagedThreads.Count == 0) { _selected = null; _selectedThreadId = null; }
+        if (selectedIsVisible && refreshSelectedDetail && _selectedThreadId is { } selectedThreadId)
+            await SelectThreadAsync(scope, selectedThreadId, scrollToTarget: false);
+        else if (!selectedIsVisible && PagedThreads.FirstOrDefault() is { } first)
+            await SelectThreadAsync(scope, first.Id);
+        else if (PagedThreads.Count == 0)
+            ResetSelection();
     }
 
-    private async Task SelectThreadAsync(Guid id, bool scrollToTarget = true)
-    {
-        _selectedThreadId = id;
-        _selectedUnreadMessageIds.Clear();
-        _selected = await ApiClient.GetDiscussionThreadAsync(id, ReaderProjectIdOrNull ?? string.Empty, CancellationToken.None);
-        _replyProjectId = _selected?.ParticipantProjectIds.FirstOrDefault(project => string.Equals(project, _readerProjectId, StringComparison.OrdinalIgnoreCase)) ?? _selected?.ParticipantProjectIds.FirstOrDefault() ?? string.Empty;
-        _reply = string.Empty;
-        foreach (var messageId in _selected?.UnreadMessageIds ?? [])
+    private Task SelectThreadAsync(DiscussionScope? scope, Guid id, bool scrollToTarget = true)
+        => InScopeAsync(scope, async active =>
         {
-            _selectedUnreadMessageIds.Add(messageId);
-        }
+            if (!PagedThreads.Any(thread => thread.Id == id)) return;
+            ResetSelection();
+            var generation = _selectionGeneration;
+            _selectedThreadId = id;
+            var reader = ReaderProjectIdOrNull ?? string.Empty;
+            var selected = await active.SendAsync(
+                ct => ApiClient.GetDiscussionThreadAsync(id, reader, ct),
+                (account, ct) => ApiClient.GetDiscussionThreadAsync(id, reader, account, ct));
+            if (!await CanPublishAsync(active) || generation != _selectionGeneration || selected?.Id != id ||
+                (reader.Length != 0 && !ProjectContext.Matches(reader, selected.ReaderProjectId)))
+                return;
 
-        if (_selected is not null && scrollToTarget)
-        {
-            _pendingMessageScrollThreadId = _selected.Id;
-            _pendingReadProjectId = _selected.ReaderProjectId;
-        }
-    }
+            _selected = selected;
+            _replyProjectId = selected.ParticipantProjectIds.FirstOrDefault(project =>
+                ProjectContext.Matches(project, _readerProjectId) && IsKnownReplyProject(project))
+                ?? selected.ParticipantProjectIds.FirstOrDefault(IsKnownReplyProject) ?? string.Empty;
+            foreach (var messageId in selected.UnreadMessageIds ?? [])
+                _selectedUnreadMessageIds.Add(messageId);
 
-    private async Task MessageStreamScrolledAsync()
-    {
-        if (_advancingReadCursor || _selected is not { } selected || selected.IsArchived || _selectedUnreadMessageIds.Count == 0)
-        {
-            return;
-        }
-
-        var isAtBottom = await JsRuntime.InvokeAsync<bool>("contextHubDiscussions.isMessageStreamAtBottom", selected.Id.ToString("D"));
-        if (!isAtBottom || selected.Messages.LastOrDefault() is not { } lastMessage)
-        {
-            return;
-        }
-
-        _advancingReadCursor = true;
-        try
-        {
-            var updated = await ApiClient.AdvanceDiscussionThreadReadCursorAsync(selected.Id, selected.ReaderProjectId, lastMessage.Id, CancellationToken.None);
-            if (updated is not null)
+            if (scrollToTarget)
             {
+                _pendingMessageScrollThreadId = selected.Id;
+                _pendingReadProjectId = selected.ReaderProjectId;
+            }
+        });
+
+    private Task MessageStreamScrolledAsync(DiscussionScope? scope, DiscussionThreadDetailResult selected)
+        => InScopeAsync(scope, async active =>
+        {
+            if (_advancingReadCursor || !ReferenceEquals(_selected, selected) || selected.IsArchived ||
+                _selectedUnreadMessageIds.Count == 0 || selected.Messages.LastOrDefault() is not { } lastMessage)
+                return;
+
+            var isAtBottom = await JsRuntime.InvokeAsync<bool>("contextHubDiscussions.isMessageStreamAtBottom", selected.Id.ToString("D"));
+            if (!isAtBottom || _advancingReadCursor || !await CanPublishAsync(active) || !ReferenceEquals(_selected, selected))
+                return;
+
+            _advancingReadCursor = true;
+            try
+            {
+                var updated = await active.SendAsync(
+                    ct => ApiClient.AdvanceDiscussionThreadReadCursorAsync(selected.Id, selected.ReaderProjectId, lastMessage.Id, ct),
+                    (account, ct) => ApiClient.AdvanceDiscussionThreadReadCursorAsync(selected.Id, selected.ReaderProjectId, lastMessage.Id, account, ct));
+                if (!await CanPublishAsync(active) || !ReferenceEquals(_selected, selected) || updated?.Id != selected.Id) return;
+
                 _threads = _threads.Select(thread => thread.Id == updated.Id ? updated : thread).ToArray();
                 _selectedUnreadMessageIds.Clear();
                 _uiReadAt[selected.Id] = DateTimeOffset.UtcNow;
             }
-        }
-        catch (Exception exception)
+            finally
+            {
+                if (IsCurrent(active)) _advancingReadCursor = false;
+            }
+        });
+
+    private Task CloseSelectedAsync(DiscussionScope? scope, DiscussionThreadDetailResult selected)
+        => RunMutationAsync(scope, async active =>
         {
-            _error = exception.Message;
-        }
-        finally
+            if (!ReferenceEquals(_selected, selected) || !CanCloseSelected) return;
+            var updated = await active.SendAsync(
+                ct => ApiClient.CloseDiscussionThreadAsync(selected.Id, ct),
+                (account, ct) => ApiClient.CloseDiscussionThreadAsync(selected.Id, account, ct));
+            if (!await CanPublishAsync(active) || !ReferenceEquals(_selected, selected) || updated?.Id != selected.Id) return;
+
+            _threads = _threads.Select(thread => thread.Id == updated.Id ? updated : thread).ToArray();
+            _selected = selected with { Status = updated.Status, UpdatedAt = updated.UpdatedAt };
+        });
+
+    private Task SetSelectedArchivedAsync(DiscussionScope? scope, DiscussionThreadDetailResult selected, bool archived)
+        => RunMutationAsync(scope, async active =>
         {
-            _advancingReadCursor = false;
-        }
+            if (!ReferenceEquals(_selected, selected) || !(archived ? CanArchiveSelected : CanRestoreSelected)) return;
+            await active.SendAsync(
+                ct => ApiClient.SetDiscussionThreadArchivedAsync(selected.Id, archived, ct),
+                (account, ct) => ApiClient.SetDiscussionThreadArchivedAsync(selected.Id, archived, account, ct));
+            if (await CanPublishAsync(active)) await LoadAsync(active);
+        });
+
+    private void ToggleComposer(DiscussionScope? scope)
+    {
+        if (scope is null || !IsCurrent(scope) || _loading || _projects.Count == 0) return;
+        _creating = !_creating;
+        _newHostProjectId = string.IsNullOrWhiteSpace(_newHostProjectId) ? _projects[0].Information.ProjectId : _newHostProjectId;
+        _newSenderProjectId = string.IsNullOrWhiteSpace(_newSenderProjectId) ? _newHostProjectId : _newSenderProjectId;
     }
 
-    private async Task CloseSelectedAsync()
+    private void UpdateDraft(DiscussionScope? scope, ChangeEventArgs args, Action<string> update, DiscussionThreadDetailResult? selected = null)
     {
-        if (_selected is not { } selected || !CanCloseSelected)
+        if (scope is not null && IsCurrent(scope) && (selected is null || ReferenceEquals(selected, _selected)))
+            update(args.Value?.ToString() ?? string.Empty);
+    }
+
+    private Task CreateAsync(DiscussionScope? scope) => RunMutationAsync(scope, async active =>
+    {
+        if (!_creating) return;
+        var participants = _newParticipants.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (active.Identity.Account is not null &&
+            (!IsKnownProject(_newHostProjectId) || !IsKnownProject(_newSenderProjectId) || participants.Any(project => !IsKnownProject(project))))
         {
+            _error = "請從目前帳號可見的專案選擇討論參與者。";
             return;
         }
 
-        _loading = true;
+        var request = new DiscussionThreadCreateRequest(_newHostProjectId, _newSenderProjectId, _newTitle, participants, _newMessage);
+        var created = await active.SendAsync(
+            ct => ApiClient.CreateDiscussionThreadAsync(request, ct),
+            (account, ct) => ApiClient.CreateDiscussionThreadAsync(request, account, ct));
+        if (!await CanPublishAsync(active)) return;
+
+        _creating = false;
+        _selectedThreadId = created.Id;
+        await LoadAsync(active);
+    });
+
+    private Task ReplyAsync(DiscussionScope? scope, DiscussionThreadDetailResult selected) => RunMutationAsync(scope, async active =>
+    {
+        if (!ReferenceEquals(_selected, selected) || !CanReplySelected || string.IsNullOrWhiteSpace(_reply) ||
+            !IsKnownReplyProject(_replyProjectId) || !selected.ParticipantProjectIds.Any(id => ProjectContext.Matches(id, _replyProjectId)))
+            return;
+
+        var request = new DiscussionMessageCreateRequest(selected.Id, _replyProjectId, _reply);
+        await active.SendAsync(
+            ct => ApiClient.CreateDiscussionMessageAsync(request, ct),
+            (account, ct) => ApiClient.CreateDiscussionMessageAsync(request, account, ct));
+        if (await CanPublishAsync(active)) await LoadAsync(active);
+    });
+
+    private Task RunMutationAsync(DiscussionScope? scope, Func<DiscussionScope, Task> operation)
+        => InScopeAsync(scope, async active =>
+        {
+            if (_loading) return;
+            _loading = true;
+            _error = null;
+            try { await operation(active); }
+            finally { if (IsCurrent(active)) _loading = false; }
+        });
+
+    private async Task InScopeAsync(DiscussionScope? scope, Func<DiscussionScope, Task> operation)
+    {
+        if (scope is null || !await CanPublishAsync(scope)) return;
+        try { await operation(scope); }
+        catch (OperationCanceledException) when (scope.Token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (await CanPublishAsync(scope)) _error = ex.Message;
+        }
+    }
+
+    private async Task<bool> CanPublishAsync(DiscussionScope scope)
+        => IsCurrent(scope) && await DashboardProjectAccount.TryReadAsync(Authentication, scope.Token) == scope.Identity && IsCurrent(scope);
+
+    private bool IsCurrent(DiscussionScope scope) => !_disposed && ReferenceEquals(_scope, scope);
+    private bool IsCurrentList(DiscussionScope scope, long generation) => IsCurrent(scope) && generation == _listGeneration;
+    private bool IsKnownProject(string project) => _projects.Any(item => ProjectContext.Matches(item.Information.ProjectId, project));
+    private bool IsKnownReplyProject(string project) => _scope?.Identity.Account is null || IsKnownProject(project);
+
+    private DiscussionScope? ReplaceScope(DashboardProjectAccount? identity)
+    {
+        var previous = _scope;
+        _scope = identity is null ? null : new(identity);
+        previous?.Dispose();
+        _loading = _advancingReadCursor = false;
+        return _scope;
+    }
+
+    private void ClearAccountState()
+    {
+        _projects = [];
+        _threads = [];
+        _readerProjectId = _newHostProjectId = _newSenderProjectId = _newTitle = _newParticipants = _newMessage = string.Empty;
+        _search = _hostProjectFilter = _participantProjectFilter = _statusFilter = string.Empty;
+        _creating = _includeArchived = false;
+        _currentPage = 1;
         _error = null;
-        try
-        {
-            var updated = await ApiClient.CloseDiscussionThreadAsync(selected.Id, CancellationToken.None);
-            if (updated is not null)
-            {
-                _threads = _threads.Select(thread => thread.Id == updated.Id ? updated : thread).ToArray();
-                _selected = selected with { Status = updated.Status, UpdatedAt = updated.UpdatedAt };
-            }
-        }
-        catch (Exception exception)
-        {
-            _error = exception.Message;
-        }
-        finally
-        {
-            _loading = false;
-        }
+        _uiReadAt.Clear();
+        ResetSelection();
     }
 
-    private async Task SetSelectedArchivedAsync(bool archived)
+    private void ResetSelection()
     {
-        if (_selected is not { } selected) return;
-        _loading = true; _error = null;
-        try { await ApiClient.SetDiscussionThreadArchivedAsync(selected.Id, archived, CancellationToken.None); await LoadAsync(); }
-        catch (Exception exception) { _error = exception.Message; }
-        finally { _loading = false; }
+        _selectionGeneration++;
+        _selected = null;
+        _selectedThreadId = _pendingMessageScrollThreadId = null;
+        _pendingReadProjectId = _reply = _replyProjectId = string.Empty;
+        _selectedUnreadMessageIds.Clear();
     }
 
-    private void ToggleComposer() { _creating = !_creating; _newHostProjectId = string.IsNullOrWhiteSpace(_newHostProjectId) ? _projects.FirstOrDefault()?.Information.ProjectId ?? string.Empty : _newHostProjectId; _newSenderProjectId = string.IsNullOrWhiteSpace(_newSenderProjectId) ? _newHostProjectId : _newSenderProjectId; }
-    private async Task CreateAsync()
+    public void Dispose()
     {
-        _loading = true; _error = null;
-        try { var participants = _newParticipants.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries); var created = await ApiClient.CreateDiscussionThreadAsync(new DiscussionThreadCreateRequest(_newHostProjectId, _newSenderProjectId, _newTitle, participants, _newMessage), CancellationToken.None); _creating = false; _selected = created; _selectedThreadId = created.Id; await LoadAsync(); }
-        catch (Exception ex) { _error = ex.Message; }
-        finally { _loading = false; }
-    }
-    private async Task ReplyAsync()
-    {
-        if (_selected is null) return;
-        _loading = true; _error = null;
-        try { await ApiClient.CreateDiscussionMessageAsync(new DiscussionMessageCreateRequest(_selected.Id, _replyProjectId, _reply), CancellationToken.None); await SelectThreadAsync(_selected.Id); await LoadAsync(); }
-        catch (Exception ex) { _error = ex.Message; }
-        finally { _loading = false; }
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        ReplaceScope(null);
+        _lifetime.Cancel();
+        _lifetime.Dispose();
     }
 
+    private sealed class DiscussionScope : IDisposable
+    {
+        private readonly CancellationTokenSource _lifetime = new();
+        public DashboardProjectAccount Identity { get; }
+        public CancellationToken Token { get; }
+
+        public DiscussionScope(DashboardProjectAccount identity)
+        {
+            Identity = identity;
+            Token = _lifetime.Token;
+        }
+
+        public Task<T> SendAsync<T>(Func<CancellationToken, Task<T>> legacy, Func<DashboardExportAccount, CancellationToken, Task<T>> bound)
+            => Identity.Account is { } account ? bound(account, Token) : legacy(Token);
+
+        public void Dispose()
+        {
+            _lifetime.Cancel();
+            _lifetime.Dispose();
+        }
+    }
     private string? ReaderProjectIdOrNull => string.IsNullOrWhiteSpace(_readerProjectId) ? null : _readerProjectId;
 
     private int EffectiveUnreadCount(DiscussionThreadResult thread)
@@ -322,7 +502,8 @@
 
     private bool CanRestoreSelected => _selected is not null && _selected.IsArchived && string.Equals(_selected.HostProjectId, _readerProjectId, StringComparison.OrdinalIgnoreCase);
 
-    private bool CanReplySelected => _selected is not null && !_selected.IsArchived && IsOpenThread(_selected);
+    private bool CanReplySelected => _selected is not null && !_selected.IsArchived && IsOpenThread(_selected) &&
+        _selected.ParticipantProjectIds.Any(IsKnownReplyProject);
 
     private bool ShowClosePermissionHint => _selected is not null && !string.Equals(_selected.HostProjectId, _readerProjectId, StringComparison.OrdinalIgnoreCase);
 
