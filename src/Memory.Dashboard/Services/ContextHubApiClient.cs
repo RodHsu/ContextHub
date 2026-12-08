@@ -245,16 +245,36 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken);
     Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken);
     Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, CancellationToken cancellationToken);
+    Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetJobsAsync(request, cancellationToken);
     Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, CancellationToken cancellationToken);
+    Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => EnqueueReindexAsync(request, cancellationToken);
     Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken);
     Task<MaintenanceStatusResult> GetMaintenanceStatusAsync(CancellationToken cancellationToken);
+    Task<MaintenanceStatusResult> GetMaintenanceStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetMaintenanceStatusAsync(cancellationToken);
     Task<MaintenanceStatusResult> ScheduleMaintenanceAsync(MaintenanceWindowRequest request, CancellationToken cancellationToken);
+    Task<MaintenanceStatusResult> ScheduleMaintenanceAsync(MaintenanceWindowRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => ScheduleMaintenanceAsync(request, cancellationToken);
     Task<MaintenanceStatusResult> StartMaintenanceDrainAsync(Guid? runId, CancellationToken cancellationToken);
+    Task<MaintenanceStatusResult> StartMaintenanceDrainAsync(Guid? runId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => StartMaintenanceDrainAsync(runId, cancellationToken);
     Task<MaintenanceStatusResult> StartMaintenanceAsync(Guid? runId, CancellationToken cancellationToken);
+    Task<MaintenanceStatusResult> StartMaintenanceAsync(Guid? runId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => StartMaintenanceAsync(runId, cancellationToken);
     Task<MaintenanceStatusResult> CompleteMaintenanceAsync(Guid? runId, CancellationToken cancellationToken);
+    Task<MaintenanceStatusResult> CompleteMaintenanceAsync(Guid? runId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => CompleteMaintenanceAsync(runId, cancellationToken);
     Task<MaintenanceStatusResult> CancelMaintenanceAsync(Guid? runId, CancellationToken cancellationToken);
+    Task<MaintenanceStatusResult> CancelMaintenanceAsync(Guid? runId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => CancelMaintenanceAsync(runId, cancellationToken);
     Task<IReadOnlyList<MaintenanceRunResult>> GetMaintenanceRunsAsync(int limit, CancellationToken cancellationToken);
+    Task<IReadOnlyList<MaintenanceRunResult>> GetMaintenanceRunsAsync(int limit, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetMaintenanceRunsAsync(limit, cancellationToken);
     Task<MemoryDataRetentionRunResult> RunMemoryDataRetentionAsync(MemoryDataRetentionRunRequest request, CancellationToken cancellationToken);
+    Task<MemoryDataRetentionRunResult> RunMemoryDataRetentionAsync(MemoryDataRetentionRunRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => RunMemoryDataRetentionAsync(request, cancellationToken);
     Task<IReadOnlyList<SourceConnectionResult>> GetSourcesAsync(SourceListRequest request, CancellationToken cancellationToken);
     Task<SourceConnectionResult> CreateSourceAsync(SourceConnectionCreateRequest request, CancellationToken cancellationToken);
     Task<SourceConnectionResult> UpdateSourceAsync(SourceConnectionUpdateRequest request, CancellationToken cancellationToken);
@@ -2204,13 +2224,19 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     public Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, CancellationToken cancellationToken)
-        => GetRequiredAsync<PagedResult<JobListItemResult>>(BuildJobsUrl(request), cancellationToken);
+        => GetRequiredAsync<PagedResult<JobListItemResult>>(BuildJobsUrl(request), cancellationToken, FailureStatus.Direct);
+
+    public Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetRequiredAsync<PagedResult<JobListItemResult>>(BuildJobsUrl(request), cancellationToken, FailureStatus.Direct, account);
 
     public async Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/jobs/reindex", request, cancellationToken);
         return await ReadRequiredAsync<EnqueueReindexResult>(response, cancellationToken);
     }
+
+    public Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<EnqueueReindexRequest, EnqueueReindexResult>("/api/jobs/reindex", request, account, cancellationToken);
 
     public async Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken)
     {
@@ -2219,7 +2245,10 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     public Task<MaintenanceStatusResult> GetMaintenanceStatusAsync(CancellationToken cancellationToken)
-        => GetRequiredAsync<MaintenanceStatusResult>("/api/maintenance/status", cancellationToken);
+        => GetRequiredAsync<MaintenanceStatusResult>("/api/maintenance/status", cancellationToken, FailureStatus.Direct);
+
+    public Task<MaintenanceStatusResult> GetMaintenanceStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetRequiredAsync<MaintenanceStatusResult>("/api/maintenance/status", cancellationToken, FailureStatus.Direct, account);
 
     public async Task<MaintenanceStatusResult> ScheduleMaintenanceAsync(MaintenanceWindowRequest request, CancellationToken cancellationToken)
     {
@@ -2227,11 +2256,17 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<MaintenanceStatusResult>(response, cancellationToken);
     }
 
+    public Task<MaintenanceStatusResult> ScheduleMaintenanceAsync(MaintenanceWindowRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<MaintenanceWindowRequest, MaintenanceStatusResult>("/api/maintenance/windows", request, account, cancellationToken);
+
     public async Task<MaintenanceStatusResult> StartMaintenanceDrainAsync(Guid? runId, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsync(BuildMaintenanceRunActionUrl(runId, "drain"), null, cancellationToken);
         return await ReadRequiredAsync<MaintenanceStatusResult>(response, cancellationToken);
     }
+
+    public Task<MaintenanceStatusResult> StartMaintenanceDrainAsync(Guid? runId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostMaintenanceActionAsync(runId, "drain", account, cancellationToken);
 
     public async Task<MaintenanceStatusResult> StartMaintenanceAsync(Guid? runId, CancellationToken cancellationToken)
     {
@@ -2239,11 +2274,17 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<MaintenanceStatusResult>(response, cancellationToken);
     }
 
+    public Task<MaintenanceStatusResult> StartMaintenanceAsync(Guid? runId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostMaintenanceActionAsync(runId, "start", account, cancellationToken);
+
     public async Task<MaintenanceStatusResult> CompleteMaintenanceAsync(Guid? runId, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsync(BuildMaintenanceRunActionUrl(runId, "complete"), null, cancellationToken);
         return await ReadRequiredAsync<MaintenanceStatusResult>(response, cancellationToken);
     }
+
+    public Task<MaintenanceStatusResult> CompleteMaintenanceAsync(Guid? runId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostMaintenanceActionAsync(runId, "complete", account, cancellationToken);
 
     public async Task<MaintenanceStatusResult> CancelMaintenanceAsync(Guid? runId, CancellationToken cancellationToken)
     {
@@ -2251,19 +2292,34 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<MaintenanceStatusResult>(response, cancellationToken);
     }
 
+    public Task<MaintenanceStatusResult> CancelMaintenanceAsync(Guid? runId, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostMaintenanceActionAsync(runId, "cancel", account, cancellationToken);
+
+    private async Task<MaintenanceStatusResult> PostMaintenanceActionAsync(Guid? runId, string action, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, BuildMaintenanceRunActionUrl(runId, action));
+        message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        return await ReadRequiredAsync<MaintenanceStatusResult>(response, cancellationToken);
+    }
+
     public Task<IReadOnlyList<MaintenanceRunResult>> GetMaintenanceRunsAsync(int limit, CancellationToken cancellationToken)
-        => GetRequiredAsync<IReadOnlyList<MaintenanceRunResult>>(
-            QueryHelpers.AddQueryString("/api/maintenance/runs", new Dictionary<string, string?>
-            {
-                ["limit"] = limit.ToString()
-            }),
-            cancellationToken);
+        => GetRequiredAsync<IReadOnlyList<MaintenanceRunResult>>(BuildMaintenanceRunsUrl(limit), cancellationToken, FailureStatus.Direct);
+
+    public Task<IReadOnlyList<MaintenanceRunResult>> GetMaintenanceRunsAsync(int limit, DashboardExportAccount account, CancellationToken cancellationToken)
+        => GetRequiredAsync<IReadOnlyList<MaintenanceRunResult>>(BuildMaintenanceRunsUrl(limit), cancellationToken, FailureStatus.Direct, account);
+
+    private static string BuildMaintenanceRunsUrl(int limit)
+        => QueryHelpers.AddQueryString("/api/maintenance/runs", "limit", limit.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
     public async Task<MemoryDataRetentionRunResult> RunMemoryDataRetentionAsync(MemoryDataRetentionRunRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/maintenance/memory-data-retention/run", request, cancellationToken);
         return await ReadRequiredAsync<MemoryDataRetentionRunResult>(response, cancellationToken);
     }
+
+    public Task<MemoryDataRetentionRunResult> RunMemoryDataRetentionAsync(MemoryDataRetentionRunRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
+        => PostAccountBoundAsync<MemoryDataRetentionRunRequest, MemoryDataRetentionRunResult>("/api/maintenance/memory-data-retention/run", request, account, cancellationToken);
 
     public Task<IReadOnlyList<SourceConnectionResult>> GetSourcesAsync(SourceListRequest request, CancellationToken cancellationToken)
         => GetRequiredAsync<IReadOnlyList<SourceConnectionResult>>(BuildSourcesUrl(request), cancellationToken);
