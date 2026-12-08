@@ -1,4 +1,4 @@
-name: Verify phase-one login and MCP follow-up
+name: Verify the phase-one MCP fixture correction
 
 on:
   push:
@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 env:
-  CANDIDATE: 23aa3f1e2d4bbb332f4d9653eaa576fb75f57ff0
-  CANDIDATE_TREE: 5309bbae0d60047cca0d1a9db1f0dec9fcc80e85
+  CANDIDATE: a50a589a7e353f6a81e1311839b29a42d1db6658
+  CANDIDATE_TREE: 72dae1aaf3326226796eb2932497e6eea10a398e
 
 jobs:
   member-workspace:
@@ -31,32 +31,24 @@ jobs:
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > global.json
           test "$(dotnet --version)" = 10.0.404
           test "$(docker info --format '{{.OSType}}')" = linux
-      - name: Verify member sign-in and project-grant enforcement on PostgreSQL
-        run: >-
-          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1
-          --filter 'FullyQualifiedName~DashboardManagedFileDeletionAcceptanceTests'
-          --logger 'trx;LogFileName=member-login-postgres.trx' --results-directory test-results
-      - name: Verify previously unexecuted Streamable HTTP MCP cases
-        if: ${{ !cancelled() }}
+      - name: Verify Member discussion scope through Streamable HTTP MCP
         run: >-
           dotnet test tests/Memory.McpProtocolTests/Memory.McpProtocolTests.csproj -m:1
-          --filter 'FullyQualifiedName~Streamable_http_member_discussion_read|FullyQualifiedName~Streamable_http_work_item_lookup|FullyQualifiedName~Streamable_http_project_aliases|FullyQualifiedName~Streamable_http_managed_file_discovery'
-          --logger 'trx;LogFileName=member-final-mcp.trx' --results-directory test-results
-      - name: Require every selected test to pass
+          --filter 'FullyQualifiedName~Streamable_http_member_discussion_read'
+          --logger 'trx;LogFileName=member-discussion-mcp.trx' --results-directory test-results
+      - name: Require the corrected test to execute and pass
         run: |
           python3 - <<'PY'
           from xml.etree import ElementTree as ET
 
-          for lane, count in {'login-postgres': 2, 'final-mcp': 4}.items():
-              rows = ET.parse(f'test-results/member-{lane}.trx').findall('.//{*}UnitTestResult')
-              assert len(rows) == count and all(row.get('outcome') == 'Passed' for row in rows), (
-                  lane, [row.attrib for row in rows])
-              print(f'{lane}: {len(rows)} passed, zero skipped')
+          rows = ET.parse('test-results/member-discussion-mcp.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 1 and rows[0].get('outcome') == 'Passed', [row.attrib for row in rows]
+          print('Member discussion MCP: 1 passed, zero skipped')
           PY
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: final-phase1-member-login-and-mcp
+          name: final-phase1-member-discussion-mcp
           path: test-results/member-*.trx
           if-no-files-found: warn
           retention-days: 5
