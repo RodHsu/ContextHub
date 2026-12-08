@@ -193,19 +193,47 @@ public sealed class DashboardManagedFileResumeTests(ContainerTestEnvironment env
 
             const string latestPurpose = "synthetic latest file verification";
             var latestBytes = "synthetic second version, distinct from the historical bytes"u8.ToArray();
-            var transfers = seed.ServiceProvider.GetRequiredService<IManagedTransferService>();
-            var upload = await transfers.CreateUploadAsync(new(projectId, latestBytes.Length, latestPurpose, "fixture-v2-upload"), ct);
-            // The upload owns and clears its plaintext buffer.
-            var latestChunk = await transfers.UploadChunkAsync(new(upload.SessionId, upload.Capability, upload.Revision,
-                "fixture-v2-chunk", 0, latestBytes.ToArray(), Digest(latestBytes)), ct);
-            await transfers.CompleteUploadAsync(upload.SessionId, upload.Capability, latestChunk.Revision, "fixture-v2-complete", ct);
-            var latest = await files.CreateAsync(new(upload.Object.ObjectId, fileName, "application/octet-stream", latestPurpose,
-                "fixture-v2-register", projectId, ManagedFileCreateIntent.CreateNewVersion, asset.Id), ct);
-            latest.Outcome.Should().Be(ManagedFileCreateOutcome.Created);
-            latest.FileId.Should().Be(asset.Id);
-            latest.VersionNumber.Should().Be(2);
-            var latestId = Assert.IsType<Guid>(latest.FileVersionId);
-            latestId.Should().NotBe(version.Id);
+            var latestDigest = Digest(latestBytes);
+            using var append = CreateUploadRequest(HttpMethod.Post, "/files/uploads/admit", token);
+            append.Content = JsonContent.Create(new
+            {
+                projectId,
+                fileName,
+                contentType = "application/octet-stream",
+                purpose = latestPurpose,
+                plaintextSha256 = latestDigest,
+                plaintextLength = latestBytes.Length,
+                requestId = Guid.NewGuid().ToString("N"),
+                intent = nameof(ManagedFileCreateIntent.CreateNewVersion),
+                existingFileId = asset.Id
+            });
+            using var appendResponse = await browser.SendAsync(append, ct);
+            var admittedVersion = await ReadReceiptAsync<AdmissionReceipt>(appendResponse, ct);
+            admittedVersion.Outcome.Should().Be(nameof(ManagedFileUploadAdmissionOutcome.UploadRequired));
+            admittedVersion.Ticket.Should().NotBeNullOrWhiteSpace();
+
+            using var appendChunk = CreateChunkRequest(0, latestBytes, token, admittedVersion.Ticket, admittedVersion.Revision);
+            using var appendChunkResponse = await browser.SendAsync(appendChunk, ct);
+            var appendedChunk = await ReadReceiptAsync<ChunkReceipt>(appendChunkResponse, ct);
+            appendedChunk.Should().Be(new ChunkReceipt(admittedVersion.Revision + 1, latestBytes.Length));
+
+            using var appendComplete = CreateUploadRequest(HttpMethod.Post, "/files/uploads/complete", token,
+                admittedVersion.Ticket, appendedChunk.Revision);
+            var lostAppendResponse = await Assert.ThrowsAsync<HttpRequestException>(() =>
+                LoseSuccessfulResponseAsync(browser, appendComplete, ct));
+            lostAppendResponse.HttpRequestError.Should().Be(HttpRequestError.ResponseEnded);
+
+            var fileVersions = db.FileVersions.AsNoTracking().Where(item => item.FileAssetId == asset.Id);
+            var latestVersion = await fileVersions.SingleAsync(item => item.Id != version.Id, ct);
+            latestVersion.VersionNumber.Should().Be(2);
+            latestVersion.ContentSha256.Should().Be(latestDigest);
+            (await CompleteAsync(browser, token, admittedVersion.Ticket, appendedChunk.Revision, ct))
+                .Should().Be(new RegistrationReceipt(nameof(ManagedFileCreateOutcome.Created), asset.Id, latestVersion.Id));
+            (await db.FileAssets.AsNoTracking().CountAsync(file => file.ProjectId == projectId, ct)).Should().Be(1);
+            (await fileVersions.CountAsync(ct)).Should().Be(2);
+            (await db.FileAccessEvents.AsNoTracking().CountAsync(item => item.FileAssetId == asset.Id &&
+                item.FileVersionId == latestVersion.Id && item.ReasonCode.StartsWith("Created:dashboard-file-upload-register-"), ct)).Should().Be(1);
+            var latestId = latestVersion.Id;
             (await files.ApplySecurityAssessmentAsync(latestId, assessment, ct)).Lifecycle.Should().Be(FileVersionLifecycle.Ready);
 
             await AssertDownloadAsync(browser, token, version.Id, purpose, bytes);

@@ -58,7 +58,7 @@
         @if (CanUploadToProject)
         {
             var target = UploadAppendSource;
-            <ManagedFileUploadPanel @key="(_tagAssignmentEpoch, _projectId, _state.Version?.FileVersionId)"
+            <ManagedFileUploadPanel @key="(_tagAssignmentEpoch, _projectId)"
                                     ProjectId="@_projectId" AppendFileId="target?.FileId" AppendFileName="@(target?.FileName)" />
         }
 
