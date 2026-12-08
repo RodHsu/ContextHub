@@ -1,0 +1,45 @@
+name: Accept authenticated historical file delivery in an isolated runner
+on:
+  push:
+    branches: [dev-verify-files-authenticated-acceptance]
+permissions:
+  contents: read
+jobs:
+  authenticated-file-delivery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 11e4fdc376bd48a3273c2b3748e3fd0995f0ddda
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and container runtime
+        run: |
+          test "$(git rev-parse HEAD)" = 11e4fdc376bd48a3273c2b3748e3fd0995f0ddda
+          test "$(git rev-parse 'HEAD^{tree}')" = f5020391a81198b58feb2af5b9e2bc4ffd84418d
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify the signed-in Dashboard to PostgreSQL and managed storage path
+        run: |
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1 \
+            --filter 'FullyQualifiedName~Dashboard_upload_recovers_a_committed_chunk_and_downloads_the_registered_exact_version' \
+            --logger 'trx;LogFileName=files-authenticated-acceptance.trx' --results-directory test-results
+      - name: Require the authenticated end-to-end fixture to execute
+        run: |
+          python3 - <<'PYTHON'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/files-authenticated-acceptance.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 1 and all(row.get('outcome') == 'Passed' for row in rows)
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: files-authenticated-acceptance
+          path: test-results/*.trx
+          if-no-files-found: error
+          retention-days: 3
