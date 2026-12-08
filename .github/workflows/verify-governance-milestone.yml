@@ -1,0 +1,53 @@
+name: Verify grouped governance candidate
+on:
+  push:
+    branches: [dev-verify-governance-milestone]
+permissions:
+  contents: read
+jobs:
+  adjudication-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CANDIDATE: b7a6fbe1a70fc3ffc33d4775c03f1b3adcf4aa74
+      CANDIDATE_TREE: 2d484d700f93d781dc1725b173e089f2f7f5523a
+      TEST_NAME: Conversation_adjudication_review_pages_expire_after_a_confirmed_decision
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b7a6fbe1a70fc3ffc33d4775c03f1b3adcf4aa74
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm candidate and isolated dependencies
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$CANDIDATE_TREE"
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          test "$(docker info --format '{{.OSType}}')" = linux
+      - name: Verify adjudication inventory against PostgreSQL
+        run: >-
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj -m:1
+          --filter "FullyQualifiedName~$TEST_NAME"
+          --logger 'trx;LogFileName=adjudication-rest-inventory.trx' --results-directory test-results
+      - name: Require the named case to pass without skipping
+        run: |
+          python3 - <<'PY'
+          import os
+          from xml.etree import ElementTree as ET
+
+          rows = ET.parse('test-results/adjudication-rest-inventory.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 1, [row.attrib for row in rows]
+          assert rows[0].get('testName', '').endswith(os.environ['TEST_NAME']), rows[0].attrib
+          assert rows[0].get('outcome') == 'Passed', rows[0].attrib
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: adjudication-rest-inventory
+          path: test-results/adjudication-rest-inventory.trx
+          if-no-files-found: error
+          retention-days: 3
