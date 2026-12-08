@@ -278,23 +278,33 @@ var loginEndpoint = app.MapPost("/account/login", async (
     IInstanceSettingsService instanceSettingsService,
     IPasswordHasher<object> passwordHasher) =>
 {
+    var tenantSlug = form.TenantSlug?.Trim().ToLowerInvariant();
     var dbContext = context.RequestServices.GetService<MemoryDbContext>();
     if (dbContext is not null)
     {
         var username = (form.Username ?? string.Empty).Trim();
-        var user = await dbContext.TenantUsers
+        var query = dbContext.TenantUsers
             .Include(x => x.Tenant)
-            .FirstOrDefaultAsync(
-                x => x.Username == username &&
-                     x.Status == TenantUserStatus.Active &&
-                     x.Tenant!.Status == TenantStatus.Active,
-                context.RequestAborted);
+            .Where(x => x.Username == username &&
+                        x.Status == TenantUserStatus.Active &&
+                        x.Tenant!.Status == TenantStatus.Active);
+        if (!string.IsNullOrEmpty(tenantSlug))
+        {
+            query = query.Where(x => x.Tenant!.Slug == tenantSlug);
+        }
 
+        var candidates = await query.Take(2).ToListAsync(context.RequestAborted);
+        if (candidates.Count > 1)
+        {
+            return InvalidDashboardLogin(form.ReturnUrl);
+        }
+
+        var user = candidates.SingleOrDefault();
         if (user is not null && !string.IsNullOrWhiteSpace(user.PasswordHash))
         {
             if (app.Environment.IsProduction() && DashboardOptions.IsDefaultAdminPasswordHash(user.PasswordHash))
             {
-                return Results.Redirect($"/login?error=invalid&returnUrl={Uri.EscapeDataString(DashboardRouting.NormalizeReturnUrl(form.ReturnUrl))}");
+                return InvalidDashboardLogin(form.ReturnUrl);
             }
 
             var userVerification = passwordHasher.VerifyHashedPassword(new object(), user.PasswordHash, form.Password ?? string.Empty);
@@ -313,6 +323,11 @@ var loginEndpoint = app.MapPost("/account/login", async (
         }
     }
 
+    if (!string.IsNullOrEmpty(tenantSlug))
+    {
+        return InvalidDashboardLogin(form.ReturnUrl);
+    }
+
     var settings = await instanceSettingsService.GetDashboardAuthenticationSettingsAsync(context.RequestAborted);
     if (app.Environment.IsProduction() && DashboardOptions.IsDefaultAdminPasswordHash(settings.AdminPasswordHash))
     {
@@ -323,7 +338,7 @@ var loginEndpoint = app.MapPost("/account/login", async (
     if (!string.Equals(form.Username, settings.AdminUsername, StringComparison.Ordinal) ||
         verification == PasswordVerificationResult.Failed)
     {
-        return Results.Redirect($"/login?error=invalid&returnUrl={Uri.EscapeDataString(DashboardRouting.NormalizeReturnUrl(form.ReturnUrl))}");
+        return InvalidDashboardLogin(form.ReturnUrl);
     }
 
     if (dbContext is not null)
@@ -434,6 +449,9 @@ app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
 app.Run();
+
+static IResult InvalidDashboardLogin(string? returnUrl)
+    => Results.Redirect($"/login?error=invalid&returnUrl={Uri.EscapeDataString(DashboardRouting.NormalizeReturnUrl(returnUrl))}");
 
 async Task<IResult> SignInDashboardUserAsync(HttpContext context, TenantUser user, string? returnUrl, int sessionTimeoutMinutes = 60)
     => Results.Redirect(await CreateDashboardSessionAsync(context, user, returnUrl, sessionTimeoutMinutes));
