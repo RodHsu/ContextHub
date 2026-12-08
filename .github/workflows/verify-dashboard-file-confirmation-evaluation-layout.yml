@@ -1,0 +1,45 @@
+name: Accept canonical tag telemetry in an isolated runner
+on:
+  push:
+    branches: [dev-verify-tag-telemetry-milestone]
+permissions:
+  contents: read
+jobs:
+  telemetry-acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 6543b45c9185b0caa7480a555062a7e93a2b3de7
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact source and container runtime
+        run: |
+          test "$(git rev-parse HEAD)" = 6543b45c9185b0caa7480a555062a7e93a2b3de7
+          test "$(git rev-parse 'HEAD^{tree}')" = 489e9cf66cf372728b390c45fbcf44109d4e989d
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify telemetry HTTP, ownership and adjacent PostgreSQL migrations
+        run: |
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1 \
+            --filter 'FullyQualifiedName~ManagedFileTagMigrationTests|FullyQualifiedName~Tenant_invitations_upgrade_preserves_legacy_ownership|FullyQualifiedName~Canonical_tag_telemetry_aggregates_quality_merge_split_and_query_redaction_are_governed' \
+            --logger 'trx;LogFileName=tag-telemetry-isolation.trx' --results-directory test-results
+      - name: Require all real PostgreSQL cases
+        run: |
+          python3 - <<'PYTHON'
+          from xml.etree import ElementTree as ET
+          rows = ET.parse('test-results/tag-telemetry-isolation.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 4 and all(row.get('outcome') == 'Passed' for row in rows)
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: tag-telemetry-isolation
+          path: test-results/*.trx
+          if-no-files-found: error
+          retention-days: 3
