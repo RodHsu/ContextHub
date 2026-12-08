@@ -884,7 +884,8 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         if (!string.Equals(receipt.RequestId, request.RequestId, StringComparison.Ordinal) ||
             receipt.Records is not { Length: > 0 } || !Enum.IsDefined(receipt.State) ||
             receipt.Records.Any(record => record is null || record.DeletionId == Guid.Empty ||
-                record.FileAssetId != request.FileId || !Enum.IsDefined(record.State)) ||
+                record.FileAssetId != request.FileId || !Enum.IsDefined(record.State) ||
+                (record.State == FileDeletionState.DeleteRequested) != (record.LegalHold || record.ReferenceBlocked)) ||
             receipt.Records.Select(record => record.DeletionId).Distinct().Count() != receipt.Records.Length ||
             (receipt.RequiresUserDecision
                 ? receipt.State != FileDeletionState.DeleteRequested || !receipt.Records.Any(record => record.State == FileDeletionState.DeleteRequested)

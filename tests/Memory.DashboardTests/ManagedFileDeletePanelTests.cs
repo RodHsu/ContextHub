@@ -51,10 +51,13 @@ public sealed class ManagedFileDeletePanelTests
         call.Body.GetProperty("reason").GetString().Should().Be(request.Reason);
     }
 
-    [Fact]
-    public async Task Only_the_retry_action_can_replay_the_original_deletion_after_an_unknown_outcome()
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Only_the_retry_action_can_replay_the_original_deletion_after_an_unknown_outcome(
+        bool loseFirstResponse, bool contradictFirstResponse)
     {
-        await using var fixture = new DeletePanelFixture(loseFirstResponse: true);
+        await using var fixture = new DeletePanelFixture(loseFirstResponse, contradictFirstResponse);
         await fixture.MountAsync();
         await fixture.ClickAsync("準備刪除");
         await fixture.FillReasonAsync("Original reason");
@@ -87,7 +90,7 @@ public sealed class ManagedFileDeletePanelTests
         private readonly HttpClient _http;
         private readonly WorkItemEditorTestRenderer _renderer;
 
-        public DeletePanelFixture(bool loseFirstResponse = false)
+        public DeletePanelFixture(bool loseFirstResponse = false, bool contradictFirstResponse = false)
         {
             _http = new HttpClient(new DeleteHandler(async (request, token) =>
             {
@@ -102,7 +105,16 @@ public sealed class ManagedFileDeletePanelTests
                         requestId = body.RootElement.GetProperty("requestId").GetString(),
                         requiresUserDecision = false,
                         state = FileDeletionState.LogicalDeleted,
-                        records = new[] { new { deletionId = Guid.NewGuid(), fileAssetId = Source.FileId, state = FileDeletionState.LogicalDeleted } }
+                        records = new[]
+                        {
+                            new
+                            {
+                                deletionId = Guid.NewGuid(),
+                                fileAssetId = Source.FileId,
+                                state = FileDeletionState.LogicalDeleted,
+                                legalHold = contradictFirstResponse && Calls.Count == 1
+                            }
+                        }
                     })
                 };
             }))
