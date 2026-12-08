@@ -119,6 +119,82 @@ public sealed partial class DashboardBrowserUiTests
 
 public sealed class AgentExecutionsScopeTests
 {
+    [Fact]
+    public async Task Summary_with_mismatched_project_or_rows_is_cleared_before_retry()
+    {
+        var current = CreateExecution("contexthub", "current-repository");
+        var other = CreateExecution("other-project", "other-repository");
+        var responses = new Queue<AgentExecutionDashboardResult>(
+            [Summary(current), Summary(other), Summary(current) with { Recent = [current, other] }, Summary(current)]);
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (name, _) =>
+            name == nameof(IContextHubApiClient.GetAgentExecutionDashboardAsync)
+                ? Task.FromResult(responses.Dequeue())
+                : throw new InvalidOperationException($"Unexpected Executions client method {name}.");
+
+        using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<NavigationManager>(new ExecutionTestNavigation()).BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<AgentExecutions>();
+        RenderedText(renderer).Should().Contain(current.RepositoryId);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            await ClickAsync(renderer, "重新整理");
+            RenderedText(renderer).Should().Contain("執行清單的專案與查詢不符")
+                .And.NotContain(current.RepositoryId).And.NotContain(other.RepositoryId);
+        }
+
+        await ClickAsync(renderer, "重新整理");
+        RenderedText(renderer).Should().Contain(current.RepositoryId).And.NotContain("執行清單的專案與查詢不符");
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("execution")]
+    [InlineData("work-item")]
+    [InlineData("project")]
+    [InlineData("package-execution")]
+    [InlineData("package-work-item")]
+    [InlineData("package-project")]
+    public async Task Unavailable_or_mismatched_detail_clears_previous_audit_and_allows_retry(string mismatch)
+    {
+        var current = CreateExecution("ContextHub", "current-repository");
+        var invalid = mismatch switch
+        {
+            "missing" => null,
+            "execution" => current with { Id = Guid.NewGuid() },
+            "work-item" => current with { WorkItemId = Guid.NewGuid() },
+            "project" => current with { ProjectId = "other-project" },
+            "package-execution" => current with { Package = current.Package with { ExecutionId = Guid.NewGuid() } },
+            "package-work-item" => current with { Package = current.Package with { WorkItemId = Guid.NewGuid() } },
+            "package-project" => current with { Package = current.Package with { ProjectId = "other-project" } },
+            _ => throw new ArgumentOutOfRangeException(nameof(mismatch))
+        };
+        var responses = new Queue<AgentExecutionResult?>([current, invalid, current]);
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (name, args) => name switch
+        {
+            nameof(IContextHubApiClient.GetAgentExecutionDashboardAsync) => Task.FromResult(Summary(current)),
+            nameof(IContextHubApiClient.GetAgentExecutionAsync) when (Guid)args[0]! == current.Id => Task.FromResult(responses.Dequeue()),
+            _ => throw new InvalidOperationException($"Unexpected Executions client method {name}.")
+        };
+
+        using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<NavigationManager>(new ExecutionTestNavigation()).BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<AgentExecutions>();
+        await ClickAsync(renderer, "檢視");
+        RenderedText(renderer).Should().Contain("Execution audit drill-down").And.Contain(current.Id.ToString());
+
+        await ClickAsync(renderer, "檢視");
+        RenderedText(renderer).Should().NotContain("Execution audit drill-down").And.NotContain(current.Id.ToString())
+            .And.Contain(mismatch == "missing" ? "目前無法讀取此執行紀錄" : "執行紀錄的識別與所選項目不符");
+
+        await ClickAsync(renderer, "檢視");
+        RenderedText(renderer).Should().Contain("Execution audit drill-down").And.Contain(current.Id.ToString());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

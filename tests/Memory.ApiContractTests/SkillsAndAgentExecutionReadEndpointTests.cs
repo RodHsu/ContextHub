@@ -586,7 +586,7 @@ public sealed class SkillsAndAgentExecutionReadEndpointTests(ContainerTestEnviro
     }
 
     [DockerRequiredFact]
-    public async Task Execution_dashboard_and_detail_read_the_same_claim_without_exposing_the_lease_token()
+    public async Task Execution_dashboard_and_detail_read_the_same_lifecycle_without_exposing_the_lease_token()
     {
         using var client = environment.GetFactory().CreateClient();
         var fixtureId = Guid.NewGuid().ToString("N");
@@ -600,7 +600,7 @@ public sealed class SkillsAndAgentExecutionReadEndpointTests(ContainerTestEnviro
         var workItem = (await workItemResponse.Content.ReadFromJsonAsync<ProjectWorkItemResult>())!;
 
         var prepare = new AgentExecutionPrepareRequest(workItem.Id, projectId, repositoryId,
-            "Verify the execution dashboard and detail contracts.", ["Read back the same claimed execution"], ["fixture:work-item"],
+            "Verify the execution dashboard and detail contracts.", ["Read back the same execution through completion"], ["fixture:work-item"],
             ["Keep work item state"], ["read"], ["HTTP regression check"], "Codex", [], Priority: 50, MaxAttempts: 2,
             SkillResolutionId: null, IdempotencyKey: $"prepare-{fixtureId}");
         using var prepareResponse = await client.PostAsJsonAsync("/api/agent-executions/prepare", prepare);
@@ -614,30 +614,89 @@ public sealed class SkillsAndAgentExecutionReadEndpointTests(ContainerTestEnviro
         var claimed = (await claimResponse.Content.ReadFromJsonAsync<AgentExecutionClaimResult>())!;
         claimed.HasExecution.Should().BeTrue();
         claimed.Execution!.Id.Should().Be(prepared.Id);
-        var leaseToken = claimed.LeaseToken;
-        string.IsNullOrWhiteSpace(leaseToken).Should().BeFalse("a successful claim must provide proof for the non-disclosure assertions");
+        string.IsNullOrWhiteSpace(claimed.LeaseToken).Should().BeFalse("a successful claim must provide proof for the non-disclosure assertions");
+        var leaseToken = claimed.LeaseToken!;
+        var leaseVersion = claimed.Execution.LeaseVersion;
 
-        var dashboardJson = await client.GetStringAsync($"/api/agent-executions/dashboard/{projectId}");
-        var detailJson = await client.GetStringAsync($"/api/agent-executions/{prepared.Id:D}");
-        AssertNoLeaseToken(dashboardJson, leaseToken!);
-        AssertNoLeaseToken(detailJson, leaseToken!);
-
-        var dashboard = JsonSerializer.Deserialize<AgentExecutionDashboardResult>(dashboardJson, JsonSerializerOptions.Web)!;
-        var detail = JsonSerializer.Deserialize<AgentExecutionResult>(detailJson, JsonSerializerOptions.Web)!;
-        var recent = dashboard.Recent.Should().ContainSingle().Subject;
-        dashboard.ProjectId.Should().Be(projectId);
-        dashboard.Counts[AgentExecutionStatus.Claimed].Should().Be(1);
-        dashboard.ActiveLeases.Should().Be(1);
-        recent.Id.Should().Be(prepared.Id);
-        recent.Status.Should().Be(AgentExecutionStatus.Claimed);
-        detail.Id.Should().Be(recent.Id);
-        detail.Status.Should().Be(recent.Status);
-        detail.ClaimedByAgentId.Should().Be(agentId);
-        detail.PackageHash.Should().Be(prepared.PackageHash).And.Be(recent.PackageHash);
-        detail.Package.ExecutionId.Should().Be(prepared.Id);
-        detail.Package.WorkItemId.Should().Be(workItem.Id);
-        detail.Events!.Select(item => item.EventType)
+        var claimedDetail = await ReadExecutionAsync(AgentExecutionStatus.Claimed, activeLeases: 1);
+        claimedDetail.ClaimedByAgentId.Should().Be(agentId);
+        claimedDetail.Events!.Select(item => item.EventType)
             .Should().ContainInOrder(AgentExecutionEventType.Prepared, AgentExecutionEventType.Claimed);
+
+        const string checkpointEvidence = "fixture:checkpoint-evidence";
+        using var checkpointResponse = await client.PostAsJsonAsync($"/api/agent-executions/{prepared.Id:D}/checkpoints",
+            new AgentExecutionCheckpointRequest(prepared.Id, agentId, leaseToken, leaseVersion, "verification",
+                "Checkpoint observed through REST.", [checkpointEvidence], 300, $"checkpoint-{fixtureId}"));
+        checkpointResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var runningDetail = await ReadExecutionAsync(AgentExecutionStatus.Running, activeLeases: 1);
+        var checkpoint = runningDetail.Events!.Should().ContainSingle(item => item.EventType == AgentExecutionEventType.Checkpoint).Subject;
+        AssertEvidence(checkpoint, checkpointEvidence);
+
+        const string completionEvidence = "fixture:completion-evidence";
+        var completion = new AgentExecutionTerminalRequest(prepared.Id, agentId, leaseToken, leaseVersion, "Completed",
+            "Completion observed through REST.", [completionEvidence], false, $"complete-{fixtureId}");
+        var completionUrl = $"/api/agent-executions/{prepared.Id:D}/complete";
+        using var completeResponse = await client.PostAsJsonAsync(completionUrl, completion);
+        completeResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var completeReceipt = (await completeResponse.Content.ReadFromJsonAsync<AgentExecutionMutationResult>())!;
+        completeReceipt.Replayed.Should().BeFalse();
+        using var replayResponse = await client.PostAsJsonAsync(completionUrl, completion);
+        replayResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var replay = (await replayResponse.Content.ReadFromJsonAsync<AgentExecutionMutationResult>())!;
+        replay.Replayed.Should().BeTrue();
+        replay.Execution.Id.Should().Be(prepared.Id);
+
+        var completedDetail = await ReadExecutionAsync(AgentExecutionStatus.Completed, activeLeases: 0);
+        completedDetail.LeaseExpiresAt.Should().BeNull();
+        var events = completedDetail.Events!;
+        events.Select(item => item.EventType).Should().ContainInOrder(
+            AgentExecutionEventType.Prepared, AgentExecutionEventType.Claimed,
+            AgentExecutionEventType.Checkpoint, AgentExecutionEventType.Completed);
+        events.Select(item => item.Sequence).Should().BeInAscendingOrder().And.OnlyHaveUniqueItems();
+        events.Should().ContainSingle(item => item.Id == checkpoint.Id);
+        var completedEvent = events.Should().ContainSingle(item => item.EventType == AgentExecutionEventType.Completed).Subject;
+        AssertEvidence(completedEvent, completionEvidence);
+
+        var workItemAfter = (await client.GetFromJsonAsync<ProjectWorkItemResult>($"/api/work-items/{workItem.Id:D}?projectId={projectId}"))!;
+        workItemAfter.Status.Should().Be(workItem.Status).And.Be(ProjectWorkItemStatus.Pending);
+        workItemAfter.Revision.Should().Be(workItem.Revision);
+
+        async Task<AgentExecutionResult> ReadExecutionAsync(AgentExecutionStatus expectedStatus, int activeLeases)
+        {
+            var dashboardJson = await client.GetStringAsync($"/api/agent-executions/dashboard/{projectId}");
+            var detailJson = await client.GetStringAsync($"/api/agent-executions/{prepared.Id:D}");
+            AssertNoLeaseToken(dashboardJson, leaseToken);
+            AssertNoLeaseToken(detailJson, leaseToken);
+
+            var dashboard = JsonSerializer.Deserialize<AgentExecutionDashboardResult>(dashboardJson, JsonSerializerOptions.Web)!;
+            var detail = JsonSerializer.Deserialize<AgentExecutionResult>(detailJson, JsonSerializerOptions.Web)!;
+            var recent = dashboard.Recent.Should().ContainSingle().Subject;
+            dashboard.ProjectId.Should().Be(projectId);
+            dashboard.Counts[expectedStatus].Should().Be(1);
+            dashboard.ActiveLeases.Should().Be(activeLeases);
+            recent.Id.Should().Be(prepared.Id);
+            recent.ProjectId.Should().Be(projectId);
+            recent.WorkItemId.Should().Be(workItem.Id);
+            recent.Status.Should().Be(expectedStatus);
+            detail.Id.Should().Be(recent.Id);
+            detail.ProjectId.Should().Be(recent.ProjectId);
+            detail.WorkItemId.Should().Be(recent.WorkItemId);
+            detail.Status.Should().Be(recent.Status);
+            detail.Attempt.Should().Be(recent.Attempt).And.Be(claimed.Execution.Attempt);
+            detail.LeaseVersion.Should().Be(recent.LeaseVersion).And.Be(leaseVersion);
+            detail.PackageHash.Should().Be(prepared.PackageHash).And.Be(recent.PackageHash);
+            detail.Package.ExecutionId.Should().Be(prepared.Id);
+            detail.Package.WorkItemId.Should().Be(workItem.Id);
+            detail.Package.ProjectId.Should().Be(projectId);
+            return detail;
+        }
+
+        static void AssertEvidence(AgentExecutionEventResult auditEvent, string evidence)
+        {
+            using var payload = JsonDocument.Parse(auditEvent.PayloadJson);
+            payload.RootElement.GetProperty("evidenceRefs").EnumerateArray().Select(item => item.GetString())
+                .Should().Equal(evidence);
+        }
     }
 
     private static void AssertNoLeaseToken(string json, string leaseToken)
