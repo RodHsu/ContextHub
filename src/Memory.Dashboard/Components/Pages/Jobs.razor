@@ -4,6 +4,7 @@
 @inject IJSRuntime JsRuntime
 @inject IOptions<DashboardOptions> DashboardOptionsAccessor
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Authentication
 @using Memory.Dashboard.Services
 
 <PageTitle>Context Hub | 工作佇列</PageTitle>
@@ -350,6 +351,8 @@
     private DateTimeOffset? _lastUpdatedAt;
     private string? _loadError;
     private long _loadVersion;
+    private long _authenticationVersion;
+    private DashboardProjectAccount? _readAccount;
     private InstanceSettingsSnapshot? _settingsSnapshot;
     private int PollingIntervalSeconds => _settingsSnapshot?.Behavior.JobsPollingSeconds ?? DashboardOptionsAccessor.Value.Polling.JobsSeconds;
     private bool MaintenanceActionDisabled => _loading || _maintenanceBusy;
@@ -360,6 +363,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        Authentication.AuthenticationStateChanged += AccountChanged;
         _settingsSnapshot = await RuntimeSettingsAccessor.GetCurrentAsync(_cts.Token);
         await LoadAsync();
     }
@@ -411,31 +415,50 @@
         }
 
         var loadVersion = ++_loadVersion;
+        var authenticationVersion = Volatile.Read(ref _authenticationVersion);
         var request = _jobsRequest;
+        DashboardProjectAccount? account = null;
+        bool IsCurrent() => IsCurrentLoad(loadVersion) && authenticationVersion == Volatile.Read(ref _authenticationVersion);
         _loading = true;
         await InvokeAsync(StateHasChanged);
         try
         {
-            var maintenance = await ApiClient.GetMaintenanceStatusAsync(_cts.Token);
-            if (!IsCurrentLoad(loadVersion))
+            account = await DashboardProjectAccount.TryReadAsync(Authentication, _cts.Token);
+            if (!IsCurrent()) return;
+            if (account != _readAccount || account is null)
             {
+                ClearAccountScope();
+                _readAccount = account;
+                request = _jobsRequest;
+                StateHasChanged();
+            }
+
+            if (account is null)
+            {
+                _loadError = "目前無法確認工作佇列的登入帳號。";
                 return;
             }
 
-            _maintenance = maintenance;
-            var maintenanceRuns = await ApiClient.GetMaintenanceRunsAsync(25, _cts.Token);
-            if (!IsCurrentLoad(loadVersion))
-            {
-                return;
-            }
+            var owner = account.Account;
+            var maintenance = owner is null
+                ? await ApiClient.GetMaintenanceStatusAsync(_cts.Token)
+                : await ApiClient.GetMaintenanceStatusAsync(owner, _cts.Token);
+            if (!IsCurrent()) return;
+            var maintenanceRuns = owner is null
+                ? await ApiClient.GetMaintenanceRunsAsync(25, _cts.Token)
+                : await ApiClient.GetMaintenanceRunsAsync(25, owner, _cts.Token);
+            if (!IsCurrent()) return;
+            var jobs = owner is null
+                ? await ApiClient.GetJobsAsync(request, _cts.Token)
+                : await ApiClient.GetJobsAsync(request, owner, _cts.Token);
+            if (!IsCurrent()) return;
 
-            _lastRetentionRun = maintenanceRuns
-                .Where(x => x.MaintenanceType == MaintenanceRunType.MemoryDataRetention)
-                .OrderByDescending(x => x.StartedAt)
-                .FirstOrDefault();
-            var jobs = await ApiClient.GetJobsAsync(request, _cts.Token);
-            if (!IsCurrentLoad(loadVersion))
+            var currentAccount = await DashboardProjectAccount.TryReadAsync(Authentication, _cts.Token);
+            if (!IsCurrent()) return;
+            if (currentAccount != account)
             {
+                ClearAccountScope();
+                _loadError = "工作佇列的登入帳號已變更，請重新整理。";
                 return;
             }
 
@@ -445,6 +468,11 @@
                 throw new InvalidDataException("The Jobs result did not match the requested page.");
             }
 
+            _maintenance = maintenance;
+            _lastRetentionRun = maintenanceRuns
+                .Where(x => x.MaintenanceType == MaintenanceRunType.MemoryDataRetention)
+                .OrderByDescending(x => x.StartedAt)
+                .FirstOrDefault();
             _jobs = jobs;
             _selectedJob = _selectedJob is null
                 ? _jobs.Items.FirstOrDefault()
@@ -457,8 +485,16 @@
         }
         catch (Exception ex)
         {
-            if (IsCurrentLoad(loadVersion))
+            if (IsCurrent())
             {
+                var currentAccount = await DashboardProjectAccount.TryReadAsync(Authentication, _cts.Token);
+                if (!IsCurrent()) return;
+                if (currentAccount != account || ex is UnauthorizedAccessException ||
+                    ex is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized })
+                {
+                    ClearAccountScope();
+                }
+
                 if (_jobs is { } displayed)
                 {
                     _jobsRequest = request with { Page = displayed.Page };
@@ -469,7 +505,7 @@
         }
         finally
         {
-            if (IsCurrentLoad(loadVersion))
+            if (IsCurrent())
             {
                 _loading = false;
             }
@@ -478,6 +514,31 @@
 
     private bool IsCurrentLoad(long version)
         => version == _loadVersion && !_cts.IsCancellationRequested;
+
+    private void AccountChanged(Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> authentication)
+    {
+        var version = Interlocked.Increment(ref _authenticationVersion);
+        _ = InvokeAsync(async () =>
+        {
+            if (_cts.IsCancellationRequested || version != Volatile.Read(ref _authenticationVersion)) return;
+            ClearAccountScope();
+            await LoadAsync();
+        });
+    }
+
+    private void ClearAccountScope()
+    {
+        _readAccount = null;
+        _jobs = null;
+        _selectedJob = null;
+        _maintenance = null;
+        _lastRetentionRun = null;
+        _retentionResult = null;
+        _lastUpdatedAt = null;
+        _loadError = null;
+        _message = null;
+        _jobsRequest = _jobsRequest with { Page = 1 };
+    }
 
     private async Task RunReindexAsync()
     {
@@ -743,6 +804,7 @@
 
     public ValueTask DisposeAsync()
     {
+        Authentication.AuthenticationStateChanged -= AccountChanged;
         _cts.Cancel();
         if (_pollingTask is not null)
         {
