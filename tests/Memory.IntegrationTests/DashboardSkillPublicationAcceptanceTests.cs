@@ -144,6 +144,16 @@ public sealed class DashboardSkillPublicationAcceptanceTests(ContainerTestEnviro
         Func<Task> otherExports = () => client.ExportSkillVersionAsync(first.Id, otherAccount, ct);
         (await otherExports.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.NotFound);
 
+        var diff = await client.DiffSkillVersionsAsync(first.SkillId, first.Id, second.Id, ownerAccount, ct);
+        diff.SkillId.Should().Be(first.SkillId);
+        (diff.Left.Id, diff.Left.Version, diff.Left.ContentHash).Should().Be((first.Id, first.Version, first.ContentHash));
+        (diff.Right.Id, diff.Right.Version, diff.Right.ContentHash).Should().Be((second.Id, second.Version, second.ContentHash));
+        diff.ChangedPaths.Should().Equal("SKILL.md");
+        diff.AddedPaths.Should().BeEmpty();
+        diff.RemovedPaths.Should().BeEmpty();
+        Func<Task> otherCompares = () => client.DiffSkillVersionsAsync(first.SkillId, first.Id, second.Id, otherAccount, ct);
+        (await otherCompares.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
         Func<Task> staleRevoke = () => client.ChangeSkillVersionLifecycleAsync(revoke, ownerAccount, ct);
         (await staleRevoke.Should().ThrowAsync<HttpRequestException>()).Which.StatusCode.Should().Be(HttpStatusCode.Conflict);
         var afterConflict = Assert.IsType<SkillSummaryResult>(await client.GetBoundSkillAsync(first.SkillId, ownerAccount, ct));

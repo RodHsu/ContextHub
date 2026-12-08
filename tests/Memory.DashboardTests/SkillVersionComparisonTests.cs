@@ -111,6 +111,35 @@ public sealed class SkillVersionComparisonTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Skills_rejects_diff_when_either_version_hash_does_not_match(bool changeLeft)
+    {
+        var skill = Skill("Version-bound comparison", "1.4.0", "1.3.0");
+        var calls = 0;
+        await using var fixture = new Fixture([skill], (_, left, right, _) =>
+        {
+            if (++calls > 1) return Task.FromResult(Diff(skill, left, right, "confirmed-file.md"));
+            var diff = Diff(skill, left, right, "unconfirmed-file.md");
+            var invalidHash = new string('a', 64);
+            return Task.FromResult(changeLeft
+                ? diff with { Left = diff.Left with { ContentHash = invalidHash } }
+                : diff with { Right = diff.Right with { ContentHash = invalidHash } });
+        });
+        await fixture.OpenAsync(skill.Name);
+
+        await fixture.CompareAsync("1.3.0", "1.4.0");
+
+        fixture.HasText("無法確認回傳的比較版本").Should().BeTrue();
+        fixture.HasText("unconfirmed-file.md").Should().BeFalse();
+
+        await fixture.CompareAsync("1.3.0", "1.4.0");
+
+        fixture.HasText("confirmed-file.md").Should().BeTrue();
+        fixture.HasText("無法確認回傳的比較版本").Should().BeFalse();
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Skills_keeps_the_latest_export_when_an_older_export_returns(bool olderFails)
