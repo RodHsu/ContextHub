@@ -156,7 +156,8 @@ public sealed class DashboardSkillPublicationAcceptanceTests(ContainerTestEnviro
         using var scopedHttp = new HttpClient(new DashboardActAsHandler(new HttpContextAccessor())
         {
             InnerHandler = new SocketsHttpHandler { AllowAutoRedirect = false }
-        }) { BaseAddress = backendHttp.BaseAddress };
+        })
+        { BaseAddress = backendHttp.BaseAddress };
         scopedHttp.DefaultRequestHeaders.Authorization = new("Bearer", MemoryApplicationFactory.TestBootstrapToken);
         scopedHttp.DefaultRequestHeaders.Add(RequestTrafficConstants.DashboardRequestHeader, RequestTrafficConstants.DashboardRequestHeaderValue);
         var protectedReads = new[]
