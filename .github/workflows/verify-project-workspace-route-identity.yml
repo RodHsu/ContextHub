@@ -1,0 +1,53 @@
+name: Verify project workspace route identity
+on:
+  push:
+    branches: [dev-verify-project-workspace-route-identity]
+permissions:
+  contents: read
+jobs:
+  project-workspace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 3853de0c0485e0cce0a49bcf3c0fb9f4811ee892
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Confirm exact candidate and Docker
+        id: candidate
+        run: |
+          test "$(git rev-parse HEAD)" = 3853de0c0485e0cce0a49bcf3c0fb9f4811ee892
+          test "$(git rev-parse 'HEAD^{tree}')" = 796263ad147bc0c3ad84290c9fcd6f87d3db2c4c
+          test ! -e ../global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
+          test "$(dotnet --version)" = 10.0.404
+          docker info --format '{{.ServerVersion}}'
+      - name: Verify real sign-in and independent project workspace round trips
+        run: >-
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1
+          --filter 'FullyQualifiedName~Signed_in_workspace_routes_keep_nested_and_literal_percent_project_ids_distinct'
+          --logger 'trx;LogFileName=project-workspace-postgres.trx' --results-directory test-results
+      - name: Verify the existing project information count contract
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        run: >-
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj -m:1
+          --filter 'FullyQualifiedName~ProjectInformationWorkItemCountsEndpointTests'
+          --logger 'trx;LogFileName=project-workspace-counts.trx' --results-directory test-results
+      - name: Require the selected tests to execute
+        run: |
+          python3 - <<'PYTHON'
+          from xml.etree import ElementTree as ET
+          for name, count in {'postgres': 1, 'counts': 3}.items():
+              rows = ET.parse(f'test-results/project-workspace-{name}.trx').findall('.//{*}UnitTestResult')
+              assert len(rows) == count and all(row.get('outcome') == 'Passed' for row in rows), name
+          PYTHON
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: project-workspace-route-identity
+          path: test-results/*.trx
+          if-no-files-found: error
+          retention-days: 3
