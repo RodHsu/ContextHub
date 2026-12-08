@@ -1221,7 +1221,8 @@ public sealed class ManagedFilesWave3WorkflowTests(ContainerTestEnvironment envi
                 .Should().BeFalse();
             (await files.ListAsync(projectId, 100, CancellationToken.None))
                 .Should().NotContain(item => item.FileId == memberUnassigned.FileId);
-            (await readService.ListVersionsAsync(projectId, memberUnassigned.FileId, 20, 0, CancellationToken.None)).Should().BeNull();
+            var privateFileId = Assert.IsType<Guid>(memberUnassigned.FileId);
+            (await readService.ListVersionsAsync(projectId, privateFileId, 20, 0, CancellationToken.None)).Should().BeNull();
             (await files.AuthorizeOperationAsync(privateVersionId, FileOperation.SecurityRescan, "security-review", CancellationToken.None))
                 .Allowed.Should().BeTrue();
         }

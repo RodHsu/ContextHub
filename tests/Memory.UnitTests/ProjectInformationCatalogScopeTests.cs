@@ -78,7 +78,7 @@ public sealed class ProjectInformationCatalogScopeTests
         TenantId = actor.TenantId,
         OwnerUserId = actor.UserId,
         ProjectId = projectId,
-        ExternalKey = information ? DurableMemoryGovernancePolicy.ProjectInformationExternalKey : null,
+        ExternalKey = information ? DurableMemoryGovernancePolicy.ProjectInformationExternalKey : string.Empty,
         Title = title,
         UpdatedAt = DateTimeOffset.UnixEpoch
     };
