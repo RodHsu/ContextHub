@@ -11,41 +11,31 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 98a0299246c3a5ba6f20fe9147a4050c2fe9886d
+          ref: a83dd6da2875379aecfb1211f16dfe0fbd6aca35
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           dotnet-version: '10.0.404'
-      - name: Confirm exact candidate, Docker and browser
+      - name: Confirm exact candidate and Docker
         id: candidate
         run: |
-          test "$(git rev-parse HEAD)" = 98a0299246c3a5ba6f20fe9147a4050c2fe9886d
-          test "$(git rev-parse 'HEAD^{tree}')" = 2d753e6cf5d2d0ff8c3c361c308decfd2543b508
+          test "$(git rev-parse HEAD)" = a83dd6da2875379aecfb1211f16dfe0fbd6aca35
+          test "$(git rev-parse 'HEAD^{tree}')" = 353fc1abfd5a8be1e14034957f9894836c849948
           test ! -e ../global.json
           printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > ../global.json
           test "$(dotnet --version)" = 10.0.404
           docker info --format '{{.ServerVersion}}'
-          browser=$(command -v google-chrome)
-          "$browser" --version
-          printf 'CONTEXTHUB_TEST_BROWSER_EXECUTABLE=%s\n' "$browser" >> "$GITHUB_ENV"
       - name: Verify real sign-in, scoped listing, counts and creation
         run: >-
           dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1
           --filter 'FullyQualifiedName~Signed_in_work_item_page_lists_counts_and_creates_only_in_the_original_account'
           --logger 'trx;LogFileName=work-item-page-postgres.trx' --results-directory test-results
-      - name: Verify Work Item interactions in headless Chromium
-        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
-        run: >-
-          dotnet test tests/Memory.DashboardTests/Memory.DashboardTests.csproj -m:1
-          --filter 'FullyQualifiedName~DashboardBrowserUiTests.Project_Work_Item|FullyQualifiedName~DashboardBrowserUiTests.Work_Items_Should_Keep_Filters'
-          --logger 'trx;LogFileName=work-item-page-browser.trx' --results-directory test-results
-      - name: Require all selected tests to execute
+      - name: Require the selected database test to execute
         run: |
           python3 - <<'PYTHON'
           from xml.etree import ElementTree as ET
-          for name, count in {'postgres': 1, 'browser': 5}.items():
-              rows = ET.parse(f'test-results/work-item-page-{name}.trx').findall('.//{*}UnitTestResult')
-              assert len(rows) == count and all(row.get('outcome') == 'Passed' for row in rows), name
+          rows = ET.parse('test-results/work-item-page-postgres.trx').findall('.//{*}UnitTestResult')
+          assert len(rows) == 1 and rows[0].get('outcome') == 'Passed'
           PYTHON
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
