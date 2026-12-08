@@ -611,6 +611,7 @@ chunk 命中後再 regroup 成 item，避免同一份 memory 因多個 chunk 重
 - `GET/PUT/POST /api/project-information/*`
 - `GET/POST/PUT /api/discussions/threads/*`
 - `GET/POST/PUT /api/work-items/*`
+  - 待辦清單的選用 `query` 會在既有專案、執行狀態、定義成熟度及封存條件內，比對標題、描述和標籤，然後依原排序與 `offset`、`limit` 分頁。搜尋文字最多 200 字元，空白沿用原清單查詢。
 - `POST /api/knowledge-reviews`
 
 ### 10.3 MCP 與 REST 的關係

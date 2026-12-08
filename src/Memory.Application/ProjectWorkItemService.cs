@@ -116,6 +116,13 @@ public sealed class ProjectWorkItemService(
         if (!request.IncludeArchived) query = query.Where(x => x.ArchivedAt == null);
         if (request.Status.HasValue) query = query.Where(x => x.Status == request.Status.Value);
         if (request.DefinitionState.HasValue) query = query.Where(x => x.DefinitionState == request.DefinitionState.Value);
+        var term = request.Query?.Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(term))
+        {
+            query = query.Where(item => item.Title.ToLower().Contains(term) || item.Description.ToLower().Contains(term) ||
+                item.Tags.Any(tag => tag.ToLower().Contains(term)));
+        }
+
         var items = await query.OrderBy(x => x.Status == ProjectWorkItemStatus.Completed || x.Status == ProjectWorkItemStatus.Cancelled)
             .ThenByDescending(x => x.Priority).ThenBy(x => x.DueAt).ThenByDescending(x => x.UpdatedAt).ThenBy(x => x.Id)
             .Skip(Math.Max(0, request.Offset))

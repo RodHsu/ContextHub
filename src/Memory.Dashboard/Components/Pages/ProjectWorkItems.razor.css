@@ -38,7 +38,18 @@
     min-width: 0;
 }
 
-.project-work-items-filter-toolbar > input,
+.project-work-items-search {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.5rem;
+    grid-column: 1 / -1;
+}
+
+.project-work-items-search > label {
+    grid-column: 1 / -1;
+}
+
+.project-work-items-search > input,
 .project-work-items-filter-toolbar > select {
     width: 100%;
     min-width: 0;
@@ -68,6 +79,15 @@
     flex: none;
     max-height: max(20rem, calc(100dvh - 24rem));
     overflow: auto;
+}
+
+.project-work-items-pagination {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding-top: 0.75rem;
 }
 
 .project-work-item-list-item {
