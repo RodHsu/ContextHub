@@ -1,0 +1,116 @@
+name: Verify the final tenant isolation candidate
+
+on:
+  push:
+    branches: [dev-verify-phase1-member-web]
+
+permissions:
+  contents: read
+
+env:
+  CANDIDATE: ab4bc4ed6934681ff7cb00d88736a39efddbb883
+  CANDIDATE_TREE: f5f6d5c4efa1503fe56bacbdbed17155a9563193
+  RETAINED: 6f522743dcf4f80561f7facd8c2e6d1bf96da163
+
+jobs:
+  member-boundaries:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Pin source and runtime
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$CANDIDATE_TREE"
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > global.json
+          test "$(dotnet --version)" = 10.0.404
+          test "$(docker info --format '{{.OSType}}')" = linux
+      - name: Verify private mTLS and REST roles
+        run: >-
+          dotnet test tests/Memory.ApiContractTests/Memory.ApiContractTests.csproj -m:1
+          --filter 'FullyQualifiedName~TenantMembershipEndpointTests|FullyQualifiedName~PlatformTenantCreationTests'
+          --logger 'trx;LogFileName=member-rest.trx' --results-directory test-results
+      - name: Verify PostgreSQL with signed-in Dashboard file accounts and invitations
+        run: >-
+          dotnet test tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj -m:1
+          --filter 'FullyQualifiedName~DashboardManagedFileDeletionAcceptanceTests|FullyQualifiedName~TenantMemberInvitationTests|FullyQualifiedName~Tenant_invitations_upgrade_preserves_legacy_ownership'
+          --logger 'trx;LogFileName=member-postgres.trx' --results-directory test-results
+      - name: Verify scoped Streamable HTTP MCP
+        run: >-
+          dotnet test tests/Memory.McpProtocolTests/Memory.McpProtocolTests.csproj -m:1
+          --filter 'FullyQualifiedName~Streamable_http_member_discussion_read|FullyQualifiedName~Streamable_http_work_item_lookup|FullyQualifiedName~Streamable_http_project_aliases|FullyQualifiedName~Streamable_http_managed_file_discovery'
+          --logger 'trx;LogFileName=member-mcp.trx' --results-directory test-results
+      - name: Require all selected runtime tests to execute
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+
+          for lane, minimum in {'rest': 18, 'postgres': 7, 'mcp': 4}.items():
+              result = Path(f'test-results/member-{lane}.trx')
+              rows = ET.parse(result).findall('.//{*}UnitTestResult')
+              assert len(rows) >= minimum and all(row.get('outcome') == 'Passed' for row in rows), (
+                  lane, [row.attrib for row in rows])
+              print(f'{lane}: {len(rows)} passed, zero skipped')
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: final-phase1-member-boundaries
+          path: test-results/member-*.trx
+          if-no-files-found: warn
+          retention-days: 5
+
+  retained-app-rollback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: verifier
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.RETAINED }}
+          path: retained
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '10.0.404'
+      - name: Pin sources and build isolated binaries
+        run: |
+          test "$(git -C retained rev-parse HEAD)" = "$RETAINED"
+          test "$(git -C retained rev-parse 'HEAD^{tree}')" = abdd2ff37d58160d437575e00328076a2b486383
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = "$CANDIDATE_TREE"
+          test "$(docker info --format '{{.OSType}}')" = linux
+          test ! -e global.json
+          printf '%s\n' '{"sdk":{"version":"10.0.404","rollForward":"disable"}}' > global.json
+          test "$(dotnet --version)" = 10.0.404
+          dotnet publish retained/src/Memory.McpServer/Memory.McpServer.csproj -c Release -m:1 -o "$RUNNER_TEMP/retained-app"
+          dotnet publish candidate/src/Memory.McpServer/Memory.McpServer.csproj -c Release -m:1 -o "$RUNNER_TEMP/candidate-app"
+      - name: Verify application rollback on one isolated database
+        shell: pwsh
+        run: |
+          ./verifier/.github/validation/Test-IsolatedApplicationRollback.ps1 `
+              -RetainedApp (Join-Path $env:RUNNER_TEMP retained-app) `
+              -CandidateApp (Join-Path $env:RUNNER_TEMP candidate-app)
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: final-phase1-isolated-rollback
+          path: ${{ runner.temp }}/phase1-rollback-proof.json
+          if-no-files-found: error
+          retention-days: 5
