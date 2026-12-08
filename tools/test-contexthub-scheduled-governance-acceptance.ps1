@@ -632,25 +632,68 @@ function Get-ScheduledGovernanceExistingReceiptReadback {
     $history = if ($null -ne $reliability) { $reliability.PSObject.Properties["runs"] }
     $runs = if ($null -ne $history -and $history.Value -is [array]) { ,$history.Value }
     $sameReceipt = @($runs | Where-Object {
-        (Get-ScheduledGovernancePropertyValue $_ "receiptId") -ceq $evidence.receiptId -and
-        (Get-ScheduledGovernancePropertyValue $_ "governanceRunId") -ceq $ExpectedRunId
+        $rowReceiptId = [Guid]::Empty
+        (Get-ScheduledGovernancePropertyValue $_ "governanceRunId") -ceq $ExpectedRunId -and
+        [Guid]::TryParse((Get-ScheduledGovernancePropertyValue $_ "receiptId"), [ref]$rowReceiptId) -and
+        $rowReceiptId -eq $receiptId
     })
+    $receiptCorrelation = if ($null -eq $runs) { "HistoryUnavailable" }
+    elseif ($sameReceipt.Count -eq 0) { "NotFound" }
+    elseif ($sameReceipt.Count -eq 1) { "Matched" }
+    else { "Ambiguous" }
     $evidence.reliability = [ordered]@{
         historyRows = if ($null -ne $runs) { $runs.Count }
+        receiptCorrelation = $receiptCorrelation
         consecutiveQualifyingRuns = Get-ScheduledGovernancePropertyValue $reliability "consecutiveQualifyingRuns"
         requiredRuns = Get-ScheduledGovernancePropertyValue $reliability "requiredRuns"
         reportedGatePassed = Get-ScheduledGovernancePropertyValue $reliability "gatePassed"
         reportedNaturalOriginStatus = Get-ScheduledGovernancePropertyValue $naturalOrigin "status"
-        matchingReceipt = if ($sameReceipt.Count -eq 1) {
-            [ordered]@{
-                countedTowardGate = Get-ScheduledGovernancePropertyValue $sameReceipt[0] "countedTowardGate"
-                provenanceTrusted = Get-ScheduledGovernancePropertyValue $sameReceipt[0] "provenanceTrusted"
-                platformSignedNaturalOriginAttested = Get-ScheduledGovernancePropertyValue $sameReceipt[0] "platformSignedNaturalOriginAttested"
-                naturalOriginStatus = Get-ScheduledGovernancePropertyValue $sameReceipt[0] "naturalOriginStatus"
-            }
+        matchingReceipt = if ($receiptCorrelation -ceq "Matched") {
+            Get-ScheduledGovernanceMatchingReceiptEvidence -Row $sameReceipt[0] -HostDispatchStatus $evidence.hostDispatchCompletedStatus
         } else { $null }
     }
     return @{ status = "receipt-read"; exitCode = 0; receipt = $evidence }
+}
+
+function Get-ScheduledGovernanceMatchingReceiptEvidence {
+    param(
+        [Parameter(Mandatory)][object]$Row,
+        [AllowNull()][string]$HostDispatchStatus
+    )
+
+    $counted = Get-ScheduledGovernancePropertyValue $Row "countedTowardGate"
+    $qualifies = Get-ScheduledGovernancePropertyValue $Row "qualifies"
+    $trusted = Get-ScheduledGovernancePropertyValue $Row "provenanceTrusted"
+    $signed = Get-ScheduledGovernancePropertyValue $Row "platformSignedNaturalOriginAttested"
+    $naturalOrigin = Get-ScheduledGovernancePropertyValue $Row "naturalOriginStatus"
+    $dispatch = Get-ScheduledGovernancePropertyValue $Row "dispatchProvenance"
+
+    # A trusted run can enter the server's evaluation window and still reset the streak.
+    $qualificationStatus = "Unproven"
+    if ($counted -is [bool] -and $qualifies -is [bool]) {
+        if (-not $counted -and -not $qualifies) {
+            $qualificationStatus = "Excluded"
+        }
+        elseif ($counted -and $trusted -is [bool] -and $trusted -and $signed -is [bool] -and $signed -and
+            $naturalOrigin -ceq "Verified" -and $dispatch -ceq "NaturalScheduleTrusted") {
+            if (-not $qualifies) { $qualificationStatus = "EvaluatedNotQualified" }
+            elseif ($HostDispatchStatus -ceq "ProvenTrue") { $qualificationStatus = "Qualified" }
+        }
+    }
+
+    return [ordered]@{
+        countedTowardGate = if ($counted -is [bool]) { $counted }
+        qualifies = if ($qualifies -is [bool]) { $qualifies }
+        qualificationStatus = $qualificationStatus
+        provenanceTrusted = $trusted
+        platformSignedNaturalOriginAttested = $signed
+        naturalOriginStatus = $naturalOrigin
+        dispatchProvenance = $dispatch
+        exclusionReason = Get-ScheduledGovernancePropertyValue $Row "exclusionReason"
+        resetReason = Get-ScheduledGovernancePropertyValue $Row "resetReason"
+        streakBefore = Get-ScheduledGovernancePropertyValue $Row "streakBefore"
+        streakAfter = Get-ScheduledGovernancePropertyValue $Row "streakAfter"
+    }
 }
 
 function Get-ScheduledGovernanceReviewReceiptEvidence {

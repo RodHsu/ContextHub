@@ -25,6 +25,7 @@ foreach ($name in @(
         "Test-ScheduledGovernanceExecutionResult",
         "Get-ScheduledGovernanceReceiptEvidence",
         "Get-ScheduledGovernanceExistingReceiptReadback",
+        "Get-ScheduledGovernanceMatchingReceiptEvidence",
         "Get-ScheduledGovernanceReviewEvidence",
         "Get-ScheduledGovernanceReviewReceiptEvidence",
         "Get-ScheduledGovernanceBatchCounts",
@@ -819,12 +820,15 @@ finally {
     $fixture = (Get-ReceiptFixture).Receipt
     $fixture | Add-Member NoteProperty hostDispatchCompletedStatus "Unproven"
     $exactRow = @{
-        receiptId = $fixture.receiptId
+        receiptId = $fixture.receiptId.ToUpperInvariant()
         governanceRunId = $runId
         countedTowardGate = $false
+        qualifies = $false
         provenanceTrusted = $false
         platformSignedNaturalOriginAttested = $false
         naturalOriginStatus = "Unattested"
+        dispatchProvenance = "Unproven"
+        exclusionReason = "dispatch-provenance-unproven-excluded"
     }
     $otherRow = $exactRow.Clone()
     $otherRow.governanceRunId = "another-run"
@@ -853,12 +857,71 @@ finally {
     if ($observed.status -cne "receipt-read" -or $observed.exitCode -ne 0 -or
         $observed.receipt.receiptId -cne $fixture.receiptId -or $observed.receipt.hostDispatchCompletedStatus -cne "Unproven" -or
         $observed.receipt.reliability.historyRows -ne 2 -or $observed.receipt.reliability.reportedGatePassed -ne $false -or
-        $observed.receipt.reliability.matchingReceipt.countedTowardGate -ne $false) {
+        $observed.receipt.reliability.receiptCorrelation -cne "Matched" -or
+        $observed.receipt.reliability.matchingReceipt.dispatchProvenance -cne "Unproven" -or
+        $observed.receipt.reliability.matchingReceipt.exclusionReason -cne "dispatch-provenance-unproven-excluded" -or
+        $observed.receipt.reliability.matchingReceipt.countedTowardGate -ne $false -or
+        $observed.receipt.reliability.matchingReceipt.qualificationStatus -cne "Excluded") {
         throw "Existing receipt readback did not preserve the exact receipt's evidence."
     }
+    $trustedRow = $exactRow.Clone()
+    $trustedRow.countedTowardGate = $true
+    $trustedRow.provenanceTrusted = $true
+    $trustedRow.platformSignedNaturalOriginAttested = $true
+    $trustedRow.naturalOriginStatus = "Verified"
+    $trustedRow.dispatchProvenance = "NaturalScheduleTrusted"
+    $trustedRow.exclusionReason = $null
+    $trustedRow.resetReason = "scheduled-cadence-gap"
+    $trustedRow.streakBefore = 3
+    $trustedRow.streakAfter = 0
+    $fixture.reliability.runs = @([pscustomobject]$trustedRow)
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
+    $matched = $observed.receipt.reliability.matchingReceipt
+    if ($matched.qualificationStatus -cne "EvaluatedNotQualified" -or $matched.qualifies -ne $false -or
+        $matched.resetReason -cne "scheduled-cadence-gap" -or $matched.streakBefore -ne 3 -or $matched.streakAfter -ne 0) {
+        throw "A trusted run that reset the streak was presented as a qualification."
+    }
+
+    $fixture.hostDispatchCompletedStatus = "ProvenTrue"
+    $trustedRow.qualifies = $true
+    $trustedRow.streakAfter = 4
+    $trustedRow.resetReason = $null
+    $fixture.reliability.runs = @([pscustomobject]$trustedRow)
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
+    if ($observed.receipt.reliability.matchingReceipt.qualificationStatus -cne "Qualified") {
+        throw "An authenticated qualifying run was not identified."
+    }
+
+    $trustedRow.qualifies = "true"
+    $fixture.reliability.runs = @([pscustomobject]$trustedRow)
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
+    if ($observed.receipt.reliability.matchingReceipt.qualificationStatus -cne "Unproven" -or
+        $null -ne $observed.receipt.reliability.matchingReceipt.qualifies) {
+        throw "A string qualification value was treated as an authoritative boolean."
+    }
+
+    $trustedRow.qualifies = $true
+    $fixture.hostDispatchCompletedStatus = "Unproven"
+    $fixture.reliability.runs = @([pscustomobject]$trustedRow)
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
+    if ($observed.receipt.reliability.matchingReceipt.qualificationStatus -cne "Unproven") {
+        throw "Qualification was reported without authoritative Host dispatch evidence."
+    }
+
+    $duplicateRow = $exactRow.Clone()
+    $duplicateRow.receiptId = ([Guid]$fixture.receiptId).ToString("B")
+    $duplicateRow.countedTowardGate = $true
+    $fixture.reliability.runs = @([pscustomobject]$exactRow, [pscustomobject]$duplicateRow)
+    $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
+    if ($observed.receipt.reliability.receiptCorrelation -cne "Ambiguous" -or
+        $null -ne $observed.receipt.reliability.matchingReceipt) {
+        throw "Duplicate candidate records were not identified as ambiguous."
+    }
+
     $fixture.reliability.runs = @([pscustomobject]$otherRow)
     $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
-    if ($null -ne $observed.receipt.reliability.matchingReceipt) {
+    if ($observed.receipt.reliability.receiptCorrelation -cne "NotFound" -or
+        $null -ne $observed.receipt.reliability.matchingReceipt) {
         throw "An unrelated run was treated as evidence for the requested receipt."
     }
 
@@ -869,7 +932,8 @@ finally {
     }
     $fixture.reliability.runs = $null
     $observed = Get-ScheduledGovernanceExistingReceiptReadback $runId "offline-test" $verifiedContract
-    if ($null -ne $observed.receipt.reliability.historyRows) {
+    if ($observed.receipt.reliability.receiptCorrelation -cne "HistoryUnavailable" -or
+        $null -ne $observed.receipt.reliability.historyRows) {
         throw "Unavailable reliability history was represented as zero records."
     }
 
@@ -913,14 +977,14 @@ finally {
         $fixture.($case.field) = $original
         if (-not $rejected) { throw "Existing receipt accepted invalid field '$($case.field)'." }
     }
-    if ($calls.Count -ne 10) { throw "Existing receipt readback must make exactly one tool call per attempt." }
+    if ($calls.Count -ne 15) { throw "Existing receipt readback must make exactly one tool call per attempt." }
 }
 
 [ordered]@{
     valid = $true
-    positiveCases = 22 + @($manifestCases | Where-Object expected -CEQ "verified").Count +
+    positiveCases = 24 + @($manifestCases | Where-Object expected -CEQ "verified").Count +
         @($humanDecisionCases | Where-Object expected).Count
-    negativeCases = $cases.Count + 16 + $invalidExecutions.Count + $preReplayCases.Count +
+    negativeCases = $cases.Count + 18 + $invalidExecutions.Count + $preReplayCases.Count +
         $postReplayCases.Count + $unknownReplayCases.Count + (2 * $noExecutionRejections.Count) + $readbackPathRejections.Count +
         @($manifestCases | Where-Object expected -CNE "verified").Count + $invalidCoverage.Count + $invalidContinuity.Count + 1 +
         @($humanDecisionCases | Where-Object { -not $_.expected }).Count + $invalidHumanDecisionCounts.Count + $uncertainExecutionCases.Count
