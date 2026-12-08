@@ -1984,9 +1984,12 @@ public sealed class FileMetadataReadTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task File_audit_rejects_malformed_rows_and_recovers_with_a_valid_empty_page(bool duplicateId)
+    [InlineData("null-entry", "稽核資料不可用", false)]
+    [InlineData("duplicate", "稽核資料不可用", false)]
+    [InlineData("unavailable", "稽核暫時無法讀取", true)]
+    [InlineData("forbidden", "需要既有稽核讀取資格", false)]
+    public async Task File_audit_retries_the_failed_page_only_after_a_transient_failure(
+        string failure, string expectedError, bool retrySamePage)
     {
         var file = File();
         var authentication = new TestFileAuthenticationState();
@@ -1995,9 +1998,6 @@ public sealed class FileMetadataReadTests
         var firstPage = Enumerable.Range(0, pageSize).Select(index =>
             new ManagedFileAuditEntry(Guid.NewGuid(), FileOperation.Download, DateTimeOffset.UnixEpoch.AddSeconds(-index))).ToArray();
         var entry = firstPage[0];
-        IReadOnlyList<ManagedFileAuditEntry> malformed = duplicateId
-            ? [entry, entry with { CreatedAt = entry.CreatedAt.AddSeconds(-1) }]
-            : [entry, null!];
         var offsets = new List<int>();
         var api = DisclosureApi(file, (method, args) =>
         {
@@ -2006,10 +2006,22 @@ public sealed class FileMetadataReadTests
             args[5].Should().Be(account);
             var offset = (int)args[4]!;
             offsets.Add(offset);
+            if (offsets.Count == 2)
+            {
+                if (failure == "unavailable")
+                    throw new HttpRequestException("Synthetic unavailable response.", null, HttpStatusCode.ServiceUnavailable);
+                if (failure == "forbidden")
+                    throw new HttpRequestException("Synthetic forbidden response.", null, HttpStatusCode.Forbidden);
+
+                IReadOnlyList<ManagedFileAuditEntry> malformed = failure == "duplicate"
+                    ? [entry, entry with { CreatedAt = entry.CreatedAt.AddSeconds(-1) }]
+                    : [entry, null!];
+                return Task.FromResult<ManagedFileAuditPage?>(new(file.FileId, file.FileVersionId, malformed, pageSize, offset, false));
+            }
+
             return Task.FromResult<ManagedFileAuditPage?>(offsets.Count switch
             {
                 1 => new(file.FileId, file.FileVersionId, firstPage, pageSize, offset, true),
-                2 => new(file.FileId, file.FileVersionId, malformed, pageSize, offset, false),
                 _ => new(file.FileId, file.FileVersionId, [], pageSize, offset, false)
             });
         });
@@ -2024,13 +2036,13 @@ public sealed class FileMetadataReadTests
             renderer.Elements().Should().Contain(element => element.Tag == "p" && Regex.IsMatch(element.Text, @"Download\s+· 操作者：已遮罩 · 用途：已遮罩"));
 
             await Click("下一頁稽核");
-            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "alert") && element.Text == "稽核資料不可用；不代表沒有稽核紀錄。");
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "alert") && element.Text.Contains(expectedError));
             renderer.Elements().Should().NotContain(element => element.Tag == "p" && element.Text.Contains("本頁可顯示成功事件"));
 
             await Click("讀取已遮罩稽核");
-            renderer.Elements().Should().NotContain(element => Equals(element.Attribute("role"), "alert") && element.Text.Contains("稽核資料不可用"));
+            renderer.Elements().Should().NotContain(element => Equals(element.Attribute("role"), "alert") && element.Text.Contains(expectedError));
             renderer.Elements().Should().Contain(element => element.Tag == "p" && Regex.IsMatch(element.Text, @"本頁可顯示成功事件\s+0\s+筆"));
-            offsets.Should().Equal(0, pageSize, 0);
+            offsets.Should().Equal(0, pageSize, retrySamePage ? pageSize : 0);
         }
         finally { await renderer.DisposeRendererAsync(); }
 
