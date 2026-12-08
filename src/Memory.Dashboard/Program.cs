@@ -30,6 +30,11 @@ LocalDotEnvConfiguration.AddFallbacks(
         ["DASHBOARD_API_TOKEN"] = $"{DashboardOptions.SectionName}:ApiToken"
     });
 var useBrowserTestDoubles = builder.Configuration.GetValue<bool>($"{DashboardOptions.SectionName}:UseBrowserTestDoubles");
+var tenantInvitationsEnabled = builder.Configuration.GetValue<bool>(DashboardTenantInvitationRoutes.EnabledKey);
+if (tenantInvitationsEnabled)
+{
+    builder.Services.AddScoped<TenantMemberInvitationService>();
+}
 
 if (useBrowserTestDoubles || builder.Environment.IsEnvironment("Testing"))
 {
@@ -207,7 +212,19 @@ app.Use(CloudflareCacheHeaders.ApplyDashboardPolicyAsync);
 app.UseAuthentication();
 app.Use(async (context, next) =>
 {
-    if (AnonymousPaths.IsAllowed(context.Request.Path))
+    var isInvitationRedemption = context.Request.Path.StartsWithSegments(DashboardTenantInvitationRoutes.Redeem);
+    if (isInvitationRedemption || context.Request.Path.StartsWithSegments(DashboardTenantInvitationRoutes.Manage))
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers["Referrer-Policy"] = "no-referrer";
+        if (!tenantInvitationsEnabled)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+    }
+
+    if (isInvitationRedemption || AnonymousPaths.IsAllowed(context.Request.Path))
     {
         await next();
         return;
@@ -241,6 +258,10 @@ app.MapStaticAssets();
 app.MapDashboardFileDownload();
 app.MapDashboardFileUploads();
 app.MapDashboardPasskeyLogin(CreateDashboardSessionAsync);
+if (tenantInvitationsEnabled)
+{
+    app.MapDashboardTenantInvitationRedemption();
+}
 
 app.MapGet("/health/live", (HttpContext context, IOptions<DashboardOptions> options) =>
 {
@@ -393,7 +414,8 @@ var settingsApi = app.MapGroup("/api/settings");
 settingsApi.AddEndpointFilter(async (context, next) =>
 {
     var user = context.HttpContext.User;
-    if (user.Identity?.IsAuthenticated == true && DashboardRouteAuthorization.IsAdmin(user))
+    if (!DashboardRouteAuthorization.RequiresPrivatePlatformManagement(app.Configuration) &&
+        user.Identity?.IsAuthenticated == true && DashboardRouteAuthorization.IsAdmin(user))
     {
         return await next(context);
     }
@@ -773,6 +795,9 @@ internal static class DashboardHealthTokenAuthorization
 
 internal static class DashboardRouteAuthorization
 {
+    public static bool RequiresPrivatePlatformManagement(IConfiguration configuration)
+        => configuration.GetValue<bool>("ContextHub:PlatformIsolation:Enabled");
+
     private static readonly string[] MemberAllowedPrefixes =
     [
         "/memories",

@@ -11,6 +11,8 @@ Pages contain `items`, `limit`, `offset`, and `hasMore`. Limits are clamped to 1
 
 Inventory ordering is descending asset update time, then ID. Version ordering is descending version number, then ID. Offset pagination is not a snapshot under concurrent changes. Every request rechecks authorization. A pinned version must belong to the requested visible file and need not be the latest; it retains current classification and access checks. Deleted files/versions, unavailable resources, and mismatched file/version pairs return 404 without distinguishing the reason.
 
+Project inventory and history exclude unassigned files. General `Metadata` and `Read` checks for an unassigned file require its authenticated uploader. Dedicated scanner and security review operations use their existing authorization rules.
+
 These reads expose the same safe status fields as the existing inventory, including classification, rescan status and counts. They preserve existing inventory visibility for quarantine/hold status without granting content, transfer or security-operation permissions. They do not invoke the authorization endpoint that records access events. Content hashes, sizes, audit actor/purpose records, hold targets, object IDs, deduplication keys, encryption metadata and provider locators are not part of this projection.
 
 The existing Files workspace consumes authorized pages, labels counts and filtering as page-local, and supports latest/pinned metadata and version history. An older server may fall back to the legacy inventory only with an explicit incomplete/unknown-pagination notice. Permission and service failures are not treated as an empty inventory.

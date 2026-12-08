@@ -1,9 +1,11 @@
 @page "/settings"
+@using Microsoft.Extensions.Configuration
 @inject IInstanceSettingsService InstanceSettingsService
 @inject IInstanceTransferService InstanceTransferService
 @inject IDockerMetricsService DockerMetricsService
 @inject IJSRuntime JsRuntime
 @inject AuthenticationStateProvider AuthenticationState
+@inject IConfiguration Configuration
 
 <PageTitle>Context Hub | 系統設定</PageTitle>
 
@@ -11,20 +13,27 @@
               Subtitle="管理 instance 設定、登入資訊與維運操作。"
               BodyClass="page-viewport-body page-grid-body">
     <Actions>
-        <div class="page-actions-status">
-            <RefreshStatus LastUpdatedAt="_lastUpdatedAt"
-                           IsRefreshing="_loading" />
-        </div>
-        <div class="page-actions-secondary">
-            <button class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">重新讀取</button>
-        </div>
-        <div class="page-actions-primary">
-            <button class="primary-button" @onclick="SaveAsync" disabled="@_loading">儲存設定</button>
-        </div>
+        @if (!UsesPrivatePlatformManagement)
+        {
+            <div class="page-actions-status">
+                <RefreshStatus LastUpdatedAt="_lastUpdatedAt"
+                               IsRefreshing="_loading" />
+            </div>
+            <div class="page-actions-secondary">
+                <button class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">重新讀取</button>
+            </div>
+            <div class="page-actions-primary">
+                <button class="primary-button" @onclick="SaveAsync" disabled="@_loading">儲存設定</button>
+            </div>
+        }
     </Actions>
     <ChildContent>
 
-    @if (_snapshot is null)
+    @if (UsesPrivatePlatformManagement)
+    {
+        <section class="panel" role="status">執行個體設定由私有平台管理入口處理。</section>
+    }
+    else if (_snapshot is null)
     {
         <div class="dashboard-grid page-scroll-host">
             @for (var i = 0; i < 4; i++)
@@ -465,6 +474,7 @@
     private string? _transferFileName;
     private InstanceTransferPreviewResult? _transferPreview;
     private bool HasAnyTransferSectionSelected => _includeSystemSettingsTransfer || _includeMemoriesTransfer || _includePreferencesTransfer;
+    private bool UsesPrivatePlatformManagement => DashboardRouteAuthorization.RequiresPrivatePlatformManagement(Configuration);
 
     protected override async Task OnInitializedAsync()
         => await ReloadAsync();
@@ -630,6 +640,11 @@
 
     private async Task ExecuteAsync(Func<Task> action)
     {
+        if (UsesPrivatePlatformManagement)
+        {
+            return;
+        }
+
         _loading = true;
         _message = null;
         await InvokeAsync(StateHasChanged);

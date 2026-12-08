@@ -28,6 +28,10 @@ LocalDotEnvConfiguration.AddFallbacks(
         ["CONTEXTHUB_SECURITY_BOOTSTRAP_ALLOWED_PROJECT_IDS"] = "ContextHub:Security:BootstrapAllowedProjectIds"
     });
 
+var platformIsolation = PlatformTenantCreation.ReadIsolationProfile(builder.Configuration);
+if (platformIsolation is not null)
+    builder.WebHost.ConfigureKestrel(platformIsolation.ConfigureListeners);
+
 builder.Services.Configure<Microsoft.AspNetCore.Http.Json.JsonOptions>(options =>
 {
     options.SerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
@@ -107,6 +111,9 @@ var app = builder.Build();
 const bool requireAuthentication = true;
 var allowedMcpOrigins = ResolveAllowedOrigins(
     builder.Configuration.GetSection("ContextHub:Security:AllowedMcpOrigins").Get<string[]>());
+
+if (platformIsolation is not null)
+    app.Use(platformIsolation.EnforceListenerAsync);
 
 app.UseForwardedHeaders();
 app.UseRequestArrivalObservations();
@@ -192,7 +199,11 @@ app.Use(async (context, next) =>
     await context.ChallengeAsync(ContextHubAuthentication.Scheme);
 });
 app.UseAuthorization();
-app.UseMiddleware<RequestActorMiddleware>();
+if (platformIsolation is null)
+    app.UseMiddleware<RequestActorMiddleware>();
+else
+    app.UseWhen(context => !PlatformTenantCreation.IsAuthorizedOperator(context), tenantApp =>
+        tenantApp.UseMiddleware<RequestActorMiddleware>());
 app.UseMcpProtocolCompatibility();
 app.Use(async (context, next) =>
 {
@@ -889,81 +900,9 @@ if (requireAuthentication)
 }
 security.MapTenantMembershipReads();
 
-security.MapPost("/tenants", async (
-    TenantCreateRequest request,
-    ITenantSecurityService service,
-    CancellationToken cancellationToken) =>
-{
-    try
-    {
-        var result = await service.CreateTenantAsync(request, cancellationToken);
-        return Results.Ok(result);
-    }
-    catch (InvalidOperationException ex)
-    {
-        return Results.ValidationProblem(new Dictionary<string, string[]> { ["tenant"] = [ex.Message] });
-    }
-});
+PlatformTenantCreation.Map(app, security, platformIsolation);
 
-security.MapPost("/tenants/{tenantId:guid}/users", async (
-    Guid tenantId,
-    TenantUserCreateBody request,
-    ITenantSecurityService service,
-    IPasswordHasher<object> passwordHasher,
-    CancellationToken cancellationToken) =>
-{
-    try
-    {
-        var passwordHash = string.IsNullOrWhiteSpace(request.Password)
-            ? string.Empty
-            : passwordHasher.HashPassword(new object(), request.Password);
-        var result = await service.CreateUserAsync(
-            new TenantUserCreateRequest(
-                tenantId,
-                request.Username,
-                request.DisplayName,
-                request.Email,
-                request.Role,
-                passwordHash),
-            cancellationToken);
-        return Results.Ok(result);
-    }
-    catch (InvalidOperationException ex)
-    {
-        return Results.ValidationProblem(new Dictionary<string, string[]> { ["user"] = [ex.Message] });
-    }
-});
-
-security.MapPatch("/users/{userId:guid}", async (
-    Guid userId,
-    TenantUserUpdateBody request,
-    ITenantSecurityService service,
-    IPasswordHasher<object> passwordHasher,
-    CancellationToken cancellationToken) =>
-{
-    try
-    {
-        var passwordHash = request.Password is null
-            ? null
-            : string.IsNullOrWhiteSpace(request.Password)
-                ? string.Empty
-                : passwordHasher.HashPassword(new object(), request.Password);
-        var result = await service.UpdateUserAsync(
-            userId,
-            new TenantUserUpdateRequest(
-                request.DisplayName,
-                request.Email,
-                request.Role,
-                request.Status,
-                passwordHash),
-            cancellationToken);
-        return Results.Ok(result);
-    }
-    catch (InvalidOperationException ex)
-    {
-        return Results.ValidationProblem(new Dictionary<string, string[]> { ["user"] = [ex.Message] });
-    }
-});
+security.MapTenantMembershipWrites();
 
 security.MapGet("/tenants/{tenantId:guid}/project-grants", async (
     Guid tenantId,

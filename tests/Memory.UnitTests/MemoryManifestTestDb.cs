@@ -12,6 +12,7 @@ internal sealed class MemoryManifestTestDb : DbContext, IApplicationDbContext
     DbSet<AgentConnectivitySummary> IApplicationDbContext.AgentConnectivitySummaries => throw new NotSupportedException();
     DbSet<Tenant> IApplicationDbContext.Tenants => throw new NotSupportedException();
     DbSet<TenantUser> IApplicationDbContext.TenantUsers => throw new NotSupportedException();
+    DbSet<TenantMemberInvitation> IApplicationDbContext.TenantMemberInvitations => throw new NotSupportedException();
     public DbSet<TenantProjectGrant> TenantProjectGrants => Set<TenantProjectGrant>();
     DbSet<ApiToken> IApplicationDbContext.ApiTokens => throw new NotSupportedException();
     DbSet<SecurityAuditEvent> IApplicationDbContext.SecurityAuditEvents => throw new NotSupportedException();

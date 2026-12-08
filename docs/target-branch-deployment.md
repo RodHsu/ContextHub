@@ -16,9 +16,11 @@ The source tree on the target branch has no role in the build.
 
 ## Release stages and test evidence
 
-1. Merge small changes into `dev` after affected checks pass. Routine integration
-   leaves the production target untouched. The repository maintainer owns the
-   candidate and evidence list and coordinates test ownership across agents.
+1. Collect related small changes locally. Verify the combined affected scope
+   once the batch is ready, then merge the verified batch into `dev`. Routine
+   integration leaves the production target untouched. The repository
+   maintainer owns the candidate and evidence list and coordinates test
+   ownership across agents.
 2. Once the first milestone for tenant, role, and data isolation is ready, pin
    one candidate and run its complete acceptance in an isolated environment.
    Include the tenant and role matrix, migration rehearsal, and rollback. Report

@@ -2110,6 +2110,7 @@ public interface IApplicationDbContext
     DbSet<AgentConnectivitySummary> AgentConnectivitySummaries { get; }
     DbSet<Tenant> Tenants { get; }
     DbSet<TenantUser> TenantUsers { get; }
+    DbSet<TenantMemberInvitation> TenantMemberInvitations { get; }
     DbSet<TenantProjectGrant> TenantProjectGrants { get; }
     DbSet<ApiToken> ApiTokens { get; }
     DbSet<SecurityAuditEvent> SecurityAuditEvents { get; }
@@ -2631,8 +2632,8 @@ public interface ITenantSecurityService
 {
     Task<TenantResult> CreateTenantAsync(TenantCreateRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<TenantResult>> ListTenantsAsync(Guid? tenantId, bool includeArchived, int limit, CancellationToken cancellationToken);
-    Task<TenantUserResult> CreateUserAsync(TenantUserCreateRequest request, CancellationToken cancellationToken);
-    Task<TenantUserResult> UpdateUserAsync(Guid userId, TenantUserUpdateRequest request, CancellationToken cancellationToken);
+    Task<TenantUserResult> CreateUserAsync(Guid? tenantScope, TenantUserCreateRequest request, CancellationToken cancellationToken);
+    Task<TenantUserResult> UpdateUserAsync(Guid? tenantScope, Guid userId, TenantUserUpdateRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<TenantUserResult>> ListUsersAsync(Guid tenantId, bool includeArchived, CancellationToken cancellationToken);
     Task<TenantProjectGrantResult> UpsertProjectGrantAsync(TenantProjectGrantUpsertRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<TenantProjectGrantResult>> ListProjectGrantsAsync(Guid tenantId, CancellationToken cancellationToken);

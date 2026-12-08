@@ -897,6 +897,7 @@ public sealed class DashboardQueryServiceTests
         public DbSet<AgentConnectivitySummary> AgentConnectivitySummaries => throw new NotSupportedException();
         public DbSet<Tenant> Tenants => throw new NotSupportedException();
         public DbSet<TenantUser> TenantUsers => throw new NotSupportedException();
+        public DbSet<TenantMemberInvitation> TenantMemberInvitations => throw new NotSupportedException();
         public DbSet<TenantProjectGrant> TenantProjectGrants => throw new NotSupportedException();
         public DbSet<ApiToken> ApiTokens => throw new NotSupportedException();
         public DbSet<SecurityAuditEvent> SecurityAuditEvents => throw new NotSupportedException();
