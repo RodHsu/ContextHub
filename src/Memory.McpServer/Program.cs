@@ -905,65 +905,7 @@ security.MapPost("/tenants", async (
     }
 });
 
-security.MapPost("/tenants/{tenantId:guid}/users", async (
-    Guid tenantId,
-    TenantUserCreateBody request,
-    ITenantSecurityService service,
-    IPasswordHasher<object> passwordHasher,
-    CancellationToken cancellationToken) =>
-{
-    try
-    {
-        var passwordHash = string.IsNullOrWhiteSpace(request.Password)
-            ? string.Empty
-            : passwordHasher.HashPassword(new object(), request.Password);
-        var result = await service.CreateUserAsync(
-            new TenantUserCreateRequest(
-                tenantId,
-                request.Username,
-                request.DisplayName,
-                request.Email,
-                request.Role,
-                passwordHash),
-            cancellationToken);
-        return Results.Ok(result);
-    }
-    catch (InvalidOperationException ex)
-    {
-        return Results.ValidationProblem(new Dictionary<string, string[]> { ["user"] = [ex.Message] });
-    }
-});
-
-security.MapPatch("/users/{userId:guid}", async (
-    Guid userId,
-    TenantUserUpdateBody request,
-    ITenantSecurityService service,
-    IPasswordHasher<object> passwordHasher,
-    CancellationToken cancellationToken) =>
-{
-    try
-    {
-        var passwordHash = request.Password is null
-            ? null
-            : string.IsNullOrWhiteSpace(request.Password)
-                ? string.Empty
-                : passwordHasher.HashPassword(new object(), request.Password);
-        var result = await service.UpdateUserAsync(
-            userId,
-            new TenantUserUpdateRequest(
-                request.DisplayName,
-                request.Email,
-                request.Role,
-                request.Status,
-                passwordHash),
-            cancellationToken);
-        return Results.Ok(result);
-    }
-    catch (InvalidOperationException ex)
-    {
-        return Results.ValidationProblem(new Dictionary<string, string[]> { ["user"] = [ex.Message] });
-    }
-});
+security.MapTenantMembershipWrites();
 
 security.MapGet("/tenants/{tenantId:guid}/project-grants", async (
     Guid tenantId,

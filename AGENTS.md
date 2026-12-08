@@ -55,7 +55,7 @@ docker compose down
 
 Run the focused tests that cover the touched code first. Escalate to the full solution when changes affect shared infrastructure, cross-module behavior, database schema/migrations, authentication, authorization, build/deploy flow, or broad refactoring.
 
-Reuse successful checks for unchanged inputs and equivalent conditions. Record the evidence and the reason for any repeat. Run required branch checks.
+Collect related small edits locally and verify their combined affected scope once the batch is ready. Reuse successful checks for unchanged inputs and equivalent conditions. Record the evidence and the reason for any repeat. Run required branch checks.
 
 ## Testing Rules
 

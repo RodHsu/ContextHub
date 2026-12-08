@@ -59,9 +59,10 @@ public sealed class TenantSecurityService(
         return tenants.Select(ToResult).ToList();
     }
 
-    public async Task<TenantUserResult> CreateUserAsync(TenantUserCreateRequest request, CancellationToken cancellationToken)
+    public async Task<TenantUserResult> CreateUserAsync(Guid? tenantScope, TenantUserCreateRequest request, CancellationToken cancellationToken)
     {
-        var tenant = await dbContext.Tenants.FirstOrDefaultAsync(x => x.Id == request.TenantId, cancellationToken)
+        var tenant = await dbContext.Tenants.FirstOrDefaultAsync(
+            x => x.Id == request.TenantId && (tenantScope == null || x.Id == tenantScope), cancellationToken)
             ?? throw new InvalidOperationException("Tenant not found.");
         if (tenant.Status != TenantStatus.Active)
         {
@@ -93,9 +94,10 @@ public sealed class TenantSecurityService(
         return ToResult(user);
     }
 
-    public async Task<TenantUserResult> UpdateUserAsync(Guid userId, TenantUserUpdateRequest request, CancellationToken cancellationToken)
+    public async Task<TenantUserResult> UpdateUserAsync(Guid? tenantScope, Guid userId, TenantUserUpdateRequest request, CancellationToken cancellationToken)
     {
-        var user = await dbContext.TenantUsers.FirstOrDefaultAsync(x => x.Id == userId, cancellationToken)
+        var user = await dbContext.TenantUsers.FirstOrDefaultAsync(
+            x => x.Id == userId && (tenantScope == null || x.TenantId == tenantScope), cancellationToken)
             ?? throw new InvalidOperationException("Tenant user not found.");
 
         if (request.DisplayName is not null)

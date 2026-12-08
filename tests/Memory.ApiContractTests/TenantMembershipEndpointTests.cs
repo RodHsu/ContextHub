@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Text.Json;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Domain;
@@ -11,14 +12,16 @@ using Memory.McpServer;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Memory.ApiContractTests;
 
-public sealed class TenantMembershipReadEndpointTests
+public sealed class TenantMembershipEndpointTests
 {
     private const string ListPath = "/api/security/tenants";
     private const string BootstrapToken = "synthetic-bootstrap-credential";
@@ -82,14 +85,104 @@ public sealed class TenantMembershipReadEndpointTests
         members.Should().ContainSingle().Which.TenantId.Should().Be(fixture.ForeignTenant.Id);
     }
 
-    private static string Members(Guid tenantId) => $"{ListPath}/{tenantId:D}/users";
-
-    private static async Task<HttpResponseMessage> SendAsAsync(HttpClient client, string uri, TenantUser user)
+    [Fact]
+    public async Task Same_tenant_admin_creates_and_edits_a_member_and_preserves_audit_and_cache_writes()
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        var fixture = new Fixture();
+        await using var app = await fixture.StartAsync();
+        using var client = app.GetTestClient();
+
+        using var createdResponse = await SendAsAsync(client, Members(fixture.OwnTenant.Id), fixture.Admin, HttpMethod.Post,
+            new TenantUserCreateBody("new-member", "New member", Password: "synthetic-created-password"));
+        createdResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var created = Assert.IsType<TenantUserResult>(await createdResponse.Content.ReadFromJsonAsync<TenantUserResult>());
+        created.TenantId.Should().Be(fixture.OwnTenant.Id);
+
+        using var updatedResponse = await SendAsAsync(client, UserPath(created.Id), fixture.Admin, HttpMethod.Patch,
+            new TenantUserUpdateBody(DisplayName: "Updated member", Password: "synthetic-updated-password"));
+        updatedResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var updated = Assert.IsType<TenantUserResult>(await updatedResponse.Content.ReadFromJsonAsync<TenantUserResult>());
+        updated.Id.Should().Be(created.Id);
+        updated.TenantId.Should().Be(fixture.OwnTenant.Id);
+        updated.DisplayName.Should().Be("Updated member");
+
+        fixture.Data.SaveCount.Should().Be(2);
+        fixture.Cache.SecurityIncrements.Should().Be(1);
+        fixture.Data.AuditEvents.Select(audit => audit.Outcome).Should().Equal("Succeeded", "Updated");
+        fixture.Data.AuditEvents.Should().OnlyContain(audit => audit.TenantId == fixture.OwnTenant.Id);
+    }
+
+    [Fact]
+    public async Task Member_and_out_of_tenant_writes_have_no_membership_side_effects_or_existence_signal()
+    {
+        var fixture = new Fixture();
+        await using var app = await fixture.StartAsync();
+        using var client = app.GetTestClient();
+        var candidate = new TenantUserCreateBody("new-member", "New member");
+        var update = new TenantUserUpdateBody(DisplayName: "Updated member");
+        var absentId = Guid.NewGuid();
+
+        using var memberCreate = await SendAsAsync(client, Members(fixture.OwnTenant.Id), fixture.Members[0], HttpMethod.Post, candidate);
+        using var memberEdit = await SendAsAsync(client, UserPath(fixture.Members[1].Id), fixture.Members[0], HttpMethod.Patch, update);
+        memberCreate.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        memberEdit.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        foreach (var tenantId in new[] { fixture.ForeignTenant.Id, absentId })
+        {
+            using var denied = await SendAsAsync(client, Members(tenantId), fixture.Admin, HttpMethod.Post, candidate);
+            denied.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        }
+
+        using var foreign = await SendAsAsync(client, UserPath(fixture.BootstrapOwner.Id), fixture.Admin, HttpMethod.Patch, update);
+        using var absent = await SendAsAsync(client, UserPath(absentId), fixture.Admin, HttpMethod.Patch, update);
+        foreign.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        absent.StatusCode.Should().Be(foreign.StatusCode);
+        var foreignBody = await foreign.Content.ReadFromJsonAsync<JsonElement>();
+        var absentBody = await absent.Content.ReadFromJsonAsync<JsonElement>();
+        foreignBody.GetProperty("errors").GetRawText().Should().Be(absentBody.GetProperty("errors").GetRawText());
+
+        fixture.Data.Users.Should().HaveCount(4);
+        fixture.Data.Users.Should().NotContain(user => user.DisplayName == "Updated member");
+        fixture.Data.SaveCount.Should().Be(0);
+        fixture.Data.AuditEvents.Should().BeEmpty();
+        fixture.Cache.SecurityIncrements.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Direct_bootstrap_can_still_initialize_and_update_members_in_another_tenant()
+    {
+        var fixture = new Fixture();
+        await using var app = await fixture.StartAsync();
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", BootstrapToken);
+        using var createdResponse = await client.PostAsJsonAsync(Members(fixture.OwnTenant.Id),
+            new TenantUserCreateBody("seeded-owner", "Seeded owner", Role: TenantUserRole.Owner));
+        createdResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var created = Assert.IsType<TenantUserResult>(await createdResponse.Content.ReadFromJsonAsync<TenantUserResult>());
+        created.TenantId.Should().Be(fixture.OwnTenant.Id);
+        created.Role.Should().Be(TenantUserRole.Owner);
+
+        using var updatedResponse = await client.PatchAsJsonAsync(UserPath(created.Id), new TenantUserUpdateBody(Email: "seeded@example.test"));
+        updatedResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var updated = Assert.IsType<TenantUserResult>(await updatedResponse.Content.ReadFromJsonAsync<TenantUserResult>());
+        updated.Email.Should().Be("seeded@example.test");
+        fixture.Data.SaveCount.Should().Be(2);
+        fixture.Cache.SecurityIncrements.Should().Be(1);
+    }
+
+    private static string Members(Guid tenantId) => $"{ListPath}/{tenantId:D}/users";
+    private static string UserPath(Guid userId) => $"/api/security/users/{userId:D}";
+
+    private static async Task<HttpResponseMessage> SendAsAsync(
+        HttpClient client, string uri, TenantUser user, HttpMethod? method = null, object? body = null)
+    {
+        using var request = new HttpRequestMessage(method ?? HttpMethod.Get, uri);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BootstrapToken);
         request.Headers.Add(ContextHubActAsHeaders.TenantId, user.TenantId.ToString("D"));
         request.Headers.Add(ContextHubActAsHeaders.UserId, user.Id.ToString("D"));
+        if (body is not null)
+            request.Content = JsonContent.Create(body);
+
         return await client.SendAsync(request);
     }
 
@@ -99,36 +192,42 @@ public sealed class TenantMembershipReadEndpointTests
         public Tenant ForeignTenant { get; } = new() { Slug = "a-foreign" };
         public TenantUser Admin { get; }
         public TenantUser[] Members { get; }
+        public TenantUser BootstrapOwner { get; }
+        public TenantData Data { get; private set; } = null!;
+        public CacheCounter Cache { get; private set; } = null!;
 
         public Fixture()
         {
             Admin = User(OwnTenant, TenantUserRole.Admin, "tenant-admin");
             Members = [User(OwnTenant, TenantUserRole.Member, "first"), User(OwnTenant, TenantUserRole.Member, "second")];
+            BootstrapOwner = User(ForeignTenant, TenantUserRole.Owner, "bootstrap");
         }
 
         public async Task<WebApplication> StartAsync()
         {
-            var bootstrapOwner = User(ForeignTenant, TenantUserRole.Owner, "bootstrap");
             var db = DispatchProxy.Create<IApplicationDbContext, TenantData>();
-            var data = (TenantData)db;
-            data.Tenants = new ReadSet<Tenant>([OwnTenant, ForeignTenant]);
-            data.Users = new ReadSet<TenantUser>([Admin, .. Members, bootstrapOwner]);
+            Data = (TenantData)db;
+            Data.Tenants = new FixtureSet<Tenant>([OwnTenant, ForeignTenant]);
+            Data.Users = new FixtureSet<TenantUser>([Admin, .. Members, BootstrapOwner]);
+            var cache = DispatchProxy.Create<ICacheVersionStore, CacheCounter>();
+            Cache = (CacheCounter)cache;
 
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseTestServer();
             builder.Configuration["ContextHub:Security:BootstrapToken"] = BootstrapToken;
             builder.Services.AddSingleton(db);
             builder.Services.AddSingleton<IRequestActorAccessor, RequestActorAccessor>();
+            builder.Services.AddSingleton<IPasswordHasher<object>, PasswordHasher<object>>();
             builder.Services.AddScoped<ITenantSecurityService>(services =>
             {
-                var proxy = DispatchProxy.Create<ITenantSecurityService, TenantReads>();
-                var reads = (TenantReads)proxy;
-                reads.Service = new TenantSecurityService(db, null!, null!, services.GetRequiredService<IRequestActorAccessor>());
-                reads.Tokens = new Dictionary<string, ApiTokenAuthenticationResult>
+                var proxy = DispatchProxy.Create<ITenantSecurityService, TenantOperations>();
+                var operations = (TenantOperations)proxy;
+                operations.Service = new TenantSecurityService(db, new FixtureClock(), cache, services.GetRequiredService<IRequestActorAccessor>());
+                operations.Tokens = new Dictionary<string, ApiTokenAuthenticationResult>
                 {
                     [AdminToken] = Token(Admin, [SecurityScopes.SecurityManage]),
                     [ScopedMemberToken] = Token(Members[0], [SecurityScopes.SecurityManage]),
-                    [BootstrapToken] = Token(bootstrapOwner, [SecurityScopes.SecurityManage, SecurityScopes.DashboardActAs])
+                    [BootstrapToken] = Token(BootstrapOwner, [SecurityScopes.SecurityManage, SecurityScopes.DashboardActAs])
                 };
                 return proxy;
             });
@@ -142,6 +241,7 @@ public sealed class TenantMembershipReadEndpointTests
             app.UseMiddleware<RequestActorMiddleware>();
             var security = app.MapGroup("/api/security").RequireAuthorization();
             security.MapTenantMembershipReads();
+            security.MapTenantMembershipWrites();
             await app.StartAsync();
             return app;
         }
@@ -153,7 +253,7 @@ public sealed class TenantMembershipReadEndpointTests
             => new(true, string.Empty, user.TenantId, user.Id, Guid.NewGuid(), user.Tenant!.Slug, user.Username, user.Role, scopes);
     }
 
-    public class TenantReads : DispatchProxy
+    public class TenantOperations : DispatchProxy
     {
         public TenantSecurityService Service { get; set; } = null!;
         public IReadOnlyDictionary<string, ApiTokenAuthenticationResult> Tokens { get; set; } = null!;
@@ -162,8 +262,9 @@ public sealed class TenantMembershipReadEndpointTests
         {
             nameof(ITenantSecurityService.AuthenticateTokenAsync) => Task.FromResult(
                 Tokens.TryGetValue((string)args![0]!, out var token) ? token : new(false, "Unknown fixture credential")),
-            nameof(ITenantSecurityService.ListTenantsAsync) or nameof(ITenantSecurityService.ListUsersAsync) => method.Invoke(Service, args),
-            _ => throw new InvalidOperationException("Membership reads must not use other security operations.")
+            nameof(ITenantSecurityService.ListTenantsAsync) or nameof(ITenantSecurityService.ListUsersAsync) or
+            nameof(ITenantSecurityService.CreateUserAsync) or nameof(ITenantSecurityService.UpdateUserAsync) => method.Invoke(Service, args),
+            _ => throw new InvalidOperationException("Membership endpoints must not use other security operations.")
         };
     }
 
@@ -171,23 +272,58 @@ public sealed class TenantMembershipReadEndpointTests
     {
         public DbSet<Tenant> Tenants { get; set; } = null!;
         public DbSet<TenantUser> Users { get; set; } = null!;
+        public DbSet<SecurityAuditEvent> AuditEvents { get; } = new FixtureSet<SecurityAuditEvent>([]);
+        public int SaveCount { get; private set; }
+
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
         {
             "get_Tenants" => Tenants,
             "get_TenantUsers" => Users,
-            _ => throw new InvalidOperationException("Membership reads must not persist changes or access other sets.")
+            "get_SecurityAuditEvents" => AuditEvents,
+            nameof(IApplicationDbContext.SaveChangesAsync) => Task.FromResult(++SaveCount),
+            _ => throw new InvalidOperationException("Membership endpoints must not access other sets.")
         };
     }
 
-    private sealed class ReadSet<T>(IEnumerable<T> items) : DbSet<T>, IQueryable<T> where T : class
+    public class CacheCounter : DispatchProxy
     {
+        public long SecurityIncrements { get; private set; }
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+            => method!.Name == nameof(ICacheVersionStore.IncrementSecurityAsync)
+                ? Task.FromResult(++SecurityIncrements)
+                : throw new InvalidOperationException("Membership writes must not update other cache versions.");
+    }
+
+    private sealed class FixtureClock : IClock
+    {
+        public DateTimeOffset UtcNow => DateTimeOffset.UnixEpoch;
+    }
+
+    private sealed class FixtureSet<T> : DbSet<T>, IQueryable<T> where T : class
+    {
+        private readonly List<T> _items;
+        private readonly IQueryable<T> _query;
+
+        public FixtureSet(List<T> items)
+        {
+            _items = items;
+            _query = new ReadQuery<T>(items);
+        }
+
         public override Microsoft.EntityFrameworkCore.Metadata.IEntityType EntityType => throw new NotSupportedException();
-        private readonly IQueryable<T> query = new ReadQuery<T>(items);
+        public override ValueTask<EntityEntry<T>> AddAsync(T entity, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _items.Add(entity);
+            return ValueTask.FromResult<EntityEntry<T>>(null!);
+        }
+
         Type IQueryable.ElementType => typeof(T);
-        Expression IQueryable.Expression => query.Expression;
-        IQueryProvider IQueryable.Provider => query.Provider;
-        IEnumerator<T> IEnumerable<T>.GetEnumerator() => query.GetEnumerator();
-        IEnumerator IEnumerable.GetEnumerator() => query.GetEnumerator();
+        Expression IQueryable.Expression => _query.Expression;
+        IQueryProvider IQueryable.Provider => _query.Provider;
+        IEnumerator<T> IEnumerable<T>.GetEnumerator() => _query.GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => _query.GetEnumerator();
     }
 
     private sealed class ReadQuery<T> : EnumerableQuery<T>, IAsyncEnumerable<T>, IQueryable<T>
