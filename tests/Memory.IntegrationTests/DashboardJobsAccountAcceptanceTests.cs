@@ -47,7 +47,7 @@ public sealed class DashboardJobsAccountAcceptanceTests(ContainerTestEnvironment
 
         await using var dashboard = SignedInDashboardFixture.Create(backendHttp.BaseAddress!, environment.PostgresConnectionString);
         var adminAccount = await SignedInDashboardFixture.SignInAsync(dashboard, tenant.Slug, admin.Username, adminPassword, "/jobs", token);
-        var memberAccount = await SignedInDashboardFixture.SignInAsync(dashboard, tenant.Slug, member.Username, memberPassword, "/", token);
+        var memberAccount = await SignedInDashboardFixture.SignInAsync(dashboard, tenant.Slug, member.Username, memberPassword, "/memories", token);
         var foreignAccount = await SignedInDashboardFixture.SignInAsync(dashboard, foreignTenant.Slug, foreign.Username, foreignPassword, "/jobs", token);
         await using var scope = dashboard.Services.CreateAsyncScope();
         var client = scope.ServiceProvider.GetRequiredService<DashboardApiClient>();
