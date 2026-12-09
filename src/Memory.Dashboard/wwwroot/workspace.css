@@ -303,6 +303,7 @@
     .workspace-command-dialog[open] { inset-block-start: 1rem; max-height: calc(100dvh - 2rem); }
 }
 @media (max-width: 400px) {
+    .settings-toggle-grid.settings-toggle-grid-4 { grid-template-columns: minmax(0, 1fr); }
     .workspace-shell .topbar .topbar-actions { justify-content: flex-end; }
     .workspace-shell .topbar .theme-switcher-toggle { min-inline-size: 0; }
     .workspace-shell .page-viewport:has(> .agent-executions-page-body) .page-actions > .primary-button { width: auto; }

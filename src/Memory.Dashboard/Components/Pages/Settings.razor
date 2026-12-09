@@ -7,10 +7,11 @@
 @inject AuthenticationStateProvider AuthenticationState
 @inject IConfiguration Configuration
 
-<PageTitle>Context Hub | 系統設定</PageTitle>
+<PageTitle>ContextHub | @T("系統設定", "Instance Settings")</PageTitle>
 
-<PageViewport Title="系統設定"
-              Subtitle="管理 instance 設定、登入資訊與維運操作。"
+<PageViewport Title="@T("系統設定", "Instance Settings")"
+              Subtitle="@T("管理執行個體設定、登入資訊與維運操作。", "Manage instance settings, sign-in options, and maintenance.")"
+              Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body page-grid-body">
     <Actions>
         @if (!UsesPrivatePlatformManagement)
@@ -20,10 +21,10 @@
                                IsRefreshing="_loading" />
             </div>
             <div class="page-actions-secondary">
-                <button class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">重新讀取</button>
+                <button class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">@T("重新讀取", "Reload")</button>
             </div>
             <div class="page-actions-primary">
-                <button class="primary-button" @onclick="SaveAsync" disabled="@_loading">儲存設定</button>
+                <button class="primary-button" @onclick="SaveAsync" disabled="@(_loading || _snapshot is null)">@T("儲存設定", "Save settings")</button>
             </div>
         }
     </Actions>
@@ -31,7 +32,13 @@
 
     @if (UsesPrivatePlatformManagement)
     {
-        <section class="panel" role="status">執行個體設定由私有平台管理入口處理。</section>
+        <section class="panel" role="status">@T("執行個體設定由私有平台管理入口處理。", "Instance settings are managed in the private platform admin portal.")</section>
+    }
+    else if (_snapshot is null && _error is not null && !_loading)
+    {
+        <DashboardAsyncState State="error"
+                             Title="@T("無法載入系統設定", "Could not load instance settings")"
+                             Message="@T("請重新讀取設定。", "Reload settings to try again.")" />
     }
     else if (_snapshot is null)
     {
@@ -63,66 +70,66 @@
 
         <div class="settings-layout page-scroll-host">
             <section class="panel settings-info-panel">
-                <div class="panel-title">Instance 基本資訊</div>
+                <div class="panel-title">@T("Instance 基本資訊", "Instance information")</div>
                 <dl class="definition-grid">
-                    <div><dt>Instance Id</dt><dd>@_snapshot.InstanceId</dd></div>
-                    <div><dt>Namespace</dt><dd>@_snapshot.Namespace</dd></div>
-                    <div><dt>Compose Project</dt><dd>@_snapshot.ComposeProject</dd></div>
-                    <div><dt>建置版本 (Build Version)</dt><dd>@_snapshot.BuildVersion</dd></div>
-                    <div><dt>建置時間 (Build Time)</dt><dd><ClientLocalTime Value="_snapshot.BuildTimestampUtc" /></dd></div>
-                    <div><dt>設定版本 (Settings Revision)</dt><dd>@_snapshot.SettingsRevision</dd></div>
-                    <div><dt>最後設定更新</dt><dd>@if (_snapshot.SettingsUpdatedAtUtc is null) { <span>env 預設</span> } else { <ClientLocalTime Value="_snapshot.SettingsUpdatedAtUtc.Value" /> }</dd></div>
+                    <div><dt>@T("執行個體 ID", "Instance Id")</dt><dd>@_snapshot.InstanceId</dd></div>
+                    <div><dt>@T("命名空間", "Namespace")</dt><dd>@_snapshot.Namespace</dd></div>
+                    <div><dt>@T("Compose 專案", "Compose Project")</dt><dd>@_snapshot.ComposeProject</dd></div>
+                    <div><dt>@T("建置版本 (Build Version)", "Build version")</dt><dd>@_snapshot.BuildVersion</dd></div>
+                    <div><dt>@T("建置時間 (Build Time)", "Build time")</dt><dd><ClientLocalTime Value="_snapshot.BuildTimestampUtc" /></dd></div>
+                    <div><dt>@T("設定版本 (Settings Revision)", "Settings revision")</dt><dd>@_snapshot.SettingsRevision</dd></div>
+                    <div><dt>@T("最後設定更新", "Settings last updated")</dt><dd>@if (_snapshot.SettingsUpdatedAtUtc is null) { <span>@T("env 預設", "Environment defaults")</span> } else { <ClientLocalTime Value="_snapshot.SettingsUpdatedAtUtc.Value" /> }</dd></div>
                 </dl>
                 <div class="settings-apply-strip">
-                    <span class="status-badge ok">即時生效</span>
-                    <span class="status-badge warn">重新登入</span>
-                    <span class="status-badge neutral">需重啟</span>
+                    <span class="status-badge ok">@T("即時生效", "Takes effect immediately")</span>
+                    <span class="status-badge warn">@T("重新登入", "Sign in again")</span>
+                    <span class="status-badge neutral">@T("需重啟", "Restart required")</span>
                 </div>
             </section>
 
             <section class="panel settings-behavior-panel">
-                <div class="panel-title">應用行為設定</div>
+                <div class="panel-title">@T("應用行為設定", "Application behavior")</div>
                 <div class="settings-section-meta">
-                    對話整理策略與 Dashboard 預設查詢行為集中在這裡；輪詢秒數會在新頁面生命週期中套用。
+                    @T("對話整理策略與 Dashboard 預設查詢行為集中在這裡；輪詢秒數會在新頁面生命週期中套用。", "Set conversation consolidation and default query behavior. Polling changes apply when a page loads.")
                 </div>
                 <div class="settings-behavior-stack">
                     <section class="settings-behavior-card">
                         <div class="settings-cadence-header">
-                            <div class="subpanel-title">整理與 ingestion</div>
+                            <div class="subpanel-title">@T("整理與 ingestion", "Consolidation and ingestion")</div>
                             <span class="status-badge neutral">automation</span>
                         </div>
                         <div class="settings-cadence-copy">
-                            控制 checkpoint 整理、宿主事件收斂與共用綜合層自動刷新，這些設定會影響背景知識整理流程。
+                            @T("控制 checkpoint 整理、宿主事件收斂與共用綜合層自動刷新，這些設定會影響背景知識整理流程。", "Configure checkpoint consolidation, host events, and automatic shared-summary refresh for background processing.")
                         </div>
                         <div class="settings-toggle-grid settings-toggle-grid-4">
                             <label class="toggle-field">
                                 <input type="checkbox" @bind="_conversationAutomationEnabled" />
-                                <span>啟用自動整理</span>
+                                <span>@T("啟用自動整理", "Enable automatic consolidation")</span>
                             </label>
                             <label class="toggle-field">
                                 <input type="checkbox" @bind="_hostEventIngestionEnabled" />
-                                <span>啟用宿主事件 ingestion</span>
+                                <span>@T("啟用宿主事件 ingestion", "Enable host event ingestion")</span>
                             </label>
                             <label class="toggle-field">
                                 <input type="checkbox" @bind="_agentSupplementalIngestionEnabled" />
-                                <span>啟用 agent 補送 ingestion</span>
+                                <span>@T("啟用 agent 補送 ingestion", "Enable supplemental agent ingestion")</span>
                             </label>
                             <label class="toggle-field">
                                 <input type="checkbox" @bind="_sharedSummaryAutoRefreshEnabled" />
-                                <span>寫入後自動刷新共用綜合層</span>
+                                <span>@T("寫入後自動刷新共用綜合層", "Refresh shared summaries after writes")</span>
                             </label>
                         </div>
                         <div class="settings-form-grid settings-behavior-form-grid">
                             <label>
-                                <span>Promotion 策略</span>
+                                <span>@T("Promotion 策略", "Promotion strategy")</span>
                                 <input @bind="_promotionMode" />
                             </label>
                             <label>
-                                <span>Idle Threshold (minutes)</span>
+                                <span>@T("閒置門檻（分鐘）", "Idle Threshold (minutes)")</span>
                                 <input type="number" min="1" max="1440" @bind="_idleThresholdMinutes" />
                             </label>
                             <label class="settings-field-span">
-                                <span>Excerpt 長度</span>
+                                <span>@T("Excerpt 長度", "Excerpt length")</span>
                                 <input type="number" min="32" max="4000" @bind="_excerptMaxLength" />
                             </label>
                         </div>
@@ -130,54 +137,54 @@
 
                     <section class="settings-behavior-card">
                         <div class="settings-cadence-header">
-                            <div class="subpanel-title">預設查詢</div>
+                            <div class="subpanel-title">@T("預設查詢", "Query defaults")</div>
                             <span class="status-badge ok">dashboard default</span>
                         </div>
                         <div class="settings-cadence-copy">
-                            定義 dashboard 進入查詢頁時的預設專案與查詢模式，避免每次都從空白狀態重新設定。
+                            @T("定義 dashboard 進入查詢頁時的預設專案與查詢模式，避免每次都從空白狀態重新設定。", "Choose the default project and query mode for Dashboard search pages.")
                         </div>
                         <div class="settings-form-grid settings-behavior-form-grid settings-query-grid">
                             <label>
-                                <span>預設 Project Id</span>
+                                <span>@T("預設 Project Id", "Default project ID")</span>
                                 <input @bind="_defaultProjectId" />
                             </label>
                             <label>
-                                <span>預設查詢模式</span>
+                                <span>@T("預設查詢模式", "Default query mode")</span>
                                 <select @bind="_defaultQueryMode">
-                                    <option value="@MemoryQueryMode.CurrentOnly">目前專案</option>
-                                    <option value="@MemoryQueryMode.CurrentPlusReferencedProjects">目前 + 參考專案</option>
-                                    <option value="@MemoryQueryMode.SummaryOnly">共用綜合層</option>
+                                    <option value="@MemoryQueryMode.CurrentOnly">@T("目前專案", "Current project")</option>
+                                    <option value="@MemoryQueryMode.CurrentPlusReferencedProjects">@T("目前 + 參考專案", "Current and referenced projects")</option>
+                                    <option value="@MemoryQueryMode.SummaryOnly">@T("共用綜合層", "Shared summaries")</option>
                                 </select>
                             </label>
                             <div class="settings-checkbox-field">
-                                <span>預設讀取共用綜合層</span>
+                                <span>@T("預設讀取共用綜合層", "Read shared summaries by default")</span>
                                 <label class="toggle-field settings-inline-toggle-field">
                                     <input type="checkbox" @bind="_defaultUseSummaryLayer" />
-                                    <span>啟用</span>
+                                    <span>@T("啟用", "Enable")</span>
                                 </label>
                             </div>
                         </div>
                     </section>
                 </div>
 
-                <div class="subpanel-title">Snapshot Cadence</div>
+                <div class="subpanel-title">@T("快照更新間隔", "Snapshot Cadence")</div>
                 <div class="settings-section-meta">
-                    背景服務會依下列 cadence 寫入 Redis，Dashboard 與 `/api/status` 只讀取 snapshot，不再做即時計算。資料過期時會標記 stale，但仍顯示最後一份可用快照。
+                    @T("背景服務會依下列 cadence 寫入 Redis，Dashboard 與 `/api/status` 只讀取 snapshot，不再做即時計算。資料過期時會標記 stale，但仍顯示最後一份可用快照。", "Background services write these snapshots to Redis. The Dashboard and /api/status display the last available snapshot and flag stale data.")
                 </div>
                 <div class="settings-cadence-grid">
                     <section class="settings-cadence-card">
                         <div class="settings-cadence-header">
-                            <div class="subpanel-title">核心狀態</div>
-                            <span class="status-badge neutral">stale 可顯示</span>
+                            <div class="subpanel-title">@T("核心狀態", "Core status")</div>
+                            <span class="status-badge neutral">@T("stale 可顯示", "Stale data can be shown")</span>
                         </div>
-                        <div class="settings-cadence-copy">`/api/status` 與 build/runtime 基本資訊。</div>
+                        <div class="settings-cadence-copy">@T("`/api/status` 與 build/runtime 基本資訊。", "/api/status plus build and runtime details.")</div>
                         <div class="settings-form-grid">
                             <label>
-                                <span>Status Core</span>
+                                <span>@T("核心狀態", "Status Core")</span>
                                 <input type="number" min="1" max="3600" @bind="_statusCorePollingSeconds" />
                             </label>
                             <label>
-                                <span>Embedding Runtime</span>
+                                <span>@T("向量化執行階段", "Embedding Runtime")</span>
                                 <input type="number" min="1" max="3600" @bind="_embeddingRuntimePollingSeconds" />
                             </label>
                         </div>
@@ -185,21 +192,21 @@
 
                     <section class="settings-cadence-card">
                         <div class="settings-cadence-header">
-                            <div class="subpanel-title">依賴 / Docker</div>
-                            <span class="status-badge neutral">host 與 compose</span>
+                            <div class="subpanel-title">@T("依賴 / Docker", "Dependencies and Docker")</div>
+                            <span class="status-badge neutral">@T("host 與 compose", "Host and Compose")</span>
                         </div>
-                        <div class="settings-cadence-copy">健康檢查、Docker Host 與 compose 服務資源由背景 collector 統一整理。</div>
+                        <div class="settings-cadence-copy">@T("健康檢查、Docker Host 與 compose 服務資源由背景 collector 統一整理。", "Background collectors gather health checks and resource data from the Docker host and Compose services.")</div>
                         <div class="settings-form-grid">
                             <label>
-                                <span>Dependencies Health</span>
+                                <span>@T("依賴健康狀態", "Dependencies Health")</span>
                                 <input type="number" min="1" max="3600" @bind="_dependenciesHealthPollingSeconds" />
                             </label>
                             <label>
-                                <span>Docker Host</span>
+                                <span>@T("Docker 主機", "Docker Host")</span>
                                 <input type="number" min="1" max="3600" @bind="_dockerHostPollingSeconds" />
                             </label>
                             <label>
-                                <span>Dependency Resources</span>
+                                <span>@T("依賴資源", "Dependency Resources")</span>
                                 <input type="number" min="1" max="3600" @bind="_dependencyResourcesPollingSeconds" />
                             </label>
                         </div>
@@ -207,13 +214,13 @@
 
                     <section class="settings-cadence-card">
                         <div class="settings-cadence-header">
-                            <div class="subpanel-title">圖表與即時資料</div>
-                            <span class="status-badge ok">高頻</span>
+                            <div class="subpanel-title">@T("圖表與即時資料", "Charts and recent activity")</div>
+                            <span class="status-badge ok">@T("高頻", "High frequency")</span>
                         </div>
-                        <div class="settings-cadence-copy">首頁資源圖表與最近呼叫趨勢使用較高頻率的 snapshot。</div>
+                        <div class="settings-cadence-copy">@T("首頁資源圖表與最近呼叫趨勢使用較高頻率的 snapshot。", "Home resource charts and recent request trends use more frequent snapshots.")</div>
                         <div class="settings-form-grid">
                             <label>
-                                <span>Resource Chart</span>
+                                <span>@T("資源圖表", "Resource Chart")</span>
                                 <input type="number" min="1" max="3600" @bind="_resourceChartPollingSeconds" />
                             </label>
                         </div>
@@ -221,46 +228,46 @@
 
                     <section class="settings-cadence-card">
                         <div class="settings-cadence-header">
-                            <div class="subpanel-title">近期維運摘要 / 圖譜</div>
-                            <span class="status-badge warn">errors / jobs / graph</span>
+                            <div class="subpanel-title">@T("近期維運摘要 / 圖譜", "Operations and graph")</div>
+                            <span class="status-badge warn">@T("錯誤、作業與圖譜", "errors / jobs / graph")</span>
                         </div>
-                        <div class="settings-cadence-copy">最近錯誤日誌、進行中工作、overview metric cards 與記憶圖譜預先計算索引。</div>
+                        <div class="settings-cadence-copy">@T("最近錯誤日誌、進行中工作、overview metric cards 與記憶圖譜預先計算索引。", "Recent errors, active jobs, overview metrics, and the memory graph index.")</div>
                         <div class="settings-form-grid">
                             <label>
-                                <span>Recent Operations</span>
+                                <span>@T("近期維運", "Recent Operations")</span>
                                 <input type="number" min="1" max="3600" @bind="_recentOperationsPollingSeconds" />
                             </label>
                             <label>
-                                <span>Memory Graph Index</span>
+                                <span>@T("記憶圖譜索引", "Memory Graph Index")</span>
                                 <input type="number" min="1" max="3600" @bind="_memoryGraphIndexPollingSeconds" />
                             </label>
                         </div>
                     </section>
                 </div>
 
-                <div class="subpanel-title">Legacy Page Polling</div>
+                <div class="subpanel-title">@T("各頁重新整理間隔", "Legacy Page Polling")</div>
                 <div class="settings-section-meta">
-                    `Jobs`、`Logs`、`Performance` 頁仍使用各自的 page polling；這部分暫時不透過 Redis snapshot。
+                    @T("`Jobs`、`Logs`、`Performance` 頁仍使用各自的 page polling；這部分暫時不透過 Redis snapshot。", "Jobs, Logs, and Performance use their own page refresh intervals.")
                 </div>
                 <div class="settings-form-grid settings-form-grid-5">
                     <label>
-                        <span>Overview</span>
+                        <span>@T("總覽", "Overview")</span>
                         <input type="number" min="1" max="3600" @bind="_overviewPollingSeconds" />
                     </label>
                     <label>
-                        <span>Metrics</span>
+                        <span>@T("指標", "Metrics")</span>
                         <input type="number" min="1" max="3600" @bind="_metricsPollingSeconds" />
                     </label>
                     <label>
-                        <span>Jobs</span>
+                        <span>@T("背景工作", "Jobs")</span>
                         <input type="number" min="1" max="3600" @bind="_jobsPollingSeconds" />
                     </label>
                     <label>
-                        <span>Logs</span>
+                        <span>@T("日誌", "Logs")</span>
                         <input type="number" min="1" max="3600" @bind="_logsPollingSeconds" />
                     </label>
                     <label>
-                        <span>Performance</span>
+                        <span>@T("效能", "Performance")</span>
                         <input type="number" min="1" max="3600" @bind="_performancePollingSeconds" />
                     </label>
                 </div>
@@ -268,80 +275,81 @@
 
             <div class="settings-secondary-stack">
                 <section class="panel settings-auth-panel">
-                    <div class="panel-title">Dashboard 登入設定</div>
+                    <div class="panel-title">@T("Dashboard 登入設定", "Dashboard sign-in settings")</div>
                     <div class="settings-section-meta">
-                        使用者名稱、密碼與 session timeout 會在重新登入後生效。密碼只保存 hash。
+                        @T("使用者名稱、密碼與 session timeout 會在重新登入後生效。密碼只保存 hash。", "Username, password, and session timeout changes take effect at the next sign-in. Passwords are stored as hashes.")
                     </div>
                     <div class="settings-form-grid">
                         <label>
-                            <span>Admin Username</span>
+                            <span>@T("管理員帳號", "Admin Username")</span>
                             <input @bind="_adminUsername" />
                         </label>
                         <label>
-                            <span>Session Timeout (minutes)</span>
+                            <span>@T("工作階段時限（分鐘）", "Session Timeout (minutes)")</span>
                             <input type="number" min="30" max="1440" @bind="_sessionTimeoutMinutes" />
                         </label>
                         <label>
-                            <span>New Password</span>
+                            <span>@T("新密碼", "New Password")</span>
                             <input type="password" @bind="_newPassword" />
                         </label>
                         <label>
-                            <span>Confirm Password</span>
+                            <span>@T("確認密碼", "Confirm Password")</span>
                             <input type="password" @bind="_confirmPassword" />
                         </label>
                     </div>
                 </section>
 
                 <section class="panel settings-transfer-panel memory-transfer-panel">
-                    <div class="panel-title">資料匯出 / 匯入</div>
+                    <div class="panel-title">@T("資料匯出 / 匯入", "Export and import")</div>
                     <div class="settings-section-meta">
-                        匯出目前帳號擁有的記憶與偏好。舊套件中的系統設定仍可選擇匯入。
+                        @T("匯出目前帳號擁有的記憶與偏好。舊套件中的系統設定仍可選擇匯入。", "Export memories and preferences owned by the signed-in account. Instance settings can be imported from legacy packages.")
                     </div>
 
                     <div class="transfer-scope-grid">
                         <label class="toggle-field transfer-scope-chip">
-                            <input type="checkbox" @bind="_includeSystemSettingsTransfer" />
-                            <span>系統設定</span>
-                            <div class="stack-item-meta">僅供匯入舊套件</div>
+                            <input type="checkbox" disabled="@_loading" @bind="_includeSystemSettingsTransfer" @bind:after="ClearTransferPreview" />
+                            <span>@T("系統設定", "Instance Settings")</span>
+                            <div class="stack-item-meta">@T("僅供匯入舊套件", "Legacy package imports only")</div>
                         </label>
                         <label class="toggle-field transfer-scope-chip">
-                            <input type="checkbox" @bind="_includeMemoriesTransfer" />
-                            <span>記憶資料</span>
-                            <div class="stack-item-meta">目前帳號的記憶資料</div>
+                            <input type="checkbox" disabled="@_loading" @bind="_includeMemoriesTransfer" @bind:after="ClearTransferPreview" />
+                            <span>@T("記憶資料", "Memories")</span>
+                            <div class="stack-item-meta">@T("目前帳號的記憶資料", "Memories owned by the signed-in account")</div>
                         </label>
                         <label class="toggle-field transfer-scope-chip">
-                            <input type="checkbox" @bind="_includePreferencesTransfer" />
-                            <span>使用者偏好</span>
-                            <div class="stack-item-meta">目前帳號的使用者偏好</div>
+                            <input type="checkbox" disabled="@_loading" @bind="_includePreferencesTransfer" @bind:after="ClearTransferPreview" />
+                            <span>@T("使用者偏好", "Preferences")</span>
+                            <div class="stack-item-meta">@T("目前帳號的使用者偏好", "Preferences for the signed-in account")</div>
                         </label>
                     </div>
 
                     <div class="memory-transfer-grid settings-transfer-grid">
                         <section class="memory-transfer-section settings-transfer-card">
-                            <div class="subpanel-title">匯出</div>
+                            <div class="subpanel-title">@T("匯出", "Export")</div>
                             <div class="memory-transfer-copy">
-                                以單一 package 匯出所選項目。若填入密碼，整包會以 AES-256-GCM 加密。
+                                @T("以單一 package 匯出所選項目。若填入密碼，整包會以 AES-256-GCM 加密。", "Export the selected items in one package. A passphrase encrypts the entire package with AES-256-GCM.")
                             </div>
                             <div class="memory-transfer-controls">
-                                <input type="password" @bind="_exportTransferPassphrase" aria-label="匯出密碼（可留白）" placeholder="匯出密碼（可留白）" />
-                                <button type="button" class="ghost-button" @onclick="ExportTransferAsync" disabled="@(_loading || !(_includeMemoriesTransfer || _includePreferencesTransfer))">匯出所選項目</button>
+                                <input type="password" @bind="_exportTransferPassphrase" aria-label="@T("匯出密碼（可留白）", "Export passphrase (optional)")" placeholder="@T("匯出密碼（可留白）", "Export passphrase (optional)")" />
+                                <button type="button" class="ghost-button" @onclick="ExportTransferAsync" disabled="@(_loading || !(_includeMemoriesTransfer || _includePreferencesTransfer))">@T("匯出所選項目", "Export selected items")</button>
                             </div>
                         </section>
 
                         <section class="memory-transfer-section settings-transfer-card">
-                            <div class="subpanel-title">匯入</div>
+                            <div class="subpanel-title">@T("匯入", "Import")</div>
                             <div class="memory-transfer-file-row">
-                                <InputFile OnChange="HandleTransferFileAsync" accept=".json" />
+                                <InputFile OnChange="HandleTransferFileAsync" accept=".json" disabled="@_loading" aria-label="@T("選擇匯入套件", "Select an import package")" />
                                 @if (!string.IsNullOrWhiteSpace(_transferFileName))
                                 {
-                                    <div class="stack-item-meta memory-transfer-file-meta">目前檔案：@_transferFileName</div>
+                                    <div class="stack-item-meta memory-transfer-file-meta">@T($"目前檔案：{_transferFileName}", $"Selected file: {_transferFileName}")</div>
                                 }
                             </div>
                             <div class="memory-transfer-controls">
-                                <input type="password" @bind="_importTransferPassphrase" placeholder="匯入密碼（加密檔必填）" />
+                                <input type="password" disabled="@_loading" @bind="_importTransferPassphrase" @bind:event="oninput" @bind:after="ClearTransferPreview"
+                                       aria-label="@T("匯入密碼", "Import passphrase")" placeholder="@T("匯入密碼（加密檔必填）", "Import passphrase (required for encrypted files)")" />
                                 <div class="memory-transfer-action-row">
-                                    <button class="ghost-button" @onclick="PreviewTransferImportAsync" disabled="@(_loading || string.IsNullOrWhiteSpace(_transferPackageBase64) || !HasAnyTransferSectionSelected)">預覽匯入</button>
-                                    <button class="primary-button" @onclick="ApplyTransferImportAsync" disabled="@(_loading || _transferPreview is null || !HasAnyTransferSectionSelected)">確認匯入</button>
+                                    <button class="ghost-button" @onclick="PreviewTransferImportAsync" disabled="@(_loading || string.IsNullOrWhiteSpace(_transferPackageBase64) || !HasAnyTransferSectionSelected)">@T("預覽匯入", "Preview import")</button>
+                                    <button class="primary-button" @onclick="ApplyTransferImportAsync" disabled="@(_loading || _transferPreview is null || !HasAnyTransferSectionSelected)">@T("確認匯入", "Confirm import")</button>
                                 </div>
                             </div>
                         </section>
@@ -350,32 +358,32 @@
                     @if (_transferPreview is not null)
                     {
                         <section class="memory-transfer-preview settings-transfer-preview">
-                            <div class="subpanel-title">匯入預覽</div>
+                            <div class="subpanel-title">@T("匯入預覽", "Import preview")</div>
                             <div class="memory-import-summary-grid">
                                 @foreach (var section in _transferPreview.Sections)
                                 {
                                     <div class="host-stat">
                                         <span>@(section.Label)</span>
                                         <strong>@DashboardFormatting.Integer(section.TotalItems)</strong>
-                                        <div class="stack-item-meta">新增 @DashboardFormatting.Integer(section.NewItems) / 覆蓋 @DashboardFormatting.Integer(section.ConflictItems)</div>
+                                        <div class="stack-item-meta">@T($"新增 {DashboardFormatting.Integer(section.NewItems)} / 覆蓋 {DashboardFormatting.Integer(section.ConflictItems)}", $"New: {DashboardFormatting.Integer(section.NewItems)} / Overwrite: {DashboardFormatting.Integer(section.ConflictItems)}")</div>
                                     </div>
                                 }
                             </div>
 
                             @if (_transferPreview.Conflicts.Count > 0)
                             {
-                                <div class="inline-error">匯入後會覆蓋 @DashboardFormatting.Integer(_transferPreview.Conflicts.Count) 筆既有設定或同識別資料，請先確認下列衝突項目。</div>
+                                <div class="inline-error">@T($"匯入後會覆蓋 {DashboardFormatting.Integer(_transferPreview.Conflicts.Count)} 筆既有資料，請先確認下列衝突項目。", $"Import overwrites {DashboardFormatting.Integer(_transferPreview.Conflicts.Count)} existing items. Review the conflicts below before continuing.")</div>
                                 <div class="stack-scroll-shell">
                                     <div class="stack-list">
                                         @foreach (var conflict in _transferPreview.Conflicts)
                                         {
                                             <article class="stack-item">
                                                 <div class="stack-item-title">@SectionLabel(conflict.Section) / @conflict.Identifier</div>
-                                                <div class="stack-item-copy">既有：@conflict.ExistingTitle | 匯入：@conflict.IncomingTitle</div>
+                                                <div class="stack-item-copy">@T($"既有：{conflict.ExistingTitle} | 匯入：{conflict.IncomingTitle}", $"Existing: {conflict.ExistingTitle} | Incoming: {conflict.IncomingTitle}")</div>
                                                 <div class="stack-item-meta">@conflict.Description</div>
                                                 @if (conflict.ExistingUpdatedAt is { } existingUpdatedAt)
                                                 {
-                                                    <div class="stack-item-meta">既有更新時間：<ClientLocalTime Value="existingUpdatedAt" /></div>
+                                                    <div class="stack-item-meta">@T("既有更新時間", "Last updated") <ClientLocalTime Value="existingUpdatedAt" /></div>
                                                 }
                                             </article>
                                         }
@@ -387,37 +395,37 @@
                 </section>
 
                 <section class="panel settings-ops-panel">
-                    <div class="panel-title">維運操作</div>
+                    <div class="panel-title">@T("維運操作", "Maintenance")</div>
                     <div class="settings-section-meta">
-                        只會作用於目前 instance 的 app 容器，不會重啟 `postgres` 與 `redis`。
+                        @T("只會作用於目前 instance 的 app 容器，不會重啟 `postgres` 與 `redis`。", "Restarts application containers on this instance only. PostgreSQL and Redis stay running.")
                     </div>
                     <div class="settings-operation-list">
                         <div class="host-stat settings-operation-card">
-                            <span>最近 checkpoints</span>
+                            <span>@T("最近 checkpoints", "Recent checkpoints")</span>
                             <strong>@DashboardFormatting.Integer(_snapshot.AutomationStatus.RecentCheckpoints)</strong>
                         </div>
                         <div class="host-stat settings-operation-card">
-                            <span>待提升 insights</span>
+                            <span>@T("待提升 insights", "Insights pending promotion")</span>
                             <strong>@DashboardFormatting.Integer(_snapshot.AutomationStatus.PendingInsights)</strong>
                         </div>
                         <div class="host-stat settings-operation-card">
-                            <span>待 promotion jobs</span>
+                            <span>@T("待 promotion jobs", "Pending promotion jobs")</span>
                             <strong>@DashboardFormatting.Integer(_snapshot.AutomationStatus.PendingPromotions)</strong>
                         </div>
                     </div>
 
                     <div class="settings-operation-actions">
-                        <button class="ghost-button" @onclick="ResetAsync" disabled="@_loading">還原預設</button>
-                        <button class="ghost-button" @onclick="RestartAsync" disabled="@_loading">重啟 app 容器</button>
+                        <button class="ghost-button" @onclick="ResetAsync" disabled="@_loading">@T("還原預設", "Restore defaults")</button>
+                        <button class="ghost-button" @onclick="RestartAsync" disabled="@_loading">@T("重啟 app 容器", "Restart application containers")</button>
                     </div>
 
                     @if (_restartResult is not null)
                     {
-                        <div class="subpanel-title">最近重啟結果</div>
+                        <div class="subpanel-title">@T("最近重啟結果", "Last restart result")</div>
                         <dl class="definition-grid">
-                            <div><dt>已重啟服務</dt><dd>@JoinOrDash(_restartResult.RestartedServices)</dd></div>
-                            <div><dt>略過服務</dt><dd>@JoinOrDash(_restartResult.SkippedServices)</dd></div>
-                            <div><dt>重啟時間</dt><dd><ClientLocalTime Value="_restartResult.RestartedAtUtc" /></dd></div>
+                            <div><dt>@T("已重啟服務", "Restarted services")</dt><dd>@JoinOrDash(_restartResult.RestartedServices)</dd></div>
+                            <div><dt>@T("略過服務", "Skipped services")</dt><dd>@JoinOrDash(_restartResult.SkippedServices)</dd></div>
+                            <div><dt>@T("重啟時間", "Restart time")</dt><dd><ClientLocalTime Value="_restartResult.RestartedAtUtc" /></dd></div>
                         </dl>
                     }
                 </section>
@@ -429,6 +437,10 @@
 </PageViewport>
 
 @code {
+    private const int MaxTransferBytes = 64 * 1024 * 1024;
+
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private InstanceSettingsSnapshot? _snapshot;
     private RestartAppContainersResult? _restartResult;
     private bool _loading;
@@ -530,7 +542,7 @@
                 CancellationToken.None);
 
             PopulateForm(_snapshot);
-            ShowMessage("設定已儲存。輪詢設定會在新頁面生命週期套用；登入設定請重新登入後生效。");
+            ShowMessage(T("設定已儲存。輪詢設定會在新頁面生命週期套用；登入設定請重新登入後生效。", "Settings saved. Polling changes apply when a page loads. Sign-in changes apply the next time you sign in."));
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _error = null;
         });
@@ -542,7 +554,7 @@
         {
             _snapshot = await InstanceSettingsService.ResetAsync("dashboard-ui", CancellationToken.None);
             PopulateForm(_snapshot);
-            ShowMessage("已還原為 env / compose 預設值。");
+            ShowMessage(T("已還原為 env / compose 預設值。", "Restored environment and Compose defaults."));
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _error = null;
         });
@@ -553,7 +565,7 @@
         await ExecuteAsync(async () =>
         {
             _restartResult = await DockerMetricsService.RestartAppContainersAsync(new RestartAppContainersRequest(), CancellationToken.None);
-            ShowMessage($"已送出 app 容器重啟：{JoinOrDash(_restartResult.RestartedServices)}");
+            ShowMessage(T($"已送出 app 容器重啟：{JoinOrDash(_restartResult.RestartedServices)}", $"Application container restart requested: {JoinOrDash(_restartResult.RestartedServices)}"));
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _error = null;
         });
@@ -573,35 +585,63 @@
 
             await account.EnsureCurrentAsync(AuthenticationState);
             await JsRuntime.InvokeVoidAsync("contextHubTransfer.downloadBase64", result.FileName, result.ContentType, result.PayloadBase64);
-            ShowMessage($"已匯出 {JoinOrDash(result.Sections.Select(section => section.Label).ToArray())}。");
+            var sections = JoinOrDash(result.Sections.Select(section => SectionLabel(section.Section)).ToArray());
+            ShowMessage(T($"已匯出 {sections}。", $"Exported {sections}."));
         });
     }
 
     private async Task HandleTransferFileAsync(InputFileChangeEventArgs args)
     {
-        var file = args.File;
-        if (file is null)
+        if (_loading)
         {
             return;
         }
 
-        await using var stream = file.OpenReadStream(maxAllowedSize: 64 * 1024 * 1024);
-        using var ms = new MemoryStream();
-        await stream.CopyToAsync(ms);
-        _transferPackageBase64 = Convert.ToBase64String(ms.ToArray());
-        _transferFileName = file.Name;
-        _transferPreview = null;
+        _transferPackageBase64 = null;
+        _transferFileName = null;
+        ClearTransferPreview();
+
+        if (args.FileCount != 1)
+        {
+            return;
+        }
+
+        var file = args.File;
+        if (file.Size > MaxTransferBytes)
+        {
+            ShowError(T("匯入套件不可超過 64 MiB。", "The import package must be 64 MiB or smaller."));
+            return;
+        }
+
+        await ExecuteAsync(async () =>
+        {
+            try
+            {
+                await using var stream = file.OpenReadStream(MaxTransferBytes);
+                using var buffer = new MemoryStream();
+                await stream.CopyToAsync(buffer);
+                _transferPackageBase64 = Convert.ToBase64String(buffer.GetBuffer(), 0, (int)buffer.Length);
+                _transferFileName = file.Name;
+            }
+            catch (IOException)
+            {
+                ShowError(T("無法讀取匯入套件，請重新選取檔案。", "Could not read the import package. Select the file again."));
+            }
+        });
     }
+
+    private void ClearTransferPreview() => _transferPreview = null;
 
     private async Task PreviewTransferImportAsync()
     {
-        if (string.IsNullOrWhiteSpace(_transferPackageBase64))
+        if (_loading || string.IsNullOrWhiteSpace(_transferPackageBase64) || !HasAnyTransferSectionSelected)
         {
             return;
         }
 
         await ExecuteAsync(async () =>
         {
+            ClearTransferPreview();
             _transferPreview = await InstanceTransferService.PreviewImportAsync(
                 new InstanceTransferImportRequest(
                     _transferPackageBase64,
@@ -609,13 +649,13 @@
                     NormalizeEmpty(_importTransferPassphrase)),
                 CancellationToken.None);
 
-            ShowMessage("已完成匯入預覽，請確認衝突摘要後再套用。");
+            ShowMessage(T("已完成匯入預覽，請確認衝突摘要後再套用。", "Import preview ready. Review the conflicts before applying it."));
         });
     }
 
     private async Task ApplyTransferImportAsync()
     {
-        if (string.IsNullOrWhiteSpace(_transferPackageBase64) || _transferPreview is null)
+        if (_loading || string.IsNullOrWhiteSpace(_transferPackageBase64) || _transferPreview is null || !HasAnyTransferSectionSelected)
         {
             return;
         }
@@ -630,23 +670,25 @@
                     ForceOverwrite: _transferPreview.Conflicts.Count > 0),
                 CancellationToken.None);
 
+            ClearTransferPreview();
+            ShowMessage(T($"匯入完成：新增或套用 {DashboardFormatting.Integer(result.AppliedItems)} 筆，覆蓋 {DashboardFormatting.Integer(result.OverwrittenItems)} 筆。",
+                $"Import complete. Applied: {DashboardFormatting.Integer(result.AppliedItems)}. Overwritten: {DashboardFormatting.Integer(result.OverwrittenItems)}."));
             _snapshot = await InstanceSettingsService.GetSnapshotAsync(CancellationToken.None);
             PopulateForm(_snapshot);
-            _transferPreview = null;
-        ShowMessage($"匯入完成：新增或套用 {DashboardFormatting.Integer(result.AppliedItems)} 筆，覆蓋 {DashboardFormatting.Integer(result.OverwrittenItems)} 筆。");
             _lastUpdatedAt = DateTimeOffset.UtcNow;
         });
     }
 
     private async Task ExecuteAsync(Func<Task> action)
     {
-        if (UsesPrivatePlatformManagement)
+        if (UsesPrivatePlatformManagement || _loading)
         {
             return;
         }
 
         _loading = true;
         _message = null;
+        _error = null;
         await InvokeAsync(StateHasChanged);
         try
         {
@@ -735,9 +777,9 @@
     private static string SectionLabel(InstanceTransferSection section)
         => section switch
         {
-            InstanceTransferSection.SystemSettings => "系統設定",
-            InstanceTransferSection.Memories => "記憶資料",
-            InstanceTransferSection.UserPreferences => "使用者偏好",
+            InstanceTransferSection.SystemSettings => T("系統設定", "Instance Settings"),
+            InstanceTransferSection.Memories => T("記憶資料", "Memories"),
+            InstanceTransferSection.UserPreferences => T("使用者偏好", "Preferences"),
             _ => section.ToString()
         };
 

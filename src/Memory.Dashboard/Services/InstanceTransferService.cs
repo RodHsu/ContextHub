@@ -98,7 +98,7 @@ public sealed class InstanceTransferService(
                 memoryExport.ItemCount,
                 memoryExport.ItemCount,
                 0,
-                memoryExport.ItemCount == 0 ? "未包含任何記憶資料。" : $"包含 {memoryExport.ItemCount} 筆記憶資料。"));
+                memoryExport.ItemCount == 0 ? T("未包含任何記憶資料。", "No memories included.") : T($"包含 {memoryExport.ItemCount} 筆記憶資料。", $"Memories included: {memoryExport.ItemCount}.")));
         }
 
         if (selectedSections.Contains(InstanceTransferSection.UserPreferences))
@@ -122,7 +122,7 @@ public sealed class InstanceTransferService(
                 userPreferences.Count,
                 userPreferences.Count,
                 0,
-                userPreferences.Count == 0 ? "未包含任何使用者偏好。" : $"包含 {userPreferences.Count} 筆使用者偏好。"));
+                userPreferences.Count == 0 ? T("未包含任何使用者偏好。", "No preferences included.") : T($"包含 {userPreferences.Count} 筆使用者偏好。", $"Preferences included: {userPreferences.Count}.")));
         }
 
         var bundle = new InstanceTransferBundle(
@@ -162,7 +162,7 @@ public sealed class InstanceTransferService(
         var conflictCount = preview.Sections.Sum(section => section.ConflictItems);
         if (conflictCount > 0 && !request.ForceOverwrite)
         {
-            throw new InvalidOperationException("匯入內容包含既有設定或同鍵值資料，請先預覽並確認覆蓋。");
+            throw new InvalidOperationException(T("匯入內容包含既有設定或同鍵值資料，請先預覽並確認覆蓋。", "This import will replace existing items. Preview the conflicts and confirm the overwrite."));
         }
 
         var appliedItems = 0;
@@ -173,7 +173,7 @@ public sealed class InstanceTransferService(
             {
                 case InstanceTransferSection.SystemSettings:
                     var systemSettings = parsed.Bundle.SystemSettings
-                        ?? throw new InvalidOperationException("匯入套件不包含系統設定。");
+                        ?? throw new InvalidOperationException(T("匯入套件不包含系統設定。", "The package does not include instance settings."));
                     await instanceSettingsService.UpdateAsync(
                         new InstanceSettingsUpdateRequest(
                             systemSettings.Behavior,
@@ -191,7 +191,7 @@ public sealed class InstanceTransferService(
                 case InstanceTransferSection.Memories:
                     if (string.IsNullOrWhiteSpace(parsed.Bundle.MemoryPackageBase64))
                     {
-                        throw new InvalidOperationException("匯入套件不包含記憶資料。");
+                        throw new InvalidOperationException(T("匯入套件不包含記憶資料。", "The package does not include memories."));
                     }
 
                     var memoryResult = await apiClient.ApplyMemoryImportAsync(
@@ -206,7 +206,7 @@ public sealed class InstanceTransferService(
 
                 case InstanceTransferSection.UserPreferences:
                     var preferences = parsed.Bundle.UserPreferences
-                        ?? throw new InvalidOperationException("匯入套件不包含使用者偏好。");
+                        ?? throw new InvalidOperationException(T("匯入套件不包含使用者偏好。", "The package does not include preferences."));
 
                     foreach (var preference in preferences)
                     {
@@ -251,27 +251,27 @@ public sealed class InstanceTransferService(
         if (selectedSections.Contains(InstanceTransferSection.SystemSettings))
         {
             var settings = parsed.Bundle.SystemSettings
-                ?? throw new InvalidOperationException("匯入套件不包含系統設定。");
+                ?? throw new InvalidOperationException(T("匯入套件不包含系統設定。", "The package does not include instance settings."));
             summaries.Add(BuildSummary(
                 InstanceTransferSection.SystemSettings,
                 1,
                 0,
                 1,
-                $"會覆蓋目前 Dashboard 帳號 '{settings.DashboardAuth.AdminUsername}'、session timeout 與行為設定。"));
+                T($"會覆蓋目前 Dashboard 帳號 '{settings.DashboardAuth.AdminUsername}'、session timeout 與行為設定。", $"Replaces the Dashboard username with '{settings.DashboardAuth.AdminUsername}' and overwrites session and behavior settings.")));
             conflicts.Add(new InstanceTransferConflictResult(
                 InstanceTransferSection.SystemSettings,
                 "instance-settings",
-                "目前 instance 設定",
-                "匯入的 instance 設定",
+                T("目前 instance 設定", "Current instance settings"),
+                T("匯入的 instance 設定", "Incoming instance settings"),
                 null,
-                "系統設定屬於覆蓋式匯入，套用後會取代目前的可匯出設定值。"));
+                T("系統設定屬於覆蓋式匯入，套用後會取代目前的可匯出設定值。", "Import replaces the current values of the exportable settings.")));
         }
 
         if (selectedSections.Contains(InstanceTransferSection.Memories))
         {
             if (string.IsNullOrWhiteSpace(parsed.Bundle.MemoryPackageBase64))
             {
-                throw new InvalidOperationException("匯入套件不包含記憶資料。");
+                throw new InvalidOperationException(T("匯入套件不包含記憶資料。", "The package does not include memories."));
             }
 
             var memoryPreview = await apiClient.PreviewMemoryImportAsync(
@@ -284,8 +284,8 @@ public sealed class InstanceTransferService(
                 memoryPreview.NewItems,
                 memoryPreview.ConflictItems,
                 memoryPreview.ConflictItems == 0
-                    ? $"可新增 {memoryPreview.NewItems} 筆記憶資料。"
-                    : $"會覆蓋 {memoryPreview.ConflictItems} 筆既有 externalKey。"));
+                    ? T($"可新增 {memoryPreview.NewItems} 筆記憶資料。", $"New memories: {memoryPreview.NewItems}.")
+                    : T($"會覆蓋 {memoryPreview.ConflictItems} 筆既有 externalKey。", $"Memories to overwrite: {memoryPreview.ConflictItems}.")));
 
             conflicts.AddRange(memoryPreview.Conflicts.Select(conflict => new InstanceTransferConflictResult(
                 InstanceTransferSection.Memories,
@@ -293,13 +293,13 @@ public sealed class InstanceTransferService(
                 conflict.ExistingTitle,
                 conflict.IncomingTitle,
                 conflict.ExistingUpdatedAt,
-                "記憶資料的 externalKey 已存在，套用後會覆蓋該筆內容。")));
+                T("記憶資料的 externalKey 已存在，套用後會覆蓋該筆內容。", "An existing memory has the same external key. If applied, the import replaces its content."))));
         }
 
         if (selectedSections.Contains(InstanceTransferSection.UserPreferences))
         {
             var preferences = parsed.Bundle.UserPreferences
-                ?? throw new InvalidOperationException("匯入套件不包含使用者偏好。");
+                ?? throw new InvalidOperationException(T("匯入套件不包含使用者偏好。", "The package does not include preferences."));
             var existing = await apiClient.GetPreferencesAsync(null, includeArchived: true, limit: UserPreferenceLimit, cancellationToken);
             var existingByKey = existing.ToDictionary(
                 preference => NormalizePreferenceKey(preference.Key),
@@ -320,7 +320,7 @@ public sealed class InstanceTransferService(
                     matched.Title,
                     preference.Title,
                     matched.UpdatedAt,
-                    "使用者偏好以 key 為識別，匯入後會覆蓋同 key 的既有偏好。"));
+                    T("使用者偏好以 key 為識別，匯入後會覆蓋同 key 的既有偏好。", "An existing preference has the same key. If applied, the import replaces that preference.")));
             }
 
             summaries.Add(BuildSummary(
@@ -329,8 +329,8 @@ public sealed class InstanceTransferService(
                 preferences.Count - conflictCount,
                 conflictCount,
                 conflictCount == 0
-                    ? $"可新增 {preferences.Count} 筆使用者偏好。"
-                    : $"會覆蓋 {conflictCount} 筆同 key 的既有偏好。"));
+                    ? T($"可新增 {preferences.Count} 筆使用者偏好。", $"New preferences: {preferences.Count}.")
+                    : T($"會覆蓋 {conflictCount} 筆同 key 的既有偏好。", $"Preferences to overwrite: {conflictCount}.")));
         }
 
         return new InstanceTransferPreviewResult(
@@ -351,7 +351,7 @@ public sealed class InstanceTransferService(
             .ToArray();
 
         if (resolved.Any(section => section is not (InstanceTransferSection.Memories or InstanceTransferSection.UserPreferences)))
-            throw new InvalidOperationException("帳號匯出僅包含記憶資料與使用者偏好。");
+            throw new InvalidOperationException(T("帳號匯出僅包含記憶資料與使用者偏好。", "Account exports include only memories and preferences."));
 
         return resolved.Length == 0 ? [InstanceTransferSection.Memories, InstanceTransferSection.UserPreferences] : resolved;
     }
@@ -370,7 +370,8 @@ public sealed class InstanceTransferService(
 
         if (missing.Length > 0)
         {
-            throw new InvalidOperationException($"匯入套件不包含以下項目：{string.Join("、", missing.Select(GetSectionLabel))}。");
+            var labels = string.Join(T("、", ", "), missing.Select(GetSectionLabel));
+            throw new InvalidOperationException(T($"匯入套件不包含以下項目：{labels}。", $"The package is missing these sections: {labels}."));
         }
 
         return selected;
@@ -380,7 +381,7 @@ public sealed class InstanceTransferService(
     {
         if (string.IsNullOrWhiteSpace(packageBase64))
         {
-            throw new InvalidOperationException("匯入套件內容不可為空。");
+            throw new InvalidOperationException(T("匯入套件內容不可為空。", "Select an import package with content."));
         }
 
         MemoryTransferPackage package;
@@ -388,25 +389,25 @@ public sealed class InstanceTransferService(
         {
             var packageJson = Encoding.UTF8.GetString(Convert.FromBase64String(packageBase64));
             package = JsonSerializer.Deserialize<MemoryTransferPackage>(packageJson, JsonOptions)
-                ?? throw new InvalidOperationException("匯入套件格式無效。");
+                ?? throw new InvalidOperationException(T("匯入套件格式無效。", "The package format is invalid."));
         }
         catch (FormatException ex)
         {
-            throw new InvalidOperationException("匯入套件不是有效的 Base64 內容。", ex);
+            throw new InvalidOperationException(T("匯入套件不是有效的 Base64 內容。", "The package is not valid Base64."), ex);
         }
         catch (JsonException ex)
         {
-            throw new InvalidOperationException("匯入套件不是有效的 JSON。", ex);
+            throw new InvalidOperationException(T("匯入套件不是有效的 JSON。", "The package is not valid JSON."), ex);
         }
 
         if (package.Version != TransferFormatVersion)
         {
-            throw new InvalidOperationException($"不支援的匯入套件版本 '{package.Version}'。");
+            throw new InvalidOperationException(T($"不支援的匯入套件版本 '{package.Version}'。", $"Package version '{package.Version}' is unsupported."));
         }
 
         if (!string.Equals(package.Format, "contexthub-instance-transfer", StringComparison.Ordinal))
         {
-            throw new InvalidOperationException("不支援的匯入套件格式。");
+            throw new InvalidOperationException(T("不支援的匯入套件格式。", "The package format is unsupported."));
         }
 
         var payloadJson = package.Encrypted
@@ -416,12 +417,12 @@ public sealed class InstanceTransferService(
         try
         {
             var bundle = JsonSerializer.Deserialize<InstanceTransferBundle>(payloadJson, JsonOptions)
-                ?? throw new InvalidOperationException("匯入套件內容為空。");
+                ?? throw new InvalidOperationException(T("匯入套件內容為空。", "The package has no content."));
             return new ParsedBundle(package, bundle);
         }
         catch (JsonException ex)
         {
-            throw new InvalidOperationException("匯入套件內容格式無效。", ex);
+            throw new InvalidOperationException(T("匯入套件內容格式無效。", "The package content has an invalid format."), ex);
         }
     }
 
@@ -469,18 +470,18 @@ public sealed class InstanceTransferService(
     {
         if (string.IsNullOrWhiteSpace(passphrase))
         {
-            throw new InvalidOperationException("此匯入套件已加密，請提供匯入密碼。");
+            throw new InvalidOperationException(T("此匯入套件已加密，請提供匯入密碼。", "Enter the import passphrase for this encrypted package."));
         }
 
         if (string.IsNullOrWhiteSpace(package.SaltBase64) || string.IsNullOrWhiteSpace(package.NonceBase64))
         {
-            throw new InvalidOperationException("加密匯入套件缺少必要 metadata。");
+            throw new InvalidOperationException(T("加密匯入套件缺少必要 metadata。", "The encrypted package is missing required metadata."));
         }
 
         var payload = Convert.FromBase64String(package.PayloadBase64);
         if (payload.Length < TagSize)
         {
-            throw new InvalidOperationException("加密匯入套件內容無效。");
+            throw new InvalidOperationException(T("加密匯入套件內容無效。", "The encrypted package content is invalid."));
         }
 
         var ciphertext = payload[..^TagSize];
@@ -498,7 +499,7 @@ public sealed class InstanceTransferService(
         }
         catch (CryptographicException ex)
         {
-            throw new InvalidOperationException("匯入密碼錯誤，或套件內容已損毀。", ex);
+            throw new InvalidOperationException(T("匯入密碼錯誤，或套件內容已損毀。", "The import passphrase is incorrect or the package is damaged."), ex);
         }
     }
 
@@ -510,19 +511,21 @@ public sealed class InstanceTransferService(
         }
         catch (FormatException ex)
         {
-            throw new InvalidOperationException("匯入套件內容不是有效的 Base64。", ex);
+            throw new InvalidOperationException(T("匯入套件內容不是有效的 Base64。", "The package content is not valid Base64."), ex);
         }
     }
 
     private static string BuildFileName(bool encrypted)
         => $"contexthub-instance-transfer_{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}_{(encrypted ? "encrypted" : "plain")}.json";
 
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private static string GetSectionLabel(InstanceTransferSection section)
         => section switch
         {
-            InstanceTransferSection.SystemSettings => "系統設定",
-            InstanceTransferSection.Memories => "記憶資料",
-            InstanceTransferSection.UserPreferences => "使用者偏好",
+            InstanceTransferSection.SystemSettings => T("系統設定", "Instance Settings"),
+            InstanceTransferSection.Memories => T("記憶資料", "Memories"),
+            InstanceTransferSection.UserPreferences => T("使用者偏好", "Preferences"),
             _ => section.ToString()
         };
 

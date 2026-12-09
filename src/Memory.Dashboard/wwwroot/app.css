@@ -5767,6 +5767,15 @@ textarea:focus {
     accent-color: var(--accent);
 }
 
+.settings-toggle-grid .toggle-field > input[type="checkbox"] {
+    flex-shrink: 0;
+}
+
+.settings-toggle-grid .toggle-field > span {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
 .split-layout {
     grid-template-columns: minmax(0, 1.05fr) minmax(340px, 0.95fr);
     gap: 0.9rem;

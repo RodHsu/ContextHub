@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Microsoft.JSInterop;
 
 namespace Memory.DashboardTests;
@@ -27,13 +28,22 @@ public sealed class PlatformSettingsIsolationTests
         }).Build();
         var settingsCalls = new List<string>();
         var unrelatedCalls = new List<string>();
+        var settings = DispatchProxy.Create<IInstanceSettingsService, FileMetadataReadTests.FileReadApiProxy>();
+        var fixtureSettings = new FakeInstanceSettingsService(Options.Create(new DashboardOptions()));
+        ((FileMetadataReadTests.FileReadApiProxy)(object)settings).Handler = (method, _) =>
+        {
+            settingsCalls.Add(method);
+            return method == nameof(IInstanceSettingsService.GetSnapshotAsync)
+                ? fixtureSettings.GetSnapshotAsync(CancellationToken.None)
+                : throw new InvalidOperationException("Unexpected platform settings call.");
+        };
         using var services = new ServiceCollection().AddLogging()
             .AddSingleton<IConfiguration>(configuration)
             .AddSingleton<NavigationManager, SettingsNavigationManager>()
-            .AddSingleton(RejectCalls<IInstanceSettingsService>(settingsCalls))
+            .AddSingleton(settings)
             .AddSingleton(RejectCalls<IInstanceTransferService>(unrelatedCalls))
             .AddSingleton(RejectCalls<IDockerMetricsService>(unrelatedCalls))
-            .AddSingleton(RejectCalls<IJSRuntime>(unrelatedCalls))
+            .AddSingleton<IJSRuntime, TagSplitInputFileJavaScript>()
             .AddSingleton<AuthenticationStateProvider>(new SkillCanonicalTagPanelTests.TagAuthenticationState())
             .BuildServiceProvider();
         await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
@@ -46,6 +56,7 @@ public sealed class PlatformSettingsIsolationTests
         else
         {
             var save = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "儲存設定");
+            Assert.False(save.Disabled);
             configuration[IsolationKey] = "true";
             await renderer.DispatchAsync(save, "onclick", new MouseEventArgs());
             Assert.Equal(new[] { nameof(IInstanceSettingsService.GetSnapshotAsync) }, settingsCalls);
