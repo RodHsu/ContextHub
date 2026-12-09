@@ -664,7 +664,6 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         mcpToolsHtml.Should().Contain("/api/projects/hierarchy/*, /api/discussions/*");
         mcpToolsHtml.Should().Contain("memory_delete");
         mcpToolsHtml.Should().Contain("需核准");
-        mcpToolsHtml.Should().Contain("中文說明");
         mcpToolsHtml.Should().Contain("mcp-tools-page-stack");
         mcpToolsHtml.Should().Contain("mcp-capability-grid");
 

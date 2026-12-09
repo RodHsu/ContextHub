@@ -1,19 +1,19 @@
 @page "/mcp-tools"
 
-<PageTitle>Context Hub | 功能與 MCP API</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="功能與 MCP API"
-              Subtitle="先用產品功能理解知識協作能力，再查看對應的 MCP、Chat gateway 與 REST API。"
+<PageViewport Title="@PageHeading"
+              Language="@DashboardLanguage.Current"
+              Subtitle="@T("檢視知識協作功能，以及對應的 MCP、Chat 閘道 與 REST API。", "Explore knowledge collaboration through MCP, the chat gateway, and REST APIs.")"
               BodyClass="page-viewport-body mcp-tools-page-body">
     <ChildContent>
         <div class="mcp-tools-page-stack page-scroll-host">
             <section class="panel mcp-capabilities-panel">
                 <div class="panel-heading-row">
                     <div>
-                        <div class="panel-title">知識協作能力</div>
-                        <div class="panel-heading-meta panel-heading-meta-left">所有能力均以授權範圍為前提。以下先說明使用者可得到什麼，再列出可由 agent 或系統呼叫的介面。</div>
+                        <div class="panel-title">@T("知識協作能力", "Knowledge collaboration")</div>
+                        <div class="panel-heading-meta panel-heading-meta-left">@T("所有能力均以授權範圍為前提。以下先說明使用者可得到什麼，再列出可由 agent 或系統呼叫的介面。", "Access is limited to your permissions.")</div>
                     </div>
-                    <span class="status-badge ok">功能導向</span>
                 </div>
 
                 <div class="mcp-capability-grid">
@@ -31,11 +31,11 @@
                                     <dd>@capability.Ui</dd>
                                 </div>
                                 <div>
-                                    <dt>對應 API</dt>
+                                    <dt>@T("對應 API", "Related API")</dt>
                                     <dd><code>@capability.Api</code></dd>
                                 </div>
                                 <div>
-                                    <dt>註解</dt>
+                                    <dt>@T("註解", "Notes")</dt>
                                     <dd>@capability.Note</dd>
                                 </div>
                             </dl>
@@ -47,10 +47,9 @@
             <section class="panel mcp-tools-overview-panel">
                 <div class="panel-heading-row">
                     <div>
-                        <div class="panel-title">連線面總覽</div>
-                        <div class="panel-heading-meta panel-heading-meta-left">`/mcp` 是可信 agent 的完整工具面；`/mcp-chat` 是外部聊天代理的受控 gateway；REST API 供 Dashboard、維運與自動化使用。</div>
+                        <div class="panel-title">@T("連線面總覽", "Connection options")</div>
+                        <div class="panel-heading-meta panel-heading-meta-left">@T("`/mcp` 是可信 agent 的完整工具面；`/mcp-chat` 是外部聊天代理的受控 閘道；REST API 供 Dashboard、維運與自動化使用。", "Use /mcp for trusted agents, /mcp-chat for the restricted chat gateway, and REST for Dashboard and operations.")</div>
                     </div>
-                    <span class="status-badge ok">中文說明</span>
                 </div>
 
                 <div class="mcp-endpoint-grid">
@@ -71,36 +70,36 @@
             <section class="panel mcp-catalog-summary-panel">
                 <div class="panel-heading-row">
                     <div>
-                        <div class="panel-title">目前發布數量</div>
-                        <div class="panel-heading-meta panel-heading-meta-left">以下統計由 canonical catalog 產生；刪除能力包含在 mutation 數量內，proposal-gated 也包含在 mutation 數量內。</div>
+                        <div class="panel-title">@T("目前發布數量", "Published tool counts")</div>
+                        <div class="panel-heading-meta panel-heading-meta-left">@T("以下統計由 canonical catalog 產生；刪除能力包含在 寫入 數量內，需審核的工具 也包含在 寫入 數量內。", "The published catalog counts deletion-capable and approval-required tools as write tools.")</div>
                     </div>
                     <span class="status-badge ok">@Catalog.PublishedCatalogVersion</span>
                 </div>
                 <div class="mcp-capability-grid">
-                    <article class="mcp-capability-card"><div class="stack-item-title">Direct MCP</div><p><strong>@Catalog.BackendToolCount</strong> 支工具</p><div class="panel-heading-meta">可信 agent 的完整 `/mcp` 工具面。</div></article>
-                    <article class="mcp-capability-card"><div class="stack-item-title">ChatGPT App-facing</div><p><strong>@Catalog.AppFacingToolCount</strong> 支工具</p><div class="panel-heading-meta">OAuth `/mcp-chat` 最終 restricted catalog。</div></article>
-                    <article class="mcp-capability-card"><div class="stack-item-title">查詢／讀取</div><p><strong>@Catalog.QueryToolCount</strong> 支工具</p><div class="panel-heading-meta">取得、搜尋、列出、說明或預覽資料。</div></article>
-                    <article class="mcp-capability-card"><div class="stack-item-title">寫入／治理</div><p><strong>@Catalog.MutationToolCount</strong> 支工具</p><div class="panel-heading-meta">直接 mutation 或建立待核准 proposal。</div></article>
-                    <article class="mcp-capability-card"><div class="stack-item-title">可能刪除</div><p><strong>@Catalog.DeleteCapableToolCount</strong> 支工具</p><div class="panel-heading-meta">受安全閘門、proposal 或 matured retention policy 約束。</div></article>
-                    <article class="mcp-capability-card"><div class="stack-item-title">Proposal-gated</div><p><strong>@Catalog.ProposalGatedToolCount</strong> 支工具</p><div class="panel-heading-meta">ChatGPT 不直接套用 durable mutation。</div></article>
+                    <article class="mcp-capability-card"><div class="stack-item-title">Direct MCP</div><p><strong>@Catalog.BackendToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("可信 agent 的完整 `/mcp` 工具面。", "Full /mcp catalog for trusted agents.")</div></article>
+                    <article class="mcp-capability-card"><div class="stack-item-title">ChatGPT App-facing</div><p><strong>@Catalog.AppFacingToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("OAuth `/mcp-chat` 最終 restricted catalog。", "Restricted OAuth catalog for /mcp-chat.")</div></article>
+                    <article class="mcp-capability-card"><div class="stack-item-title">@T("查詢／讀取", "Read tools")</div><p><strong>@Catalog.QueryToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("取得、搜尋、列出、說明或預覽資料。", "Read, search, list, describe, and preview data.")</div></article>
+                    <article class="mcp-capability-card"><div class="stack-item-title">@T("寫入／治理", "Write and governance tools")</div><p><strong>@Catalog.MutationToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("直接 寫入 或建立待核准 提案。", "Write directly or create proposals for approval.")</div></article>
+                    <article class="mcp-capability-card"><div class="stack-item-title">@T("可能刪除", "Deletion-capable tools")</div><p><strong>@Catalog.DeleteCapableToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("受安全閘門、提案 或 已達期限的保留政策 約束。", "Subject to authorization, approvals, or retention checks.")</div></article>
+                    <article class="mcp-capability-card"><div class="stack-item-title">Proposal-gated</div><p><strong>@Catalog.ProposalGatedToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("ChatGPT 不直接套用 durable 寫入。", "ChatGPT submits proposals for changes to persistent data.")</div></article>
                 </div>
             </section>
 
             <section class="panel">
                 <div class="panel-heading-row">
                     <div>
-                        <div class="panel-title">Direct MCP 工具</div>
-                        <div class="panel-heading-meta panel-heading-meta-left">供 Codex 或內部自動化使用。寫入工具會直接改變 ContextHub durable knowledge，需帶明確 ProjectId 並遵守 repo 規則。</div>
+                        <div class="panel-title" id="direct-mcp-table-title">@T("Direct MCP 工具", "Direct MCP tools")</div>
+                        <div class="panel-heading-meta panel-heading-meta-left">@T("供 Codex 或內部自動化使用。寫入工具會直接改變 ContextHub 長期知識，需帶明確 ProjectId 並遵守 repo 規則。", "Trusted agents and internal automation can write to ContextHub. Supply the project ID and follow repository rules.")</div>
                     </div>
                     <span class="status-badge warn">/mcp</span>
                 </div>
-                <div class="table-scroll-shell mcp-tools-table-shell">
+                <div class="table-scroll-shell mcp-tools-table-shell" role="region" aria-labelledby="direct-mcp-table-title" tabindex="0">
                     <table class="data-table mcp-tools-table">
                         <thead>
                             <tr>
-                                <th>API／工具</th>
-                                <th>功能</th>
-                                <th>使用方式與限制</th>
+                                <th>@T("API／工具", "API or tool")</th>
+                                <th>@T("功能", "Purpose")</th>
+                                <th>@T("使用方式與限制", "Usage and limits")</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -120,18 +119,18 @@
             <section class="panel">
                 <div class="panel-heading-row">
                     <div>
-                        <div class="panel-title">ChatGPT Gateway 工具</div>
-                        <div class="panel-heading-meta panel-heading-meta-left">`/mcp-chat` 會依 OAuth actor 與 Project 授權收斂可見範圍；大多數寫入只建立 proposal，由 Dashboard 或 direct MCP 核准後才套用。</div>
+                        <div class="panel-title" id="chat-gateway-table-title">@T("ChatGPT Gateway 工具", "ChatGPT gateway tools")</div>
+                        <div class="panel-heading-meta panel-heading-meta-left">@T("`/mcp-chat` 會依 OAuth actor 與 Project 授權收斂可見範圍；大多數寫入只建立 提案，由 Dashboard 或 direct MCP 核准後才套用。", "/mcp-chat applies the OAuth account’s project permissions. Most writes require approval in the Dashboard or through direct MCP.")</div>
                     </div>
                     <span class="status-badge neutral">/mcp-chat</span>
                 </div>
-                <div class="table-scroll-shell mcp-tools-table-shell">
+                <div class="table-scroll-shell mcp-tools-table-shell" role="region" aria-labelledby="chat-gateway-table-title" tabindex="0">
                     <table class="data-table mcp-tools-table">
                         <thead>
                             <tr>
-                                <th>API／工具</th>
-                                <th>功能</th>
-                                <th>寫入規則與限制</th>
+                                <th>@T("API／工具", "API or tool")</th>
+                                <th>@T("功能", "Purpose")</th>
+                                <th>@T("寫入規則與限制", "Write rules and limits")</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -151,18 +150,18 @@
             <section class="panel">
                 <div class="panel-heading-row">
                     <div>
-                        <div class="panel-title">REST API 摘要</div>
-                        <div class="panel-heading-meta panel-heading-meta-left">Dashboard 與維運腳本使用同一組 Application use cases，不另建平行的 memory API service。</div>
+                        <div class="panel-title" id="rest-api-table-title">@T("REST API 摘要", "REST API reference")</div>
+                        <div class="panel-heading-meta panel-heading-meta-left">@T("Dashboard 與維運腳本使用同一組 Application use cases，不另建平行的 memory API service。", "The Dashboard and operations scripts use these application APIs.")</div>
                     </div>
                     <span class="status-badge neutral">/api/*</span>
                 </div>
-                <div class="table-scroll-shell mcp-tools-table-shell">
+                <div class="table-scroll-shell mcp-tools-table-shell" role="region" aria-labelledby="rest-api-table-title" tabindex="0">
                     <table class="data-table mcp-tools-table">
                         <thead>
                             <tr>
-                                <th>功能分類</th>
+                                <th>@T("功能分類", "Capability")</th>
                                 <th>REST API</th>
-                                <th>功能與註解</th>
+                                <th>@T("功能與註解", "Purpose and notes")</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -180,12 +179,12 @@
             </section>
 
             <section class="panel mcp-tools-guidance-panel">
-                <div class="panel-title">建議操作順序</div>
+                <div class="panel-title">@T("建議操作順序", "Typical workflow")</div>
                 <ol class="mcp-tools-flow-list">
-                    <li>新任務先用 <code>build_working_context(projectId, query)</code> 建立工作上下文，不要寫入 `default`。</li>
-                    <li>需要整理專案殘留時，先跑 <code>project_cleanup_preview</code>，確認候選內容與原因後再套用 <code>project_cleanup_apply</code>。</li>
-                    <li>ChatGPT gateway 的寫入應先形成 proposal，透過 <code>chatgpt_proposals_list</code> 檢查，再由有權限的使用者核准。</li>
-                    <li>若要永久刪除記憶，優先保留 preview、搬移、封存與核准紀錄；只有確認無保留價值時才用 <code>memory_delete</code>。</li>
+                    <li>@T("新任務先用", "Start a new task with") <code>build_working_context(projectId, query)</code> @T("建立工作上下文，並指定專案識別碼。", "and specify the project ID.")</li>
+                    <li>@T("需要整理專案殘留時，先跑", "Before cleaning up a project, use") <code>project_cleanup_preview</code> @T("確認候選內容與原因後再套用", "to review the candidates before applying") <code>project_cleanup_apply</code>@T("。", ".")</li>
+                    <li>@T("ChatGPT 閘道 的寫入應先形成 提案，透過", "ChatGPT gateway writes begin as proposals. Review them with") <code>chatgpt_proposals_list</code> @T("檢查，再由有權限的使用者核准。", "before approval.")</li>
+                    <li>@T("永久刪除記憶前，先核對保留條件與核准紀錄，再使用", "Review the retention and approval records before permanently deleting a memory with") <code>memory_delete</code>@T("。", ".")</li>
                 </ol>
             </section>
         </div>
@@ -193,88 +192,398 @@
 </PageViewport>
 
 @code {
-    private static readonly IReadOnlyList<CapabilityDoc> Capabilities =
+    private static string PageHeading => T("功能與 MCP API", "Features and MCP APIs");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    private static IReadOnlyList<CapabilityDoc> Capabilities =>
     [
-        new("專案知識", "保存特定專案可重用的事實、決策、產物與工作上下文，讓後續任務可以延續。", "記憶資料、專案資訊", "build_working_context, memory_search, memory_*", "已提供", "ok", "必須明確指定 ProjectId；只有穩定、可重用的內容才應寫入 durable memory。"),
-        new("共用知識", "在授權範圍內彙整可跨專案重用的知識，避免把相同背景與決策重複保存。", "記憶資料、工作上下文", "memory_search, memory_get, enqueue_summary_refresh", "已提供", "ok", "仍受 ProjectId、includedProjectIds 與 actor 授權限制；不是所有專案都自動共享。"),
-        new("使用者偏好", "保存已明確確認、可長期沿用的使用者協作習慣與回覆偏好。", "使用者偏好", "user_preference_list, user_preference_upsert, user_preference_archive", "已提供", "ok", "Chat gateway 的偏好寫入會先建立 proposal，核准後才套用。"),
-        new("跨專案討論", "以主專案為議題中心，讓參與專案在獨立討論串內溝通，不混入知識或記憶。", "跨專案討論工作台", "discussion_threads_list, discussion_thread_get, discussion_thread_create, discussion_thread_close, discussion_thread_archive, discussion_thread_restore, discussion_message_create", "已提供", "ok", "清單預設隱藏已封存討論；hostProjectId 表示主要討論對象，participants 決定可見範圍，只有主責專案可關閉、封存與還原。"),
-        new("專案待辦事項", "建立與追蹤專案可執行工作，支援狀態、優先級、期限、檢核清單與封存。", "專案待辦事項", "project_work_item_create, project_work_item_update, project_work_item_checklist_update, project_work_item_archive, project_work_item_restore, project_work_items_list", "已提供", "ok", "Completed 必須先透過 checklist update 完成全部項目；封存後預設不可見且不可修改，還原會保留原本狀態。"),
-        new("Agent Skills", "搜尋合法候選、由 Agent 判斷適用性並以 exact version/content hash 固定執行內容。", "Agent Skills", "skills_search_for_execution, skills_select_for_execution, skill_version_get", "已提供", "ok", "ContextHub 只提供合法高相關候選；Agent 可拒絕並 bounded re-search。"),
-        new("Agent 執行", "以 immutable package、atomic claim、lease fencing 與 checkpoint evidence 協調 repository worker。", "Agent Executions", "agent_execution_claim_next, agent_execution_heartbeat, agent_execution_checkpoint", "已提供", "ok", "Execution 完成不會自動完成 Work Item；Scheduled Governance exactly-four surface 不受影響。")
+        new(
+            T("專案知識", "Project knowledge"),
+            T("保存特定專案可重用的事實、決策、產物與工作上下文，讓後續任務可以延續。", "Keep reusable project facts, decisions, artifacts, and context for future work."),
+            T("記憶資料、專案資訊", "Memories and project information"),
+            "build_working_context, memory_search, memory_*",
+            T("已提供", "Available"),
+            "ok",
+            T("必須明確指定 ProjectId；只有穩定、可重用的內容才應寫入 長期記憶。", "Supply the project ID and write only durable, reusable information.")),
+        new(
+            T("共用知識", "Shared knowledge"),
+            T("在授權範圍內彙整可跨專案重用的知識，避免把相同背景與決策重複保存。", "Share reusable knowledge across authorized projects."),
+            T("記憶資料、工作上下文", "Memories and working context"),
+            "memory_search, memory_get, enqueue_summary_refresh",
+            T("已提供", "Available"),
+            "ok",
+            T("仍受 ProjectId、includedProjectIds 與 actor 授權限制；不是所有專案都自動共享。", "Project IDs, referenced projects, and account permissions determine visibility.")),
+        new(
+            T("使用者偏好", "User preferences"),
+            T("保存已明確確認、可長期沿用的使用者協作習慣與回覆偏好。", "Keep confirmed collaboration and response preferences."),
+            T("使用者偏好", "User preferences"),
+            "user_preference_list, user_preference_upsert, user_preference_archive",
+            T("已提供", "Available"),
+            "ok",
+            T("Chat 閘道 的偏好寫入會先建立 提案，核准後才套用。", "Chat gateway proposals require approval before changing preferences.")),
+        new(
+            T("跨專案討論", "Cross-project discussions"),
+            T("以主專案為議題中心，讓參與專案在獨立討論串內溝通，不混入知識或記憶。", "Discuss an issue in a host project with other participating projects."),
+            T("跨專案討論工作台", "Cross-project discussions"),
+            "discussion_threads_list, discussion_thread_get, discussion_thread_create, discussion_thread_close, discussion_thread_archive, discussion_thread_restore, discussion_message_create",
+            T("已提供", "Available"),
+            "ok",
+            T("清單預設隱藏已封存討論；hostProjectId 表示主要討論對象，participants 決定可見範圍，只有主責專案可關閉、封存與還原。", "Archived threads are hidden by default. Participants control visibility. The host can close, archive, or restore a thread.")),
+        new(
+            T("專案待辦事項", "Project work items"),
+            T("建立與追蹤專案可執行工作，支援狀態、優先級、期限、檢核清單與封存。", "Track actionable work, status, priority, dates, checklists, and archives."),
+            T("專案待辦事項", "Project work items"),
+            "project_work_item_create, project_work_item_update, project_work_item_checklist_update, project_work_item_archive, project_work_item_restore, project_work_items_list",
+            T("已提供", "Available"),
+            "ok",
+            T("Completed 必須先透過 checklist update 完成全部項目；封存後預設不可見且不可修改，還原會保留原本狀態。", "Finish the checklist before completing an item. Archived items are read-only, and restoring preserves the previous status.")),
+        new(
+            "Agent Skills",
+            T("搜尋合法候選、由 Agent 判斷適用性並以 exact version/content hash 固定執行內容。", "Find authorized skills and select a specific version and content hash for execution."),
+            "Agent Skills",
+            "skills_search_for_execution, skills_select_for_execution, skill_version_get",
+            T("已提供", "Available"),
+            "ok",
+            T("ContextHub 只提供合法高相關候選；Agent 可拒絕並 bounded re-search。", "Agents can reject a candidate and repeat the search within its limits.")),
+        new(
+            T("Agent 執行", "Agent executions"),
+            T("以 immutable package、atomic claim、lease fencing 與 checkpoint evidence 協調 repository worker。", "Coordinate repository workers using immutable packages, atomic claims, leases, and checkpoints."),
+            "Agent Executions",
+            "agent_execution_claim_next, agent_execution_heartbeat, agent_execution_checkpoint",
+            T("已提供", "Available"),
+            "ok",
+            T("Execution 完成不會自動完成 Work Item；Scheduled Governance exactly-four surface 不受影響。", "Completing an execution keeps the work item status independent. Scheduled governance keeps its existing tool scope."))
     ];
 
-    private static readonly IReadOnlyList<EndpointDoc> Endpoints =
+    private static IReadOnlyList<EndpointDoc> Endpoints =>
     [
-        new("/mcp", "可信 coding agent / 內部自動化", "完整工具面", "warn", "提供讀取、寫入、AgentExecution dispatch、Skills runtime、維運 lease、reindex、artifact exchange、log promotion 與 proposal 審核工具。"),
-        new("/mcp-chat", "ChatGPT / custom assistant", "受控 gateway", "neutral", "透過 OAuth/OIDC 驗證 actor，依 Project 授權限制讀取範圍；durable memory 寫入以 pending proposal 為主，但討論串與專案階層可在授權範圍內直接協作。"),
-        new("/api/*", "Dashboard / 維運腳本", "REST", "ok", "提供 Dashboard 狀態、記憶查詢、治理、整理、維運、security、jobs、storage 與 performance probe 等 HTTP API。")
+        new(
+            "/mcp",
+            T("可信 coding agent / 內部自動化", "Trusted coding agents and internal automation"),
+            T("完整工具面", "Full tool catalog"),
+            "warn",
+            T("提供讀取、寫入、AgentExecution dispatch、Skills runtime、維運 lease、reindex、artifact exchange、log promotion 與 提案 審核工具。", "Read or write data, coordinate execution, manage skills, and review proposals.")),
+        new(
+            "/mcp-chat",
+            T("ChatGPT / custom assistant", "ChatGPT and custom assistants"),
+            T("受控 閘道", "Restricted gateway"),
+            "neutral",
+            T("透過 OAuth/OIDC 驗證 actor，依 Project 授權限制讀取範圍；長期記憶 寫入以 待審提案 為主，但討論串與專案階層可在授權範圍內直接協作。", "OAuth account and project permissions govern access. Persistent writes usually use proposals. Discussions and project hierarchy support direct collaboration.")),
+        new(
+            "/api/*",
+            T("Dashboard / 維運腳本", "Dashboard and operations scripts"),
+            "REST",
+            "ok",
+            T("提供 Dashboard 狀態、記憶查詢、治理、整理、維運、security、jobs、storage 與 performance probe 等 HTTP API。", "Use HTTP APIs for status, memories, governance, maintenance, security, jobs, storage, and performance."))
     ];
 
-    private static readonly IReadOnlyList<ToolDoc> DirectTools =
+    private static IReadOnlyList<ToolDoc> DirectTools =>
     [
-        new("describe_context_hub", "說明 ContextHub 的用途、啟動流程與 ProjectId 使用方式。", "讀取", "neutral", "適合 agent 第一次連線時使用。"),
-        new("governance_contract_get / governance_run_get / governance_runs_list", "讀取治理契約與 immutable run receipt，支援 timeout／502 outcome recovery。", "讀取", "neutral", "App-facing descriptor 明確標示 read-only、non-destructive、closed-world、idempotent。"),
-        new("build_working_context", "依 task query 組合專案 working context、相關記憶與最近訊號。", "讀取", "neutral", "新任務、切換 repo、恢復壓縮後都應先呼叫。"),
-        new("memory_search / memory_get", "搜尋或讀取既有 facts、decisions、artifacts、episodes。", "讀取", "neutral", "支援 explicit ProjectId、includedProjectIds、summary layer 與 archived filter。"),
-        new("memory_upsert / memory_update", "建立、替換或修正 durable memory。", "直接寫入", "warn", "只寫穩定可重用的結論、規則、部署結果或決策。"),
-        new("memory_archive / memory_restore", "封存或還原單筆記憶。", "直接寫入", "warn", "適合保留審計軌跡但不再預設檢索的資料。"),
-        new("memory_move", "將記憶搬移到另一個 ProjectId，並檢查授權與 external key 衝突。", "直接寫入", "warn", "用於修正 ProjectId 分裂或殘留資料歸位。"),
-        new("memory_delete", "永久刪除單筆記憶。", "高風險", "bad", "只在確認無保留價值、已搬移或已有 tombstone 證據後使用。"),
-        new("project_cleanup_preview", "預覽 ProjectId 底下可安全整理的 migrated tombstone、removed marker、archived 或低價值殘留。", "讀取", "neutral", "bulk cleanup 前置步驟。"),
-        new("project_cleanup_apply", "對 preview 後選定的安全候選執行封存或刪除；不安全 active memory 會略過。", "直接寫入", "warn", "適合完成 ProjectId 清理收尾。"),
-        new("conversation_ingest", "寫入對話 checkpoint 到 staging layer，供後續自動 promotion 或人工整理。", "直接寫入", "warn", "收尾、交接或壓縮前使用。"),
-        new("conversation_sessions_list / conversation_insights_list", "檢視對話 staging session、insight 與 promotion 狀態。", "讀取", "neutral", "用於每日整理與稽核。"),
-        new("project_hierarchy_get_children / project_hierarchy_set_children", "讀取或設定父專案管理的子專案清單。", "混合", "warn", "僅是組織 metadata，不會授權存取、複製記憶或自動加入討論。"),
-        new("discussion_threads_list / discussion_thread_get", "列出或讀取 actor 授權範圍內可參與的跨專案討論；讀取不會直接改變已讀狀態。", "讀取", "neutral", "未指定 ProjectId 時可取得所有可參與討論；討論以 hostProjectId 為主要議題，只有 participant ProjectId 能存取。"),
-        new("discussion_thread_create / discussion_thread_close / discussion_thread_archive / discussion_thread_restore / discussion_message_create", "建立、關閉、封存、還原跨專案討論串或在既有開放討論回覆。", "直接寫入", "warn", "討論不會變成 memory 或 knowledge；關閉、封存與還原需 hostProjectId 寫入權限；還原保留原本 Open 或 Closed 狀態。"),
-        new("project_work_item_create / project_work_item_update / project_work_item_checklist_update / project_work_item_archive / project_work_item_restore / project_work_items_list", "建立、追蹤、更新 checklist、封存與還原專案待辦事項。", "混合", "warn", "Completed 前需完成全部 checklist；封存項目預設不顯示且不可修改，還原保留原本狀態。"),
-        new("agent_execution_prepare / agent_execution_claim_next / agent_execution_get", "建立 immutable Execution Package，並依 ACL、repository、agent type、capability、priority 原子索取工作。", "混合", "warn", "NoEligibleWork 即停止；worker 不可自行掃描 Work Item 或重寫 requirement。"),
-        new("agent_execution_heartbeat / agent_execution_checkpoint / agent_execution_block / agent_execution_complete / agent_execution_fail / agent_execution_abandon", "以 exact lease token/version 更新執行狀態、checkpoint 與 evidence。", "直接寫入", "warn", "stale/foreign owner fail closed；完成 execution 不會改 Work Item 商務狀態。"),
-        new("log_search / log_read / promote_log_slice_to_memory", "查詢 runtime logs，或將已驗證的 log slice 升級為 durable memory。", "混合", "warn", "promotion 屬寫入，應避免保存大型原始 log。"),
-        new("user_preference_list / user_preference_upsert / user_preference_archive", "管理長期使用者偏好。", "混合", "warn", "只保存明確、可重用且已確認的偏好。"),
-        new("project_artifact_* / managed_file_*", "發佈、搜尋或讀取 project-scoped artifact records，並以 logical Managed File contract 註冊、列出與搜尋檔案。", "混合", "warn", "大型內容走 Managed File；公開結果只保留 FileId / FileVersionId，不暴露 provider locator。"),
-        new("enqueue_reindex / enqueue_summary_refresh", "排入向量重建或共用綜合層刷新工作。", "維運", "warn", "模型、維度、profile 或 summary 資料需要重建時使用。"),
-        new("maintenance_status / maintenance_lease_*", "檢查維護狀態並讓 agent 宣告工作 lease。", "維運", "neutral", "排程維護前後用於降低衝突。"),
-        new("chatgpt_proposals_list / chatgpt_proposal_approve / chatgpt_proposal_reject", "檢視、核准或拒絕 ChatGPT gateway 建立的寫入 proposal。", "審核寫入", "warn", "核准時會重新檢查 scope 與權限。")
+        new(
+            "describe_context_hub",
+            T("說明 ContextHub 的用途、啟動流程與 ProjectId 使用方式。", "Learn how to start and select a project."),
+            T("讀取", "Read"),
+            "neutral",
+            T("適合 agent 第一次連線時使用。", "Use on the first connection.")),
+        new(
+            "governance_contract_get / governance_run_get / governance_runs_list",
+            T("讀取治理契約與 不可變更的執行收據，支援 逾時或 502 後核對結果。", "Read the governance contract and run receipts for recovery after an uncertain result."),
+            T("讀取", "Read"),
+            "neutral",
+            T("應用程式公開的工具描述 明確標示 唯讀、無破壞性、限既定範圍且可重複呼叫。", "These tools expose read-only, idempotent operations.")),
+        new(
+            "build_working_context",
+            T("依 task query 組合專案 工作上下文、相關記憶與最近訊號。", "Build working context from the current task, relevant memories, and recent signals."),
+            T("讀取", "Read"),
+            "neutral",
+            T("新任務、切換 repo、恢復壓縮後都應先呼叫。", "Use when starting a task, switching repositories, or resuming context.")),
+        new(
+            "memory_search / memory_get",
+            T("搜尋或讀取既有 facts、decisions、artifacts、episodes。", "Search or read existing facts, decisions, artifacts, and episodes."),
+            T("讀取", "Read"),
+            "neutral",
+            T("支援 explicit ProjectId、includedProjectIds、summary layer 與 archived filter。", "Supports a project, referenced projects, shared summaries, and archived results.")),
+        new(
+            "memory_upsert / memory_update",
+            T("建立、替換或修正 長期記憶。", "Create or update durable memory."),
+            T("直接寫入", "Direct write"),
+            "warn",
+            T("只寫穩定可重用的結論、規則、部署結果或決策。", "Write stable, reusable conclusions, rules, deployment results, or decisions.")),
+        new(
+            "memory_archive / memory_restore",
+            T("封存或還原單筆記憶。", "Archive or restore a memory."),
+            T("直接寫入", "Direct write"),
+            "warn",
+            T("適合保留審計軌跡但不再預設檢索的資料。", "Preserve the audit history when removing an item from default retrieval.")),
+        new(
+            "memory_move",
+            T("將記憶搬移到另一個 ProjectId，並檢查授權與 external key 衝突。", "Move a memory to another project."),
+            T("直接寫入", "Direct write"),
+            "warn",
+            T("用於修正 ProjectId 分裂或殘留資料歸位。", "Requires access to the destination and a unique external key.")),
+        new(
+            "memory_delete",
+            T("永久刪除單筆記憶。", "Permanently delete one memory."),
+            T("高風險", "High risk"),
+            "bad",
+            T("只在確認無保留價值、已搬移或已有 tombstone 證據後使用。", "Use only after confirming retention and audit requirements.")),
+        new(
+            "project_cleanup_preview",
+            T("預覽 ProjectId 底下可安全整理的 migrated tombstone、removed marker、archived 或低價值殘留。", "Preview cleanup candidates in a project."),
+            T("讀取", "Read"),
+            "neutral",
+            T("bulk cleanup 前置步驟。", "Review the candidates before applying changes.")),
+        new(
+            "project_cleanup_apply",
+            T("對 preview 後選定的安全候選執行封存或刪除；不安全 active memory 會略過。", "Archive or delete approved cleanup candidates from the preview."),
+            T("直接寫入", "Direct write"),
+            "warn",
+            T("適合完成 ProjectId 清理收尾。", "Active items that fail safety checks are skipped.")),
+        new(
+            "conversation_ingest",
+            T("寫入對話 checkpoint 到 staging layer，供後續自動 promotion 或人工整理。", "Save a conversation checkpoint for review or promotion."),
+            T("直接寫入", "Direct write"),
+            "warn",
+            T("收尾、交接或壓縮前使用。", "Use when handing over or closing a task.")),
+        new(
+            "conversation_sessions_list / conversation_insights_list",
+            T("檢視對話 staging session、insight 與 promotion 狀態。", "Review staged sessions, insights, and promotion status."),
+            T("讀取", "Read"),
+            "neutral",
+            T("用於每日整理與稽核。", "Use for review and audit.")),
+        new(
+            "project_hierarchy_get_children / project_hierarchy_set_children",
+            T("讀取或設定父專案管理的子專案清單。", "Read or update a project’s child relationships."),
+            T("混合", "Read and write"),
+            "warn",
+            T("僅是組織 metadata，不會授權存取、複製記憶或自動加入討論。", "Relationships organize projects while their access rules remain independent.")),
+        new(
+            "discussion_threads_list / discussion_thread_get",
+            T("列出或讀取 actor 授權範圍內可參與的跨專案討論；讀取不會直接改變已讀狀態。", "Read discussions available to the current account."),
+            T("讀取", "Read"),
+            "neutral",
+            T("未指定 ProjectId 時可取得所有可參與討論；討論以 hostProjectId 為主要議題，只有 participant ProjectId 能存取。", "Participant projects determine visibility. Reads preserve unread status.")),
+        new(
+            "discussion_thread_create / discussion_thread_close / discussion_thread_archive / discussion_thread_restore / discussion_message_create",
+            T("建立、關閉、封存、還原跨專案討論串或在既有開放討論回覆。", "Create or reply to a discussion, or close, archive, or restore it."),
+            T("直接寫入", "Direct write"),
+            "warn",
+            T("討論不會變成 memory 或 knowledge；關閉、封存與還原需 hostProjectId 寫入權限；還原保留原本 Open 或 Closed 狀態。", "Closing, archiving, and restoring require write access to the host project.")),
+        new(
+            "project_work_item_create / project_work_item_update / project_work_item_checklist_update / project_work_item_archive / project_work_item_restore / project_work_items_list",
+            T("建立、追蹤、更新 checklist、封存與還原專案待辦事項。", "Manage project work items and checklists."),
+            T("混合", "Read and write"),
+            "warn",
+            T("Completed 前需完成全部 checklist；封存項目預設不顯示且不可修改，還原保留原本狀態。", "Complete every checklist entry before completing the work item.")),
+        new(
+            "agent_execution_prepare / agent_execution_claim_next / agent_execution_get",
+            T("建立 immutable Execution Package，並依 ACL、repository、agent type、capability、priority 原子索取工作。", "Prepare an execution package and claim work that matches permissions and capabilities."),
+            T("混合", "Read and write"),
+            "warn",
+            T("NoEligibleWork 即停止；worker 不可自行掃描 Work Item 或重寫 requirement。", "Stop if no eligible work is available.")),
+        new(
+            "agent_execution_heartbeat / agent_execution_checkpoint / agent_execution_block / agent_execution_complete / agent_execution_fail / agent_execution_abandon",
+            T("以 exact lease token/version 更新執行狀態、checkpoint 與 evidence。", "Use the current lease to update execution status and checkpoints."),
+            T("直接寫入", "Direct write"),
+            "warn",
+            T("stale/foreign owner fail closed；完成 execution 不會改 Work Item 商務狀態。", "Expired or foreign leases are rejected. Work item status is tracked separately.")),
+        new(
+            "log_search / log_read / promote_log_slice_to_memory",
+            T("查詢 執行日誌，或將已驗證的 日誌摘錄 升級為 長期記憶。", "Read logs and promote verified excerpts to memory."),
+            T("混合", "Read and write"),
+            "warn",
+            T("promotion 屬寫入，應避免保存大型原始 log。", "Store concise excerpts when promoting logs.")),
+        new(
+            "user_preference_list / user_preference_upsert / user_preference_archive",
+            T("管理長期使用者偏好。", "Manage long-lived preferences."),
+            T("混合", "Read and write"),
+            "warn",
+            T("只保存明確、可重用且已確認的偏好。", "Save confirmed, reusable preferences.")),
+        new(
+            "project_artifact_* / managed_file_*",
+            T("發佈、搜尋或讀取 project-scoped artifact records，並以 logical Managed File contract 註冊、列出與搜尋檔案。", "Publish or find project artifacts and managed files."),
+            T("混合", "Read and write"),
+            "warn",
+            T("大型內容走 Managed File；公開結果只保留 FileId / FileVersionId，不暴露 provider locator。", "Managed file results expose file and version IDs.")),
+        new(
+            "enqueue_reindex / enqueue_summary_refresh",
+            T("排入向量重建或共用綜合層刷新工作。", "Queue reindexing or shared summary refresh."),
+            T("維運", "Operations"),
+            "warn",
+            T("模型、維度、profile 或 summary 資料需要重建時使用。", "Use when vector settings or summary data need rebuilding.")),
+        new(
+            "maintenance_status / maintenance_lease_*",
+            T("檢查維護狀態並讓 agent 宣告工作 lease。", "Check maintenance status and manage a work lease."),
+            T("維運", "Operations"),
+            "neutral",
+            T("排程維護前後用於降低衝突。", "Coordinate around scheduled maintenance.")),
+        new(
+            "chatgpt_proposals_list / chatgpt_proposal_approve / chatgpt_proposal_reject",
+            T("檢視、核准或拒絕 ChatGPT 閘道 建立的寫入 提案。", "List, approve, or reject write proposals."),
+            T("審核寫入", "Review a write"),
+            "warn",
+            T("核准時會重新檢查 scope 與權限。", "Approval checks permissions again."))
     ];
 
-    private static readonly IReadOnlyList<ToolDoc> ChatGatewayTools =
+    private static IReadOnlyList<ToolDoc> ChatGatewayTools =>
     [
-        new("projects_list", "列出目前 OAuth actor 可讀取的 ProjectId。", "讀取", "neutral", "不回傳 default，降低誤用預設專案的機率。"),
-        new("daily_memory_review", "回傳每日遠端記憶治理檢查摘要。", "讀取", "neutral", "server-side scoping，不改記憶、偏好或 action。"),
-        new("governance_contract_get / governance_run_get / governance_runs_list", "讀取 canonical governance contract 與 run receipt outcome。", "讀取", "neutral", "三支工具走與既有 catalog 相同的 App-facing registration，且不修改治理資料。"),
-        new("memory_retention_preview / project_cleanup_preview", "分類 retention 或 project cleanup 候選。", "讀取", "neutral", "預覽不刪除、不封存。"),
-        new("build_working_context / memory_search / memory_get", "讓 ChatGPT 取得授權範圍內的 working context 與記憶內容。", "讀取", "neutral", "適合查詢、彙整、規劃。"),
-        new("user_preferences_list / conversation_insights_list / suggested_actions_list", "檢視全域偏好、conversation insights 與 suggested actions。", "讀取", "neutral", "用於整理排程與人工審核前分析。"),
-        new("project_artifacts_list / project_artifacts_search / project_artifact_get / managed_files_list / managed_files_search", "讀取同 ProjectId agent 共享的 artifact 與 logical Managed File records。", "讀取", "neutral", "重新檢查目前授權與 lifecycle，且不回傳 provider locator。"),
-        new("log_search / log_read", "查詢 actor 授權範圍內的 runtime logs。", "讀取", "neutral", "避免把大型 raw log 直接升級為記憶。"),
-        new("conversation_ingest", "補送 ChatGPT 對話 checkpoint 到 staging layer。", "直接寫入", "warn", "來源會標記為 ChatGPT gateway。"),
-        new("project_hierarchy_get_children / project_hierarchy_set_children", "讀取或設定 OAuth actor 授權範圍內的父子專案管理關係。", "混合", "warn", "不改 memory ACL；設定時以 MCP schema 的 request 物件傳入。"),
-        new("discussion_threads_list / discussion_thread_get", "列出或讀取 OAuth actor 可參與的跨專案討論。", "讀取", "neutral", "未指定 ProjectId 時可列出所有可參與討論；以 participant ProjectId 限制可見範圍，讀取不會直接更新已讀狀態。"),
-        new("discussion_thread_create / discussion_thread_close / discussion_thread_archive / discussion_thread_restore / discussion_message_create", "直接建立、關閉、封存、還原跨專案討論或回覆既有開放討論。", "直接寫入", "warn", "不建立 durable memory，也不需要 proposal；關閉、封存與還原需 hostProjectId 寫入權限，還原不改變討論狀態。"),
-        new("memory_upsert / memory_update / memory_archive / memory_move / memory_delete", "建立記憶寫入、更新、封存、搬移或刪除 proposal。", "需核准", "warn", "ChatGPT 不直接改 durable memory。"),
-        new("project_cleanup_apply", "建立 project cleanup apply proposal。", "需核准", "warn", "核准後才封存或刪除候選記憶。"),
-        new("user_preference_upsert / user_preference_archive", "建立偏好新增、更新、封存或還原 proposal。", "需核准", "warn", "避免聊天代理自行改長期偏好。"),
-        new("suggested_action_accept / suggested_action_dismiss", "建立 suggested action 接受或忽略 proposal。", "需核准", "warn", "維持治理決策可追溯。"),
-        new("promote_log_slice_to_memory / project_artifact_publish / managed_file_register", "建立 log promotion、artifact publish 或 logical managed-file registration proposal。", "需核准", "warn", "避免未審核內容直接進入共享知識庫。"),
-        new("chatgpt_proposals_list / chatgpt_proposal_approve / chatgpt_proposal_reject", "讀取、核准或拒絕 pending proposal。", "審核寫入", "warn", "核准時套用真正的 Application write use case。")
+        new(
+            "projects_list",
+            T("列出目前 OAuth actor 可讀取的 ProjectId。", "List projects readable by the OAuth account."),
+            T("讀取", "Read"),
+            "neutral",
+            T("不回傳 default，降低誤用預設專案的機率。", "The default project is excluded.")),
+        new(
+            "daily_memory_review",
+            T("回傳每日遠端記憶治理檢查摘要。", "Read a daily memory governance summary."),
+            T("讀取", "Read"),
+            "neutral",
+            T("server-side scoping，不改記憶、偏好或 action。", "The server applies account scope.")),
+        new(
+            "governance_contract_get / governance_run_get / governance_runs_list",
+            T("讀取 權威治理契約 與 執行收據結果。", "Read the governance contract and run outcome."),
+            T("讀取", "Read"),
+            "neutral",
+            T("三支工具走與既有 catalog 相同的 應用程式工具註冊，且不修改治理資料。", "Uses the same restricted catalog and preserves governance data.")),
+        new(
+            "memory_retention_preview / project_cleanup_preview",
+            T("分類 保留政策 或 project cleanup 候選。", "Preview retention or cleanup candidates."),
+            T("讀取", "Read"),
+            "neutral",
+            T("預覽不刪除、不封存。", "The preview only reports candidates.")),
+        new(
+            "build_working_context / memory_search / memory_get",
+            T("讓 ChatGPT 取得授權範圍內的 工作上下文 與記憶內容。", "Read authorized context and memories."),
+            T("讀取", "Read"),
+            "neutral",
+            T("適合查詢、彙整、規劃。", "Use for research, synthesis, and planning.")),
+        new(
+            "user_preferences_list / conversation_insights_list / suggested_actions_list",
+            T("檢視全域偏好、conversation insights 與 治理建議。", "Read preferences, conversation insights, and recommendations."),
+            T("讀取", "Read"),
+            "neutral",
+            T("用於整理排程與人工審核前分析。", "Use for review and preparation.")),
+        new(
+            "project_artifacts_list / project_artifacts_search / project_artifact_get / managed_files_list / managed_files_search",
+            T("讀取同 ProjectId agent 共享的 artifact 與 logical Managed File records。", "Read artifacts and managed file records in the selected project."),
+            T("讀取", "Read"),
+            "neutral",
+            T("重新檢查目前授權與 lifecycle，且不回傳 provider locator。", "Results respect current permissions and lifecycle.")),
+        new(
+            "log_search / log_read",
+            T("查詢 actor 授權範圍內的 執行日誌。", "Read authorized runtime logs."),
+            T("讀取", "Read"),
+            "neutral",
+            T("避免把大型 原始日誌 直接升級為記憶。", "When saving evidence, keep the relevant excerpt.")),
+        new(
+            "conversation_ingest",
+            T("補送 ChatGPT 對話 checkpoint 到 staging layer。", "Save a conversation checkpoint for review."),
+            T("直接寫入", "Direct write"),
+            "warn",
+            T("來源會標記為 ChatGPT 閘道。", "Checkpoints identify the chat gateway as their source.")),
+        new(
+            "project_hierarchy_get_children / project_hierarchy_set_children",
+            T("讀取或設定 OAuth actor 授權範圍內的父子專案管理關係。", "Read or update permitted project relationships."),
+            T("混合", "Read and write"),
+            "warn",
+            T("不改 memory ACL；設定時以 MCP schema 的 request 物件傳入。", "Relationships leave memory access rules intact.")),
+        new(
+            "discussion_threads_list / discussion_thread_get",
+            T("列出或讀取 OAuth actor 可參與的跨專案討論。", "Read discussions open to the OAuth account."),
+            T("讀取", "Read"),
+            "neutral",
+            T("未指定 ProjectId 時可列出所有可參與討論；以 participant ProjectId 限制可見範圍，讀取不會直接更新已讀狀態。", "Participants determine visibility. Reads preserve unread status.")),
+        new(
+            "discussion_thread_create / discussion_thread_close / discussion_thread_archive / discussion_thread_restore / discussion_message_create",
+            T("直接建立、關閉、封存、還原跨專案討論或回覆既有開放討論。", "Create, reply to, close, archive, or restore a discussion."),
+            T("直接寫入", "Direct write"),
+            "warn",
+            T("不建立 長期記憶，也不需要 提案；關閉、封存與還原需 hostProjectId 寫入權限，還原不改變討論狀態。", "Closing, archiving, and restoring require write access to the host project.")),
+        new(
+            "memory_upsert / memory_update / memory_archive / memory_move / memory_delete",
+            T("建立記憶寫入、更新、封存、搬移或刪除 提案。", "Propose creating, updating, archiving, moving, or deleting a memory."),
+            T("需核准", "Approval required"),
+            "warn",
+            T("ChatGPT 不直接改 長期記憶。", "Persistent changes require approval.")),
+        new(
+            "project_cleanup_apply",
+            T("建立 專案清理提案。", "Propose a project cleanup."),
+            T("需核准", "Approval required"),
+            "warn",
+            T("核准後才封存或刪除候選記憶。", "Approved proposals can archive or delete candidates.")),
+        new(
+            "user_preference_upsert / user_preference_archive",
+            T("建立偏好新增、更新、封存或還原 提案。", "Propose changes to user preferences."),
+            T("需核准", "Approval required"),
+            "warn",
+            T("避免聊天代理自行改長期偏好。", "Changes require approval.")),
+        new(
+            "suggested_action_accept / suggested_action_dismiss",
+            T("建立 治理建議 接受或忽略 提案。", "Propose accepting or dismissing a recommendation."),
+            T("需核准", "Approval required"),
+            "warn",
+            T("維持治理決策可追溯。", "Approval records the governance decision.")),
+        new(
+            "promote_log_slice_to_memory / project_artifact_publish / managed_file_register",
+            T("建立 log promotion、artifact publish 或 logical managed-file registration 提案。", "Propose saving a log excerpt, publishing an artifact, or registering a managed file."),
+            T("需核准", "Approval required"),
+            "warn",
+            T("避免未審核內容直接進入共享知識庫。", "Approval controls what enters shared knowledge.")),
+        new(
+            "chatgpt_proposals_list / chatgpt_proposal_approve / chatgpt_proposal_reject",
+            T("讀取、核准或拒絕 待審提案。", "Read, approve, or reject a pending proposal."),
+            T("審核寫入", "Review a write"),
+            "warn",
+            T("核准時套用真正的 Application write use case。", "Approval applies the corresponding write operation."))
     ];
 
-    private static readonly IReadOnlyList<ApiDoc> RestApis =
+    private static IReadOnlyList<ApiDoc> RestApis =>
     [
-        new("狀態與健康", "/health/live, /health/ready, /api/status, /api/dashboard/*", "提供 service health、build/version、overview、runtime 與 monitoring snapshot。"),
-        new("記憶資料", "/api/memories, /api/memories/search, /api/memories/{id}, /api/memories/{id}/archive|restore|move|delete", "查詢、讀取、封存、還原、搬移與刪除記憶資料。"),
-        new("專案清理", "/api/memories/project-cleanup/preview, /api/memories/project-cleanup/apply", "支援 ProjectId 殘留資料 preview 與 apply。"),
-        new("工作上下文", "/api/context/build, /api/context/bootstrap", "建立 working context 或取得 ContextHub bootstrap 說明。"),
-        new("Agent 執行", "/api/agent-executions/*", "準備 package、原子 claim、lease/checkpoint/terminal lifecycle 與 Dashboard monitoring。"),
-        new("跨專案討論", "/api/projects/hierarchy/*, /api/discussions/*", "管理父子專案關係，並建立、列出、讀取與回覆 participant-scoped 討論串。"),
-        new("來源、治理、評估", "/api/sources/*, /api/governance/*, /api/evaluation/*", "管理來源同步、治理 findings 與 retrieval evaluation。"),
-        new("對話與 ChatGPT", "/api/conversations/*, /api/chatgpt/proposals/*, /api/actions/*", "處理 conversation staging、proposal 審核與 suggested actions。"),
-        new("使用者與安全", "/api/user-preferences, /api/me/*, /api/security/*", "管理偏好、個人 token、tenant、project grant、audit events。"),
-        new("維運工作", "/api/jobs/*, /api/maintenance/*, /api/performance/measure", "排入 reindex/summary refresh、維護模式、retention、repair、performance probe。"),
-        new("資料庫檢視", "/api/storage/tables, /api/storage/{table}", "供 Dashboard storage explorer 檢視資料表與分頁資料。"),
-        new("ChatGPT OAuth", "/.well-known/*, /oauth/chat/*, /userinfo", "提供 `/mcp-chat` 所需的 OAuth/OIDC metadata、DCR、authorize、token 與 userinfo。")
+        new(
+            T("狀態與健康", "Status and health"),
+            "/health/live, /health/ready, /api/status, /api/dashboard/*",
+            T("提供 service health、build/version、overview、runtime 與 monitoring snapshot。", "Read service health, version, overview, runtime, and monitoring snapshots.")),
+        new(
+            T("記憶資料", "Memories"),
+            "/api/memories, /api/memories/search, /api/memories/{id}, /api/memories/{id}/archive|restore|move|delete",
+            T("查詢、讀取、封存、還原、搬移與刪除記憶資料。", "Search, read, archive, restore, move, or delete memories.")),
+        new(
+            T("專案清理", "Project cleanup"),
+            "/api/memories/project-cleanup/preview, /api/memories/project-cleanup/apply",
+            T("支援 ProjectId 殘留資料 preview 與 apply。", "Preview or apply authorized cleanup in a project.")),
+        new(
+            T("工作上下文", "Working context"),
+            "/api/context/build, /api/context/bootstrap",
+            T("建立 工作上下文 或取得 ContextHub bootstrap 說明。", "Build context or read bootstrap information.")),
+        new(
+            T("Agent 執行", "Agent executions"),
+            "/api/agent-executions/*",
+            T("準備 package、原子 claim、lease/checkpoint/terminal lifecycle 與 Dashboard monitoring。", "Prepare packages, claim work, update leases and checkpoints, and monitor execution.")),
+        new(
+            T("跨專案討論", "Cross-project discussions"),
+            "/api/projects/hierarchy/*, /api/discussions/*",
+            T("管理父子專案關係，並建立、列出、讀取與回覆 participant-scoped 討論串。", "Manage project relationships and discussions scoped to participants.")),
+        new(
+            T("來源、治理、評估", "Sources, governance, and evaluation"),
+            "/api/sources/*, /api/governance/*, /api/evaluation/*",
+            T("管理來源同步、治理 findings 與 retrieval evaluation。", "Manage synchronization, findings, and retrieval evaluation.")),
+        new(
+            T("對話與 ChatGPT", "Conversations and ChatGPT"),
+            "/api/conversations/*, /api/chatgpt/proposals/*, /api/actions/*",
+            T("處理 conversation staging、提案 審核與 治理建議。", "Review staged conversations, proposals, and suggested actions.")),
+        new(
+            T("使用者與安全", "Accounts and security"),
+            "/api/user-preferences, /api/me/*, /api/security/*",
+            T("管理偏好、個人 token、tenant、project grant、audit events。", "Manage preferences, personal tokens, tenants, grants, and audit events.")),
+        new(
+            T("維運工作", "Operations"),
+            "/api/jobs/*, /api/maintenance/*, /api/performance/measure",
+            T("排入 reindex/summary refresh、維護模式、保留政策、repair、performance probe。", "Manage jobs, maintenance, retention, repairs, and performance measurements.")),
+        new(T("資料庫檢視", "Database explorer"), "/api/storage/tables, /api/storage/{table}", T("供 Dashboard storage explorer 檢視資料表與分頁資料。", "Read supported tables and paginated rows.")),
+        new(
+            "ChatGPT OAuth",
+            "/.well-known/*, /oauth/chat/*, /userinfo",
+            T("提供 `/mcp-chat` 所需的 OAuth/OIDC metadata、DCR、authorize、token 與 userinfo。", "Read OAuth/OIDC metadata and use registration, authorization, token, and user information endpoints."))
     ];
 
     private static readonly ContextHubBootstrapToolCatalogInfo Catalog = McpPublishedToolCatalog.Describe();

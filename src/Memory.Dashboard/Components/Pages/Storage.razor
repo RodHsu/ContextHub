@@ -1,10 +1,11 @@
 @page "/storage"
 @inject IContextHubApiClient ApiClient
 
-<PageTitle>Context Hub | 資料庫檢視</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="資料庫檢視"
-              Subtitle="只讀查詢白名單資料表內容。"
+<PageViewport Title="@PageHeading"
+              Language="@DashboardLanguage.Current"
+              Subtitle="@T("只讀查詢白名單資料表內容。", "Query the available tables with read-only access.")"
               BodyClass="page-viewport-body storage-page-body">
     <Actions>
         <div class="page-actions-status">
@@ -13,7 +14,7 @@
                            WarningText="@_error" />
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="ReloadAsync" disabled="@_loading">刷新</button>
+            <button class="primary-button" @onclick="ReloadAsync" disabled="@_loading">@T("刷新", "Refresh")</button>
         </div>
     </Actions>
     <ChildContent>
@@ -25,16 +26,18 @@
 
     <div class="storage-layout">
     <section class="panel storage-table-panel">
-        <div class="panel-title">資料表 (Tables)</div>
-        <div class="table-subtitle">只開放白名單資料表，避免變成任意 SQL console。</div>
+        <div class="panel-title">@T("資料表 (Tables)", "Tables")</div>
+        <div class="table-subtitle">@T("只開放白名單資料表，避免變成任意 SQL console。", "Select a table to inspect its columns and rows.")</div>
         <div class="storage-table-list">
             <div class="stack-list">
                 @foreach (var table in _tables)
                 {
-                    <article class="stack-item storage-table-item @SelectedClass(table.Name)" @onclick="@(() => SelectTableAsync(table.Name))">
-                        <div class="stack-item-title">@table.Name</div>
+                    <article @key="table.Name" class="stack-item storage-table-item @SelectedClass(table.Name)" @onclick="@(() => SelectTableAsync(table.Name))">
+                        <button type="button" class="stack-item-title review-item-button" disabled="@_loading"
+                                aria-current="@(SelectedClass(table.Name).Length > 0 ? "true" : null)"
+                                @onclick="() => SelectTableAsync(table.Name)" @onclick:stopPropagation="true">@table.Name</button>
                         <div class="stack-item-copy">@table.Description</div>
-                        <div class="stack-item-meta">@DashboardFormatting.Integer(table.RowCount) 列 / @string.Join(", ", table.Columns)</div>
+                        <div class="stack-item-meta">@T($"{DashboardFormatting.Integer(table.RowCount)} 列", $"{DashboardFormatting.Integer(table.RowCount)} rows") · @string.Join(", ", table.Columns)</div>
                     </article>
                 }
             </div>
@@ -42,82 +45,86 @@
     </section>
 
     <section class="panel detail-panel storage-detail-panel">
-        <div class="panel-title">資料列 (Rows)</div>
+        <div class="panel-title">@T("資料列 (Rows)", "Rows")</div>
         <div class="storage-detail-body">
             @if (_rows is null)
             {
-                <div class="empty-inline">選取左側資料表後，使用關鍵字或欄位過濾目前資料庫內容。</div>
+                <div class="empty-inline">@T("選取左側資料表後，使用關鍵字或欄位過濾目前資料庫內容。", "Select a table to view and filter its rows.")</div>
             }
             else
             {
                 <div class="storage-content-stack">
                 <section class="storage-query-panel">
                     <div class="filter-grid storage-filter-grid">
-                        <input @bind="_query" placeholder="關鍵字查詢 (可查 text / json / ids)" />
-                        <select @bind="_column">
-                            <option value="">所有可搜尋欄位</option>
+                        <input @bind="_query" aria-label="@T("關鍵字", "Keyword")" placeholder="@T("關鍵字查詢，可搜尋文字、JSON 或識別碼", "Search text, JSON, or IDs")" />
+                        <select @bind="_column" aria-label="@T("搜尋欄位", "Search column")">
+                            <option value="">@T("所有可搜尋欄位", "All searchable columns")</option>
                             @foreach (var column in _rows.SearchableColumns)
                             {
                                 <option value="@column">@column</option>
                             }
                         </select>
-                        <select @bind="_pageSize">
+                        <select @bind="_pageSize" aria-label="@T("每頁筆數", "Rows per page")">
                             @foreach (var pageSize in PageSizeOptions)
                             {
-                                <option value="@pageSize">@DashboardFormatting.Integer(pageSize) 筆 / 頁</option>
+                                <option value="@pageSize">@T($"{DashboardFormatting.Integer(pageSize)} 筆／頁", $"{DashboardFormatting.Integer(pageSize)} rows per page")</option>
                             }
                         </select>
                         <div class="storage-filter-actions">
-                            <button class="primary-button" @onclick="ApplyQueryAsync" disabled="@_loading">查詢</button>
-                            <button class="ghost-button" @onclick="ClearQueryAsync" disabled="@_loading">清除</button>
+                            <button class="primary-button" @onclick="ApplyQueryAsync" disabled="@_loading">@T("查詢", "Search")</button>
+                            <button class="ghost-button" @onclick="ClearQueryAsync" disabled="@_loading">@T("清除", "Clear")</button>
                         </div>
                     </div>
                 </section>
 
                 <div class="storage-summary-grid">
                     <div class="host-stat">
-                        <span>資料表</span>
+                        <span>@T("資料表", "Table")</span>
                         <strong>@_rows.Table</strong>
                     </div>
                     <div class="host-stat">
-                        <span>結果數</span>
+                        <span>@T("結果數", "Results")</span>
                         <strong>@DashboardFormatting.Integer(_rows.Rows.TotalCount)</strong>
                     </div>
                     <div class="host-stat">
-                        <span>目前頁</span>
+                        <span>@T("目前頁", "Current page")</span>
                         <strong>@DashboardFormatting.Integer(_rows.Rows.Page) / @DashboardFormatting.Integer(TotalPages)</strong>
                     </div>
                     <div class="host-stat">
-                        <span>頁碼跳轉</span>
+                        <span>@T("頁碼跳轉", "Go to page")</span>
                         <div class="storage-page-jump">
                             <input type="number"
+                                   aria-label="@T("頁碼", "Page number")"
                                    min="1"
                                    max="@TotalPages"
                                    @bind="_pageJump"
                                    @bind:event="oninput"
                                    disabled="@_loading" />
-                            <button class="ghost-button" @onclick="GoToPageAsync" disabled="@(_loading || !CanJumpToPage)">前往</button>
+                            <button class="ghost-button" @onclick="GoToPageAsync" disabled="@(_loading || !CanJumpToPage)">@T("前往", "Go")</button>
                         </div>
                     </div>
                 </div>
 
                 <section class="storage-info-panel">
                     <div class="storage-info-title">@_rows.Description</div>
-                    <div class="storage-info-copy">可搜尋欄位：@string.Join(", ", _rows.SearchableColumns)</div>
-                    <div class="storage-info-meta">顯示欄位：@string.Join(", ", _rows.Columns)</div>
+                    <div class="storage-info-copy">@T("可搜尋欄位", "Searchable columns") · @string.Join(", ", _rows.SearchableColumns)</div>
+                    <div class="storage-info-meta">@T("顯示欄位", "Visible columns") · @string.Join(", ", _rows.Columns)</div>
                     @if (!string.IsNullOrWhiteSpace(_rows.AppliedQuery))
                     {
-                        <div class="storage-info-meta">已套用查詢：<code>@_rows.AppliedQuery</code> @AppliedColumnText</div>
+                        <div class="storage-info-meta">@T("已套用查詢", "Applied search") · <code>@_rows.AppliedQuery</code> @if (!string.IsNullOrWhiteSpace(_rows.AppliedColumn))
+                            {
+                                <span> · @T("欄位", "Column") <code>@_rows.AppliedColumn</code></span>
+                            }</div>
                     }
                 </section>
 
                 @if (_rows.Rows.Items.Count == 0)
                 {
-                    <div class="empty-inline">目前查詢沒有命中任何資料列，請調整關鍵字、欄位或清除篩選。</div>
+                    <div class="empty-inline">@T("目前查詢沒有命中任何資料列，請調整關鍵字、欄位或清除篩選。", "No rows matched. Change the keyword or clear the filters.")</div>
                 }
                 else
                 {
-                    <div class="table-scroll-shell table-scroll-shell-tall">
+                    <div class="table-scroll-shell table-scroll-shell-tall" role="region" aria-label="@T("資料列", "Rows")" tabindex="0">
                         <table class="data-table data-table-clickable storage-row-table">
                             <thead>
                                 <tr>
@@ -131,9 +138,21 @@
                                 @foreach (var row in _rows.Rows.Items)
                                 {
                                     <tr class="@SelectedRowClass(row)" @onclick="@(() => _selectedRow = row)">
-                                        @foreach (var column in _rows.Columns)
+                                        @for (var index = 0; index < _rows.Columns.Count; index++)
                                         {
-                                            <td class="truncate-cell">@GetValue(row, column)</td>
+                                            var value = GetValue(row, _rows.Columns[index]);
+                                            <td class="truncate-cell">
+                                                @if (index == 0)
+                                                {
+                                                    <button type="button" class="review-item-button" @onclick="() => _selectedRow = row"
+                                                            @onclick:stopPropagation="true"
+                                                            aria-current="@(ReferenceEquals(_selectedRow, row) ? "true" : null)">@(value ?? T("查看資料列", "Inspect row"))</button>
+                                                }
+                                                else
+                                                {
+                                                    @value
+                                                }
+                                            </td>
                                         }
                                     </tr>
                                 }
@@ -142,21 +161,21 @@
                     </div>
 
                     <div class="storage-pagination">
-                        <div class="table-subtitle">共 @DashboardFormatting.Integer(_rows.Rows.TotalCount) 筆，這一頁顯示 @DashboardFormatting.Integer(_rows.Rows.Items.Count) 筆。</div>
+                        <div class="table-subtitle">@T($"共 {DashboardFormatting.Integer(_rows.Rows.TotalCount)} 筆，本頁顯示 {DashboardFormatting.Integer(_rows.Rows.Items.Count)} 筆。", $"Showing {DashboardFormatting.Integer(_rows.Rows.Items.Count)} of {DashboardFormatting.Integer(_rows.Rows.TotalCount)} rows.")</div>
                         <div class="storage-pagination-actions">
-                            <button class="ghost-button" @onclick="FirstPageAsync" disabled="@(_loading || !CanGoPrevious)">第一頁</button>
-                            <button class="ghost-button" @onclick="PreviousPageAsync" disabled="@(_loading || !CanGoPrevious)">上一頁</button>
-                            <button class="ghost-button" @onclick="NextPageAsync" disabled="@(_loading || !CanGoNext)">下一頁</button>
-                            <button class="ghost-button" @onclick="LastPageAsync" disabled="@(_loading || !CanGoNext)">最後頁</button>
+                            <button class="ghost-button" @onclick="FirstPageAsync" disabled="@(_loading || !CanGoPrevious)">@T("第一頁", "First page")</button>
+                            <button class="ghost-button" @onclick="PreviousPageAsync" disabled="@(_loading || !CanGoPrevious)">@T("上一頁", "Previous page")</button>
+                            <button class="ghost-button" @onclick="NextPageAsync" disabled="@(_loading || !CanGoNext)">@T("下一頁", "Next page")</button>
+                            <button class="ghost-button" @onclick="LastPageAsync" disabled="@(_loading || !CanGoNext)">@T("最後頁", "Last page")</button>
                         </div>
                     </div>
                 }
 
-                <section class="storage-inspector-panel">
-                    <div class="subpanel-title">資料列檢視器 (Row Inspector)</div>
+                <section class="storage-inspector-panel" aria-labelledby="storage-row-inspector-title">
+                    <div class="subpanel-title" id="storage-row-inspector-title">@T("資料列檢視器 (Row Inspector)", "Row inspector")</div>
                     @if (_selectedRow is null)
                     {
-                        <div class="empty-inline">點選上方資料列可查看完整欄位內容。</div>
+                        <div class="empty-inline">@T("點選上方資料列可查看完整欄位內容。", "Select a row to view its full values.")</div>
                     }
                     else
                     {
@@ -172,6 +191,9 @@
 </PageViewport>
 
 @code {
+    private static string PageHeading => T("資料庫檢視", "Database explorer");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private static readonly int[] PageSizeOptions = [25, 50, 100];
 
     private IReadOnlyList<StorageTableSummaryResult> _tables = [];
@@ -202,177 +224,73 @@
             ? 1
             : (int)Math.Ceiling(_rows.Rows.TotalCount / (double)_rows.Rows.PageSize);
 
-    private MarkupString AppliedColumnText
-        => string.IsNullOrWhiteSpace(_rows?.AppliedColumn)
-            ? new MarkupString(string.Empty)
-            : new MarkupString($"/ 欄位 <code>{System.Text.Encodings.Web.HtmlEncoder.Default.Encode(_rows.AppliedColumn)}</code>");
-
-    private async Task ReloadAsync()
-    {
-        await RunLoadingAsync(async () =>
+    private Task ReloadAsync()
+        => RunLoadingAsync(async () =>
         {
             _tables = await ApiClient.GetStorageTablesAsync(CancellationToken.None);
             if (_tables.Count == 0)
             {
-                _selectedTable = null;
-                _rows = null;
-                _selectedRow = null;
-                _lastUpdatedAt = DateTimeOffset.UtcNow;
+                SetSelectedTable(null);
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(_selectedTable) ||
-                !_tables.Any(x => string.Equals(x.Name, _selectedTable, StringComparison.OrdinalIgnoreCase)))
-            {
-                _selectedTable = _tables[0].Name;
-            }
+            if (_selectedTable is null || !_tables.Any(table => string.Equals(table.Name, _selectedTable, StringComparison.OrdinalIgnoreCase)))
+                SetSelectedTable(_tables[0].Name);
 
-            await LoadSelectedTableCoreAsync();
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
+            await LoadSelectedTableCoreAsync(_page);
         });
-    }
 
-    private async Task SelectTableAsync(string table)
+    private Task SelectTableAsync(string table)
+        => RunLoadingAsync(async () =>
+        {
+            SetSelectedTable(table);
+            await LoadSelectedTableCoreAsync(_page);
+        });
+
+    private void SetSelectedTable(string? table)
     {
         _selectedTable = table;
         _query = null;
         _column = null;
+        _rows = null;
+        _selectedRow = null;
         _page = 1;
-
-        await RunLoadingAsync(async () =>
-        {
-            await LoadSelectedTableCoreAsync();
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
-        });
+        _pageJump = 1;
     }
 
-    private async Task ApplyQueryAsync()
-    {
-        _page = 1;
-        await RunLoadingAsync(async () =>
+    private Task ApplyQueryAsync() => ChangePageAsync(1);
+
+    private Task ClearQueryAsync()
+        => RunLoadingAsync(async () =>
         {
-            await LoadSelectedTableCoreAsync();
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
+            _query = null;
+            _column = null;
+            await LoadSelectedTableCoreAsync(1);
         });
-    }
 
-    private async Task ClearQueryAsync()
+    private Task PreviousPageAsync() => CanGoPrevious ? ChangePageAsync(_page - 1) : Task.CompletedTask;
+
+    private Task FirstPageAsync() => CanGoPrevious ? ChangePageAsync(1) : Task.CompletedTask;
+
+    private Task NextPageAsync() => CanGoNext ? ChangePageAsync(_page + 1) : Task.CompletedTask;
+
+    private Task LastPageAsync() => CanGoNext ? ChangePageAsync(TotalPages) : Task.CompletedTask;
+
+    private Task GoToPageAsync() => CanJumpToPage ? ChangePageAsync(_pageJump) : Task.CompletedTask;
+
+    private Task ChangePageAsync(int page)
+        => RunLoadingAsync(() => LoadSelectedTableCoreAsync(page));
+
+    private async Task LoadSelectedTableCoreAsync(int page)
     {
-        _query = null;
-        _column = null;
-        _page = 1;
+        if (_selectedTable is not { } table) return;
 
-        await RunLoadingAsync(async () =>
-        {
-            await LoadSelectedTableCoreAsync();
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
-        });
-    }
-
-    private async Task PreviousPageAsync()
-    {
-        if (!CanGoPrevious)
-        {
-            return;
-        }
-
-        _page -= 1;
-        await RunLoadingAsync(async () =>
-        {
-            await LoadSelectedTableCoreAsync();
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
-        });
-    }
-
-    private async Task FirstPageAsync()
-    {
-        if (!CanGoPrevious)
-        {
-            return;
-        }
-
-        _page = 1;
-        await RunLoadingAsync(async () =>
-        {
-            await LoadSelectedTableCoreAsync();
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
-        });
-    }
-
-    private async Task NextPageAsync()
-    {
-        if (!CanGoNext)
-        {
-            return;
-        }
-
-        _page += 1;
-        await RunLoadingAsync(async () =>
-        {
-            await LoadSelectedTableCoreAsync();
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
-        });
-    }
-
-    private async Task LastPageAsync()
-    {
-        if (!CanGoNext)
-        {
-            return;
-        }
-
-        _page = TotalPages;
-        await RunLoadingAsync(async () =>
-        {
-            await LoadSelectedTableCoreAsync();
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
-        });
-    }
-
-    private async Task GoToPageAsync()
-    {
-        if (!CanJumpToPage)
-        {
-            return;
-        }
-
-        _page = Math.Clamp(_pageJump, 1, TotalPages);
-        await RunLoadingAsync(async () =>
-        {
-            await LoadSelectedTableCoreAsync();
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
-        });
-    }
-
-    private async Task LoadSelectedTableCoreAsync()
-    {
-        if (string.IsNullOrWhiteSpace(_selectedTable))
-        {
-            _rows = null;
-            _selectedRow = null;
-            return;
-        }
-
-        var result = await ApiClient.GetStorageRowsAsync(
-            new StorageRowsRequest(
-                _selectedTable,
-                _query,
-                _column,
-                _page,
-                _pageSize),
-            CancellationToken.None);
-
+        var request = new StorageRowsRequest(table, _query, _column, page, _pageSize);
+        var result = await ReadStorageRowsAsync(request);
         if (result.Rows.TotalCount > 0 && result.Rows.Items.Count == 0 && result.Rows.Page > 1)
         {
-            _page = Math.Max(1, (int)Math.Ceiling(result.Rows.TotalCount / (double)result.Rows.PageSize));
-            result = await ApiClient.GetStorageRowsAsync(
-                new StorageRowsRequest(
-                    _selectedTable,
-                    _query,
-                    _column,
-                    _page,
-                    _pageSize),
-                CancellationToken.None);
+            var lastPage = Math.Max(1, (int)Math.Ceiling(result.Rows.TotalCount / (double)result.Rows.PageSize));
+            result = await ReadStorageRowsAsync(request with { Page = lastPage });
         }
 
         _rows = result;
@@ -387,18 +305,29 @@
         }
     }
 
+    private async Task<StorageTableRowsResult> ReadStorageRowsAsync(StorageRowsRequest request)
+    {
+        var result = await ApiClient.GetStorageRowsAsync(request, CancellationToken.None);
+        if (!string.Equals(result.Table, request.Table, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException(T("回傳的資料列與所選資料表不符。", "The returned rows do not match the selected table."));
+        return result;
+    }
+
     private async Task RunLoadingAsync(Func<Task> action)
     {
+        if (_loading) return;
+
         _loading = true;
         _error = null;
         await InvokeAsync(StateHasChanged);
         try
         {
             await action();
+            _lastUpdatedAt = DateTimeOffset.UtcNow;
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            _error = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _rows is not null);
             _errorSequence++;
         }
         finally
