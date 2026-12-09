@@ -76,7 +76,7 @@
                 <article class="panel overview-risk-panel operations-desk-risk-panel">
                     <header class="operations-desk-section-heading">
                         <div>
-                            <h2>風險與異常</h2>
+                            <h2 id="overview-risk-heading">風險與異常</h2>
                             <p>優先顯示最近三筆錯誤與異常，展開訊息追查原因。</p>
                         </div>
                         <span class="operations-desk-count" aria-label="最近異常數量">@DashboardFormatting.Integer(_overview.RecentErrors.Count)</span>
@@ -101,7 +101,7 @@
                     }
                     else
                     {
-                        <div class="operations-desk-risk-table-frame">
+                        <div class="operations-desk-risk-table-frame" role="region" aria-labelledby="overview-risk-heading" tabindex="0">
                             <table class="operations-desk-risk-table">
                                 <thead><tr><th scope="col">項目</th><th scope="col">等級</th><th scope="col">發生時間</th></tr></thead>
                                 <tbody>
