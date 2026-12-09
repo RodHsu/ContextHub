@@ -261,7 +261,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
     }
 
     [Theory]
-    [InlineData("/files", "受管檔案", "File inventory", "Effective rights", "server")]
+    [InlineData("/files", "受管檔案", "檔案清單", "有效權限", "要求解除 quarantine")]
     [InlineData("/secrets", "Secrets 與 MFA", "憑證清冊", "Foundation 權限判定與來源", "伺服器會依操作另行核對 Secret 授權、驗證強度及執行租約")]
     public async Task Wave6B_Domain_Surfaces_Should_Render_Authority_Rights_And_Server_Assurance(
         string route,
@@ -611,11 +611,11 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         settingsHtml.Should().Contain("維運操作");
         settingsHtml.Should().Contain("settings-layout");
         settingsHtml.Should().Contain("settings-form-grid");
-        settingsHtml.Should().Contain("Snapshot Cadence");
+        settingsHtml.Should().Contain("快照更新間隔");
         settingsHtml.Should().Contain("核心狀態");
         settingsHtml.Should().Contain("圖表與即時資料");
         settingsHtml.Should().Contain("近期維運摘要");
-        settingsHtml.Should().Contain("Legacy Page Polling");
+        settingsHtml.Should().Contain("各頁重新整理間隔");
         settingsHtml.Should().Contain("資料匯出 / 匯入");
         settingsHtml.Should().Contain("匯出所選項目");
         settingsHtml.Should().Contain("預覽匯入");
@@ -776,13 +776,13 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         skillsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var skillsHtml = WebUtility.HtmlDecode(await skillsResponse.Content.ReadAsStringAsync());
         skillsHtml.Should().Contain("Agent Skills");
-        skillsHtml.Should().Contain("Registry");
+        skillsHtml.Should().Contain("登錄簿、版本與綁定");
         skillsHtml.Should().Contain("重建並啟用索引");
         skillsHtml.Should().Contain("7／30／90 日 Funnel");
-        skillsHtml.Should().Contain("Portable import");
-        skillsHtml.Should().Contain("Search index generations");
-        skillsHtml.Should().Contain("Execution resolution audit");
-        skillsHtml.Should().Contain("Daily telemetry trend");
+        skillsHtml.Should().Contain("可攜式技能匯入");
+        skillsHtml.Should().Contain("搜尋索引版本");
+        skillsHtml.Should().Contain("執行選用稽核");
+        skillsHtml.Should().Contain("每日遙測趨勢");
 
         using var evaluationResponse = await client.GetAsync("/evaluation");
         evaluationResponse.StatusCode.Should().Be(HttpStatusCode.OK);
