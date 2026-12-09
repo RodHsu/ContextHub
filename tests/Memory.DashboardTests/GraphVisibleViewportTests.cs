@@ -33,6 +33,8 @@ public sealed class GraphVisibleViewportTests : IClassFixture<DashboardBrowserFi
         await page.WaitForFunctionAsync("() => Number(document.querySelector('.graph-scroll-shell')?.dataset.scale)>0");
         var ids = await NodeIdsAsync(page);
         Assert.True(ids.Length > 1, "The dense fixture must exercise multiple visible nodes.");
+        var graph = page.GetByRole(AriaRole.Group, new() { Name = "記憶關聯圖", Exact = true });
+        await Assertions.Expect(graph.GetByRole(AriaRole.Button)).ToHaveCountAsync(ids.Length);
         var titles = await page.Locator(".graph-node-title").AllTextContentsAsync();
         var fit = page.GetByRole(AriaRole.Button, new() { Name = "適應視圖", Exact = true });
         await fit.FocusAsync();
@@ -41,10 +43,12 @@ public sealed class GraphVisibleViewportTests : IClassFixture<DashboardBrowserFi
         var expand = page.GetByRole(AriaRole.Button, new() { Name = "全螢幕顯示", Exact = true });
         await expand.ClickAsync();
         await page.Locator(".graph-canvas-panel-expanded").WaitForAsync();
+        await Assertions.Expect(expand).ToHaveAttributeAsync("aria-pressed", "true");
         await AssertPhysicalAsync(page, "expanded");
         await expand.FocusAsync();
         await page.Keyboard.PressAsync("Enter");
         await page.Locator(".graph-canvas-panel-expanded").WaitForAsync(new() { State = WaitForSelectorState.Detached });
+        await Assertions.Expect(expand).ToHaveAttributeAsync("aria-pressed", "false");
         await AssertPhysicalAsync(page, "collapsed");
         Assert.Equal(ids, await NodeIdsAsync(page));
         Assert.Equal(titles, await page.Locator(".graph-node-title").AllTextContentsAsync());

@@ -37,7 +37,7 @@ public sealed class HeaderViewportTests : IClassFixture<DashboardBrowserFixture>
         await page.WaitForFunctionAsync("() => !document.querySelector('.page-actions-primary button').disabled && document.querySelector('.graph-view-node')!==null");
         await AssertHeaderAsync(page, "long-project-after-update");
         var projectChip = page.Locator(".graph-status-chip").First;
-        Assert.Equal($"Project · {projectId}", (await projectChip.InnerTextAsync()).Trim());
+        Assert.Equal($"專案 · {projectId}", (await projectChip.InnerTextAsync()).Trim());
         Assert.True(await projectChip.IsVisibleAsync());
         Assert.True(await projectChip.EvaluateAsync<bool>("""
             element => {

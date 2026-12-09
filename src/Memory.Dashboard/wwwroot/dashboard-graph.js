@@ -178,7 +178,7 @@
 
         const zoomChip = viewport.closest(".graph-canvas-panel")?.querySelector("[data-graph-zoom-chip]");
         if (zoomChip) {
-            zoomChip.textContent = `Zoom ${state.scale.toFixed(2)}x`;
+            zoomChip.textContent = `${zoomChip.dataset.zoomLabel || "Zoom"} ${state.scale.toFixed(2)}x`;
         }
     }
 
