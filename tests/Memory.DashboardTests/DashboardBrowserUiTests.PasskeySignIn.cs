@@ -86,14 +86,19 @@ public sealed partial class DashboardBrowserUiTests
                 }
                 """);
 
+            var optionsIssued = 0;
             await page.RouteAsync(new Uri(baseUri, optionsPath).ToString(), route => FulfillPasskeySignInJsonAsync(route, new
             {
                 ceremonyId,
-                expiresAt = DateTimeOffset.UtcNow.AddMinutes(1),
+                expiresAt = DateTimeOffset.UtcNow.AddMinutes(Interlocked.Increment(ref optionsIssued) == 1 ? -1 : 1),
                 options = new { challenge, rpId = "localhost", allowCredentials = Array.Empty<object>(), userVerification = "required" }
             }));
-            await page.RouteAsync(new Uri(baseUri, completePath).ToString(), route => FulfillPasskeySignInJsonAsync(route,
-                new { returnUrl = externalDestination ? externalUrl : $"/account/..{normalizedDestination}" }));
+            var completions = 0;
+            await page.RouteAsync(new Uri(baseUri, completePath).ToString(), route =>
+            {
+                Interlocked.Increment(ref completions);
+                return FulfillPasskeySignInJsonAsync(route, new { returnUrl = externalDestination ? externalUrl : $"/account/..{normalizedDestination}" });
+            });
             await page.RouteAsync(new Uri(baseUri, normalizedDestination).ToString(), route => route.FulfillAsync(new()
             {
                 ContentType = "text/html",
@@ -106,9 +111,15 @@ public sealed partial class DashboardBrowserUiTests
                 return route.AbortAsync();
             });
 
+            var passkeyButton = form.GetByRole(AriaRole.Button, new() { Name = "使用通行金鑰登入", Exact = true });
+            await passkeyButton.ClickAsync();
+            await Expect(form.GetByRole(AriaRole.Status)).ToContainTextAsync("無法使用通行金鑰登入");
+            await Expect(passkeyButton).ToBeEnabledAsync();
+            await Expect(passwordSubmit).ToBeEnabledAsync();
+            Assert.Equal(0, Volatile.Read(ref completions));
+
             var optionsRequestTask = page.WaitForRequestAsync(request => new Uri(request.Url).AbsolutePath == optionsPath);
             var completeRequestTask = page.WaitForRequestAsync(request => new Uri(request.Url).AbsolutePath == completePath);
-            var passkeyButton = form.GetByRole(AriaRole.Button, new() { Name = "使用通行金鑰登入", Exact = true });
             await passkeyButton.ClickAsync();
 
             var optionsRequest = await optionsRequestTask;
@@ -153,6 +164,7 @@ public sealed partial class DashboardBrowserUiTests
             }
 
             Assert.False(attemptedExternalNavigation);
+            Assert.Equal(1, Volatile.Read(ref completions));
         }
         finally
         {
