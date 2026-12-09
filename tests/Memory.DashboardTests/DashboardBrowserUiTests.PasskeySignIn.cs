@@ -9,9 +9,12 @@ namespace Memory.DashboardTests;
 public sealed partial class DashboardBrowserUiTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Passkey_sign_in_submits_only_the_ceremony_and_rejects_external_navigation(bool externalDestination)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Passkey_sign_in_recovers_from_failure_and_submits_only_the_ceremony(
+        bool externalDestination, bool authenticatorUnavailable)
     {
         const string optionsPath = "/account/login/passkey/options";
         const string completePath = "/account/login/passkey/complete";
@@ -87,12 +90,30 @@ public sealed partial class DashboardBrowserUiTests
                 """);
 
             var optionsIssued = 0;
-            await page.RouteAsync(new Uri(baseUri, optionsPath).ToString(), route => FulfillPasskeySignInJsonAsync(route, new
+            if (authenticatorUnavailable)
             {
-                ceremonyId,
-                expiresAt = DateTimeOffset.UtcNow.AddMinutes(Interlocked.Increment(ref optionsIssued) == 1 ? -1 : 1),
-                options = new { challenge, rpId = "localhost", allowCredentials = Array.Empty<object>(), userVerification = "required" }
-            }));
+                await page.EvaluateAsync("""
+                    () => {
+                        const credentials = navigator.credentials;
+                        const get = credentials.get.bind(credentials);
+                        credentials.get = request => {
+                            credentials.get = get;
+                            return Promise.reject(new DOMException('No eligible authenticator in this attempt.', 'NotAllowedError'));
+                        };
+                    }
+                    """);
+            }
+
+            await page.RouteAsync(new Uri(baseUri, optionsPath).ToString(), route =>
+            {
+                var firstAttempt = Interlocked.Increment(ref optionsIssued) == 1;
+                return FulfillPasskeySignInJsonAsync(route, new
+                {
+                    ceremonyId,
+                    expiresAt = DateTimeOffset.UtcNow.AddMinutes(firstAttempt && !authenticatorUnavailable ? -1 : 1),
+                    options = new { challenge, rpId = "localhost", allowCredentials = Array.Empty<object>(), userVerification = "required" }
+                });
+            });
             var completions = 0;
             await page.RouteAsync(new Uri(baseUri, completePath).ToString(), route =>
             {
@@ -164,6 +185,7 @@ public sealed partial class DashboardBrowserUiTests
             }
 
             Assert.False(attemptedExternalNavigation);
+            Assert.Equal(2, Volatile.Read(ref optionsIssued));
             Assert.Equal(1, Volatile.Read(ref completions));
         }
         finally
