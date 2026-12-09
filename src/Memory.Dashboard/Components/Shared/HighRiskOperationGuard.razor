@@ -11,17 +11,17 @@
     </div>
 
     <dl class="definition-grid high-risk-operation-grid">
-        <div><dt>Required assurance</dt><dd>@RequiredAssuranceText</dd></div>
-        <div><dt>驗證方式</dt><dd>@AuthenticationMethodText</dd></div>
-        <div><dt>Reason</dt><dd>@Reason</dd></div>
-        <div><dt>Impact preview</dt><dd>@ImpactPreview</dd></div>
-        <div><dt>Outcome read-back</dt><dd>@OutcomeReadBack</dd></div>
+        <div><dt>@T("所需驗證強度", "Required assurance")</dt><dd>@RequiredAssuranceText</dd></div>
+        <div><dt>@T("驗證方式", "Authentication methods")</dt><dd>@AuthenticationMethodText</dd></div>
+        <div><dt>@T("原因", "Reason")</dt><dd>@Reason</dd></div>
+        <div><dt>@T("影響預覽", "Impact preview")</dt><dd>@ImpactPreview</dd></div>
+        <div><dt>@T("操作結果", "Outcome read-back")</dt><dd>@OutcomeReadBack</dd></div>
     </dl>
 
     @if (Decision is null)
     {
         <div class="inline-error high-risk-operation-warning">
-            尚未取得 server assurance decision；操作保持停用。前端不會自行推定或降低驗證要求。
+            @T("尚未取得 server assurance decision；操作保持停用。前端不會自行推定或降低驗證要求。", "This action stays disabled until the server returns an assurance decision.")
         </div>
     }
 
@@ -41,21 +41,28 @@
 
 @code {
     [Parameter, EditorRequired] public string OperationName { get; set; } = string.Empty;
-    [Parameter] public string Summary { get; set; } = "高風險操作必須由 server 回傳 assurance decision。";
+    [Parameter] public string Summary { get; set; } = T("高風險操作必須由 server 回傳 assurance decision。", "High-risk actions require an assurance decision from the server.");
     [Parameter, EditorRequired] public string Reason { get; set; } = string.Empty;
     [Parameter, EditorRequired] public string ImpactPreview { get; set; } = string.Empty;
-    [Parameter] public string OutcomeReadBack { get; set; } = "尚未執行";
-    [Parameter] public string AuthenticationMethodText { get; set; } = "Password / TOTP / WebAuthn-FIDO / External approval";
-    [Parameter] public string ActionLabel { get; set; } = "執行";
+    [Parameter] public string OutcomeReadBack { get; set; } = T("尚未執行", "Awaiting execution");
+    [Parameter] public string AuthenticationMethodText { get; set; } = T("密碼／TOTP／WebAuthn-FIDO／外部核准", "Password / TOTP / WebAuthn-FIDO / external approval");
+    [Parameter] public string ActionLabel { get; set; } = T("執行", "Execute");
     [Parameter] public StepUpAuthorizationResult? Decision { get; set; }
     [Parameter] public bool Busy { get; set; }
     [Parameter] public bool ActionAvailable { get; set; } = true;
-    [Parameter] public string UnavailableReason { get; set; } = "此介面目前只提供 assurance 與 impact read-back。";
+    [Parameter] public string UnavailableReason { get; set; } = T("此介面目前只提供 assurance 與 impact read-back。", "This view shows assurance and the expected impact.");
     [Parameter] public EventCallback OnExecute { get; set; }
 
     private bool CanExecute => ActionAvailable && !Busy && Decision?.Outcome == StepUpRequirementOutcome.Allowed;
-    private string RequiredAssuranceText => Decision?.RequiredAssurance.ToString() ?? "等待 server policy";
-    private string OutcomeText => Decision?.Outcome.ToString() ?? "Fail closed";
+    private string RequiredAssuranceText => Decision?.RequiredAssurance.ToString() ?? T("等待 server policy", "Waiting for server policy");
+    private string OutcomeText => Decision?.Outcome switch
+    {
+        StepUpRequirementOutcome.Allowed => T("已允許", "Allowed"),
+        StepUpRequirementOutcome.RequiresStepUp => T("需要加強驗證", "Step-up required"),
+        StepUpRequirementOutcome.RequiresExternalApproval => T("需要外部核准", "External approval required"),
+        StepUpRequirementOutcome.Disabled => T("已停用", "Disabled"),
+        _ => T("等待授權", "Awaiting authorization")
+    };
     private string OutcomeClass => Decision?.Outcome switch
     {
         StepUpRequirementOutcome.Allowed => "ok",
@@ -66,12 +73,14 @@
     private string DisabledReason => Decision?.Outcome switch
     {
         StepUpRequirementOutcome.Allowed when !ActionAvailable => UnavailableReason,
-        StepUpRequirementOutcome.RequiresStepUp => $"需要 {Decision.RequiredAssurance} human step-up。",
-        StepUpRequirementOutcome.RequiresExternalApproval => "需要外部核准。",
-        StepUpRequirementOutcome.Disabled => "此環境未開放這項操作。",
-        StepUpRequirementOutcome.Allowed when Busy => "操作執行中。",
-        _ => "等待 server assurance decision。"
+        StepUpRequirementOutcome.RequiresStepUp => T($"需要 {Decision.RequiredAssurance} human step-up。", $"{Decision.RequiredAssurance} step-up verification is required."),
+        StepUpRequirementOutcome.RequiresExternalApproval => T("需要外部核准。", "External approval is required."),
+        StepUpRequirementOutcome.Disabled => T("此環境未開放這項操作。", "This action is unavailable in this environment."),
+        StepUpRequirementOutcome.Allowed when Busy => T("操作執行中。", "Action in progress."),
+        _ => T("等待 server assurance decision。", "Waiting for the server assurance decision.")
     };
+
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
     private Task ExecuteAsync() => CanExecute ? OnExecute.InvokeAsync() : Task.CompletedTask;
 }

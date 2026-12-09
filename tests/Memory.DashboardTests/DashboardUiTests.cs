@@ -262,7 +262,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
 
     [Theory]
     [InlineData("/files", "受管檔案", "File inventory", "Effective rights", "server")]
-    [InlineData("/secrets", "Secrets 與 MFA", "Credential inventory", "Foundation 權限判定與來源", "伺服器會依操作另行核對 Secret 授權、驗證強度及執行租約")]
+    [InlineData("/secrets", "Secrets 與 MFA", "憑證清冊", "Foundation 權限判定與來源", "伺服器會依操作另行核對 Secret 授權、驗證強度及執行租約")]
     public async Task Wave6B_Domain_Surfaces_Should_Render_Authority_Rights_And_Server_Assurance(
         string route,
         string heading,

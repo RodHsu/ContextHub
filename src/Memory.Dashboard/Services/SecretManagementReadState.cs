@@ -61,7 +61,7 @@ public sealed class SecretManagementReadState(IContextHubApiClient api, Authenti
                     if (expiry is null || expiry.SecretId != secret) throw new InvalidOperationException();
                     if (expiry.Revision != revision)
                     {
-                        Error = "版本期限的修訂與目前選取項目不符。請重新載入機密清冊後再查詢。";
+                        Error = DashboardLanguage.Text("版本期限的修訂與目前選取項目不符。請重新載入機密清冊後再查詢。", "The version expiry revision differs from the current selection. Reload the Secret inventory and try again.");
                         return;
                     }
                     Expiry = expiry; break;
@@ -85,7 +85,7 @@ public sealed class SecretManagementReadState(IContextHubApiClient api, Authenti
         catch (Exception)
         {
             if (account is null ? Current(request) : await ConfirmAccountAsync(account))
-                Error = "管理資訊無法取得。請確認既有管理讀取權限，或稍後重試。";
+                Error = DashboardLanguage.Text("管理資訊無法取得。請確認既有管理讀取權限，或稍後重試。", "Could not load management information. Check your management read permissions or try again.");
         }
         finally { if (Current(request)) Loading = false; }
 
