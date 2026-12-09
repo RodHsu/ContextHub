@@ -3015,7 +3015,8 @@ textarea {
 }
 
 .retention-page-body {
-    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    align-content: start;
 }
 
 .retention-command-panel {

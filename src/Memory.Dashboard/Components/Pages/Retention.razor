@@ -4,6 +4,7 @@
 @inject IJSRuntime JsRuntime
 @inject IOptions<DashboardOptions> DashboardOptionsAccessor
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Authentication
 @using Memory.Dashboard.Services
 @using System.Text.Json
 
@@ -26,19 +27,19 @@
     <ChildContent>
         @if (!string.IsNullOrWhiteSpace(_loadError))
         {
-            <div class="inline-error">@_loadError</div>
+            <div class="inline-error" role="alert">@_loadError</div>
         }
 
         @if (!string.IsNullOrWhiteSpace(_message))
         {
-            <DashboardToast Message="@_message" Sequence="@_messageSequence" OnDismiss="ClearMessage" />
+            <DashboardToast Message="@_message" IsError="_messageIsError" Sequence="@_messageSequence" OnDismiss="ClearMessage" />
         }
 
         <section class="panel retention-command-panel">
             <div class="panel-heading-row">
                 <div>
                     <div class="panel-title">@T("記憶整理審核工作區", "Retention review workspace")</div>
-                    <div class="panel-heading-meta panel-heading-meta-left">@T("每日排程產生分類清單。記憶刪除需經治理流程。", "The daily schedule classifies candidates. Deletion goes through the governance workflow.")</div>
+                    <div class="panel-heading-meta panel-heading-meta-left">@T("產生整理清單後，可檢視候選項目並準備治理審核。", "Generate a retention list to review candidates before governance decisions.")</div>
                 </div>
                 <span class="status-badge neutral">@RetentionModeText</span>
             </div>
@@ -106,7 +107,7 @@
                 <div class="retention-list-body">
                     @if (CurrentResult is null)
                     {
-                        <div class="empty-inline">@T("目前沒有可檢視的整理結果。請先產生整理清單，或等待每日排程產生結果。", "Generate a retention list or wait for the next daily run.")</div>
+                        <div class="empty-inline">@T("目前沒有可檢視的整理結果。請先產生整理清單或預覽刪除候選。", "Generate a retention list or preview deletion candidates to get started.")</div>
                     }
                     else if (VisibleDecisions.Count == 0)
                     {
@@ -133,12 +134,12 @@
                                 <tbody>
                                     @foreach (var decision in VisibleDecisions)
                                     {
-                                        <tr class="@SelectedCandidateClass(decision.Candidate.MemoryId)" @onclick="@(() => SelectCandidate(decision.Candidate.MemoryId))">
+                                        <tr @key="decision.Candidate.MemoryId" class="@SelectedCandidateClass(decision.Candidate.MemoryId)" @onclick="@(() => SelectCandidate(decision.Candidate.MemoryId))">
                                             <td><span class="status-badge @CandidateKindClass(decision.Kind)">@CandidateKindText(decision.Kind)</span></td>
                                             <td>
                                                 <button type="button" class="credential-name-button table-title retention-memory-title"
                                                         title="@decision.Candidate.Title"
-                                                        aria-pressed="@(_selectedCandidateId == decision.Candidate.MemoryId)"
+                                                        aria-pressed="@(_selectedCandidateId == decision.Candidate.MemoryId ? "true" : "false")"
                                                         @onclick="() => SelectCandidate(decision.Candidate.MemoryId)"
                                                         @onclick:stopPropagation="true">@decision.Candidate.Title</button>
                                                 <div class="table-subtitle retention-memory-meta">@decision.Candidate.ProjectId / @DashboardText.Label(decision.Candidate.MemoryType) / @DashboardText.Label(decision.Candidate.Status)</div>
@@ -195,8 +196,8 @@
                         <p class="table-subtitle">@T("處理動作與備註只用於匯出的審核計畫。離開或重新載入前，可複製計畫保留本次編輯。", "Actions and notes are included in the exported plan. Copy the plan to keep your changes before leaving or reloading.")</p>
                         <div class="form-grid retention-decision-grid">
                             <label>
-                                <span>@T("處理動作", "Action")</span>
-                                <select @bind="SelectedDecision.SelectedAction">
+                                <span id="retention-draft-action-label">@T("處理動作", "Action")</span>
+                                <select @bind="SelectedDecision.SelectedAction" aria-labelledby="retention-draft-action-label">
                                     @foreach (var action in Enum.GetValues<MemoryRetentionRecommendedAction>())
                                     {
                                         <option value="@action">@ActionText(action)</option>
@@ -246,7 +247,7 @@
 
     private readonly CancellationTokenSource _cts = new();
     private Task? _pollingTask;
-    private IReadOnlyList<MaintenanceRunResult> _maintenanceRuns = [];
+    private DashboardProjectAccount? _account;
     private MaintenanceRunResult? _lastRetentionRun;
     private MemoryDataRetentionRunResult? _retentionResult;
     private MemoryDataRetentionRunResult? _latestRunResult;
@@ -260,13 +261,17 @@
     private bool _retentionBusy;
     private string? _loadError;
     private string? _message;
+    private bool _messageIsError;
     private long _messageSequence;
     private DateTimeOffset? _lastUpdatedAt;
     private InstanceSettingsSnapshot? _settingsSnapshot;
 
     private int PollingIntervalSeconds => _settingsSnapshot?.Behavior.JobsPollingSeconds ?? DashboardOptionsAccessor.Value.Polling.JobsSeconds;
     private bool RetentionActionDisabled => _loading || _retentionBusy;
-    private MemoryDataRetentionRunResult? CurrentResult => _retentionResult ?? _latestRunResult;
+    private MemoryDataRetentionRunResult? CurrentResult
+        => _latestRunResult is { } latest && (_retentionResult is null || latest.StartedAtUtc > _retentionResult.StartedAtUtc)
+            ? latest
+            : _retentionResult;
     private string RetentionModeText => CurrentResult is null ? T("尚無結果", "No result") : FormatRetentionMode(CurrentResult.Mode);
     private long LastRetentionAutoDeleteCount => CurrentResult?.AutoDeleteCandidateCount ?? ReadRetentionCount(_lastRetentionRun, "autoDeleteCandidateCount");
     private long LastRetentionReviewCount => CurrentResult?.ReviewCandidateCount ?? ReadRetentionCount(_lastRetentionRun, "reviewCandidateCount");
@@ -278,6 +283,7 @@
 
     protected override async Task OnInitializedAsync()
     {
+        Authentication.AuthenticationStateChanged += OnAuthenticationChanged;
         _settingsSnapshot = await RuntimeSettingsAccessor.GetCurrentAsync(_cts.Token);
         await LoadAsync();
     }
@@ -294,16 +300,29 @@
 
     private async Task LoadAsync()
     {
+        if (_loading) return;
+
         _loading = true;
         await InvokeAsync(StateHasChanged);
         try
         {
-            _maintenanceRuns = await ApiClient.GetMaintenanceRunsAsync(50, _cts.Token);
-            _lastRetentionRun = _maintenanceRuns
-                .Where(x => x.MaintenanceType == MaintenanceRunType.MemoryDataRetention)
-                .OrderByDescending(x => x.StartedAt)
-                .FirstOrDefault();
-            _latestRunResult = TryReadRetentionResult(_lastRetentionRun);
+            var account = await ReadAccountAsync();
+            var maintenanceRuns = account.Account is { } owner
+                ? await ApiClient.GetMaintenanceRunsAsync(50, owner, _cts.Token)
+                : await ApiClient.GetMaintenanceRunsAsync(50, _cts.Token);
+            if (await ReadAccountAsync() != account) return;
+
+            var retentionRuns = maintenanceRuns
+                .Where(run => run.MaintenanceType == MaintenanceRunType.MemoryDataRetention)
+                .OrderByDescending(run => run.StartedAt)
+                .ToArray();
+            _lastRetentionRun = retentionRuns.FirstOrDefault();
+            var latestReadableResult = retentionRuns
+                .Select(TryReadRetentionResult)
+                .FirstOrDefault(result => result is not null);
+            if (latestReadableResult is not null &&
+                (_latestRunResult is null || latestReadableResult.StartedAtUtc >= _latestRunResult.StartedAtUtc))
+                _latestRunResult = latestReadableResult;
             SyncDecisionDrafts();
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _loadError = null;
@@ -331,7 +350,7 @@
 
     private async Task PreviewRetentionDeleteAsync()
         => await RunRetentionAsync(
-            T("預覽 auto-delete", "Preview deletion"),
+            T("預覽刪除", "Preview deletion"),
             new MemoryDataRetentionRunRequest(
                 TriggeredBy: "dashboard-retention",
                 Mode: MemoryDataRetentionRunMode.PreviewDelete,
@@ -339,10 +358,18 @@
 
     private async Task RunRetentionAsync(string actionName, MemoryDataRetentionRunRequest request)
     {
+        if (RetentionActionDisabled) return;
+
         _retentionBusy = true;
         try
         {
-            _retentionResult = await ApiClient.RunMemoryDataRetentionAsync(request, _cts.Token);
+            var account = await ReadAccountAsync();
+            var result = account.Account is { } owner
+                ? await ApiClient.RunMemoryDataRetentionAsync(request, owner, _cts.Token)
+                : await ApiClient.RunMemoryDataRetentionAsync(request, _cts.Token);
+            if (await ReadAccountAsync() != account) return;
+
+            _retentionResult = result;
             SyncDecisionDrafts();
             ShowMessage(T(
                 $"{actionName} 已完成：刪除候選 {_retentionResult.AutoDeleteCandidateCount}，人工審核 {_retentionResult.ReviewCandidateCount}。",
@@ -354,13 +381,43 @@
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(actionName, ex));
+            ShowMessage(DashboardUiErrorFormatter.BuildActionError(actionName, ex), isError: true);
         }
         finally
         {
             _retentionBusy = false;
         }
     }
+
+    private async Task<DashboardProjectAccount> ReadAccountAsync()
+    {
+        var account = await DashboardProjectAccount.TryReadAsync(Authentication, _cts.Token);
+        _cts.Token.ThrowIfCancellationRequested();
+        SetAccount(account);
+        return account ?? throw new UnauthorizedAccessException(T("無法確認記憶整理的登入帳號。", "Could not confirm the signed-in account for retention review."));
+    }
+
+    private void SetAccount(DashboardProjectAccount? account)
+    {
+        if (account == _account) return;
+
+        _account = account;
+        _lastRetentionRun = null;
+        _latestRunResult = null;
+        _retentionResult = null;
+        _decisionDrafts.Clear();
+        _selectedCandidateId = null;
+        _lastUpdatedAt = null;
+        _loadError = null;
+        _message = null;
+    }
+
+    private void OnAuthenticationChanged(Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> authenticationState)
+        => _ = InvokeAsync(() =>
+        {
+            SetAccount(null);
+            StateHasChanged();
+        });
 
     private void SyncDecisionDrafts()
     {
@@ -372,9 +429,11 @@
         var candidates = EnumerateCandidateDrafts(CurrentResult).ToArray();
         foreach (var candidate in candidates)
         {
-            if (_decisionDrafts.ContainsKey(candidate.Candidate.MemoryId))
+            if (_decisionDrafts.TryGetValue(candidate.Candidate.MemoryId, out var previous))
             {
-                continue;
+                candidate.Note = previous.Note;
+                if (previous.SelectedAction != previous.Candidate.RecommendedAction)
+                    candidate.SelectedAction = previous.SelectedAction;
             }
 
             _decisionDrafts[candidate.Candidate.MemoryId] = candidate;
@@ -462,11 +521,11 @@
                 WriteIndented = true
             });
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", json);
-            ShowMessage(T("已複製 retention 原始結果。", "Raw retention result copied."));
+            ShowMessage(T("已複製整理原始結果。", "Raw retention result copied."));
         }
         catch (JSException)
         {
-            ShowMessage(T("複製失敗，請改用手動複製 retention 結果。", "Copy failed. Copy the retention result manually."));
+            ShowMessage(T("複製失敗，請改用手動複製整理結果。", "Copy failed. Copy the retention result manually."), isError: true);
         }
     }
 
@@ -497,13 +556,14 @@
         }
         catch (JSException)
         {
-            ShowMessage(T("複製失敗，請改用手動複製整理計畫。", "Copy failed. Copy the retention plan manually."));
+            ShowMessage(T("複製失敗，請改用手動複製整理計畫。", "Copy failed. Copy the retention plan manually."), isError: true);
         }
     }
 
-    private void ShowMessage(string message)
+    private void ShowMessage(string message, bool isError = false)
     {
         _message = message;
+        _messageIsError = isError;
         _messageSequence++;
     }
 
@@ -524,8 +584,13 @@
             {
                 while (await timer.WaitForNextTickAsync(_cts.Token))
                 {
-                    await LoadAsync();
-                    await InvokeAsync(StateHasChanged);
+                    await InvokeAsync(async () =>
+                    {
+                        if (RetentionActionDisabled) return;
+
+                        await LoadAsync();
+                        StateHasChanged();
+                    });
                 }
             }
             catch (OperationCanceledException)
@@ -583,6 +648,8 @@
             var reviewCandidates = ReadCandidates(root, "reviewCandidates");
             var autoCount = ReadLong(root, "autoDeleteCandidateCount", autoCandidates.Count);
             var reviewCount = ReadLong(root, "reviewCandidateCount", reviewCandidates.Count);
+            if ((autoCount > 0 && autoCandidates.Count == 0) || (reviewCount > 0 && reviewCandidates.Count == 0))
+                return null;
 
             return new MemoryDataRetentionRunResult(
                 run.Id,
@@ -777,6 +844,7 @@
 
     public ValueTask DisposeAsync()
     {
+        Authentication.AuthenticationStateChanged -= OnAuthenticationChanged;
         _cts.Cancel();
         if (_pollingTask is not null)
         {
