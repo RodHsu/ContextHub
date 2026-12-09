@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text.Json;
 using FluentAssertions;
 using Memory.Application;
@@ -7,6 +8,7 @@ using Memory.Dashboard.Services;
 using Memory.Domain;
 using Memory.Infrastructure;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -84,11 +86,19 @@ public sealed class RetentionGovernedActionsTests
             .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
             .AddSingleton<IJSRuntime>(clipboard)
             .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<AuthenticationStateProvider, TestAuthentication>()
             .AddSingleton(Options.Create(new DashboardOptions()))
             .AddSingleton(Options.Create(new MemoryOptions()))
             .AddSingleton<IInstanceSettingsService, LocalOnlyInstanceSettingsService>()
             .AddSingleton<IDashboardRuntimeSettingsAccessor, DashboardRuntimeSettingsAccessor>()
             .BuildServiceProvider();
+
+    private sealed class TestAuthentication : AuthenticationStateProvider
+    {
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+            => Task.FromResult(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity(
+                [new(ClaimTypes.Name, "retention-fixture"), new(ClaimTypes.Role, TenantUserRole.Owner.ToString())], "fixture"))));
+    }
 
     private sealed class TestNavigationManager : NavigationManager
     {

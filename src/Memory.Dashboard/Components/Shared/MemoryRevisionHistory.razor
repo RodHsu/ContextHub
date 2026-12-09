@@ -19,7 +19,7 @@
         @foreach (var revision in Revisions)
         {
             <article class="stack-item memory-revision-card" @key="revision.Id">
-                <div class="stack-item-title">v@revision.Version / @ChangedByText(revision.ChangedBy)</div>
+                <div class="stack-item-title">v@(revision.Version) / @ChangedByText(revision.ChangedBy)</div>
                 <div class="stack-item-copy memory-revision-summary">@revision.Title - @revision.Summary</div>
                 <div class="stack-item-meta"><ClientLocalTime Value="revision.CreatedAt" /></div>
                 @if (EnableReads)

@@ -4,7 +4,7 @@
     <div class="refresh-status-shell">
         <div class="refresh-status-primary">
             <div class="refresh-status-primary-copy">
-                <span class="refresh-status-caption">@Label</span>
+                <span class="refresh-status-caption">@(Label ?? DashboardLanguage.Text("最後更新", "Last updated"))</span>
                 <div class="refresh-status-time">
                     @if (LastUpdatedAt.HasValue)
                     {
@@ -18,7 +18,7 @@
                 @if (SnapshotAtUtc.HasValue)
                 {
                     <div class="refresh-status-subline">
-                        資料快照 <ClientLocalTime Value="SnapshotAtUtc.Value" />
+                        @DashboardLanguage.Text("資料快照", "Snapshot") <ClientLocalTime Value="SnapshotAtUtc.Value" />
                     </div>
                 }
             </div>
@@ -26,8 +26,8 @@
             <div class="refresh-status-indicators">
                 @if (!string.IsNullOrWhiteSpace(WarningText))
                 {
-                    <InfoPopover Label="顯示資料延遲說明"
-                                 Title="資料延遲"
+                    <InfoPopover Label="@DashboardLanguage.Text("顯示資料延遲說明", "Show data delay information")"
+                                 Title="@DashboardLanguage.Text("資料延遲", "Data delay")"
                                  Text="@WarningText"
                                  Icon="!"
                                  IsWarning="true" />
@@ -36,7 +36,7 @@
                 <span class="refresh-status-live @(IsRefreshing ? "is-active" : null)"
                       aria-hidden="@(!IsRefreshing ? "true" : "false")">
                     <span class="refresh-status-live-dot"></span>
-                    <span>同步中</span>
+                    <span>@DashboardLanguage.Text("同步中", "Refreshing")</span>
                 </span>
             </div>
         </div>
@@ -45,7 +45,7 @@
 
 @code {
     [Parameter]
-    public string Label { get; set; } = "最後更新";
+    public string? Label { get; set; }
 
     [Parameter]
     public DateTimeOffset? LastUpdatedAt { get; set; }
@@ -64,8 +64,8 @@
 
     private string StatusText
         => !string.IsNullOrWhiteSpace(WarningText)
-            ? "同步失敗"
+            ? DashboardLanguage.Text("同步失敗", "Refresh failed")
             : IsRefreshing
-            ? "同步中"
-            : "等待資料";
+            ? DashboardLanguage.Text("同步中", "Refreshing")
+            : DashboardLanguage.Text("等待資料", "Waiting for data");
 }

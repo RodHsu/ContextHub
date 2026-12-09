@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Http.Json;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -201,6 +202,7 @@ var app = builder.Build();
 await ValidateProductionDashboardCredentialsAsync(app.Services, app.Environment, CancellationToken.None);
 
 app.UseForwardedHeaders();
+app.UseRequestLocalization(DashboardLanguage.RequestOptions);
 app.UseRouting();
 app.UseRateLimiter();
 if (!app.Environment.IsDevelopment())
@@ -410,6 +412,26 @@ app.MapPost("/account/logout", async (HttpContext context) =>
 });
 
 app.MapGet("/account/session/refresh", () => Results.NoContent());
+
+app.MapPost("/account/language", (HttpContext context, [FromForm] string language, [FromForm] string? returnUrl) =>
+{
+    if (language is not (DashboardLanguage.TraditionalChinese or DashboardLanguage.English))
+    {
+        return Results.BadRequest();
+    }
+
+    context.Response.Cookies.Append(CookieRequestCultureProvider.DefaultCookieName,
+        CookieRequestCultureProvider.MakeCookieValue(DashboardLanguage.RequestCulture(language)),
+        new CookieOptions
+        {
+            HttpOnly = true,
+            IsEssential = true,
+            SameSite = SameSiteMode.Lax,
+            Secure = context.Request.IsHttps,
+            MaxAge = TimeSpan.FromDays(365)
+        });
+    return Results.LocalRedirect(DashboardRouting.NormalizeReturnUrl(returnUrl));
+});
 
 var settingsApi = app.MapGroup("/api/settings");
 settingsApi.AddEndpointFilter(async (context, next) =>
@@ -804,6 +826,7 @@ internal static class DashboardRouteAuthorization
         "/account/tokens",
         "/account/authentication",
         "/account/session/refresh",
+        "/account/language",
         "/forbidden",
         "/account/logout"
     ];

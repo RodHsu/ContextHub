@@ -518,11 +518,11 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         monitoringHtml.Should().Contain("快取略過 / 錯誤");
         monitoringHtml.Should().Contain("緩衝命中率");
         monitoringHtml.Should().Contain("次區塊存取");
-        monitoringHtml.Should().Contain("資源趨勢");
+        monitoringHtml.Should().Contain("流量趨勢");
         monitoringHtml.Should().NotContain("Agent MCP 延遲");
         monitoringHtml.Should().NotContain("Agent 最近");
-        monitoringHtml.Should().Contain("Compose 服務資源");
-        monitoringHtml.Should().Contain("Docker 主機");
+        monitoringHtml.Should().NotContain("monitoring-containers-table");
+        monitoringHtml.Should().NotContain("Docker 主機");
         monitoringHtml.Should().Contain("命令總量");
         monitoringHtml.Should().Contain("連線數");
         monitoringHtml.Should().Contain("交易已提交");
@@ -541,6 +541,12 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         monitoringHtml.Should().NotContain("Docker volume 使用量不可用");
         monitoringHtml.Should().NotContain("儲存量暫以 Redis used_memory 顯示邏輯使用量");
         monitoringHtml.Should().NotContain("儲存量暫以目前資料庫大小顯示邏輯使用量");
+
+        using var resourcesResponse = await client.GetAsync("/service-resources");
+        resourcesResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var resourcesHtml = WebUtility.HtmlDecode(await resourcesResponse.Content.ReadAsStringAsync());
+        resourcesHtml.Should().Contain("Compose 服務資源").And.Contain("Docker 主機").And.Contain("資源趨勢");
+        resourcesHtml.Should().NotContain("monitoring-context-savings-panel");
 
         using var jobsResponse = await client.GetAsync("/jobs");
         jobsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -621,9 +627,9 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         using var agentExecutionsResponse = await client.GetAsync("/agent-executions");
         agentExecutionsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var agentExecutionsHtml = WebUtility.HtmlDecode(await agentExecutionsResponse.Content.ReadAsStringAsync());
-        agentExecutionsHtml.Should().Contain("Agent Executions");
-        agentExecutionsHtml.Should().Contain("Active leases");
-        agentExecutionsHtml.Should().Contain("Execution 完成只會記錄執行證據");
+        agentExecutionsHtml.Should().Contain("Agent 執行");
+        agentExecutionsHtml.Should().Contain("有效租約");
+        agentExecutionsHtml.Should().Contain("執行完成後會記錄稽核證據");
 
         using var mcpToolsResponse = await client.GetAsync("/mcp-tools");
         mcpToolsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -731,8 +737,8 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         projectWorkItemsHtml.Should().Contain("完成進度");
         projectWorkItemsHtml.Should().Contain("顯示已封存");
         projectWorkItemsHtml.Should().Contain("封存");
-        projectWorkItemsHtml.Should().Contain("定義成熟度");
-        projectWorkItemsHtml.Should().Contain("可進入開發");
+        projectWorkItemsHtml.Should().Contain("成熟度");
+        projectWorkItemsHtml.Should().Contain("可開發");
 
         using var graphResponse = await client.GetAsync("/graph");
         graphResponse.StatusCode.Should().Be(HttpStatusCode.OK);

@@ -4,29 +4,37 @@
 @implements IDisposable
 
 <section class="panel">
-    <h2 class="panel-title">多重要素驗證方式</h2>
+    <h2 class="panel-title">@T("多重要素驗證方式", "Multifactor authentication methods")</h2>
     <div class="settings-button-row">
         <button type="button" class="ghost-button" aria-disabled="@(_loading || _enrollment is not null ? "true" : "false")" disabled="@(_enrollment is not null)" @onclick="@(() => LoadAsync(true))">
-            重新讀取驗證狀態
+            @T("重新讀取驗證狀態", "Refresh authentication status")
         </button>
     </div>
     <p role="status">@_notice</p>
     @if (_loading && _notice is null)
     {
-        <p>正在讀取驗證狀態。</p>
+        <p>@T("正在讀取驗證狀態。", "Loading authentication status.")</p>
     }
     @if (_status is { } status)
     {
         <dl class="definition-grid">
             <div>
-                <dt>驗證器應用程式（TOTP）</dt>
+                <dt>@T("驗證器應用程式（TOTP）", "Authenticator app (TOTP)")</dt>
                 <dd>@EnrollmentText(status.HasActiveTotp)</dd>
             </div>
             <div>
-                <dt>通行金鑰或安全金鑰（WebAuthn）</dt>
+                <dt>@T("通行金鑰或安全金鑰（WebAuthn）", "Passkey or security key (WebAuthn)")</dt>
                 <dd>@EnrollmentText(status.HasActiveWebAuthn)</dd>
             </div>
         </dl>
+        @if (_account is { SessionId: null })
+        {
+            <p>@T("請重新登入以管理驗證方式。", "Sign in again to manage authentication methods.")</p>
+        }
+        else if (status.HasActiveWebAuthn && !status.HasActiveTotp)
+        {
+            <p>@T("這個頁面提供使用密碼設定驗證器的流程。此帳號已有通行金鑰，無法使用這個流程新增驗證器。", "This page offers password-based authenticator setup. That setup is unavailable once a passkey is registered.")</p>
+        }
         @if (status.HasActiveTotp && status.HasActiveWebAuthn && _account is { SessionId: not null } recoveryAccount)
         {
             <PersonalRecoveryCodeRotationPanel @key="(recoveryAccount, EnrollmentKind.RecoveryCodes)" Account="recoveryAccount"
@@ -49,7 +57,8 @@
 </section>
 
 @code {
-    private const string UnconfirmedStatus = "無法確認目前帳號的驗證狀態。請重新讀取。";
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+    private static string UnconfirmedStatus => T("無法確認目前帳號的驗證狀態。請重新讀取。", "The current account's authentication status could not be confirmed. Try refreshing.");
     private readonly CancellationTokenSource _lifetime = new();
     private PersonalMfaStatus? _status;
     private DashboardExportAccount? _account;
@@ -69,7 +78,7 @@
         _loading = true;
         _status = null;
         _account = null;
-        _notice = refresh ? "正在重新讀取驗證狀態。" : null;
+        _notice = refresh ? T("正在重新讀取驗證狀態。", "Refreshing authentication status.") : null;
         var token = _lifetime.Token;
         try
         {
@@ -80,7 +89,7 @@
 
             _account = account;
             _status = status;
-            _notice = status is null ? UnconfirmedStatus : refresh ? "已更新驗證狀態。" : null;
+            _notice = status is null ? UnconfirmedStatus : refresh ? T("已更新驗證狀態。", "Authentication status updated.") : null;
         }
         catch (Exception exception) when (exception is HttpRequestException or JsonException or UnauthorizedAccessException
             or NotSupportedException or InvalidOperationException or OperationCanceledException)
@@ -106,7 +115,7 @@
         return LoadAsync(true);
     }
 
-    private static string EnrollmentText(bool enrolled) => enrolled ? "已啟用" : "未啟用";
+    private static string EnrollmentText(bool enrolled) => enrolled ? T("已啟用", "Enabled") : T("未啟用", "Not enabled");
 
     public void Dispose()
     {

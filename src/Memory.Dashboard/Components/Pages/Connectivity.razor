@@ -17,6 +17,10 @@
         </div>
     </Actions>
     <ChildContent>
+        @if (_loadError is not null)
+        {
+            <div class="inline-error" role="alert">@_loadError</div>
+        }
         <section class="panel">
             <div class="form-grid">
                 <label>
@@ -116,6 +120,7 @@
 
         <section class="panel">
             <div class="panel-title">最近觀測</div>
+            <p class="panel-heading-meta">從最近 100 筆觀測中顯示符合所選時段和方法的資料。</p>
             @if (_recent.Count == 0)
             {
                 <div class="empty-inline">目前查詢條件沒有最近觀測資料。</div>
@@ -164,6 +169,7 @@
     private string _method = string.Empty;
     private int _windowHours = 6;
     private bool _loading;
+    private string? _loadError;
     private DateTimeOffset? _lastUpdatedAt;
     private AgentConnectivitySettingsResult? _settings;
     private AgentConnectivityStatusResult? _status;
@@ -175,7 +181,14 @@
 
     private async Task LoadAsync()
     {
+        if (_loading) return;
         _loading = true;
+        _loadError = null;
+        _settings = null;
+        _status = null;
+        _summaries = [];
+        _recent = [];
+        _lastUpdatedAt = null;
         try
         {
             var projectId = string.IsNullOrWhiteSpace(_projectId) ? "ContextHub" : _projectId.Trim();
@@ -184,13 +197,26 @@
             var to = DateTimeOffset.UtcNow;
             var from = to.AddHours(-Math.Clamp(_windowHours, 1, 24));
 
-            _settings = await ApiClient.GetAgentConnectivitySettingsAsync(CancellationToken.None);
-            _status = await ApiClient.GetAgentConnectivityStatusAsync(projectId, CancellationToken.None);
-            _summaries = await ApiClient.GetAgentConnectivitySummariesAsync(
+            var settings = ApiClient.GetAgentConnectivitySettingsAsync(CancellationToken.None);
+            var status = ApiClient.GetAgentConnectivityStatusAsync(projectId, CancellationToken.None);
+            var summaries = ApiClient.GetAgentConnectivitySummariesAsync(
                 new AgentConnectivitySummaryQuery(projectId, agentId, method, from, to, 200),
                 CancellationToken.None);
-            _recent = await ApiClient.GetRecentAgentConnectivityObservationsAsync(projectId, agentId, 100, CancellationToken.None);
+            var recent = ApiClient.GetRecentAgentConnectivityObservationsAsync(projectId, agentId, 100, CancellationToken.None);
+            await Task.WhenAll(settings, status, summaries, recent);
+
+            _settings = await settings;
+            _status = await status;
+            _summaries = await summaries;
+            // The recent endpoint accepts an agent filter but neither a method nor a time window.
+            _recent = (await recent).Where(row => row.ObservedAtUtc >= from && row.ObservedAtUtc <= to &&
+                (method is null || string.Equals(row.McpMethod, method, StringComparison.OrdinalIgnoreCase))).ToArray();
             _lastUpdatedAt = to;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or UnauthorizedAccessException
+            or InvalidOperationException or System.Text.Json.JsonException or OperationCanceledException)
+        {
+            _loadError = DashboardLanguage.Text("無法載入 Agent 連線資料。請重新整理。", "Agent connectivity data could not be loaded. Refresh and try again.");
         }
         finally
         {
@@ -214,7 +240,7 @@
         => value.HasValue ? $"{DashboardFormatting.Decimal(value.Value)} ms" : "-";
 
     private static string FormatTime(DateTimeOffset value)
-        => value.ToLocalTime().ToString("MM/dd HH:mm:ss");
+        => value.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss");
 
     private static string EmptyDash(string? value)
         => string.IsNullOrWhiteSpace(value) ? "-" : value;

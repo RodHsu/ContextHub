@@ -13,19 +13,19 @@
             var searchGroups = FilterGroups(groups).ToArray();
         }
         <div class="dashboard-shell workspace-shell" data-dashboard-interactive="@(_interactiveReady ? "true" : "false")">
-            <a class="skip-link" href="#dashboard-main-content" data-skip-to-content data-enhance-nav="false">跳到主要內容</a>
-            <aside class="sidebar" aria-label="主要導覽">
+            <a class="skip-link" lang="@DashboardLanguage.Current" href="#dashboard-main-content" data-skip-to-content data-enhance-nav="false">@T("跳到主要內容", "Skip to content")</a>
+            <aside class="sidebar" lang="@DashboardLanguage.Current" aria-label="@T("主要導覽", "Main navigation")">
                 <div class="sidebar-inner">
-                    <a class="brand" href="@(isAdmin ? "/" : "/memories")" aria-label="ContextHub 首頁">
+                    <a class="brand" href="@(isAdmin ? "/" : "/memories")" aria-label="@T("ContextHub 首頁", "ContextHub home")">
                         <img class="brand-mark" src="/favicon.svg" alt="" />
-                        <div><div class="brand-title">ContextHub</div><div class="brand-subtitle">工作與知識主控台</div></div>
+                        <div><div class="brand-title">ContextHub</div><div class="brand-subtitle">@T("工作與知識主控台", "Work and knowledge dashboard")</div></div>
                     </a>
                     <div class="workspace-nav-scroll">
                         <WorkspaceNavigation Groups="groups" IdPrefix="desktop-nav" />
                     </div>
                     <div class="sidebar-bottom">
                         <div class="sidebar-build">
-                            <span class="sidebar-build-label">管理介面</span>
+                            <span class="sidebar-build-label">@T("管理介面", "Dashboard build")</span>
                             <span class="sidebar-build-value" title="@BuildMetadata.Current.Version">@BuildMetadata.Current.Version</span>
                             <span class="sidebar-build-time"><ClientLocalTime Value="BuildMetadata.Current.TimestampUtc" /></span>
                         </div>
@@ -34,23 +34,23 @@
             </aside>
 
             <div class="main-shell">
-                <header class="topbar">
-                    <button type="button" class="mobile-nav-button" data-mobile-nav-open aria-label="開啟主選單" aria-controls="workspace-mobile-nav" aria-expanded="false">
+                <header class="topbar" lang="@DashboardLanguage.Current">
+                    <button type="button" class="mobile-nav-button" data-mobile-nav-open aria-label="@T("開啟主選單", "Open main menu")" aria-controls="workspace-mobile-nav" aria-expanded="false">
                         <NavigationIcon Mark="menu" />
                     </button>
-                    <nav class="topbar-context workspace-location" aria-label="所在位置">
+                    <nav class="topbar-context workspace-location" aria-label="@T("所在位置", "Current location")">
                         <span class="workspace-location-product">ContextHub</span>
                         <span class="workspace-location-divider" aria-hidden="true">/</span>
-                        <span class="topbar-title" aria-current="page">@(currentRoute?.Label ?? currentGroup?.Label ?? "工作區")</span>
+                        <span class="topbar-title" aria-current="page">@(currentRoute?.Label ?? currentGroup?.Label ?? T("工作區", "Workspace"))</span>
                     </nav>
                     <div class="topbar-actions">
-                        <button type="button" class="command-button" data-command-open aria-haspopup="dialog" aria-controls="workspace-command" aria-label="搜尋功能">
+                        <button type="button" class="command-button" data-command-open aria-haspopup="dialog" aria-controls="workspace-command" aria-label="@T("搜尋功能", "Search features")">
                             <span class="command-button-icon desk-icon desk-icon-search" aria-hidden="true"></span>
-                            <span class="command-button-label">搜尋功能或頁面</span><kbd class="command-button-kbd">Ctrl K</kbd>
+                            <span class="command-button-label">@T("搜尋功能或頁面", "Search features or pages")</span><kbd class="command-button-kbd">Ctrl K</kbd>
                         </button>
                         <ThemeSwitcher />
                         <span class="topbar-user" title="@auth.User.Identity?.Name">@auth.User.Identity?.Name</span>
-                        <form method="post" action="/account/logout"><AntiforgeryToken /><button type="submit" class="ghost-button">登出</button></form>
+                        <form method="post" action="/account/logout"><AntiforgeryToken /><button type="submit" class="ghost-button">@T("登出", "Sign out")</button></form>
                     </div>
                 </header>
                 <main class="content" id="dashboard-main-content" tabindex="-1">
@@ -58,23 +58,23 @@
                 </main>
             </div>
 
-            <dialog id="workspace-mobile-nav" class="workspace-mobile-dialog" aria-labelledby="mobile-nav-title">
-                <div class="workspace-drawer-heading"><strong id="mobile-nav-title">ContextHub</strong><button type="button" class="icon-button" data-dialog-close aria-label="關閉主選單" autofocus>×</button></div>
+            <dialog id="workspace-mobile-nav" lang="@DashboardLanguage.Current" class="workspace-mobile-dialog" aria-labelledby="mobile-nav-title">
+                <div class="workspace-drawer-heading"><strong id="mobile-nav-title">ContextHub</strong><button type="button" class="icon-button" data-dialog-close aria-label="@T("關閉主選單", "Close main menu")" autofocus>×</button></div>
                 <WorkspaceNavigation Groups="groups" IdPrefix="mobile-nav" />
             </dialog>
-            <dialog id="workspace-command" class="command-palette workspace-command-dialog" aria-labelledby="command-title">
+            <dialog id="workspace-command" lang="@DashboardLanguage.Current" class="command-palette workspace-command-dialog" aria-labelledby="command-title">
                 <div class="command-palette-header">
-                    <h2 id="command-title">搜尋功能</h2>
-                    <button type="button" class="icon-button" data-dialog-close aria-label="關閉搜尋">×</button>
+                    <h2 id="command-title">@T("搜尋功能", "Search features")</h2>
+                    <button type="button" class="icon-button" data-dialog-close aria-label="@T("關閉搜尋", "Close search")">×</button>
                 </div>
                 <div class="workspace-command-search">
-                    <label for="workspace-route-query">輸入功能名稱、用途或路徑</label>
-                    <input id="workspace-route-query" type="text" role="searchbox" enterkeyhint="search" placeholder="例如：監控、待辦、/memories" autocomplete="off" autofocus @bind="_query" @bind:event="oninput" />
+                    <label for="workspace-route-query">@T("輸入功能名稱、用途或路徑", "Enter a name, description, or route")</label>
+                    <input id="workspace-route-query" type="text" role="searchbox" enterkeyhint="search" placeholder="@T("例如：監控、待辦、/memories", "For example: monitoring, work items, /memories")" autocomplete="off" autofocus @bind="_query" @bind:event="oninput" />
                 </div>
                 <div class="command-palette-body">
                     @if (searchGroups.Length == 0)
                     {
-                        <div class="workspace-command-empty">找不到相符功能。請換個關鍵字，或清除搜尋條件。</div>
+                        <div class="workspace-command-empty">@T("找不到相符功能。請換個關鍵字，或清除搜尋條件。", "No matching features. Try another query or clear the search.")</div>
                     }
                     @foreach (var group in searchGroups)
                     {
@@ -93,13 +93,14 @@
                         </section>
                     }
                 </div>
-                <div class="workspace-command-footer"><span>Tab 選擇功能 · Enter 開啟</span><span>Esc 關閉</span></div>
+                <div class="workspace-command-footer"><span>@T("Tab 選擇功能 · Enter 開啟", "Tab to select · Enter to open")</span><span>@T("Esc 關閉", "Esc to close")</span></div>
             </dialog>
         </div>
     </Authorized>
 </AuthorizeView>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
     private bool _interactiveReady;
     private string _query = string.Empty;
     private string CurrentPath => "/" + Navigation.ToBaseRelativePath(Navigation.Uri).Split('?', '#')[0];

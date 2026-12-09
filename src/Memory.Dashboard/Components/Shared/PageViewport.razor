@@ -1,4 +1,4 @@
-<div class="page-viewport">
+<div class="page-viewport" lang="@Language">
     <PageHeader Title="@Title" Subtitle="@Subtitle" Breadcrumb="@Breadcrumb" ShowBreadcrumb="false">
         <Actions>@Actions</Actions>
     </PageHeader>
@@ -20,6 +20,9 @@
 
     [Parameter]
     public string BodyClass { get; set; } = "page-viewport-body";
+
+    [Parameter]
+    public string? Language { get; set; }
 
     [Parameter]
     public RenderFragment? Actions { get; set; }

@@ -71,20 +71,20 @@
 
         <section class="panel filter-panel retention-filter-panel">
             <div class="filter-grid retention-filter-grid">
-                <input @bind="_candidateQuery" @bind:event="oninput" placeholder="搜尋標題、ProjectId、reason 或 memory id" />
-                <select @bind="_candidateKind">
+                <input @bind="_candidateQuery" @bind:event="oninput" aria-label="搜尋整理候選" placeholder="搜尋標題、專案、判定原因或記憶識別碼" />
+                <select @bind="_candidateKind" aria-label="篩選清單">
                     <option value="">全部清單</option>
                     <option value="auto">刪除候選</option>
                     <option value="review">人工審核</option>
                 </select>
-                <select @bind="_actionFilter">
+                <select @bind="_actionFilter" aria-label="篩選建議">
                     <option value="">全部建議</option>
                     @foreach (var action in Enum.GetValues<MemoryRetentionRecommendedAction>())
                     {
                         <option value="@action">@ActionText(action)</option>
                     }
                 </select>
-                <select @bind="_decisionFilter">
+                <select @bind="_decisionFilter" aria-label="篩選決策">
                     <option value="">全部決策</option>
                     <option value="changed">已調整</option>
                     <option value="noted">有備註</option>
@@ -97,7 +97,7 @@
             <section class="panel panel-scroll retention-list-panel">
                 <div class="panel-heading-row">
                     <div>
-                        <div class="panel-title">整理候選 (@DashboardFormatting.Integer(VisibleDecisions.Count))</div>
+                        <div class="panel-title" id="retention-candidates-title">整理候選 (@DashboardFormatting.Integer(VisibleDecisions.Count))</div>
                         <div class="panel-heading-meta panel-heading-meta-left">點選候選項目後在右側調整 action 與 note。</div>
                     </div>
                 </div>
@@ -113,7 +113,7 @@
                     }
                     else
                     {
-                        <div class="table-scroll-shell table-scroll-shell-tall retention-table-shell">
+                        <div class="table-scroll-shell table-scroll-shell-tall retention-table-shell" role="region" aria-labelledby="retention-candidates-title" tabindex="0">
                             <table class="data-table data-table-clickable retention-table">
                                 <colgroup>
                                     <col class="retention-table-col-kind" />
@@ -135,7 +135,11 @@
                                         <tr class="@SelectedCandidateClass(decision.Candidate.MemoryId)" @onclick="@(() => SelectCandidate(decision.Candidate.MemoryId))">
                                             <td><span class="status-badge @CandidateKindClass(decision.Kind)">@CandidateKindText(decision.Kind)</span></td>
                                             <td>
-                                                <div class="table-title retention-memory-title" title="@decision.Candidate.Title">@decision.Candidate.Title</div>
+                                                <button type="button" class="credential-name-button table-title retention-memory-title"
+                                                        title="@decision.Candidate.Title"
+                                                        aria-pressed="@(_selectedCandidateId == decision.Candidate.MemoryId)"
+                                                        @onclick="() => SelectCandidate(decision.Candidate.MemoryId)"
+                                                        @onclick:stopPropagation="true">@decision.Candidate.Title</button>
                                                 <div class="table-subtitle retention-memory-meta">@decision.Candidate.ProjectId / @DashboardText.Label(decision.Candidate.MemoryType) / @DashboardText.Label(decision.Candidate.Status)</div>
                                                 <div class="table-subtitle retention-memory-id">@decision.Candidate.MemoryId</div>
                                             </td>
@@ -187,7 +191,7 @@
                         </dl>
 
                         <div class="subpanel-title">整理計畫草稿</div>
-                        <p class="table-subtitle">處理動作與備註只用於匯出的審核計畫。</p>
+                        <p class="table-subtitle">處理動作與備註只用於匯出的審核計畫。離開或重新載入前，可複製計畫保留本次編輯。</p>
                         <div class="form-grid retention-decision-grid">
                             <label>
                                 <span>處理動作</span>

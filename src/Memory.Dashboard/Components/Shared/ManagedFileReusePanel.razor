@@ -5,7 +5,7 @@
 
 <section class="file-reuse-panel" aria-label="以新用途建立檔案">
     <div class="subpanel-title">以新用途建立檔案</div>
-    <p>來源為 @Source.FileName（v@Source.VersionNumber）。新檔案共用內容，並等待安全掃描。</p>
+    <p>來源為 @Source.FileName（v@(Source.VersionNumber)）。新檔案共用內容，並等待安全掃描。</p>
     @if (_receipt is null)
     {
         <fieldset disabled="@(_account is null || _busy || _pending is not null)">

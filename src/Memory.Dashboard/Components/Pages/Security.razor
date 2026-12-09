@@ -874,7 +874,7 @@
 
     private static string LastUsedText(ApiTokenResult token)
         => token.LastUsedAt.HasValue
-            ? $"{token.LastUsedAt.Value.ToLocalTime():yyyy-MM-dd HH:mm} / {token.LastUsedIp}"
+            ? $"{token.LastUsedAt.Value.ToLocalTime():yyyy/MM/dd HH:mm} / {token.LastUsedIp}"
             : "尚未使用";
 
     private static IReadOnlyList<string> SplitCsv(string? value)

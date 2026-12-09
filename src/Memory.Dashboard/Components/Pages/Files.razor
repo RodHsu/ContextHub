@@ -170,7 +170,7 @@
                                     {
                                         <tr class="@SelectedClass(file.FileId)">
                                             <td><button class="file-select-button" @onclick="@(() => SelectAsync(file))" disabled="@(_loadError is not null)">@file.FileName</button><small>@file.FileId</small></td>
-                                            <td>v@file.VersionNumber</td>
+                                            <td>v@(file.VersionNumber)</td>
                                             <td><span class="status-badge @ClassificationClass(file.Classification)">@file.Classification</span></td>
                                             <td>@file.Lifecycle</td>
                                             <td>@file.OpenSecurityFindings</td>

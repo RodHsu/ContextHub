@@ -258,7 +258,15 @@
                                 <div class="code-block">@_selectedSource.ConfigJson</div>
 
                                 <div class="subpanel-title">最近同步紀錄</div>
-                                @if (_runs.Count == 0)
+                                @if (_loadingRuns)
+                                {
+                                    <p role="status">正在讀取同步紀錄。</p>
+                                }
+                                else if (_runLoadError is not null)
+                                {
+                                    <p class="inline-error" role="alert">@_runLoadError</p>
+                                }
+                                else if (_runs.Count == 0)
                                 {
                                     <div class="empty-inline">
                                         <div class="empty-inline-title">尚未產生同步紀錄</div>
@@ -315,6 +323,9 @@
     private string? _loadError;
     private string? _message;
     private long _messageSequence;
+    private long _selectionVersion;
+    private bool _loadingRuns;
+    private string? _runLoadError;
 
     private int EnabledSources => _sources.Count(item => item.Enabled);
     private int RecentlySyncedSources => _sources.Count(item => item.LastSuccessfulSyncAt >= DateTimeOffset.UtcNow.AddHours(-24));
@@ -335,12 +346,10 @@
             _sources = await ApiClient.GetSourcesAsync(
                 new SourceListRequest(_projectId ?? ProjectContext.DefaultProjectId),
                 CancellationToken.None);
-            _selectedSource = ResolveSelectedSource();
-            _runs = _selectedSource is null
-                ? []
-                : await ApiClient.GetSourceRunsAsync(_selectedSource.Id, _selectedSource.ProjectId, CancellationToken.None);
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
+            var selected = ResolveSelectedSource();
             _loadError = null;
+            await SelectSourceAsync(selected?.Id);
+            _lastUpdatedAt = DateTimeOffset.UtcNow;
         }
         catch (Exception ex)
         {
@@ -396,33 +405,38 @@
         }
     }
 
-    private async Task SelectSourceAsync(Guid id)
+    private async Task<bool> SelectSourceAsync(Guid? id)
     {
-        _selectedSource = _sources.FirstOrDefault(item => item.Id == id);
-        if (_selectedSource is null)
-        {
-            _runs = [];
-            return;
-        }
+        var version = ++_selectionVersion;
+        var selected = _selectedSource = _sources.FirstOrDefault(item => item.Id == id);
+        _runs = [];
+        _runLoadError = null;
+        _loadingRuns = selected is not null;
+        if (selected is null) return false;
 
         try
         {
-            _runs = await ApiClient.GetSourceRunsAsync(id, _selectedSource.ProjectId, CancellationToken.None);
+            var runs = await ApiClient.GetSourceRunsAsync(selected.Id, selected.ProjectId, CancellationToken.None);
+            if (version != _selectionVersion) return false;
+            _runs = runs;
             _loadError = null;
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError("讀取同步紀錄", ex));
+            if (version != _selectionVersion) return false;
+            _runLoadError = DashboardUiErrorFormatter.BuildActionError("讀取同步紀錄", ex);
         }
+        finally
+        {
+            if (version == _selectionVersion) _loadingRuns = false;
+        }
+
+        return true;
     }
 
     private async Task EditAsync(Guid id)
     {
-        await SelectSourceAsync(id);
-        if (_selectedSource is null)
-        {
-            return;
-        }
+        if (!await SelectSourceAsync(id) || _selectedSource is null) return;
 
         _editingId = _selectedSource.Id;
         _formName = _selectedSource.Name;
