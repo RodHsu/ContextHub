@@ -149,8 +149,8 @@ public sealed partial class DashboardBrowserUiTests
             {
                 Has = page.GetByText("Token 管理", new() { Exact = true })
             });
-            var ownerSelect = tokenPanel.Locator("label:has(> span:text-is(\"Owner\")) > select");
-            (await ownerSelect.CountAsync()).Should().Be(1);
+            var ownerSelect = tokenPanel.GetByLabel("權杖擁有者", new() { Exact = true });
+            await ownerSelect.WaitForAsync(new() { State = WaitForSelectorState.Visible });
             await ownerSelect.SelectOptionAsync(new SelectOptionValue { Index = 1 });
             await tokenPanel.GetByLabel("Token 名稱", new() { Exact = true }).FillAsync("clipboard regression");
             await tokenPanel.GetByRole(AriaRole.Button, new() { Name = "建立 Token", Exact = true }).ClickAsync();

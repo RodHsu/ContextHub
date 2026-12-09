@@ -2337,7 +2337,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         initialUpdatedText.Should().NotBeNullOrWhiteSpace();
         initialUpdatedText.Should().NotContain("UTC");
         initialUpdatedText.Should().NotContain("GMT");
-        initialUpdatedText.Should().MatchRegex(@"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$");
+        initialUpdatedText.Should().MatchRegex(@"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}$");
 
         await page.GetByRole(AriaRole.Button, new() { Name = "查看共用綜合層" }).ClickAsync();
         await page.WaitForTimeoutAsync(500);
@@ -2346,7 +2346,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         refreshedUpdatedText.Should().NotBeNullOrWhiteSpace();
         refreshedUpdatedText.Should().NotContain("UTC");
         refreshedUpdatedText.Should().NotContain("GMT");
-        refreshedUpdatedText.Should().MatchRegex(@"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$");
+        refreshedUpdatedText.Should().MatchRegex(@"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}$");
 
         var rowHeights = await page.EvaluateAsync<double[]>(
             "() => Array.from(document.querySelectorAll('.memories-table tbody tr')).slice(0, 4).map(row => row.getBoundingClientRect().height)");

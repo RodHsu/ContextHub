@@ -74,7 +74,10 @@ public sealed partial class DashboardBrowserUiTests
                 async () => {
                     const form = document.querySelector('form[action="/account/login"]');
                     if (!form.querySelector('[data-passkey-login]')) {
-                        form.insertAdjacentHTML('beforeend', `<div hidden data-passkey-login>
+                        form.insertAdjacentHTML('beforeend', `<div hidden data-passkey-login
+                            data-message-opening="正在開啟通行金鑰驗證。"
+                            data-message-completing="正在完成登入。"
+                            data-message-failed="無法使用通行金鑰登入。請重試或使用帳號密碼。">
                             <button type="button" data-passkey-login-button>使用通行金鑰登入</button>
                             <p role="status" data-passkey-login-status></p>
                         </div>`);

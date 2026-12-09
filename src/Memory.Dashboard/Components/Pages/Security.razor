@@ -311,8 +311,8 @@
             {
                 <div class="settings-form-grid settings-query-grid">
                     <label>
-                        <span>@T("權杖擁有者", "Token owner")</span>
-                        <select @bind="_tokenOwnerUserId">
+                        <span id="managed-token-owner-label">@T("權杖擁有者", "Token owner")</span>
+                        <select @bind="_tokenOwnerUserId" aria-labelledby="managed-token-owner-label">
                             <option value="">@T("選擇帳戶", "Select an account")</option>
                             @foreach (var user in _users)
                             {
