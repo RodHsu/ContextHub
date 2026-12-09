@@ -1969,7 +1969,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         text.Should().Contain("請填寫評測組名稱");
         text.Should().Contain("請填寫案例標籤");
         text.Should().Contain("請填寫查詢字串");
-        text.Should().Contain("請至少提供一個 expected external key");
+        text.Should().Contain("請提供至少一個預期外部鍵");
     }
 
     [Fact]

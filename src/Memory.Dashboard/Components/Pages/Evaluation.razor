@@ -2,51 +2,52 @@
 @inject IContextHubApiClient ApiClient
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 
-<PageTitle>Context Hub | 評估驗證</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="評估驗證"
-              Subtitle="建立評測集並追蹤檢索回歸結果。"
+<PageViewport Title="@PageHeading"
+              Language="@DashboardLanguage.Current"
+              Subtitle="@T("建立評測集並追蹤檢索回歸結果。", "Create evaluation suites and track retrieval regression results.")"
               BodyClass="page-viewport-body">
     <Actions>
         <div class="page-actions-status">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" />
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">重新整理</button>
+            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
         </div>
     </Actions>
     <ChildContent>
         <div class="evaluation-page-stack">
             @if (!string.IsNullOrWhiteSpace(_loadError))
             {
-                <div class="inline-error">@_loadError</div>
+                <div class="inline-error" role="alert">@_loadError</div>
             }
 
             <div class="metric-grid">
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">評測組：</span>
+                        <span class="metric-label-inline">@T("評測組：", "Evaluation suites")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(_suites.Count)</span>
-                        <span class="metric-meta-inline">組評測</span>
+                        <span class="metric-meta-inline">@T("組評測", "suites")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">案例總數：</span>
+                        <span class="metric-label-inline">@T("案例總數：", "Total cases")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(TotalCaseCount)</span>
-                        <span class="metric-meta-inline">筆案例</span>
+                        <span class="metric-meta-inline">@T("筆案例", "cases")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">最近結果：</span>
+                        <span class="metric-label-inline">@T("最近結果：", "Latest result")</span>
                         <span class="metric-value-inline">@LastRunStatusText</span>
-                        <span class="metric-meta-inline">執行狀態</span>
+                        <span class="metric-meta-inline">@T("執行狀態", "run status")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">平均延遲：</span>
+                        <span class="metric-label-inline">@T("平均延遲：", "Average latency")</span>
                         <span class="metric-value-inline">@LastRunLatencyText</span>
                         <span class="metric-meta-inline">ms</span>
                     </div>
@@ -56,15 +57,15 @@
             <section class="panel filter-panel" id="evaluation-suite-form">
                 <div class="panel-heading-row">
                     <div>
-                        <div class="panel-title">建立最小評測集</div>
-                        <div class="panel-heading-meta panel-heading-meta-left">請輸入真實查詢與預期外部鍵。介面會先做前端驗證，避免送出沒有意義的評測案例。</div>
+                        <div class="panel-title">@T("建立最小評測集", "Create an evaluation suite")</div>
+                        <div class="panel-heading-meta panel-heading-meta-left">@T("請輸入真實查詢與預期外部鍵。介面會先做前端驗證，避免送出沒有意義的評測案例。", "Enter a realistic query and the external keys of the memories it should retrieve.")</div>
                     </div>
                 </div>
 
                 @if (_createFieldErrors.Count > 0)
                 {
                     <div class="inline-error validation-summary" role="alert">
-                        <div class="validation-summary-title">建立前仍需補齊以下欄位</div>
+                        <div class="validation-summary-title">@T("建立前仍需補齊以下欄位", "Fill in these fields before creating the suite")</div>
                         @foreach (var error in _createFieldErrors.Values)
                         {
                             <div>@error</div>
@@ -76,10 +77,9 @@
                     <div class="filter-grid evaluation-form-grid">
                         <label class="@FieldBlockCss(nameof(_suiteName))">
                             <span class="field-label">
-                                <span class="field-label-primary">評測組名稱</span>
-                                <span class="field-label-secondary">評測組名稱</span>
+                                <span class="field-label-primary">@T("評測組名稱", "Suite name")</span>
                             </span>
-                            <input @bind="_suiteName" placeholder="例如：基準檢索／重建索引回歸" />
+                            <input @bind="_suiteName" placeholder="@T("例如：基準檢索／重建索引回歸", "Example: baseline retrieval")" />
                             @if (TryGetFieldError(nameof(_suiteName), out var suiteNameError))
                             {
                                 <div class="field-validation-message">@suiteNameError</div>
@@ -87,15 +87,14 @@
                         </label>
                         <label>
                             <span class="field-label">
-                                <span class="field-label-primary">說明</span>
-                                <span class="field-label-secondary">說明</span>
+                                <span class="field-label-primary">@T("說明", "Description")</span>
                             </span>
-                            <input @bind="_suiteDescription" placeholder="說明這組評測要驗證的情境" />
+                            <input @bind="_suiteDescription" placeholder="@T("說明這組評測要驗證的情境", "Describe the scenario this suite covers")" />
                         </label>
                         <label class="@FieldBlockCss(nameof(_projectId))">
                             <span class="field-label">
-                                <span class="field-label-primary">Project Id</span>
-                                <span class="field-label-secondary">預設沿用目前 dashboard project</span>
+                                <span class="field-label-primary">@T("專案識別碼", "Project ID")</span>
+                                <span class="field-label-secondary">@T("預設使用目前專案", "Uses the current project by default.")</span>
                             </span>
                             <input @bind="_projectId" placeholder="ContextHub" />
                             @if (TryGetFieldError(nameof(_projectId), out var projectIdError))
@@ -105,10 +104,9 @@
                         </label>
                         <label class="@FieldBlockCss(nameof(_caseScenarioLabel))">
                             <span class="field-label">
-                                <span class="field-label-primary">案例標籤</span>
-                                <span class="field-label-secondary">情境標籤</span>
+                                <span class="field-label-primary">@T("案例標籤", "Case label")</span>
                             </span>
-                            <input @bind="_caseScenarioLabel" placeholder="例如：儲存庫說明／合併請求摘要" />
+                            <input @bind="_caseScenarioLabel" placeholder="@T("例如：儲存庫說明／合併請求摘要", "Example: repository overview")" />
                             @if (TryGetFieldError(nameof(_caseScenarioLabel), out var caseScenarioError))
                             {
                                 <div class="field-validation-message">@caseScenarioError</div>
@@ -119,10 +117,9 @@
                     <div class="form-grid evaluation-case-grid">
                         <label class="evaluation-query-field @FieldBlockCss(nameof(_caseQuery))">
                             <span class="field-label">
-                                <span class="field-label-primary">查詢字串</span>
-                                <span class="field-label-secondary">實際送進檢索的查詢字串</span>
+                                <span class="field-label-primary">@T("查詢字串", "Query")</span>
                             </span>
-                            <textarea @bind="_caseQuery" rows="4" placeholder="請填使用者真的會查的問題"></textarea>
+                            <textarea @bind="_caseQuery" rows="4" placeholder="@T("請填使用者真的會查的問題", "Write a question a user might ask")"></textarea>
                             @if (TryGetFieldError(nameof(_caseQuery), out var caseQueryError))
                             {
                                 <div class="field-validation-message">@caseQueryError</div>
@@ -130,11 +127,11 @@
                         </label>
                         <label class="evaluation-keys-field @FieldBlockCss(nameof(_caseExpectedExternalKeys))">
                             <span class="field-label">
-                                <span class="field-label-primary">預期外部鍵</span>
-                                <span class="field-label-secondary">支援逗號或換行；每個鍵代表預期命中的記憶</span>
+                                <span class="field-label-primary">@T("預期外部鍵", "Expected external keys")</span>
+                                <span class="field-label-secondary">@T("支援逗號或換行；每個鍵代表預期命中的記憶", "Separate keys with commas or new lines. Each key identifies an expected memory.")</span>
                             </span>
                             <textarea @bind="_caseExpectedExternalKeys" rows="4" placeholder="demo-memory&#10;repo:readme:1"></textarea>
-                            <div class="stack-item-meta">目前會解析為 @DashboardFormatting.Integer(ParsedExpectedExternalKeyCount) 個鍵。</div>
+                            <div class="stack-item-meta">@T($"已輸入 {DashboardFormatting.Integer(ParsedExpectedExternalKeyCount)} 個鍵。", $"{DashboardFormatting.Integer(ParsedExpectedExternalKeyCount)} keys entered.")</div>
                             @if (TryGetFieldError(nameof(_caseExpectedExternalKeys), out var caseExternalKeysError))
                             {
                                 <div class="field-validation-message">@caseExternalKeysError</div>
@@ -142,10 +139,10 @@
                         </label>
                     </div>
 
-                    <div class="panel-note">查詢字串會直接送進檢索；預期外部鍵會作為命中判斷基準。若留空，這筆案例即使能建立，也無法做有效回歸驗證，因此介面會先阻擋。</div>
+                    <div class="panel-note">@T("查詢字串會直接送進檢索；預期外部鍵會作為命中判斷基準。若留空，這筆案例即使能建立，也無法做有效回歸驗證，因此介面會先阻擋。", "Evaluation compares the retrieved memories with the expected external keys.")</div>
                     <div class="inline-actions">
-                        <button class="ghost-button" @onclick="ResetCreateDraftFromUi" disabled="@_loading">清空草稿</button>
-                        <button class="primary-button" @onclick="CreateSuiteAsync" disabled="@_loading">建立評測集</button>
+                        <button class="ghost-button" @onclick="ResetCreateDraftFromUi" disabled="@_loading">@T("清空草稿", "Clear draft")</button>
+                        <button class="primary-button" @onclick="CreateSuiteAsync" disabled="@_loading">@T("建立評測集", "Create suite")</button>
                     </div>
                 </div>
             </section>
@@ -155,17 +152,17 @@
                     <section class="panel panel-scroll">
                         <div class="panel-heading-row">
                             <div>
-                                <div class="panel-title">評測組清單 (@DashboardFormatting.Integer(_suites.Count))</div>
-                                <div class="panel-heading-meta panel-heading-meta-left">評測組與結果都是真實資料；建立評測集前，這裡會維持空白。</div>
+                                <div class="panel-title">@T("評測組清單", "Evaluation suites") (@DashboardFormatting.Integer(_suites.Count))</div>
+                                <div class="panel-heading-meta panel-heading-meta-left">@T("評測組與結果都是真實資料；建立評測集前，這裡會維持空白。", "Select a suite to review its settings and latest results.")</div>
                             </div>
                         </div>
                         @if (_suites.Count == 0)
                         {
                             <div class="empty-inline">
-                                <div class="empty-inline-title">尚未建立評測集</div>
-                                <div class="empty-inline-copy">先建立至少一筆包含真實查詢與預期鍵的評測組，再執行測試，這裡才會有評測組與結果。</div>
+                                <div class="empty-inline-title">@T("尚未建立評測集", "No evaluation suites yet")</div>
+                                <div class="empty-inline-copy">@T("先建立至少一筆包含真實查詢與預期鍵的評測組，再執行測試，這裡才會有評測組與結果。", "Create a suite with a query and expected keys, then run it to review the results.")</div>
                                 <div class="empty-inline-actions">
-                                    <a class="primary-button" href="/evaluation#evaluation-suite-form">建立第一個評測集</a>
+                                    <a class="primary-button" href="/evaluation#evaluation-suite-form">@T("建立第一個評測集", "Create the first suite")</a>
                                 </div>
                             </div>
                         }
@@ -175,15 +172,16 @@
                                 <div class="stack-list">
                                     @foreach (var suite in _suites)
                                     {
-                                        <article class="@SuiteItemCss(suite.Id)" @onclick="@(() => SelectSuite(suite.Id))">
+                                        <article @key="suite.Id" class="@SuiteItemCss(suite.Id)" @onclick="@(() => SelectSuite(suite.Id))">
                                             <div class="stack-item-split">
                                                 <div class="stack-item-content">
-                                                    <div class="stack-item-title">@suite.Name</div>
+                                                    <button type="button" class="stack-item-title review-item-button" aria-current="@(suite.Id == _selectedSuite?.Id ? "true" : null)"
+                                                            @onclick="() => SelectSuite(suite.Id)" @onclick:stopPropagation="true">@suite.Name</button>
                                                     <div class="stack-item-copy">@suite.Description</div>
-                                                    <div class="stack-item-meta">@DashboardFormatting.Integer(suite.Cases.Count) 個案例 / 更新於 <ClientLocalTime Value="suite.UpdatedAt" /></div>
+                                                    <div class="stack-item-meta">@T($"{DashboardFormatting.Integer(suite.Cases.Count)} 個案例 · 更新於", $"{DashboardFormatting.Integer(suite.Cases.Count)} cases · updated") <ClientLocalTime Value="suite.UpdatedAt" /></div>
                                                 </div>
                                                 <div class="stack-item-actions stack-item-actions-inline stack-item-actions-column">
-                                                    <button type="button" class="ghost-button" @onclick="@(() => RunAsync(suite.Id))">執行</button>
+                                                    <button type="button" class="ghost-button" @onclick="@(() => RunAsync(suite.Id))" @onclick:stopPropagation="true" disabled="@(_loading || _runningSuites.Contains(suite.Id))">@T("執行", "Run")</button>
                                                 </div>
                                             </div>
                                         </article>
@@ -193,74 +191,72 @@
                         }
                     </section>
 
-                    <section class="panel detail-panel panel-scroll">
-                        <div class="panel-title">評測細節</div>
+                    <section class="panel detail-panel panel-scroll" aria-labelledby="evaluation-detail-title">
+                        <div class="panel-title" id="evaluation-detail-title">@T("評測細節", "Evaluation details")</div>
                         <div class="panel-scroll-body detail-scroll-shell">
                             @if (_selectedSuite is null)
                             {
                                 <div class="empty-inline">
-                                    <div class="empty-inline-title">尚未選擇評測組</div>
-                                    <div class="empty-inline-copy">建立或點選左側評測組後，這裡會顯示案例內容、執行設定與最近一次測試的結果。</div>
+                                    <div class="empty-inline-title">@T("尚未選擇評測組", "No suite selected")</div>
+                                    <div class="empty-inline-copy">@T("建立或點選左側評測組後，這裡會顯示案例內容、執行設定與最近一次測試的結果。", "Create or select a suite to review cases, settings, and results.")</div>
                                 </div>
                             }
                             else
                             {
                                 <div class="badge-strip evaluation-suite-strip">
                                     <span class="status-badge neutral">@_selectedSuite.ProjectId</span>
-                                    <span class="status-badge neutral">@DashboardFormatting.Integer(_selectedSuite.Cases.Count) 個案例</span>
+                                    <span class="status-badge neutral">@T($"{DashboardFormatting.Integer(_selectedSuite.Cases.Count)} 個案例", $"{DashboardFormatting.Integer(_selectedSuite.Cases.Count)} cases")</span>
                                     <span class="status-badge @(_lastRun is null ? "neutral" : RunStatusClass(_lastRun.Status))">@LastRunStatusText</span>
                                 </div>
 
                                 <dl class="definition-grid">
-                                    <div><dt>評測組</dt><dd>@_selectedSuite.Name</dd></div>
-                                    <div><dt>專案</dt><dd>@_selectedSuite.ProjectId</dd></div>
-                                    <div><dt>案例數</dt><dd>@DashboardFormatting.Integer(_selectedSuite.Cases.Count)</dd></div>
-                                    <div><dt>最近更新</dt><dd><ClientLocalTime Value="_selectedSuite.UpdatedAt" /></dd></div>
+                                    <div><dt>@T("評測組", "Suite")</dt><dd>@_selectedSuite.Name</dd></div>
+                                    <div><dt>@T("專案", "Project")</dt><dd>@_selectedSuite.ProjectId</dd></div>
+                                    <div><dt>@T("案例數", "Case count")</dt><dd>@DashboardFormatting.Integer(_selectedSuite.Cases.Count)</dd></div>
+                                    <div><dt>@T("最近更新", "Last updated")</dt><dd><ClientLocalTime Value="_selectedSuite.UpdatedAt" /></dd></div>
                                 </dl>
 
-                                <div class="subpanel-title">執行設定</div>
+                                <div class="subpanel-title">@T("執行設定", "Run settings")</div>
                                 <div class="filter-grid evaluation-run-grid">
                                     <label>
                                         <span class="field-label">
-                                            <span class="field-label-primary">嵌入模型設定檔</span>
-                                            <span class="field-label-secondary">可留空，使用目前啟用的設定檔</span>
+                                            <span class="field-label-primary">@T("嵌入模型設定檔", "Embedding profile")</span>
+                                            <span class="field-label-secondary">@T("可留空，使用目前啟用的設定檔", "Leave blank to use the active profile.")</span>
                                         </span>
-                                        <input @bind="_embeddingProfile" placeholder="compact / dense / custom profile" />
+                                        <input @bind="_embeddingProfile" placeholder="@T("compact / dense / custom profile", "compact / dense")" />
                                     </label>
                                     <label>
                                         <span class="field-label">
-                                            <span class="field-label-primary">查詢模式</span>
-                                            <span class="field-label-secondary">查詢模式</span>
+                                            <span class="field-label-primary">@T("查詢模式", "Query mode")</span>
                                         </span>
                                         <select @bind="_queryMode">
-                                            <option value="@MemoryQueryMode.CurrentOnly">目前專案</option>
-                                            <option value="@MemoryQueryMode.CurrentPlusReferencedProjects">目前 + 參考專案</option>
-                                            <option value="@MemoryQueryMode.SummaryOnly">共用綜合層</option>
+                                            <option value="@MemoryQueryMode.CurrentOnly">@T("目前專案", "Current project")</option>
+                                            <option value="@MemoryQueryMode.CurrentPlusReferencedProjects">@T("目前 + 參考專案", "Current and referenced projects")</option>
+                                            <option value="@MemoryQueryMode.SummaryOnly">@T("共用綜合層", "Shared summary layer")</option>
                                         </select>
                                     </label>
                                     <label>
                                         <span class="field-label">
                                             <span class="field-label-primary">Top K</span>
-                                            <span class="field-label-secondary">命中數上限</span>
+                                            <span class="field-label-secondary">@T("命中數上限", "Maximum matches")</span>
                                         </span>
                                         <input type="number" min="1" max="20" @bind="_topK" />
                                     </label>
                                     <div class="sources-toggle-shell">
                                         <span class="field-label">
-                                            <span class="field-label-primary">共用綜合層</span>
-                                            <span class="field-label-secondary">執行測試時一併讀取綜合層</span>
+                                            <span class="field-label-primary">@T("共用綜合層", "Shared summary layer")</span>
                                         </span>
                                         <label class="toggle-field">
                                             <input type="checkbox" @bind="_useSummaryLayer" />
-                                            <span>一併讀取綜合層</span>
+                                            <span>@T("一併讀取綜合層", "Include shared summary")</span>
                                         </label>
                                     </div>
                                 </div>
                                 <div class="inline-actions">
-                                    <button class="primary-button" @onclick="@(() => RunAsync(_selectedSuite.Id))" disabled="@_loading">執行目前評測組</button>
+                                    <button class="primary-button" @onclick="@(() => RunAsync(_selectedSuite.Id))" disabled="@(_loading || _runningSuites.Contains(_selectedSuite.Id))">@T("執行目前評測組", "Run selected suite")</button>
                                 </div>
 
-                                <div class="subpanel-title">案例內容</div>
+                                <div class="subpanel-title">@T("案例內容", "Cases")</div>
                                 <div class="stack-list">
                                     @foreach (var evaluationCase in _selectedSuite.Cases)
                                     {
@@ -268,51 +264,51 @@
                                             <div class="stack-item-title">@evaluationCase.ScenarioLabel</div>
                                             <div class="stack-item-copy">@evaluationCase.Query</div>
                                             <div class="stack-item-meta">
-                                                Expected keys: @(evaluationCase.ExpectedExternalKeys.Count == 0 ? "n/a" : string.Join(", ", evaluationCase.ExpectedExternalKeys))
+                                                @T("預期外部鍵", "Expected keys") · @(evaluationCase.ExpectedExternalKeys.Count == 0 ? T("未提供", "Not provided") : string.Join(", ", evaluationCase.ExpectedExternalKeys))
                                             </div>
                                         </article>
                                     }
                                 </div>
 
-                                <div class="subpanel-title">最近執行結果</div>
+                                <div class="subpanel-title">@T("最近執行結果", "Latest run results")</div>
                                 @if (_lastRun is null)
                                 {
                                     <div class="empty-inline">
-                                        <div class="empty-inline-title">尚未執行這個工作階段的評測</div>
-                                        <div class="empty-inline-copy">按下「執行目前評測組」後，這裡才會出現 Hit@K、Recall@K、MRR 與案例結果。</div>
+                                        <div class="empty-inline-title">@T("尚未執行這個工作階段的評測", "No results in this session")</div>
+                                        <div class="empty-inline-copy">@T("按下「執行目前評測組」後，這裡才會出現 Hit@K、Recall@K、MRR 與案例結果。", "Run the selected suite to see Hit@K, Recall@K, MRR, and per-case results.")</div>
                                     </div>
                                 }
                                 else
                                 {
                                     <div class="badge-strip">
-                                        <span class="status-badge @RunStatusClass(_lastRun.Status)">@_lastRun.Status</span>
+                                        <span class="status-badge @RunStatusClass(_lastRun.Status)">@LastRunStatusText</span>
                                         <span class="status-badge neutral">TopK = @DashboardFormatting.Integer(_lastRun.TopK)</span>
-                                        <span class="status-badge neutral">@_lastRun.QueryMode</span>
+                                        <span class="status-badge neutral">@QueryModeLabel(_lastRun.QueryMode)</span>
                                     </div>
 
                                     <dl class="definition-grid">
                                         <div><dt>Hit@K</dt><dd>@_lastRun.HitRate</dd></div>
                                         <div><dt>Recall@K</dt><dd>@_lastRun.RecallAtK</dd></div>
                                         <div><dt>MRR</dt><dd>@_lastRun.MeanReciprocalRank</dd></div>
-                                        <div><dt>平均延遲</dt><dd>@DashboardFormatting.Decimal(_lastRun.AverageLatencyMs) ms</dd></div>
+                                        <div><dt>@T("平均延遲", "Average latency")</dt><dd>@DashboardFormatting.Decimal(_lastRun.AverageLatencyMs) ms</dd></div>
                                     </dl>
 
                                     @if (!string.IsNullOrWhiteSpace(_lastRun.Error))
                                     {
-                                        <div class="subpanel-title">錯誤訊息</div>
+                                        <div class="subpanel-title">@T("錯誤訊息", "Error details")</div>
                                         <div class="code-block">@_lastRun.Error</div>
                                     }
 
                                     @if (_lastRun.Items.Count > 0)
                                     {
-                                        <div class="subpanel-title">案例結果</div>
+                                        <div class="subpanel-title">@T("案例結果", "Case results")</div>
                                         <div class="stack-list">
                                             @foreach (var item in _lastRun.Items)
                                             {
                                                 <article class="stack-item">
                                                     <div class="stack-item-title">@item.ScenarioLabel</div>
-                                                    <div class="stack-item-copy">Hit@K: @(item.HitAtK ? "是" : "否") / Recall@K: @item.RecallAtK / MRR: @item.ReciprocalRank</div>
-                                                    <div class="stack-item-meta">Latency: @DashboardFormatting.Decimal(item.LatencyMs) ms</div>
+                                                    <div class="stack-item-copy">Hit@K: @(item.HitAtK ? T("是", "Yes") : T("否", "No")) / Recall@K: @item.RecallAtK / MRR: @item.ReciprocalRank</div>
+                                                    <div class="stack-item-meta">@T("延遲", "Latency") · @DashboardFormatting.Decimal(item.LatencyMs) ms</div>
                                                 </article>
                                             }
                                         </div>
@@ -326,13 +322,17 @@
 
             @if (!string.IsNullOrWhiteSpace(_message))
             {
-                <DashboardToast Message="@_message" Sequence="@_messageSequence" OnDismiss="@(() => _message = null)" />
+                <DashboardToast Message="@_message" IsError="_messageIsError" Sequence="@_messageSequence" OnDismiss="@(() => _message = null)" />
             }
         </div>
     </ChildContent>
 </PageViewport>
 
 @code {
+    private static string PageHeading => T("評估驗證", "Evaluations");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    private readonly HashSet<Guid> _runningSuites = [];
     private readonly Dictionary<string, string> _createFieldErrors = new(StringComparer.Ordinal);
     private IReadOnlyList<EvaluationSuiteResult> _suites = [];
     private EvaluationSuiteResult? _selectedSuite;
@@ -355,13 +355,29 @@
     private DateTimeOffset? _lastUpdatedAt;
     private string? _loadError;
     private string? _message;
+    private bool _messageIsError;
     private long _messageSequence;
 
     private bool _loading => _loadingSuites || _creatingSuite;
     private int TotalCaseCount => _suites.Sum(item => item.Cases.Count);
     private int ParsedExpectedExternalKeyCount => ParseExpectedExternalKeys().Count;
-    private string LastRunStatusText => _lastRun?.Status.ToString() ?? "未執行";
-    private string LastRunLatencyText => _lastRun is null ? "n/a" : DashboardFormatting.Decimal(_lastRun.AverageLatencyMs);
+    private string LastRunStatusText => _lastRun?.Status switch
+    {
+        EvaluationRunStatus.Pending => T("等待執行", "Pending"),
+        EvaluationRunStatus.Running => T("執行中", "Running"),
+        EvaluationRunStatus.Completed => T("已完成", "Completed"),
+        EvaluationRunStatus.Failed => T("失敗", "Failed"),
+        _ => T("未執行", "Not run")
+    };
+
+    private static string QueryModeLabel(MemoryQueryMode mode) => mode switch
+    {
+        MemoryQueryMode.CurrentOnly => T("目前專案", "Current project"),
+        MemoryQueryMode.CurrentPlusReferencedProjects => T("目前與參考專案", "Current and referenced projects"),
+        MemoryQueryMode.SummaryOnly => T("共用綜合層", "Shared summary layer"),
+        _ => mode.ToString()
+    };
+    private string LastRunLatencyText => _lastRun is null ? "—" : DashboardFormatting.Decimal(_lastRun.AverageLatencyMs);
 
     protected override async Task OnInitializedAsync()
     {
@@ -387,7 +403,10 @@
         }
 
         if (createdSuite is not null)
+        {
+            _suites = _suites.Prepend(createdSuite).DistinctBy(suite => suite.Id).ToArray();
             SetSelectedSuite(createdSuite);
+        }
 
         _loadingSuites = true;
         try
@@ -397,7 +416,7 @@
                 return;
 
             if (suites.Any(suite => !ProjectContext.Matches(suite.ProjectId, projectId)))
-                throw new InvalidOperationException("評測清單回應與請求的專案不符");
+                throw new InvalidOperationException(T("評測清單回應與請求的專案不符", "Returned suites belong to a different project."));
 
             _suites = suites;
             SetSelectedSuite(ResolveSelectedSuite());
@@ -407,7 +426,7 @@
         catch (Exception ex)
         {
             if (loadSequence == _loadSequence)
-                _loadError = DashboardUiErrorFormatter.BuildLoadError("評估驗證", ex, _suites.Count > 0);
+                _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _suites.Count > 0);
         }
         finally
         {
@@ -444,24 +463,24 @@
                 CancellationToken.None);
 
             if (!ProjectContext.Matches(suite.ProjectId, projectId))
-                throw new InvalidOperationException("新建評測組與請求的專案不符");
+                throw new InvalidOperationException(T("新建評測組與請求的專案不符", "The returned suite belongs to a different project."));
 
             if (!IsCreateScopeCurrent())
             {
-                ShowMessage($"已在專案「{projectId}」建立評測集。");
+                ShowMessage(T($"已在專案「{projectId}」建立評測集。", $"Evaluation suite created in {projectId}."));
                 return;
             }
 
             if (submittedDraft == CurrentCreateDraft())
                 ResetCreateDraft(clearProjectId: false);
             var reload = LoadAsync(projectId, suite);
-            ShowMessage("評測集已建立。");
+            ShowMessage(T("評測集已建立。", "Evaluation suite created."));
             await reload;
         }
         catch (Exception ex)
         {
-            var action = IsCreateScopeCurrent() ? "建立評測集" : $"在專案「{projectId}」建立評測集";
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(action, ex));
+            var action = IsCreateScopeCurrent() ? T("建立評測集", "Create suite") : T($"在專案「{projectId}」建立評測集", $"Create suite in {projectId}");
+            ShowMessage(DashboardUiErrorFormatter.BuildActionError(action, ex), isError: true);
         }
         finally
         {
@@ -479,7 +498,7 @@
     private async Task RunAsync(Guid suiteId)
     {
         var suite = _suites.FirstOrDefault(item => item.Id == suiteId);
-        if (suite is null)
+        if (suite is null || !_runningSuites.Add(suiteId))
         {
             return;
         }
@@ -503,19 +522,26 @@
 
             if (result.SuiteId != suite.Id || !ProjectContext.Matches(result.ProjectId, suite.ProjectId))
             {
-                throw new InvalidOperationException("評測回應與請求的評測組或專案不符");
+                throw new InvalidOperationException(T("評測回應與請求的評測組或專案不符", "The run does not match the requested suite and project."));
             }
 
             _lastRun = result;
-            ShowMessage("評測執行完成。");
+            if (result.Status == EvaluationRunStatus.Completed)
+                ShowMessage(T("評測執行完成。", "Evaluation completed."));
+            else if (result.Status == EvaluationRunStatus.Failed)
+                ShowMessage(T("評測執行失敗，請查看結果中的錯誤資料。", "Evaluation failed. Review the error details in the results."), isError: true);
             await LoadAsync(suite.ProjectId);
         }
         catch (Exception ex)
         {
             if (runSequence == _runSequence)
             {
-                ShowMessage(DashboardUiErrorFormatter.BuildActionError("執行評測", ex));
+                ShowMessage(DashboardUiErrorFormatter.BuildActionError(T("執行評測", "Run evaluation"), ex), isError: true);
             }
+        }
+        finally
+        {
+            _runningSuites.Remove(suiteId);
         }
     }
 
@@ -552,14 +578,14 @@
     private bool ValidateCreateDraft()
     {
         _createFieldErrors.Clear();
-        ValidateRequired(nameof(_suiteName), _suiteName, "請填寫評測組名稱。");
-        ValidateRequired(nameof(_projectId), _projectId, "請填寫 Project Id。");
-        ValidateRequired(nameof(_caseScenarioLabel), _caseScenarioLabel, "請填寫案例標籤。");
-        ValidateRequired(nameof(_caseQuery), _caseQuery, "請填寫查詢字串。");
+        ValidateRequired(nameof(_suiteName), _suiteName, T("請填寫評測組名稱。", "Enter a suite name."));
+        ValidateRequired(nameof(_projectId), _projectId, T("請填寫專案識別碼。", "Enter a project ID."));
+        ValidateRequired(nameof(_caseScenarioLabel), _caseScenarioLabel, T("請填寫案例標籤。", "Enter a case label."));
+        ValidateRequired(nameof(_caseQuery), _caseQuery, T("請填寫查詢字串。", "Enter a query."));
 
         if (ParseExpectedExternalKeys().Count == 0)
         {
-            _createFieldErrors[nameof(_caseExpectedExternalKeys)] = "請至少提供一個 expected external key。";
+            _createFieldErrors[nameof(_caseExpectedExternalKeys)] = T("請提供至少一個預期外部鍵。", "Enter at least one expected external key.");
         }
 
         return _createFieldErrors.Count == 0;
@@ -620,9 +646,10 @@
             _ => "neutral"
         };
 
-    private void ShowMessage(string message)
+    private void ShowMessage(string message, bool isError = false)
     {
         _message = message;
+        _messageIsError = isError;
         _messageSequence++;
     }
 }
