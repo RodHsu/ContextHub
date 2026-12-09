@@ -4,14 +4,14 @@
 @inject AuthenticationStateProvider AuthenticationState
 
 <section class="file-version-panel" aria-labelledby="@HeadingId">
-    <h3 id="@HeadingId" class="subpanel-title">指派檔案標籤</h3>
+    <h3 id="@HeadingId" class="subpanel-title">@T("指派檔案標籤", "Assign a file tag")</h3>
     @if (_account is not null && _pending is null)
     {
         <search>
             <form action="/files" method="get" aria-labelledby="@SearchId" @onsubmit="SearchAsync" @onsubmit:preventDefault>
-                <label id="@SearchId" for="@SearchInputId">搜尋可指派的標籤</label>
+                <label id="@SearchId" for="@SearchInputId">@T("搜尋可指派的標籤", "Search available tags")</label>
                 <input id="@SearchInputId" name="search" type="search" maxlength="100" autocomplete="off" spellcheck="false" @bind="_search" />
-                <button type="submit" class="ghost-button" disabled="@_busy">查詢候選標籤</button>
+                <button type="submit" class="ghost-button" disabled="@_busy">@T("查詢候選標籤", "Search candidate tags")</button>
             </form>
         </search>
     }
@@ -21,9 +21,9 @@
               @onsubmit="AssignAsync" @onsubmit:preventDefault>
             @if (_pending is null && _candidates is { } candidates)
             {
-                <label for="@SelectId">選擇標籤（必填）</label>
+                <label for="@SelectId">@T("選擇標籤（必填）", "Select a tag (required)")</label>
                 <select id="@SelectId" name="definitionId" required @bind="_selection">
-                    <option value="" disabled>請選擇標籤</option>
+                    <option value="" disabled>@T("請選擇標籤", "Select a tag")</option>
                     @foreach (var candidate in candidates.Items)
                     {
                         <option @key="candidate.DefinitionId" value="@candidate.DefinitionId.ToString("D")">@candidate.Name</option>
@@ -31,23 +31,25 @@
                 </select>
             }
             <button type="submit" class="primary-button" disabled="@_busy">
-                @(_pending is null ? "指派標籤" : "重試原指派")
+                @(_pending is null ? T("指派標籤", "Assign tag") : T("重試原指派", "Retry the original assignment"))
             </button>
         </form>
     }
     @if (_pending is null && _candidates is { } page && (page.Offset > 0 || page.HasMore))
     {
-        <nav class="file-pagination" aria-label="可指派標籤分頁">
+        <nav class="file-pagination" aria-label="@T("可指派標籤分頁", "Available tag pagination")">
             <button type="button" class="ghost-button" disabled="@(_busy || page.Offset == 0)"
-                    @onclick="() => ReadCandidatesAsync(_appliedSearch, Math.Max(0, page.Offset - PageSize))">上一頁候選</button>
+                    @onclick="() => ReadCandidatesAsync(_appliedSearch, Math.Max(0, page.Offset - PageSize))">@T("上一頁候選", "Previous candidates")</button>
             <button type="button" class="ghost-button" disabled="@(_busy || !page.HasMore || page.Offset > MaxOffset - PageSize)"
-                    @onclick="() => ReadCandidatesAsync(_appliedSearch, page.Offset + PageSize)">下一頁候選</button>
+                    @onclick="() => ReadCandidatesAsync(_appliedSearch, page.Offset + PageSize)">@T("下一頁候選", "Next candidates")</button>
         </nav>
     }
     <p role="status">@_status</p>
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
     [Parameter, EditorRequired] public ManagedFileInventoryResult Source { get; set; } = default!;
     [Parameter, EditorRequired] public Func<bool> IsCurrentSource { get; set; } = default!;
@@ -85,7 +87,7 @@
                 request.FileId == Source.FileId && ProjectContext.Matches(request.ProjectId, ProjectId))
             {
                 _pending = request;
-                _status = "尚未取得指派回執，可用原請求重試。";
+                _status = T("尚未取得指派回執，可用原請求重試。", "The assignment receipt is unconfirmed. You can retry the original request.");
             }
         }
         catch (UnauthorizedAccessException) { ClearAccount(token); }
@@ -104,7 +106,7 @@
         _busy = true;
         _candidates = null;
         _selection = string.Empty;
-        _status = "正在查詢候選標籤…";
+        _status = T("正在查詢候選標籤…", "Searching for candidate tags…");
         var token = _lifetime.Token;
         try
         {
@@ -118,13 +120,13 @@
                 candidates.Items.Any(item => item.DefinitionId == Guid.Empty || string.IsNullOrWhiteSpace(item.Name) ||
                     item.DefinitionRevision is <= 0 or long.MaxValue))
             {
-                _status = "無法核對此檔案版本的候選標籤。請刷新檔案並確認權限。";
+                _status = T("無法核對此檔案版本的候選標籤。請刷新檔案並確認權限。", "Could not verify the candidate tags for this version. Refresh the file and check your access.");
                 return;
             }
 
             _appliedSearch = search;
             _candidates = candidates;
-            _status = candidates.Items.Count == 0 ? "本頁沒有可指派的標籤。" : $"本頁有 {candidates.Items.Count} 個候選標籤。";
+            _status = candidates.Items.Count == 0 ? T("本頁沒有可指派的標籤。", "No assignable tags on this page.") : T($"本頁有 {candidates.Items.Count} 個候選標籤。", $"Candidate tags on this page: {candidates.Items.Count}.");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception exception)
@@ -137,7 +139,7 @@
             {
                 _candidates = previousPage;
             }
-            _status = "候選標籤讀取未完成，請重試。";
+            _status = T("候選標籤讀取未完成，請重試。", "Could not read candidate tags. Try again.");
         }
         finally { _busy = false; }
     }
@@ -159,7 +161,7 @@
         }
 
         _busy = true;
-        _status = "正在確認標籤指派…";
+        _status = T("正在確認標籤指派…", "Verifying the tag assignment…");
         var token = _lifetime.Token;
         var confirmed = false;
         try
@@ -174,7 +176,7 @@
 
             ResetIntent(account, request);
             confirmed = true;
-            _status = "已確認標籤指派，正在刷新目前標籤…";
+            _status = T("已確認標籤指派，正在刷新目前標籤…", "Tag assignment verified. Refreshing the current tags…");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.Conflict ||
@@ -183,12 +185,12 @@
         {
             if (!await IsCurrentAsync(account, token)) return;
             ResetIntent(account, request);
-            _status = "指派未完成。請重新查詢候選標籤並確認檔案版本與權限。";
+            _status = T("指派未完成。請重新查詢候選標籤並確認檔案版本與權限。", "The assignment did not complete. Search for candidates again and confirm the file version and access.");
             return;
         }
         catch (Exception)
         {
-            if (await IsCurrentAsync(account, token)) _status = "尚未取得指派回執，可用原請求重試。";
+            if (await IsCurrentAsync(account, token)) _status = T("尚未取得指派回執，可用原請求重試。", "The assignment receipt is unconfirmed. You can retry the original request.");
             return;
         }
         finally
@@ -200,11 +202,11 @@
         {
             var refreshed = await RefreshBoundTags(account, request);
             if (await IsCurrentAsync(account, token))
-                _status = refreshed ? "已確認標籤指派，並刷新目前標籤。" : "已確認標籤指派。請使用「讀取標籤」重新整理。";
+                _status = refreshed ? T("已確認標籤指派，並刷新目前標籤。", "Tag assignment verified and current tags refreshed.") : T("已確認標籤指派。請使用「讀取標籤」重新整理。", "Tag assignment verified. Use Read tags to refresh the current tags.");
         }
         catch (Exception)
         {
-            if (await IsCurrentAsync(account, token)) _status = "已確認標籤指派。請使用「讀取標籤」重新整理。";
+            if (await IsCurrentAsync(account, token)) _status = T("已確認標籤指派。請使用「讀取標籤」重新整理。", "Tag assignment verified. Use Read tags to refresh the current tags.");
         }
         finally { _busy = false; }
     }
@@ -247,7 +249,7 @@
         _selection = string.Empty;
         _search = string.Empty;
         _appliedSearch = string.Empty;
-        _status = "無法確認目前帳號。請重新登入後再操作。";
+        _status = T("無法確認目前帳號。請重新登入後再操作。", "Could not verify the signed-in account. Sign in again to continue.");
     }
 
     public void Dispose()

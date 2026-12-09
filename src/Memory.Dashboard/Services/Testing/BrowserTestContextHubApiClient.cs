@@ -614,6 +614,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         ];
         if (!UseFileDeleteFixture()) return Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>(files);
 
+        if (UseFileTagFixture()) files[0] = files[0] with { Classification = FileClassification.Normal };
         files[1] = files[1] with { Lifecycle = FileVersionLifecycle.Ready, Classification = FileClassification.Normal };
         return Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>(files
             .Where(file => _deletedFixtureRequest is not { } deleted || deleted.FileId != file.FileId || deleted.Target?.ProjectId != projectId)
@@ -722,6 +723,31 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         CancellationToken cancellationToken)
         => GetManagedFileMetadataAsync(projectId, fileId, cancellationToken);
 
+    public async Task<ManagedFileCanonicalTagCandidatesResult?> GetManagedFileCanonicalTagCandidatesAsync(
+        string projectId, Guid fileId, string? search, int limit, int offset, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        if (!UseFileTagFixture() || projectId != DownloadFixtureProject || fileId != DownloadFixtureFileId)
+        {
+            return null;
+        }
+
+        ArgumentNullException.ThrowIfNull(account);
+        var source = await GetManagedFileMetadataAsync(projectId, fileId, cancellationToken);
+        if (source is not { Classification: FileClassification.Normal, Lifecycle: FileVersionLifecycle.Ready })
+        {
+            return null;
+        }
+
+        ManagedFileCanonicalTagCandidate candidate = new(
+            Guid.Parse("aaaaaaaa-3000-0000-0000-000000000001"),
+            "Release readiness · 跨部門資料審核 · International platform operations", 1);
+        IReadOnlyList<ManagedFileCanonicalTagCandidate> candidates =
+            offset == 0 && limit > 0 && (string.IsNullOrWhiteSpace(search) ||
+                candidate.Name.Contains(search, StringComparison.OrdinalIgnoreCase)) ? [candidate] : [];
+        return new(fileId, projectId, source.FileVersionId, source.ClassificationRevision, offset, false, candidates);
+    }
+
     private static ManagedFileMetadataPage FileNameFixturePage(IReadOnlyList<ManagedFileInventoryResult> files, int limit, int offset)
         => new(files.Skip(offset).Take(limit).ToArray(), limit, offset, (long)offset + limit < files.Count);
 
@@ -829,6 +855,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => _environment.IsEnvironment("Testing") &&
             QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
                 .TryGetValue("fileDeleteFixture", out var enabled) && enabled == "true";
+
+    private bool UseFileTagFixture()
+        => UseFileDeleteFixture() &&
+            QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+                .TryGetValue("fileTagFixture", out var enabled) && enabled == "true";
 
     private bool UseFileUsageFixture()
         => _environment.IsEnvironment("Testing") &&

@@ -3,28 +3,28 @@
 @inject AuthenticationStateProvider Authentication
 
 <section class="security-findings-panel" aria-labelledby="file-security-findings-title">
-    <h3 class="subpanel-title" id="file-security-findings-title">安全發現</h3>
-    <button type="button" class="ghost-button" @onclick="() => LoadAsync(null)" disabled="@_loading">讀取安全發現</button>
+    <h3 class="subpanel-title" id="file-security-findings-title">@T("安全發現", "Security findings")</h3>
+    <button type="button" class="ghost-button" @onclick="() => LoadAsync(null)" disabled="@_loading">@T("讀取安全發現", "Read security findings")</button>
     @if (_loading)
     {
-        <p role="status">正在讀取安全發現…</p>
+        <p role="status">@T("正在讀取安全發現…", "Reading security findings…")</p>
     }
     else if (_unavailable)
     {
-        <p role="alert">@(_retry is null ? "目前無法讀取安全發現。請確認權限或刷新檔案後重試。" : "安全發現暫時無法讀取。請再次讀取以重試同一頁。")</p>
+        <p role="alert">@(_retry is null ? T("目前無法讀取安全發現。請確認權限或刷新檔案後重試。", "Could not read security findings. Check your access or refresh the file and retry.") : T("安全發現暫時無法讀取。請再次讀取以重試同一頁。", "Security findings are temporarily unavailable. Read again to retry the same page."))</p>
     }
     else if (_page is { } page)
     {
         @if (page.Items.Count == 0)
         {
-            <p role="status">這一頁沒有安全發現</p>
+            <p role="status">@T("這一頁沒有安全發現", "No security findings on this page")</p>
         }
         else
         {
-            <div class="table-scroll-shell security-findings-scroll" tabindex="0" role="region" aria-label="安全發現明細表格">
-                <table class="data-table" aria-label="安全發現明細">
+            <div class="table-scroll-shell security-findings-scroll" tabindex="0" role="region" aria-label="@T("安全發現明細表格", "Security finding details region")">
+                <table class="data-table" aria-label="@T("安全發現明細", "Security finding details")">
                     <thead>
-                        <tr><th scope="col">類別</th><th scope="col">嚴重度</th><th scope="col">處置狀態</th><th scope="col">偵測時間</th></tr>
+                        <tr><th scope="col">@T("類別", "Category")</th><th scope="col">@T("嚴重度", "Severity")</th><th scope="col">@T("處置狀態", "Disposition")</th><th scope="col">@T("偵測時間", "Detected")</th></tr>
                     </thead>
                     <tbody>
                         @foreach (var item in page.Items)
@@ -37,15 +37,17 @@
         }
         @if (page.Offset > 0 || page.HasMore)
         {
-            <nav class="security-findings-pagination" aria-label="安全發現分頁">
-                <button type="button" class="ghost-button" @onclick="() => LoadAsync(page.Offset - PageSize)" disabled="@(page.Offset == 0)">上一頁發現</button>
-                <button type="button" class="ghost-button" @onclick="() => LoadAsync(page.Offset + PageSize)" disabled="@(!page.HasMore || page.Offset > MaxOffset - PageSize)">下一頁發現</button>
+            <nav class="security-findings-pagination" aria-label="@T("安全發現分頁", "Security finding pagination")">
+                <button type="button" class="ghost-button" @onclick="() => LoadAsync(page.Offset - PageSize)" disabled="@(page.Offset == 0)">@T("上一頁發現", "Previous findings")</button>
+                <button type="button" class="ghost-button" @onclick="() => LoadAsync(page.Offset + PageSize)" disabled="@(!page.HasMore || page.Offset > MaxOffset - PageSize)">@T("下一頁發現", "Next findings")</button>
             </nav>
         }
     }
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public ManagedFileInventoryResult Source { get; set; } = default!;
     [Parameter, EditorRequired] public Func<bool> IsCurrentSource { get; set; } = default!;
 
