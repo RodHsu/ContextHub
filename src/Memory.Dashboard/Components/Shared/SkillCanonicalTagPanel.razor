@@ -3,23 +3,23 @@
 @inject AuthenticationStateProvider Authentication
 @using System.Net
 
-<section class="panel" aria-label="Canonical tag 綁定">
-    <div class="panel-title">Canonical tag 綁定</div>
-    <span role="status">@(_failedRead is not null ? "標籤資料暫時無法讀取，請重試同一頁。" : _operationNotice)</span>
+<section class="panel" aria-label="@T("Canonical tag 綁定", "Canonical tag bindings")">
+    <div class="panel-title">@T("Canonical tag 綁定", "Canonical tag bindings")</div>
+    <span role="status">@(_failedRead is not null ? T("標籤資料暫時無法讀取，請重試同一頁。", "Tag data is temporarily unavailable. Retry the same page.") : _operationNotice)</span>
     @if (_loadingProjects)
     {
-        <p role="status">正在讀取專案清單。</p>
+        <p role="status">@T("正在讀取專案清單。", "Reading projects.")</p>
     }
     else if (_projects.Count == 0)
     {
-        <p role="status">目前無法取得可選專案。</p>
+        <p role="status">@T("目前無法取得可選專案。", "Project choices are unavailable.")</p>
     }
     else
     {
         <label class="dashboard-scope-field">
-            <span>Canonical tag 專案</span>
+            <span>@T("Canonical tag 專案", "Canonical tag project")</span>
             <select value="@_project" @onchange="ChangeProjectAsync" required>
-                <option value="" disabled>選擇專案</option>
+                <option value="" disabled>@T("選擇專案", "Select a project")</option>
                 @foreach (var project in _projects)
                 {
                     <option value="@project.ProjectId">@project.ProjectId</option>
@@ -28,13 +28,13 @@
         </label>
         @if (_loadingPage)
         {
-            <p role="status">正在讀取標籤綁定。</p>
+            <p role="status">@T("正在讀取標籤綁定。", "Reading tag bindings.")</p>
         }
         else if (_page is { } page)
         {
             @if (page.Items.Count == 0)
             {
-                <p role="status">此專案目前沒有此 Skill 的有效標籤綁定。</p>
+                <p role="status">@T("此專案目前沒有此 Skill 的有效標籤綁定。", "This skill has no active tag bindings in this project.")</p>
             }
             else
             {
@@ -42,12 +42,12 @@
                     @foreach (var tag in page.Items)
                     {
                         <li class="stack-item" @key="tag.BindingId">
-                            @tag.Name <span class="muted">修訂 @tag.TagRevision</span>
+                            @tag.Name <span class="muted">@T("修訂", "Revision") @tag.TagRevision</span>
                             @if (_history is not null)
                             {
-                                <button type="button" class="ghost-button" aria-label="@($"移除標籤 {tag.Name}")"
+                                <button type="button" class="ghost-button" aria-label="@T($"移除標籤 {tag.Name}", $"Remove tag {tag.Name}")"
                                         disabled="@(!CanChangeBinding)" @onclick="() => StartBindingOperationAsync(tag.TagId, tag.BindingId, tag.TagRevision)">
-                                    移除
+                                    @T("移除", "Remove")
                                 </button>
                             }
                         </li>
@@ -56,7 +56,7 @@
             }
             @if (page.Offset > 0 || page.HasMore)
             {
-                <nav class="file-pagination" aria-label="標籤綁定分頁">
+                <nav class="file-pagination" aria-label="@T("標籤綁定分頁", "Tag binding pagination")">
                     <button type="button" class="ghost-button" disabled="@(page.Offset == 0)" @onclick="() => ReadPageAsync(Math.Max(0, page.Offset - PageSize), _history?.Offset ?? 0, preserveOnTransient: true)">上頁標籤</button>
                     <button type="button" class="ghost-button" disabled="@(!page.HasMore || page.Offset >= MaxOffset)" @onclick="() => ReadPageAsync(page.Offset + PageSize, _history?.Offset ?? 0, preserveOnTransient: true)">下頁標籤</button>
                 </nav>
@@ -64,26 +64,26 @@
         }
         else if (_project.Length > 0 && _failedRead is null)
         {
-            <p role="status">目前無法取得此專案的標籤綁定。</p>
+            <p role="status">@T("目前無法取得此專案的標籤綁定。", "Tag bindings for this project are unavailable.")</p>
         }
         @if (_history is { } history && (history.Items.Count > 0 || history.Offset > 0))
         {
-            <div class="panel-title">已移除的標籤</div>
-            <ul class="stack-list" aria-label="已移除的標籤">
+            <div class="panel-title">@T("已移除的標籤", "Removed tags")</div>
+            <ul class="stack-list" aria-label="@T("已移除的標籤", "Removed tags")">
                 @foreach (var tag in history.Items)
                 {
                     <li class="stack-item" @key="tag.BindingId">
                         @tag.Name
-                        <button type="button" class="ghost-button" aria-label="@($"恢復標籤 {tag.Name}")"
+                        <button type="button" class="ghost-button" aria-label="@T($"恢復標籤 {tag.Name}", $"Restore tag {tag.Name}")"
                                 disabled="@(!CanChangeBinding)" @onclick="() => StartBindingOperationAsync(tag.DefinitionId, tag.BindingId, tag.DefinitionRevision, tag.RemovalReceiptId)">
-                            恢復
+                            @T("恢復", "Restore")
                         </button>
                     </li>
                 }
             </ul>
             @if (history.Offset > 0 || history.HasMore)
             {
-                <nav class="file-pagination" aria-label="已移除標籤分頁">
+                <nav class="file-pagination" aria-label="@T("已移除標籤分頁", "Removed tag pagination")">
                     <button type="button" class="ghost-button" disabled="@(history.Offset == 0)" @onclick="() => ReadPageAsync(_offset, Math.Max(0, history.Offset - PageSize), preserveOnTransient: true)">上頁</button>
                     <button type="button" class="ghost-button" disabled="@(!history.HasMore || history.Offset >= MaxOffset)" @onclick="() => ReadPageAsync(_offset, history.Offset + PageSize, preserveOnTransient: true)">下頁</button>
                 </nav>
@@ -92,11 +92,11 @@
         @if (_failedRead is { } failed)
         {
             <button type="button" class="ghost-button"
-                    @onclick="() => ReadPageAsync(failed.Offset, failed.HistoryOffset, preserveOnTransient: true)">重試讀取標籤</button>
+                    @onclick="() => ReadPageAsync(failed.Offset, failed.HistoryOffset, preserveOnTransient: true)">@T("重試讀取標籤", "Retry reading tags")</button>
         }
         @if (_pendingOperation is not null)
         {
-            <button type="button" class="ghost-button" disabled="@(_operation is not null)" @onclick="SendBindingOperationAsync">重試原請求</button>
+            <button type="button" class="ghost-button" disabled="@(_operation is not null)" @onclick="SendBindingOperationAsync">@T("重試原請求", "Retry the original request")</button>
         }
         @if (_project.Length > 0 && _account is { } account)
         {
@@ -107,6 +107,8 @@
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter] public Guid SkillId { get; set; }
     [Parameter] public long RefreshGeneration { get; set; }
 
@@ -189,7 +191,7 @@
         _loadingProjects = false;
         _loadingPage = false;
         _failedRead = null;
-        _operationNotice = "登入身分已變更，請重新開啟技能詳情。";
+        _operationNotice = T("登入身分已變更，請重新開啟技能詳情。", "The signed-in account changed. Reopen the skill details.");
     }
 
     protected override Task OnParametersSetAsync()
@@ -304,7 +306,7 @@
 
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _operation = operation;
-        _operationNotice = "正在更新標籤綁定。";
+        _operationNotice = T("正在更新標籤綁定。", "Updating the tag binding.");
         var refresh = false;
         try
         {
@@ -323,11 +325,11 @@
             if (refresh)
             {
                 _pendingOperation = null;
-                _operationNotice = result.Operation == SkillCanonicalTagBindingOperation.Remove ? "已移除標籤。" : "已恢復標籤。";
+                _operationNotice = result.Operation == SkillCanonicalTagBindingOperation.Remove ? T("已移除標籤。", "Tag removed.") : T("已恢復標籤。", "Tag restored.");
             }
             else
             {
-                _operationNotice = "暫時無法確認結果，可以重試原請求。";
+                _operationNotice = T("暫時無法確認結果，可以重試原請求。", "The outcome is unconfirmed. You can retry the original request.");
             }
         }
         catch (UnauthorizedAccessException)
@@ -339,14 +341,14 @@
         {
             if (!ReferenceEquals(_operation, operation)) return;
             _pendingOperation = null;
-            _operationNotice = error.StatusCode == HttpStatusCode.Conflict ? "標籤狀態已變更，請重新選擇。" : "目前無法更新此標籤。";
+            _operationNotice = error.StatusCode == HttpStatusCode.Conflict ? T("標籤狀態已變更，請重新選擇。", "Tag status changed. Select the tag again.") : T("目前無法更新此標籤。", "Could not update the tag.");
             refresh = true;
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch (Exception)
         {
             if (ReferenceEquals(_operation, operation))
-                _operationNotice = "暫時無法確認結果，可以重試原請求。";
+                _operationNotice = T("暫時無法確認結果，可以重試原請求。", "The outcome is unconfirmed. You can retry the original request.");
         }
         finally
         {

@@ -7,36 +7,36 @@
     <h2 class="panel-title" id="skill-version-change-title">@ActionLabel</h2>
     <dl class="definition-grid">
         <div><dt>Skill</dt><dd>@Snapshot.SkillName</dd></div>
-        <div><dt>選取版本</dt><dd>@Snapshot.Version.Version</dd></div>
-        <div><dt>內容雜湊</dt><dd><code>@Snapshot.Version.ContentHash</code></dd></div>
-        <div><dt>原預設版本</dt><dd>@Snapshot.DefaultLabel</dd></div>
+        <div><dt>@T("選取版本", "Selected version")</dt><dd>@Snapshot.Version.Version</dd></div>
+        <div><dt>@T("內容雜湊", "Content hash")</dt><dd><code>@Snapshot.Version.ContentHash</code></dd></div>
+        <div><dt>@T("原預設版本", "Previous default version")</dt><dd>@Snapshot.DefaultLabel</dd></div>
         @if (Snapshot.TargetStatus is null)
         {
-            <div><dt>新預設版本</dt><dd>@Snapshot.Version.Version</dd></div>
+            <div><dt>@T("新預設版本", "New default version")</dt><dd>@Snapshot.Version.Version</dd></div>
         }
         @if (_observed is { } observed)
         {
-            <div><dt>目前預設版本</dt><dd data-skill-observed-default>@DefaultLabel(observed)</dd></div>
+            <div><dt>@T("目前預設版本", "Current default version")</dt><dd data-skill-observed-default>@DefaultLabel(observed)</dd></div>
         }
     </dl>
     @if (Snapshot.TargetStatus == SkillLifecycleStatus.Deprecated)
     {
-        <p>此操作會將版本標記為過時。既有預設版本不會因此變更，此版本仍可能依使用政策被選取。</p>
+        <p>@T("此操作會將版本標記為過時。既有預設版本不會因此變更，此版本仍可能依使用政策被選取。", "Deprecating keeps the current default version. The skill policy may still select the deprecated version.")</p>
     }
     else if (Snapshot.TargetStatus == SkillLifecycleStatus.Revoked)
     {
-        <p>此版本的啟用中物化紀錄將標記為已撤銷，後續解析會拒絕此版本。</p>
+        <p>@T("此版本的啟用中物化紀錄將標記為已撤銷，後續解析會拒絕此版本。", "Revocation marks active materializations as revoked and prevents future resolution of this version.")</p>
         @if (Snapshot.DefaultVersionId == Snapshot.Version.Id)
         {
-            <p>若此版本仍是預設版本，系統會另選適用版本，或在沒有適用版本時清除預設。</p>
+            <p>@T("若此版本仍是預設版本，系統會另選適用版本，或在沒有適用版本時清除預設。", "If this is the default, the system selects an eligible version or clears the default.")</p>
         }
     }
     else if (Snapshot.TargetStatus == SkillLifecycleStatus.Archived)
     {
-        <p>歸檔後仍可查閱版本歷史。後續選取將排除此版本。</p>
+        <p>@T("歸檔後仍可查閱版本歷史。後續選取將排除此版本。", "The archived version stays in history and is excluded from future selection.")</p>
         @if (Snapshot.DefaultVersionId == Snapshot.Version.Id)
         {
-            <p>若此版本仍是預設版本，系統會另選已發布版本，或在沒有適用版本時清除預設。</p>
+            <p>@T("若此版本仍是預設版本，系統會另選已發布版本，或在沒有適用版本時清除預設。", "If this is the default, the system selects a published version or clears the default.")</p>
         }
     }
 
@@ -47,8 +47,8 @@
             @if (Snapshot.TargetStatus.HasValue)
             {
                 <fieldset class="skill-version-change-reason" disabled="@(_activeRequest is not null || _pending is not null)">
-                    <legend class="skill-version-change-legend">版本狀態變更資料</legend>
-                    <label for="skill-version-change-reason">變更理由（不要輸入秘密）</label>
+                    <legend class="skill-version-change-legend">@T("版本狀態變更資料", "Version change details")</legend>
+                    <label for="skill-version-change-reason">@T("變更理由（不要輸入秘密）", "Reason for the change (do not enter secrets)")</label>
                     <textarea id="skill-version-change-reason" name="Reason" required maxlength="500" rows="2" autocomplete="off"
                               @bind="_reason" @bind:event="oninput"></textarea>
                 </fieldset>
@@ -62,25 +62,27 @@
                 @if (_postOutcome == PostOutcome.Unknown)
                 {
                     <button type="button" class="ghost-button" disabled="@(_activeRequest is not null)"
-                            @onclick="ConfirmAsync">重試同一筆變更</button>
+                            @onclick="ConfirmAsync">@T("重試同一筆變更", "Retry the same change")</button>
                 }
                 @if (_postOutcome != PostOutcome.None)
                 {
                     <button type="button" class="ghost-button" disabled="@(_activeRequest is not null)"
-                            @onclick="ReadbackAsync">重新核對狀態</button>
+                            @onclick="ReadbackAsync">@T("重新核對狀態", "Verify status again")</button>
                 }
-                <button type="button" class="ghost-button" disabled="@(_activeRequest is not null)" @onclick="OnClose">取消</button>
+                <button type="button" class="ghost-button" disabled="@(_activeRequest is not null)" @onclick="OnClose">@T("取消", "Cancel")</button>
             </div>
         </form>
     }
     else
     {
-        <button type="button" class="ghost-button" @onclick="OnClose">完成</button>
+        <button type="button" class="ghost-button" @onclick="OnClose">@T("完成", "Done")</button>
     }
     <p role="status">@_status</p>
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public ChangeSnapshot Snapshot { get; set; } = default!;
     [Parameter, EditorRequired] public Func<bool> IsCurrentSelection { get; set; } = default!;
     [Parameter, EditorRequired] public Func<bool> MatchesCurrentSnapshot { get; set; } = default!;
@@ -106,18 +108,18 @@
 
     private string ActionLabel => Snapshot.TargetStatus switch
     {
-        SkillLifecycleStatus.Deprecated => "將版本標記為過時",
-        SkillLifecycleStatus.Revoked => "撤銷版本",
-        SkillLifecycleStatus.Archived => "歸檔版本",
-        _ => "變更預設版本"
+        SkillLifecycleStatus.Deprecated => T("將版本標記為過時", "Deprecate version"),
+        SkillLifecycleStatus.Revoked => T("撤銷版本", "Revoke version"),
+        SkillLifecycleStatus.Archived => T("歸檔版本", "Archive version"),
+        _ => T("變更預設版本", "Change default version")
     };
 
     private string ConfirmLabel => Snapshot.TargetStatus switch
     {
-        SkillLifecycleStatus.Deprecated => "確認標記為過時",
-        SkillLifecycleStatus.Revoked => "確認撤銷",
-        SkillLifecycleStatus.Archived => "確認歸檔",
-        _ => "確認設為預設版本"
+        SkillLifecycleStatus.Deprecated => T("確認標記為過時", "Confirm deprecation"),
+        SkillLifecycleStatus.Revoked => T("確認撤銷", "Confirm revocation"),
+        SkillLifecycleStatus.Archived => T("確認歸檔", "Confirm archival"),
+        _ => T("確認設為預設版本", "Confirm as default")
     };
 
     protected override async Task OnInitializedAsync()
@@ -130,7 +132,7 @@
         }
         catch (UnauthorizedAccessException)
         {
-            if (!_disposed && IsCurrentSelection()) _status = "目前帳號無法變更此 Skill 版本。";
+            if (!_disposed && IsCurrentSelection()) _status = T("目前帳號無法變更此 Skill 版本。", "Your account cannot change this skill version.");
         }
     }
 
@@ -155,7 +157,7 @@
             var reason = _reason.Trim();
             if (Snapshot.TargetStatus.HasValue && reason.Length is < 1 or > 500)
             {
-                _status = "請輸入有效的變更理由（最多 500 字）。";
+                _status = T("請輸入有效的變更理由（最多 500 字）。", "Enter a reason for the change (up to 500 characters).");
                 return;
             }
             _pending = CreateChange(reason);
@@ -163,7 +165,7 @@
 
         using var active = new CancellationTokenSource();
         _activeRequest = active;
-        _status = submit ? "正在提交版本變更。" : "正在核對目前版本狀態。";
+        _status = submit ? T("正在提交版本變更。", "Submitting the version change.") : T("正在核對目前版本狀態。", "Verifying the current version status.");
         try
         {
             await account.EnsureCurrentAsync(Authentication);
@@ -174,7 +176,7 @@
             }
             if (!IsCurrent(active) || _finished || _postOutcome == PostOutcome.None) return;
 
-            _status = "正在核對目前版本狀態。";
+            _status = T("正在核對目前版本狀態。", "Verifying the current version status.");
             await account.EnsureCurrentAsync(Authentication);
             if (!IsCurrent(active)) return;
             var skill = await ApiClient.GetBoundSkillAsync(Snapshot.SkillId, account, active.Token);
@@ -212,7 +214,7 @@
             }
             else if (_postOutcome is PostOutcome.Conflict or PostOutcome.Accepted || snapshotChanged)
             {
-                _status = $"正式讀回顯示版本 {observedVersion.Version} 目前為 {observedVersion.Status}。請核對目前狀態後重新準備操作。";
+                _status = T($"正式讀回顯示版本 {observedVersion.Version} 目前為 {observedVersion.Status}。請核對目前狀態後重新準備操作。", $"The current status of version {observedVersion.Version} is {observedVersion.Status}. Verify it before preparing the operation again.");
                 _finished = true;
             }
             else
@@ -292,7 +294,7 @@
                 _postOutcome = PostOutcome.Conflict;
                 return;
             }
-            _status = "變更資料未通過檢查。請核對目前版本及輸入後再試。";
+            _status = T("變更資料未通過檢查。請核對目前版本及輸入後再試。", "The change failed validation. Check the current version and input and try again.");
             _postOutcome = PostOutcome.None;
             _pending = null;
         }
@@ -331,13 +333,13 @@
 
     private string ConfirmedStatus(bool verifiedReceipt)
     {
-        var prefix = verifiedReceipt ? "已確認" : "正式讀回顯示";
+        var prefix = verifiedReceipt ? T("已確認", "Verified receipt") : T("正式讀回顯示", "Verified current state");
         return Snapshot.TargetStatus switch
         {
-            SkillLifecycleStatus.Deprecated => $"{prefix}版本 {Snapshot.Version.Version} 已標記為過時。",
-            SkillLifecycleStatus.Revoked => $"{prefix}版本 {Snapshot.Version.Version} 已撤銷。",
-            SkillLifecycleStatus.Archived => $"{prefix}版本 {Snapshot.Version.Version} 已歸檔。",
-            _ => $"{prefix}版本 {Snapshot.Version.Version} 為預設版本。"
+            SkillLifecycleStatus.Deprecated => T($"{prefix}版本 {Snapshot.Version.Version} 已標記為過時。", $"{prefix}: version {Snapshot.Version.Version} is deprecated."),
+            SkillLifecycleStatus.Revoked => T($"{prefix}版本 {Snapshot.Version.Version} 已撤銷。", $"{prefix}: version {Snapshot.Version.Version} is revoked."),
+            SkillLifecycleStatus.Archived => T($"{prefix}版本 {Snapshot.Version.Version} 已歸檔。", $"{prefix}: version {Snapshot.Version.Version} is archived."),
+            _ => T($"{prefix}版本 {Snapshot.Version.Version} 為預設版本。", $"{prefix}: version {Snapshot.Version.Version} is the default.")
         };
     }
 
@@ -345,14 +347,14 @@
     {
         _status = _postOutcome switch
         {
-            PostOutcome.Accepted => "已收到變更回執，尚未核對目前版本。請重新核對狀態。",
-            PostOutcome.Conflict => "版本或預設設定已變更。請重新核對狀態。",
-            _ => "尚未確認結果。可重新核對狀態或重試同一筆變更。"
+            PostOutcome.Accepted => T("已收到變更回執，尚未核對目前版本。請重新核對狀態。", "The change receipt was received. Verify the current version again to confirm its status."),
+            PostOutcome.Conflict => T("版本或預設設定已變更。請重新核對狀態。", "The version or default changed. Verify the status again."),
+            _ => T("尚未確認結果。可重新核對狀態或重試同一筆變更。", "The outcome is unconfirmed. Check the status again or retry the same change.")
         };
     }
 
     public static string DefaultLabel(SkillSummaryResult skill)
-        => skill.DefaultVersionId is not { } id ? "未設定" : skill.Versions.FirstOrDefault(version => version.Id == id)?.Version ?? id.ToString("D");
+        => skill.DefaultVersionId is not { } id ? T("未設定", "Not set") : skill.Versions.FirstOrDefault(version => version.Id == id)?.Version ?? id.ToString("D");
 
     private bool IsCurrent(CancellationTokenSource active)
         => !_disposed && !active.IsCancellationRequested && ReferenceEquals(_activeRequest, active) && IsCurrentSelection();
@@ -373,7 +375,7 @@
         _observed = null;
         _reason = string.Empty;
         _finished = true;
-        _status = "目前帳號無法變更此 Skill 版本。";
+        _status = T("目前帳號無法變更此 Skill 版本。", "Your account cannot change this skill version.");
     }
 
     public void Dispose()

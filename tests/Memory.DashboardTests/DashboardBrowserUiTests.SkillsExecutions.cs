@@ -35,11 +35,11 @@ public sealed partial class DashboardBrowserUiTests
 
         var registry = page.Locator("section.panel").Filter(new()
         {
-            Has = page.GetByText("Registry / versions / bindings", new() { Exact = true })
+            Has = page.GetByText("登錄簿、版本與綁定", new() { Exact = true })
         });
         var firstRow = registry.Locator("article.stack-item").Filter(new() { HasText = firstSkill });
         await firstRow.ClickAsync();
-        await Expect(registry.GetByText($"{firstSkill} details", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(registry.GetByText($"{firstSkill} 明細", new() { Exact = true })).ToBeVisibleAsync();
 
         if (selectionChange == "refresh")
         {
@@ -60,7 +60,7 @@ public sealed partial class DashboardBrowserUiTests
         // Preview releases the fixture's blocked first read and renders after its continuation.
         var import = page.Locator("#skill-import-panel");
         await FillSkillImportFixtureAsync(import);
-        await import.GetByRole(AriaRole.Button, new() { Name = "Preview", Exact = true }).PressAsync("Enter");
+        await import.GetByRole(AriaRole.Button, new() { Name = "預覽", Exact = true }).PressAsync("Enter");
         await Expect(import.GetByRole(AriaRole.Status)).ToContainTextAsync("預覽已完成");
         await Expect(details).ToContainTextAsync(expectedRevision);
         await Expect(details).Not.ToContainTextAsync("stale-alpha-revision");
@@ -203,21 +203,21 @@ public sealed partial class DashboardBrowserUiTests
 
         var skillAudit = page.Locator("section.panel").Filter(new()
         {
-            Has = page.GetByText("Execution resolution audit", new() { Exact = true })
+            Has = page.GetByText("執行選用稽核", new() { Exact = true })
         }).Locator("article.stack-item").Filter(new() { HasText = executionId });
         await Expect(skillAudit).ToContainTextAsync(skillName);
         await Expect(skillAudit).ToContainTextAsync("1.2.3");
-        await Expect(skillAudit).ToContainTextAsync("Pinned");
+        await Expect(skillAudit).ToContainTextAsync("已固定");
         await Expect(skillAudit).ToContainTextAsync(new string('a', 12));
 
         var registry = page.Locator("section.panel").Filter(new()
         {
-            Has = page.GetByText("Registry / versions / bindings", new() { Exact = true })
+            Has = page.GetByText("登錄簿、版本與綁定", new() { Exact = true })
         });
         await registry.Locator("article.stack-item").Filter(new() { HasText = skillName }).ClickAsync();
         var version = registry.GetByRole(AriaRole.Row).Filter(new() { HasText = "1.2.3" });
         await Expect(version).ToContainTextAsync("Published");
-        await Expect(version).ToContainTextAsync("Default");
+        await Expect(version).ToContainTextAsync("預設版本");
         await Expect(version).ToContainTextAsync(new string('a', 12));
     }
 }

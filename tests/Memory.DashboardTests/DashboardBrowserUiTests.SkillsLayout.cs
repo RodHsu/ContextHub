@@ -18,14 +18,14 @@ public sealed partial class DashboardBrowserUiTests
 
         var registry = page.Locator("section.panel").Filter(new()
         {
-            Has = page.GetByText("Registry / versions / bindings", new() { Exact = true })
+            Has = page.GetByText("登錄簿、版本與綁定", new() { Exact = true })
         });
         var import = page.Locator("section.panel").Filter(new()
         {
-            Has = page.GetByText("Portable import", new() { Exact = true })
+            Has = page.GetByText("可攜式技能匯入", new() { Exact = true })
         });
         await registry.Locator("article.stack-item").Filter(new() { HasText = skill }).ClickAsync();
-        await Expect(registry.GetByText($"{skill} details", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(registry.GetByText($"{skill} 明細", new() { Exact = true })).ToBeVisibleAsync();
 
         var importBounds = await import.BoundingBoxAsync();
         var registryBounds = await registry.BoundingBoxAsync();
@@ -33,6 +33,6 @@ public sealed partial class DashboardBrowserUiTests
         Assert.NotNull(registryBounds);
         Assert.True(importBounds.Y + importBounds.Height <= registryBounds.Y + 1, "The expanded registry overlaps Portable import.");
 
-        await import.GetByRole(AriaRole.Button, new() { Name = "Preview", Exact = true }).ClickAsync(new() { Trial = true });
+        await import.GetByRole(AriaRole.Button, new() { Name = "預覽", Exact = true }).ClickAsync(new() { Trial = true });
     }
 }

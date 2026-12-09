@@ -16,9 +16,13 @@ public sealed partial class DashboardBrowserUiTests
         await LoginAndOpenAsync(page, "/skills?skillImportFixture=true");
         var panel = page.Locator("#skill-import-panel");
         await FillSkillImportFixtureAsync(panel);
-        var preview = panel.GetByRole(AriaRole.Button, new() { Name = "Preview", Exact = true });
+        var preview = panel.GetByRole(AriaRole.Button, new() { Name = "預覽", Exact = true });
         var confirm = panel.GetByRole(AriaRole.Button, new() { Name = "建立 Draft", Exact = true });
         var details = panel.Locator("#skill-import-preview");
+
+        await panel.Locator("textarea[name=SkillMarkdown]").EvaluateAsync("element => element.scrollIntoView({ block: 'center' })");
+        await Expect(page.Locator(".topbar form button")).ToBeInViewportAsync(new() { Ratio = 1 });
+        Assert.Equal(0, await page.EvaluateAsync<int>("window.scrollY"));
 
         await preview.PressAsync("Enter");
         await Expect(confirm).ToBeEnabledAsync();
@@ -66,7 +70,7 @@ public sealed partial class DashboardBrowserUiTests
         if (openReviewBeforeImport)
             await OpenPublicationReviewAsync();
         await FillSkillImportFixtureAsync(import);
-        await import.GetByRole(AriaRole.Button, new() { Name = "Preview", Exact = true }).PressAsync("Enter");
+        await import.GetByRole(AriaRole.Button, new() { Name = "預覽", Exact = true }).PressAsync("Enter");
         await Expect(import.GetByRole(AriaRole.Status)).ToContainTextAsync("預覽已完成");
         await import.GetByRole(AriaRole.Button, new() { Name = "建立 Draft", Exact = true }).ClickAsync();
         await Expect(import.GetByRole(AriaRole.Status)).ToContainTextAsync("尚未確認匯入結果");
@@ -78,7 +82,7 @@ public sealed partial class DashboardBrowserUiTests
             await existing.ClickAsync();
         if (!openReviewBeforeImport)
             await OpenPublicationReviewAsync();
-        await page.GetByRole(AriaRole.Button, new() { Name = "Export", Exact = true }).ClickAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "匯出", Exact = true }).ClickAsync();
 
         await Expect(draft).ToBeVisibleAsync();
         if (openReviewBeforeImport)

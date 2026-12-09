@@ -33,13 +33,13 @@ public sealed class SkillVersionComparisonTests
         }, authentication: legacy ? new NamedLegacyOwnerAuthentication() : null);
         await fixture.OpenAsync(skill.Name);
 
-        fixture.Renderer.Elements().Where(element => element.Tag == "button" && element.Text.Trim() == "Diff previous")
+        fixture.Renderer.Elements().Where(element => element.Tag == "button" && element.Text.Trim() == "與前一版比較")
             .Select(element => (string?)element.Attribute("aria-label"))
-            .Should().Equal("Diff previous: 1.3.0 → 1.4.0", "Diff previous: 1.0.0 → 1.3.0");
+            .Should().Equal("與前一版比較：1.3.0 → 1.4.0", "與前一版比較：1.0.0 → 1.3.0");
         await fixture.CompareAsync("1.0.0", "1.3.0");
         calls.Should().Equal((skill.Id, skill.Versions[2].Id, skill.Versions[1].Id));
         fixture.DiffAccounts.Should().Equal(legacy ? null : fixture.Authentication.Account);
-        fixture.HasText("Version diff 1.0.0 → 1.3.0").Should().BeTrue();
+        fixture.HasText("版本差異 1.0.0 → 1.3.0").Should().BeTrue();
         fixture.HasText("expected-new-file.md").Should().BeTrue();
     }
 
@@ -692,7 +692,7 @@ public sealed class SkillVersionComparisonTests
         {
             (await started.Task.WaitAsync(TimeSpan.FromSeconds(5))).Should().Be(original);
             await fixture.Renderer.FlushAsync();
-            fixture.HasText("Imported private skill details").Should().BeTrue();
+            fixture.HasText("Imported private skill 明細").Should().BeTrue();
             accounts.Should().Equal(original, original);
 
             await fixture.Renderer.Dispatcher.InvokeAsync(() => fixture.Authentication.ChangeAccount());
@@ -843,10 +843,10 @@ public sealed class SkillVersionComparisonTests
             });
 
         public Task CompareAsync(string previous, string current)
-            => ClickAsync(element => (string?)element.Attribute("aria-label") == $"Diff previous: {previous} → {current}");
+            => ClickAsync(element => (string?)element.Attribute("aria-label") == $"與前一版比較：{previous} → {current}");
 
         public Task ExportAsync(int position)
-            => Renderer.DispatchAsync(Renderer.Elements().Where(element => element.Tag == "button" && element.Text.Trim() == "Export").ElementAt(position),
+            => Renderer.DispatchAsync(Renderer.Elements().Where(element => element.Tag == "button" && element.Text.Trim() == "匯出").ElementAt(position),
                 "onclick", new MouseEventArgs());
 
         public bool HasText(string value)

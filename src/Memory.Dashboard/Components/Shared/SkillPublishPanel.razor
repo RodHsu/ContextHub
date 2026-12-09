@@ -4,53 +4,57 @@
 @inject AuthenticationStateProvider Authentication
 
 <section id="skill-publish-panel" class="panel" aria-labelledby="skill-publish-title">
-    <h2 id="skill-publish-title" class="panel-title">發布 @SkillName</h2>
-    <p>版本 @Version.Version</p>
-    <div class="code-block">內容雜湊 @Version.ContentHash</div>
+    <h2 id="skill-publish-title" class="panel-title">@T($"發布 {SkillName}", $"Publish {SkillName}")</h2>
+    <p>@T("版本", "Version") @Version.Version</p>
+    <div class="code-block">@T("內容雜湊", "Content hash") @Version.ContentHash</div>
     @{
         var action = _busy || _accountChanged || _confirmed ? null : new PublicationAction(_formGeneration, _pending,
             _acceptedPublication, new(_useKnownApproval, _reference, _reason, _canary, _selfTestWaiverGranted));
     }
     <form method="post" aria-labelledby="skill-publish-title" @onsubmit="() => PublishAsync(action)" @onsubmit:preventDefault="true">
-        <fieldset disabled="@(_busy || _pending is not null || _acceptedPublication is not null || _accountChanged)">
-            <legend>發布核准</legend>
-            <input id="skill-publish-approved" name="approved" type="checkbox" @bind="_useKnownApproval" @bind:after="ClearWaiverWhenApprovalDisabled"
-                   disabled="@_approvalRequired" aria-controls="skill-publish-evidence" />
-            <label for="skill-publish-approved">使用既有核准證據</label>
+        <fieldset class="skill-publish-approval" disabled="@(_busy || _pending is not null || _acceptedPublication is not null || _accountChanged)">
+            <legend>@T("發布核准", "Publication approval")</legend>
+            <label class="toggle-field" for="skill-publish-approved">
+                <input id="skill-publish-approved" name="approved" type="checkbox" @bind="_useKnownApproval" @bind:after="ClearWaiverWhenApprovalDisabled"
+                       disabled="@_approvalRequired" aria-controls="skill-publish-evidence" />
+                <span>@T("使用既有核准證據", "Use existing approval evidence")</span>
+            </label>
             @if (_useKnownApproval)
             {
                 <div id="skill-publish-evidence" class="form-grid">
-                    <label for="skill-publish-reference">核准參照
+                    <label for="skill-publish-reference">@T("核准參照", "Approval reference")
                         <input id="skill-publish-reference" name="approvalReference" required maxlength="300" autocomplete="off"
                                spellcheck="false" @bind="_reference" @bind:event="oninput" @bind:after="EvidenceChanged" />
                     </label>
-                    <label for="skill-publish-reason">核准理由
+                    <label for="skill-publish-reason">@T("核准理由", "Approval reason")
                         <textarea id="skill-publish-reason" name="approvalReason" required maxlength="500" rows="2"
                                   @bind="_reason" @bind:event="oninput" @bind:after="EvidenceChanged"></textarea>
                     </label>
-                    <label for="skill-publish-canary">Canary 參照（選填）
+                    <label for="skill-publish-canary">@T("Canary 參照（選填）", "Canary reference (optional)")
                         <input id="skill-publish-canary" name="canaryReference" maxlength="300" autocomplete="off"
                                spellcheck="false" @bind="_canary" @bind:event="oninput" @bind:after="EvidenceChanged" />
                     </label>
                 </div>
-                <div>
+                <label class="toggle-field" for="skill-publish-self-test-waiver">
                     <input id="skill-publish-self-test-waiver" name="selfTestWaiverGranted" type="checkbox"
                            @bind="_selfTestWaiverGranted" @bind:after="EvidenceChanged" />
-                    <label for="skill-publish-self-test-waiver">核准沙箱自我測試豁免</label>
-                </div>
+                    <span>@T("核准沙箱自我測試豁免", "Approve sandbox self-test waiver")</span>
+                </label>
             }
         </fieldset>
         <div class="detail-actions">
             <button type="submit" class="primary-button" disabled="@(_busy || _accountChanged || _confirmed)">
-                @(_acceptedPublication is not null ? "重新核對發布版本" : _pending is null ? "發布版本" : "重試發布")
+                @(_acceptedPublication is not null ? T("重新核對發布版本", "Verify published version again") : _pending is null ? T("發布版本", "Publish version") : T("重試發布", "Retry publication"))
             </button>
-            <button type="button" class="ghost-button" @onclick="OnClose">取消</button>
+            <button type="button" class="ghost-button" @onclick="OnClose">@T("取消", "Cancel")</button>
         </div>
     </form>
     <p role="status">@_status</p>
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public string SkillName { get; set; } = string.Empty;
     [Parameter, EditorRequired] public SkillVersionSummaryResult Version { get; set; } = default!;
     [Parameter, EditorRequired] public Func<bool> IsCurrentSource { get; set; } = default!;
@@ -69,7 +73,7 @@
 
     private readonly record struct ApprovalInput(bool UseKnownApproval, string Reference, string Reason, string Canary, bool Waiver);
 
-    private const string PendingReadbackStatus = "已收到發布回執，尚未核對發布版本。請重新核對狀態。";
+    private static string PendingReadbackStatus => T("已收到發布回執，尚未核對發布版本。請重新核對狀態。", "Publication receipt received. Verify the published version to confirm its status.");
     private readonly CancellationTokenSource _lifetime = new();
     private SkillPublishRequest? _pending;
     private SkillVersionSummaryResult? _acceptedPublication;
@@ -121,7 +125,7 @@
                 var canary = action.Approval.Canary.Trim();
                 if (reference.Length is 0 or > 300 || reason.Length is 0 or > 500 || canary.Length > 300)
                 {
-                    _status = "請填寫核准參照與理由，並確認欄位長度。";
+                    _status = T("請填寫核准參照與理由，並確認欄位長度。", "Enter an approval reference and reason, and check the field lengths.");
                     return;
                 }
                 evidence = new(reference, reason, action.Approval.Waiver, CanaryReference: canary.Length == 0 ? null : canary);
@@ -131,7 +135,7 @@
 
         _formGeneration++;
         _busy = true;
-        _status = "正在確認發布結果…";
+        _status = T("正在確認發布結果…", "Verifying publication outcome…");
         try
         {
             var account = await DashboardExportAccount.RequireAsync(Authentication);
@@ -162,27 +166,27 @@
             if (!IsCurrent(token)) return;
             _pending = null;
             ClearEvidence();
-            _status = "目前帳號無法發布此版本。";
+            _status = T("目前帳號無法發布此版本。", "Your account cannot publish this version.");
         }
         catch (SkillPublishApiException failure) when (failure.Code == SkillPublishApprovalRequiredException.Code)
         {
             if (!IsCurrent(token)) return;
             _pending = null;
             _approvalRequired = _useKnownApproval = true;
-            _status = "此版本需要核准證據。";
+            _status = T("此版本需要核准證據。", "This version requires approval evidence.");
         }
         catch (HttpRequestException failure) when (failure.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound)
         {
             if (!IsCurrent(token)) return;
             _pending = null;
             _status = failure.StatusCode == HttpStatusCode.BadRequest
-                ? "發布資料未通過檢查，請核對核准證據。"
-                : "目前無法取得此版本，請重新整理。";
+                ? T("發布資料未通過檢查，請核對核准證據。", "Publication validation failed. Check the approval evidence.")
+                : T("目前無法取得此版本，請重新整理。", "This version is unavailable. Refresh and try again.");
         }
         catch (Exception)
         {
             if (IsCurrent(token))
-                _status = _acceptedPublication is null ? "尚未確認發布結果，可重試同一筆請求。" : PendingReadbackStatus;
+                _status = _acceptedPublication is null ? T("尚未確認發布結果，可重試同一筆請求。", "The publication outcome is unconfirmed. You can retry the same request.") : PendingReadbackStatus;
         }
         finally { _busy = false; }
 
@@ -193,7 +197,7 @@
     private async Task ReadPublicationAsync(DashboardExportAccount account, SkillVersionSummaryResult accepted, CancellationToken token)
     {
         _busy = true;
-        _status = "正在核對發布版本…";
+        _status = T("正在核對發布版本…", "Verifying published version…");
         try
         {
             await account.EnsureCurrentAsync(Authentication);
@@ -213,7 +217,7 @@
             var waiverVerified = approvalVerified && accepted.PublishEvidence!.SelfTestWaiverGranted &&
                 observed.PublishEvidence!.SelfTestWaiverGranted;
             _confirmed = true;
-            _status = $"已確認發布版本 {observed.Version}。";
+            _status = T($"已確認發布版本 {observed.Version}。", $"Verified publication of {observed.Version}.");
             await OnPublished.InvokeAsync(new(account, skill, observed, approvalVerified, waiverVerified));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -267,7 +271,7 @@
         _account = null;
         _accountChanged = true;
         ClearEvidence();
-        _status = "目前帳號無法發布此版本。";
+        _status = T("目前帳號無法發布此版本。", "Your account cannot publish this version.");
     }
 
     private void ClearWaiverWhenApprovalDisabled()

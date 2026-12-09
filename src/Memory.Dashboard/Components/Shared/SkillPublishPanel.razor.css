@@ -1,0 +1,19 @@
+.skill-publish-approval {
+    min-inline-size: 0;
+}
+
+.skill-publish-approval .toggle-field > input {
+    flex-shrink: 0;
+    margin: 0;
+}
+
+.skill-publish-approval .toggle-field > span {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+    #skill-publish-evidence {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
