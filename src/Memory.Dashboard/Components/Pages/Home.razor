@@ -3,30 +3,31 @@
 @inject IContextHubApiClient ApiClient
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 
-<PageTitle>ContextHub | 工作總覽</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="工作總覽"
-              Subtitle="掌握平台狀態、營運風險與待處理事項，快速進入工作流程。"
-              Breadcrumb="ContextHub / 總覽"
+<PageViewport Title="@PageHeading"
+              Language="@DashboardLanguage.Current"
+              Subtitle="@T("掌握平台狀態、營運風險與待處理事項，快速進入工作流程。", "Review platform health, operational risks, and pending work.")"
+              Breadcrumb="@T("ContextHub / 總覽", "ContextHub / Overview")"
               BodyClass="page-viewport-body overview-page-body">
     <Actions>
         <div class="page-actions-primary operations-desk-home-actions">
             @if (_overview is null)
             {
-                <button class="ghost-button" @onclick="LoadAsync" disabled="@_loading">刷新</button>
+                <button class="ghost-button" @onclick="LoadAsync" disabled="@_loading">@T("刷新", "Refresh")</button>
             }
-            <a class="primary-button button-link" href="/project-work-items">檢視待辦 <span class="desk-icon desk-icon-arrow" aria-hidden="true"></span></a>
+            <a class="primary-button button-link" href="/project-work-items">@T("檢視待辦", "View work items") <span class="desk-icon desk-icon-arrow" aria-hidden="true"></span></a>
         </div>
     </Actions>
     <ChildContent>
         @if (_overview is null && _loading)
         {
-            <DashboardAsyncState State="loading" Title="載入總覽" Message="正在整理最新健康、風險與背景工作。" />
+            <DashboardAsyncState State="loading" Title="@T("載入總覽", "Loading overview")" Message="@T("正在整理最新健康、風險與背景工作。", "Reading recent health, risks, and background jobs.")" />
         }
         else if (_overview is null)
         {
-            <DashboardAsyncState State="error" Title="總覽目前不可用" Message="@(_loadError ?? "目前無法取得總覽資料。")">
-                <Action><button class="ghost-button" @onclick="LoadAsync">重試</button></Action>
+            <DashboardAsyncState State="error" Title="@T("總覽目前不可用", "Overview unavailable")" Message="@(_loadError ?? T("目前無法取得總覽資料。", "The overview is currently unavailable."))">
+                <Action><button class="ghost-button" @onclick="LoadAsync">@T("重試", "Retry")</button></Action>
             </DashboardAsyncState>
         }
         else
@@ -35,29 +36,29 @@
             var healthKnown = _overview.Services.Count > 0;
             @if (!string.IsNullOrWhiteSpace(_loadError))
             {
-                <DashboardAsyncState State="degraded" Title="顯示上次成功資料" Message="@_loadError" />
+                <DashboardAsyncState State="degraded" Title="@T("顯示上次成功資料", "Showing last available data")" Message="@_loadError" />
             }
 
-            <section class="operations-desk-summary overview-signal-strip" aria-label="平台健康與摘要">
+            <section class="operations-desk-summary overview-signal-strip" aria-label="@T("平台健康與摘要", "Platform health and summary")">
                 <div class="operations-desk-health overview-health-panel">
                     <a href="/operations" class="operations-desk-health-link">
                         <span class="operations-desk-health-dot @(!healthKnown ? "unknown" : attentionServices.Count == 0 ? "healthy" : "attention")" aria-hidden="true"></span>
-                        <strong>@(!healthKnown ? "健康狀態未知" : attentionServices.Count == 0 ? "平台正常" : "平台需注意")</strong>
+                        <strong>@(!healthKnown ? T("健康狀態未知", "Health unknown") : attentionServices.Count == 0 ? T("平台正常", "Platform healthy") : T("平台需注意", "Platform needs attention"))</strong>
                     </a>
-                    <span class="operations-desk-health-description">@(!healthKnown ? "尚無服務健康資料" : attentionServices.Count == 0 ? $"{_overview.Services.Count} 項服務運作正常" : $"優先檢視 {attentionServices.Count} 項異常服務")</span>
+                    <span class="operations-desk-health-description">@(!healthKnown ? T("尚無服務健康資料", "Service health data is unavailable") : attentionServices.Count == 0 ? HealthyServicesText(_overview.Services.Count) : AttentionServicesText(attentionServices.Count))</span>
                 </div>
-                <div class="operations-desk-metrics" aria-label="摘要指標">
+                <div class="operations-desk-metrics" aria-label="@T("摘要指標", "Summary metrics")">
                     @foreach (var metric in _overview.Metrics.Take(3))
                     {
-                        <div class="operations-desk-metric" title="@metric.Definition">
-                            <span title="@metric.Label">@MetricLabel(metric.Label)</span>
+                        <div class="operations-desk-metric" title="@MetricDefinition(metric)">
+                            <span title="@MetricFullLabel(metric)">@MetricLabel(metric)</span>
                             <strong>@DashboardFormatting.Integer(metric.Value)</strong>
                             <small>@MetricUnitText(metric.Unit)</small>
                         </div>
                     }
                     @if (_overview.Metrics.Count == 0)
                     {
-                        <span class="operations-desk-muted">目前沒有摘要指標。</span>
+                        <span class="operations-desk-muted">@T("目前沒有摘要指標。", "No summary metrics are available.")</span>
                     }
                 </div>
                 <div class="operations-desk-freshness">
@@ -66,25 +67,25 @@
                                    IsRefreshing="_loading"
                                    PollingIntervalSeconds="@PollingIntervalSeconds"
                                    WarningText="@_overview.SnapshotStatus?.Warning" />
-                    <button type="button" class="ghost-button operations-desk-refresh" aria-label="刷新" title="刷新" @onclick="LoadAsync" disabled="@_loading">
+                    <button type="button" class="ghost-button operations-desk-refresh" aria-label="@T("刷新", "Refresh")" title="@T("刷新", "Refresh")" @onclick="LoadAsync" disabled="@_loading">
                         <NavigationIcon Mark="R" />
                     </button>
                 </div>
             </section>
 
-            <section class="operations-desk-workspace" aria-label="營運風險與工作入口">
+            <section class="operations-desk-workspace" aria-label="@T("營運風險與工作入口", "Operational risks and work shortcuts")">
                 <article class="panel overview-risk-panel operations-desk-risk-panel">
                     <header class="operations-desk-section-heading">
                         <div>
-                            <h2 id="overview-risk-heading">風險與異常</h2>
-                            <p>優先顯示最近三筆錯誤與異常，展開訊息追查原因。</p>
+                            <h2 id="overview-risk-heading">@T("風險與異常", "Risks and errors")</h2>
+                            <p>@T("優先顯示最近三筆錯誤與異常，展開訊息追查原因。", "Shows the three most recent errors and anomalies. Expand a message for details.")</p>
                         </div>
-                        <span class="operations-desk-count" aria-label="最近異常數量">@DashboardFormatting.Integer(_overview.RecentErrors.Count)</span>
+                        <span class="operations-desk-count" aria-label="@T("最近異常數量", "Recent error count")">@DashboardFormatting.Integer(_overview.RecentErrors.Count)</span>
                     </header>
 
                     @if (attentionServices.Count > 0)
                     {
-                        <div class="operations-desk-service-alerts" aria-label="需要注意的服務">
+                        <div class="operations-desk-service-alerts" aria-label="@T("需要注意的服務", "Services needing attention")">
                             @foreach (var service in attentionServices)
                             {
                                 <div class="operations-desk-service-alert">
@@ -97,13 +98,13 @@
 
                     @if (_overview.RecentErrors.Count == 0)
                     {
-                        <p class="operations-desk-empty">目前沒有待檢視異常。</p>
+                        <p class="operations-desk-empty">@T("目前沒有待檢視異常。", "No errors to review.")</p>
                     }
                     else
                     {
                         <div class="operations-desk-risk-table-frame" role="region" aria-labelledby="overview-risk-heading" tabindex="0">
                             <table class="operations-desk-risk-table">
-                                <thead><tr><th scope="col">項目</th><th scope="col">等級</th><th scope="col">發生時間</th></tr></thead>
+                                <thead><tr><th scope="col">@T("項目", "Item")</th><th scope="col">@T("等級", "Level")</th><th scope="col">@T("發生時間", "Time")</th></tr></thead>
                                 <tbody>
                                     @foreach (var error in _overview.RecentErrors.Take(3))
                                     {
@@ -111,12 +112,12 @@
                                             <td>
                                                 <strong class="operations-desk-risk-service">@error.ServiceName</strong>
                                                 <details class="operations-desk-risk-details">
-                                                    <summary><span class="operations-desk-risk-excerpt">@error.Message</span><span class="operations-desk-message-toggle">完整訊息</span></summary>
+                                                    <summary><span class="operations-desk-risk-excerpt">@error.Message</span><span class="operations-desk-message-toggle">@T("完整訊息", "Full message")</span></summary>
                                                     <p class="operations-desk-risk-message selectable-text">@error.Message</p>
                                                 </details>
                                             </td>
-                                            <td><span class="operations-desk-mobile-label" aria-hidden="true">等級</span><span class="status-badge @StatusClass(error.Level)">@error.Level</span></td>
-                                            <td class="operations-desk-risk-time"><span class="operations-desk-mobile-label" aria-hidden="true">發生時間</span><ClientLocalTime Value="error.CreatedAt" /></td>
+                                            <td><span class="operations-desk-mobile-label" aria-hidden="true">@T("等級", "Level")</span><span class="status-badge @StatusClass(error.Level)">@DashboardText.LogLevel(error.Level)</span></td>
+                                            <td class="operations-desk-risk-time"><span class="operations-desk-mobile-label" aria-hidden="true">@T("發生時間", "Time")</span><ClientLocalTime Value="error.CreatedAt" /></td>
                                         </tr>
                                     }
                                 </tbody>
@@ -124,33 +125,33 @@
                         </div>
                     }
 
-                    <footer class="operations-desk-related-links" aria-label="相關診斷工具">
-                        <span>相關工具</span><a href="/operations">營運中心 <span class="desk-icon desk-icon-external" aria-hidden="true"></span></a><a href="/monitoring">狀態監控 <span class="desk-icon desk-icon-activity" aria-hidden="true"></span></a><a href="/logs">日誌與診斷 <span class="desk-icon desk-icon-external" aria-hidden="true"></span></a>
+                    <footer class="operations-desk-related-links" aria-label="@T("相關診斷工具", "Related diagnostics")">
+                        <span>@T("相關工具", "Related tools")</span><a href="/operations">@T("營運中心", "Operations center") <span class="desk-icon desk-icon-external" aria-hidden="true"></span></a><a href="/monitoring">@T("狀態監控", "Live monitoring") <span class="desk-icon desk-icon-activity" aria-hidden="true"></span></a><a href="/logs">@T("日誌與診斷", "Logs and diagnostics") <span class="desk-icon desk-icon-external" aria-hidden="true"></span></a>
                     </footer>
                 </article>
 
-                <aside class="panel operations-desk-secondary" aria-label="工作入口、審核與背景工作">
+                <aside class="panel operations-desk-secondary" aria-label="@T("工作入口、審核與背景工作", "Work shortcuts, reviews, and background jobs")">
                     <section class="operations-desk-entry-section">
-                        <header class="operations-desk-section-heading"><div><h2>工作入口</h2><p>依常見任務快速進入工作流程。</p></div></header>
-                        <nav class="operations-desk-entry-list" aria-label="常用工作入口">
-                            <a class="operations-desk-entry" href="/project-information"><span class="desk-icon desk-icon-folder" aria-hidden="true"></span><span class="operations-desk-entry-copy"><strong>專案工作區</strong><small>查看專案背景、結構與協作範圍</small></span><span class="desk-icon desk-icon-chevron operations-desk-entry-arrow" aria-hidden="true"></span></a>
-                            <a class="operations-desk-entry" href="/memories"><span class="desk-icon desk-icon-search" aria-hidden="true"></span><span class="operations-desk-entry-copy"><strong>搜尋知識</strong><small>搜尋專案記憶、內容與版本紀錄</small></span><span class="desk-icon desk-icon-chevron operations-desk-entry-arrow" aria-hidden="true"></span></a>
+                        <header class="operations-desk-section-heading"><div><h2>@T("工作入口", "Work shortcuts")</h2><p>@T("依常見任務快速進入工作流程。", "Open frequently used workflows.")</p></div></header>
+                        <nav class="operations-desk-entry-list" aria-label="@T("常用工作入口", "Frequently used workflows")">
+                            <a class="operations-desk-entry" href="/project-information"><span class="desk-icon desk-icon-folder" aria-hidden="true"></span><span class="operations-desk-entry-copy"><strong>@T("專案工作區", "Project workspace")</strong><small>@T("查看專案背景、結構與協作範圍", "View project context, structure, and collaboration scope")</small></span><span class="desk-icon desk-icon-chevron operations-desk-entry-arrow" aria-hidden="true"></span></a>
+                            <a class="operations-desk-entry" href="/memories"><span class="desk-icon desk-icon-search" aria-hidden="true"></span><span class="operations-desk-entry-copy"><strong>@T("搜尋知識", "Search knowledge")</strong><small>@T("搜尋專案記憶、內容與版本紀錄", "Search project memories, content, and revision history")</small></span><span class="desk-icon desk-icon-chevron operations-desk-entry-arrow" aria-hidden="true"></span></a>
                             <details class="overview-decision-panel operations-desk-review-section">
-                                <summary class="operations-desk-entry"><NavigationIcon Mark="Z" /><span class="operations-desk-entry-copy"><strong>檢查與審核</strong><small>依事項類型開啟建議、寫入審核與治理結果</small></span><span class="desk-icon desk-icon-chevron operations-desk-entry-arrow" aria-hidden="true"></span></summary>
+                                <summary class="operations-desk-entry"><NavigationIcon Mark="Z" /><span class="operations-desk-entry-copy"><strong>@T("檢查與審核", "Checks and reviews")</strong><small>@T("依事項類型開啟建議、寫入審核與治理結果", "Open suggestions, write reviews, and governance results")</small></span><span class="desk-icon desk-icon-chevron operations-desk-entry-arrow" aria-hidden="true"></span></summary>
                                 <div class="operations-desk-review-links">
-                                    <a href="/inbox">治理建議<span class="desk-icon desk-icon-chevron" aria-hidden="true"></span></a>
-                                    <a href="/chatgpt-proposals">ChatGPT 寫入審核<span class="desk-icon desk-icon-chevron" aria-hidden="true"></span></a>
-                                    <a href="/governance">治理檢查<span class="desk-icon desk-icon-chevron" aria-hidden="true"></span></a>
+                                    <a href="/inbox">@T("治理建議", "Governance recommendations")<span class="desk-icon desk-icon-chevron" aria-hidden="true"></span></a>
+                                    <a href="/chatgpt-proposals">@T("ChatGPT 寫入審核", "ChatGPT write review")<span class="desk-icon desk-icon-chevron" aria-hidden="true"></span></a>
+                                    <a href="/governance">@T("治理檢查", "Governance checks")<span class="desk-icon desk-icon-chevron" aria-hidden="true"></span></a>
                                 </div>
                             </details>
                         </nav>
                     </section>
                     <section class="overview-work-panel operations-desk-jobs-section">
-                        <div class="operations-desk-jobs-heading"><h3>背景工作</h3><span class="operations-desk-count">@DashboardFormatting.Integer(_overview.ActiveJobs.Count)</span></div>
+                        <div class="operations-desk-jobs-heading"><h3>@T("背景工作", "Background jobs")</h3><span class="operations-desk-count">@DashboardFormatting.Integer(_overview.ActiveJobs.Count)</span></div>
                         <div class="overview-work-list operations-desk-job-list">
                             @if (_overview.ActiveJobs.Count == 0)
                             {
-                                <p class="operations-desk-empty">目前沒有等待中或執行中的背景工作。</p>
+                                <p class="operations-desk-empty">@T("目前沒有等待中或執行中的背景工作。", "No background jobs are waiting or running.")</p>
                             }
                             else
                             {
@@ -164,20 +165,23 @@
                                 }
                             }
                         </div>
-                        <a class="operations-desk-all-jobs" href="/jobs">檢視背景工作 <span class="desk-icon desk-icon-arrow" aria-hidden="true"></span></a>
+                        <a class="operations-desk-all-jobs" href="/jobs">@T("檢視背景工作", "View background jobs") <span class="desk-icon desk-icon-arrow" aria-hidden="true"></span></a>
                     </section>
                 </aside>
             </section>
 
             <footer class="overview-release-strip operations-desk-release">
-                <span>資料服務版本 <strong>@_overview.BuildVersion</strong></span>
-                <span>建置時間 <ClientLocalTime Value="_overview.BuildTimestampUtc" /></span>
+                <span>@T("資料服務版本", "Data service version") <strong>@_overview.BuildVersion</strong></span>
+                <span>@T("建置時間", "Build time") <ClientLocalTime Value="_overview.BuildTimestampUtc" /></span>
             </footer>
         }
     </ChildContent>
 </PageViewport>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    private static string PageHeading => T("工作總覽", "Workspace overview");
     private readonly CancellationTokenSource _cts = new();
     private Task? _pollingTask;
     private DashboardOverviewResult? _overview;
@@ -217,7 +221,7 @@
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError("總覽", ex, _overview is not null);
+            _loadError = DashboardUiErrorFormatter.BuildLoadError(T("總覽", "Overview"), ex, _overview is not null);
         }
         finally
         {
@@ -248,21 +252,41 @@
         }
     }
 
+    private static string HealthyServicesText(int count)
+        => T($"{count} 項服務運作正常", count == 1 ? "1 service is healthy" : $"{count} services are healthy");
+
+    private static string AttentionServicesText(int count)
+        => T($"優先檢視 {count} 項異常服務", count == 1 ? "1 service needs attention" : $"{count} services need attention");
+
     private static string MetricUnitText(string unit) => unit.ToLowerInvariant() switch
     {
-        "items" => "筆",
-        "jobs" => "項",
-        "logs" => "筆",
+        "items" => T("筆", "items"),
+        "rows" => T("列", "rows"),
+        "jobs" => T("項", "jobs"),
+        "logs" => T("筆", "entries"),
         _ => unit
     };
 
-    private static string MetricLabel(string label) => label switch
+    private static string MetricLabel(DashboardOverviewMetricResult metric) => metric.Key switch
     {
-        "全 Instance 記憶資料列" => "記憶",
-        "預設專案記憶" => "專案記憶",
-        "使用者偏好" => "偏好",
-        _ => label
+        "memoryItems" => T("記憶", "Memories"),
+        "defaultProjectMemoryItems" => T("專案記憶", "Project memories"),
+        "userPreferences" => T("偏好", "Preferences"),
+        _ => MetricFullLabel(metric)
     };
+
+    private static string MetricFullLabel(DashboardOverviewMetricResult metric) => metric.Key switch
+    {
+        "memoryItems" => T(metric.Label, "Instance memory rows"),
+        "defaultProjectMemoryItems" => T(metric.Label, "Default project memories"),
+        "userPreferences" => T(metric.Label, "User preferences"),
+        _ => metric.Label
+    };
+
+    private static string MetricDefinition(DashboardOverviewMetricResult metric)
+        => metric is { Key: "memoryItems", CountingScope: "InstanceInventory" } && !string.IsNullOrEmpty(metric.Definition)
+            ? T(metric.Definition, "All memory rows in this instance, including every owner, project scope, and active or archived state.")
+            : metric.Definition;
 
     private static string StatusClass(string status) => status.ToLowerInvariant() switch
     {

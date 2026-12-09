@@ -121,12 +121,12 @@ public static class DashboardText
     public static string LogLevel(string level)
         => level.ToLowerInvariant() switch
         {
-            "trace" => "追蹤",
-            "debug" => "偵錯",
-            "information" or "info" => "資訊",
-            "warning" or "warn" => "警告",
-            "error" => "錯誤",
-            "critical" or "fatal" => "嚴重",
+            "trace" => T("追蹤", "Trace"),
+            "debug" => T("偵錯", "Debug"),
+            "information" or "info" => T("資訊", "Information"),
+            "warning" or "warn" => T("警告", "Warning"),
+            "error" => T("錯誤", "Error"),
+            "critical" or "fatal" => T("嚴重", "Critical"),
             _ => level
         };
 

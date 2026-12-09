@@ -17,6 +17,18 @@ public sealed partial class DashboardBrowserUiTests
         await page.GetByRole(AriaRole.Button, new() { Name = "English", Exact = true }).ClickAsync();
         await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "en");
 
+        await OpenAsync("/", "Workspace overview");
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Risks and errors", Exact = true })).ToBeVisibleAsync();
+
+        await OpenAsync("/operations", "Operations center");
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = "Data and monitoring synchronization", Exact = true }))
+            .ToBeVisibleAsync();
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Managed file usage", Exact = true })).ToBeVisibleAsync();
+
+        await OpenAsync("/memories", "Memories");
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = "Memory entries", Exact = true })).ToBeVisibleAsync();
+        await Expect(page.GetByLabel("Keyword", new() { Exact = true })).ToBeVisibleAsync();
+
         await OpenAsync("/sources", "Data sources");
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Save source", Exact = true })).ToBeVisibleAsync();
         await Expect(page.GetByText("Local Repo", new() { Exact = true }).First).ToBeVisibleAsync();

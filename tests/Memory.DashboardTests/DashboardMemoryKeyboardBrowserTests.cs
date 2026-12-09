@@ -45,4 +45,41 @@ public sealed partial class DashboardBrowserUiTests
             (await reader.EvaluateAsync<string>("element => getComputedStyle(element).userSelect")).Should().NotBe("none");
         }
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Memory_search_and_detail_failures_should_allow_retry_without_reloading(bool english)
+    {
+        const string route = "/memories?memoryReadRecoveryFixture=true";
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new("memory-read-recovery", 390, 844));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, route);
+        if (english)
+        {
+            await page.GotoAsync(new Uri(_fixture.BaseUri, "/preferences").ToString());
+            await page.GetByRole(AriaRole.Button, new() { Name = "English", Exact = true }).ClickAsync();
+            await Expect(page.Locator(".page-viewport")).ToHaveAttributeAsync("lang", "en");
+            await page.GotoAsync(new Uri(_fixture.BaseUri, route).ToString());
+            await Expect(page.Locator(".dashboard-shell")).ToHaveAttributeAsync("data-dashboard-interactive", "true");
+        }
+
+        var main = page.GetByRole(AriaRole.Main);
+        var query = main.GetByLabel(english ? "Keyword" : "關鍵字", new() { Exact = true });
+        await query.FillAsync("synthetic search");
+        await main.GetByRole(AriaRole.Button, new() { Name = english ? "Search" : "查詢", Exact = true }).ClickAsync();
+        await Expect(main.GetByText(english ? "Could not load memories" : "無法載入記憶清單", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(main.Locator(".memories-table")).ToHaveCountAsync(0);
+
+        await main.GetByRole(AriaRole.Button, new() { Name = english ? "Retry" : "重試", Exact = true }).ClickAsync();
+        await Expect(query).ToHaveValueAsync("synthetic search");
+        var firstResult = main.Locator(".memories-select-button").First;
+        await firstResult.ClickAsync();
+        await Expect(main.GetByRole(AriaRole.Alert)).ToContainTextAsync(english ? "Could not load the memory" : "無法讀取記憶內容");
+        await firstResult.ClickAsync();
+        await Expect(main.Locator(".memory-detail-content-block")).ToBeVisibleAsync();
+        await Expect(main.GetByRole(AriaRole.Alert)).ToHaveCountAsync(0);
+    }
+
 }

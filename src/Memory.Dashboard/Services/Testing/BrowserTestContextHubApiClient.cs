@@ -18,6 +18,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private readonly IWebHostEnvironment _environment;
     private ProjectInformationResult? _projectInformation;
     private int _personalMfaStatusReads;
+    private int _memoryQueryFailureFixtureReads;
+    private int _memoryDetailFailureFixtureReads;
     private DashboardExportAccount? _personalTotpFixtureAccount;
     private Guid? _personalTotpFixtureFactorId;
     private bool _personalTotpFixtureActive;
@@ -1037,6 +1039,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("memoryReadRecoveryFixture") && request.Query == "synthetic search" &&
+            Interlocked.Increment(ref _memoryQueryFailureFixtureReads) == 1)
+            return Task.FromException<PagedResult<MemoryListItemResult>>(
+                new HttpRequestException("Synthetic list failure", null, HttpStatusCode.ServiceUnavailable));
+
         var memories = BuildMemories().AsEnumerable();
 
         if (!string.IsNullOrWhiteSpace(request.ProjectId))
@@ -1257,6 +1264,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("memoryReadRecoveryFixture") && Interlocked.Increment(ref _memoryDetailFailureFixtureReads) == 1)
+            return Task.FromException<MemoryDetailsResult?>(
+                new HttpRequestException("Synthetic detail failure", null, HttpStatusCode.ServiceUnavailable));
+
         var document = BuildMemories().FirstOrDefault(memory => memory.Id == id) ?? BuildMemories().FirstOrDefault();
         if (document is null)
         {

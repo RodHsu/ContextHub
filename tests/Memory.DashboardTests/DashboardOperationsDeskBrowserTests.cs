@@ -63,7 +63,7 @@ public sealed partial class DashboardBrowserUiTests
             .Select(label => label.Trim()).Should().Equal("項目", "等級", "發生時間");
         (await risks.CountAsync()).Should().Be(3, "the overview previews three real log records");
         (await risks.Locator(".status-badge").AllTextContentsAsync()).Select(level => level.Trim())
-            .Should().Equal("Error", "Warning", "Error");
+            .Should().Equal("錯誤", "警告", "錯誤");
         var message = risks.First.Locator("details");
         var disclosure = message.Locator("summary");
         await disclosure.FocusAsync();
