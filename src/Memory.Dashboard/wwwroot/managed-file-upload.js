@@ -93,15 +93,16 @@ function positiveInteger(value) {
     return Number.isSafeInteger(value) && value > 0;
 }
 
-const outcomeMessages = {
-    Created: "上傳完成。請刷新清單查看檔案。",
-    ExactDuplicate: "已存在相同檔案。請刷新清單查看既有版本。",
-    RequiresSemanticPurposeDecision: "系統已有相同內容。請先檢視既有檔案並確認是否需要建立另一個檔案。",
-    PossibleExistingFile: "已有同名檔案。請刷新清單後選取要新增版本的檔案。"
-};
-
 export function attach(form) {
     if (!form?.isConnected) return;
+
+    const t = (zh, en) => form.lang === "en" ? en : zh;
+    const outcomeMessages = {
+        Created: t("上傳完成。請刷新清單查看檔案。", "Upload complete. Refresh the list to see the file."),
+        ExactDuplicate: t("已存在相同檔案。請刷新清單查看既有版本。", "An identical file already exists. Refresh the list to see the existing version."),
+        RequiresSemanticPurposeDecision: t("系統已有相同內容。請先檢視既有檔案並確認是否需要建立另一個檔案。", "An existing file has the same content. Review it before deciding whether to create another file."),
+        PossibleExistingFile: t("已有同名檔案。請刷新清單後選取要新增版本的檔案。", "A file already has this name. Refresh the list and select the file to add a version.")
+    };
 
     const scope = new AbortController();
     const signal = scope.signal;
@@ -138,9 +139,9 @@ export function attach(form) {
         pause.disabled = operation?.controller.signal.aborted === true;
         recover.hidden = Boolean(operation) || Boolean(attempt?.admissionConsumed) ||
             !(attempt?.ticket || attempt?.admissionUnconfirmed);
-        recover.textContent = attempt?.ticket ? "繼續上傳" : "核對上傳請求";
+        recover.textContent = attempt?.ticket ? t("繼續上傳", "Continue upload") : t("核對上傳請求", "Check upload request");
         reset.hidden = Boolean(operation) || !attempt;
-        reset.textContent = attempt?.ticket ? "取消上傳" : "清除本機紀錄";
+        reset.textContent = attempt?.ticket ? t("取消上傳", "Cancel upload") : t("清除本機紀錄", "Clear local record");
     }
 
     function clearAttempt() {
@@ -163,20 +164,20 @@ export function attach(form) {
 
         if (attempt && !attempt.ticket && error instanceof UploadHttpError && error.admissionConsumed) {
             attempt.admissionConsumed = true;
-            display("伺服器已受理這筆請求，票證無法恢復。清除本機紀錄後，原上傳仍可能占用配額。");
+            display(t("伺服器已受理這筆請求，票證無法恢復。清除本機紀錄後，原上傳仍可能占用配額。", "The server accepted the request, but the ticket cannot be recovered. The original upload may still count against your quota after you clear the local record."));
         } else if (error instanceof UploadHttpError && terminalHttpStatus.has(error.status) &&
             (attempt?.ticket || !attempt?.admissionUnconfirmed)) {
             clearAttempt();
-            display("此上傳目前無法繼續。請確認專案、檔案及權限後再試。");
+            display(t("此上傳目前無法繼續。請確認專案、檔案及權限後再試。", "The upload cannot continue. Check the project, file, and permissions, then try again."));
         } else if (attempt?.ticket) {
-            display("上傳暫停。選擇「繼續上傳」可先核對伺服器已接收的資料。");
+            display(t("上傳暫停。選擇「繼續上傳」可先核對伺服器已接收的資料。", "Upload paused. Choose Continue upload to check what the server received."));
         } else if (attempt?.admissionSent) {
             attempt.admissionUnconfirmed = true;
-            display("尚未確認是否已開始上傳。選擇「核對上傳請求」可用原請求重查。");
+            display(t("尚未確認是否已開始上傳。選擇「核對上傳請求」可用原請求重查。", "Upload admission is unconfirmed. Choose Check upload request to recheck the original request."));
         } else {
             attempt = undefined;
             progressGroup.hidden = true;
-            display("目前無法準備檔案上傳，請重試。");
+            display(t("目前無法準備檔案上傳，請重試。", "Could not prepare the file upload. Try again."));
         }
     }
 
@@ -190,7 +191,7 @@ export function attach(form) {
         } catch (error) {
             if (current.signal.aborted && !signal.aborted && !attempt?.admissionSent) {
                 clearAttempt();
-                display("已停止準備檔案上傳。");
+                display(t("已停止準備檔案上傳。", "Upload preparation stopped."));
             } else {
                 retainFailure(error);
             }
@@ -232,7 +233,7 @@ export function attach(form) {
             progress.value = upload.offset;
         }
 
-        display("正在確認並登錄檔案。");
+        display(t("正在確認並登錄檔案。", "Confirming and registering the file."));
         const completed = await send("/files/uploads/complete", token, signal, {
             method: "POST",
             headers: ticketHeaders(upload)
@@ -245,10 +246,10 @@ export function attach(form) {
         progressGroup.hidden = false;
         progress.removeAttribute("value");
         if (!upload.plaintextSha256) {
-            display("正在計算檔案雜湊。");
+            display(t("正在計算檔案雜湊。", "Calculating the file hash."));
             upload.plaintextSha256 = await hashBlob(upload.file, signal);
         }
-        display("正在確認上傳條件。");
+        display(t("正在確認上傳條件。", "Checking upload requirements."));
         upload.admissionSent = true;
 
         const result = await send(admissionPath, token, signal, {
@@ -284,13 +285,13 @@ export function attach(form) {
         upload.admittedAt = performance.now();
         progress.max = upload.file.size;
         progress.value = 0;
-        display("正在上傳檔案。");
+        display(t("正在上傳檔案。", "Uploading file."));
         await sendChunks(signal);
     }
 
     async function resume(signal) {
         const upload = attempt;
-        display("正在核對已接收的資料。");
+        display(t("正在核對已接收的資料。", "Checking data received by the server."));
         const result = await send("/files/uploads/status", token, signal, {
             method: "POST",
             headers: { "X-Upload-Ticket": upload.ticket }
@@ -308,12 +309,12 @@ export function attach(form) {
         upload.offset = used;
         progress.max = upload.file.size;
         progress.value = used;
-        display("正在上傳檔案。");
+        display(t("正在上傳檔案。", "Uploading file."));
         await sendChunks(signal);
     }
 
     async function cancel(signal) {
-        display("正在取消上傳。");
+        display(t("正在取消上傳。", "Canceling upload."));
         try {
             const result = await send("/files/uploads/cancel", token, signal, {
                 method: "POST",
@@ -321,16 +322,16 @@ export function attach(form) {
             }, 200);
             if (result?.state !== "Revoked") throw new Error("Invalid upload cancellation receipt.");
             clearAttempt();
-            display("已取消上傳。");
+            display(t("已取消上傳。", "Upload canceled."));
         } catch (error) {
             if (signal.aborted || !form.isConnected) return;
             if (error instanceof UploadHttpError && error.status === 409) {
-                display("檔案已傳送完畢。請選擇「繼續上傳」確認登錄結果。");
+                display(t("檔案已傳送完畢。請選擇「繼續上傳」確認登錄結果。", "File transfer finished. Choose Continue upload to verify registration."));
             } else if (error instanceof UploadHttpError && error.status === 404) {
                 clearAttempt();
-                display("這筆上傳目前無法取消或恢復。遠端狀態未確認，可重新選檔開始另一筆上傳。");
+                display(t("這筆上傳目前無法取消或恢復。遠端狀態未確認，可重新選檔開始另一筆上傳。", "This upload cannot be canceled or resumed. Its status is unconfirmed. Select a file to start a new upload."));
             } else {
-                display("尚未確認是否已取消。請重試「取消上傳」。");
+                display(t("尚未確認是否已取消。請重試「取消上傳」。", "Cancellation is unconfirmed. Choose Cancel upload to try again."));
             }
         }
     }
@@ -348,7 +349,7 @@ export function attach(form) {
         const projectId = form.dataset.projectId;
         if (!file || !positiveInteger(file.size) || !purpose || !fileName || !projectId ||
             (!append && intent !== "CreateNewFile") || (append && !existingFileId)) {
-            display("請選擇有效檔案並填寫上傳用途。");
+            display(t("請選擇有效檔案並填寫上傳用途。", "Select a valid file and enter an upload purpose."));
             return;
         }
 

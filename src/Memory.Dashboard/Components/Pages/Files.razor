@@ -4,19 +4,20 @@
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 @inject AuthenticationStateProvider Authentication
 
-<PageTitle>Context Hub | 受管檔案</PageTitle>
+<PageTitle>ContextHub | @T("受管檔案", "Managed Files")</PageTitle>
 
-<PageViewport Title="受管檔案"
-              Subtitle="以 ContextHub logical file 檢視 DLP、quarantine、relations、effective rights 與 lifecycle。"
-              Breadcrumb="ContextHub / Files & Knowledge / Managed Files"
+<PageViewport Title="@T("受管檔案", "Managed Files")"
+              Subtitle="@T("以 ContextHub logical file 檢視 DLP、quarantine、relations、effective rights 與 lifecycle。", "Review data loss prevention (DLP), quarantine, relationships, effective rights and lifecycle for ContextHub files.")"
+              Breadcrumb="@T("ContextHub / 檔案與知識 / 受管檔案", "ContextHub / Files & Knowledge / Managed Files")"
+              Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body domain-page-body">
     <Actions>
         <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" WarningText="@_loadError" />
-        <button class="primary-button" @onclick="LoadAsync" disabled="@(_loading || _state.PermissionDenied)">刷新</button>
+        <button class="primary-button" @onclick="LoadAsync" disabled="@(_loading || _state.PermissionDenied)">@T("刷新", "Refresh")</button>
     </Actions>
     <ChildContent>
-        <DomainSurfaceNav Title="檔案與知識"
-                          Authority="FileAsset / immutable FileVersion / DLP authority"
+        <DomainSurfaceNav Title="@T("檔案與知識", "Files & Knowledge")"
+                          Authority="@T("檔案資產、不可變的檔案版本與 DLP 權限", "File assets, immutable file versions, and DLP authority")"
                           CurrentHref="/files"
                           Links="FileLinks" />
 
@@ -26,30 +27,30 @@
                            AllowAllProjects="false"
                            SearchText="@_searchText"
                            SearchTextChanged="ChangeSearch"
-                           SearchPlaceholder="僅篩選本頁：檔名、classification 或 lifecycle"
+                           SearchPlaceholder="@T("僅篩選本頁：檔名、classification 或 lifecycle", "Filter this page by name, classification, or lifecycle")"
                            Disabled="@(_loading || !_projectContextReady)" />
 
         @if (_projectContextReady && HasExplicitProject)
         {
             <search>
-                <form method="post" class="file-name-search" aria-label="專案檔名搜尋"
+                <form method="post" class="file-name-search" aria-label="@T("專案檔名搜尋", "Project file name search")"
                       @onsubmit="SearchFileNamesAsync" @onsubmit:preventDefault="true">
                     <div>
-                        <label for="managed-file-search-name">專案檔名</label>
+                        <label for="managed-file-search-name">@T("專案檔名", "Project file name")</label>
                         <input id="managed-file-search-name" name="fileName" type="search" maxlength="@ManagedFileNameSearchRequest.MaxNameLength"
-                               required pattern=".*\S.*" title="請輸入要找的檔名" autocomplete="off" enterkeyhint="search" spellcheck="false"
+                               required pattern=".*\S.*" title="@T("請輸入要找的檔名", "Enter a file name")" autocomplete="off" enterkeyhint="search" spellcheck="false"
                                @bind="_fileNameSearch" @bind:event="oninput" />
                     </div>
-                    <button type="submit" class="primary-button" disabled="@(_loading || _state.PermissionDenied)">搜尋專案檔案</button>
+                    <button type="submit" class="primary-button" disabled="@(_loading || _state.PermissionDenied)">@T("搜尋專案檔案", "Search project files")</button>
                     @if (_state.SearchName is not null)
                     {
-                        <button type="button" class="ghost-button" @onclick="ClearFileNameSearchAsync">清除專案搜尋</button>
+                        <button type="button" class="ghost-button" @onclick="ClearFileNameSearchAsync">@T("清除專案搜尋", "Clear project search")</button>
                     }
                 </form>
                 <p class="file-read-note" role="status">
                     @if (_state.SearchName is { } activeName)
                     {
-                        <span>@(_loading ? "正在搜尋檔名" : "目前搜尋的檔名") <strong>@activeName</strong></span>
+                        <span>@(_loading ? T("正在搜尋檔名", "Searching for") : T("目前搜尋的檔名", "Current file name search")) <strong>@activeName</strong></span>
                     }
                 </p>
             </search>
@@ -84,22 +85,22 @@
 
         @if (_projectContextUnavailable)
         {
-            <DashboardAsyncState State="error" Title="無法載入專案清單" Message="暫時無法確認專案範圍，請重試。">
-                <Action><button class="ghost-button" @onclick="LoadAsync">重試</button></Action>
+            <DashboardAsyncState State="error" Title="@T("無法載入專案清單", "Could not load projects")" Message="@T("暫時無法確認專案範圍，請重試。", "Project scope is temporarily unavailable. Try again.")">
+                <Action><button class="ghost-button" @onclick="LoadAsync">@T("重試", "Retry")</button></Action>
             </DashboardAsyncState>
         }
         else if (!_projectContextReady || (_loading && _files.Count == 0))
         {
-            <DashboardAsyncState State="loading" Title="載入受管檔案" Message="正在讀取檔案 authority 與安全狀態。" />
+            <DashboardAsyncState State="loading" Title="@T("載入受管檔案", "Loading managed files")" Message="@T("正在讀取檔案 authority 與安全狀態。", "Reading file permissions and security status.")" />
         }
         else if (_state.PermissionDenied)
         {
-            <DashboardAsyncState State="permission" Title="沒有受管檔案存取權限" Message="目前帳號無權讀取此專案的受管檔案。請選擇已授權的專案，或聯絡管理者確認存取權限。" />
+            <DashboardAsyncState State="permission" Title="@T("沒有受管檔案存取權限", "Access to managed files denied")" Message="目前帳號無權讀取此專案的受管檔案。請選擇已授權的專案，或聯絡管理者確認存取權限。" />
         }
         else if (!string.IsNullOrWhiteSpace(_loadError) && _files.Count == 0)
         {
-            <DashboardAsyncState State="error" Title="無法載入受管檔案" Message="@_loadError">
-                <Action><button class="ghost-button" @onclick="LoadAsync">重試</button></Action>
+            <DashboardAsyncState State="error" Title="@T("無法載入受管檔案", "Could not load managed files")" Message="@_loadError">
+                <Action><button class="ghost-button" @onclick="LoadAsync">@T("重試", "Retry")</button></Action>
             </DashboardAsyncState>
         }
         else
@@ -107,52 +108,52 @@
             var visibleFiles = FilteredFiles;
             @if (!string.IsNullOrWhiteSpace(_loadError))
             {
-                <DashboardAsyncState State="degraded" Title="顯示上次成功資料" Message="@_loadError" />
+                <DashboardAsyncState State="degraded" Title="@T("顯示上次成功資料", "Showing the last successful results")" Message="@_loadError" />
             }
 
             @if (_state.DlpSummary is { } projectSummary)
             {
-                <section class="domain-summary-grid" aria-label="本專案 DLP 摘要">
-                    <article class="panel"><span>專案可見檔案</span><strong>@DashboardFormatting.Integer(projectSummary.VisibleLatestVersions)</strong><small>統計有權檢視的最新檔案版本</small></article>
-                    <article class="panel"><span>專案隔離檔案</span><strong>@DashboardFormatting.Integer(projectSummary.Quarantined)</strong></article>
-                    <article class="panel"><span>專案需重掃</span><strong>@DashboardFormatting.Integer(projectSummary.NeedsRescan)</strong><small>可與隔離或待首次掃描重疊</small></article>
-                    <article class="panel"><span>專案待首次掃描</span><strong>@DashboardFormatting.Integer(projectSummary.InitialPending)</strong></article>
+                <section class="domain-summary-grid" aria-label="@T("本專案 DLP 摘要", "Project DLP summary")">
+                    <article class="panel"><span>@T("專案可見檔案", "Visible files in project")</span><strong>@DashboardFormatting.Integer(projectSummary.VisibleLatestVersions)</strong><small>@T("統計有權檢視的最新檔案版本", "Counts the latest file version you can see")</small></article>
+                    <article class="panel"><span>@T("專案隔離檔案", "Quarantined files in project")</span><strong>@DashboardFormatting.Integer(projectSummary.Quarantined)</strong></article>
+                    <article class="panel"><span>@T("專案需重掃", "Files to rescan in project")</span><strong>@DashboardFormatting.Integer(projectSummary.NeedsRescan)</strong><small>@T("可與隔離或待首次掃描重疊", "May include quarantined files or files awaiting a first scan")</small></article>
+                    <article class="panel"><span>@T("專案待首次掃描", "Files awaiting first scan in project")</span><strong>@DashboardFormatting.Integer(projectSummary.InitialPending)</strong></article>
                 </section>
             }
             else if (_state.DlpSummaryLoading)
             {
-                <DashboardAsyncState State="loading" Title="載入專案 DLP 摘要" Message="正在讀取此專案的安全狀態計數。" />
+                <DashboardAsyncState State="loading" Title="@T("載入專案 DLP 摘要", "Loading project DLP summary")" Message="@T("正在讀取此專案的安全狀態計數。", "Reading counts for this project’s security states.")" />
             }
             else
             {
-                <DashboardAsyncState State="degraded" Title="專案 DLP 摘要無法取得" Message="目前的專案計數未知，可刷新重試。" />
+                <DashboardAsyncState State="degraded" Title="@T("專案 DLP 摘要無法取得", "Project DLP summary unavailable")" Message="@T("目前的專案計數未知，可刷新重試。", "Project counts are unavailable. Refresh to try again.")" />
             }
 
-            <section class="domain-summary-grid" aria-label="本頁搜尋結果的受管檔案摘要">
-                <article class="panel"><span>本頁可見檔案</span><strong>@DashboardFormatting.Integer(visibleFiles.Count)</strong><small>僅統計本頁符合搜尋且有權查看的檔案</small></article>
-                <article class="panel"><span>本頁隔離檔案</span><strong>@DashboardFormatting.Integer(visibleFiles.Count(x => x.Classification == FileClassification.Quarantined))</strong><small>隔離期間停用擷取、向量化及傳輸</small></article>
-                <article class="panel"><span>本頁需重掃</span><strong>@DashboardFormatting.Integer(visibleFiles.Count(x => x.NeedsRescan))</strong></article>
-                <article class="panel"><span>本頁未結案發現</span><strong>@DashboardFormatting.Integer(visibleFiles.Sum(x => (long)x.OpenSecurityFindings))</strong></article>
+            <section class="domain-summary-grid" aria-label="@T("本頁搜尋結果的受管檔案摘要", "Managed file results on this page")">
+                <article class="panel"><span>@T("本頁可見檔案", "Visible files on this page")</span><strong>@DashboardFormatting.Integer(visibleFiles.Count)</strong><small>@T("僅統計本頁符合搜尋且有權查看的檔案", "Counts matching files you can view on this page")</small></article>
+                <article class="panel"><span>@T("本頁隔離檔案", "Quarantined files on this page")</span><strong>@DashboardFormatting.Integer(visibleFiles.Count(x => x.Classification == FileClassification.Quarantined))</strong><small>@T("隔離期間停用擷取、向量化及傳輸", "Extraction, embedding, and transfers are disabled during quarantine")</small></article>
+                <article class="panel"><span>@T("本頁需重掃", "Files to rescan on this page")</span><strong>@DashboardFormatting.Integer(visibleFiles.Count(x => x.NeedsRescan))</strong></article>
+                <article class="panel"><span>@T("本頁未結案發現", "Open findings on this page")</span><strong>@DashboardFormatting.Integer(visibleFiles.Sum(x => (long)x.OpenSecurityFindings))</strong></article>
             </section>
 
-            <nav class="file-pagination" aria-label="檔案清單分頁">
-                <button class="ghost-button" @onclick="PreviousPageAsync" disabled="@(_loading || _state.Legacy || _state.Offset == 0)">上一頁檔案</button>
-                <span role="status">本頁起點 @_state.Offset；本頁搜尋符合 @visibleFiles.Count 筆</span>
-                <button class="ghost-button" @onclick="NextPageAsync" disabled="@(_loading || !_state.HasMore)">下一頁檔案</button>
+            <nav class="file-pagination" aria-label="@T("檔案清單分頁", "File list pagination")">
+                <button class="ghost-button" @onclick="PreviousPageAsync" disabled="@(_loading || _state.Legacy || _state.Offset == 0)">@T("上一頁檔案", "Previous files")</button>
+                <span role="status">@T($"本頁起點 {_state.Offset}，本頁搜尋符合 {visibleFiles.Count} 筆", $"Page offset {_state.Offset}, {visibleFiles.Count} matching files")</span>
+                <button class="ghost-button" @onclick="NextPageAsync" disabled="@(_loading || !_state.HasMore)">@T("下一頁檔案", "Next files")</button>
             </nav>
             @if (_state.Legacy)
             {
-                <p class="file-read-note" role="status">目前服務只提供舊版清單：範圍可能不完整，分頁與總數未知。</p>
+                <p class="file-read-note" role="status">@T("目前服務只提供舊版清單：範圍可能不完整，分頁與總數未知。", "The service returned a legacy list. Coverage may be incomplete and pagination and totals are unavailable.")</p>
             }
             @if (_files.Count == 0)
             {
                 @if (_state.SearchName is not null)
                 {
-                    <DashboardAsyncState State="empty" Title="這一頁沒有符合的檔案" Message="檔名搜尋只顯示目前帳號有權檢視的檔案。" />
+                    <DashboardAsyncState State="empty" Title="@T("這一頁沒有符合的檔案", "No matching files on this page")" Message="@T("檔名搜尋只顯示目前帳號有權檢視的檔案。", "File name search shows files visible to the signed-in account.")" />
                 }
                 else
                 {
-                    <DashboardAsyncState State="empty" Title="本頁沒有可見檔案" Message="這只說明目前頁的可見資料，不代表整個專案或未授權檔案不存在。" />
+                    <DashboardAsyncState State="empty" Title="@T("本頁沒有可見檔案", "No visible files on this page")" Message="@T("這只說明目前頁的可見資料，不代表整個專案或未授權檔案不存在。", "This result applies only to files visible on the current page.")" />
                 }
             }
             else
@@ -160,19 +161,19 @@
                 <section class="domain-workspace-grid">
                     <article class="panel domain-list-panel">
                         <div class="panel-heading-row">
-                            <div><div class="panel-title">File inventory</div><div class="panel-heading-meta">Logical identity、DLP 與 lifecycle。</div></div>
+                            <div><div class="panel-title">@T("檔案清單", "File inventory")</div><div class="panel-heading-meta">@T("邏輯檔案識別、DLP 與生命週期。", "Logical file identity, DLP, and lifecycle.")</div></div>
                         </div>
-                        <div class="table-scroll-shell" tabindex="0" aria-label="受管檔案清單">
+                        <div class="table-scroll-shell" tabindex="0" aria-label="@T("受管檔案清單", "Managed file list")">
                             <table class="data-table">
-                                <thead><tr><th>檔案</th><th>版本</th><th>Classification</th><th>Lifecycle</th><th>Findings</th><th>更新時間</th></tr></thead>
+                                <thead><tr><th>@T("檔案", "File")</th><th>@T("版本", "Version")</th><th>@T("分類", "Classification")</th><th>@T("生命週期", "Lifecycle")</th><th>@T("發現事項", "Findings")</th><th>@T("更新時間", "Updated")</th></tr></thead>
                                 <tbody>
                                     @foreach (var file in visibleFiles)
                                     {
                                         <tr class="@SelectedClass(file.FileId)">
                                             <td><button class="file-select-button" @onclick="@(() => SelectAsync(file))" disabled="@(_loadError is not null)">@file.FileName</button><small>@file.FileId</small></td>
                                             <td>v@(file.VersionNumber)</td>
-                                            <td><span class="status-badge @ClassificationClass(file.Classification)">@file.Classification</span></td>
-                                            <td>@file.Lifecycle</td>
+                                            <td><span class="status-badge @ClassificationClass(file.Classification)">@ClassificationLabel(file.Classification)</span></td>
+                                            <td>@LifecycleLabel(file.Lifecycle)</td>
                                             <td>@file.OpenSecurityFindings</td>
                                             <td><ClientLocalTime Value="file.UpdatedAt" /></td>
                                         </tr>
@@ -185,26 +186,26 @@
                     <article class="panel domain-detail-panel">
                         @if (_selected is null)
                         {
-                            <DashboardAsyncState State="empty" Title="選擇檔案" Message="選取一筆檔案以檢視 DLP、relations 與有效權限來源。" />
+                            <DashboardAsyncState State="empty" Title="@T("選擇檔案", "Select a file")" Message="@T("選取一筆檔案以檢視 DLP、relations 與有效權限來源。", "Select a file to see DLP, relationships, and effective rights.")" />
                         }
                         else
                         {
                             <div class="panel-title">@_selected.FileName</div>
                             <dl class="definition-grid">
-                                <div><dt>Project</dt><dd>@_selected.ProjectId</dd></div>
-                                <div><dt>State</dt><dd>@_selected.State</dd></div>
-                                <div><dt>Classification revision</dt><dd>@_selected.ClassificationRevision</dd></div>
-                                <div><dt>Relations</dt><dd>@_selected.RelationCount</dd></div>
-                                <div><dt>Last scan</dt><dd>@if (_selected.LastScanAt.HasValue) { <ClientLocalTime Value="_selected.LastScanAt.Value" /> } else { <span>尚無 evidence</span> }</dd></div>
-                                <div><dt>Security</dt><dd>@(_selected.NeedsRescan ? "Fail closed / needs rescan" : "Current")</dd></div>
+                                <div><dt>@T("專案", "Project")</dt><dd>@_selected.ProjectId</dd></div>
+                                <div><dt>@T("狀態", "State")</dt><dd>@AssetStateLabel(_selected.State)</dd></div>
+                                <div><dt>@T("分類修訂版", "Classification revision")</dt><dd>@_selected.ClassificationRevision</dd></div>
+                                <div><dt>@T("關聯", "Relations")</dt><dd>@_selected.RelationCount</dd></div>
+                                <div><dt>@T("上次掃描", "Last scan")</dt><dd>@if (_selected.LastScanAt.HasValue) { <ClientLocalTime Value="_selected.LastScanAt.Value" /> } else { <span>@T("尚無掃描證據", "No scan evidence yet")</span> }</dd></div>
+                                <div><dt>@T("安全狀態", "Security")</dt><dd>@(_selected.NeedsRescan ? T("已限制存取，需重新掃描", "Access restricted pending rescan") : T("最新", "Current"))</dd></div>
                             </dl>
                             @if (_loadError is not null)
                             {
-                                <p role="status">目前只顯示上次清單中的檔案資料。</p>
+                                <p role="status">@T("目前只顯示上次清單中的檔案資料。", "Showing file information from the last successful list.")</p>
                             }
                             else if (_state.SelectionLoading)
                             {
-                                <p role="status">正在讀取版本、歷史與權限…</p>
+                                <p role="status">@T("正在讀取版本、歷史與權限…", "Reading versions, history, and rights…")</p>
                             }
                             else if (_state.SelectionError is not null)
                             {
@@ -212,107 +213,107 @@
                             }
                             else if (_state.DetailUnavailable)
                             {
-                                <p role="status">目前無法取得此檔案的最新 metadata；可能已變更或不可見。</p>
+                                <p role="status">@T("目前無法取得此檔案的最新 metadata；可能已變更或不可見。", "Latest file metadata is unavailable. The file may have changed or become inaccessible.")</p>
                             }
                             else
                             {
                                 var historySelection = new FileHistorySelection(_selected, _selectionEpoch, _state.Versions,
                                     _state.VersionsOffset, _state.RequestedVersionId);
-                                <section class="file-version-panel" aria-label="版本 metadata 與歷史">
-                                    <div class="subpanel-title">版本 metadata（唯讀）</div>
-                                    <p>最新版本：v@(_selected.VersionNumber) · @_selected.FileVersionId</p>
+                                <section class="file-version-panel" aria-label="@T("版本 metadata 與歷史", "Version metadata and history")">
+                                    <div class="subpanel-title">@T("版本 metadata（唯讀）", "Version metadata (read-only)")</div>
+                                    <p>@T("最新版本", "Latest version") v@(_selected.VersionNumber) · @_selected.FileVersionId</p>
                                     @if (_state.Version is { } shown)
                                     {
                                         <dl class="definition-grid">
-                                            <div><dt>檢視版本</dt><dd>v@(shown.VersionNumber) @(_state.PinnedVersion ? "（固定版本）" : "（最新）")</dd></div>
-                                            <div><dt>Version ID</dt><dd>@shown.FileVersionId</dd></div>
-                                            <div><dt>Lifecycle</dt><dd>@shown.Lifecycle</dd></div>
-                                            <div><dt>Classification</dt><dd>@shown.Classification · revision @shown.ClassificationRevision</dd></div>
+                                            <div><dt>@T("檢視版本", "Viewing version")</dt><dd>v@(shown.VersionNumber) @(_state.PinnedVersion ? T("（固定版本）", "(pinned)") : T("（最新）", "(latest)"))</dd></div>
+                                            <div><dt>@T("版本 ID", "Version ID")</dt><dd>@shown.FileVersionId</dd></div>
+                                            <div><dt>@T("生命週期", "Lifecycle")</dt><dd>@LifecycleLabel(shown.Lifecycle)</dd></div>
+                                            <div><dt>@T("分類", "Classification")</dt><dd>@ClassificationLabel(shown.Classification) · @T("修訂版", "revision") @shown.ClassificationRevision</dd></div>
                                         </dl>
                                     }
                                     else
                                     {
-                                        <p role="status">此固定版本目前不可讀或服務尚未提供；不以最新版本代替。</p>
+                                        <p role="status">@T("此固定版本目前不可讀或服務尚未提供；不以最新版本代替。", "This pinned version is unavailable. Select View latest version to see current metadata.")</p>
                                     }
                                     <button class="ghost-button" @onclick="() => SelectHistoryAsync(historySelection, null, historySelection.Offset)"
-                                            disabled="@(!historySelection.Pin.HasValue)">檢視最新版本</button>
+                                            disabled="@(!historySelection.Pin.HasValue)">@T("檢視最新版本", "View latest version")</button>
                                     @if (historySelection.Page is { } history)
                                     {
-                                        <div class="file-history-list" aria-label="本頁可見版本">
+                                        <div class="file-history-list" aria-label="@T("本頁可見版本", "Versions visible on this page")">
                                             @foreach (var version in history.Items)
                                             {
-                                                <button class="ghost-button" @onclick="() => SelectHistoryAsync(historySelection, version.FileVersionId, historySelection.Offset)" @key="version.FileVersionId">檢視 v@(version.VersionNumber) · @version.FileVersionId · @version.Lifecycle</button>
+                                                <button class="ghost-button" @onclick="() => SelectHistoryAsync(historySelection, version.FileVersionId, historySelection.Offset)" @key="version.FileVersionId">@T("檢視", "View") v@(version.VersionNumber) · @version.FileVersionId · @LifecycleLabel(version.Lifecycle)</button>
                                             }
-                                            @if (history.Items.Count == 0) { <p>本頁沒有可見版本。</p> }
+                                            @if (history.Items.Count == 0) { <p>@T("本頁沒有可見版本。", "No visible versions on this page.")</p> }
                                         </div>
-                                        <nav class="file-pagination" aria-label="版本歷史分頁">
+                                        <nav class="file-pagination" aria-label="@T("版本歷史分頁", "Version history pagination")">
                                             <button class="ghost-button" disabled="@(historySelection.Offset == 0)"
-                                                    @onclick="() => SelectHistoryAsync(historySelection, historySelection.Pin, Math.Max(0, historySelection.Offset - FileMetadataReadState.PageSize))">上一頁版本</button>
-                                            <span>本頁起點 @_state.VersionsOffset；本頁可見 @history.Items.Count 筆</span>
+                                                    @onclick="() => SelectHistoryAsync(historySelection, historySelection.Pin, Math.Max(0, historySelection.Offset - FileMetadataReadState.PageSize))">@T("上一頁版本", "Previous versions")</button>
+                                            <span>@T($"本頁起點 {_state.VersionsOffset}，可見 {history.Items.Count} 筆", $"Page offset {_state.VersionsOffset}, {history.Items.Count} visible versions")</span>
                                             <button class="ghost-button" disabled="@(!history.HasMore)"
-                                                    @onclick="() => SelectHistoryAsync(historySelection, historySelection.Pin, historySelection.Offset + FileMetadataReadState.PageSize)">下一頁版本</button>
+                                                    @onclick="() => SelectHistoryAsync(historySelection, historySelection.Pin, historySelection.Offset + FileMetadataReadState.PageSize)">@T("下一頁版本", "Next versions")</button>
                                         </nav>
                                     }
                                     else if (_state.VersionsRetryOffset is { } retryOffset)
                                     {
-                                        <p role="status">版本歷史暫時無法讀取。</p>
+                                        <p role="status">@T("版本歷史暫時無法讀取。", "Version history is temporarily unavailable.")</p>
                                         <button type="button" class="ghost-button"
-                                                @onclick="() => SelectHistoryAsync(historySelection, historySelection.Pin, retryOffset)">重試版本歷史</button>
+                                                @onclick="() => SelectHistoryAsync(historySelection, historySelection.Pin, retryOffset)">@T("重試版本歷史", "Retry version history")</button>
                                     }
                                     else
                                     {
-                                        <p role="status">目前無法顯示版本歷史。</p>
+                                        <p role="status">@T("目前無法顯示版本歷史。", "Version history is unavailable.")</p>
                                     }
                                 </section>
                                 @if (_state.CanReadParents)
                                 {
-                                    <section class="file-version-panel" aria-label="檔案層級沿革">
-                                        <div class="subpanel-title">檔案層級沿革</div>
+                                    <section class="file-version-panel" aria-label="@T("檔案層級沿革", "File lineage")">
+                                        <div class="subpanel-title">@T("檔案層級沿革", "File lineage")</div>
                                         <button type="button" class="ghost-button" disabled="@_state.ParentsLoading"
-                                                @onclick="() => _state.ReadParentsAsync(Authentication)">讀取沿革</button>
-                                        <p role="status">@(_state.ParentsLoading ? "正在讀取檔案沿革…" :
+                                                @onclick="() => _state.ReadParentsAsync(Authentication)">@T("讀取沿革", "Read lineage")</button>
+                                        <p role="status">@(_state.ParentsLoading ? T("正在讀取檔案沿革…", "Reading file lineage…") :
                                             _state.ParentsError ?? (_state.Parents is { } parents
-                                                ? parents.ParentFileIds.Count == 0 ? "本頁沒有可讀取的來源檔案。" : $"本頁有 {parents.ParentFileIds.Count} 個來源檔案。"
+                                                ? parents.ParentFileIds.Count == 0 ? T("本頁沒有可讀取的來源檔案。", "No readable source files on this page.") : T($"本頁有 {parents.ParentFileIds.Count} 個來源檔案。", $"Source files on this page: {parents.ParentFileIds.Count}.")
                                                 : null))</p>
                                         @if (_state.Parents is { ParentFileIds.Count: > 0 } parentPage)
                                         {
-                                            <ul aria-label="本頁來源檔案">
+                                            <ul aria-label="@T("本頁來源檔案", "Source files on this page")">
                                                 @foreach (var parentId in parentPage.ParentFileIds)
                                                 {
                                                     <li><code>@parentId.ToString("D")</code></li>
                                                 }
                                             </ul>
                                         }
-                                        <nav class="file-pagination" aria-label="檔案沿革分頁">
+                                        <nav class="file-pagination" aria-label="@T("檔案沿革分頁", "File lineage pagination")">
                                             <button type="button" class="ghost-button" disabled="@(_state.Parents is not { Offset: > 0 })"
-                                                    @onclick="PreviousParentsAsync">上一頁沿革</button>
+                                                    @onclick="PreviousParentsAsync">@T("上一頁沿革", "Previous lineage page")</button>
                                             <button type="button" class="ghost-button" disabled="@(!CanReadNextParents)"
-                                                    @onclick="NextParentsAsync">下一頁沿革</button>
+                                                    @onclick="NextParentsAsync">@T("下一頁沿革", "Next lineage page")</button>
                                         </nav>
                                     </section>
                                 }
                                 @if (_state.CanReadCanonicalTags)
                                 {
-                                    <section class="file-version-panel" aria-label="目前檔案標籤">
-                                        <div class="subpanel-title">目前檔案標籤</div>
+                                    <section class="file-version-panel" aria-label="@T("目前檔案標籤", "Current file tags")">
+                                        <div class="subpanel-title">@T("目前檔案標籤", "Current file tags")</div>
                                         <button type="button" class="ghost-button" disabled="@_state.CanonicalTagsLoading"
-                                                @onclick="() => _state.ReadCanonicalTagsAsync(Authentication)">讀取標籤</button>
-                                        <p role="status">@(_state.CanonicalTagsLoading ? "正在讀取檔案標籤…" :
-                                            _state.CanonicalTagsError ?? (_state.CanonicalTags is { Items.Count: 0 } ? "本頁沒有標籤。" : null))</p>
+                                                @onclick="() => _state.ReadCanonicalTagsAsync(Authentication)">@T("讀取標籤", "Read tags")</button>
+                                        <p role="status">@(_state.CanonicalTagsLoading ? T("正在讀取檔案標籤…", "Reading file tags…") :
+                                            _state.CanonicalTagsError ?? (_state.CanonicalTags is { Items.Count: 0 } ? T("本頁沒有標籤。", "No tags on this page.") : null))</p>
                                         @if (_state.CanonicalTags is { Items.Count: > 0 } tagPage)
                                         {
-                                            <ul aria-label="本頁檔案標籤">
+                                            <ul aria-label="@T("本頁檔案標籤", "File tags on this page")">
                                                 @foreach (var tag in tagPage.Items)
                                                 {
                                                     <li @key="tag.BindingId">@tag.Name</li>
                                                 }
                                             </ul>
                                         }
-                                        <nav class="file-pagination" aria-label="檔案標籤分頁">
+                                        <nav class="file-pagination" aria-label="@T("檔案標籤分頁", "File tag pagination")">
                                             <button type="button" class="ghost-button" disabled="@(_state.CanonicalTags is not { Offset: > 0 })"
-                                                    @onclick="PreviousCanonicalTagsAsync">上一頁標籤</button>
+                                                    @onclick="PreviousCanonicalTagsAsync">@T("上一頁標籤", "Previous tags")</button>
                                             <button type="button" class="ghost-button" disabled="@(!CanReadNextCanonicalTags)"
-                                                    @onclick="NextCanonicalTagsAsync">下一頁標籤</button>
+                                                    @onclick="NextCanonicalTagsAsync">@T("下一頁標籤", "Next tags")</button>
                                         </nav>
                                     </section>
                                 }
@@ -325,18 +326,18 @@
                                                                             UpdateRecovery="UpdateTagAssignmentRecovery"
                                                                             RefreshBoundTags="RefreshAssignedTagsAsync" />
                                 }
-                                <section class="file-version-panel" aria-label="受下載權限保護的大小與雜湊">
-                                    <div class="subpanel-title">大小與 SHA-256</div>
-                                    <p>僅在目前版本的下載權限、用途與 DLP 條件通過後顯示；基本資訊權限不會取得這些值。</p>
-                                    <label>查核用途（不要輸入秘密）<input maxlength="200" @bind:get="_contentPurpose" @bind:set="SetContentPurpose" @bind:event="oninput" /></label>
-                                    <button class="ghost-button" @onclick="ReadContentMetadataAsync" disabled="@(_state.Version is null || _state.ContentLoading)">查核下載授權並讀取</button>
-                                    @if (_state.ContentLoading) { <p role="status">正在查核授權…</p> }
+                                <section class="file-version-panel" aria-label="@T("受下載權限保護的大小與雜湊", "Download-protected size and hash")">
+                                    <div class="subpanel-title">@T("大小與 SHA-256", "Size and SHA-256")</div>
+                                    <p>@T("僅在目前版本的下載權限、用途與 DLP 條件通過後顯示；基本資訊權限不會取得這些值。", "Available when download access, purpose, and DLP checks pass for the current version. Basic metadata access does not include these values.")</p>
+                                    <label>@T("查核用途（不要輸入秘密）", "Verification purpose (do not enter secrets)")<input maxlength="200" @bind:get="_contentPurpose" @bind:set="SetContentPurpose" @bind:event="oninput" /></label>
+                                    <button class="ghost-button" @onclick="ReadContentMetadataAsync" disabled="@(_state.Version is null || _state.ContentLoading)">@T("查核下載授權並讀取", "Check download access and read")</button>
+                                    @if (_state.ContentLoading) { <p role="status">@T("正在查核授權…", "Checking authorization…")</p> }
                                     @if (_state.ContentError is { } contentError) { <p role="alert">@contentError</p> }
                                     @if (_state.ContentMetadata is { } content)
                                     {
                                         <dl class="definition-grid">
-                                            <div><dt>大小（bytes）</dt><dd>@(content.SizeBytes?.ToString() ?? "未知")</dd></div>
-                                            <div><dt>SHA-256</dt><dd>@(content.ContentSha256 ?? "未知")</dd></div>
+                                            <div><dt>@T("大小（bytes）", "Size (bytes)")</dt><dd>@(content.SizeBytes?.ToString() ?? T("未知", "Unknown"))</dd></div>
+                                            <div><dt>SHA-256</dt><dd>@(content.ContentSha256 ?? T("未知", "Unknown"))</dd></div>
                                         </dl>
                                     }
                                 </section>
@@ -348,11 +349,11 @@
                                           class="file-version-panel" aria-labelledby="managed-file-download-title">
                                         <AntiforgeryToken />
                                         <input type="hidden" name="ProjectId" value="@_projectId" />
-                                        <div class="subpanel-title" id="managed-file-download-title">檔案下載</div>
-                                        <label for="managed-file-download-purpose">下載用途（不要輸入秘密）</label>
+                                        <div class="subpanel-title" id="managed-file-download-title">@T("檔案下載", "File download")</div>
+                                        <label for="managed-file-download-purpose">@T("下載用途（不要輸入秘密）", "Download purpose (do not enter secrets)")</label>
                                         <input id="managed-file-download-purpose" name="Purpose" type="text"
                                                maxlength="200" required autocomplete="off" />
-                                        <button type="submit" class="ghost-button">下載此版本</button>
+                                        <button type="submit" class="ghost-button">@T("下載此版本", "Download this version")</button>
                                     </form>
                                 }
                                 @if (_state.Version is { State: FileAssetState.Active, Lifecycle: FileVersionLifecycle.Ready, NeedsRescan: false, ClassificationRevision: > 0 } reuseSource &&
@@ -378,12 +379,12 @@
                                 @if (_state.CanReadQuarantineReview)
                                 {
                                     <section class="file-version-panel" id="quarantine-review" aria-labelledby="quarantine-review-title">
-                                        <div class="subpanel-title" id="quarantine-review-title">隔離覆核</div>
+                                        <div class="subpanel-title" id="quarantine-review-title">@T("隔離覆核", "Quarantine review")</div>
                                         <button type="button" class="ghost-button" disabled="@_state.QuarantineReviewLoading"
-                                                @onclick="() => _state.ReadQuarantineReviewAsync(Authentication)">讀取隔離覆核狀態</button>
+                                                @onclick="() => _state.ReadQuarantineReviewAsync(Authentication)">@T("讀取隔離覆核狀態", "Read quarantine review status")</button>
                                         @if (_state.QuarantineReviewLoading)
                                         {
-                                            <p>正在讀取隔離覆核狀態…</p>
+                                            <p>@T("正在讀取隔離覆核狀態…", "Reading quarantine review status…")</p>
                                         }
                                         <p role="status">@_state.QuarantineReviewStatus</p>
                                     </section>
@@ -396,56 +397,56 @@
                                         Source="findingsSource"
                                         IsCurrentSource="@(() => IsCurrentFindingsSource(findingsSource, accountEpoch))" />
                                 }
-                                <section class="file-version-panel" aria-label="已遮罩的版本稽核">
-                                    <div class="subpanel-title">版本稽核（唯讀）</div>
-                                    <p>限既有稽核讀取資格；操作者、用途與拒絕詳細資訊預設遮罩。</p>
-                                    <button class="ghost-button" @onclick="ReadAuditAsync" disabled="@(_state.Version is null || _state.AuditLoading)">讀取已遮罩稽核</button>
-                                    @if (_state.AuditLoading) { <p role="status">正在讀取稽核…</p> }
+                                <section class="file-version-panel" aria-label="@T("已遮罩的版本稽核", "Redacted version audit")">
+                                    <div class="subpanel-title">@T("版本稽核（唯讀）", "Version audit (read-only)")</div>
+                                    <p>@T("限既有稽核讀取資格；操作者、用途與拒絕詳細資訊預設遮罩。", "Requires audit read access. Actor, purpose, and denial details are redacted by default.")</p>
+                                    <button class="ghost-button" @onclick="ReadAuditAsync" disabled="@(_state.Version is null || _state.AuditLoading)">@T("讀取已遮罩稽核", "Read redacted audit")</button>
+                                    @if (_state.AuditLoading) { <p role="status">@T("正在讀取稽核…", "Reading audit…")</p> }
                                     @if (_state.AuditError is { } auditError) { <p role="alert">@auditError</p> }
                                     @if (_state.Audit is { } audit)
                                     {
-                                        <p>本頁可顯示成功事件 @audit.Items.Count 筆；不包含被遮罩的拒絕詳細資訊，不代表完整稽核總數。</p>
+                                        <p>@T($"本頁可顯示成功事件 {audit.Items.Count} 筆，範圍限於本頁且拒絕詳細資訊已遮罩。", $"Successful events shown on this page: {audit.Items.Count}. Denial details are redacted.")</p>
                                         @foreach (var entry in audit.Items)
                                         {
-                                            <p @key="entry.AuditId"><ClientLocalTime Value="entry.CreatedAt" /> · @entry.Operation · 操作者：已遮罩 · 用途：已遮罩</p>
+                                            <p @key="entry.AuditId"><ClientLocalTime Value="entry.CreatedAt" /> · @T($"{entry.Operation} · 操作者：已遮罩 · 用途：已遮罩", $"{entry.Operation} · Actor: redacted · Purpose: redacted")</p>
                                         }
-                                        <nav class="file-pagination" aria-label="已遮罩稽核分頁">
-                                            <button class="ghost-button" @onclick="@(() => _state.ReadAuditAsync(Authentication, Math.Max(0, audit.Offset - FileMetadataReadState.PageSize)))" disabled="@(audit.Offset == 0)">上一頁稽核</button>
-                                            <button class="ghost-button" @onclick="@(() => _state.ReadAuditAsync(Authentication, audit.Offset + FileMetadataReadState.PageSize))" disabled="@(!audit.HasMore)">下一頁稽核</button>
+                                        <nav class="file-pagination" aria-label="@T("已遮罩稽核分頁", "Redacted audit pagination")">
+                                            <button class="ghost-button" @onclick="@(() => _state.ReadAuditAsync(Authentication, Math.Max(0, audit.Offset - FileMetadataReadState.PageSize)))" disabled="@(audit.Offset == 0)">@T("上一頁稽核", "Previous audit page")</button>
+                                            <button class="ghost-button" @onclick="@(() => _state.ReadAuditAsync(Authentication, audit.Offset + FileMetadataReadState.PageSize))" disabled="@(!audit.HasMore)">@T("下一頁稽核", "Next audit page")</button>
                                         </nav>
                                     }
                                 </section>
                             }
-                            <div class="subpanel-title">Effective rights</div>
+                            <div class="subpanel-title">@T("有效權限", "Effective rights")</div>
                             @if (_rights is null)
                             {
-                                <p role="status">@(_state.SelectionLoading ? "正在取得逐 right authority evidence。" : "有效權限資料未知。")</p>
+                                <p role="status">@(_state.SelectionLoading ? T("正在查詢各項權限的依據。", "Reading authorization evidence for each right.") : T("有效權限資料未知。", "Effective rights are unknown."))</p>
                             }
                             else
                             {
                                 <div class="rights-list">
                                     @foreach (var decision in _rights.Decisions)
                                     {
-                                        <article><span class="status-badge @(decision.Allowed ? "ok" : "bad")">@(decision.Allowed ? "Allowed" : "Denied")</span><strong>@decision.Right</strong><small>@decision.Tier · @decision.Explanation</small></article>
+                                        <article><span class="status-badge @(decision.Allowed ? "ok" : "bad")">@(decision.Allowed ? T("允許", "Allowed") : T("拒絕", "Denied"))</span><strong>@decision.Right</strong><small>@decision.Tier · @decision.Explanation</small></article>
                                     }
                                 </div>
                             }
-                            <div class="authority-callout">所有 transfer 與內容讀取都由 ContextHub logical capability 終止；頁面不呈現底層儲存定位資訊。</div>
+                            <div class="authority-callout">@T("所有 transfer 與內容讀取都由 ContextHub logical capability 終止；頁面不呈現底層儲存定位資訊。", "ContextHub handles transfers and content reads without exposing storage locations.")</div>
                         }
                     </article>
                 </section>
 
                 @if (_state.CanReviewFileSecurity && _selected is not null && _loadError is null)
                 {
-                    <HighRiskOperationGuard OperationName="解除 quarantine"
-                                            Summary="Restricted file release 必須依 server policy 取得 human assurance。"
-                                            Reason="安全 finding 已完成處置且需要重新掃描"
-                                            ImpactPreview="只影響所選 FileVersion；仍需完成 rescan 才能恢復 search、embedding 或 transfer。"
-                                            OutcomeReadBack="尚未送出 mutation；目前只顯示 server requirement read-back。"
-                                            ActionLabel="要求解除 quarantine"
+                    <HighRiskOperationGuard OperationName="@T("解除 quarantine", "Release from quarantine")"
+                                            Summary="@T("Restricted file release 必須依 server policy 取得 human assurance。", "Server policy requires human verification before releasing a restricted file.")"
+                                            Reason="@T("安全 finding 已完成處置且需要重新掃描", "The security finding has been addressed and a rescan is required")"
+                                            ImpactPreview="@T("只影響所選 FileVersion；仍需完成 rescan 才能恢復 search、embedding 或 transfer。", "Applies to the selected version only. Search, embedding, and transfer require a completed rescan.")"
+                                            OutcomeReadBack="@T("尚未送出 mutation；目前只顯示 server requirement read-back。", "No change has been requested. The requirements shown come from the server.")"
+                                            ActionLabel="@T("要求解除 quarantine", "Request quarantine release")"
                                             Decision="_releaseRequirement"
                                             ActionAvailable="false"
-                                            UnavailableReason="請由具 security:manage authority 的核准流程送出 external approval 與 reason。" />
+                                            UnavailableReason="@T("請由具 security:manage authority 的核准流程送出 external approval 與 reason。", "Submit external approval and a reason through a workflow authorized for security:manage.")" />
                 }
             }
         }
@@ -471,13 +472,47 @@
     private Task NextCanonicalTagsAsync() => CanReadNextCanonicalTags && _state.CanonicalTags is { } page
         ? _state.ReadCanonicalTagsAsync(Authentication, page.Offset + FileMetadataReadState.PageSize) : Task.CompletedTask;
 
-    private static readonly IReadOnlyList<DomainSurfaceLink> FileLinks =
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    private static string ClassificationLabel(FileClassification value) => value switch
+    {
+        FileClassification.Normal => T("一般", "Normal"),
+        FileClassification.Sensitive => T("敏感", "Sensitive"),
+        FileClassification.Restricted => T("受限", "Restricted"),
+        FileClassification.Quarantined => T("隔離", "Quarantined"),
+        _ => value.ToString()
+    };
+
+    private static string LifecycleLabel(FileVersionLifecycle value) => value switch
+    {
+        FileVersionLifecycle.PendingUpload => T("等待上傳", "Pending upload"),
+        FileVersionLifecycle.Uploaded => T("已上傳", "Uploaded"),
+        FileVersionLifecycle.IntegrityVerified => T("已驗證完整性", "Integrity verified"),
+        FileVersionLifecycle.SecurityScanning => T("安全掃描中", "Security scanning"),
+        FileVersionLifecycle.Classified => T("已分類", "Classified"),
+        FileVersionLifecycle.Profiling => T("分析中", "Profiling"),
+        FileVersionLifecycle.Ready => T("可用", "Ready"),
+        FileVersionLifecycle.NeedsRescan => T("需重新掃描", "Needs rescan"),
+        FileVersionLifecycle.Quarantined => T("隔離", "Quarantined"),
+        FileVersionLifecycle.LogicalDeleted => T("已邏輯刪除", "Logically deleted"),
+        _ => value.ToString()
+    };
+
+    private static string AssetStateLabel(FileAssetState value) => value switch
+    {
+        FileAssetState.Active => T("有效", "Active"),
+        FileAssetState.Unassigned => T("未指派", "Unassigned"),
+        FileAssetState.LogicalDeleted => T("已邏輯刪除", "Logically deleted"),
+        _ => value.ToString()
+    };
+
+    private static IReadOnlyList<DomainSurfaceLink> FileLinks =>
     [
-        new("受管檔案", "/files", "FileAsset、DLP、quarantine 與 effective rights"),
-        new("記憶資料", "/memories", "知識內容與 revisions"),
-        new("記憶圖譜", "/graph", "關係 projection"),
-        new("記憶整理", "/retention", "Retention 與 archive governance"),
-        new("營運健康", "/operations#logical-storage", "Logical storage 與 transfer health")
+        new(T("受管檔案", "Managed Files"), "/files", T("FileAsset、DLP、quarantine 與 effective rights", "File assets, DLP, quarantine, and effective rights")),
+        new(T("記憶資料", "Memories"), "/memories", T("知識內容與 revisions", "Knowledge content and revisions")),
+        new(T("記憶圖譜", "Memory Graph"), "/graph", T("關係 projection", "Relationship projection")),
+        new(T("記憶整理", "Memory Retention"), "/retention", T("Retention 與 archive governance", "Retention and archive governance")),
+        new(T("營運健康", "Operations Health"), "/operations#logical-storage", T("Logical storage 與 transfer health", "Logical storage and transfer health"))
     ];
 
     private readonly CancellationTokenSource _cts = new();
@@ -501,8 +536,8 @@
 
     private string? DownloadStatusMessage => DownloadStatus switch
     {
-        "unavailable" => "目前無法下載此版本。請重新選取檔案並確認下載權限與用途。",
-        "retry" => "下載未完成，請重新選取版本後再試。",
+        "unavailable" => T("目前無法下載此版本。請重新選取檔案並確認下載權限與用途。", "This version cannot be downloaded right now. Reselect the file and check download access and purpose."),
+        "retry" => T("下載未完成，請重新選取版本後再試。", "The download did not finish. Reselect the version and try again."),
         _ => null
     };
 
@@ -576,7 +611,9 @@
         string.IsNullOrWhiteSpace(_searchText) ||
         file.FileName.Contains(_searchText.Trim(), StringComparison.OrdinalIgnoreCase) ||
         file.Classification.ToString().Contains(_searchText.Trim(), StringComparison.OrdinalIgnoreCase) ||
-        file.Lifecycle.ToString().Contains(_searchText.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
+        file.Lifecycle.ToString().Contains(_searchText.Trim(), StringComparison.OrdinalIgnoreCase) ||
+        ClassificationLabel(file.Classification).Contains(_searchText.Trim(), StringComparison.OrdinalIgnoreCase) ||
+        LifecycleLabel(file.Lifecycle).Contains(_searchText.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
 
     protected override Task OnInitializedAsync()
     {
@@ -801,14 +838,14 @@
             var referenced = result.Records.Any(record => record.ReferenceBlocked);
             _deleteStatus = (legalHold, referenced) switch
             {
-                (true, true) => "刪除請求已記錄。檔案受保留措施限制且仍被其他項目引用，目前仍保留。",
-                (true, false) => "刪除請求已記錄。檔案受保留措施限制，目前仍保留。",
-                _ => "刪除請求已記錄。檔案仍被其他項目引用，目前仍保留。"
+                (true, true) => T("刪除請求已記錄。檔案受保留措施限制且仍被其他項目引用，目前仍保留。", "Deletion recorded. The file remains on hold and is referenced by other items."),
+                (true, false) => T("刪除請求已記錄。檔案受保留措施限制，目前仍保留。", "Deletion recorded. A hold is keeping this file available."),
+                _ => T("刪除請求已記錄。檔案仍被其他項目引用，目前仍保留。", "Deletion recorded. References from other items are keeping this file available.")
             };
             return;
         }
 
-        _deleteStatus = "已確認檔案及其所有版本已邏輯刪除。";
+        _deleteStatus = T("已確認檔案及其所有版本已邏輯刪除。", "Logical deletion of the file and all its versions is confirmed.");
         _state.InvalidateDeletedFile(source.FileId);
         _deleteRefresh?.Cancel();
         using var refresh = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
