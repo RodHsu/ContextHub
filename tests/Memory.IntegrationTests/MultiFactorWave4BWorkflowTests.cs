@@ -155,7 +155,7 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
         await using var scope = baseFactory.Services.CreateAsyncScope();
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<MemoryDbContext>();
-        var user = await CreateDashboardMemberAsync(services, password);
+        var user = await CreateDashboardUserAsync(services, password, TenantUserRole.Admin);
         var projectId = $"secret-初版-{Guid.NewGuid():N}";
         var wrongProject = $"{projectId}-other";
         var secret = new Memory.Domain.Secret
@@ -309,7 +309,7 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
         await using var scope = baseFactory.Services.CreateAsyncScope();
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<MemoryDbContext>();
-        var user = await CreateDashboardMemberAsync(services, password);
+        var user = await CreateDashboardUserAsync(services, password, TenantUserRole.Admin);
         var otherUser = await CreateDashboardMemberAsync(services, password);
         var projectId = $"secret-create-{Guid.NewGuid():N}";
         var withoutManageRight = $"{projectId}-no-right";
@@ -1220,13 +1220,16 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
             });
         });
 
-    private static async Task<TenantUser> CreateDashboardMemberAsync(IServiceProvider services, string password)
+    private static Task<TenantUser> CreateDashboardMemberAsync(IServiceProvider services, string password)
+        => CreateDashboardUserAsync(services, password, TenantUserRole.Member);
+
+    private static async Task<TenantUser> CreateDashboardUserAsync(IServiceProvider services, string password, TenantUserRole role)
     {
         var db = services.GetRequiredService<MemoryDbContext>();
         var tenant = await db.Tenants.SingleAsync(item => item.Slug == "contract-tests");
         var actor = await CreateActorAsync(db, tenant);
         var user = await db.TenantUsers.SingleAsync(item => item.Id == actor.UserId);
-        user.Role = TenantUserRole.Member;
+        user.Role = role;
         user.PasswordHash = services.GetRequiredService<IPasswordHasher<object>>().HashPassword(new object(), password);
         await db.SaveChangesAsync();
         return user;
@@ -1394,8 +1397,9 @@ public sealed class MultiFactorWave4BWorkflowTests(ContainerTestEnvironment envi
         user.PasswordHash = passwordHasher.HashPassword(new object(), localPassword);
         await db.SaveChangesAsync();
 
+        var delegationActor = await CreateActorAsync(db, tenant);
         var genericToken = await services.GetRequiredService<ITenantSecurityService>().CreateTokenAsync(
-            new(tenant.Id, user.Id, "Synthetic TOTP delegation token",
+            new(tenant.Id, delegationActor.UserId!.Value, "Synthetic TOTP delegation token",
                 Scopes: [SecurityScopes.DashboardActAs], AllowedProjectIds: [ProjectContext.AllProjectIdsSentinel]), default);
         var originalSession = Guid.NewGuid();
         using var dashboard = CreateDelegatedClient(originalSession);
