@@ -23,6 +23,52 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(page.Locator(".memory-detail-body")).ToBeVisibleAsync();
     }
 
+    [Fact]
+    public async Task Filled_log_filters_and_the_first_result_should_be_reachable_in_a_short_viewport()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("logs-short", 350, 400));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/logs?uiProfile=dense");
+
+        await page.GetByLabel("關鍵字", new() { Exact = true }).FillAsync("cross-service incident review");
+        await page.GetByLabel("追蹤 Id (Trace Id)", new() { Exact = true }).FillAsync("synthetic-trace-long-identifier");
+        await page.GetByLabel("請求 Id (Request Id)", new() { Exact = true }).FillAsync("synthetic-request-long-identifier");
+        await page.GetByLabel("開始時間", new() { Exact = true }).FillAsync("2026-12-01T08:00");
+        await page.GetByLabel("結束時間", new() { Exact = true }).FillAsync("2026-12-09T18:00");
+        var level = page.Locator(".logs-filter-grid details").Nth(1);
+        await level.Locator("summary").ClickAsync();
+        await level.GetByRole(AriaRole.Checkbox).First.CheckAsync();
+        await level.Locator("summary").ClickAsync();
+
+        await page.Locator(".logs-select-button").First.PressAsync("Enter");
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = "日誌細節", Exact = true })
+            .GetByRole(AriaRole.Button, new() { Name = "複製 JSON", Exact = true })).ToBeVisibleAsync();
+    }
+
+    [Fact]
+    public async Task Failed_performance_measurement_should_keep_inputs_and_allow_retry()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("performance-retry", 390, 844));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/performance?performanceFailureFixture=true");
+
+        var query = page.GetByLabel("查詢文字 (Query)", new() { Exact = true });
+        const string value = "Synthetic benchmark with populated input";
+        await query.FillAsync(value);
+        var measure = page.GetByRole(AriaRole.Button, new() { Name = "開始量測", Exact = true });
+        await measure.ClickAsync();
+        await Expect(page.GetByRole(AriaRole.Alert)).ToContainTextAsync("效能量測失敗");
+        await Expect(query).ToHaveValueAsync(value);
+        await Expect(measure).ToBeEnabledAsync();
+
+        await measure.ClickAsync();
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = "效能指標 (Performance Metrics)", Exact = true })
+            .GetByRole(AriaRole.Row)).ToHaveCountAsync(7);
+        await Expect(page.GetByRole(AriaRole.Alert)).ToHaveCountAsync(0);
+    }
+
     [Theory]
     [InlineData("/", ".operations-desk-risk-table td .status-badge")]
     [InlineData("/operations", ".operations-path-card .status-badge")]

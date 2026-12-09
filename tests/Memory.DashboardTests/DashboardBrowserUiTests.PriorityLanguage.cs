@@ -25,6 +25,22 @@ public sealed partial class DashboardBrowserUiTests
             .ToBeVisibleAsync();
         await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Managed file usage", Exact = true })).ToBeVisibleAsync();
 
+        await OpenAsync("/monitoring", "Live monitoring");
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Layered cache metrics", Exact = true })).ToBeVisibleAsync();
+        await Expect(page.GetByRole(AriaRole.Img, new() { Name = "Monitoring net context saving percent trend", Exact = true })).ToBeVisibleAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "About database size", Exact = true }).ClickAsync();
+        await Expect(page.GetByText("Current size of the ContextHub PostgreSQL database.", new() { Exact = false })).ToBeVisibleAsync();
+
+        await OpenAsync("/runtime", "Runtime parameters");
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = "Public parameters", Exact = true })
+            .GetByRole(AriaRole.Columnheader, new() { Name = "Value", Exact = true })).ToBeVisibleAsync();
+
+        await OpenAsync("/logs", "Logs");
+        await Expect(page.GetByLabel("Start time", new() { Exact = true })).ToBeVisibleAsync();
+        await page.Locator(".logs-select-button").First.PressAsync("Enter");
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = "Log details", Exact = true })
+            .GetByRole(AriaRole.Button, new() { Name = "Copy JSON", Exact = true })).ToBeVisibleAsync();
+
         await OpenAsync("/memories", "Memories");
         await Expect(page.GetByRole(AriaRole.Region, new() { Name = "Memory entries", Exact = true })).ToBeVisibleAsync();
         await Expect(page.GetByLabel("Keyword", new() { Exact = true })).ToBeVisibleAsync();

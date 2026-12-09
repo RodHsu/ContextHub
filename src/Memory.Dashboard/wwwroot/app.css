@@ -433,7 +433,8 @@ textarea {
 }
 
 @media (max-width: 767px), (max-height: 640px) {
-    .memories-page-body {
+    .memories-page-body,
+    .logs-page-body {
         grid-template-rows: none;
         grid-auto-rows: max-content;
         align-content: start;
@@ -6607,6 +6608,31 @@ textarea:focus {
 .monitoring-definition-grid dd {
     overflow-wrap: anywhere;
     word-break: break-word;
+}
+
+.logs-date-filter {
+    display: grid;
+    gap: .35rem;
+    min-width: 0;
+}
+
+.logs-select-button {
+    width: 100%;
+    min-height: 1.5rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    user-select: text;
+}
+
+.logs-select-button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
 }
 
 .logs-time-cell .client-local-time,

@@ -133,12 +133,12 @@ public static class DashboardText
     public static string PerformanceMetric(string name)
         => name switch
         {
-            "Chunking" => "切塊 (Chunking)",
-            "Query Embedding" => "查詢向量化 (Query Embedding)",
-            "Document Embedding" => "文件向量化 (Document Embedding)",
-            "Keyword Search" => "關鍵字搜尋 (Keyword Search)",
-            "Vector Search" => "向量搜尋 (Vector Search)",
-            "Hybrid Search" => "混合搜尋 (Hybrid Search)",
+            "Chunking" => T("切塊 (Chunking)", "Chunking"),
+            "Query Embedding" => T("查詢向量化 (Query Embedding)", "Query Embedding"),
+            "Document Embedding" => T("文件向量化 (Document Embedding)", "Document Embedding"),
+            "Keyword Search" => T("關鍵字搜尋 (Keyword Search)", "Keyword Search"),
+            "Vector Search" => T("向量搜尋 (Vector Search)", "Vector Search"),
+            "Hybrid Search" => T("混合搜尋 (Hybrid Search)", "Hybrid Search"),
             _ => name
         };
 

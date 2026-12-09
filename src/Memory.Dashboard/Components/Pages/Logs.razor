@@ -6,10 +6,11 @@
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 @using Memory.Dashboard.Services
 
-<PageTitle>Context Hub | 日誌</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="日誌"
-              Subtitle="依 service、level、trace 與時間範圍查詢 runtime logs。"
+<PageViewport Title="@PageHeading"
+              Language="@DashboardLanguage.Current"
+              Subtitle="@T("依 service、level、trace 與時間範圍查詢 runtime logs。", "Search runtime logs by service, level, trace, and time range.")"
               BodyClass="page-viewport-body split-page-body logs-page-body">
     <Actions>
         <div class="page-actions-status">
@@ -18,28 +19,28 @@
                            PollingIntervalSeconds="@PollingIntervalSeconds" />
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">查詢</button>
+            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("查詢", "Search")</button>
         </div>
     </Actions>
     <ChildContent>
 
     @if (!string.IsNullOrWhiteSpace(_loadError))
     {
-        <div class="inline-error">@_loadError</div>
+        <div class="inline-error" role="alert">@_loadError</div>
     }
 
     <section class="panel filter-panel">
         <div class="filter-grid logs-filter-grid">
-            <input @bind="_query" placeholder="關鍵字" />
+            <input @bind="_query" aria-label="@T("關鍵字", "Keyword")" placeholder="@T("關鍵字", "Keyword")" />
             <details class="filter-multiselect">
                 <summary>
-                    <span class="filter-multiselect-label">服務名稱 (Service)</span>
-                    <span class="filter-multiselect-value">@FormatMultiSelectSummary(_selectedServiceNames, "全部服務", DashboardText.Service)</span>
+                    <span class="filter-multiselect-label">@T("服務名稱 (Service)", "Service")</span>
+                    <span class="filter-multiselect-value">@FormatMultiSelectSummary(_selectedServiceNames, T("全部服務", "All services"), DashboardText.Service)</span>
                 </summary>
                 <div class="filter-multiselect-menu">
                     @if (ServiceOptions.Count == 0)
                     {
-                        <div class="filter-multiselect-empty">尚無可選服務</div>
+                        <div class="filter-multiselect-empty">@T("尚無可選服務", "No services available")</div>
                     }
                     else
                     {
@@ -57,8 +58,8 @@
             </details>
             <details class="filter-multiselect">
                 <summary>
-                    <span class="filter-multiselect-label">層級 (Level)</span>
-                    <span class="filter-multiselect-value">@FormatMultiSelectSummary(_selectedLevels, "全部層級", DashboardText.LogLevel)</span>
+                    <span class="filter-multiselect-label">@T("層級 (Level)", "Level")</span>
+                    <span class="filter-multiselect-value">@FormatMultiSelectSummary(_selectedLevels, T("全部層級", "All levels"), DashboardText.LogLevel)</span>
                 </summary>
                 <div class="filter-multiselect-menu">
                     @foreach (var level in LevelOptions)
@@ -72,25 +73,31 @@
                     }
                 </div>
             </details>
-            <input @bind="_traceId" placeholder="追蹤 Id (Trace Id)" />
-            <input @bind="_requestId" placeholder="請求 Id (Request Id)" />
-            <input type="datetime-local" @bind="_from" />
-            <input type="datetime-local" @bind="_to" />
+            <input @bind="_traceId" aria-label="@T("追蹤 Id (Trace Id)", "Trace ID")" placeholder="@T("追蹤 Id (Trace Id)", "Trace ID")" />
+            <input @bind="_requestId" aria-label="@T("請求 Id (Request Id)", "Request ID")" placeholder="@T("請求 Id (Request Id)", "Request ID")" />
+            <label class="logs-date-filter">
+                <span>@T("開始時間", "Start time")</span>
+                <input type="datetime-local" @bind="_from" />
+            </label>
+            <label class="logs-date-filter">
+                <span>@T("結束時間", "End time")</span>
+                <input type="datetime-local" @bind="_to" />
+            </label>
         </div>
     </section>
 
     <div class="split-layout">
         <section class="panel panel-scroll">
-        <div class="panel-title panel-title-nowrap">日誌條目 (@DashboardFormatting.Integer(_logs.Count))</div>
-        <div class="table-scroll-shell table-scroll-shell-tall logs-table-shell">
+        <div class="panel-title panel-title-nowrap" id="logs-results-title">@T("日誌條目", "Log entries") (@DashboardFormatting.Integer(_logs.Count))</div>
+        <div class="table-scroll-shell table-scroll-shell-tall logs-table-shell" role="region" aria-labelledby="logs-results-title" tabindex="0">
             <table class="data-table data-table-clickable logs-table">
                 <thead>
                     <tr>
-                        <th class="logs-time-col">時間</th>
-                        <th class="logs-service-col">服務 (Service)</th>
-                        <th class="logs-level-col">層級 (Level)</th>
-                        <th class="logs-message-col">訊息 (Message)</th>
-                        <th class="logs-trace-col">追蹤 (Trace)</th>
+                        <th class="logs-time-col">@T("時間", "Time")</th>
+                        <th class="logs-service-col">@T("服務 (Service)", "Service")</th>
+                        <th class="logs-level-col">@T("層級 (Level)", "Level")</th>
+                        <th class="logs-message-col">@T("訊息 (Message)", "Message")</th>
+                        <th class="logs-trace-col">@T("追蹤 (Trace)", "Trace")</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -100,7 +107,11 @@
                             <td class="logs-time-cell"><ClientLocalTime Value="log.CreatedAt" /></td>
                             <td class="logs-service-cell">@DashboardText.Service(log.ServiceName)</td>
                             <td class="logs-level-cell"><span class="status-badge @StatusClass(log.Level)">@DashboardText.LogLevel(log.Level)</span></td>
-                            <td class="logs-message-cell">@log.Message</td>
+                            <td class="logs-message-cell">
+                                <button type="button" class="logs-select-button"
+                                        aria-current="@(_selected?.Id == log.Id ? "true" : null)"
+                                        @onclick="@(() => SelectAsync(log.Id))" @onclick:stopPropagation="true">@log.Message</button>
+                            </td>
                             <td class="logs-trace-cell">@log.TraceId</td>
                         </tr>
                     }
@@ -110,37 +121,37 @@
     </section>
 
         <section class="panel detail-panel panel-scroll">
-        <div class="panel-title">日誌細節</div>
-        <div class="panel-scroll-body detail-scroll-shell">
+        <div class="panel-title" id="logs-detail-title">@T("日誌細節", "Log details")</div>
+        <div class="panel-scroll-body detail-scroll-shell" role="region" aria-labelledby="logs-detail-title">
             @if (_selected is null)
             {
-                <div class="empty-inline">點選左側 log row 顯示詳細內容。</div>
+                <div class="empty-inline">@T("點選左側 log row 顯示詳細內容。", "Select a log entry to view its details.")</div>
             }
             else
             {
                 <div class="detail-actions">
-                    <button class="ghost-button" @onclick="CopySelectedAsJsonAsync">複製 JSON</button>
-                    <span class="detail-actions-copy">包含 service、trace、message、exception 與 payload，適合直接貼給 agent 分析。</span>
+                    <button class="ghost-button" @onclick="CopySelectedAsJsonAsync">@T("複製 JSON", "Copy JSON")</button>
+                    <span class="detail-actions-copy">@T("包含 service、trace、message、exception 與 payload，適合直接貼給 agent 分析。", "The JSON includes the service, trace, message, exception, and payload.")</span>
                 </div>
 
                 <dl class="definition-grid">
-                    <div><dt>服務 (Service)</dt><dd>@DashboardText.Service(_selected.ServiceName)</dd></div>
-                    <div><dt>層級 (Level)</dt><dd>@DashboardText.LogLevel(_selected.Level)</dd></div>
-                    <div><dt>Trace ID</dt><dd>@_selected.TraceId</dd></div>
-                    <div><dt>Request ID</dt><dd>@_selected.RequestId</dd></div>
-                    <div><dt>分類 (Category)</dt><dd>@_selected.Category</dd></div>
-                    <div><dt>時間</dt><dd><ClientLocalTime Value="_selected.CreatedAt" /></dd></div>
+                    <div><dt>@T("服務 (Service)", "Service")</dt><dd>@DashboardText.Service(_selected.ServiceName)</dd></div>
+                    <div><dt>@T("層級 (Level)", "Level")</dt><dd>@DashboardText.LogLevel(_selected.Level)</dd></div>
+                    <div><dt>@T("追蹤 ID", "Trace ID")</dt><dd>@_selected.TraceId</dd></div>
+                    <div><dt>@T("請求 ID", "Request ID")</dt><dd>@_selected.RequestId</dd></div>
+                    <div><dt>@T("分類 (Category)", "Category")</dt><dd>@_selected.Category</dd></div>
+                    <div><dt>@T("時間", "Time")</dt><dd><ClientLocalTime Value="_selected.CreatedAt" /></dd></div>
                 </dl>
 
                 <div class="code-block">@_selected.Message</div>
 
                 @if (!string.IsNullOrWhiteSpace(_selected.Exception))
                 {
-                    <div class="subpanel-title">例外 (Exception)</div>
+                    <div class="subpanel-title">@T("例外 (Exception)", "Exception")</div>
                     <div class="code-block">@_selected.Exception</div>
                 }
 
-                <div class="subpanel-title">內容 (Payload)</div>
+                <div class="subpanel-title">@T("內容 (Payload)", "Payload")</div>
                 <div class="code-block">@_selected.PayloadJson</div>
             }
         </div>
@@ -155,6 +166,9 @@
 </PageViewport>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    private static string PageHeading => T("日誌", "Logs");
     private static readonly string[] KnownLogLevels = ["Critical", "Error", "Warning", "Information", "Debug", "Trace"];
     private readonly CancellationTokenSource _cts = new();
     private Task? _pollingTask;
@@ -169,6 +183,7 @@
     private readonly List<string> _knownLevels = [];
     private IReadOnlyList<LogEntryResult> _logs = [];
     private LogEntryResult? _selected;
+    private long _selectionRevision;
     private bool _loading;
     private DateTimeOffset? _lastUpdatedAt;
     private string? _message;
@@ -208,6 +223,9 @@
 
     private async Task LoadAsync()
     {
+        if (_loading || _cts.IsCancellationRequested) return;
+
+        var selectionRevision = _selectionRevision;
         _loading = true;
         await InvokeAsync(StateHasChanged);
         try
@@ -225,9 +243,11 @@
                 _cts.Token);
             RememberFilterOptions(_logs);
 
-            if (_selected is not null)
+            if (selectionRevision == _selectionRevision && _selected is { } selected)
             {
-                _selected = await ApiClient.GetLogAsync(_selected.Id, _cts.Token);
+                var details = await ApiClient.GetLogAsync(selected.Id, _cts.Token);
+                if (selectionRevision == _selectionRevision && _selected?.Id == selected.Id)
+                    _selected = details?.Id == selected.Id ? details : null;
             }
 
             _lastUpdatedAt = DateTimeOffset.UtcNow;
@@ -238,7 +258,7 @@
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError("日誌", ex, _logs.Count > 0);
+            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _logs.Count > 0);
         }
         finally
         {
@@ -248,17 +268,20 @@
 
     private async Task SelectAsync(long id)
     {
+        var revision = ++_selectionRevision;
         try
         {
-            _selected = await ApiClient.GetLogAsync(id, _cts.Token);
-            _loadError = null;
+            var details = await ApiClient.GetLogAsync(id, _cts.Token);
+            if (revision == _selectionRevision)
+                _selected = details?.Id == id ? details : null;
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError("讀取日誌細節", ex));
+            if (revision == _selectionRevision)
+                ShowMessage(DashboardUiErrorFormatter.BuildActionError(T("讀取日誌細節", "Loading log details"), ex));
         }
     }
 
@@ -272,11 +295,11 @@
         try
         {
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", LogClipboardFormatter.Format(_selected));
-            ShowMessage($"已複製日誌 #{_selected.Id} 的 JSON。");
+            ShowMessage(T($"已複製日誌 #{_selected.Id} 的 JSON。", $"Copied the JSON for log #{_selected.Id}."));
         }
         catch (JSException)
         {
-            ShowMessage("複製失敗，請改用手動複製日誌內容。");
+            ShowMessage(T("複製失敗，請改用手動複製日誌內容。", "Copy failed. Copy the log details manually."));
         }
     }
 
@@ -305,14 +328,14 @@
                 {
                     try
                     {
-                        await LoadAsync();
+                        await InvokeAsync(LoadAsync);
                     }
                     catch (OperationCanceledException) when (_cts.IsCancellationRequested)
                     {
                     }
                     catch (Exception ex)
                     {
-                        _loadError = DashboardUiErrorFormatter.BuildLoadError("日誌", ex, _logs.Count > 0);
+                        _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _logs.Count > 0);
                     }
 
                     await InvokeAsync(StateHasChanged);
@@ -365,8 +388,8 @@
             .ToArray();
 
         return values.Count > 2
-            ? $"{string.Join("、", labels)} +{values.Count - 2}"
-            : string.Join("、", labels);
+            ? $"{string.Join(T("、", ", "), labels)} +{values.Count - 2}"
+            : string.Join(T("、", ", "), labels);
     }
 
     private static bool IsSelected(IReadOnlyList<string> values, string candidate)

@@ -3787,38 +3787,36 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         cards.All(card => card.GetProperty("width").GetInt32() > 200).Should().BeTrue();
     }
 
-    [Fact]
-    public async Task Monitoring_Top_Panels_Should_Stay_On_A_Single_Row_On_Wide_2k_Viewport()
+    [Theory]
+    [InlineData("/monitoring", "核心狀態")]
+    [InlineData("/service-resources", "Docker 主機")]
+    public async Task Monitoring_and_service_resources_have_their_own_full_width_top_panel(string route, string title)
     {
         await _fixture.EnsureDashboardRunningAsync();
         var viewport = Viewports.Single(candidate => candidate.Name == "wide-2k");
         await using var context = await _fixture.CreateContextAsync(viewport);
         var page = await context.NewPageAsync();
 
-        await LoginAndOpenAsync(page, "/monitoring?uiProfile=dense");
+        await LoginAndOpenAsync(page, route + "?uiProfile=dense");
 
-        var layoutJson = await page.EvaluateAsync<string>(
-            @"() => JSON.stringify(Array.from(document.querySelectorAll('.monitoring-top-grid > .panel')).map(card => ({
-                top: Math.round(card.getBoundingClientRect().top),
-                width: Math.round(card.getBoundingClientRect().width)
-            })))");
-
-        using var document = JsonDocument.Parse(layoutJson);
-        var cards = document.RootElement.EnumerateArray().ToArray();
-        cards.Should().HaveCount(2);
-        cards.Select(card => card.GetProperty("top").GetInt32()).Distinct().Should().HaveCount(1);
-        cards.All(card => card.GetProperty("width").GetInt32() > 150).Should().BeTrue();
+        var top = page.Locator(".monitoring-top-grid");
+        var panel = top.Locator(":scope > .panel");
+        await Expect(panel).ToHaveCountAsync(1);
+        await Expect(panel.GetByText(title, new() { Exact = true })).ToBeVisibleAsync();
+        var availableWidth = await top.EvaluateAsync<double>("element => element.getBoundingClientRect().width");
+        var panelWidth = await panel.EvaluateAsync<double>("element => element.getBoundingClientRect().width");
+        panelWidth.Should().BeApproximately(availableWidth, 2);
     }
 
     [Fact]
-    public async Task Monitoring_Docker_Host_Cards_Should_Stay_On_A_Single_Row_On_Wide_2k_Viewport()
+    public async Task Service_Resources_Docker_Host_Cards_Should_Stay_On_A_Single_Row_On_Wide_2k_Viewport()
     {
         await _fixture.EnsureDashboardRunningAsync();
         var viewport = Viewports.Single(candidate => candidate.Name == "wide-2k");
         await using var context = await _fixture.CreateContextAsync(viewport);
         var page = await context.NewPageAsync();
 
-        await LoginAndOpenAsync(page, "/monitoring?uiProfile=dense");
+        await LoginAndOpenAsync(page, "/service-resources?uiProfile=dense");
 
         var layoutJson = await page.EvaluateAsync<string>(
             @"() => JSON.stringify(Array.from(document.querySelectorAll('.runtime-host-card')).map(card => ({

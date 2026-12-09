@@ -3,10 +3,11 @@
 @inject IContextHubApiClient ApiClient
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 
-<PageTitle>Context Hub | 執行參數</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="執行參數"
-              Subtitle="檢視目前 profile、模型與執行環境參數。"
+<PageViewport Title="@PageHeading"
+              Language="@DashboardLanguage.Current"
+              Subtitle="@T("檢視目前 profile、模型與執行環境參數。", "Review the current profile, model, and runtime parameters.")"
               BodyClass="page-viewport-body runtime-page-body">
     <Actions>
         <div class="page-actions-status">
@@ -17,14 +18,14 @@
                            WarningText="@SnapshotWarningText()" />
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="RefreshAsync" disabled="@_loading">刷新</button>
+            <button class="primary-button" @onclick="RefreshAsync" disabled="@_loading">@T("刷新", "Refresh")</button>
         </div>
     </Actions>
     <ChildContent>
 
     @if (!string.IsNullOrWhiteSpace(_loadError))
     {
-        <div class="inline-error">@_loadError</div>
+        <div class="inline-error" role="alert">@_loadError</div>
     }
     @if (_runtime is null)
     {
@@ -47,32 +48,32 @@
     {
         <div class="runtime-page-stack">
             <section class="panel runtime-main-panel">
-                <div class="panel-title">向量執行環境 (Embedding Runtime)</div>
+                <div class="panel-title">@T("向量執行環境 (Embedding Runtime)", "Embedding runtime")</div>
                 <dl class="definition-grid">
-                    <div><dt>建置版本 (Build Version)</dt><dd>@_runtime.BuildVersion</dd></div>
-                    <div><dt>建置時間 (Build Time)</dt><dd><ClientLocalTime Value="_runtime.BuildTimestampUtc" /></dd></div>
-                    <div><dt>提供者 (Provider)</dt><dd>@_runtime.EmbeddingProvider</dd></div>
-                    <div><dt>執行提供者 (Execution Provider)</dt><dd>@_runtime.ExecutionProvider</dd></div>
-                    <div><dt>設定檔 (Profile)</dt><dd>@_runtime.EmbeddingProfile</dd></div>
-                    <div><dt>模型鍵值 (Model Key)</dt><dd>@_runtime.ModelKey</dd></div>
-                    <div><dt>維度 (Dimensions)</dt><dd>@DashboardFormatting.Integer(_runtime.Dimensions)</dd></div>
-                    <div><dt>最大 Token 數 (Max Tokens)</dt><dd>@DashboardFormatting.Integer(_runtime.MaxTokens)</dd></div>
-                    <div><dt>推論執行緒 (Inference Threads)</dt><dd>@DashboardFormatting.Integer(_runtime.InferenceThreads)</dd></div>
-                    <div><dt>批次大小 (Batch Size)</dt><dd>@DashboardFormatting.Integer(_runtime.BatchSize)</dd></div>
-                    <div><dt>啟用批次 (Batching Enabled)</dt><dd>@(_runtime.BatchingEnabled ? "是" : "否")</dd></div>
-                    <div><dt>命名空間 (Namespace)</dt><dd>@_runtime.Namespace</dd></div>
+                    <div><dt>@T("建置版本 (Build Version)", "Build version")</dt><dd>@_runtime.BuildVersion</dd></div>
+                    <div><dt>@T("建置時間 (Build Time)", "Build time")</dt><dd><ClientLocalTime Value="_runtime.BuildTimestampUtc" /></dd></div>
+                    <div><dt>@T("提供者 (Provider)", "Provider")</dt><dd>@_runtime.EmbeddingProvider</dd></div>
+                    <div><dt>@T("執行提供者 (Execution Provider)", "Execution provider")</dt><dd>@_runtime.ExecutionProvider</dd></div>
+                    <div><dt>@T("設定檔 (Profile)", "Profile")</dt><dd>@_runtime.EmbeddingProfile</dd></div>
+                    <div><dt>@T("模型鍵值 (Model Key)", "Model key")</dt><dd>@_runtime.ModelKey</dd></div>
+                    <div><dt>@T("維度 (Dimensions)", "Dimensions")</dt><dd>@DashboardFormatting.Integer(_runtime.Dimensions)</dd></div>
+                    <div><dt>@T("最大 Token 數 (Max Tokens)", "Max tokens")</dt><dd>@DashboardFormatting.Integer(_runtime.MaxTokens)</dd></div>
+                    <div><dt>@T("推論執行緒 (Inference Threads)", "Inference threads")</dt><dd>@DashboardFormatting.Integer(_runtime.InferenceThreads)</dd></div>
+                    <div><dt>@T("批次大小 (Batch Size)", "Batch size")</dt><dd>@DashboardFormatting.Integer(_runtime.BatchSize)</dd></div>
+                    <div><dt>@T("啟用批次 (Batching Enabled)", "Batching enabled")</dt><dd>@(_runtime.BatchingEnabled ? T("是", "Yes") : T("否", "No"))</dd></div>
+                    <div><dt>@T("命名空間 (Namespace)", "Namespace")</dt><dd>@_runtime.Namespace</dd></div>
                 </dl>
             </section>
 
         <section class="panel runtime-parameters-panel">
-            <div class="panel-title">公開參數 (Public Parameters)</div>
-            <div class="table-scroll-shell">
+            <div class="panel-title" id="runtime-parameters-title">@T("公開參數 (Public Parameters)", "Public parameters")</div>
+            <div class="table-scroll-shell" role="region" aria-labelledby="runtime-parameters-title" tabindex="0">
                 <table class="data-table runtime-parameters-table">
                     <thead>
                         <tr>
-                            <th>區段 (Section)</th>
-                            <th>鍵值 (Key)</th>
-                            <th>值 (Value)</th>
+                            <th>@T("區段 (Section)", "Section")</th>
+                            <th>@T("鍵值 (Key)", "Key")</th>
+                            <th>@T("值 (Value)", "Value")</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -94,6 +95,9 @@
 </PageViewport>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    private static string PageHeading => T("執行參數", "Runtime parameters");
     private readonly CancellationTokenSource _cts = new();
     private Task? _pollingTask;
     private DashboardRuntimeResult? _runtime;
@@ -127,6 +131,8 @@
 
     private async Task RefreshAsync()
     {
+        if (_loading || _cts.IsCancellationRequested) return;
+
         _loading = true;
         await InvokeAsync(StateHasChanged);
         try
@@ -139,7 +145,7 @@
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError("執行參數", ex, _runtime is not null);
+            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _runtime is not null);
         }
         finally
         {
@@ -163,14 +169,14 @@
                 {
                     try
                     {
-                        await RefreshAsync();
+                        await InvokeAsync(RefreshAsync);
                     }
                     catch (OperationCanceledException) when (_cts.IsCancellationRequested)
                     {
                     }
                     catch (Exception ex)
                     {
-                        _loadError = DashboardUiErrorFormatter.BuildLoadError("執行參數", ex, _runtime is not null);
+                        _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _runtime is not null);
                     }
 
                     await InvokeAsync(StateHasChanged);
@@ -185,25 +191,25 @@
     private static string TranslateSection(string section)
         => section switch
         {
-            "General" => "一般 (General)",
-            "Embeddings" => "向量設定 (Embeddings)",
-            _ => $"{section} ({section})"
+            "General" => T("一般 (General)", "General"),
+            "Embeddings" => T("向量設定 (Embeddings)", "Embeddings"),
+            _ => section
         };
 
     private static string TranslateKey(string key)
         => key switch
         {
-            "Memory Namespace" => "記憶命名空間 (Memory Namespace)",
-            "Provider" => "提供者 (Provider)",
-            "Execution Provider" => "執行提供者 (Execution Provider)",
-            "Profile" => "設定檔 (Profile)",
-            "Model Key" => "模型鍵值 (Model Key)",
-            "Dimensions" => "維度 (Dimensions)",
-            "Max Tokens" => "最大 Token 數 (Max Tokens)",
-            "Inference Threads" => "推論執行緒 (Inference Threads)",
-            "Batch Size" => "批次大小 (Batch Size)",
-            "Batching Enabled" => "啟用批次 (Batching Enabled)",
-            _ => $"{key} ({key})"
+            "Memory Namespace" => T("記憶命名空間 (Memory Namespace)", "Memory namespace"),
+            "Provider" => T("提供者 (Provider)", "Provider"),
+            "Execution Provider" => T("執行提供者 (Execution Provider)", "Execution provider"),
+            "Profile" => T("設定檔 (Profile)", "Profile"),
+            "Model Key" => T("模型鍵值 (Model Key)", "Model key"),
+            "Dimensions" => T("維度 (Dimensions)", "Dimensions"),
+            "Max Tokens" => T("最大 Token 數 (Max Tokens)", "Max tokens"),
+            "Inference Threads" => T("推論執行緒 (Inference Threads)", "Inference threads"),
+            "Batch Size" => T("批次大小 (Batch Size)", "Batch size"),
+            "Batching Enabled" => T("啟用批次 (Batching Enabled)", "Batching enabled"),
+            _ => key
         };
 
     private DashboardPageSnapshotStatusResult? PageSnapshotStatus()
@@ -213,7 +219,7 @@
         => _runtime?.SnapshotStatus?.SnapshotAtUtc ?? _runtime?.SnapshotAtUtc;
 
     private string? SnapshotWarningText()
-        => DashboardUiErrorFormatter.BuildSnapshotWarning(PageSnapshotStatus(), "執行參數");
+        => DashboardUiErrorFormatter.BuildSnapshotWarning(PageSnapshotStatus(), PageHeading);
 
     public ValueTask DisposeAsync()
     {

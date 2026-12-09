@@ -20,6 +20,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private int _personalMfaStatusReads;
     private int _memoryQueryFailureFixtureReads;
     private int _memoryDetailFailureFixtureReads;
+    private int _performanceFailureFixtureReads;
     private DashboardExportAccount? _personalTotpFixtureAccount;
     private Guid? _personalTotpFixtureFactorId;
     private bool _personalTotpFixtureActive;
@@ -2010,6 +2011,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("performanceFailureFixture") && Interlocked.Increment(ref _performanceFailureFixtureReads) == 1)
+            return Task.FromException<PerformanceMeasureResult>(
+                new HttpRequestException("Synthetic measurement failure", null, HttpStatusCode.ServiceUnavailable));
+
         var multiplier = Profile == DashboardBrowserTestProfile.Dense ? 4 : 1;
         return Task.FromResult(new PerformanceMeasureResult(
             "Http",
