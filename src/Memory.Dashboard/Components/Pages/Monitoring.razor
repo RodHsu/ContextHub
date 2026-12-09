@@ -111,18 +111,18 @@
                                 </article>
                                 <article class="host-stat runtime-host-card">
                                     <span>CPU</span>
-                                    <strong>@DashboardFormatting.Integer(dockerHost.Host.CpuCount) cores</strong>
+                                    <strong>@DashboardFormatting.Integer(dockerHost.Host.CpuCount) @T("核心", "cores")</strong>
                                     <div class="stack-item-meta">@StatusText(dockerHost.Status)</div>
                                 </article>
                                 <article class="host-stat runtime-host-card">
                                     <span>@T("記憶體總量", "Total memory")</span>
                                     <strong>@DashboardFormatting.Bytes(dockerHost.Host.TotalMemoryBytes)</strong>
-                                    <div class="stack-item-meta">可用 @DashboardFormatting.Bytes(dockerHost.Host.EstimatedAvailableMemoryBytes)</div>
+                                    <div class="stack-item-meta">@T("可用", "Available") @DashboardFormatting.Bytes(dockerHost.Host.EstimatedAvailableMemoryBytes)</div>
                                 </article>
                                 <article class="host-stat runtime-host-card">
                                     <span>@T("Compose 資源", "Compose footprint")</span>
-                                    <strong>@DashboardFormatting.Integer(dockerHost.Host.ActiveContainerCount) containers</strong>
-                                    <div class="stack-item-meta">@DashboardFormatting.Integer(dockerHost.Host.VolumeCount) volumes / @DashboardFormatting.Integer(dockerHost.Host.ImageCount) images</div>
+                                    <strong>@DashboardFormatting.Integer(dockerHost.Host.ActiveContainerCount) @T("個容器", "containers")</strong>
+                                    <div class="stack-item-meta">@DashboardFormatting.Integer(dockerHost.Host.VolumeCount) @T("個磁碟區", "volumes") / @DashboardFormatting.Integer(dockerHost.Host.ImageCount) @T("個映像檔", "images")</div>
                                 </article>
                             </div>
                         }
@@ -147,10 +147,10 @@
                                 <div>
                                     <div class="resource-chart-title">@T("CPU 使用率 (CPU Usage)", "CPU usage")</div>
                                     <div class="resource-chart-value">@DashboardFormatting.Percent(CurrentCpuPercent())</div>
-                                    <div class="resource-chart-summary">近期平均 @DashboardFormatting.Percent(AverageCpuPercent()) / 範圍 @PercentRange(_monitoring.ResourceSamples?.Select(x => x.CpuPercent) ?? [])</div>
+                                    <div class="resource-chart-summary">@T("近期平均", "Recent average") @DashboardFormatting.Percent(AverageCpuPercent()) / @T("範圍", "Range") @PercentRange(_monitoring.ResourceSamples?.Select(x => x.CpuPercent) ?? [])</div>
                                 </div>
                             </div>
-                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="CPU usage trend">
+                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("CPU 使用率趨勢", "CPU usage trend")">
                                 @foreach (var guide in ChartGuideLines())
                                 {
                                     <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
@@ -165,17 +165,17 @@
                                 <div>
                                     <div class="resource-chart-title">@T("記憶體使用量 (Memory Usage)", "Memory usage")</div>
                                     <div class="resource-chart-value">@DashboardFormatting.Bytes(CurrentMemoryUsageBytes())</div>
-                                    <div class="resource-chart-summary">近期平均 @DashboardFormatting.Bytes(AverageMemoryUsageBytes()) / 範圍 @PercentRange(_monitoring.ResourceSamples?.Select(x => x.MemoryPercent) ?? [])</div>
+                                    <div class="resource-chart-summary">@T("近期平均", "Recent average") @DashboardFormatting.Bytes(AverageMemoryUsageBytes()) / @T("範圍", "Range") @PercentRange(_monitoring.ResourceSamples?.Select(x => x.MemoryPercent) ?? [])</div>
                                 </div>
                             </div>
-                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="Memory usage trend">
+                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("記憶體使用量趨勢", "Memory usage trend")">
                                 @foreach (var guide in ChartGuideLines())
                                 {
                                     <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
                                 }
                                 <polyline class="resource-line memory" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.MemoryPercent) ?? [], PercentChartMax)"></polyline>
                             </svg>
-                            <div class="resource-chart-meta">占主機 @DashboardFormatting.Percent(CurrentMemoryPercent()) / 0-100% 固定軸</div>
+                            <div class="resource-chart-meta">@T("占主機", "Share of host memory") @DashboardFormatting.Percent(CurrentMemoryPercent()) / @T("0-100% 固定軸", "Fixed 0–100% scale")</div>
                         </article>
 
                         <article class="resource-chart-card">
@@ -187,20 +187,20 @@
                                             <span>@T("接收 (RX)", "Receive (RX)")</span>
                                             <div class="resource-inline-stat-value">
                                                 <strong>@FormatRate(CurrentNetworkRxBytesPerSecond())</strong>
-                                                <small>平均 @FormatRate(AverageNetworkRxBytesPerSecond())</small>
+                                                <small>@T("平均", "Average") @FormatRate(AverageNetworkRxBytesPerSecond())</small>
                                             </div>
                                         </div>
                                         <div class="resource-inline-stat">
                                             <span>@T("傳送 (TX)", "Transmit (TX)")</span>
                                             <div class="resource-inline-stat-value">
                                                 <strong>@FormatRate(CurrentNetworkTxBytesPerSecond())</strong>
-                                                <small>平均 @FormatRate(AverageNetworkTxBytesPerSecond())</small>
+                                                <small>@T("平均", "Average") @FormatRate(AverageNetworkTxBytesPerSecond())</small>
                                             </div>
                                         </div>
                                     </div>
                                 </div>
                             </div>
-                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="Network throughput trend">
+                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("網路吞吐量趨勢", "Network throughput trend")">
                                 @foreach (var guide in ChartGuideLines())
                                 {
                                     <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
@@ -223,20 +223,20 @@
                                             <span>@T("讀取 (Read)", "Read")</span>
                                             <div class="resource-inline-stat-value">
                                                 <strong>@FormatRate(CurrentDiskReadBytesPerSecond())</strong>
-                                                <small>平均 @FormatRate(AverageDiskReadBytesPerSecond())</small>
+                                                <small>@T("平均", "Average") @FormatRate(AverageDiskReadBytesPerSecond())</small>
                                             </div>
                                         </div>
                                         <div class="resource-inline-stat">
                                             <span>@T("寫入 (Write)", "Write")</span>
                                             <div class="resource-inline-stat-value">
                                                 <strong>@FormatRate(CurrentDiskWriteBytesPerSecond())</strong>
-                                                <small>平均 @FormatRate(AverageDiskWriteBytesPerSecond())</small>
+                                                <small>@T("平均", "Average") @FormatRate(AverageDiskWriteBytesPerSecond())</small>
                                             </div>
                                         </div>
                                     </div>
                                 </div>
                             </div>
-                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="Disk throughput trend">
+                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("磁碟吞吐量趨勢", "Disk throughput trend")">
                                 @foreach (var guide in ChartGuideLines())
                                 {
                                     <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
@@ -649,7 +649,7 @@
         catch (Exception ex)
         {
             if (!cancellationToken.IsCancellationRequested)
-                _loadError = DashboardUiErrorFormatter.BuildLoadError(ResourcesOnly ? "服務資源" : "狀態監控", ex, _monitoring is not null);
+                _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _monitoring is not null);
         }
         finally
         {
@@ -1039,7 +1039,7 @@
         => _monitoring?.SnapshotStatus?.SnapshotAtUtc ?? _monitoring?.SnapshotAtUtc;
 
     private string? SnapshotWarningText()
-        => DashboardUiErrorFormatter.BuildSnapshotWarning(PageSnapshotStatus(), "狀態監控");
+        => DashboardUiErrorFormatter.BuildSnapshotWarning(PageSnapshotStatus(), PageHeading);
 
     public ValueTask DisposeAsync()
     {

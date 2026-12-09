@@ -4,15 +4,16 @@
 @inject IContextHubApiClient ApiClient
 @inject IJSRuntime JsRuntime
 
-<PageTitle>Context Hub | 我的存取權杖</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="我的存取權杖"
-              Subtitle="建立與管理自己用於 MCP / API 連線的存取權杖。"
+<PageViewport Title="@PageHeading"
+              Subtitle="@T("建立與管理自己用於 MCP / API 連線的存取權杖。", "Create and manage your access tokens for MCP and API connections.")"
+              Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body page-grid-body account-tokens-page-body">
     <Actions>
         <div class="page-actions-status security-header-actions">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" WarningText="@_error" />
-            <button type="button" class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">重新讀取</button>
+            <button type="button" class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">@T("重新讀取", "Reload")</button>
         </div>
     </Actions>
     <ChildContent>
@@ -27,51 +28,51 @@
         @if (!string.IsNullOrWhiteSpace(_createdPlainToken))
         {
             <section class="panel security-token-secret-panel">
-                <div class="panel-title">完整存取權杖</div>
-                <div class="table-subtitle">只會顯示這一次；離開後無法取回，只能重新產生。</div>
+                <div class="panel-title">@T("完整存取權杖", "Full access token")</div>
+                <div class="table-subtitle">@T("只會顯示這一次；離開後無法取回，只能重新產生。", "Copy the token now. After leaving this page, regenerate the token to get a new value.")</div>
                 <textarea readonly rows="2">@_createdPlainToken</textarea>
                 <div class="settings-button-row">
-                    <button type="button" class="ghost-button" @onclick="CopyCreatedTokenAsync" disabled="@_loading">複製存取權杖</button>
+                    <button type="button" class="ghost-button" @onclick="CopyCreatedTokenAsync" disabled="@_loading">@T("複製存取權杖", "Copy access token")</button>
                 </div>
             </section>
         }
 
         <section class="panel account-tokens-panel">
-            <div class="panel-title">建立存取權杖</div>
+            <div class="panel-title">@T("建立存取權杖", "Create access token")</div>
             <div class="settings-form-grid settings-query-grid">
                 <label>
-                    <span>存取權杖名稱</span>
+                    <span>@T("存取權杖名稱", "Access token name")</span>
                     <input @bind="_name" placeholder="MCP Client" />
                 </label>
                 <TokenScopeSelect @bind-Value="_scopes" />
                 <ProjectIdSelect @bind-Value="_projectIds" Options="_projectOptions" Disabled="_loading" />
                 <label>
-                    <span>到期時間（ISO，可留空）</span>
+                    <span>@T("到期時間（ISO，可留空）", "Expiration (ISO 8601, optional)")</span>
                     <input @bind="_expiresAt" placeholder="2026-12-31T23:59:59+08:00" />
                 </label>
                 <label class="settings-field-span">
-                    <span>備註</span>
+                    <span>@T("備註", "Notes")</span>
                     <textarea @bind="_notes" rows="3"></textarea>
                 </label>
             </div>
             <div class="settings-button-row">
-                <button type="button" class="primary-button" @onclick="CreateAsync" disabled="@_loading">建立存取權杖</button>
+                <button type="button" class="primary-button" @onclick="CreateAsync" disabled="@_loading">@T("建立存取權杖", "Create access token")</button>
                 <label class="toggle-field settings-inline-toggle-field">
                     <input type="checkbox" @bind="_includeRevoked" />
-                    <span>顯示已撤銷</span>
+                    <span>@T("顯示已撤銷", "Include revoked tokens")</span>
                 </label>
             </div>
 
-            <div class="table-scroll-shell">
+            <div class="table-scroll-shell" role="region" aria-label="@PageHeading" tabindex="0">
                 <table class="data-table security-token-table">
                     <thead>
                         <tr>
-                            <th>名稱</th>
-                            <th>存取權杖</th>
-                            <th>權限範圍</th>
-                            <th>專案</th>
-                            <th>最後使用</th>
-                            <th>備註</th>
+                            <th>@T("名稱", "Name")</th>
+                            <th>@T("存取權杖", "Access token")</th>
+                            <th>@T("權限範圍", "Scopes")</th>
+                            <th>@T("專案", "Project")</th>
+                            <th>@T("最後使用", "Last used")</th>
+                            <th>@T("備註", "Notes")</th>
                             <th></th>
                         </tr>
                     </thead>
@@ -86,12 +87,12 @@
                                 <td>@LastUsedText(token)</td>
                                 <td>@token.Notes</td>
                                 <td class="security-token-actions-cell">
-                                    <button type="button" class="ghost-button" @onclick="@(() => EditToken(token))" @onclick:stopPropagation="true" disabled="@(_loading || token.RevokedAt.HasValue)">編輯</button>
+                                    <button type="button" class="ghost-button" @onclick="@(() => EditToken(token))" @onclick:stopPropagation="true" disabled="@(_loading || token.RevokedAt.HasValue)">@T("編輯", "Edit")</button>
                                     <button type="button"
                                             class="ghost-button security-token-more-button"
                                             aria-expanded="@(_openTokenActionsId == token.Id)"
-                                            aria-label="@($"更多存取權杖操作，包含重新產生：{token.Name}")"
-                                            title="更多存取權杖操作"
+                                            aria-label="@T($"更多存取權杖操作，包含重新產生：{token.Name}", $"More access token actions, including regenerate: {token.Name}")"
+                                            title="@T("更多存取權杖操作", "More access token actions")"
                                             @onclick="@(() => ToggleTokenActions(token.Id))"
                                             @onclick:stopPropagation="true"
                                             disabled="@_loading">...</button>
@@ -104,13 +105,13 @@
                                         <div class="security-token-action-menu">
                                             @if (token.RevokedAt.HasValue)
                                             {
-                                                <span class="table-subtitle">這個存取權杖已撤銷，沒有可用操作。</span>
+                                                <span class="table-subtitle">@T("這個存取權杖已撤銷，沒有可用操作。", "This access token was revoked.")</span>
                                             }
                                             else
                                             {
-                                                <button type="button" class="ghost-button" @onclick="@(() => RegenerateAsync(token.Id))" disabled="@_loading">重新產生存取權杖</button>
-                                                <button type="button" class="ghost-button danger-button" @onclick="@(() => RevokeAsync(token.Id))" disabled="@_loading">撤銷存取權杖</button>
-                                                <span class="table-subtitle">完整存取權杖只會在重新產生後顯示一次。</span>
+                                                <button type="button" class="ghost-button" @onclick="@(() => RegenerateAsync(token.Id))" disabled="@_loading">@T("重新產生存取權杖", "Regenerate access token")</button>
+                                                <button type="button" class="ghost-button danger-button" @onclick="@(() => RevokeAsync(token.Id))" disabled="@_loading">@T("撤銷存取權杖", "Revoke access token")</button>
+                                                <span class="table-subtitle">@T("完整存取權杖只會在重新產生後顯示一次。", "The full access token appears once after regeneration.")</span>
                                             }
                                         </div>
                                     </td>
@@ -124,26 +125,26 @@
             @if (_editTokenId.HasValue)
             {
                 <section class="storage-info-panel">
-                    <div class="storage-info-title">編輯存取權杖權限</div>
+                    <div class="storage-info-title">@T("編輯存取權杖權限", "Edit access token permissions")</div>
                     <div class="settings-form-grid settings-query-grid">
                         <label>
-                            <span>名稱</span>
+                            <span>@T("名稱", "Name")</span>
                             <input @bind="_editName" />
                         </label>
                         <TokenScopeSelect @bind-Value="_editScopes" />
                         <ProjectIdSelect @bind-Value="_editProjectIds" Options="_projectOptions" Disabled="_loading" />
                         <label>
-                            <span>到期時間（ISO，可留空）</span>
+                            <span>@T("到期時間（ISO，可留空）", "Expiration (ISO 8601, optional)")</span>
                             <input @bind="_editExpiresAt" />
                         </label>
                         <label class="settings-field-span">
-                            <span>備註</span>
+                            <span>@T("備註", "Notes")</span>
                             <textarea @bind="_editNotes" rows="3"></textarea>
                         </label>
                     </div>
                     <div class="settings-button-row">
-                        <button type="button" class="primary-button" @onclick="SaveEditAsync" disabled="@_loading">儲存存取權杖</button>
-                        <button type="button" class="ghost-button" @onclick="CancelEdit" disabled="@_loading">取消</button>
+                        <button type="button" class="primary-button" @onclick="SaveEditAsync" disabled="@_loading">@T("儲存存取權杖", "Save access token")</button>
+                        <button type="button" class="ghost-button" @onclick="CancelEdit" disabled="@_loading">@T("取消", "Cancel")</button>
                     </div>
                 </section>
             }
@@ -152,6 +153,9 @@
 </PageViewport>
 
 @code {
+    private static string PageHeading => T("我的存取權杖", "My access tokens");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private IReadOnlyList<ApiTokenResult> _tokens = [];
     private IReadOnlyList<string> _projectOptions = [ProjectContext.DefaultProjectId];
     private bool _includeRevoked;
@@ -203,7 +207,7 @@
             _createdPlainToken = result.PlainToken;
             _name = string.Empty;
             _notes = string.Empty;
-            _message = $"已建立 Token {result.Token.Name}。";
+            _message = T($"已建立 Token {result.Token.Name}。", $"Created token {result.Token.Name}.");
             _messageSequence++;
             _tokens = await ApiClient.GetMyApiTokensAsync(_includeRevoked, CancellationToken.None);
         }, clearToken: true);
@@ -226,7 +230,7 @@
                     SplitCsv(_editProjectIds),
                     ParseExpiresAt(_editExpiresAt)),
                 CancellationToken.None);
-            _message = $"已更新 Token {token.Name}。";
+            _message = T($"已更新 Token {token.Name}。", $"Updated token {token.Name}.");
             _messageSequence++;
             CancelEdit();
             _tokens = await ApiClient.GetMyApiTokensAsync(_includeRevoked, CancellationToken.None);
@@ -243,7 +247,7 @@
                 CancelEdit();
             }
 
-            _message = $"已撤銷 Token {token.Name}。";
+            _message = T($"已撤銷 Token {token.Name}。", $"Revoked token {token.Name}.");
             _messageSequence++;
             _tokens = await ApiClient.GetMyApiTokensAsync(_includeRevoked, CancellationToken.None);
         }, clearToken: true);
@@ -259,7 +263,7 @@
             }
 
             _createdPlainToken = result.PlainToken;
-            _message = $"已重新產生 Token {result.Token.Name}，完整 token 只會顯示這一次。";
+            _message = T($"已重新產生 Token {result.Token.Name}，完整 token 只會顯示這一次。", $"Regenerated token {result.Token.Name}. The full token appears once.");
             _messageSequence++;
             _tokens = await ApiClient.GetMyApiTokensAsync(_includeRevoked, CancellationToken.None);
         }, clearToken: true);
@@ -276,12 +280,12 @@
         try
         {
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", _createdPlainToken);
-            _message = "已複製完整 Token。";
+            _message = T("已複製完整 Token。", "Full token copied.");
             _messageSequence++;
         }
         catch (JSException)
         {
-            _error = "複製失敗，請改用手動複製 Token。";
+            _error = T("複製失敗，請改用手動複製 Token。", "Copy failed. Copy the token manually.");
             _errorSequence++;
         }
     }
@@ -341,7 +345,7 @@
             : value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
     private static string ProjectAccessText(IReadOnlyList<string> projectIds)
-        => projectIds.Count == 0 ? "全部" : string.Join(", ", projectIds);
+        => projectIds.Count == 0 ? T("全部", "All projects") : string.Join(", ", projectIds);
 
     private static string ProjectAccessValue(IReadOnlyList<string> projectIds)
         => projectIds.Count == 0 ? ProjectContext.AllProjectIdsSentinel : string.Join(", ", projectIds);
@@ -351,7 +355,7 @@
             ? null
             : DateTimeOffset.TryParse(value, out var parsed)
             ? parsed
-            : throw new InvalidOperationException("到期時間格式無法解析，請使用 ISO 8601。");
+            : throw new InvalidOperationException(T("到期時間格式無法解析，請使用 ISO 8601。", "Enter an expiration date in ISO 8601 format."));
 
     private async Task<IReadOnlyList<string>> LoadProjectOptionsAsync()
         => (await ApiClient.GetMemoryProjectsAsync(null, 100, CancellationToken.None))
@@ -364,5 +368,5 @@
     private static string LastUsedText(ApiTokenResult token)
         => token.LastUsedAt.HasValue
             ? $"{token.LastUsedAt.Value.ToLocalTime():yyyy/MM/dd HH:mm} / {token.LastUsedIp}"
-            : "尚未使用";
+            : T("尚未使用", "Never used");
 }

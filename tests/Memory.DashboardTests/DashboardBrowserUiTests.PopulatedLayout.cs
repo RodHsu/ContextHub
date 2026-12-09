@@ -6,9 +6,27 @@ namespace Memory.DashboardTests;
 
 public sealed partial class DashboardBrowserUiTests
 {
+    [Fact]
+    public async Task Expanded_memory_filters_should_leave_the_first_result_selectable_in_a_short_viewport()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("memories-short", 350, 400));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, BuildRouteUrl("/memories", DashboardUiProfile.Dense));
+
+        var filters = page.Locator(".memories-filter-panel");
+        await filters.Locator("summary").ClickAsync();
+        await filters.Locator(".memories-advanced-filter-grid input").First.FillAsync("ContextHub, archive-project");
+
+        var firstResult = page.Locator(".memories-select-button").First;
+        await firstResult.ClickAsync();
+        await Expect(page.Locator(".memory-detail-body")).ToBeVisibleAsync();
+    }
+
     [Theory]
     [InlineData("/", ".operations-desk-risk-table td .status-badge")]
     [InlineData("/operations", ".operations-path-card .status-badge")]
+    [InlineData("/operations", ".operations-service-list .status-badge")]
     [InlineData("/evaluation", ".evaluation-suite-strip .status-badge")]
     [InlineData("/agent-executions?skillsExecutionFixture=true", "#execution-audit-title ~ .panel-heading-meta .code-inline")]
     [InlineData("/files", ".page-header .page-subtitle")]

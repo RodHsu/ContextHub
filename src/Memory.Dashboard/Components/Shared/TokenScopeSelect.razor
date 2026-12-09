@@ -5,11 +5,11 @@
     <select value="@Value" @onchange="OnChanged">
         @if (!IsKnownValue)
         {
-            <option value="@Value">自訂：@Value</option>
+            <option value="@Value">@DashboardLanguage.Text($"自訂：{Value}", $"Custom: {Value}")</option>
         }
         @foreach (var option in ScopeOptions)
         {
-            <option value="@option.Value">@option.Label</option>
+            <option value="@option.Value">@DashboardLanguage.Text(option.TraditionalChinese, option.English)</option>
         }
     </select>
 </label>
@@ -17,16 +17,16 @@
 @code {
     private static readonly TokenScopeOption[] ScopeOptions =
     [
-        new("只讀記憶", SecurityScopes.MemoryRead),
-        new("讀寫記憶", $"{SecurityScopes.MemoryRead}, {SecurityScopes.MemoryWrite}"),
-        new("MCP Client（記憶與偏好讀寫）", $"{SecurityScopes.MemoryRead}, {SecurityScopes.MemoryWrite}, {SecurityScopes.PreferencesRead}, {SecurityScopes.PreferencesWrite}"),
-        new("個人完整權限", $"{SecurityScopes.MemoryRead}, {SecurityScopes.MemoryWrite}, {SecurityScopes.PreferencesRead}, {SecurityScopes.PreferencesWrite}, {SecurityScopes.TokenManage}"),
-        new("安全管理", $"{SecurityScopes.MemoryRead}, {SecurityScopes.MemoryWrite}, {SecurityScopes.PreferencesRead}, {SecurityScopes.PreferencesWrite}, {SecurityScopes.TokenManage}, {SecurityScopes.SecurityManage}"),
-        new("Dashboard Service", $"{SecurityScopes.MemoryRead}, {SecurityScopes.MemoryWrite}, {SecurityScopes.PreferencesRead}, {SecurityScopes.PreferencesWrite}, {SecurityScopes.TokenManage}, {SecurityScopes.SecurityManage}, {SecurityScopes.DashboardActAs}")
+        new("只讀記憶", "Read memories", SecurityScopes.MemoryRead),
+        new("讀寫記憶", "Read and write memories", $"{SecurityScopes.MemoryRead}, {SecurityScopes.MemoryWrite}"),
+        new("MCP Client（記憶與偏好讀寫）", "MCP client (read and write memories and preferences)", $"{SecurityScopes.MemoryRead}, {SecurityScopes.MemoryWrite}, {SecurityScopes.PreferencesRead}, {SecurityScopes.PreferencesWrite}"),
+        new("個人完整權限", "Full personal access", $"{SecurityScopes.MemoryRead}, {SecurityScopes.MemoryWrite}, {SecurityScopes.PreferencesRead}, {SecurityScopes.PreferencesWrite}, {SecurityScopes.TokenManage}"),
+        new("安全管理", "Security administration", $"{SecurityScopes.MemoryRead}, {SecurityScopes.MemoryWrite}, {SecurityScopes.PreferencesRead}, {SecurityScopes.PreferencesWrite}, {SecurityScopes.TokenManage}, {SecurityScopes.SecurityManage}"),
+        new("Dashboard Service", "Dashboard Service", $"{SecurityScopes.MemoryRead}, {SecurityScopes.MemoryWrite}, {SecurityScopes.PreferencesRead}, {SecurityScopes.PreferencesWrite}, {SecurityScopes.TokenManage}, {SecurityScopes.SecurityManage}, {SecurityScopes.DashboardActAs}")
     ];
 
     [Parameter]
-    public string Label { get; set; } = "Scopes";
+    public string Label { get; set; } = DashboardLanguage.Text("權限範圍", "Scopes");
 
     [Parameter]
     public string Value { get; set; } = SecurityScopes.MemoryRead;
@@ -40,5 +40,5 @@
     private async Task OnChanged(ChangeEventArgs args)
         => await ValueChanged.InvokeAsync(args.Value?.ToString() ?? string.Empty);
 
-    private sealed record TokenScopeOption(string Label, string Value);
+    private sealed record TokenScopeOption(string TraditionalChinese, string English, string Value);
 }

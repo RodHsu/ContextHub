@@ -6,23 +6,24 @@
 @inject IJSRuntime JsRuntime
 @inject IConfiguration Configuration
 
-<PageTitle>Context Hub | 安全管理</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="安全管理"
-              Subtitle="管理租戶、帳戶、Project 授權、API Token 與稽核事件。"
+<PageViewport Title="@PageHeading"
+              Subtitle="@T("管理租戶、帳戶、Project 授權、API Token 與稽核事件。", "Manage tenants, accounts, project grants, API tokens, and audit events.")"
+              Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body page-grid-body">
     <Actions>
         <div class="page-actions-status security-header-actions">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt"
                            IsRefreshing="_loading"
                            WarningText="@_error" />
-            <button type="button" class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">重新讀取</button>
+            <button type="button" class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">@T("重新讀取", "Reload")</button>
         </div>
     </Actions>
     <ChildContent>
 
-    <DomainSurfaceNav Title="治理與安全"
-                      Authority="Identity / role / project grant / token / security audit authority"
+    <DomainSurfaceNav Title="@T("治理與安全", "Governance and security")"
+                      Authority="@T("身分、角色、專案授權、權杖與安全稽核", "Identity / role / project grant / token / security audit authority")"
                       CurrentHref="/security"
                       Links="GovernanceLinks" />
 
@@ -39,33 +40,33 @@
     @if (!string.IsNullOrWhiteSpace(_createdPlainToken))
     {
         <section class="panel security-token-secret-panel">
-            <div class="panel-title">完整 Token</div>
-            <div class="table-subtitle">只會顯示這一次；離開後無法取回，只能重新產生。</div>
+            <div class="panel-title">@T("完整 Token", "Full token")</div>
+            <div class="table-subtitle">@T("只會顯示這一次；離開後無法取回，只能重新產生。", "Copy the token now. After leaving this page, regenerate the token to get a new value.")</div>
             <textarea readonly rows="2">@_createdPlainToken</textarea>
             <div class="settings-button-row">
-                <button type="button" class="ghost-button" @onclick="CopyCreatedTokenAsync" disabled="@_loading">複製 Token</button>
+                <button type="button" class="ghost-button" @onclick="CopyCreatedTokenAsync" disabled="@_loading">@T("複製 Token", "Copy token")</button>
             </div>
         </section>
     }
 
     <div class="settings-layout page-scroll-host security-layout">
         <section class="panel security-my-token-panel">
-            <div class="panel-title">我的 Token</div>
+            <div class="panel-title">@T("我的 Token", "My tokens")</div>
             @if (_selectedTenant is null)
             {
-                <div class="empty-inline">先選取租戶後即可管理自己的 Token。</div>
+                <div class="empty-inline">@T("先選取租戶後即可管理自己的 Token。", "Select a tenant to manage your tokens.")</div>
             }
             else if (CurrentTenantUser is null)
             {
-                <div class="empty-inline">目前登入帳號 @_currentUsername 尚未在此租戶建立帳戶。</div>
+                <div class="empty-inline">@T($"目前登入帳號 {_currentUsername} 尚未在此租戶建立帳戶。", $"{_currentUsername} does not have an account in this tenant.")</div>
                 <div class="settings-button-row">
                     @if (InvitationsEnabled)
                     {
-                        <a class="primary-button" href="@DashboardTenantInvitationRoutes.Redeem">領取成員邀請</a>
+                        <a class="primary-button" href="@DashboardTenantInvitationRoutes.Redeem">@T("領取成員邀請", "Redeem member invitation")</a>
                     }
                     else
                     {
-                        <button type="button" class="primary-button" @onclick="CreateCurrentUserAsync" disabled="@_loading">建立我的帳戶</button>
+                        <button type="button" class="primary-button" @onclick="CreateCurrentUserAsync" disabled="@_loading">@T("建立我的帳戶", "Create my account")</button>
                     }
                 </div>
             }
@@ -73,34 +74,34 @@
             {
                 <div class="settings-form-grid settings-query-grid">
                     <label>
-                        <span>Token 名稱</span>
+                        <span>@T("Token 名稱", "Token name")</span>
                         <input @bind="_myTokenName" placeholder="@($"{_currentUsername} MCP")" />
                     </label>
                     <TokenScopeSelect @bind-Value="_myTokenScopes" />
                     <ProjectIdSelect @bind-Value="_myTokenAllowedProjectIds" Options="_projectOptions" Disabled="_loading" />
                     <label>
-                        <span>到期時間 (ISO / optional)</span>
+                        <span>@T("到期時間 (ISO / optional)", "Expiration (ISO 8601, optional)")</span>
                         <input @bind="_myTokenExpiresAt" placeholder="2026-12-31T23:59:59+08:00" />
                     </label>
                     <label class="settings-field-span">
-                        <span>備註</span>
+                        <span>@T("備註", "Notes")</span>
                         <textarea @bind="_myTokenNotes" rows="3"></textarea>
                     </label>
                 </div>
                 <div class="settings-button-row">
-                    <button type="button" class="primary-button" @onclick="CreateMyTokenAsync" disabled="@_loading">建立我的 Token</button>
+                    <button type="button" class="primary-button" @onclick="CreateMyTokenAsync" disabled="@_loading">@T("建立我的 Token", "Create my token")</button>
                 </div>
 
-                <div class="table-scroll-shell security-my-token-table-shell">
+                <div class="table-scroll-shell security-my-token-table-shell" role="region" aria-label="@T("我的 Token", "My tokens")" tabindex="0">
                     <table class="data-table security-token-table">
                         <thead>
                             <tr>
-                                <th>名稱</th>
-                                <th>存取權杖</th>
-                                <th>權限範圍</th>
-                                <th>專案</th>
-                                <th>最後使用</th>
-                                <th>備註</th>
+                                <th>@T("名稱", "Name")</th>
+                                <th>@T("存取權杖", "Access token")</th>
+                                <th>@T("權限範圍", "Scopes")</th>
+                                <th>@T("專案", "Project")</th>
+                                <th>@T("最後使用", "Last used")</th>
+                                <th>@T("備註", "Notes")</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -122,36 +123,36 @@
         </section>
 
         <section class="panel">
-            <div class="panel-title">租戶</div>
+            <div class="panel-title">@T("租戶", "Tenants")</div>
             <div class="settings-form-grid settings-query-grid">
                 <label>
-                    <span>Slug</span>
+                    <span>@T("租戶識別碼", "Slug")</span>
                     <input @bind="_tenantSlug" placeholder="team-a" />
                 </label>
                 <label>
-                    <span>顯示名稱</span>
+                    <span>@T("顯示名稱", "Display name")</span>
                     <input @bind="_tenantDisplayName" placeholder="Team A" />
                 </label>
                 <div class="settings-checkbox-field">
-                    <span>顯示封存</span>
+                    <span>@T("顯示封存", "Archived tenants")</span>
                     <label class="toggle-field settings-inline-toggle-field">
                         <input type="checkbox" @bind="_includeArchivedTenants" />
-                        <span>包含封存租戶</span>
+                        <span>@T("包含封存租戶", "Include archived tenants")</span>
                     </label>
                 </div>
             </div>
             <div class="settings-button-row">
-                <button type="button" class="primary-button" @onclick="CreateTenantAsync" disabled="@_loading">新增租戶</button>
+                <button type="button" class="primary-button" @onclick="CreateTenantAsync" disabled="@_loading">@T("新增租戶", "Add tenant")</button>
             </div>
 
-            <div class="table-scroll-shell">
+            <div class="table-scroll-shell" role="region" aria-label="@T("租戶", "Tenants")" tabindex="0">
                 <table class="data-table data-table-clickable">
                     <thead>
                         <tr>
-                            <th>Slug</th>
-                            <th>名稱</th>
-                            <th>狀態</th>
-                            <th>更新時間</th>
+                            <th>@T("租戶識別碼", "Slug")</th>
+                            <th>@T("名稱", "Name")</th>
+                            <th>@T("狀態", "Status")</th>
+                            <th>@T("更新時間", "Updated")</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -160,7 +161,7 @@
                             <tr class="@SelectedTenantClass(tenant)" @onclick="@(() => SelectTenantAsync(tenant.Id))">
                                 <td>@tenant.Slug</td>
                                 <td>@tenant.DisplayName</td>
-                                <td><span class="status-badge @StatusClass(tenant.Status.ToString())">@tenant.Status</span></td>
+                                <td><span class="status-badge @StatusClass(tenant.Status.ToString())">@DashboardText.Status(tenant.Status.ToString())</span></td>
                                 <td><ClientLocalTime Value="tenant.UpdatedAt" /></td>
                             </tr>
                         }
@@ -170,61 +171,61 @@
         </section>
 
         <section class="panel">
-            <div class="panel-title">帳戶管理</div>
+            <div class="panel-title">@T("帳戶管理", "Account management")</div>
             @if (_selectedTenant is null)
             {
-                <div class="empty-inline">先選取租戶後即可管理帳戶。</div>
+                <div class="empty-inline">@T("先選取租戶後即可管理帳戶。", "Select a tenant to manage accounts.")</div>
             }
             else
             {
                 @if (InvitationsEnabled)
                 {
                     <div class="settings-button-row">
-                        <a class="primary-button" href="@DashboardTenantInvitationRoutes.Manage">管理成員邀請</a>
+                        <a class="primary-button" href="@DashboardTenantInvitationRoutes.Manage">@T("管理成員邀請", "Manage member invitations")</a>
                     </div>
                 }
                 else
                 {
                     <div class="settings-form-grid settings-query-grid">
                         <label>
-                            <span>Username</span>
+                            <span>@T("帳號", "Username")</span>
                             <input @bind="_userUsername" />
                         </label>
                         <label>
-                            <span>顯示名稱</span>
+                            <span>@T("顯示名稱", "Display name")</span>
                             <input @bind="_userDisplayName" />
                         </label>
                         <label>
-                            <span>Email</span>
+                            <span>@T("電子郵件", "Email")</span>
                             <input @bind="_userEmail" />
                         </label>
                         <label>
-                            <span>初始密碼</span>
+                            <span>@T("初始密碼", "Initial password")</span>
                             <input type="password" @bind="_userPassword" />
                         </label>
                         <label>
-                            <span>角色</span>
+                            <span>@T("角色", "Role")</span>
                             <select @bind="_userRole">
-                                <option value="@TenantUserRole.Owner">Owner</option>
-                                <option value="@TenantUserRole.Admin">Admin</option>
-                                <option value="@TenantUserRole.Member">Member</option>
+                                <option value="@TenantUserRole.Owner">@RoleText(TenantUserRole.Owner)</option>
+                                <option value="@TenantUserRole.Admin">@RoleText(TenantUserRole.Admin)</option>
+                                <option value="@TenantUserRole.Member">@RoleText(TenantUserRole.Member)</option>
                             </select>
                         </label>
                     </div>
                     <div class="settings-button-row">
-                        <button type="button" class="primary-button" @onclick="CreateUserAsync" disabled="@_loading">新增帳戶</button>
+                        <button type="button" class="primary-button" @onclick="CreateUserAsync" disabled="@_loading">@T("新增帳戶", "Add account")</button>
                     </div>
                 }
 
-                <div class="table-scroll-shell">
+                <div class="table-scroll-shell" role="region" aria-label="@T("帳戶管理", "Account management")" tabindex="0">
                     <table class="data-table">
                         <thead>
                             <tr>
-                                <th>Username</th>
-                                <th>名稱</th>
-                                <th>Email</th>
-                                <th>角色</th>
-                                <th>狀態</th>
+                                <th>@T("帳號", "Username")</th>
+                                <th>@T("名稱", "Name")</th>
+                                <th>@T("電子郵件", "Email")</th>
+                                <th>@T("角色", "Role")</th>
+                                <th>@T("狀態", "Status")</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -234,8 +235,8 @@
                                     <td>@user.Username</td>
                                     <td>@user.DisplayName</td>
                                     <td>@user.Email</td>
-                                    <td>@user.Role</td>
-                                    <td><span class="status-badge @StatusClass(user.Status.ToString())">@user.Status</span></td>
+                                    <td>@RoleText(user.Role)</td>
+                                    <td><span class="status-badge @StatusClass(user.Status.ToString())">@DashboardText.Status(user.Status.ToString())</span></td>
                                 </tr>
                             }
                         </tbody>
@@ -245,43 +246,43 @@
         </section>
 
         <section class="panel">
-            <div class="panel-title">Project 授權</div>
+            <div class="panel-title">@T("Project 授權", "Project grants")</div>
             @if (_selectedTenant is null)
             {
-                <div class="empty-inline">先選取租戶後即可管理 project grants。</div>
+                <div class="empty-inline">@T("先選取租戶後即可管理 project grants。", "Select a tenant to manage project grants.")</div>
             }
             else
             {
                 <div class="settings-form-grid settings-query-grid">
                     <label>
-                        <span>ProjectId</span>
+                        <span>@T("專案 ID", "ProjectId")</span>
                         <input @bind="_grantProjectId" />
                     </label>
                     <label class="toggle-field">
                         <input type="checkbox" @bind="_grantCanRead" />
-                        <span>Read</span>
+                        <span>@T("讀取", "Read")</span>
                     </label>
                     <label class="toggle-field">
                         <input type="checkbox" @bind="_grantCanWrite" />
-                        <span>Write</span>
+                        <span>@T("寫入", "Write")</span>
                     </label>
                     <label class="toggle-field">
                         <input type="checkbox" @bind="_grantCanManageTokens" />
-                        <span>Manage Tokens</span>
+                        <span>@T("管理權杖", "Manage Tokens")</span>
                     </label>
                 </div>
                 <div class="settings-button-row">
-                    <button type="button" class="primary-button" @onclick="SaveGrantAsync" disabled="@_loading">儲存授權</button>
+                    <button type="button" class="primary-button" @onclick="SaveGrantAsync" disabled="@_loading">@T("儲存授權", "Save grant")</button>
                 </div>
 
-                <div class="table-scroll-shell">
+                <div class="table-scroll-shell" role="region" aria-label="@T("Project 授權", "Project grants")" tabindex="0">
                     <table class="data-table">
                         <thead>
                             <tr>
-                                <th>ProjectId</th>
-                                <th>Read</th>
-                                <th>Write</th>
-                                <th>Manage Tokens</th>
+                                <th>@T("專案 ID", "ProjectId")</th>
+                                <th>@T("讀取", "Read")</th>
+                                <th>@T("寫入", "Write")</th>
+                                <th>@T("管理權杖", "Manage Tokens")</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -301,57 +302,57 @@
         </section>
 
         <section class="panel">
-            <div class="panel-title">Token 管理</div>
+            <div class="panel-title">@T("Token 管理", "Token management")</div>
             @if (_selectedTenant is null)
             {
-                <div class="empty-inline">先選取租戶後即可建立與管理 Token。</div>
+                <div class="empty-inline">@T("先選取租戶後即可建立與管理 Token。", "Select a tenant to create and manage tokens.")</div>
             }
             else
             {
                 <div class="settings-form-grid settings-query-grid">
                     <label>
-                        <span>Owner</span>
+                        <span>@T("權杖擁有者", "Token owner")</span>
                         <select @bind="_tokenOwnerUserId">
-                            <option value="">選擇帳戶</option>
+                            <option value="">@T("選擇帳戶", "Select an account")</option>
                             @foreach (var user in _users)
                             {
-                                <option value="@user.Id">@user.Username (@user.Role)</option>
+                                <option value="@user.Id">@user.Username (@RoleText(user.Role))</option>
                             }
                         </select>
                     </label>
                     <label>
-                        <span>Token 名稱</span>
+                        <span>@T("Token 名稱", "Token name")</span>
                         <input @bind="_tokenName" />
                     </label>
                     <TokenScopeSelect @bind-Value="_tokenScopes" />
                     <ProjectIdSelect @bind-Value="_tokenAllowedProjectIds" Options="_projectOptions" Disabled="_loading" />
                     <label class="settings-field-span">
-                        <span>備註</span>
+                        <span>@T("備註", "Notes")</span>
                         <textarea @bind="_tokenNotes" rows="3"></textarea>
                     </label>
                     <label>
-                        <span>到期時間 (ISO / optional)</span>
+                        <span>@T("到期時間 (ISO / optional)", "Expiration (ISO 8601, optional)")</span>
                         <input @bind="_tokenExpiresAt" placeholder="2026-12-31T23:59:59+08:00" />
                     </label>
                 </div>
                 <div class="settings-button-row">
-                    <button type="button" class="primary-button" @onclick="CreateTokenAsync" disabled="@_loading">建立 Token</button>
+                    <button type="button" class="primary-button" @onclick="CreateTokenAsync" disabled="@_loading">@T("建立 Token", "Create token")</button>
                     <label class="toggle-field settings-inline-toggle-field">
                         <input type="checkbox" @bind="_includeRevokedTokens" />
-                        <span>顯示已撤銷</span>
+                        <span>@T("顯示已撤銷", "Include revoked tokens")</span>
                     </label>
                 </div>
 
-                <div class="table-scroll-shell">
+                <div class="table-scroll-shell" role="region" aria-label="@T("Token 管理", "Token management")" tabindex="0">
                     <table class="data-table">
                         <thead>
                             <tr>
-                                <th>名稱</th>
-                                <th>存取權杖</th>
-                                <th>權限範圍</th>
-                                <th>專案</th>
-                                <th>最後使用</th>
-                                <th>備註</th>
+                                <th>@T("名稱", "Name")</th>
+                                <th>@T("存取權杖", "Access token")</th>
+                                <th>@T("權限範圍", "Scopes")</th>
+                                <th>@T("專案", "Project")</th>
+                                <th>@T("最後使用", "Last used")</th>
+                                <th>@T("備註", "Notes")</th>
                                 <th></th>
                             </tr>
                         </thead>
@@ -366,12 +367,12 @@
                                     <td>@LastUsedText(token)</td>
                                     <td>@token.Notes</td>
                                     <td class="security-token-actions-cell">
-                                        <button type="button" class="ghost-button" @onclick="@(() => EditToken(token))" @onclick:stopPropagation="true" disabled="@(_loading || token.RevokedAt.HasValue)">編輯</button>
+                                        <button type="button" class="ghost-button" @onclick="@(() => EditToken(token))" @onclick:stopPropagation="true" disabled="@(_loading || token.RevokedAt.HasValue)">@T("編輯", "Edit")</button>
                                         <button type="button"
                                                 class="ghost-button security-token-more-button"
                                                 aria-expanded="@(_openTokenActionsId == token.Id)"
-                                                aria-label="@($"更多 Token 操作，包含重新產生 Token：{token.Name}")"
-                                                title="更多 Token 操作"
+                                                aria-label="@T($"更多 Token 操作，包含重新產生 Token：{token.Name}", $"More token actions, including regenerate: {token.Name}")"
+                                                title="@T("更多 Token 操作", "More token actions")"
                                                 @onclick="@(() => ToggleTokenActions(token.Id))"
                                                 @onclick:stopPropagation="true"
                                                 disabled="@_loading">...</button>
@@ -384,13 +385,13 @@
                                             <div class="security-token-action-menu">
                                                 @if (token.RevokedAt.HasValue)
                                                 {
-                                                    <span class="table-subtitle">這個 Token 已撤銷，沒有可用操作。</span>
+                                                    <span class="table-subtitle">@T("這個 Token 已撤銷，沒有可用操作。", "This token was revoked.")</span>
                                                 }
                                                 else
                                                 {
-                                                    <button type="button" class="ghost-button" @onclick="@(() => RegenerateTokenAsync(token.Id))" disabled="@_loading">重新產生 Token</button>
-                                                    <button type="button" class="ghost-button danger-button" @onclick="@(() => RevokeTokenAsync(token.Id))" disabled="@_loading">撤銷 Token</button>
-                                                    <span class="table-subtitle">完整 token 只會在重新產生後顯示一次。</span>
+                                                    <button type="button" class="ghost-button" @onclick="@(() => RegenerateTokenAsync(token.Id))" disabled="@_loading">@T("重新產生 Token", "Regenerate token")</button>
+                                                    <button type="button" class="ghost-button danger-button" @onclick="@(() => RevokeTokenAsync(token.Id))" disabled="@_loading">@T("撤銷 Token", "Revoke token")</button>
+                                                    <span class="table-subtitle">@T("完整 token 只會在重新產生後顯示一次。", "The full token appears once after regeneration.")</span>
                                                 }
                                             </div>
                                         </td>
@@ -404,26 +405,26 @@
                 @if (_editTokenId.HasValue)
                 {
                     <section class="storage-info-panel">
-                        <div class="storage-info-title">編輯 Token metadata</div>
+                        <div class="storage-info-title">@T("編輯 Token metadata", "Edit token details")</div>
                         <div class="settings-form-grid settings-query-grid">
                             <label>
-                                <span>名稱</span>
+                                <span>@T("名稱", "Name")</span>
                                 <input @bind="_editTokenName" />
                             </label>
                             <TokenScopeSelect @bind-Value="_editTokenScopes" />
                             <ProjectIdSelect @bind-Value="_editTokenAllowedProjectIds" Options="_projectOptions" Disabled="_loading" />
                             <label class="settings-field-span">
-                                <span>備註</span>
+                                <span>@T("備註", "Notes")</span>
                                 <textarea @bind="_editTokenNotes" rows="3"></textarea>
                             </label>
                             <label>
-                                <span>到期時間 (ISO / optional)</span>
+                                <span>@T("到期時間 (ISO / optional)", "Expiration (ISO 8601, optional)")</span>
                                 <input @bind="_editTokenExpiresAt" />
                             </label>
                         </div>
                         <div class="settings-button-row">
-                            <button type="button" class="primary-button" @onclick="SaveTokenAsync" disabled="@_loading">儲存 Token</button>
-                            <button type="button" class="ghost-button" @onclick="CancelTokenEdit" disabled="@_loading">取消</button>
+                            <button type="button" class="primary-button" @onclick="SaveTokenAsync" disabled="@_loading">@T("儲存 Token", "Save token")</button>
+                            <button type="button" class="ghost-button" @onclick="CancelTokenEdit" disabled="@_loading">@T("取消", "Cancel")</button>
                         </div>
                     </section>
                 }
@@ -431,16 +432,16 @@
         </section>
 
         <section class="panel">
-            <div class="panel-title">安全稽核</div>
-            <div class="table-scroll-shell">
+            <div class="panel-title">@T("安全稽核", "Security audit")</div>
+            <div class="table-scroll-shell" role="region" aria-label="@T("安全稽核", "Security audit")" tabindex="0">
                 <table class="data-table">
                     <thead>
                         <tr>
-                            <th>時間</th>
-                            <th>事件</th>
-                            <th>結果</th>
+                            <th>@T("時間", "Time")</th>
+                            <th>@T("事件", "Event")</th>
+                            <th>@T("結果", "Outcome")</th>
                             <th>IP</th>
-                            <th>User Agent</th>
+                            <th>@T("使用者代理程式", "User Agent")</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -463,13 +464,16 @@
 </PageViewport>
 
 @code {
+    private static string PageHeading => T("安全管理", "Security administration");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private bool InvitationsEnabled => Configuration.GetValue<bool>(DashboardTenantInvitationRoutes.EnabledKey);
-    private static readonly IReadOnlyList<DomainSurfaceLink> GovernanceLinks =
+    private static IReadOnlyList<DomainSurfaceLink> GovernanceLinks =>
     [
-        new("治理建議", "/inbox", "系統產生的同步、索引與治理建議"),
-        new("治理檢查", "/governance", "Findings、coverage 與 receipts"),
-        new("安全管理", "/security", "角色、grants 與 audit"),
-        new("Secrets 與 MFA", "/secrets", "Credential assurance 與 security evidence")
+        new(T("治理建議", "Governance suggestions"), "/inbox", T("系統產生的同步、索引與治理建議", "System-generated sync, indexing, and governance suggestions")),
+        new(T("治理檢查", "Governance review"), "/governance", T("Findings、coverage 與 receipts", "Findings, coverage, and receipts")),
+        new(T("安全管理", "Security administration"), "/security", T("角色、grants 與 audit", "Roles, grants, and audit")),
+        new(T("Secrets 與 MFA", "Secrets and MFA"), "/secrets", T("Credential assurance 與 security evidence", "Credential assurance and security evidence"))
     ];
     [CascadingParameter]
     private Task<AuthenticationState>? AuthenticationStateTask { get; set; }
@@ -598,7 +602,7 @@
             _tenantSlug = string.Empty;
             _tenantDisplayName = string.Empty;
             _selectedTenantId = tenant.Id;
-            SetMessage($"已新增租戶 {tenant.Slug}。");
+            SetMessage(T($"已新增租戶 {tenant.Slug}。", $"Added tenant {tenant.Slug}."));
             await ReloadAsync();
         });
     }
@@ -618,7 +622,7 @@
             _userEmail = string.Empty;
             _userPassword = string.Empty;
             _tokenOwnerUserId = user.Id.ToString();
-            SetMessage($"已新增帳戶 {user.Username}。");
+            SetMessage(T($"已新增帳戶 {user.Username}。", $"Added account {user.Username}."));
             await LoadSelectedTenantAsync();
         });
     }
@@ -642,7 +646,7 @@
                     string.Empty),
                 CancellationToken.None);
             _tokenOwnerUserId = user.Id.ToString();
-            SetMessage($"已建立目前登入帳號 {user.Username}。");
+            SetMessage(T($"已建立目前登入帳號 {user.Username}。", $"Created an account for {user.Username}."));
             await LoadSelectedTenantAsync();
         });
     }
@@ -651,7 +655,7 @@
     {
         if (_selectedTenantId is not Guid tenantId || CurrentTenantUser is not { } user)
         {
-            SetError("請先建立目前登入帳號的租戶帳戶。");
+            SetError(T("請先建立目前登入帳號的租戶帳戶。", "Create a tenant account for the signed-in user first."));
             return;
         }
 
@@ -670,7 +674,7 @@
             _createdPlainToken = result.PlainToken;
             _myTokenName = string.Empty;
             _myTokenNotes = string.Empty;
-            SetMessage($"已建立我的 Token {result.Token.Name}。");
+            SetMessage(T($"已建立我的 Token {result.Token.Name}。", $"Created my token {result.Token.Name}."));
             await LoadSelectedTenantAsync();
         });
     }
@@ -685,7 +689,7 @@
         await RunCommandAsync(async () =>
         {
             var grant = await ApiClient.UpsertTenantProjectGrantAsync(new TenantProjectGrantUpsertRequest(tenantId, _grantProjectId, _grantCanRead, _grantCanWrite, _grantCanManageTokens), CancellationToken.None);
-            SetMessage($"已儲存 {grant.ProjectId} 授權。");
+            SetMessage(T($"已儲存 {grant.ProjectId} 授權。", $"Saved the grant for {grant.ProjectId}."));
             await LoadSelectedTenantAsync();
         });
     }
@@ -694,7 +698,7 @@
     {
         if (_selectedTenantId is not Guid tenantId || !Guid.TryParse(_tokenOwnerUserId, out var ownerUserId))
         {
-            SetError("請先選擇有效的 Token owner。");
+            SetError(T("請先選擇有效的 Token owner。", "Select a valid token owner first."));
             return;
         }
 
@@ -713,7 +717,7 @@
             _createdPlainToken = result.PlainToken;
             _tokenName = string.Empty;
             _tokenNotes = string.Empty;
-            SetMessage($"已建立 Token {result.Token.Name}。");
+            SetMessage(T($"已建立 Token {result.Token.Name}。", $"Created token {result.Token.Name}."));
             await LoadSelectedTenantAsync();
         });
     }
@@ -728,7 +732,7 @@
                 CancelTokenEdit();
             }
 
-            SetMessage($"已撤銷 Token {token.Name}。");
+            SetMessage(T($"已撤銷 Token {token.Name}。", $"Revoked token {token.Name}."));
             await LoadSelectedTenantAsync();
         });
 
@@ -743,7 +747,7 @@
             }
 
             _createdPlainToken = result.PlainToken;
-            SetMessage($"已重新產生 Token {result.Token.Name}，完整 token 只會顯示這一次。");
+            SetMessage(T($"已重新產生 Token {result.Token.Name}，完整 token 只會顯示這一次。", $"Regenerated token {result.Token.Name}. The full token appears once."));
             await LoadSelectedTenantAsync();
         });
 
@@ -759,11 +763,11 @@
         try
         {
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", _createdPlainToken);
-            SetMessage("已複製完整 Token。");
+            SetMessage(T("已複製完整 Token。", "Full token copied."));
         }
         catch (JSException)
         {
-            SetError("複製失敗，請改用手動複製 Token。");
+            SetError(T("複製失敗，請改用手動複製 Token。", "Copy failed. Copy the token manually."));
         }
     }
 
@@ -796,7 +800,7 @@
                     SplitCsv(_editTokenAllowedProjectIds),
                     ParseExpiresAt(_editTokenExpiresAt)),
                 CancellationToken.None);
-            SetMessage($"已更新 Token {token.Name}。");
+            SetMessage(T($"已更新 Token {token.Name}。", $"Updated token {token.Name}."));
             CancelTokenEdit();
             await LoadSelectedTenantAsync();
         });
@@ -869,13 +873,22 @@
             ? "warn"
             : "neutral";
 
+    private static string RoleText(TenantUserRole role)
+        => role switch
+        {
+            TenantUserRole.Owner => T("擁有者", "Owner"),
+            TenantUserRole.Admin => T("管理者", "Admin"),
+            TenantUserRole.Member => T("成員", "Member"),
+            _ => role.ToString()
+        };
+
     private static string YesNo(bool value)
-        => value ? "Yes" : "No";
+        => value ? T("是", "Yes") : T("否", "No");
 
     private static string LastUsedText(ApiTokenResult token)
         => token.LastUsedAt.HasValue
             ? $"{token.LastUsedAt.Value.ToLocalTime():yyyy/MM/dd HH:mm} / {token.LastUsedIp}"
-            : "尚未使用";
+            : T("尚未使用", "Never used");
 
     private static IReadOnlyList<string> SplitCsv(string? value)
         => string.IsNullOrWhiteSpace(value)
@@ -883,7 +896,7 @@
             : value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
     private static string ProjectAccessText(IReadOnlyList<string> projectIds)
-        => projectIds.Count == 0 ? "全部" : string.Join(", ", projectIds);
+        => projectIds.Count == 0 ? T("全部", "All projects") : string.Join(", ", projectIds);
 
     private static string ProjectAccessValue(IReadOnlyList<string> projectIds)
         => projectIds.Count == 0 ? ProjectContext.AllProjectIdsSentinel : string.Join(", ", projectIds);
@@ -893,7 +906,7 @@
             ? null
             : DateTimeOffset.TryParse(value, out var parsed)
             ? parsed
-            : throw new InvalidOperationException("到期時間格式無法解析，請使用 ISO 8601。");
+            : throw new InvalidOperationException(T("到期時間格式無法解析，請使用 ISO 8601。", "Enter an expiration date in ISO 8601 format."));
 
     private async Task<IReadOnlyList<string>> LoadProjectOptionsAsync()
     {

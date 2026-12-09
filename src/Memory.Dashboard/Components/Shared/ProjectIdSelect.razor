@@ -3,10 +3,10 @@
 <label>
     <span>@Label</span>
     <select value="@Value" @onchange="OnChanged" disabled="@Disabled">
-        <option value="@ProjectContext.AllProjectIdsSentinel">全部</option>
+        <option value="@ProjectContext.AllProjectIdsSentinel">@DashboardLanguage.Text("全部", "All projects")</option>
         @if (!IsKnownValue && !string.IsNullOrWhiteSpace(Value))
         {
-            <option value="@Value">自訂：@Value</option>
+            <option value="@Value">@DashboardLanguage.Text($"自訂：{Value}", $"Custom: {Value}")</option>
         }
         @foreach (var option in NormalizedOptions)
         {
@@ -17,7 +17,7 @@
 
 @code {
     [Parameter]
-    public string Label { get; set; } = "Allowed ProjectIds";
+    public string Label { get; set; } = DashboardLanguage.Text("允許存取的專案", "Allowed projects");
 
     [Parameter]
     public string Value { get; set; } = ProjectContext.DefaultProjectId;

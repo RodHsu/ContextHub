@@ -431,6 +431,14 @@ textarea {
     min-height: max-content;
 }
 
+@media (max-width: 767px), (max-height: 640px) {
+    .memories-page-body {
+        grid-template-rows: none;
+        grid-auto-rows: max-content;
+        align-content: start;
+    }
+}
+
 .page-grid-body,
 .storage-page-body {
     grid-template-rows: minmax(0, 1fr);
@@ -10028,7 +10036,13 @@ a.button-like {
 }
 
 .operations-service-list > article {
-    grid-template-columns: auto minmax(8rem, .35fr) minmax(0, 1fr);
+    grid-template-columns: fit-content(35%) minmax(0, .35fr) minmax(0, 1fr);
+}
+
+.operations-service-list > article > .status-badge,
+.operations-service-list > article > strong {
+    overflow-wrap: anywhere;
+    white-space: normal;
 }
 
 .high-risk-operation {
@@ -10082,9 +10096,12 @@ a.button-like {
     }
 
     .overview-queue-item,
-    .overview-work-list > article,
-    .operations-service-list > article {
+    .overview-work-list > article {
         grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .operations-service-list > article {
+        grid-template-columns: fit-content(45%) minmax(0, 1fr);
     }
 
     .overview-queue-item > .client-relative-time,

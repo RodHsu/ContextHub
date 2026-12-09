@@ -86,28 +86,35 @@ public static class DashboardText
     public static string Status(string status)
         => status.ToLowerInvariant() switch
         {
-            "healthy" or "ready" => "正常",
-            "running" => "執行中",
-            "degraded" or "warning" => "降級",
-            "error" or "critical" or "failed" or "unhealthy" => "異常",
-            "pending" => "等待中",
-            "completed" => "已完成",
-            "active" => "啟用",
-            "archived" => "封存",
-            "exited" => "已停止",
-            "n/a" => "未提供",
+            "healthy" => T("正常", "Healthy"),
+            "ready" => T("正常", "Ready"),
+            "running" => T("執行中", "Running"),
+            "degraded" => T("降級", "Degraded"),
+            "warning" => T("降級", "Warning"),
+            "error" => T("異常", "Error"),
+            "critical" => T("異常", "Critical"),
+            "failed" => T("異常", "Failed"),
+            "unhealthy" => T("異常", "Unhealthy"),
+            "pending" => T("等待中", "Pending"),
+            "completed" => T("已完成", "Completed"),
+            "active" => T("啟用", "Active"),
+            "archived" => T("封存", "Archived"),
+            "suspended" => T("已停用", "Suspended"),
+            "disabled" => T("已停用", "Disabled"),
+            "exited" => T("已停止", "Exited"),
+            "n/a" => T("未提供", "Unavailable"),
             _ => status
         };
 
     public static string Service(string name)
         => name.ToLowerInvariant() switch
         {
-            "mcp-server" => "MCP 伺服器",
+            "mcp-server" => T("MCP 伺服器", "MCP server"),
             "postgres" => "PostgreSQL",
             "redis" => "Redis",
-            "embedding-service" or "embeddings" => "向量服務",
-            "dashboard" => "主控台",
-            "worker" => "背景工作器",
+            "embedding-service" or "embeddings" => T("向量服務", "Embedding service"),
+            "dashboard" => T("主控台", "Dashboard"),
+            "worker" => T("背景工作器", "Worker"),
             _ => name
         };
 
