@@ -22,7 +22,7 @@
         <div class="inbox-page-stack">
             @if (!string.IsNullOrWhiteSpace(_loadError))
             {
-                <div class="inline-error">@_loadError</div>
+                <div class="inline-error" role="alert">@_loadError</div>
             }
 
             <div class="metric-grid">
@@ -30,28 +30,28 @@
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("建議總數：", "Total recommendations")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(_actions.Count)</span>
-                        <span class="metric-meta-inline">actions</span>
+                        <span class="metric-meta-inline">@T("筆建議", "recommendations")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("待處理：", "Pending")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(PendingActions)</span>
-                        <span class="metric-meta-inline">pending</span>
+                        <span class="metric-meta-inline">@T("筆待處理", "pending")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("重新索引：", "Reindex")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(ReindexActions)</span>
-                        <span class="metric-meta-inline">reindex</span>
+                        <span class="metric-meta-inline">@T("筆需重新索引", "to reindex")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("同步來源：", "Sync sources")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(SyncActions)</span>
-                        <span class="metric-meta-inline">sync</span>
+                        <span class="metric-meta-inline">@T("筆需同步", "to sync")</span>
                     </div>
                 </section>
             </div>
@@ -82,10 +82,12 @@
                                 <div class="stack-list">
                                     @foreach (var action in _actions)
                                     {
-                                        <article class="@ActionItemCss(action.Id)" @onclick="@(() => SelectAction(action.Id))">
+                                        <article @key="action.Id" class="@ActionItemCss(action.Id)" @onclick="@(() => SelectAction(action.Id))">
                                             <div class="stack-item-split">
                                                 <div class="stack-item-content">
-                                                    <div class="stack-item-title">@action.Title</div>
+                                                    <button type="button" class="stack-item-title review-item-button"
+                                                            aria-current="@(_selectedAction?.Id == action.Id ? "true" : null)"
+                                                            @onclick="@(() => SelectAction(action.Id))" @onclick:stopPropagation="true">@action.Title</button>
                                                     <div class="stack-item-copy">@DashboardText.Label(action.Type)</div>
                                                     <div class="stack-item-meta">@action.Summary</div>
                                                 </div>
@@ -100,8 +102,8 @@
                         }
                     </section>
 
-                    <section class="panel detail-panel panel-scroll">
-                        <div class="panel-title">@T("建議細節", "Recommendation details")</div>
+                    <section class="panel detail-panel panel-scroll" aria-labelledby="inbox-action-detail-title">
+                        <div class="panel-title" id="inbox-action-detail-title">@T("建議細節", "Recommendation details")</div>
                         <div class="panel-scroll-body detail-scroll-shell">
                             @if (_selectedAction is null)
                             {
@@ -149,8 +151,8 @@
                                 }
 
                                 <div class="inline-actions">
-                                    <button class="ghost-button" @onclick="@(() => AcceptAsync(_selectedAction.Id))" disabled="@_loading">@T("接受並執行", "Accept and run")</button>
-                                    <button class="ghost-button" @onclick="@(() => DismissAsync(_selectedAction.Id))" disabled="@_loading">@T("忽略", "Dismiss")</button>
+                                    <button class="ghost-button" @onclick="@(() => DecideAsync(_selectedAction.Id, accept: true))" disabled="@(_loading || !CanDecide(_selectedAction.Status))">@T("接受並執行", "Accept and run")</button>
+                                    <button class="ghost-button" @onclick="@(() => DecideAsync(_selectedAction.Id, accept: false))" disabled="@(_loading || !CanDecide(_selectedAction.Status))">@T("忽略", "Dismiss")</button>
                                 </div>
                             }
                         </div>
@@ -160,7 +162,7 @@
 
             @if (!string.IsNullOrWhiteSpace(_message))
             {
-                <DashboardToast Message="@_message" Sequence="@_messageSequence" OnDismiss="@(() => _message = null)" />
+                <DashboardToast Message="@_message" IsError="_messageIsError" Sequence="@_messageSequence" OnDismiss="@(() => _message = null)" />
             }
         </div>
     </ChildContent>
@@ -177,6 +179,7 @@
     private DateTimeOffset? _lastUpdatedAt;
     private string? _loadError;
     private string? _message;
+    private bool _messageIsError;
     private long _messageSequence;
 
     private int PendingActions => _actions.Count(item => item.Status == SuggestedActionStatus.Pending);
@@ -192,11 +195,25 @@
 
     private async Task LoadAsync()
     {
+        if (_loading) return;
+
         _loading = true;
         try
         {
+            await ReadActionsAsync();
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task ReadActionsAsync()
+    {
+        try
+        {
             _actions = await ApiClient.GetSuggestedActionsAsync(
-                new SuggestedActionListRequest(_projectId),
+                new SuggestedActionListRequest(_projectId, Status: null),
                 CancellationToken.None);
             _selectedAction = ResolveSelectedAction();
             _lastUpdatedAt = DateTimeOffset.UtcNow;
@@ -206,44 +223,54 @@
         {
             _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _actions.Count > 0);
         }
+    }
+
+    private void SelectAction(Guid id)
+        => _selectedAction = _actions.FirstOrDefault(item => item.Id == id);
+
+    private async Task DecideAsync(Guid id, bool accept)
+    {
+        if (_loading || _selectedAction is not { } selected || selected.Id != id || !CanDecide(selected.Status))
+            return;
+
+        _loading = true;
+        _message = null;
+        var operation = accept ? T("執行建議", "Run recommendation") : T("忽略建議", "Dismiss recommendation");
+        try
+        {
+            var result = accept
+                ? await ApiClient.AcceptSuggestedActionAsync(id, CancellationToken.None)
+                : new SuggestedActionMutationResult(await ApiClient.DismissSuggestedActionAsync(id, CancellationToken.None));
+            var confirmed = accept
+                ? result.Action.Status is SuggestedActionStatus.Accepted or SuggestedActionStatus.Executed
+                : result.Action.Status == SuggestedActionStatus.Dismissed;
+            if (result.Action.Id != id || !confirmed)
+                throw new InvalidOperationException(T("目前無法確認建議狀態。請重新整理。", "The recommendation status is unconfirmed. Refresh to check it."));
+
+            _actions = _actions.Select(item => item.Id == id ? result.Action : item).ToArray();
+            if (_selectedAction?.Id == id) _selectedAction = result.Action;
+            ShowMessage(DecisionMessage(result, accept));
+            await ReadActionsAsync();
+        }
+        catch (Exception ex)
+        {
+            ShowMessage(DashboardUiErrorFormatter.BuildActionError(operation, ex), isError: true);
+        }
         finally
         {
             _loading = false;
         }
     }
 
-    private void SelectAction(Guid id)
-        => _selectedAction = _actions.FirstOrDefault(item => item.Id == id);
+    private static bool CanDecide(SuggestedActionStatus status)
+        => status is SuggestedActionStatus.Pending or SuggestedActionStatus.Accepted or SuggestedActionStatus.Failed;
 
-    private async Task AcceptAsync(Guid id)
+    private static string DecisionMessage(SuggestedActionMutationResult result, bool accept)
     {
-        try
-        {
-            var result = await ApiClient.AcceptSuggestedActionAsync(id, CancellationToken.None);
-            _selectedAction = result.Action;
-            ShowMessage(result.JobId.HasValue
-                ? T($"建議已接受，工作 {result.JobId} 已排入執行。", $"Recommendation accepted. Job {result.JobId} queued.")
-                : T("建議已接受。", "Recommendation accepted."));
-            await LoadAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(T("執行建議", "Run recommendation"), ex));
-        }
-    }
-
-    private async Task DismissAsync(Guid id)
-    {
-        try
-        {
-            _selectedAction = await ApiClient.DismissSuggestedActionAsync(id, CancellationToken.None);
-            ShowMessage(T("建議已忽略。", "Recommendation dismissed."));
-            await LoadAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(T("忽略建議", "Dismiss recommendation"), ex));
-        }
+        if (!accept) return T("建議已忽略。", "Recommendation dismissed.");
+        return result.JobId is { } jobId
+            ? T($"建議已接受，工作 {jobId} 已排入執行。", $"Recommendation accepted. Job {jobId} queued.")
+            : T("建議已接受。", "Recommendation accepted.");
     }
 
     private SuggestedActionResult? ResolveSelectedAction()
@@ -275,9 +302,10 @@
             _ => "neutral"
         };
 
-    private void ShowMessage(string message)
+    private void ShowMessage(string message, bool isError = false)
     {
         _message = message;
+        _messageIsError = isError;
         _messageSequence++;
     }
 }
