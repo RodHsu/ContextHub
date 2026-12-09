@@ -553,10 +553,10 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         var jobsHtml = WebUtility.HtmlDecode(await jobsResponse.Content.ReadAsStringAsync());
         jobsHtml.Should().Contain("工作細節");
         jobsHtml.Should().Contain("複製 JSON");
-        jobsHtml.Should().Contain("Memory Retention");
+        jobsHtml.Should().Contain("記憶整理");
         jobsHtml.Should().Contain("開啟記憶整理");
         jobsHtml.Should().Contain("快速產生清單");
-        jobsHtml.Should().Contain("完整檢視、篩選、逐筆 action 與 note 編輯請到記憶整理頁。");
+        jobsHtml.Should().Contain("在記憶整理可篩選候選，並逐筆編輯決策與備註。");
 
         using var retentionResponse = await client.GetAsync("/retention");
         retentionResponse.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -694,11 +694,11 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         projectInformationResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var projectInformationHtml = WebUtility.HtmlDecode(await projectInformationResponse.Content.ReadAsStringAsync());
         projectInformationHtml.Should().Contain("project-studio");
-        projectInformationHtml.Should().Contain("Context contract");
+        projectInformationHtml.Should().Contain("工作上下文來源");
         projectInformationHtml.Should().Contain("system:project-information");
         projectInformationHtml.Should().Contain("下屬專案");
         projectInformationHtml.Should().Contain("child-projects-picker");
-        projectInformationHtml.Should().Contain("直接勾選");
+        projectInformationHtml.Should().Contain("逐一勾選下屬專案");
         projectInformationHtml.Should().NotContain("<details");
         projectInformationHtml.Should().Contain("專案工作區");
         projectInformationHtml.Should().Contain("project-workspace-links");
@@ -717,9 +717,9 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         discussionsHtml.Should().Contain("跨專案討論");
         discussionsHtml.Should().Contain("建立跨專案討論");
         discussionsHtml.Should().Contain("相關討論");
-        discussionsHtml.Should().Contain("依專案、參與者、狀態或內容篩選");
+        discussionsHtml.Should().Contain("依標題、專案、參與者或狀態篩選");
         discussionsHtml.Should().Contain("讀取身分");
-        discussionsHtml.Should().Contain("搜尋討論內容或主題");
+        discussionsHtml.Should().Contain("依標題或專案搜尋");
         discussionsHtml.Should().Contain("顯示");
         discussionsHtml.Should().Contain("顯示已封存");
         discussionsHtml.Should().Contain("參與專案");

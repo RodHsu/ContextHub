@@ -7,10 +7,11 @@
 @inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Authentication
 @using Memory.Dashboard.Services
 
-<PageTitle>Context Hub | 工作佇列</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="工作佇列"
-              Subtitle="查看背景工作狀態，並視需要排入 reindex。"
+<PageViewport Title="@PageHeading"
+              Language="@DashboardLanguage.Current"
+              Subtitle="@T("查看背景作業、維護狀態與重新索引工作。", "Review background jobs, maintenance status, and reindexing.")"
               BodyClass="page-viewport-body jobs-page-body">
     <Actions>
         <div class="page-actions-status">
@@ -19,79 +20,79 @@
                            PollingIntervalSeconds="@PollingIntervalSeconds" />
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="RunReindexAsync" disabled="@_loading">執行 Reindex</button>
+            <button class="primary-button" @onclick="RunReindexAsync" disabled="@_loading">@T("執行 Reindex", "Queue reindex")</button>
         </div>
     </Actions>
     <ChildContent>
 
     @if (!string.IsNullOrWhiteSpace(_loadError))
     {
-        <div class="inline-error">@_loadError</div>
+        <div class="inline-error" role="alert">@_loadError</div>
     }
 
     <section class="panel jobs-operations-panel">
         <div class="panel-heading-row jobs-operations-heading">
             <div>
-                <div class="panel-title">維護與工作控制</div>
-                <div class="panel-heading-meta panel-heading-meta-left">維護狀態、reindex 與工作查詢集中在同一列，保留背景工作清單作為主視圖。</div>
+                <div class="panel-title">@T("維護與工作控制", "Maintenance and job controls")</div>
+                <div class="panel-heading-meta panel-heading-meta-left">@T("查看維護狀態、安排重新索引和查詢工作。", "Check maintenance status, queue reindexing, and filter jobs.")</div>
             </div>
         </div>
 
         <div class="jobs-operations-grid">
             <div class="jobs-operation-card jobs-maintenance-card">
-        <div class="jobs-operation-title">知識庫維護</div>
+        <div class="jobs-operation-title">@T("知識庫維護", "Knowledge base maintenance")</div>
         @if (_maintenance is null)
         {
-            <div class="empty-inline">維護狀態載入中。</div>
+            <div class="empty-inline">@T("維護狀態載入中。", "Loading maintenance status\u2026")</div>
         }
         else
         {
             <dl class="definition-grid">
-                <div><dt>階段 (Phase)</dt><dd><span class="status-badge @MaintenanceStatusClass(_maintenance.Phase)">@_maintenance.Phase</span></dd></div>
-                <div><dt>Run Id</dt><dd>@(_maintenance.RunId?.ToString("D") ?? "-")</dd></div>
-                <div><dt>Active Leases</dt><dd>@DashboardFormatting.Integer(_maintenance.ActiveLeaseCount)</dd></div>
-                <div><dt>預估結束</dt><dd>@if (_maintenance.EstimatedEndsAtUtc.HasValue) { <ClientLocalTime Value="_maintenance.EstimatedEndsAtUtc.Value" /> } else { <span>-</span> }</dd></div>
+                <div><dt>@T("階段", "Phase")</dt><dd><span class="status-badge @MaintenanceStatusClass(_maintenance.Phase)">@PhaseLabel(_maintenance.Phase)</span></dd></div>
+                <div><dt>@T("Run Id", "Run ID")</dt><dd>@(_maintenance.RunId?.ToString("D") ?? "-")</dd></div>
+                <div><dt>@T("Active Leases", "Active leases")</dt><dd>@DashboardFormatting.Integer(_maintenance.ActiveLeaseCount)</dd></div>
+                <div><dt>@T("預估結束", "Estimated end")</dt><dd>@if (_maintenance.EstimatedEndsAtUtc.HasValue) { <ClientLocalTime Value="_maintenance.EstimatedEndsAtUtc.Value" /> } else { <span>-</span> }</dd></div>
             </dl>
         }
         <div class="form-grid jobs-maintenance-grid">
             <label>
-                <span>原因 (Reason)</span>
+                <span>@T("原因", "Reason")</span>
                 <input @bind="_maintenanceReason" />
             </label>
             <label>
-                <span>訊息 (Message)</span>
+                <span>@T("訊息", "Message")</span>
                 <input @bind="_maintenanceMessage" />
             </label>
             <label>
-                <span>Drain 等待上限 (分鐘)</span>
+                <span>@T("暫停接收新工作的等候上限（分鐘）", "Drain timeout in minutes")</span>
                 <input type="number" min="1" max="1440" @bind="_maintenanceMaxDrainWaitMinutes" />
             </label>
         </div>
         <div class="detail-actions">
-            <button class="ghost-button" @onclick="ScheduleMaintenanceAsync" disabled="@MaintenanceActionDisabled">排程</button>
-            <button class="ghost-button" @onclick="StartDrainAsync" disabled="@MaintenanceActionDisabled">Drain</button>
-            <button class="primary-button" @onclick="StartMaintenanceAsync" disabled="@MaintenanceActionDisabled">開始</button>
-            <button class="ghost-button" @onclick="CompleteMaintenanceAsync" disabled="@MaintenanceActionDisabled">完成</button>
-            <button class="ghost-button" @onclick="CancelMaintenanceAsync" disabled="@MaintenanceActionDisabled">取消</button>
+            <button class="ghost-button" @onclick="ScheduleMaintenanceAsync" disabled="@MaintenanceActionDisabled">@T("排程", "Schedule")</button>
+            <button class="ghost-button" @onclick="StartDrainAsync" disabled="@MaintenanceActionDisabled">@T("暫停接收新工作", "Drain")</button>
+            <button class="primary-button" @onclick="StartMaintenanceAsync" disabled="@MaintenanceActionDisabled">@T("開始", "Start")</button>
+            <button class="ghost-button" @onclick="CompleteMaintenanceAsync" disabled="@MaintenanceActionDisabled">@T("完成", "Complete")</button>
+            <button class="ghost-button" @onclick="CancelMaintenanceAsync" disabled="@MaintenanceActionDisabled">@T("取消", "Cancel")</button>
         </div>
             </div>
 
             <div class="jobs-operation-card jobs-reindex-panel">
         <div class="panel-heading-row jobs-operation-card-heading">
             <div>
-                <div class="jobs-operation-title">重新索引</div>
-                <div class="panel-heading-meta panel-heading-meta-left">留空即使用 active model 與全量記憶；指定 Id 時只重建單筆。</div>
+                <div class="jobs-operation-title">@T("重新索引", "Reindex")</div>
+                <div class="panel-heading-meta panel-heading-meta-left">@T("留空時使用目前模型處理全部記憶。可輸入識別碼指定單筆記憶。", "Leave the fields blank to reindex all memories with the active model. Enter an ID to reindex one memory.")</div>
             </div>
-            <button class="primary-button jobs-reindex-inline-button" @onclick="RunReindexAsync" disabled="@_loading">排入佇列</button>
+            <button class="primary-button jobs-reindex-inline-button" @onclick="RunReindexAsync" disabled="@_loading">@T("排入佇列", "Queue")</button>
         </div>
         <div class="form-grid jobs-reindex-grid">
             <label>
-                <span>模型鍵值 (Model Key)</span>
-                <input @bind="_modelKey" placeholder="可留空使用 active model" />
+                <span>@T("模型鍵值", "Model key")</span>
+                <input @bind="_modelKey" placeholder="@T("留空使用現有模型", "Use the active model")" />
             </label>
             <label>
-                <span>記憶項目 Id (Memory Item Id)</span>
-                <input @bind="_memoryItemId" placeholder="可留空表示全量" />
+                <span>@T("記憶項目識別碼", "Memory item ID")</span>
+                <input @bind="_memoryItemId" placeholder="@T("留空處理所有記憶", "Include all memories")" />
             </label>
         </div>
 
@@ -102,23 +103,23 @@
             </div>
 
             <div class="jobs-operation-card jobs-filter-card">
-                <div class="jobs-operation-title">工作篩選</div>
+                <div class="jobs-operation-title">@T("工作篩選", "Job filters")</div>
                 <div class="filter-grid jobs-filter-grid">
-                    <select @bind="_status">
-                        <option value="">全部狀態</option>
+                    <select @bind="_status" aria-label="@T("工作狀態", "Job status")">
+                        <option value="">@T("全部狀態", "All statuses")</option>
                         @foreach (var status in Enum.GetValues<MemoryJobStatus>())
                         {
                             <option value="@status">@DashboardText.Label(status)</option>
                         }
                     </select>
-                    <select @bind="_jobType">
-                        <option value="">全部類型</option>
+                    <select @bind="_jobType" aria-label="@T("工作類型", "Job type")">
+                        <option value="">@T("全部類型", "All types")</option>
                         @foreach (var type in Enum.GetValues<MemoryJobType>())
                         {
                             <option value="@type">@DashboardText.Label(type)</option>
                         }
                     </select>
-                    <button class="ghost-button" @onclick="ApplyJobFiltersAsync">查詢</button>
+                    <button class="ghost-button" @onclick="ApplyJobFiltersAsync">@T("查詢", "Search")</button>
                 </div>
             </div>
         </div>
@@ -128,8 +129,8 @@
     <section class="panel panel-scroll jobs-list-panel">
         <div class="panel-heading-row jobs-list-heading">
             <div>
-                <div class="panel-title">背景工作 (@(_jobs is null ? "-" : DashboardFormatting.Integer(_jobs.TotalCount)))</div>
-                <div class="panel-heading-meta panel-heading-meta-left">點選工作列可在右側檢視完整 payload 與錯誤內容。</div>
+                <div class="panel-title">@T("背景工作", "Background jobs") (@(_jobs is null ? "-" : DashboardFormatting.Integer(_jobs.TotalCount)))</div>
+                <div class="panel-heading-meta panel-heading-meta-left">@T("選取工作後可查看完整內容和錯誤。", "Select a job to inspect its payload and errors.")</div>
             </div>
         </div>
         <div class="panel-scroll-body detail-scroll-shell">
@@ -155,23 +156,25 @@
                         </colgroup>
                         <thead>
                             <tr>
-                                <th>建立時間</th>
-                                <th>工作</th>
-                                <th>狀態</th>
-                                <th>內容與錯誤摘要</th>
+                                <th>@T("建立時間", "Created")</th>
+                                <th>@T("工作", "Job")</th>
+                                <th>@T("狀態", "Status")</th>
+                                <th>@T("內容與錯誤摘要", "Payload and error summary")</th>
                             </tr>
                         </thead>
                         <tbody>
                             @if (jobs.Items.Count == 0)
                             {
-                                <tr><td colspan="4">本頁沒有背景工作。</td></tr>
+                                <tr><td colspan="4">@T("本頁沒有背景工作。", "No jobs on this page.")</td></tr>
                             }
                             @foreach (var job in jobs.Items)
                             {
-                                <tr class="@SelectedClass(job.Id)" @onclick="@(() => SelectJob(jobs, job))">
+                                <tr @key="job.Id" class="@SelectedClass(job.Id)" @onclick="@(() => SelectJob(jobs, job))">
                                     <td class="jobs-time-cell"><ClientLocalTime Value="job.CreatedAt" /></td>
                                     <td class="jobs-job-cell">
-                                        <div class="jobs-row-primary">@DashboardText.Label(job.JobType)</div>
+                                        <button type="button" class="jobs-row-primary review-item-button"
+                                                aria-current="@(_selectedJob?.Id == job.Id ? "true" : null)"
+                                                @onclick="() => SelectJob(jobs, job)" @onclick:stopPropagation="true">@DashboardText.Label(job.JobType)</button>
                                         <div class="jobs-id-cell" title="@job.Id.ToString("D")">@job.Id</div>
                                     </td>
                                     <td><span class="status-badge @StatusClass(job.Status.ToString())">@DashboardText.Label(job.Status)</span></td>
@@ -183,7 +186,7 @@
                                         }
                                         else
                                         {
-                                            <div class="jobs-row-meta">無錯誤</div>
+                                            <div class="jobs-row-meta">@T("無錯誤", "No error")</div>
                                         }
                                     </td>
                                 </tr>
@@ -193,49 +196,49 @@
                 </div>
                 @if (totalPages > 1 || jobs.Page > 1)
                 {
-                    <nav class="detail-actions" aria-label="工作分頁">
+                    <nav class="detail-actions" aria-label="@T("工作分頁", "Job pagination")">
                         <button type="button" class="ghost-button" disabled="@(_loading || jobs.Page <= 1)"
-                                @onclick="() => ChangeJobPageAsync(jobs, Math.Min(jobs.Page - 1, totalPages))">上一頁工作</button>
+                                @onclick="() => ChangeJobPageAsync(jobs, Math.Min(jobs.Page - 1, totalPages))">@T("上一頁工作", "Previous jobs page")</button>
                         <span class="stack-item-meta" role="status">@(jobs.Page > totalPages
-                            ? $"第 {jobs.Page} 頁已無工作，共 {totalPages} 頁"
-                            : $"第 {jobs.Page} 頁，共 {totalPages} 頁")</span>
+                            ? T($"第 {jobs.Page} 頁已無工作，共 {totalPages} 頁", $"Page {jobs.Page} has no jobs. Total pages: {totalPages}.")
+                            : T($"第 {jobs.Page} 頁，共 {totalPages} 頁", $"Page {jobs.Page} of {totalPages}"))</span>
                         <button type="button" class="ghost-button" disabled="@(_loading || jobs.Page >= totalPages)"
-                                @onclick="() => ChangeJobPageAsync(jobs, jobs.Page + 1)">下一頁工作</button>
+                                @onclick="() => ChangeJobPageAsync(jobs, jobs.Page + 1)">@T("下一頁工作", "Next jobs page")</button>
                     </nav>
                 }
             }
         </div>
     </section>
 
-    <section class="panel detail-panel panel-scroll">
-        <div class="panel-title">工作細節</div>
+    <section class="panel detail-panel panel-scroll" aria-labelledby="job-detail-title">
+        <div class="panel-title" id="job-detail-title">@T("工作細節", "Job details")</div>
         <div class="panel-scroll-body detail-scroll-shell">
             @if (_selectedJob is null)
             {
-                <div class="empty-inline">點選左側工作列顯示詳細內容。</div>
+                <div class="empty-inline">@T("點選左側工作列顯示詳細內容。", "Select a job to view its details.")</div>
             }
             else
             {
                 <div class="detail-actions">
-                    <button class="ghost-button" @onclick="CopySelectedJobAsync">複製 JSON</button>
-                    <span class="detail-actions-copy">包含 job id、status、payload 與 error，適合直接貼給 agent 分析。</span>
+                    <button class="ghost-button" @onclick="CopySelectedJobAsync">@T("複製 JSON", "Copy JSON")</button>
+                    <span class="detail-actions-copy">@T("複製工作識別碼、狀態、內容與錯誤供分析。", "Copy the job ID, status, payload, and error for analysis.")</span>
                 </div>
 
                 <dl class="definition-grid">
-                    <div class="job-detail-id-row"><dt>工作 Id</dt><dd class="job-detail-id">@_selectedJob.Id</dd></div>
-                    <div><dt>工作類型</dt><dd>@DashboardText.Label(_selectedJob.JobType)</dd></div>
-                    <div><dt>狀態</dt><dd>@DashboardText.Label(_selectedJob.Status)</dd></div>
-                    <div><dt>建立時間</dt><dd><ClientLocalTime Value="_selectedJob.CreatedAt" /></dd></div>
-                    <div><dt>開始時間</dt><dd>@if (_selectedJob.StartedAt.HasValue) { <ClientLocalTime Value="_selectedJob.StartedAt.Value" /> } else { <span>-</span> }</dd></div>
-                    <div><dt>完成時間</dt><dd>@if (_selectedJob.CompletedAt.HasValue) { <ClientLocalTime Value="_selectedJob.CompletedAt.Value" /> } else { <span>-</span> }</dd></div>
+                    <div class="job-detail-id-row"><dt>@T("工作識別碼", "Job ID")</dt><dd class="job-detail-id">@_selectedJob.Id</dd></div>
+                    <div><dt>@T("工作類型", "Job type")</dt><dd>@DashboardText.Label(_selectedJob.JobType)</dd></div>
+                    <div><dt>@T("狀態", "Status")</dt><dd>@DashboardText.Label(_selectedJob.Status)</dd></div>
+                    <div><dt>@T("建立時間", "Created")</dt><dd><ClientLocalTime Value="_selectedJob.CreatedAt" /></dd></div>
+                    <div><dt>@T("開始時間", "Started")</dt><dd>@if (_selectedJob.StartedAt.HasValue) { <ClientLocalTime Value="_selectedJob.StartedAt.Value" /> } else { <span>-</span> }</dd></div>
+                    <div><dt>@T("完成時間", "Completed")</dt><dd>@if (_selectedJob.CompletedAt.HasValue) { <ClientLocalTime Value="_selectedJob.CompletedAt.Value" /> } else { <span>-</span> }</dd></div>
                 </dl>
 
-                <div class="subpanel-title">內容 (Payload)</div>
+                <div class="subpanel-title">@T("工作內容", "Payload")</div>
                 <div class="code-block">@_selectedJob.PayloadJson</div>
 
                 @if (!string.IsNullOrWhiteSpace(_selectedJob.Error))
                 {
-                    <div class="subpanel-title">錯誤 (Error)</div>
+                    <div class="subpanel-title">@T("錯誤", "Error")</div>
                     <div class="code-block">@_selectedJob.Error</div>
                 }
             }
@@ -246,33 +249,33 @@
     <section class="panel detail-panel jobs-retention-panel">
         <div class="panel-heading-row">
             <div>
-                <div class="panel-title">Memory Retention</div>
+                <div class="panel-title">@T("記憶整理", "Memory retention")</div>
                 <div class="panel-heading-meta panel-heading-meta-left">@DashboardLanguage.Text("可在記憶整理檢視分類清單及預覽候選。", "Open memory retention to review the classification list and preview candidates.")</div>
             </div>
             <span class="status-badge neutral">@RetentionModeText</span>
         </div>
 
         <dl class="definition-grid jobs-retention-summary-grid">
-            <div><dt>最近執行</dt><dd>@if (_lastRetentionRun?.CompletedAt.HasValue == true) { <ClientLocalTime Value="_lastRetentionRun.CompletedAt.Value" /> } else { <span>-</span> }</dd></div>
-            <div><dt>刪除候選</dt><dd>@DashboardFormatting.Integer(LastRetentionAutoDeleteCount)</dd></div>
-            <div><dt>人工審核</dt><dd>@DashboardFormatting.Integer(LastRetentionReviewCount)</dd></div>
-            <div><dt>狀態</dt><dd>@(_lastRetentionRun?.Status.ToString() ?? "-")</dd></div>
+            <div><dt>@T("最近執行", "Last run")</dt><dd>@if (_lastRetentionRun?.CompletedAt.HasValue == true) { <ClientLocalTime Value="_lastRetentionRun.CompletedAt.Value" /> } else { <span>-</span> }</dd></div>
+            <div><dt>@T("刪除候選", "Deletion candidates")</dt><dd>@DashboardFormatting.Integer(LastRetentionAutoDeleteCount)</dd></div>
+            <div><dt>@T("人工審核", "Manual review")</dt><dd>@DashboardFormatting.Integer(LastRetentionReviewCount)</dd></div>
+            <div><dt>@T("狀態", "Status")</dt><dd>@(_lastRetentionRun is { } run ? DashboardText.Label(run.Status) : "—")</dd></div>
         </dl>
 
         <div class="detail-actions">
-            <a class="primary-button button-link" href="/retention">開啟記憶整理</a>
-            <button class="ghost-button" @onclick="ClassifyRetentionAsync" disabled="@RetentionActionDisabled">快速產生清單</button>
-            <button class="ghost-button" @onclick="CopyRetentionResultAsync" disabled="@(_retentionResult is null)">複製結果</button>
+            <a class="primary-button button-link" href="/retention">@T("開啟記憶整理", "Open memory retention")</a>
+            <button class="ghost-button" @onclick="ClassifyRetentionAsync" disabled="@RetentionActionDisabled">@T("快速產生清單", "Generate list")</button>
+            <button class="ghost-button" @onclick="CopyRetentionResultAsync" disabled="@(_retentionResult is null)">@T("複製結果", "Copy results")</button>
         </div>
 
         @if (_retentionResult is not null)
         {
-            <div class="subpanel-title">目前結果</div>
+            <div class="subpanel-title">@T("目前結果", "Current results")</div>
             <dl class="definition-grid">
-                <div><dt>模式</dt><dd>@_retentionResult.Mode</dd></div>
-                <div><dt>刪除候選</dt><dd>@DashboardFormatting.Integer(_retentionResult.AutoDeleteCandidateCount)</dd></div>
-                <div><dt>需審核</dt><dd>@DashboardFormatting.Integer(_retentionResult.ReviewCandidateCount)</dd></div>
-                <div><dt>已刪除 items</dt><dd>@DashboardFormatting.Integer(_retentionResult.DeletedMemoryItems)</dd></div>
+                <div><dt>@T("模式", "Mode")</dt><dd>@FormatRetentionMode(_retentionResult.Mode)</dd></div>
+                <div><dt>@T("刪除候選", "Deletion candidates")</dt><dd>@DashboardFormatting.Integer(_retentionResult.AutoDeleteCandidateCount)</dd></div>
+                <div><dt>@T("需審核", "Needs review")</dt><dd>@DashboardFormatting.Integer(_retentionResult.ReviewCandidateCount)</dd></div>
+                <div><dt>@T("已刪除 items", "Deleted items")</dt><dd>@DashboardFormatting.Integer(_retentionResult.DeletedMemoryItems)</dd></div>
             </dl>
 
             @if (_retentionResult.BlockedReasons.Count > 0)
@@ -289,29 +292,29 @@
                 <table class="data-table">
                     <thead>
                         <tr>
-                            <th>類別</th>
-                            <th>記憶</th>
-                            <th>訊號</th>
-                            <th>建議</th>
+                            <th>@T("類別", "Category")</th>
+                            <th>@T("記憶", "Memory")</th>
+                            <th>@T("訊號", "Signals")</th>
+                            <th>@T("建議", "Recommendation")</th>
                         </tr>
                     </thead>
                     <tbody>
                         @foreach (var candidate in _retentionResult.AutoDeleteCandidates.Take(5))
                         {
                             <tr>
-                                <td><span class="status-badge bad">自動刪除</span></td>
+                                <td><span class="status-badge bad">@T("自動刪除", "Deletion candidate")</span></td>
                                 <td class="truncate-cell" title="@candidate.MemoryId.ToString("D")">@candidate.Title</td>
                                 <td>@CandidateSignalText(candidate)</td>
-                                <td>@candidate.RecommendedAction</td>
+                                <td>@DashboardText.Label(candidate.RecommendedAction)</td>
                             </tr>
                         }
                         @foreach (var candidate in _retentionResult.ReviewCandidates.Take(5))
                         {
                             <tr>
-                                <td><span class="status-badge warn">人工審核</span></td>
+                                <td><span class="status-badge warn">@T("人工審核", "Manual review")</span></td>
                                 <td class="truncate-cell" title="@candidate.MemoryId.ToString("D")">@candidate.Title</td>
                                 <td>@CandidateSignalText(candidate)</td>
-                                <td>@candidate.RecommendedAction</td>
+                                <td>@DashboardText.Label(candidate.RecommendedAction)</td>
                             </tr>
                         }
                     </tbody>
@@ -321,13 +324,16 @@
         }
 
         <div class="empty-inline jobs-retention-handoff">
-            完整檢視、篩選、逐筆 action 與 note 編輯請到記憶整理頁。
+            @T("在記憶整理可篩選候選，並逐筆編輯決策與備註。", "Open memory retention to filter candidates and edit review decisions and notes.")
         </div>
     </section>
     </ChildContent>
 </PageViewport>
 
 @code {
+    private static string PageHeading => T("工作佇列", "Job queue");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private readonly CancellationTokenSource _cts = new();
     private Task? _pollingTask;
     private string? _status;
@@ -358,7 +364,7 @@
     private int PollingIntervalSeconds => _settingsSnapshot?.Behavior.JobsPollingSeconds ?? DashboardOptionsAccessor.Value.Polling.JobsSeconds;
     private bool MaintenanceActionDisabled => _loading || _maintenanceBusy;
     private bool RetentionActionDisabled => _loading || _retentionBusy;
-    private string RetentionModeText => _retentionResult is null ? "分類" : FormatRetentionMode(_retentionResult.Mode);
+    private string RetentionModeText => _retentionResult is null ? T("分類", "Classification") : FormatRetentionMode(_retentionResult.Mode);
     private long LastRetentionAutoDeleteCount => _retentionResult?.AutoDeleteCandidateCount ?? ReadRetentionCount(_lastRetentionRun, "autoDeleteCandidateCount");
     private long LastRetentionReviewCount => _retentionResult?.ReviewCandidateCount ?? ReadRetentionCount(_lastRetentionRun, "reviewCandidateCount");
 
@@ -436,7 +442,7 @@
 
             if (account is null)
             {
-                _loadError = "目前無法確認工作佇列的登入帳號。";
+                _loadError = T("目前無法確認工作佇列的登入帳號。", "Could not confirm the signed-in account for jobs.");
                 return;
             }
 
@@ -459,7 +465,7 @@
             if (currentAccount != account)
             {
                 ClearAccountScope();
-                _loadError = "工作佇列的登入帳號已變更，請重新整理。";
+                _loadError = T("工作佇列的登入帳號已變更，請重新整理。", "The signed-in account changed. Refresh the job queue.");
                 return;
             }
 
@@ -501,7 +507,7 @@
                     _jobsRequest = request with { Page = displayed.Page };
                 }
 
-                _loadError = DashboardUiErrorFormatter.BuildLoadError("工作佇列", ex, _jobs is not null);
+                _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _jobs is not null);
             }
         }
         finally
@@ -549,7 +555,7 @@
         {
             if (!Guid.TryParse(_memoryItemId, out var parsed) || parsed == Guid.Empty)
             {
-                ShowMessage("請輸入有效的記憶項目 Id，或留空以重建全量記憶。");
+                ShowMessage(T("請輸入有效的記憶項目 Id，或留空以重建全量記憶。", "Enter a valid memory ID or leave the field blank to reindex all memories."));
                 return;
             }
 
@@ -560,10 +566,10 @@
         _reindexBusy = true;
         try
         {
-            await RunAccountActionAsync("建立 Reindex 工作",
+            await RunAccountActionAsync(T("建立 Reindex 工作", "Queue reindex job"),
                 account => account is null ? ApiClient.EnqueueReindexAsync(request, _cts.Token)
                     : ApiClient.EnqueueReindexAsync(request, account, _cts.Token),
-                result => ShowMessage($"已建立 reindex job: {result.JobId}"));
+                result => ShowMessage(T($"已建立重新索引工作 · {result.JobId}", $"Reindex job queued · {result.JobId}")));
         }
         finally { _reindexBusy = false; }
     }
@@ -572,22 +578,22 @@
     {
         var request = new MaintenanceWindowRequest(Reason: _maintenanceReason, Message: _maintenanceMessage,
             MaxDrainWaitMinutes: _maintenanceMaxDrainWaitMinutes);
-        return RunMaintenanceActionAsync("排程維護", account => account is null
+        return RunMaintenanceActionAsync(T("排程維護", "Schedule maintenance"), account => account is null
             ? ApiClient.ScheduleMaintenanceAsync(request, _cts.Token)
             : ApiClient.ScheduleMaintenanceAsync(request, account, _cts.Token));
     }
 
     private Task StartDrainAsync()
-        => RunMaintenanceTransitionAsync("開始 Drain", ApiClient.StartMaintenanceDrainAsync, ApiClient.StartMaintenanceDrainAsync);
+        => RunMaintenanceTransitionAsync(T("開始 Drain", "Start draining"), ApiClient.StartMaintenanceDrainAsync, ApiClient.StartMaintenanceDrainAsync);
 
     private Task StartMaintenanceAsync()
-        => RunMaintenanceTransitionAsync("開始維護", ApiClient.StartMaintenanceAsync, ApiClient.StartMaintenanceAsync);
+        => RunMaintenanceTransitionAsync(T("開始維護", "Start maintenance"), ApiClient.StartMaintenanceAsync, ApiClient.StartMaintenanceAsync);
 
     private Task CompleteMaintenanceAsync()
-        => RunMaintenanceTransitionAsync("完成維護", ApiClient.CompleteMaintenanceAsync, ApiClient.CompleteMaintenanceAsync);
+        => RunMaintenanceTransitionAsync(T("完成維護", "Complete maintenance"), ApiClient.CompleteMaintenanceAsync, ApiClient.CompleteMaintenanceAsync);
 
     private Task CancelMaintenanceAsync()
-        => RunMaintenanceTransitionAsync("取消維護", ApiClient.CancelMaintenanceAsync, ApiClient.CancelMaintenanceAsync);
+        => RunMaintenanceTransitionAsync(T("取消維護", "Cancel maintenance"), ApiClient.CancelMaintenanceAsync, ApiClient.CancelMaintenanceAsync);
 
     private Task RunMaintenanceTransitionAsync(string actionName,
         Func<Guid?, CancellationToken, Task<MaintenanceStatusResult>> legacy,
@@ -608,7 +614,7 @@
             await RunAccountActionAsync(actionName, action, result =>
             {
                 _maintenance = result;
-                ShowMessage($"{actionName} 已送出，目前階段: {result.Phase}");
+                ShowMessage(T($"{actionName}已送出，目前階段為{PhaseLabel(result.Phase)}。", $"{actionName} submitted. Current phase is {PhaseLabel(result.Phase)}."));
             });
         }
         finally { _maintenanceBusy = false; }
@@ -616,7 +622,7 @@
 
     private async Task ClassifyRetentionAsync()
         => await RunRetentionAsync(
-            "產生 retention 清單",
+            T("產生 retention 清單", "Generate retention list"),
             new MemoryDataRetentionRunRequest(
                 TriggeredBy: "dashboard",
                 Mode: MemoryDataRetentionRunMode.Classify,
@@ -624,7 +630,7 @@
 
     private async Task PreviewRetentionDeleteAsync()
         => await RunRetentionAsync(
-            "預覽 auto-delete",
+            T("預覽 auto-delete", "Preview deletion"),
             new MemoryDataRetentionRunRequest(
                 TriggeredBy: "dashboard",
                 Mode: MemoryDataRetentionRunMode.PreviewDelete,
@@ -642,7 +648,7 @@
                 result =>
                 {
                     _retentionResult = result;
-                    ShowMessage($"{actionName} 已完成：自動刪除 {result.AutoDeleteCandidateCount}，人工審核 {result.ReviewCandidateCount}。");
+                    ShowMessage(T($"{actionName}已完成，共 {result.AutoDeleteCandidateCount} 筆刪除候選、{result.ReviewCandidateCount} 筆需人工審核。", $"{actionName} finished with {result.AutoDeleteCandidateCount} deletion candidates and {result.ReviewCandidateCount} for manual review."));
                 });
         }
         finally { _retentionBusy = false; }
@@ -703,11 +709,11 @@
         try
         {
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", JobClipboardFormatter.Format(job));
-            ShowMessage($"已複製工作 {job.Id} 的 JSON。");
+            ShowMessage(T($"已複製工作 {job.Id} 的 JSON。", $"Copied JSON for job {job.Id}."));
         }
         catch (JSException)
         {
-            ShowMessage("複製失敗，請改用手動複製工作內容。");
+            ShowMessage(T("複製失敗，請改用手動複製工作內容。", "Copy failed. Copy the job details manually."));
         }
     }
 
@@ -725,11 +731,11 @@
                 WriteIndented = true
             });
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", json);
-            ShowMessage("已複製 retention 結果，可交給 agent 進一步判斷。");
+            ShowMessage(T("已複製 retention 結果，可交給 agent 進一步判斷。", "Retention results copied."));
         }
         catch (JSException)
         {
-            ShowMessage("複製失敗，請改用手動複製 retention 結果。");
+            ShowMessage(T("複製失敗，請改用手動複製 retention 結果。", "Copy failed. Copy the retention results manually."));
         }
     }
 
@@ -786,6 +792,17 @@
             _ => "neutral"
         };
 
+    private static string PhaseLabel(MaintenancePhase phase) => phase switch
+    {
+        MaintenancePhase.Inactive => T("未啟用", "Inactive"),
+        MaintenancePhase.Scheduled => T("已排程", "Scheduled"),
+        MaintenancePhase.Draining => T("停止接收新工作中", "Draining"),
+        MaintenancePhase.Running => T("執行中", "Running"),
+        MaintenancePhase.Completed => T("已完成", "Completed"),
+        MaintenancePhase.Cancelled => T("已取消", "Cancelled"),
+        _ => phase.ToString()
+    };
+
     private static string MaintenanceStatusClass(MaintenancePhase phase)
         => phase switch
         {
@@ -802,15 +819,17 @@
         => _selectedJob?.Id == id ? "selected-row" : string.Empty;
 
     private static string CandidateSignalText(MemoryDataRetentionCandidateResult candidate)
-        => $"hit {DashboardFormatting.Integer(candidate.RecentHitCount)}、link {DashboardFormatting.Integer(candidate.LinkDegree)}、I {candidate.Importance:0.##}、C {candidate.Confidence:0.##}";
+        => T(
+            $"命中 {DashboardFormatting.Integer(candidate.RecentHitCount)}、連結 {DashboardFormatting.Integer(candidate.LinkDegree)}、重要性 {candidate.Importance:0.##}、可信度 {candidate.Confidence:0.##}",
+            $"Hits {DashboardFormatting.Integer(candidate.RecentHitCount)}, links {DashboardFormatting.Integer(candidate.LinkDegree)}, importance {candidate.Importance:0.##}, confidence {candidate.Confidence:0.##}");
 
     private static string FormatRetentionMode(MemoryDataRetentionRunMode mode)
         => mode switch
         {
-            MemoryDataRetentionRunMode.Classify => "分類",
-            MemoryDataRetentionRunMode.PreviewDelete => "預覽刪除",
-            MemoryDataRetentionRunMode.ApplyAutoDelete => "套用自動刪除",
-            MemoryDataRetentionRunMode.ApplyMaintenanceCleanup => "結構清理",
+            MemoryDataRetentionRunMode.Classify => T("分類", "Classification"),
+            MemoryDataRetentionRunMode.PreviewDelete => T("預覽刪除", "Preview deletion"),
+            MemoryDataRetentionRunMode.ApplyAutoDelete => T("套用自動刪除", "Apply automatic deletion"),
+            MemoryDataRetentionRunMode.ApplyMaintenanceCleanup => T("結構清理", "Structural cleanup"),
             _ => mode.ToString()
         };
 

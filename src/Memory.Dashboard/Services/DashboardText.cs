@@ -1,3 +1,4 @@
+using Memory.Application;
 using Memory.Domain;
 
 namespace Memory.Dashboard.Services;
@@ -229,6 +230,17 @@ public static class DashboardText
         MaintenanceRunStatus.Completed => T("已完成", "Completed"),
         MaintenanceRunStatus.Failed => T("失敗", "Failed"),
         MaintenanceRunStatus.Cancelled => T("已取消", "Cancelled"),
+        _ => value.ToString()
+    };
+
+    public static string Label(MemoryRetentionRecommendedAction value) => value switch
+    {
+        MemoryRetentionRecommendedAction.Keep => T("保留", "Keep"),
+        MemoryRetentionRecommendedAction.Archive => T("封存", "Archive"),
+        MemoryRetentionRecommendedAction.Merge => T("合併", "Merge"),
+        MemoryRetentionRecommendedAction.Delete => T("刪除", "Delete"),
+        MemoryRetentionRecommendedAction.Restore => T("還原", "Restore"),
+        MemoryRetentionRecommendedAction.NeedsReview => T("需要審核", "Needs review"),
         _ => value.ToString()
     };
 }

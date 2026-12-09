@@ -4,61 +4,62 @@
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider Authentication
 
-<PageTitle>Context Hub | 專案工作區</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="專案工作區"
-              Subtitle="集中管理協作範圍、working context 與專案生命週期。"
+<PageViewport Title="@PageHeading"
+              Language="@DashboardLanguage.Current"
+              Subtitle="@T("集中管理協作範圍、工作上下文與專案生命週期。", "Manage project collaboration, working context, and lifecycle.")"
               BodyClass="page-viewport-body project-information-page-body">
     <Actions>
         <div class="page-actions-secondary">
-            <button class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">重新載入</button>
-            <button class="ghost-button" @onclick="EnableEditing" disabled="@(!CanChangeProject)">編輯內容</button>
+            <button class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">@T("重新載入", "Reload")</button>
+            <button class="ghost-button" @onclick="EnableEditing" disabled="@(!CanChangeProject)">@T("編輯內容", "Edit details")</button>
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="SaveAsync" disabled="@(_loading || !_editing)">儲存變更</button>
+            <button class="primary-button" @onclick="SaveAsync" disabled="@(_loading || !_editing)">@T("儲存變更", "Save changes")</button>
         </div>
     </Actions>
     <ChildContent>
-        <DomainSurfaceNav Title="專案與工作"
-                          Authority="Project information / topology / DefinitionState / work authority"
+        <DomainSurfaceNav Title="@T("專案與工作", "Projects and work")"
+                          Authority="@T("專案資訊、拓撲、待辦成熟度與協作權限", "Project information, topology, work item maturity, and collaboration permissions")"
                           CurrentHref="/project-information"
                           Links="@(_canManageGovernance ? ProjectLinks : MemberProjectLinks)" />
         <section class="project-studio">
             <aside class="project-identity">
-                <div class="studio-eyebrow">目前專案</div>
+                <div class="studio-eyebrow">@T("目前專案", "Current project")</div>
                 <label class="project-picker-label">
-                    <span>專案</span>
-                    <select class="project-select" @bind="_projectId" @bind:after="SelectProjectAsync" disabled="@_loading" aria-label="選擇專案">
-                            <option value="">選擇專案</option>
+                    <span>@T("專案", "Project")</span>
+                    <select class="project-select" @bind="_projectId" @bind:after="SelectProjectAsync" disabled="@_loading" aria-label="@T("選擇專案", "Select project")">
+                            <option value="">@T("選擇專案", "Select a project")</option>
                             @foreach (var project in _projects)
                             {
                                 <option value="@project.Information.ProjectId">@ProjectLabel(project.Information)</option>
                             }
                     </select>
-                    <small>從清單切換專案</small>
+                    <small>@T("從清單切換專案", "Choose a project from the list")</small>
                 </label>
                 <label class="inactive-toggle">
                     <input type="checkbox" @bind="_includeInactive" @bind:after="RefreshProjectsAsync" disabled="@_loading" />
-                    顯示已隱藏或封存項目
+                    @T("顯示已隱藏或封存項目", "Show hidden and archived projects")
                 </label>
                 <dl class="project-facts">
-                    <div><dt>Project ID</dt><dd>@_projectId</dd></div>
-                    <div><dt>最後更新</dt><dd>@(_information?.UpdatedAt.LocalDateTime.ToString("yyyy/MM/dd HH:mm") ?? "尚未建立")</dd></div>
+                    <div><dt>@T("專案識別碼", "Project ID")</dt><dd>@_projectId</dd></div>
+                    <div><dt>@T("最後更新", "Last updated")</dt><dd>@(_information is { } information ? DashboardFormatting.Timestamp(information.UpdatedAt) : T("尚未建立", "Not created"))</dd></div>
                 </dl>
-                <nav class="project-workspace-links" aria-label="專案工作區捷徑">
-                    <a href="/discussions">跨專案討論</a>
-                    <a href="/project-work-items">專案待辦</a>
-                    <a href="/memories">相關記憶</a>
+                <nav class="project-workspace-links" aria-label="@T("專案工作區捷徑", "Project workspace shortcuts")">
+                    <a href="/discussions">@T("跨專案討論", "Cross-project discussions")</a>
+                    <a href="/project-work-items">@T("專案待辦", "Work items")</a>
+                    <a href="/memories">@T("相關記憶", "Project memories")</a>
                 </nav>
                 <section class="project-context-contract">
-                    <span>Context contract</span>
+                    <span>@T("工作上下文來源", "Working context source")</span>
                     <p><code>system:project-information</code></p>
-                    <small>每次建立 working context 時，會先載入這份固定背景。</small>
+                    <small>@T("每次建立工作上下文時，會先載入這份固定背景。", "Working context starts with this project background.")</small>
                 </section>
                 <section class="project-context-contract">
-                    <span>下屬專案</span>
-                    <div class="child-projects-picker" aria-label="選擇下屬專案">
-                        <div class="child-projects-picker-heading"><span>@ChildProjectsSelectionText</span><small>直接勾選</small></div>
+                    <span>@T("下屬專案", "Child projects")</span>
+                    <div class="child-projects-picker" aria-label="@T("選擇下屬專案", "Choose child projects")">
+                        <div class="child-projects-picker-heading"><span>@ChildProjectsSelectionText</span></div>
                         <div class="child-projects-picker-options" data-scroll-viewport="true">
                             @foreach (var project in _projects.Where(project => !string.Equals(project.Information.ProjectId, _projectId, StringComparison.OrdinalIgnoreCase)))
                             {
@@ -73,45 +74,45 @@
                             }
                         </div>
                     </div>
-                    <button class="lifecycle-action" @onclick="SaveChildrenAsync" disabled="@(!CanChangeProject)">儲存下屬專案</button>
-                    <small>按住 Ctrl／Cmd 可複選。用於表示此專案管理哪些 repo；不會自動授權、共享記憶或加入討論。</small>
+                    <button class="lifecycle-action" @onclick="SaveChildrenAsync" disabled="@(!CanChangeProject)">@T("儲存下屬專案", "Save child projects")</button>
+                    <small>@T("逐一勾選下屬專案。專案關係會保留既有資料授權與討論成員。", "Select each child project. Project relationships preserve existing data access and discussion membership.")</small>
                 </section>
             </aside>
 
-            <main class="project-editor">
-                <div class="studio-eyebrow">工作區背景</div>
+            <section class="project-editor" aria-labelledby="project-background-title">
+                <div class="studio-eyebrow" id="project-background-title">@T("工作區背景", "Project background")</div>
                 <label class="display-name-field">
-                    <span>顯示名稱</span>
+                    <span>@T("顯示名稱", "Display name")</span>
                     <input @bind="_displayName" disabled="@(!_editing || _loading)" placeholder="ContextHub" />
                 </label>
                 <div class="editor-divider"></div>
                 <label class="description-field">
-                    <span>專案描述</span>
-                    <small>這段資料會在每次建立 working context 時先提供給代理人。</small>
-                    <textarea @bind="_description" disabled="@(!_editing || _loading)" placeholder="產品目標、系統邊界、主要技術選擇與工作時必須遵守的固定背景。"></textarea>
+                    <span>@T("專案描述", "Project description")</span>
+                    <small>@T("代理人建立工作上下文時會取得這段描述。", "Agents receive this description when loading working context.")</small>
+                    <textarea @bind="_description" disabled="@(!_editing || _loading)" placeholder="@T("產品目標、系統邊界、主要技術選擇與工作背景。", "Product goals, system boundaries, technical decisions, and project context.")"></textarea>
                 </label>
                 @if (!string.IsNullOrWhiteSpace(_message))
                 {
                     <p class="project-feedback">@_message</p>
                 }
-            </main>
+            </section>
 
             <aside class="lifecycle-inspector">
-                <div class="studio-eyebrow">專案生命週期</div>
+                <div class="studio-eyebrow">@T("專案生命週期", "Project lifecycle")</div>
                 <div class="lifecycle-status"><span class="status-dot"></span><span>@LifecycleStatusLabel</span></div>
                 <p>@LifecycleDescription</p>
                 <dl class="lifecycle-facts">
-                    <div><dt>背景注入</dt><dd>@ContextAvailabilityDescription</dd></div>
-                    <div><dt>顯示範圍</dt><dd>@VisibilityDescription</dd></div>
+                    <div><dt>@T("背景注入", "Working context")</dt><dd>@ContextAvailabilityDescription</dd></div>
+                    <div><dt>@T("顯示範圍", "Visibility")</dt><dd>@VisibilityDescription</dd></div>
                 </dl>
                 <div class="lifecycle-rule">
-                    <span>封存後規則</span>
-                    <strong>7 天後符合安全刪除資格</strong>
-                    <small>@SafeDeleteDescription（本階段不執行刪除）</small>
+                    <span>@T("封存後規則", "Archive policy")</span>
+                    <strong>@T("7 天後符合安全刪除資格", "Eligible for safe deletion after 7 days")</strong>
+                    <small>@SafeDeleteDescription</small>
                 </div>
                 <div class="lifecycle-actions">
-                    <button class="lifecycle-action" @onclick="ToggleHiddenAsync" disabled="@(!CanChangeProject)">@(_information?.IsHidden == true ? "取消隱藏專案" : "隱藏專案")</button>
-                    <button class="lifecycle-action" @onclick="ToggleArchivedAsync" disabled="@(!CanChangeProject)">@(_information?.IsArchived == true ? "還原專案" : "封存專案")</button>
+                    <button class="lifecycle-action" @onclick="ToggleHiddenAsync" disabled="@(!CanChangeProject)">@(_information?.IsHidden == true ? T("取消隱藏專案", "Unhide project") : T("隱藏專案", "Hide project"))</button>
+                    <button class="lifecycle-action" @onclick="ToggleArchivedAsync" disabled="@(!CanChangeProject)">@(_information?.IsArchived == true ? T("還原專案", "Restore project") : T("封存專案", "Archive project"))</button>
                 </div>
             </aside>
         </section>
@@ -137,16 +138,19 @@
 </PageViewport>
 
 @code {
-    private static readonly IReadOnlyList<DomainSurfaceLink> ProjectLinks =
+    private static string PageHeading => T("專案工作區", "Project workspace");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    private static IReadOnlyList<DomainSurfaceLink> ProjectLinks =>
     [
-        new("專案工作區", "/project-information", "Project background 與 lifecycle"),
-        new("專案拓撲", "/project-tree", "Hierarchy、relations 與 authorization impact"),
-        new("專案待辦", "/project-work-items", "WorkStatus、DefinitionState 與 checklist"),
-        new("跨專案討論", "/discussions", "Participant-authorized collaboration"),
-        new("受管檔案", "/files", "Project-scoped file authority"),
-        new("Secrets 與 MFA", "/secrets", "Project-scoped credential authority")
+        new(T("專案工作區", "Project workspace"), "/project-information", T("專案背景與生命週期", "Project background and lifecycle")),
+        new(T("專案拓撲", "Project topology"), "/project-tree", T("專案結構、關係與授權範圍", "Project hierarchy, relationships, and permissions")),
+        new(T("專案待辦", "Work items"), "/project-work-items", T("執行狀態、成熟度與檢核清單", "Work status, maturity, and checklists")),
+        new(T("跨專案討論", "Cross-project discussions"), "/discussions", T("供參與專案協作", "Collaboration for participating projects")),
+        new(T("受管檔案", "Managed files"), "/files", T("專案範圍內的檔案與授權", "Project-scoped files and permissions")),
+        new(T("Secrets 與 MFA", "Secrets and MFA"), "/secrets", T("專案範圍內的憑證授權", "Project-scoped credential permissions"))
     ];
-    private static readonly IReadOnlyList<DomainSurfaceLink> MemberProjectLinks =
+    private static IReadOnlyList<DomainSurfaceLink> MemberProjectLinks =>
         ProjectLinks.Where(link => link.Href is not ("/project-tree" or "/secrets")).ToArray();
     private string _projectId = string.Empty;
     private string _displayName = string.Empty;
@@ -238,7 +242,7 @@
             _information = result;
             _childProjectIds = hierarchy.ChildProjectIds.ToArray();
             _loadedProjectId = request.ProjectId;
-            _message = result is null ? "尚未建立此專案的資訊。" : $"最後更新：{result.UpdatedAt.LocalDateTime:g}";
+            _message = result is null ? T("尚未建立此專案的資訊。", "This project has no description yet.") : T($"最後更新 · {DashboardFormatting.Timestamp(result.UpdatedAt)}", $"Last updated · {DashboardFormatting.Timestamp(result.UpdatedAt)}");
         });
     }
 
@@ -268,7 +272,7 @@
             _description = result.Description;
             _information = result;
             _editing = false;
-            _message = "專案資訊已儲存，後續工作上下文會自動帶入。";
+            _message = T("專案資訊已儲存，後續工作上下文會自動帶入。", "Project details saved and available in working context.");
         });
     }
 
@@ -276,7 +280,7 @@
     {
         if (!CanChangeProject) return;
         _editing = true;
-        _message = "已進入編輯模式。";
+        _message = T("已進入編輯模式。", "Editing project details.");
     }
 
     private async Task ToggleHiddenAsync()
@@ -309,10 +313,10 @@
             _description = _information.Description;
             _message = action switch
             {
-                ProjectLifecycleAction.Hide => "專案已從一般選單隱藏。",
-                ProjectLifecycleAction.Unhide => "專案已恢復顯示。",
-                ProjectLifecycleAction.Archive => "專案已封存，預設搜尋與工作脈絡不再讀取其記憶。",
-                _ => "專案已還原，預設搜尋與工作脈絡會重新讀取其記憶。"
+                ProjectLifecycleAction.Hide => T("專案已從一般選單隱藏。", "Project hidden from the standard selector."),
+                ProjectLifecycleAction.Unhide => T("專案已恢復顯示。", "Project is visible in the selector."),
+                ProjectLifecycleAction.Archive => T("專案已封存，預設搜尋與工作脈絡不再讀取其記憶。", "Project archived. Default searches and working context exclude its memories."),
+                _ => T("專案已還原，預設搜尋與工作脈絡會重新讀取其記憶。", "Project restored. Its memories are available in default searches and working context.")
             };
         });
     }
@@ -335,7 +339,7 @@
                 : await ApiClient.SetProjectChildrenAsync(update, request.Token);
             if (!await CanPublishAsync(request)) return;
             _childProjectIds = hierarchy.ChildProjectIds.ToArray();
-            _message = "下屬專案設定已儲存；權限與資料範圍維持不變。";
+            _message = T("下屬專案設定已儲存；權限與資料範圍維持不變。", "Child project relationships saved.");
         });
     }
 
@@ -411,7 +415,7 @@
         catch (Exception)
         {
             if (!_disposed && _generation == generation)
-                _message = "無法確認專案操作結果，請重新載入查核。";
+                _message = T("無法確認專案操作結果，請重新載入查核。", "The result could not be confirmed. Reload the project to check.");
         }
         finally
         {
@@ -474,7 +478,7 @@
         ClearProjectDetails();
         _tagRecovery = new();
         _loading = false;
-        _message = "登入帳號已變更或無法驗證，請重新載入專案工作區。";
+        _message = T("登入帳號已變更或無法驗證，請重新載入專案工作區。", "Reload the project workspace to confirm the current account.");
     }
 
     private void ClearProjectDetails()
@@ -507,9 +511,9 @@
 
     private string ChildProjectsSelectionText => _childProjectIds.Length switch
     {
-        0 => "選擇下屬專案",
+        0 => T("選擇下屬專案", "Choose child projects"),
         1 => _childProjectIds[0],
-        _ => $"已選擇 {_childProjectIds.Length} 個下屬專案"
+        _ => T($"已選擇 {_childProjectIds.Length} 個下屬專案", $"{_childProjectIds.Length} child projects selected")
     };
 
     private void ToggleChildProject(string projectId)
@@ -522,29 +526,29 @@
 
     private string LifecycleDescription => _information switch
     {
-        { IsArchived: true } => "已封存：一般搜尋與工作脈絡不會讀取此專案記憶。",
-        { IsHidden: true } => "已隱藏：資料保留，僅不顯示於一般專案選單。",
-        _ => "使用中：資料會參與一般搜尋與工作脈絡。"
+        { IsArchived: true } => T("已封存：一般搜尋與工作脈絡不會讀取此專案記憶。", "Archived. Default searches and working context exclude this project’s memories."),
+        { IsHidden: true } => T("已隱藏：資料保留，僅不顯示於一般專案選單。", "Hidden from the standard project selector. Project data remains available."),
+        _ => T("使用中：資料會參與一般搜尋與工作脈絡。", "Active in default searches and working context.")
     };
 
     private string LifecycleStatusLabel => _information switch
     {
-        { IsArchived: true } => "已封存",
-        { IsHidden: true } => "已隱藏",
-        _ => "使用中"
+        { IsArchived: true } => T("已封存", "Archived"),
+        { IsHidden: true } => T("已隱藏", "Hidden"),
+        _ => T("使用中", "Active")
     };
 
     private string ContextAvailabilityDescription
-        => _information?.IsArchived == true ? "暫停" : "啟用";
+        => _information?.IsArchived == true ? T("暫停", "Paused") : T("啟用", "Enabled");
 
     private string VisibilityDescription
-        => _information?.IsHidden == true ? "僅於進階選單顯示" : "一般專案選單顯示";
+        => _information?.IsHidden == true ? T("僅於進階選單顯示", "Visible in the advanced selector") : T("一般專案選單顯示", "Visible in the standard selector");
 
     private string SafeDeleteDescription => _information?.SafeDeleteEligibleAt is not { } eligibleAt
-        ? "尚未封存"
+        ? T("尚未封存", "Not archived")
         : eligibleAt <= DateTimeOffset.UtcNow
-            ? "已符合資格"
-            : $"{eligibleAt.LocalDateTime:g} 起可用";
+            ? T("已符合資格", "Eligible")
+            : T($"{DashboardFormatting.Timestamp(eligibleAt)} 起可用", $"Eligible from {DashboardFormatting.Timestamp(eligibleAt)}");
 
     private sealed record WorkspaceRequest(
         int Generation, string ProjectId, bool IncludeInactive, DashboardProjectAccount Identity, CancellationToken Token);

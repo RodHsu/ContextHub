@@ -83,7 +83,7 @@
                     <option value="">@T("全部建議", "All recommendations")</option>
                     @foreach (var action in Enum.GetValues<MemoryRetentionRecommendedAction>())
                     {
-                        <option value="@action">@ActionText(action)</option>
+                        <option value="@action">@DashboardText.Label(action)</option>
                     }
                 </select>
                 <select @bind="_decisionFilter" aria-label="@T("篩選決策", "Filter by decision")">
@@ -159,7 +159,7 @@
                                                 </div>
                                             </td>
                                             <td>
-                                                <div class="table-title">@ActionText(decision.SelectedAction)</div>
+                                                <div class="table-title">@DashboardText.Label(decision.SelectedAction)</div>
                                                 <div class="table-subtitle">@DecisionStateText(decision)</div>
                                             </td>
                                         </tr>
@@ -200,7 +200,7 @@
                                 <select @bind="SelectedDecision.SelectedAction" aria-labelledby="retention-draft-action-label">
                                     @foreach (var action in Enum.GetValues<MemoryRetentionRecommendedAction>())
                                     {
-                                        <option value="@action">@ActionText(action)</option>
+                                        <option value="@action">@DashboardText.Label(action)</option>
                                     }
                                 </select>
                             </label>
@@ -818,25 +818,13 @@
     private string SelectedCandidateClass(Guid memoryId)
         => _selectedCandidateId == memoryId ? "selected-row" : string.Empty;
 
-    private static string ActionText(MemoryRetentionRecommendedAction action)
-        => action switch
-        {
-            MemoryRetentionRecommendedAction.Keep => T("保留", "Keep"),
-            MemoryRetentionRecommendedAction.Archive => T("封存", "Archive"),
-            MemoryRetentionRecommendedAction.Merge => T("合併", "Merge"),
-            MemoryRetentionRecommendedAction.Delete => T("刪除", "Delete"),
-            MemoryRetentionRecommendedAction.Restore => T("還原", "Restore"),
-            MemoryRetentionRecommendedAction.NeedsReview => T("需要審核", "Needs review"),
-            _ => action.ToString()
-        };
-
     private static string DecisionStateText(RetentionDecisionDraft decision)
     {
         if (decision.SelectedAction != decision.Candidate.RecommendedAction)
         {
             return T(
-                $"已由 {ActionText(decision.Candidate.RecommendedAction)} 改為 {ActionText(decision.SelectedAction)}",
-                $"Changed from {ActionText(decision.Candidate.RecommendedAction)} to {ActionText(decision.SelectedAction)}");
+                $"已由 {DashboardText.Label(decision.Candidate.RecommendedAction)} 改為 {DashboardText.Label(decision.SelectedAction)}",
+                $"Changed from {DashboardText.Label(decision.Candidate.RecommendedAction)} to {DashboardText.Label(decision.SelectedAction)}");
         }
 
         return string.IsNullOrWhiteSpace(decision.Note) ? T("沿用建議", "Recommendation unchanged") : T("沿用建議，有備註", "Recommendation unchanged, with a note");

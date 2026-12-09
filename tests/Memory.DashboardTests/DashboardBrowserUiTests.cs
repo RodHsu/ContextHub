@@ -654,7 +654,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         await page.Locator(".discussion-list-item").First.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         await page.GetByRole(AriaRole.Button, new() { Name = "關閉討論" }).ClickAsync();
 
-        await page.Locator(".discussion-thread-heading .status-badge:has-text('Closed')").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
+        await page.Locator(".discussion-thread-heading .status-badge:has-text('已關閉')").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         (await page.Locator(".discussion-reply textarea").IsDisabledAsync()).Should().BeTrue();
         (await page.Locator(".discussion-reply button").IsDisabledAsync()).Should().BeTrue();
     }
@@ -667,12 +667,12 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         var page = await context.NewPageAsync();
 
         await LoginAndOpenAsync(page, "/discussions");
-        await page.Locator(".discussion-list-status:has-text('Closed')").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
+        await page.Locator(".discussion-list-status:has-text('已關閉')").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         await page.Locator(".discussion-close-permission").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         (await page.Locator(".discussion-close-permission").InnerTextAsync()).Should().Contain("僅主責專案");
 
         await page.Locator(".discussion-list-item", new PageLocatorOptions { HasTextString = "API contract 6 對齊" }).ClickAsync();
-        await page.Locator(".discussion-thread-heading .status-badge:has-text('Closed')").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
+        await page.Locator(".discussion-thread-heading .status-badge:has-text('已關閉')").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         (await page.Locator(".discussion-reply textarea").IsDisabledAsync()).Should().BeTrue();
     }
 
