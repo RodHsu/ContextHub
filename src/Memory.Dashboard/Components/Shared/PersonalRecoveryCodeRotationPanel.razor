@@ -5,49 +5,51 @@
 @implements IAsyncDisposable
 
 <section aria-labelledby="recovery-rotation-heading">
-    <h3 id="recovery-rotation-heading">TOTP 復原碼</h3>
+    <h3 id="recovery-rotation-heading">@T("TOTP 復原碼", "TOTP recovery codes")</h3>
     <p role="status">@_notice</p>
 
     @if (_codes is { } codes)
     {
-        <h4>新的 TOTP 復原碼</h4>
-        <p>舊復原碼已失效。請妥善保存新碼，關閉後無法再查看這一組。</p>
+        <h4>@T("新的 TOTP 復原碼", "New TOTP recovery codes")</h4>
+        <p>@T("舊復原碼已失效。請妥善保存新碼，關閉後無法再查看這一組。", "The old recovery codes have expired. Save the new codes before closing this screen.")</p>
         <ul>
             @foreach (var recoveryCode in codes)
             {
                 <li><code>@recoveryCode</code></li>
             }
         </ul>
-        <button type="button" class="primary-button" @onclick="CloseAsync">完成並隱藏復原碼</button>
+        <button type="button" class="primary-button" @onclick="CloseAsync">@T("完成並隱藏復原碼", "Finish and hide recovery codes")</button>
     }
     else if (_accountChanged)
     {
-        <button type="button" class="ghost-button" @onclick="CloseAsync">重新讀取驗證狀態</button>
+        <button type="button" class="ghost-button" @onclick="CloseAsync">@T("重新讀取驗證狀態", "Refresh authentication status")</button>
     }
     else if (_resultUnknown)
     {
-        <p>舊復原碼可能已失效。請重新讀取驗證狀態，再決定是否另行更換。</p>
-        <button type="button" class="ghost-button" @onclick="CloseAsync">重新讀取驗證狀態</button>
+        <p>@T("舊復原碼可能已失效。請重新讀取驗證狀態，再決定是否另行更換。", "The old recovery codes may have expired. Refresh authentication status before deciding whether to replace them again.")</p>
+        <button type="button" class="ghost-button" @onclick="CloseAsync">@T("重新讀取驗證狀態", "Refresh authentication status")</button>
     }
     else if (_options is { } options)
     {
-        <p>驗證成功後，舊復原碼將立即失效。這次驗證有效至 <ClientLocalTime Value="options.ExpiresAt" />。</p>
+        <p>@T("驗證成功後，舊復原碼將立即失效。這次驗證有效至", "Successful verification immediately invalidates the old recovery codes. This verification expires") <ClientLocalTime Value="options.ExpiresAt" />@T("。", ".")</p>
         <div class="settings-button-row">
-            <button type="button" class="primary-button" @ref="_verifyButton" disabled="@(!_promptReady || _busy)">使用通行金鑰驗證並更換</button>
-            <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">取消</button>
+            <button type="button" class="primary-button" @ref="_verifyButton" disabled="@(!_promptReady || _busy)">@T("使用通行金鑰驗證並更換", "Verify with a passkey and replace codes")</button>
+            <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">@T("取消", "Cancel")</button>
         </div>
     }
     else if (_supported is true && !_accountChanged)
     {
-        <button type="button" class="ghost-button" disabled="@_busy" @onclick="StartAsync">更換復原碼</button>
+        <button type="button" class="ghost-button" disabled="@_busy" @onclick="StartAsync">@T("更換復原碼", "Replace recovery codes")</button>
     }
     else if (_supported is false)
     {
-        <p>目前的瀏覽器或連線無法使用通行金鑰驗證。</p>
+        <p>@T("目前的瀏覽器或連線無法使用通行金鑰驗證。", "Passkey verification is unavailable in this browser or connection.")</p>
     }
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired]
     public DashboardExportAccount Account { get; set; } = default!;
 
@@ -118,7 +120,7 @@
         catch (Exception exception) when (IsFlowFailure(exception))
         {
             if (!_disposed && _options?.CeremonyId == options.CeremonyId)
-                await EndBeforeSubmissionAsync("無法開啟裝置驗證。請再試一次。");
+                await EndBeforeSubmissionAsync(T("無法開啟裝置驗證。請再試一次。", "Device verification could not open. Try again."));
         }
         if (!_disposed) StateHasChanged();
     }
@@ -129,7 +131,7 @@
         var account = Account;
         var token = _lifetime.Token;
         _busy = true;
-        _notice = "正在準備裝置驗證。";
+        _notice = T("正在準備裝置驗證。", "Preparing device verification.");
         try
         {
             await OnStarted.InvokeAsync();
@@ -150,7 +152,7 @@
         }
         catch (Exception exception) when (IsFlowFailure(exception))
         {
-            if (!_disposed && !_accountChanged) await EndBeforeSubmissionAsync("無法準備裝置驗證。請再試一次。");
+            if (!_disposed && !_accountChanged) await EndBeforeSubmissionAsync(T("無法準備裝置驗證。請再試一次。", "Device verification could not start. Try again."));
         }
         finally
         {
@@ -166,7 +168,7 @@
         var token = _lifetime.Token;
         var submitted = false;
         _busy = true;
-        _notice = "正在驗證裝置並更換復原碼。";
+        _notice = T("正在驗證裝置並更換復原碼。", "Verifying the device and replacing recovery codes.");
         StateHasChanged();
         try
         {
@@ -175,7 +177,7 @@
             if (_accountChanged || _options?.CeremonyId != ceremonyId || _options.ExpiresAt <= DateTimeOffset.UtcNow ||
                 credential.ValueKind != JsonValueKind.Object)
             {
-                await EndBeforeSubmissionAsync("驗證已失效。請重新開始。");
+                await EndBeforeSubmissionAsync(T("驗證已失效。請重新開始。", "Verification expired. Start again."));
                 return;
             }
 
@@ -190,7 +192,7 @@
             await ClearPromptAsync();
             if (_disposed || _accountChanged) return;
             _codes = codes;
-            _notice = "復原碼已更換。";
+            _notice = T("復原碼已更換。", "Recovery codes replaced.");
         }
         catch (Exception exception) when (IsFlowFailure(exception))
         {
@@ -199,10 +201,10 @@
                 if (submitted)
                 {
                     _resultUnknown = true;
-                    _notice = "無法確認復原碼是否已更換。";
+                    _notice = T("無法確認復原碼是否已更換。", "Could not confirm whether the recovery codes were replaced.");
                     await ClearPromptAsync();
                 }
-                else await EndBeforeSubmissionAsync("驗證已失效。請重新開始。");
+                else await EndBeforeSubmissionAsync(T("驗證已失效。請重新開始。", "Verification expired. Start again."));
             }
         }
         finally
@@ -216,7 +218,7 @@
     public async Task AuthenticationFailedAsync(Guid ceremonyId)
     {
         if (_disposed || _busy || _options?.CeremonyId != ceremonyId) return;
-        await EndBeforeSubmissionAsync("裝置驗證未完成，復原碼未更換。");
+        await EndBeforeSubmissionAsync(T("裝置驗證未完成，復原碼未更換。", "Device verification did not finish. Your recovery codes remain valid."));
         if (!_disposed) StateHasChanged();
     }
 
@@ -229,7 +231,7 @@
             await InvokeAsync(async () =>
             {
                 if (_disposed || _busy || _options?.CeremonyId != ceremonyId) return;
-                await EndBeforeSubmissionAsync("裝置驗證已逾期，復原碼未更換。");
+                await EndBeforeSubmissionAsync(T("裝置驗證已逾期，復原碼未更換。", "Device verification expired. Your recovery codes remain valid."));
                 if (!_disposed) StateHasChanged();
             });
         }
@@ -285,7 +287,7 @@
                 _accountChanged = true;
                 _codes = null;
                 _resultUnknown = false;
-                _notice = "登入工作階段已變更。請重新讀取驗證狀態。";
+                _notice = T("登入工作階段已變更。請重新讀取驗證狀態。", "Your sign-in session changed. Refresh authentication status.");
                 await ClearPromptAsync();
                 if (!_disposed) StateHasChanged();
             }

@@ -4,80 +4,82 @@ namespace Memory.Dashboard.Services;
 
 public static class DashboardText
 {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     public static string Label(MemoryScope value)
         => value switch
         {
-            MemoryScope.User => "使用者",
-            MemoryScope.Repo => "儲存庫",
-            MemoryScope.Project => "專案",
-            MemoryScope.Task => "任務",
+            MemoryScope.User => T("使用者", "User"),
+            MemoryScope.Repo => T("儲存庫", "Repository"),
+            MemoryScope.Project => T("專案", "Project"),
+            MemoryScope.Task => T("任務", "Task"),
             _ => value.ToString()
         };
 
     public static string Label(MemoryType value)
         => value switch
         {
-            MemoryType.Fact => "事實",
-            MemoryType.Decision => "決策",
-            MemoryType.Episode => "事件",
-            MemoryType.Artifact => "產物",
-            MemoryType.Summary => "摘要",
-            MemoryType.Preference => "偏好",
+            MemoryType.Fact => T("事實", "Fact"),
+            MemoryType.Decision => T("決策", "Decision"),
+            MemoryType.Episode => T("事件", "Episode"),
+            MemoryType.Artifact => T("產物", "Artifact"),
+            MemoryType.Summary => T("摘要", "Summary"),
+            MemoryType.Preference => T("偏好", "Preference"),
             _ => value.ToString()
         };
 
     public static string Label(MemoryStatus value)
         => value switch
         {
-            MemoryStatus.Active => "啟用",
-            MemoryStatus.Stale => "過期",
-            MemoryStatus.Superseded => "已取代",
-            MemoryStatus.Archived => "封存",
+            MemoryStatus.Active => T("啟用", "Active"),
+            MemoryStatus.Stale => T("過期", "Stale"),
+            MemoryStatus.Superseded => T("已取代", "Superseded"),
+            MemoryStatus.Archived => T("封存", "Archived"),
             _ => value.ToString()
         };
 
     public static string Label(UserPreferenceKind value)
         => value switch
         {
-            UserPreferenceKind.CommunicationStyle => "溝通風格",
-            UserPreferenceKind.EngineeringPrinciple => "工程原則",
-            UserPreferenceKind.ToolingPreference => "工具偏好",
-            UserPreferenceKind.Constraint => "限制條件",
-            UserPreferenceKind.AntiPattern => "反模式",
+            UserPreferenceKind.CommunicationStyle => T("溝通風格", "Communication style"),
+            UserPreferenceKind.EngineeringPrinciple => T("工程原則", "Engineering principle"),
+            UserPreferenceKind.ToolingPreference => T("工具偏好", "Tooling preference"),
+            UserPreferenceKind.Constraint => T("限制條件", "Constraint"),
+            UserPreferenceKind.AntiPattern => T("反模式", "Anti-pattern"),
             _ => value.ToString()
         };
 
     public static string Label(MemoryJobType value)
         => value switch
         {
-            MemoryJobType.Reindex => "重新索引",
-            MemoryJobType.Cleanup => "清理",
-            MemoryJobType.RefreshSummary => "重建共用綜合層",
-            MemoryJobType.IngestConversation => "整理對話 checkpoint",
-            MemoryJobType.PromoteConversationInsights => "提升對話 insights",
-            MemoryJobType.SyncSource => "同步來源",
-            MemoryJobType.AnalyzeGovernance => "分析治理檢查",
-            MemoryJobType.RunEvaluation => "執行評測",
-            MemoryJobType.ExecuteSuggestedAction => "執行建議",
+            MemoryJobType.Reindex => T("重新索引", "Reindex"),
+            MemoryJobType.Cleanup => T("清理", "Cleanup"),
+            MemoryJobType.RefreshSummary => T("重建共用綜合層", "Refresh shared summary"),
+            MemoryJobType.IngestConversation => T("整理對話 checkpoint", "Ingest conversation checkpoint"),
+            MemoryJobType.PromoteConversationInsights => T("提升對話 insights", "Promote conversation insights"),
+            MemoryJobType.SyncSource => T("同步來源", "Sync source"),
+            MemoryJobType.AnalyzeGovernance => T("分析治理檢查", "Analyze governance"),
+            MemoryJobType.RunEvaluation => T("執行評測", "Run evaluation"),
+            MemoryJobType.ExecuteSuggestedAction => T("執行建議", "Run recommendation"),
             _ => value.ToString()
         };
 
     public static string Label(MemoryJobStatus value)
         => value switch
         {
-            MemoryJobStatus.Pending => "等待中",
-            MemoryJobStatus.Running => "執行中",
-            MemoryJobStatus.Completed => "已完成",
-            MemoryJobStatus.Failed => "失敗",
+            MemoryJobStatus.Pending => T("等待中", "Pending"),
+            MemoryJobStatus.Running => T("執行中", "Running"),
+            MemoryJobStatus.Completed => T("已完成", "Completed"),
+            MemoryJobStatus.Failed => T("失敗", "Failed"),
             _ => value.ToString()
         };
 
     public static string Label(ChunkKind value)
         => value switch
         {
-            ChunkKind.Document => "文件",
-            ChunkKind.Code => "程式碼",
-            ChunkKind.Log => "日誌",
+            ChunkKind.Document => T("文件", "Document"),
+            ChunkKind.Code => T("程式碼", "Code"),
+            ChunkKind.Log => T("日誌", "Log"),
             _ => value.ToString()
         };
 
@@ -137,79 +139,89 @@ public static class DashboardText
         => tag switch
         {
             "user-preference" => "使用者偏好",
-            nameof(UserPreferenceKind.CommunicationStyle) => "溝通風格",
-            nameof(UserPreferenceKind.EngineeringPrinciple) => "工程原則",
-            nameof(UserPreferenceKind.ToolingPreference) => "工具偏好",
-            nameof(UserPreferenceKind.Constraint) => "限制條件",
-            nameof(UserPreferenceKind.AntiPattern) => "反模式",
+            nameof(UserPreferenceKind.CommunicationStyle) => T("溝通風格", "Communication style"),
+            nameof(UserPreferenceKind.EngineeringPrinciple) => T("工程原則", "Engineering principle"),
+            nameof(UserPreferenceKind.ToolingPreference) => T("工具偏好", "Tooling preference"),
+            nameof(UserPreferenceKind.Constraint) => T("限制條件", "Constraint"),
+            nameof(UserPreferenceKind.AntiPattern) => T("反模式", "Anti-pattern"),
             _ => tag
         };
 
     public static string Label(SourceKind value)
         => value switch
         {
-            SourceKind.LocalRepo => "本機 Repo",
-            SourceKind.LocalDocs => "本機文件",
-            SourceKind.RuntimeLogRule => "Runtime Log Rule",
-            SourceKind.GitHubPull => "GitHub Pull",
+            SourceKind.LocalRepo => T("本機 Repo", "Local repository"),
+            SourceKind.LocalDocs => T("本機文件", "Local documents"),
+            SourceKind.RuntimeLogRule => T("Runtime Log Rule", "Runtime log rule"),
+            SourceKind.GitHubPull => T("GitHub Pull", "GitHub pull request"),
             _ => value.ToString()
         };
 
     public static string Label(SourceSyncStatus value)
         => value switch
         {
-            SourceSyncStatus.Pending => "等待中",
-            SourceSyncStatus.Running => "同步中",
-            SourceSyncStatus.Completed => "已完成",
-            SourceSyncStatus.Failed => "失敗",
+            SourceSyncStatus.Pending => T("等待中", "Pending"),
+            SourceSyncStatus.Running => T("同步中", "Syncing"),
+            SourceSyncStatus.Completed => T("已完成", "Completed"),
+            SourceSyncStatus.Failed => T("失敗", "Failed"),
             _ => value.ToString()
         };
 
     public static string Label(GovernanceFindingType value)
         => value switch
         {
-            GovernanceFindingType.DuplicateCandidate => "重複候選",
-            GovernanceFindingType.ConflictCandidate => "衝突候選",
-            GovernanceFindingType.StaleSource => "來源過期",
-            GovernanceFindingType.MissingSource => "來源遺失",
-            GovernanceFindingType.ReindexRequired => "需要重建索引",
+            GovernanceFindingType.DuplicateCandidate => T("重複候選", "Potential duplicate"),
+            GovernanceFindingType.ConflictCandidate => T("衝突候選", "Potential conflict"),
+            GovernanceFindingType.StaleSource => T("來源過期", "Stale source"),
+            GovernanceFindingType.MissingSource => T("來源遺失", "Missing source"),
+            GovernanceFindingType.ReindexRequired => T("需要重建索引", "Reindex required"),
             _ => value.ToString()
         };
 
     public static string Label(GovernanceFindingStatus value)
         => value switch
         {
-            GovernanceFindingStatus.Open => "待處理",
-            GovernanceFindingStatus.Accepted => "已接受",
-            GovernanceFindingStatus.Dismissed => "已忽略",
-            GovernanceFindingStatus.Resolved => "已解決",
-            GovernanceFindingStatus.Deferred => "已延後",
-            GovernanceFindingStatus.RequiresUserDecision => "需要使用者決策",
-            GovernanceFindingStatus.HostBlocked => "Host 阻擋",
+            GovernanceFindingStatus.Open => T("待處理", "Open"),
+            GovernanceFindingStatus.Accepted => T("已接受", "Accepted"),
+            GovernanceFindingStatus.Dismissed => T("已忽略", "Dismissed"),
+            GovernanceFindingStatus.Resolved => T("已解決", "Resolved"),
+            GovernanceFindingStatus.Deferred => T("已延後", "Deferred"),
+            GovernanceFindingStatus.RequiresUserDecision => T("需要使用者決策", "User decision required"),
+            GovernanceFindingStatus.HostBlocked => T("Host 阻擋", "Blocked by host"),
             _ => value.ToString()
         };
 
     public static string Label(SuggestedActionType value)
         => value switch
         {
-            SuggestedActionType.SyncSourceNow => "立即同步來源",
-            SuggestedActionType.ArchiveStaleMemory => "封存過期記憶",
-            SuggestedActionType.MergeDuplicateCandidate => "處理重複候選",
-            SuggestedActionType.ReviewConflictCandidate => "檢閱衝突候選",
-            SuggestedActionType.ReindexProject => "重新索引專案",
-            SuggestedActionType.RefreshSharedSummary => "更新綜合層",
+            SuggestedActionType.SyncSourceNow => T("立即同步來源", "Sync source now"),
+            SuggestedActionType.ArchiveStaleMemory => T("封存過期記憶", "Archive stale memory"),
+            SuggestedActionType.MergeDuplicateCandidate => T("處理重複候選", "Review potential duplicate"),
+            SuggestedActionType.ReviewConflictCandidate => T("檢閱衝突候選", "Review potential conflict"),
+            SuggestedActionType.ReindexProject => T("重新索引專案", "Reindex project"),
+            SuggestedActionType.RefreshSharedSummary => T("更新綜合層", "Refresh shared summary"),
             _ => value.ToString()
         };
 
     public static string Label(SuggestedActionStatus value)
         => value switch
         {
-            SuggestedActionStatus.Pending => "待處理",
-            SuggestedActionStatus.Accepted => "已接受",
-            SuggestedActionStatus.Dismissed => "已忽略",
-            SuggestedActionStatus.Executed => "已執行",
-            SuggestedActionStatus.Superseded => "已取代",
-            SuggestedActionStatus.Failed => "失敗",
+            SuggestedActionStatus.Pending => T("待處理", "Pending"),
+            SuggestedActionStatus.Accepted => T("已接受", "Accepted"),
+            SuggestedActionStatus.Dismissed => T("已忽略", "Dismissed"),
+            SuggestedActionStatus.Executed => T("已執行", "Executed"),
+            SuggestedActionStatus.Superseded => T("已取代", "Superseded"),
+            SuggestedActionStatus.Failed => T("失敗", "Failed"),
             _ => value.ToString()
         };
+    public static string Label(MaintenanceRunStatus value) => value switch
+    {
+        MaintenanceRunStatus.Scheduled => T("已排程", "Scheduled"),
+        MaintenanceRunStatus.Draining => T("正在排空", "Draining"),
+        MaintenanceRunStatus.Running => T("執行中", "Running"),
+        MaintenanceRunStatus.Completed => T("已完成", "Completed"),
+        MaintenanceRunStatus.Failed => T("失敗", "Failed"),
+        MaintenanceRunStatus.Cancelled => T("已取消", "Cancelled"),
+        _ => value.ToString()
+    };
 }

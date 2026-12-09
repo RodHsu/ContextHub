@@ -7,10 +7,11 @@
 @using Memory.Dashboard.Services
 @using System.Text.Json
 
-<PageTitle>Context Hub | 記憶整理</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="記憶整理"
-              Subtitle="檢視保留政策的刪除候選與人工審核清單，整理並匯出審核計畫。"
+<PageViewport Title="@PageHeading"
+              Subtitle="@T("檢視保留政策的刪除候選與人工審核清單，整理並匯出審核計畫。", "Review retention candidates and export a plan for human review.")"
+              Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body retention-page-body">
     <Actions>
         <div class="page-actions-status">
@@ -19,7 +20,7 @@
                            PollingIntervalSeconds="@PollingIntervalSeconds" />
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="ClassifyRetentionAsync" disabled="@RetentionActionDisabled">產生整理清單</button>
+            <button class="primary-button" @onclick="ClassifyRetentionAsync" disabled="@RetentionActionDisabled">@T("產生整理清單", "Generate retention list")</button>
         </div>
     </Actions>
     <ChildContent>
@@ -36,26 +37,26 @@
         <section class="panel retention-command-panel">
             <div class="panel-heading-row">
                 <div>
-                    <div class="panel-title">記憶整理審核工作區</div>
-                    <div class="panel-heading-meta panel-heading-meta-left">每日排程產生分類清單。記憶刪除需經治理流程。</div>
+                    <div class="panel-title">@T("記憶整理審核工作區", "Retention review workspace")</div>
+                    <div class="panel-heading-meta panel-heading-meta-left">@T("每日排程產生分類清單。記憶刪除需經治理流程。", "The daily schedule classifies candidates. Deletion goes through the governance workflow.")</div>
                 </div>
                 <span class="status-badge neutral">@RetentionModeText</span>
             </div>
 
             <dl class="definition-grid retention-summary-grid">
-                <div><dt>最近執行</dt><dd>@if (_lastRetentionRun?.CompletedAt.HasValue == true) { <ClientLocalTime Value="_lastRetentionRun.CompletedAt.Value" /> } else { <span>-</span> }</dd></div>
-                <div><dt>刪除候選</dt><dd>@DashboardFormatting.Integer(LastRetentionAutoDeleteCount)</dd></div>
-                <div><dt>人工審核</dt><dd>@DashboardFormatting.Integer(LastRetentionReviewCount)</dd></div>
-                <div><dt>阻擋項目</dt><dd>@DashboardFormatting.Integer(CurrentBlockedReasons.Count)</dd></div>
-                <div><dt>狀態</dt><dd>@(_lastRetentionRun?.Status.ToString() ?? "-")</dd></div>
+                <div><dt>@T("最近執行", "Last run")</dt><dd>@if (_lastRetentionRun?.CompletedAt.HasValue == true) { <ClientLocalTime Value="_lastRetentionRun.CompletedAt.Value" /> } else { <span>-</span> }</dd></div>
+                <div><dt>@T("刪除候選", "Deletion candidates")</dt><dd>@DashboardFormatting.Integer(LastRetentionAutoDeleteCount)</dd></div>
+                <div><dt>@T("人工審核", "Manual review")</dt><dd>@DashboardFormatting.Integer(LastRetentionReviewCount)</dd></div>
+                <div><dt>@T("阻擋項目", "Blockers")</dt><dd>@DashboardFormatting.Integer(CurrentBlockedReasons.Count)</dd></div>
+                <div><dt>@T("狀態", "Status")</dt><dd>@(_lastRetentionRun is { } run ? DashboardText.Label(run.Status) : "—")</dd></div>
             </dl>
 
             <div class="retention-command-grid">
-                <button class="ghost-button" @onclick="ClassifyRetentionAsync" disabled="@RetentionActionDisabled">重新分類</button>
-                <button class="ghost-button" @onclick="PreviewRetentionDeleteAsync" disabled="@RetentionActionDisabled">預覽刪除</button>
-                <button class="ghost-button" @onclick="CopyReviewPlanAsync" disabled="@(!VisibleDecisions.Any())">複製整理計畫</button>
-                <button class="ghost-button" @onclick="CopyRetentionResultAsync" disabled="@(CurrentResult is null)">複製原始結果</button>
-                <a class="ghost-button button-link" href="/governance">查看治理檢查</a>
+                <button class="ghost-button" @onclick="ClassifyRetentionAsync" disabled="@RetentionActionDisabled">@T("重新分類", "Reclassify")</button>
+                <button class="ghost-button" @onclick="PreviewRetentionDeleteAsync" disabled="@RetentionActionDisabled">@T("預覽刪除", "Preview deletion")</button>
+                <button class="ghost-button" @onclick="CopyReviewPlanAsync" disabled="@(!VisibleDecisions.Any())">@T("複製整理計畫", "Copy retention plan")</button>
+                <button class="ghost-button" @onclick="CopyRetentionResultAsync" disabled="@(CurrentResult is null)">@T("複製原始結果", "Copy raw result")</button>
+                <a class="ghost-button button-link" href="/governance">@T("查看治理檢查", "Open governance checks")</a>
             </div>
 
             @if (CurrentBlockedReasons.Count > 0)
@@ -71,24 +72,24 @@
 
         <section class="panel filter-panel retention-filter-panel">
             <div class="filter-grid retention-filter-grid">
-                <input @bind="_candidateQuery" @bind:event="oninput" aria-label="搜尋整理候選" placeholder="搜尋標題、專案、判定原因或記憶識別碼" />
-                <select @bind="_candidateKind" aria-label="篩選清單">
-                    <option value="">全部清單</option>
-                    <option value="auto">刪除候選</option>
-                    <option value="review">人工審核</option>
+                <input @bind="_candidateQuery" @bind:event="oninput" aria-label="@T("搜尋整理候選", "Search retention candidates")" placeholder="@T("搜尋標題、專案、判定原因或記憶識別碼", "Search titles, projects, reasons, or memory IDs")" />
+                <select @bind="_candidateKind" aria-label="@T("篩選清單", "Filter by candidate list")">
+                    <option value="">@T("全部清單", "All lists")</option>
+                    <option value="auto">@T("刪除候選", "Deletion candidates")</option>
+                    <option value="review">@T("人工審核", "Manual review")</option>
                 </select>
-                <select @bind="_actionFilter" aria-label="篩選建議">
-                    <option value="">全部建議</option>
+                <select @bind="_actionFilter" aria-label="@T("篩選建議", "Filter by recommendation")">
+                    <option value="">@T("全部建議", "All recommendations")</option>
                     @foreach (var action in Enum.GetValues<MemoryRetentionRecommendedAction>())
                     {
                         <option value="@action">@ActionText(action)</option>
                     }
                 </select>
-                <select @bind="_decisionFilter" aria-label="篩選決策">
-                    <option value="">全部決策</option>
-                    <option value="changed">已調整</option>
-                    <option value="noted">有備註</option>
-                    <option value="blocked">有阻擋原因</option>
+                <select @bind="_decisionFilter" aria-label="@T("篩選決策", "Filter by decision")">
+                    <option value="">@T("全部決策", "All decisions")</option>
+                    <option value="changed">@T("已調整", "Changed")</option>
+                    <option value="noted">@T("有備註", "Has a note")</option>
+                    <option value="blocked">@T("有阻擋原因", "Has a blocker")</option>
                 </select>
             </div>
         </section>
@@ -97,19 +98,19 @@
             <section class="panel panel-scroll retention-list-panel">
                 <div class="panel-heading-row">
                     <div>
-                        <div class="panel-title" id="retention-candidates-title">整理候選 (@DashboardFormatting.Integer(VisibleDecisions.Count))</div>
-                        <div class="panel-heading-meta panel-heading-meta-left">點選候選項目後在右側調整 action 與 note。</div>
+                        <div class="panel-title" id="retention-candidates-title">@T("整理候選", "Retention candidates") (@DashboardFormatting.Integer(VisibleDecisions.Count))</div>
+                        <div class="panel-heading-meta panel-heading-meta-left">@T("點選候選項目後在右側調整 action 與 note。", "Select a candidate to review its action and note.")</div>
                     </div>
                 </div>
 
                 <div class="retention-list-body">
                     @if (CurrentResult is null)
                     {
-                        <div class="empty-inline">目前沒有可檢視的整理結果。請先產生整理清單，或等待每日排程產生結果。</div>
+                        <div class="empty-inline">@T("目前沒有可檢視的整理結果。請先產生整理清單，或等待每日排程產生結果。", "Generate a retention list or wait for the next daily run.")</div>
                     }
                     else if (VisibleDecisions.Count == 0)
                     {
-                        <div class="empty-inline">沒有符合目前篩選條件的候選項目。</div>
+                        <div class="empty-inline">@T("沒有符合目前篩選條件的候選項目。", "No candidates match these filters.")</div>
                     }
                     else
                     {
@@ -123,10 +124,10 @@
                                 </colgroup>
                                 <thead>
                                     <tr>
-                                        <th>清單</th>
-                                        <th>記憶</th>
-                                        <th>訊號與原因</th>
-                                        <th>決策</th>
+                                        <th>@T("清單", "List")</th>
+                                        <th>@T("記憶", "Memory")</th>
+                                        <th>@T("訊號與原因", "Signals and reasons")</th>
+                                        <th>@T("決策", "Decision")</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -170,31 +171,31 @@
             </section>
 
             <section class="panel detail-panel panel-scroll retention-detail-panel">
-                <div class="panel-title">候選細節與整理決策</div>
+                <div class="panel-title">@T("候選細節與整理決策", "Candidate details and decision")</div>
                 <div class="panel-scroll-body detail-scroll-shell retention-detail-scroll-shell">
                     @if (SelectedDecision is null)
                     {
-                        <div class="empty-inline">點選左側候選項目後編輯審核決策。</div>
+                        <div class="empty-inline">@T("點選左側候選項目後編輯審核決策。", "Select a candidate to edit its review decision.")</div>
                     }
                     else
                     {
                         <dl class="definition-grid retention-detail-grid">
-                            <div><dt>記憶識別碼</dt><dd class="retention-memory-id">@SelectedDecision.Candidate.MemoryId</dd></div>
-                            <div><dt>專案</dt><dd>@SelectedDecision.Candidate.ProjectId</dd></div>
-                            <div><dt>類型</dt><dd>@DashboardText.Label(SelectedDecision.Candidate.MemoryType)</dd></div>
-                            <div><dt>狀態</dt><dd>@DashboardText.Label(SelectedDecision.Candidate.Status)</dd></div>
-                            <div><dt>重要性</dt><dd>@SelectedDecision.Candidate.Importance.ToString("0.##")</dd></div>
-                            <div><dt>可信度</dt><dd>@SelectedDecision.Candidate.Confidence.ToString("0.##")</dd></div>
-                            <div><dt>命中次數</dt><dd>@DashboardFormatting.Integer(SelectedDecision.Candidate.RecentHitCount)</dd></div>
-                            <div><dt>關聯數</dt><dd>@DashboardFormatting.Integer(SelectedDecision.Candidate.LinkDegree)</dd></div>
-                            <div><dt>更新時間</dt><dd><ClientLocalTime Value="SelectedDecision.Candidate.UpdatedAtUtc" /></dd></div>
+                            <div><dt>@T("記憶識別碼", "Memory ID")</dt><dd class="retention-memory-id">@SelectedDecision.Candidate.MemoryId</dd></div>
+                            <div><dt>@T("專案", "Project")</dt><dd>@SelectedDecision.Candidate.ProjectId</dd></div>
+                            <div><dt>@T("類型", "Type")</dt><dd>@DashboardText.Label(SelectedDecision.Candidate.MemoryType)</dd></div>
+                            <div><dt>@T("狀態", "Status")</dt><dd>@DashboardText.Label(SelectedDecision.Candidate.Status)</dd></div>
+                            <div><dt>@T("重要性", "Importance")</dt><dd>@SelectedDecision.Candidate.Importance.ToString("0.##")</dd></div>
+                            <div><dt>@T("可信度", "Confidence")</dt><dd>@SelectedDecision.Candidate.Confidence.ToString("0.##")</dd></div>
+                            <div><dt>@T("命中次數", "Hit count")</dt><dd>@DashboardFormatting.Integer(SelectedDecision.Candidate.RecentHitCount)</dd></div>
+                            <div><dt>@T("關聯數", "Links")</dt><dd>@DashboardFormatting.Integer(SelectedDecision.Candidate.LinkDegree)</dd></div>
+                            <div><dt>@T("更新時間", "Updated")</dt><dd><ClientLocalTime Value="SelectedDecision.Candidate.UpdatedAtUtc" /></dd></div>
                         </dl>
 
-                        <div class="subpanel-title">整理計畫草稿</div>
-                        <p class="table-subtitle">處理動作與備註只用於匯出的審核計畫。離開或重新載入前，可複製計畫保留本次編輯。</p>
+                        <div class="subpanel-title">@T("整理計畫草稿", "Draft retention plan")</div>
+                        <p class="table-subtitle">@T("處理動作與備註只用於匯出的審核計畫。離開或重新載入前，可複製計畫保留本次編輯。", "Actions and notes are included in the exported plan. Copy the plan to keep your changes before leaving or reloading.")</p>
                         <div class="form-grid retention-decision-grid">
                             <label>
-                                <span>處理動作</span>
+                                <span>@T("處理動作", "Action")</span>
                                 <select @bind="SelectedDecision.SelectedAction">
                                     @foreach (var action in Enum.GetValues<MemoryRetentionRecommendedAction>())
                                     {
@@ -203,18 +204,18 @@
                                 </select>
                             </label>
                             <label class="span-2 retention-note-field">
-                                <span>審核備註</span>
-                                <textarea @bind="SelectedDecision.Note" placeholder="補充人工或 agent 判斷，例如保留理由、合併目標、刪除前需確認事項。"></textarea>
+                                <span>@T("審核備註", "Review note")</span>
+                                <textarea @bind="SelectedDecision.Note" placeholder="@T("補充人工或 agent 判斷，例如保留理由、合併目標、刪除前需確認事項。", "Enter a reason to keep the item, a merge target, or things to verify before deletion.")"></textarea>
                             </label>
                         </div>
 
                         <div class="detail-actions">
-                            <button class="ghost-button" @onclick="ResetSelectedDecision">還原建議</button>
+                            <button class="ghost-button" @onclick="ResetSelectedDecision">@T("還原建議", "Restore recommendation")</button>
                             <a class="ghost-button button-link"
-                               href="@Memories.DetailsHref(SelectedDecision.Candidate.ProjectId, SelectedDecision.Candidate.MemoryId)">開啟記憶資料</a>
+                               href="@Memories.DetailsHref(SelectedDecision.Candidate.ProjectId, SelectedDecision.Candidate.MemoryId)">@T("開啟記憶資料", "Open memory")</a>
                         </div>
 
-                        <div class="subpanel-title">判定原因代碼</div>
+                        <div class="subpanel-title">@T("判定原因代碼", "Reason codes")</div>
                         <div class="compact-chip-row">
                             @foreach (var reason in SelectedDecision.Candidate.ReasonCodes)
                             {
@@ -224,7 +225,7 @@
 
                         @if (SelectedDecision.Candidate.BlockedReasons.Count > 0)
                         {
-                            <div class="subpanel-title">阻擋原因</div>
+                            <div class="subpanel-title">@T("阻擋原因", "Blockers")</div>
                             <div class="compact-chip-row">
                                 @foreach (var reason in SelectedDecision.Candidate.BlockedReasons)
                                 {
@@ -240,6 +241,9 @@
 </PageViewport>
 
 @code {
+    private static string PageHeading => T("記憶整理", "Memory retention");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private readonly CancellationTokenSource _cts = new();
     private Task? _pollingTask;
     private IReadOnlyList<MaintenanceRunResult> _maintenanceRuns = [];
@@ -263,7 +267,7 @@
     private int PollingIntervalSeconds => _settingsSnapshot?.Behavior.JobsPollingSeconds ?? DashboardOptionsAccessor.Value.Polling.JobsSeconds;
     private bool RetentionActionDisabled => _loading || _retentionBusy;
     private MemoryDataRetentionRunResult? CurrentResult => _retentionResult ?? _latestRunResult;
-    private string RetentionModeText => CurrentResult is null ? "尚無結果" : FormatRetentionMode(CurrentResult.Mode);
+    private string RetentionModeText => CurrentResult is null ? T("尚無結果", "No result") : FormatRetentionMode(CurrentResult.Mode);
     private long LastRetentionAutoDeleteCount => CurrentResult?.AutoDeleteCandidateCount ?? ReadRetentionCount(_lastRetentionRun, "autoDeleteCandidateCount");
     private long LastRetentionReviewCount => CurrentResult?.ReviewCandidateCount ?? ReadRetentionCount(_lastRetentionRun, "reviewCandidateCount");
     private IReadOnlyList<string> CurrentBlockedReasons => CurrentResult?.BlockedReasons ?? [];
@@ -309,7 +313,7 @@
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError("記憶整理", ex, CurrentResult is not null);
+            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, CurrentResult is not null);
         }
         finally
         {
@@ -319,7 +323,7 @@
 
     private async Task ClassifyRetentionAsync()
         => await RunRetentionAsync(
-            "產生整理清單",
+            T("產生整理清單", "Generate retention list"),
             new MemoryDataRetentionRunRequest(
                 TriggeredBy: "dashboard-retention",
                 Mode: MemoryDataRetentionRunMode.Classify,
@@ -327,7 +331,7 @@
 
     private async Task PreviewRetentionDeleteAsync()
         => await RunRetentionAsync(
-            "預覽 auto-delete",
+            T("預覽 auto-delete", "Preview deletion"),
             new MemoryDataRetentionRunRequest(
                 TriggeredBy: "dashboard-retention",
                 Mode: MemoryDataRetentionRunMode.PreviewDelete,
@@ -340,7 +344,9 @@
         {
             _retentionResult = await ApiClient.RunMemoryDataRetentionAsync(request, _cts.Token);
             SyncDecisionDrafts();
-            ShowMessage($"{actionName} 已完成：刪除候選 {_retentionResult.AutoDeleteCandidateCount}，人工審核 {_retentionResult.ReviewCandidateCount}。");
+            ShowMessage(T(
+                $"{actionName} 已完成：刪除候選 {_retentionResult.AutoDeleteCandidateCount}，人工審核 {_retentionResult.ReviewCandidateCount}。",
+                $"{actionName} finished with {_retentionResult.AutoDeleteCandidateCount} deletion candidates and {_retentionResult.ReviewCandidateCount} items for manual review."));
             await LoadAsync();
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -456,11 +462,11 @@
                 WriteIndented = true
             });
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", json);
-            ShowMessage("已複製 retention 原始結果。");
+            ShowMessage(T("已複製 retention 原始結果。", "Raw retention result copied."));
         }
         catch (JSException)
         {
-            ShowMessage("複製失敗，請改用手動複製 retention 結果。");
+            ShowMessage(T("複製失敗，請改用手動複製 retention 結果。", "Copy failed. Copy the retention result manually."));
         }
     }
 
@@ -487,11 +493,11 @@
                 WriteIndented = true
             });
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", json);
-            ShowMessage("已複製整理計畫，可供人工或 agent 審核。");
+            ShowMessage(T("已複製整理計畫，可供人工或 agent 審核。", "Retention plan copied for review."));
         }
         catch (JSException)
         {
-            ShowMessage("複製失敗，請改用手動複製整理計畫。");
+            ShowMessage(T("複製失敗，請改用手動複製整理計畫。", "Copy failed. Copy the retention plan manually."));
         }
     }
 
@@ -544,10 +550,10 @@
     private static string FormatRetentionMode(MemoryDataRetentionRunMode mode)
         => mode switch
         {
-            MemoryDataRetentionRunMode.Classify => "分類",
-            MemoryDataRetentionRunMode.PreviewDelete => "預覽刪除",
-            MemoryDataRetentionRunMode.ApplyAutoDelete => "套用自動刪除",
-            MemoryDataRetentionRunMode.ApplyMaintenanceCleanup => "結構清理",
+            MemoryDataRetentionRunMode.Classify => T("分類", "Classification"),
+            MemoryDataRetentionRunMode.PreviewDelete => T("預覽刪除", "Preview deletion"),
+            MemoryDataRetentionRunMode.ApplyAutoDelete => T("套用自動刪除", "Apply automatic deletion"),
+            MemoryDataRetentionRunMode.ApplyMaintenanceCleanup => T("結構清理", "Structural cleanup"),
             _ => mode.ToString()
         };
 
@@ -737,7 +743,7 @@
         => $"hit {DashboardFormatting.Integer(candidate.RecentHitCount)} / link {DashboardFormatting.Integer(candidate.LinkDegree)} / I {candidate.Importance:0.##} / C {candidate.Confidence:0.##}";
 
     private static string CandidateKindText(string kind)
-        => kind == "auto" ? "刪除候選" : "人工審核";
+        => kind == "auto" ? T("刪除候選", "Deletion candidates") : T("人工審核", "Manual review");
 
     private static string CandidateKindClass(string kind)
         => kind == "auto" ? "bad" : "warn";
@@ -748,12 +754,12 @@
     private static string ActionText(MemoryRetentionRecommendedAction action)
         => action switch
         {
-            MemoryRetentionRecommendedAction.Keep => "保留",
-            MemoryRetentionRecommendedAction.Archive => "封存",
-            MemoryRetentionRecommendedAction.Merge => "合併",
-            MemoryRetentionRecommendedAction.Delete => "刪除",
-            MemoryRetentionRecommendedAction.Restore => "還原",
-            MemoryRetentionRecommendedAction.NeedsReview => "需要審核",
+            MemoryRetentionRecommendedAction.Keep => T("保留", "Keep"),
+            MemoryRetentionRecommendedAction.Archive => T("封存", "Archive"),
+            MemoryRetentionRecommendedAction.Merge => T("合併", "Merge"),
+            MemoryRetentionRecommendedAction.Delete => T("刪除", "Delete"),
+            MemoryRetentionRecommendedAction.Restore => T("還原", "Restore"),
+            MemoryRetentionRecommendedAction.NeedsReview => T("需要審核", "Needs review"),
             _ => action.ToString()
         };
 
@@ -761,10 +767,12 @@
     {
         if (decision.SelectedAction != decision.Candidate.RecommendedAction)
         {
-            return $"已由 {ActionText(decision.Candidate.RecommendedAction)} 改為 {ActionText(decision.SelectedAction)}";
+            return T(
+                $"已由 {ActionText(decision.Candidate.RecommendedAction)} 改為 {ActionText(decision.SelectedAction)}",
+                $"Changed from {ActionText(decision.Candidate.RecommendedAction)} to {ActionText(decision.SelectedAction)}");
         }
 
-        return string.IsNullOrWhiteSpace(decision.Note) ? "沿用建議" : "沿用建議，有備註";
+        return string.IsNullOrWhiteSpace(decision.Note) ? T("沿用建議", "Recommendation unchanged") : T("沿用建議，有備註", "Recommendation unchanged, with a note");
     }
 
     public ValueTask DisposeAsync()

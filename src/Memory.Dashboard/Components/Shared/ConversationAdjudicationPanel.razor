@@ -7,41 +7,41 @@
 @if (_account is { } account)
 {
     <section class="panel conversation-adjudication" aria-labelledby="conversation-adjudication-title">
-        <h2 id="conversation-adjudication-title" class="panel-title">人工裁決</h2>
+        <h2 id="conversation-adjudication-title" class="panel-title">@T("人工裁決", "Manual adjudication")</h2>
         @if (!_opened)
         {
-            <button type="button" class="ghost-button" @onclick="OpenAsync" disabled="@_busy">載入可裁決專案</button>
+            <button type="button" class="ghost-button" @onclick="OpenAsync" disabled="@_busy">@T("載入可裁決專案", "Load eligible projects")</button>
         }
         else
         {
             @if (Recovery.Read(account) is { } pending)
             {
-                <p role="status">專案 @pending.Request.ProjectId 的裁決尚未確認。請核對原請求回執。</p>
-                <button type="button" class="ghost-button" @onclick="LookupAsync" disabled="@_busy">查詢裁決回執</button>
+                <p role="status">@T($"專案 {pending.Request.ProjectId} 的裁決尚未確認。請核對原請求回執。", $"The decision for project {pending.Request.ProjectId} is unconfirmed. Look up the original receipt.")</p>
+                <button type="button" class="ghost-button" @onclick="LookupAsync" disabled="@_busy">@T("查詢裁決回執", "Look up adjudication receipt")</button>
                 @if (ReferenceEquals(_retry, pending))
                 {
-                    <button type="button" class="ghost-button" @onclick="() => RetryAsync(pending)" disabled="@_busy">重送同一裁決請求</button>
+                    <button type="button" class="ghost-button" @onclick="() => RetryAsync(pending)" disabled="@_busy">@T("重送同一裁決請求", "Retry the same adjudication request")</button>
                 }
             }
             else
             {
-                <form aria-label="裁決預覽" @onsubmit="PreviewAsync" @onsubmit:preventDefault>
-                    <label for="conversation-adjudication-project">專案</label>
+                <form aria-label="@T("裁決預覽", "Adjudication preview")" @onsubmit="PreviewAsync" @onsubmit:preventDefault>
+                    <label for="conversation-adjudication-project">@T("專案", "Project")</label>
                     <select id="conversation-adjudication-project" @bind="_project" @bind:after="ClearPreview" disabled="@_busy" required>
-                        <option value="">選擇專案</option>
+                        <option value="">@T("選擇專案", "Select a project")</option>
                         @foreach (var project in _projects)
                         {
                             <option value="@project.Information.ProjectId">@project.Information.DisplayName</option>
                         }
                     </select>
-                    <button type="submit" class="ghost-button" disabled="@(_busy || _project.Length == 0)">預覽裁決清單</button>
+                    <button type="submit" class="ghost-button" disabled="@(_busy || _project.Length == 0)">@T("預覽裁決清單", "Preview adjudication queue")</button>
                 </form>
                 @if (_page is { } page)
                 {
-                    <p role="status">待決 @(page.Preview.UnresolvedHumanDecisionCount) 項，已裁決 @(page.Preview.ResolvedHumanDecisionCount) 項。</p>
+                    <p role="status">@T($"待決 {page.Preview.UnresolvedHumanDecisionCount} 項，已裁決 {page.Preview.ResolvedHumanDecisionCount} 項。", $"{page.Preview.UnresolvedHumanDecisionCount} awaiting a decision, {page.Preview.ResolvedHumanDecisionCount} resolved.")</p>
                     @if (page.Preview.Items.Count == 0)
                     {
-                        <p>這個專案目前沒有可預覽的例外。</p>
+                        <p>@T("這個專案目前沒有可預覽的例外。", "There are no exceptions to preview for this project.")</p>
                     }
                     else
                     {
@@ -58,11 +58,11 @@
                     }
                     @if (page.Preview.Offset > 0 || page.Preview.HasMore)
                     {
-                        <nav aria-label="裁決預覽分頁">
+                        <nav aria-label="@T("裁決預覽分頁", "Adjudication preview pagination")">
                             <button type="button" class="ghost-button" @onclick="() => LoadPageAsync(Math.Max(0, page.Preview.Offset - PageSize))"
-                                    disabled="@(_busy || page.Preview.Offset == 0)">上一頁</button>
+                                    disabled="@(_busy || page.Preview.Offset == 0)">@T("上一頁", "Previous")</button>
                             <button type="button" class="ghost-button" @onclick="() => LoadPageAsync(page.Preview.Offset + PageSize)"
-                                    disabled="@(_busy || !page.Preview.HasMore || page.Preview.Offset > int.MaxValue - PageSize)">下一頁</button>
+                                    disabled="@(_busy || !page.Preview.HasMore || page.Preview.Offset > int.MaxValue - PageSize)">@T("下一頁", "Next")</button>
                         </nav>
                     }
                 }
@@ -71,29 +71,29 @@
                     <form aria-labelledby="conversation-adjudication-confirm-title"
                           @onsubmit="() => ApplyAsync(selected)" @onsubmit:preventDefault>
                         <fieldset disabled="@_busy">
-                            <legend id="conversation-adjudication-confirm-title">裁決 @selected.Title</legend>
-                            <p>此操作只記錄例外處置。</p>
-                            <label for="conversation-adjudication-action">裁決動作</label>
+                            <legend id="conversation-adjudication-confirm-title">@T("裁決", "Decision for") @selected.Title</legend>
+                            <p>@T("此操作只記錄例外處置。", "This records the decision for the exception.")</p>
+                            <label for="conversation-adjudication-action">@T("裁決動作", "Decision")</label>
                             <select id="conversation-adjudication-action" @bind="_action" required>
-                                <option value="">選擇動作</option>
+                                <option value="">@T("選擇動作", "Select a decision")</option>
                                 @foreach (var action in ActionsFor(selected))
                                 {
                                     <option value="@action">@ActionLabel(action)</option>
                                 }
                             </select>
-                            <label for="conversation-adjudication-run">稽核關聯 ID</label>
+                            <label for="conversation-adjudication-run">@T("稽核關聯 ID", "Audit correlation ID")</label>
                             <input id="conversation-adjudication-run" @bind="_runId" maxlength="128" required />
-                            <label for="conversation-adjudication-reason">裁決理由</label>
+                            <label for="conversation-adjudication-reason">@T("裁決理由", "Reason for the decision")</label>
                             <textarea id="conversation-adjudication-reason" @bind="_reason" maxlength="2000" required></textarea>
-                            <button type="submit" class="primary-button" disabled="@(_action is null)">確認裁決</button>
-                            <button type="button" class="ghost-button" @onclick="ClearSelection">取消</button>
+                            <button type="submit" class="primary-button" disabled="@(_action is null)">@T("確認裁決", "Confirm decision")</button>
+                            <button type="button" class="ghost-button" @onclick="ClearSelection">@T("取消", "Cancel")</button>
                         </fieldset>
                     </form>
                 }
             }
             @if (_receipt is { } receipt)
             {
-                <p role="status">裁決已確認。結果 @receipt.Outcome，操作 ID <code>@receipt.OperationId</code>。</p>
+                <p role="status">@T("裁決已確認。結果", "Decision confirmed. Result") @receipt.Outcome · @T("操作 ID", "Operation ID") <code>@receipt.OperationId</code></p>
             }
         }
         @if (_message is { } message)
@@ -104,6 +104,8 @@
 }
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private const int PageSize = 25;
     private CancellationTokenSource _scope = new();
     private DashboardExportAccount? _account;
@@ -181,8 +183,8 @@
             !ProjectContext.IsShared(item.Information.ProjectId) && !ProjectContext.IsUser(item.Information.ProjectId) &&
             item.Information.ProjectId != ProjectContext.AllProjectIdsSentinel).ToArray();
         _opened = true;
-        if (_projects.Count == 0 && Recovery.Read(account) is null) _message = "目前沒有可選擇的專案。";
-    }, "無法讀取目前帳號的裁決專案。");
+        if (_projects.Count == 0 && Recovery.Read(account) is null) _message = T("目前沒有可選擇的專案。", "There are no eligible projects.");
+    }, T("無法讀取目前帳號的裁決專案。", "Could not load adjudication projects for this account."));
 
     private Task PreviewAsync() => LoadPageAsync(0, restart: true);
 
@@ -218,7 +220,7 @@
             throw new InvalidDataException();
         }
         _page = result;
-    }, "無法核對裁決預覽，請重新讀取。");
+    }, T("無法核對裁決預覽，請重新讀取。", "The preview could not be verified. Reload it and try again."));
 
     private IReadOnlyList<ConversationAdjudicationAction> ActionsFor(ConversationAdjudicationCandidate item)
         => _page?.AllowedActions.GetValueOrDefault(item.InsightId) ?? [];
@@ -242,7 +244,7 @@
         var runId = _runId.Trim();
         if (reason.Length is < 1 or > 2000 || runId.Length is < 1 or > 128)
         {
-            _message = "請填寫裁決理由及稽核關聯 ID。";
+            _message = T("請填寫裁決理由及稽核關聯 ID。", "Enter a decision reason and an audit correlation ID.");
             return;
         }
 
@@ -259,7 +261,7 @@
         if (!Recovery.TryBegin(account, pending)) return;
         ClearPreview();
         await SendPendingAsync(account, pending, token);
-    }, "尚未確認裁決結果，請查詢原請求回執。");
+    }, T("尚未確認裁決結果，請查詢原請求回執。", "The result is unconfirmed. Look up the receipt for the original request."));
 
     private Task LookupAsync() => RunAsync(async (account, token) =>
     {
@@ -271,17 +273,17 @@
         if (result.Receipt is not { } receipt)
         {
             _retry = pending;
-            _message = "尚未查到裁決回執。可再次查詢，或明確重送同一請求。";
+            _message = T("尚未查到裁決回執。可再次查詢，或明確重送同一請求。", "No receipt was found. Look it up again or retry the same request.");
             return;
         }
         Confirm(account, pending, receipt);
-    }, "無法核對裁決回執。");
+    }, T("無法核對裁決回執。", "The adjudication receipt could not be verified."));
 
     private Task RetryAsync(PendingConversationAdjudication pending) => RunAsync(async (account, token) =>
     {
         if (ReferenceEquals(_retry, pending) && ReferenceEquals(Recovery.Read(account), pending))
             await SendPendingAsync(account, pending, token);
-    }, "尚未確認裁決結果，請查詢原請求回執。");
+    }, T("尚未確認裁決結果，請查詢原請求回執。", "The result is unconfirmed. Look up the receipt for the original request."));
 
     private async Task SendPendingAsync(DashboardExportAccount account, PendingConversationAdjudication pending, CancellationToken token)
     {
@@ -348,10 +350,10 @@
 
     private static string ActionLabel(ConversationAdjudicationAction action) => action switch
     {
-        ConversationAdjudicationAction.ResolveSkipped => "結案並略過",
-        ConversationAdjudicationAction.RejectProposal => "駁回提案例外",
-        ConversationAdjudicationAction.Reconcile => "依既有證據結案",
-        ConversationAdjudicationAction.Reopen => "重新開啟待決",
+        ConversationAdjudicationAction.ResolveSkipped => T("結案並略過", "Resolve and skip"),
+        ConversationAdjudicationAction.RejectProposal => T("駁回提案例外", "Reject proposal exception"),
+        ConversationAdjudicationAction.Reconcile => T("依既有證據結案", "Resolve using existing evidence"),
+        ConversationAdjudicationAction.Reopen => T("重新開啟待決", "Reopen the decision"),
         _ => action.ToString()
     };
 

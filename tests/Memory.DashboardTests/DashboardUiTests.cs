@@ -42,7 +42,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         AssertNoStoreHeaders(response);
 
-        var html = await response.Content.ReadAsStringAsync();
+        var html = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
         html.Should().Contain("ContextHub");
         html.Should().Contain("登入 ContextHub");
         html.Should().Contain("login-card");

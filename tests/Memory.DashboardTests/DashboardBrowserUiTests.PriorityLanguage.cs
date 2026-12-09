@@ -1,0 +1,73 @@
+using Microsoft.Playwright;
+using static Microsoft.Playwright.Assertions;
+
+namespace Memory.DashboardTests;
+
+public sealed partial class DashboardBrowserUiTests
+{
+    [Theory]
+    [InlineData(1366, 768)]
+    [InlineData(390, 844)]
+    public async Task Priority_operations_pages_should_keep_the_selected_language_after_navigation_and_reload(int width, int height)
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("priority-language", width, height));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/agent-executions");
+        await page.GetByRole(AriaRole.Button, new() { Name = "English", Exact = true }).ClickAsync();
+        await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "en");
+
+        await OpenAsync("/sources", "Data sources");
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Save source", Exact = true })).ToBeVisibleAsync();
+        await Expect(page.GetByText("Local Repo", new() { Exact = true }).First).ToBeVisibleAsync();
+
+        await OpenAsync("/governance", "Governance checks");
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Manual adjudication" })).ToHaveCountAsync(0);
+        await Expect(page.GetByText("Finding details", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = "Run governance analysis", Exact = true }).First).ToBeVisibleAsync();
+
+        await OpenAsync("/inbox", "Governance recommendations");
+        await Expect(page.GetByRole(AriaRole.Link, new() { Name = "Open project work items" })).ToBeVisibleAsync();
+
+        await OpenAsync("/connectivity", "Agent connectivity");
+        var recent = page.GetByRole(AriaRole.Region, new() { Name = "Recent observations" });
+        await Expect(recent.GetByRole(AriaRole.Columnheader, new() { Name = "Correlation ID" })).ToBeVisibleAsync();
+
+        await OpenAsync("/retention", "Memory retention");
+        await page.GetByRole(AriaRole.Button, new() { Name = "Generate retention list", Exact = true }).ClickAsync();
+        await Expect(page.GetByRole(AriaRole.Columnheader, new() { Name = "Signals and reasons" })).ToBeVisibleAsync();
+        await Expect(page.GetByLabel("Review note", new() { Exact = true })).ToBeVisibleAsync();
+
+        await page.ReloadAsync();
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Memory retention", Exact = true })).ToBeVisibleAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Sign out", Exact = true }).ClickAsync();
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Sign in to ContextHub", Exact = true })).ToBeVisibleAsync();
+
+        async Task OpenAsync(string route, string heading)
+        {
+            await page.GotoAsync(new Uri(_fixture.BaseUri, route).ToString());
+            await Expect(page.Locator(".dashboard-shell")).ToHaveAttributeAsync("data-dashboard-interactive", "true");
+            await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "en");
+            await Expect(page.GetByRole(AriaRole.Heading, new() { Name = heading, Exact = true })).ToBeVisibleAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Personal_authentication_setup_should_follow_the_selected_interface_language()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("personal-auth-language", 390, 844));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/account/authentication");
+        await page.GotoAsync(new Uri(_fixture.BaseUri, "/preferences").ToString());
+        await page.GetByRole(AriaRole.Button, new() { Name = "English", Exact = true }).ClickAsync();
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = "中文（繁體）", Exact = true })).ToBeVisibleAsync();
+        await page.GotoAsync(new Uri(_fixture.BaseUri, "/account/authentication?totpFixture=true").ToString());
+
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Personal authentication", Exact = true })).ToBeVisibleAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Set up authenticator", Exact = true }).ClickAsync();
+        await Expect(page.GetByLabel("Current account password", new() { Exact = true })).ToBeVisibleAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Cancel setup", Exact = true }).ClickAsync();
+        await Expect(page.GetByLabel("Current account password", new() { Exact = true })).ToHaveCountAsync(0);
+    }
+}

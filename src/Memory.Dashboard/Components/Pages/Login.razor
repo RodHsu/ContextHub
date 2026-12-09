@@ -6,16 +6,16 @@
 @using Microsoft.Extensions.Configuration
 @inject IConfiguration Configuration
 
-<PageTitle>ContextHub | 登入管理主控台</PageTitle>
+<PageTitle>@T("ContextHub | 登入管理主控台", "ContextHub | Sign in")</PageTitle>
 
-<div class="login-scene">
-    <section class="login-brand-panel panel" aria-label="Context Hub 品牌說明">
+<div class="login-scene" lang="@DashboardLanguage.Current">
+    <section class="login-brand-panel panel" aria-label="@T("Context Hub 品牌說明", "About ContextHub")">
         <div class="login-brand-lockup">
             <img class="login-brand-icon" src="/favicon.svg" alt="" />
             <div class="login-brand-copy">
-                <div class="login-kicker">管理主控台</div>
+                <div class="login-kicker">@T("管理主控台", "Management console")</div>
                 <div class="login-title">ContextHub</div>
-                <p class="login-subtitle">集中檢視記憶、背景工作、執行狀態與系統治理。</p>
+                <p class="login-subtitle">@T("集中檢視記憶、背景工作、執行狀態與系統治理。", "Review memories, background jobs, runtime status, and governance.")</p>
             </div>
         </div>
 
@@ -28,29 +28,29 @@
 
         <div class="login-highlight-grid">
             <article class="login-highlight">
-                <div class="login-highlight-label">工作流</div>
-                <div class="login-highlight-value">單一 Dashboard</div>
-                <div class="login-highlight-copy">用同一個入口檢視 runtime 狀態、資料探索與背景工作。</div>
+                <div class="login-highlight-label">@T("工作流", "Workflow")</div>
+                <div class="login-highlight-value">@T("單一 Dashboard", "Integrated dashboard")</div>
+                <div class="login-highlight-copy">@T("用同一個入口檢視 runtime 狀態、資料探索與背景工作。", "Review runtime status, explore data, and manage background jobs in one place.")</div>
             </article>
 
             <article class="login-highlight">
-                <div class="login-highlight-label">使用場景</div>
-                <div class="login-highlight-value">本機 / 可信內網</div>
-                <div class="login-highlight-copy">定位為管理介面，不是對外公開的多租戶 portal。</div>
+                <div class="login-highlight-label">@T("使用場景", "Access")</div>
+                <div class="login-highlight-value">@T("本機 / 可信內網", "Local or trusted network")</div>
+                <div class="login-highlight-copy">@T("定位為管理介面，不是對外公開的多租戶 portal。", "The management console is for local or trusted networks.")</div>
             </article>
         </div>
     </section>
 
-    <section class="login-card" aria-label="登入表單">
+    <section class="login-card" aria-label="@T("登入表單", "Sign-in form")">
         <div class="login-card-header">
             <div class="login-card-eyebrow">Secure Console</div>
-            <h1 class="login-card-title">登入 ContextHub</h1>
-            <p class="login-card-copy">輸入管理帳號後進入系統總覽、資料探索與維運頁面。</p>
+            <h1 class="login-card-title">@T("登入 ContextHub", "Sign in to ContextHub")</h1>
+            <p class="login-card-copy">@T("輸入管理帳號後進入系統總覽、資料探索與維運頁面。", "Sign in to access your workspace.")</p>
         </div>
 
         @if (string.Equals(Error, "invalid", StringComparison.OrdinalIgnoreCase))
         {
-            <DashboardToast Message="帳號或密碼不正確。"
+            <DashboardToast Message="@T("帳號或密碼不正確。", "The username or password is incorrect.")"
                             IsError="true"
                             Sequence="1"
                             DurationMilliseconds="5000" />
@@ -61,26 +61,29 @@
             <input type="hidden" name="ReturnUrl" value="@ReturnUrl" />
 
             <label for="login-tenant-slug" class="login-field">
-                <span>租戶識別碼（選填）</span>
+                <span>@T("租戶識別碼（選填）", "Tenant identifier (optional)")</span>
                 <input id="login-tenant-slug" name="TenantSlug" type="text" autocapitalize="none" spellcheck="false" />
             </label>
 
             <label class="login-field">
-                <span>帳號</span>
+                <span>@T("帳號", "Username")</span>
                 <input name="Username" autocomplete="username" placeholder="admin" autofocus />
             </label>
 
             <label class="login-field">
-                <span>密碼</span>
-                <input name="Password" type="password" autocomplete="current-password" placeholder="輸入管理密碼" />
+                <span>@T("密碼", "Password")</span>
+                <input name="Password" type="password" autocomplete="current-password" placeholder="@T("輸入管理密碼", "Enter your password")" />
             </label>
 
-            <button class="primary-button login-button" type="submit">登入</button>
+            <button class="primary-button login-button" type="submit">@T("登入", "Sign in")</button>
 
             @if (DashboardPasskeyLoginEndpoints.IsAvailable(HttpContext))
             {
-                <div hidden data-passkey-login>
-                    <button class="ghost-button login-button" type="button" data-passkey-login-button>使用通行金鑰登入</button>
+                <div hidden data-passkey-login
+                     data-message-opening="@T("正在開啟通行金鑰驗證。", "Opening passkey verification.")"
+                     data-message-completing="@T("正在完成登入。", "Signing in.")"
+                     data-message-failed="@T("無法使用通行金鑰登入。請重試或使用帳號密碼。", "Passkey sign-in failed. Try again or sign in with your password.")">
+                    <button class="ghost-button login-button" type="button" data-passkey-login-button>@T("使用通行金鑰登入", "Sign in with a passkey")</button>
                     <p role="status" data-passkey-login-status></p>
                 </div>
                 <script type="module" src="@Assets["dashboard-passkey-signin.js"]"></script>
@@ -89,18 +92,20 @@
 
         @if (Configuration.GetValue<bool>(DashboardTenantInvitationRoutes.EnabledKey))
         {
-            <a href="@DashboardTenantInvitationRoutes.Redeem">領取成員邀請</a>
+            <a href="@DashboardTenantInvitationRoutes.Redeem">@T("領取成員邀請", "Redeem a member invitation")</a>
         }
 
         <div class="login-footer">
             <div>Context Hub Dashboard</div>
-            <div class="login-footer-muted">本機 / 內網管理介面</div>
+            <div class="login-footer-muted">@T("本機 / 內網管理介面", "Local or internal management console")</div>
             <div class="login-footer-version">@($"UI {BuildMetadata.Current.Version}")</div>
         </div>
     </section>
 </div>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [CascadingParameter]
     private HttpContext? HttpContext { get; set; }
 

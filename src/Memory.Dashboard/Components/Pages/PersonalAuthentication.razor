@@ -2,7 +2,7 @@
 
 <PageTitle>@($"{Title} | ContextHub")</PageTitle>
 
-<PageViewport Title="@Title" BodyClass="page-viewport-body page-grid-body">
+<PageViewport Title="@Title" Language="@DashboardLanguage.Current" BodyClass="page-viewport-body page-grid-body">
     <ChildContent>
         <AuthorizeView>
             <Authorized Context="session">

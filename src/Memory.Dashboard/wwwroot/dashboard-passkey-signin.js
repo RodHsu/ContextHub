@@ -48,7 +48,7 @@ function initializePasskeySignIn(region) {
         const { signal } = current.controller;
         attempt = current;
         passkeyButton.disabled = true;
-        status.textContent = '正在開啟通行金鑰驗證。';
+        status.textContent = region.dataset.messageOpening;
 
         try {
             const { ceremonyId, options, expiresAt } = await postJson('/account/login/passkey/options', { returnUrl }, token, signal);
@@ -62,7 +62,7 @@ function initializePasskeySignIn(region) {
 
             current.completing = true;
             passwordSubmit.disabled = true;
-            status.textContent = '正在完成登入。';
+            status.textContent = region.dataset.messageCompleting;
             const result = await postJson('/account/login/passkey/complete', {
                 ceremonyId,
                 credential: authenticationResponse(credential)
@@ -73,7 +73,7 @@ function initializePasskeySignIn(region) {
             window.location.replace(destination.href);
             current.navigating = true;
         } catch {
-            if (!signal.aborted) status.textContent = '無法使用通行金鑰登入。請重試或使用帳號密碼。';
+            if (!signal.aborted) status.textContent = region.dataset.messageFailed;
         } finally {
             if (attempt === current && !current.navigating) {
                 attempt = null;

@@ -2,17 +2,18 @@
 @inject IContextHubApiClient ApiClient
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 
-<PageTitle>Context Hub | 資料來源</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="資料來源"
-              Subtitle="管理來源設定並追蹤同步狀態。"
+<PageViewport Title="@PageHeading"
+              Subtitle="@T("管理來源設定並追蹤同步狀態。", "Manage source connections and review their sync history.")"
+              Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body">
     <Actions>
         <div class="page-actions-status">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" />
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">重新整理</button>
+            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
         </div>
     </Actions>
     <ChildContent>
@@ -25,30 +26,30 @@
             <div class="metric-grid sources-metric-grid">
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">來源總數：</span>
+                        <span class="metric-label-inline">@T("來源總數：", "Total sources")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(_sources.Count)</span>
-                        <span class="metric-meta-inline">connections</span>
+                        <span class="metric-meta-inline">@T("個來源", "connections")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">啟用中：</span>
+                        <span class="metric-label-inline">@T("啟用中：", "Enabled")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(EnabledSources)</span>
-                        <span class="metric-meta-inline">active</span>
+                        <span class="metric-meta-inline">@T("個啟用", "active")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">24 小時內同步：</span>
+                        <span class="metric-label-inline">@T("24 小時內同步：", "Synced in 24 hours")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(RecentlySyncedSources)</span>
-                        <span class="metric-meta-inline">sources</span>
+                        <span class="metric-meta-inline">@T("個來源", "sources")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">來源種類：</span>
+                        <span class="metric-label-inline">@T("來源種類：", "Source types")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(SourceKindCount)</span>
-                        <span class="metric-meta-inline">types</span>
+                        <span class="metric-meta-inline">@T("種類", "types")</span>
                     </div>
                 </section>
             </div>
@@ -57,23 +58,23 @@
                 <section class="panel filter-panel" id="source-config-panel">
                     <div class="panel-heading-row">
                         <div>
-                            <div class="panel-title">來源設定</div>
-                            <div class="panel-heading-meta panel-heading-meta-left">此頁資料來自 `SourceConnections`；建立來源後，需手動同步才會累積最近同步紀錄與來源細節。</div>
+                            <div class="panel-title">@T("來源設定", "Source configuration")</div>
+                            <div class="panel-heading-meta panel-heading-meta-left">@T("此頁資料來自 `SourceConnections`；建立來源後，需手動同步才會累積最近同步紀錄與來源細節。", "Run a sync after creating a source to populate its history and details.")</div>
                         </div>
                     </div>
                     <div class="sources-form-stack">
                         <div class="filter-grid sources-filter-grid">
                             <label>
                                 <span class="field-label">
-                                    <span class="field-label-primary">來源名稱</span>
-                                    <span class="field-label-secondary">Display Name</span>
+                                    <span class="field-label-primary">@T("來源名稱", "Source name")</span>
+                                    <span class="field-label-secondary">@T("顯示名稱", "Display name")</span>
                                 </span>
-                                <input @bind="_formName" placeholder="例如：Local Repo / Runtime Logs / GitHub PR" />
+                                <input @bind="_formName" placeholder="@T("例如：Local Repo / Runtime Logs / GitHub PR", "For example: Local repo, runtime logs, or GitHub PR")" />
                             </label>
                             <label>
                                 <span class="field-label">
-                                    <span class="field-label-primary">來源種類</span>
-                                    <span class="field-label-secondary">Source Kind</span>
+                                    <span class="field-label-primary">@T("來源種類", "Source type")</span>
+                                    <span class="field-label-secondary">@T("選擇連線方式", "Select a source type")</span>
                                 </span>
                                 <select @bind="_formKind">
                                     @foreach (var kind in Enum.GetValues<SourceKind>())
@@ -84,19 +85,19 @@
                             </label>
                             <label>
                                 <span class="field-label">
-                                    <span class="field-label-primary">Project Id</span>
-                                    <span class="field-label-secondary">資料將歸屬到哪個專案</span>
+                                    <span class="field-label-primary">@T("專案 ID", "Project ID")</span>
+                                    <span class="field-label-secondary">@T("資料將歸屬到哪個專案", "Project that owns the imported data")</span>
                                 </span>
                                 <input @bind="_projectId" placeholder="ContextHub" />
                             </label>
                             <div class="sources-toggle-shell">
                                 <span class="field-label">
-                                    <span class="field-label-primary">啟用狀態</span>
-                                    <span class="field-label-secondary">建立後是否立即參與同步</span>
+                                    <span class="field-label-primary">@T("啟用狀態", "Availability")</span>
+                                    <span class="field-label-secondary">@T("建立後是否立即參與同步", "Allow this source to sync after creation")</span>
                                 </span>
                                 <label class="toggle-field">
                                     <input type="checkbox" @bind="_formEnabled" />
-                                    <span>啟用此來源</span>
+                                    <span>@T("啟用此來源", "Enable this source")</span>
                                 </label>
                             </div>
                         </div>
@@ -104,24 +105,24 @@
                         <div class="form-grid sources-textarea-grid">
                             <label class="span-2">
                                 <span class="field-label">
-                                    <span class="field-label-primary">Config JSON</span>
-                                    <span class="field-label-secondary">會直接寫入來源設定，請填有效 JSON</span>
+                                    <span class="field-label-primary">@T("設定 JSON", "Configuration JSON")</span>
+                                    <span class="field-label-secondary">@T("會直接寫入來源設定，請填有效 JSON", "Enter valid JSON for this source configuration")</span>
                                 </span>
                                 <textarea @bind="_formConfigJson" rows="6" placeholder="{&quot;rootPath&quot;:&quot;C:/Repositories/Example/ContextHub&quot;}"></textarea>
                             </label>
                             <label>
                                 <span class="field-label">
-                                    <span class="field-label-primary">Secret JSON</span>
-                                    <span class="field-label-secondary">留空代表不覆蓋既有 secret</span>
+                                    <span class="field-label-primary">@T("機密 JSON", "Secret JSON")</span>
+                                    <span class="field-label-secondary">@T("留空代表不覆蓋既有 secret", "Leave blank to keep the current secret")</span>
                                 </span>
                                 <textarea @bind="_formSecretJson" rows="6" placeholder="{&quot;token&quot;:&quot;***&quot;}"></textarea>
                             </label>
                         </div>
 
-                        <div class="panel-note">建立來源後請執行一次同步，才會開始看到 cursor、成功同步時間與來源細節。</div>
+                        <div class="panel-note">@T("建立來源後請執行一次同步，才會開始看到 cursor、成功同步時間與來源細節。", "Run a sync to see the cursor, latest successful sync, and source details.")</div>
                         <div class="inline-actions">
-                            <button class="ghost-button" @onclick="ResetForm" disabled="@_loading">清空</button>
-                            <button class="primary-button" @onclick="SaveAsync" disabled="@_loading">儲存來源</button>
+                            <button class="ghost-button" @onclick="ResetForm" disabled="@_loading">@T("清空", "Clear")</button>
+                            <button class="primary-button" @onclick="SaveAsync" disabled="@_loading">@T("儲存來源", "Save source")</button>
                         </div>
                     </div>
                 </section>
@@ -129,31 +130,31 @@
                 <section class="panel sources-guide-panel">
                     <div class="panel-heading-row">
                         <div>
-                            <div class="panel-title">同步節奏</div>
-                            <div class="panel-heading-meta panel-heading-meta-left">延用其他頁面的摘要卡節奏，先建來源、再同步、最後檢視 run 與 cursor。</div>
+                            <div class="panel-title">@T("同步節奏", "Sync workflow")</div>
+                            <div class="panel-heading-meta panel-heading-meta-left">@T("延用其他頁面的摘要卡節奏，先建來源、再同步、最後檢視 run 與 cursor。", "Create a source, sync it, then review the run and cursor.")</div>
                         </div>
                     </div>
                     <div class="sources-guide-grid">
                         <article class="host-stat">
-                            <span>1. 建立來源</span>
-                            <strong>填入 Config / Secret</strong>
-                            <div class="stack-item-meta">先確認來源種類與 Project Id，避免資料寫到錯的 scope。</div>
+                            <span>@T("1. 建立來源", "1. Create a source")</span>
+                            <strong>@T("填入 Config / Secret", "Enter configuration and secrets")</strong>
+                            <div class="stack-item-meta">@T("先確認來源種類與 Project Id，避免資料寫到錯的 scope。", "Verify the source type and project ID before importing data.")</div>
                         </article>
                         <article class="host-stat">
-                            <span>2. 立即同步</span>
-                            <strong>啟動第一輪 ingestion</strong>
-                            <div class="stack-item-meta">沒有同步紀錄時，左側清單只會顯示靜態來源設定。</div>
+                            <span>@T("2. 立即同步", "2. Sync now")</span>
+                            <strong>@T("啟動第一輪 ingestion", "Start the first import")</strong>
+                            <div class="stack-item-meta">@T("沒有同步紀錄時，左側清單只會顯示靜態來源設定。", "Source configuration is available before the first sync finishes.")</div>
                         </article>
                         <article class="host-stat">
-                            <span>3. 檢查細節</span>
-                            <strong>比對 run / cursor / secret</strong>
-                            <div class="stack-item-meta">若同步失敗，優先檢查 Config JSON、Secret JSON 與外部連線。</div>
+                            <span>@T("3. 檢查細節", "3. Review details")</span>
+                            <strong>@T("比對 run / cursor / secret", "Check the run, cursor, and secret")</strong>
+                            <div class="stack-item-meta">@T("若同步失敗，優先檢查 Config JSON、Secret JSON 與外部連線。", "If sync fails, check the configuration, secret, and external connection.")</div>
                         </article>
                     </div>
                     <div class="badge-strip sources-guide-strip">
                         <span class="status-badge neutral">Default Project: @(_projectId ?? ProjectContext.DefaultProjectId)</span>
-                        <span class="status-badge @(RecentlySyncedSources > 0 ? "ok" : "warn")">24h 內同步 @DashboardFormatting.Integer(RecentlySyncedSources)</span>
-                        <span class="status-badge @(EnabledSources > 0 ? "ok" : "neutral")">啟用中 @DashboardFormatting.Integer(EnabledSources)</span>
+                        <span class="status-badge @(RecentlySyncedSources > 0 ? "ok" : "warn")">@T("24h 內同步", "Synced in 24 hours") @DashboardFormatting.Integer(RecentlySyncedSources)</span>
+                        <span class="status-badge @(EnabledSources > 0 ? "ok" : "neutral")">@T("啟用中", "Enabled") @DashboardFormatting.Integer(EnabledSources)</span>
                     </div>
                 </section>
             </div>
@@ -163,17 +164,17 @@
                     <section class="panel panel-scroll">
                         <div class="panel-heading-row">
                             <div>
-                                <div class="panel-title">來源清單 (@DashboardFormatting.Integer(_sources.Count))</div>
-                                <div class="panel-heading-meta panel-heading-meta-left">來源建立後就會出現在這裡；同步成功後才會逐步填滿 run、cursor 與最近同步時間。</div>
+                                <div class="panel-title">@T("來源清單", "Sources") (@DashboardFormatting.Integer(_sources.Count))</div>
+                                <div class="panel-heading-meta panel-heading-meta-left">@T("來源建立後就會出現在這裡；同步成功後才會逐步填滿 run、cursor 與最近同步時間。", "After a successful sync, the history shows the run, cursor, and latest sync time.")</div>
                             </div>
                         </div>
                         @if (_sources.Count == 0)
                         {
                             <div class="empty-inline">
-                                <div class="empty-inline-title">尚未建立來源</div>
-                                <div class="empty-inline-copy">這裡只顯示真實的 `SourceConnections`。建立第一個來源後，再手動執行同步，列表與同步紀錄才會出現。</div>
+                                <div class="empty-inline-title">@T("尚未建立來源", "No sources configured")</div>
+                                <div class="empty-inline-copy">@T("這裡只顯示真實的 `SourceConnections`。建立第一個來源後，再手動執行同步，列表與同步紀錄才會出現。", "Create a source, then sync it to populate the run history.")</div>
                                 <div class="empty-inline-actions">
-                                    <a class="primary-button" href="/sources#source-config-panel">建立第一個來源</a>
+                                    <a class="primary-button" href="/sources#source-config-panel">@T("建立第一個來源", "Create the first source")</a>
                                 </div>
                             </div>
                         }
@@ -195,14 +196,14 @@
                                                         }
                                                         else
                                                         {
-                                                            <span>尚未同步</span>
+                                                            <span>@T("尚未同步", "Not synced yet")</span>
                                                         }
                                                     </div>
                                                 </div>
                                                 <div class="stack-item-actions stack-item-actions-inline stack-item-actions-column">
-                                                    <span class="status-badge @(item.Enabled ? "ok" : "neutral")">@(item.Enabled ? "啟用" : "停用")</span>
-                                                    <button type="button" class="ghost-button" @onclick="@(() => EditAsync(item.Id))">編輯</button>
-                                                    <button type="button" class="ghost-button" @onclick="@(() => SyncAsync(item.Id))">立即同步</button>
+                                                    <span class="status-badge @(item.Enabled ? "ok" : "neutral")">@(item.Enabled ? T("啟用", "Enabled") : T("停用", "Disabled"))</span>
+                                                    <button type="button" class="ghost-button" @onclick="@(() => EditAsync(item.Id))">@T("編輯", "Edit")</button>
+                                                    <button type="button" class="ghost-button" @onclick="@(() => SyncAsync(item.Id))">@T("立即同步", "Sync now")</button>
                                                 </div>
                                             </div>
                                         </article>
@@ -213,33 +214,33 @@
                     </section>
 
                     <section class="panel detail-panel panel-scroll">
-                        <div class="panel-title">來源細節</div>
+                        <div class="panel-title">@T("來源細節", "Source details")</div>
                         <div class="panel-scroll-body detail-scroll-shell">
                             @if (_selectedSource is null)
                             {
                                 <div class="empty-inline">
-                                    <div class="empty-inline-title">尚未選擇來源</div>
-                                    <div class="empty-inline-copy">建立或點選左側來源後，這裡會顯示設定內容、是否有 secret，以及最近同步紀錄。</div>
+                                    <div class="empty-inline-title">@T("尚未選擇來源", "No source selected")</div>
+                                    <div class="empty-inline-copy">@T("建立或點選左側來源後，這裡會顯示設定內容、是否有 secret，以及最近同步紀錄。", "Create or select a source to see its configuration, secret status, and recent runs.")</div>
                                 </div>
                             }
                             else
                             {
                                 <div class="badge-strip sources-detail-strip">
-                                    <span class="status-badge @(_selectedSource.Enabled ? "ok" : "neutral")">@(_selectedSource.Enabled ? "啟用" : "停用")</span>
+                                    <span class="status-badge @(_selectedSource.Enabled ? "ok" : "neutral")">@(_selectedSource.Enabled ? T("啟用", "Enabled") : T("停用", "Disabled"))</span>
                                     <span class="status-badge neutral">@DashboardText.Label(_selectedSource.SourceKind)</span>
                                     <span class="status-badge neutral">@_selectedSource.ProjectId</span>
-                                    <span class="status-badge @(_selectedSource.HasSecret ? "ok" : "neutral")">@(_selectedSource.HasSecret ? "已設定 Secret" : "未設定 Secret")</span>
+                                    <span class="status-badge @(_selectedSource.HasSecret ? "ok" : "neutral")">@(_selectedSource.HasSecret ? T("已設定 Secret", "Secret configured") : T("未設定 Secret", "Secret missing"))</span>
                                 </div>
 
                                 <dl class="definition-grid">
-                                    <div><dt>名稱</dt><dd>@_selectedSource.Name</dd></div>
-                                    <div><dt>種類</dt><dd>@DashboardText.Label(_selectedSource.SourceKind)</dd></div>
-                                    <div><dt>專案</dt><dd>@_selectedSource.ProjectId</dd></div>
-                                    <div><dt>狀態</dt><dd>@(_selectedSource.Enabled ? "啟用" : "停用")</dd></div>
-                                    <div><dt>建立時間</dt><dd><ClientLocalTime Value="_selectedSource.CreatedAt" /></dd></div>
-                                    <div><dt>最近更新</dt><dd><ClientLocalTime Value="_selectedSource.UpdatedAt" /></dd></div>
+                                    <div><dt>@T("名稱", "Name")</dt><dd>@_selectedSource.Name</dd></div>
+                                    <div><dt>@T("種類", "Type")</dt><dd>@DashboardText.Label(_selectedSource.SourceKind)</dd></div>
+                                    <div><dt>@T("專案", "Project")</dt><dd>@_selectedSource.ProjectId</dd></div>
+                                    <div><dt>@T("狀態", "Status")</dt><dd>@(_selectedSource.Enabled ? T("啟用", "Enabled") : T("停用", "Disabled"))</dd></div>
+                                    <div><dt>@T("建立時間", "Created")</dt><dd><ClientLocalTime Value="_selectedSource.CreatedAt" /></dd></div>
+                                    <div><dt>@T("最近更新", "Last updated")</dt><dd><ClientLocalTime Value="_selectedSource.UpdatedAt" /></dd></div>
                                     <div>
-                                        <dt>最近同步</dt>
+                                        <dt>@T("最近同步", "Last sync")</dt>
                                         <dd>
                                             @if (_selectedSource.LastSuccessfulSyncAt.HasValue)
                                             {
@@ -247,20 +248,20 @@
                                             }
                                             else
                                             {
-                                                <span>尚未同步</span>
+                                                <span>@T("尚未同步", "Not synced yet")</span>
                                             }
                                         </dd>
                                     </div>
-                                    <div><dt>Secret</dt><dd>@(_selectedSource.HasSecret ? "已設定" : "未設定")</dd></div>
+                                    <div><dt>@T("機密", "Secret")</dt><dd>@(_selectedSource.HasSecret ? T("已設定", "Configured") : T("未設定", "Not configured"))</dd></div>
                                 </dl>
 
-                                <div class="subpanel-title">Config JSON</div>
+                                <div class="subpanel-title">@T("設定 JSON", "Configuration JSON")</div>
                                 <div class="code-block">@_selectedSource.ConfigJson</div>
 
-                                <div class="subpanel-title">最近同步紀錄</div>
+                                <div class="subpanel-title">@T("最近同步紀錄", "Recent sync runs")</div>
                                 @if (_loadingRuns)
                                 {
-                                    <p role="status">正在讀取同步紀錄。</p>
+                                    <p role="status">@T("正在讀取同步紀錄。", "Loading sync history.")</p>
                                 }
                                 else if (_runLoadError is not null)
                                 {
@@ -269,8 +270,8 @@
                                 else if (_runs.Count == 0)
                                 {
                                     <div class="empty-inline">
-                                        <div class="empty-inline-title">尚未產生同步紀錄</div>
-                                        <div class="empty-inline-copy">此來源已存在，但還沒有成功跑過同步。請從左側清單執行一次「立即同步」。</div>
+                                        <div class="empty-inline-title">@T("尚未產生同步紀錄", "No sync runs yet")</div>
+                                        <div class="empty-inline-copy">@T("此來源已存在，但還沒有成功跑過同步。請從左側清單執行一次「立即同步」。", "Select Sync now to run the first sync for this source.")</div>
                                     </div>
                                 }
                                 else
@@ -284,7 +285,7 @@
                                                     <ClientLocalTime Value="run.StartedAt" />
                                                 </div>
                                                 <div class="stack-item-copy">
-                                                    掃描 @DashboardFormatting.Integer(run.ScannedCount)、寫入 @DashboardFormatting.Integer(run.UpsertedCount)、封存 @DashboardFormatting.Integer(run.ArchivedCount)、錯誤 @DashboardFormatting.Integer(run.ErrorCount)
+                                                    @T("掃描", "Scanned") @DashboardFormatting.Integer(run.ScannedCount) · @T("寫入", "Written") @DashboardFormatting.Integer(run.UpsertedCount) · @T("封存", "Archived") @DashboardFormatting.Integer(run.ArchivedCount) · @T("錯誤", "Errors") @DashboardFormatting.Integer(run.ErrorCount)
                                                 </div>
                                                 <div class="stack-item-meta">
                                                     Cursor: @run.CursorBefore -> @run.CursorAfter
@@ -308,6 +309,9 @@
 </PageViewport>
 
 @code {
+    private static string PageHeading => T("資料來源", "Data sources");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private IReadOnlyList<SourceConnectionResult> _sources = [];
     private IReadOnlyList<SourceSyncRunResult> _runs = [];
     private SourceConnectionResult? _selectedSource;
@@ -353,7 +357,7 @@
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError("資料來源", ex, _sources.Count > 0);
+            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _sources.Count > 0);
         }
         finally
         {
@@ -391,13 +395,13 @@
                     CancellationToken.None);
             }
 
-            ShowMessage("來源設定已儲存。");
+            ShowMessage(T("來源設定已儲存。", "Source configuration saved."));
             ResetForm();
             await LoadAsync();
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError("儲存來源設定", ex));
+            ShowMessage(DashboardUiErrorFormatter.BuildActionError(T("儲存來源設定", "Save source configuration"), ex));
         }
         finally
         {
@@ -424,7 +428,7 @@
         catch (Exception ex)
         {
             if (version != _selectionVersion) return false;
-            _runLoadError = DashboardUiErrorFormatter.BuildActionError("讀取同步紀錄", ex);
+            _runLoadError = DashboardUiErrorFormatter.BuildActionError(T("讀取同步紀錄", "Read sync history"), ex);
         }
         finally
         {
@@ -456,12 +460,12 @@
                 id,
                 new SourceSyncRequest(id, SourceSyncTrigger.Manual, true, selected?.ProjectId ?? _projectId),
                 CancellationToken.None);
-            ShowMessage($"已排入同步工作：{result.JobId}");
+            ShowMessage(T($"已排入同步工作：{result.JobId}", $"Sync job {result.JobId} queued."));
             await LoadAsync();
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError("排入來源同步", ex));
+            ShowMessage(DashboardUiErrorFormatter.BuildActionError(T("排入來源同步", "Queue source sync"), ex));
         }
     }
 
