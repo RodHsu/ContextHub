@@ -775,7 +775,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         using var skillsResponse = await client.GetAsync("/skills");
         skillsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var skillsHtml = WebUtility.HtmlDecode(await skillsResponse.Content.ReadAsStringAsync());
-        skillsHtml.Should().Contain("Agent Skills");
+        skillsHtml.Should().Contain("Agent 技能");
         skillsHtml.Should().Contain("登錄簿、版本與綁定");
         skillsHtml.Should().Contain("重建並啟用索引");
         skillsHtml.Should().Contain("7／30／90 日 Funnel");

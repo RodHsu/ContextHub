@@ -13,10 +13,12 @@
               Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body page-grid-body">
     <Actions>
-        <div class="page-actions-status security-header-actions">
+        <div class="page-actions-status scoped-action-status security-header-actions">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt"
                            IsRefreshing="_loading"
                            WarningText="@_error" />
+        </div>
+        <div class="page-actions-primary scoped-action-primary">
             <button type="button" class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">@T("重新讀取", "Reload")</button>
         </div>
     </Actions>

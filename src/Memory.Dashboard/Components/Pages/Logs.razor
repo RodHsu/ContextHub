@@ -13,12 +13,12 @@
               Subtitle="@T("依 service、level、trace 與時間範圍查詢 runtime logs。", "Search runtime logs by service, level, trace, and time range.")"
               BodyClass="page-viewport-body split-page-body logs-page-body">
     <Actions>
-        <div class="page-actions-status">
+        <div class="page-actions-status scoped-action-status">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt"
                            IsRefreshing="_loading"
                            PollingIntervalSeconds="@PollingIntervalSeconds" />
         </div>
-        <div class="page-actions-primary">
+        <div class="page-actions-primary scoped-action-primary">
             <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("查詢", "Search")</button>
         </div>
     </Actions>

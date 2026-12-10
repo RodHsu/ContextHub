@@ -78,6 +78,7 @@
                 <section class="authority-callout" data-testid="editor-comparison" aria-label="原版本與新讀取對照">
                     <h3>比較後明確採用讀取版本</h3>
                     <p>不會因伺服器回報較新版本而自動代填。</p>
+                    <div class="work-item-comparison-scroll" tabindex="0" role="region" aria-label="@T("待辦版本比較", "Work item revision comparison")">
                     <table class="data-table"><thead><tr><th>欄位</th><th>原讀取</th><th>新讀取</th><th>目前草稿</th></tr></thead><tbody>
                         <tr><th>版本</th><td data-testid="comparison-base-revision">@item.Revision</td><td>@current.Revision</td><td>保留原草稿，尚未送出</td></tr>
                         <tr><th>@T("標題", "Title")</th><td>@item.Title</td><td data-testid="comparison-current-title">@current.Title</td><td>@TitleValue</td></tr>
@@ -87,6 +88,7 @@
                         <tr><th>@T("成熟度", "Maturity")</th><td>@WorkItemMaturityDisplay.Label(WorkItemMaturityDisplay.Effective(item.DefinitionState, item.Status))</td><td>@WorkItemMaturityDisplay.Label(WorkItemMaturityDisplay.Effective(current.DefinitionState, current.Status))</td><td>@DefinitionValue</td></tr>
                         <tr><th>到期時間 UTC</th><td>@UtcText(item.DueAt)</td><td>@UtcText(current.DueAt)</td><td>@DueMode · @DueInputValue</td></tr>
                     </tbody></table>
+                    </div>
                     <p>檢核項目數：@item.ChecklistItems.Count → @current.ChecklistItems.Count；採用後按新讀取的穩定 ID 操作。</p>
                     <button class="primary-button" type="button" data-testid="editor-adopt" disabled="@(Busy || State.OutcomeUnknown || current.Revision is not > 0)"
                             @onclick="@(() => InScope(renderedGeneration, () => AdoptComparison(current)))">採用新讀取版本並保留草稿</button>

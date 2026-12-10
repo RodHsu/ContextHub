@@ -1370,7 +1370,16 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
             layout[4].Should().BeLessThanOrEqualTo(layout[5] + 1);
             if (viewport.Width <= 960)
             {
-                layout[2].Should().BeLessThanOrEqualTo(layout[3] + 1, "list and detail must flow vertically on narrow screens");
+                var detail = page.GetByTestId("work-items-detail-scroll");
+                var items = page.GetByTestId("work-items-list-scroll");
+                await Assertions.Expect(detail).ToBeHiddenAsync();
+                await page.Locator(".project-work-item-list-item").First.ClickAsync();
+                await Assertions.Expect(detail).ToBeVisibleAsync();
+                await Assertions.Expect(items).ToBeHiddenAsync();
+                await Assertions.Expect(page.Locator("#work-items-detail-heading")).ToBeFocusedAsync();
+                await page.GetByTestId("work-items-back").ClickAsync();
+                await Assertions.Expect(items).ToBeVisibleAsync();
+                await Assertions.Expect(page.Locator("#work-items-list-heading")).ToBeFocusedAsync();
             }
             var search = page.GetByRole(AriaRole.Searchbox, new() { Name = "搜尋待辦" });
             await search.FillAsync("no-matching-work-item");

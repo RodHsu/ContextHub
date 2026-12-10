@@ -14,6 +14,8 @@
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" />
         </div>
         <div class="page-actions-primary">
+            <a class="ghost-button button-link" href="/governance">@T("治理檢查", "Governance checks")</a>
+            <a class="ghost-button button-link" href="/evaluation">@T("評估驗證", "Evaluation")</a>
             <a class="ghost-button button-link" href="/project-work-items">@T("開啟專案待辦", "Open project work items")</a>
             <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
         </div>

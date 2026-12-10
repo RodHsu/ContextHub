@@ -19,6 +19,7 @@
                            WarningText="@(_confirmingAccount ? null : _operations?.SnapshotStatus?.Warning)" />
         </div>
         <div class="page-actions-primary">
+            <a class="ghost-button button-link" href="/sources">@T("管理資料來源", "Manage data sources")</a>
             <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("刷新", "Refresh")</button>
         </div>
     </Actions>

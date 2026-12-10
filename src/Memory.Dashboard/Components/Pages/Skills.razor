@@ -5,9 +5,9 @@
 @inject IContextHubApiClient ApiClient
 @inject AuthenticationStateProvider AuthenticationState
 
-<PageTitle>Context Hub | Agent Skills</PageTitle>
+<PageTitle>@($"ContextHub | {Title}")</PageTitle>
 
-<PageViewport Title="Agent Skills" Language="@DashboardLanguage.Current" Subtitle="@T("可攜式 Registry、不可變版本、搜尋 generation、執行品質與 metadata governance。", "Review the skill registry, immutable versions, search indexes, execution quality, and metadata governance.")" BodyClass="page-viewport-body skills-page-body">
+<PageViewport Title="@Title" Language="@DashboardLanguage.Current" Subtitle="@T("可攜式 Registry、不可變版本、搜尋 generation、執行品質與 metadata governance。", "Review the skill registry, immutable versions, search indexes, execution quality, and metadata governance.")" BodyClass="page-viewport-body skills-page-body">
     <Actions>
         <div class="page-actions-secondary"><button class="ghost-button" @onclick="ReconcileAsync" disabled="@_loading">@T("彙總 Telemetry", "Reconcile telemetry")</button><button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(null)" disabled="@IndexSwitchBusy">@T("重建並啟用索引", "Rebuild and activate index")</button></div>
         <div class="page-actions-primary"><button class="primary-button" @onclick="LoadAsync" disabled="@IndexSwitchBusy">@T("重新整理", "Refresh")</button></div>
@@ -175,12 +175,13 @@
 </PageViewport>
 
 @code {
+    private static string Title => T("Agent 技能", "Agent skills");
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
     private static IReadOnlyList<DomainSurfaceLink> AgentLinks =>
     [
         new(T("Agent 執行", "Agent Executions"), "/agent-executions", T("佇列、工作程序、租約、檢查點與證據", "Queue, workers, leases, checkpoints, and evidence")),
-        new("Agent Skills", "/skills", T("登錄簿、治理、沙箱與遙測", "Registry, governance, sandbox, and telemetry")),
+        new(Title, "/skills", T("登錄簿、治理、沙箱與遙測", "Registry, governance, sandbox, and telemetry")),
         new(T("連線狀態", "Connectivity"), "/connectivity", T("Agent 連線狀態", "Agent connectivity status")),
         new(T("營運健康", "Operations Health"), "/operations#agent-executions", T("佇列與工作程序健康狀態", "Queue and worker health"))
     ];

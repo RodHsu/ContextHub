@@ -1,0 +1,203 @@
+using System.Text.Json;
+using FluentAssertions;
+using Microsoft.Playwright;
+using static Microsoft.Playwright.Assertions;
+
+namespace Memory.DashboardTests;
+
+public sealed partial class DashboardBrowserUiTests
+{
+    private const string SingleProjectWorkItemLoadUrl = "/project-work-items?workItemLoad=single";
+    private const string MultiProjectWorkItemLoadUrl = "/project-work-items?workItemLoad=multi";
+
+    [Theory]
+    [InlineData(320, 700)]
+    [InlineData(375, 800)]
+    [InlineData(768, 1024)]
+    [InlineData(1024, 768)]
+    [InlineData(1440, 900)]
+    public async Task Work_items_500_records_should_fit_the_list_and_detail_in_both_languages(int width, int height)
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport($"work-items-load-{width}", width, height));
+        var page = await context.NewPageAsync();
+
+        // Use the actual Testing dashboard authentication and UI with the synthetic
+        // API double; this test makes no persistence or Production acceptance claim.
+        if (width == 375)
+        {
+            await LoginAndOpenAsync(page, "/account/authentication");
+            await page.GotoAsync(new Uri(_fixture.BaseUri, SingleProjectWorkItemLoadUrl).ToString());
+        }
+        else
+        {
+            await LoginAndOpenAsync(page, SingleProjectWorkItemLoadUrl);
+        }
+
+        var evidence = new List<WorkItemLoadGeometry>();
+        await CheckLayoutAsync("zh-Hant");
+
+        await page.GotoAsync(new Uri(_fixture.BaseUri, "/preferences").ToString());
+        await page.GetByRole(AriaRole.Button, new() { Name = "English", Exact = true }).ClickAsync();
+        await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "en");
+        await page.GotoAsync(new Uri(_fixture.BaseUri, SingleProjectWorkItemLoadUrl).ToString());
+        await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "en");
+        await CheckLayoutAsync("en");
+
+        await page.ReloadAsync();
+        await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "en");
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Project work items", Exact = true })).ToBeVisibleAsync();
+        Directory.CreateDirectory(_fixture.ArtifactDirectory);
+        await File.WriteAllTextAsync(Path.Combine(_fixture.ArtifactDirectory, $"work-items-load-{width}-geometry.json"),
+            JsonSerializer.Serialize(evidence, new JsonSerializerOptions { WriteIndented = true }));
+
+        async Task CheckLayoutAsync(string language)
+        {
+            var alreadyOpenBack = page.GetByTestId("work-items-back");
+            if (await alreadyOpenBack.IsVisibleAsync())
+                await alreadyOpenBack.ClickAsync();
+
+            var rows = WorkItemLoadRows(page);
+            await Expect(rows).ToHaveCountAsync(100);
+            await Expect(WorkItemLoadRow(page, 1)).ToBeVisibleAsync();
+            evidence.Add(await AssertWorkItemLoadGeometryAsync(page, language, "list", width));
+            await SaveWorkItemLoadScreenshotAsync(page, $"work-items-load-{width}-{language}-list");
+
+            var search = page.Locator("#work-items-search-input");
+            await search.FillAsync("LOAD-DETAIL-500");
+            await search.PressAsync("Enter");
+            await Expect(rows).ToHaveCountAsync(1);
+            await WorkItemLoadRow(page, 500).ClickAsync();
+            await ExpectWorkItemLoadLastDetailAsync(page);
+            evidence.Add(await AssertWorkItemLoadGeometryAsync(page, language, "detail", width));
+            await SaveWorkItemLoadScreenshotAsync(page, $"work-items-load-{width}-{language}-detail");
+
+            var back = page.GetByTestId("work-items-back");
+            if (await back.IsVisibleAsync())
+                await back.ClickAsync();
+            await Expect(search).ToBeVisibleAsync();
+            await Expect(search).ToHaveValueAsync("LOAD-DETAIL-500");
+            await Expect(WorkItemLoadRow(page, 500)).ToBeVisibleAsync();
+
+            await search.FillAsync(string.Empty);
+            await search.PressAsync("Enter");
+            await Expect(rows).ToHaveCountAsync(100);
+            await Expect(WorkItemLoadRow(page, 1)).ToBeVisibleAsync();
+
+            var toggle = page.GetByTestId("work-items-filter-toggle");
+            if (await toggle.IsVisibleAsync() && await toggle.GetAttributeAsync("aria-expanded") == "false")
+                await toggle.ClickAsync();
+            var filter = page.GetByLabel(language == "en" ? "Filter by work item status" : "篩選待辦狀態");
+            await filter.SelectOptionAsync("Pending");
+            await Expect(WorkItemLoadRow(page, 1)).ToHaveCountAsync(0);
+            await Expect(WorkItemLoadRow(page, 2)).ToBeVisibleAsync();
+            await Expect(WorkItemLoadRow(page, 200)).ToHaveCountAsync(1);
+            await filter.SelectOptionAsync(string.Empty);
+            await Expect(WorkItemLoadRow(page, 1)).ToBeVisibleAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Work_items_500_records_should_page_through_all_five_pages_and_reach_the_last_detail()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("work-items-pagination-500", 1440, 900));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, SingleProjectWorkItemLoadUrl);
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var pageIndex = 0; pageIndex < 5; pageIndex++)
+        {
+            await Expect(WorkItemLoadRow(page, pageIndex * 100 + 1)).ToBeVisibleAsync();
+            await Expect(WorkItemLoadRows(page)).ToHaveCountAsync(100);
+            var identifiers = await WorkItemLoadRows(page).EvaluateAllAsync<string[]>("rows => rows.map(row => row.dataset.testid)");
+            foreach (var identifier in identifiers)
+                seen.Add(identifier).Should().BeTrue("each result should appear once across pages");
+
+            if (pageIndex < 4)
+                await page.GetByTestId("work-items-next").ClickAsync();
+        }
+
+        seen.Should().HaveCount(500);
+        await Expect(page.GetByTestId("work-items-next")).ToBeDisabledAsync();
+        await WorkItemLoadRow(page, 500).ClickAsync();
+        await ExpectWorkItemLoadLastDetailAsync(page);
+        await page.GetByTestId("work-items-previous").ClickAsync();
+        await Expect(WorkItemLoadRow(page, 301)).ToBeVisibleAsync();
+        await Expect(page.GetByTestId("work-item-retained-selection")).ToBeVisibleAsync();
+    }
+
+    [Fact]
+    public async Task Work_items_500_across_projects_should_keep_a_bounded_scrollable_list()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("work-items-all-projects-500", 320, 700));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, MultiProjectWorkItemLoadUrl);
+
+        // Current all-project mode returns up to 100 rows from each accessible project.
+        // This case intentionally has 500 DOM rows to exercise the fixed-height list.
+        await Expect(WorkItemLoadRows(page)).ToHaveCountAsync(500);
+        var rows = WorkItemLoadRows(page);
+        var ids = await rows.EvaluateAllAsync<string[]>("items => items.map(item => item.dataset.testid)");
+        ids.Distinct(StringComparer.Ordinal).Should().HaveCount(500);
+        var geometry = await AssertWorkItemLoadGeometryAsync(page, "zh-Hant", "list-500", 320);
+        ((double)geometry.ListScrollHeight).Should().BeGreaterThan(geometry.ListHeight);
+        await WorkItemLoadRow(page, 500).ClickAsync();
+        await ExpectWorkItemLoadLastDetailAsync(page);
+        await page.GetByTestId("work-items-back").ClickAsync();
+        await Expect(rows).ToHaveCountAsync(500);
+        await Expect(WorkItemLoadRow(page, 500)).ToBeVisibleAsync();
+    }
+
+    private static async Task ExpectWorkItemLoadLastDetailAsync(IPage page)
+    {
+        await Expect(page.GetByTestId("editor-title")).ToHaveValueAsync($"LOAD-500 工作項目 / Work item {new string('W', 128)}");
+        (await page.GetByTestId("editor-description").InputValueAsync()).Should().StartWith("LOAD-DETAIL-500");
+    }
+
+    private static ILocator WorkItemLoadRows(IPage page) => page.Locator("[data-testid^='work-item-select-']");
+
+    private static ILocator WorkItemLoadRow(IPage page, int index) =>
+        page.GetByTestId($"work-item-select-78500000000000000000{index:000000000000}");
+
+    private async Task SaveWorkItemLoadScreenshotAsync(IPage page, string name)
+    {
+        Directory.CreateDirectory(_fixture.ArtifactDirectory);
+        await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, $"{name}.png") });
+    }
+
+    private static async Task<WorkItemLoadGeometry> AssertWorkItemLoadGeometryAsync(IPage page, string language, string state, int width)
+    {
+        var values = await page.EvaluateAsync<double[]>(
+            """
+            () => {
+                const measure = element => element?.getBoundingClientRect().height ?? 0;
+                const html = document.documentElement;
+                const content = document.querySelector('main.content');
+                const list = document.querySelector('[data-testid="work-items-list-scroll"]');
+                const detail = document.querySelector('[data-testid="work-items-detail-scroll"]');
+                const workspace = document.querySelector('[data-testid="work-items-workspace"]');
+                return [innerWidth, innerHeight, html.scrollWidth - html.clientWidth,
+                    content ? content.scrollWidth - content.clientWidth : -1,
+                    measure(list), list?.scrollHeight ?? 0, measure(detail), measure(workspace)];
+            }
+            """);
+        var geometry = new WorkItemLoadGeometry(language, state, (int)values[0], (int)values[1],
+            (int)values[2], (int)values[3], values[4], (int)values[5], values[6], values[7]);
+        geometry.Width.Should().Be(width);
+        geometry.DocumentOverflow.Should().BeInRange(0, 1, "the dashboard document must not scroll horizontally");
+        geometry.MainOverflow.Should().BeInRange(0, 1, "the page should rely on bounded internal scroll regions, not main viewport overflow");
+        // Narrow layouts stack the fixed-size filter controls above the scroll area.
+        // Bound the scrolling region itself so 500 rows cannot expand the page.
+        geometry.WorkspaceHeight.Should().BeInRange(1, geometry.Height + 352, "long fixture data must not grow the entire workspace");
+        if (state.StartsWith("list", StringComparison.Ordinal))
+            geometry.ListHeight.Should().BeInRange(1, geometry.Height);
+        else
+            geometry.DetailHeight.Should().BeInRange(1, geometry.Height);
+        return geometry;
+    }
+
+    private sealed record WorkItemLoadGeometry(string Language, string State, int Width, int Height,
+        int DocumentOverflow, int MainOverflow, double ListHeight, int ListScrollHeight, double DetailHeight, double WorkspaceHeight);
+}

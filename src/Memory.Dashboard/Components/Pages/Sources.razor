@@ -9,10 +9,10 @@
               Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body">
     <Actions>
-        <div class="page-actions-status">
+        <div class="page-actions-status scoped-action-status">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" />
         </div>
-        <div class="page-actions-primary">
+        <div class="page-actions-primary scoped-action-primary">
             <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
         </div>
     </Actions>
@@ -164,7 +164,7 @@
                     <section class="panel panel-scroll">
                         <div class="panel-heading-row">
                             <div>
-                                <div class="panel-title">@T("來源清單", "Sources") (@DashboardFormatting.Integer(_sources.Count))</div>
+                                <div id="sources-list-title" class="panel-title">@T("來源清單", "Sources") (@DashboardFormatting.Integer(_sources.Count))</div>
                                 <div class="panel-heading-meta panel-heading-meta-left">@T("來源建立後就會出現在這裡；同步成功後才會逐步填滿 run、cursor 與最近同步時間。", "After a successful sync, the history shows the run, cursor, and latest sync time.")</div>
                             </div>
                         </div>
@@ -180,7 +180,7 @@
                         }
                         else
                         {
-                            <div class="panel-scroll-body">
+                            <div class="panel-scroll-body sources-list-scroll" role="region" aria-labelledby="sources-list-title" tabindex="0">
                                 <div class="stack-list">
                                     @foreach (var item in _sources)
                                     {

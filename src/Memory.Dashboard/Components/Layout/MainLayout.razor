@@ -8,6 +8,7 @@
         @{
             var isAdmin = DashboardRouteAuthorization.IsAdmin(auth.User);
             var groups = DashboardNavigation.VisibleGroups(isAdmin).ToArray();
+            var primaryGroups = DashboardNavigation.PrimaryGroups(isAdmin).ToArray();
             var currentGroup = groups.FirstOrDefault(group => group.Items.Any(item => DashboardNavigation.IsCurrent(item, CurrentPath)));
             var currentRoute = currentGroup?.Items.FirstOrDefault(item => DashboardNavigation.IsCurrent(item, CurrentPath));
             var searchGroups = FilterGroups(groups).ToArray();
@@ -21,7 +22,7 @@
                         <div><div class="brand-title">ContextHub</div><div class="brand-subtitle">@T("工作與知識主控台", "Work and knowledge dashboard")</div></div>
                     </a>
                     <div class="workspace-nav-scroll">
-                        <WorkspaceNavigation Groups="groups" IdPrefix="desktop-nav" />
+                        <WorkspaceNavigation Groups="primaryGroups" IdPrefix="desktop-nav" />
                     </div>
                     <div class="sidebar-bottom">
                         <div class="sidebar-build">
@@ -60,7 +61,7 @@
 
             <dialog id="workspace-mobile-nav" lang="@DashboardLanguage.Current" class="workspace-mobile-dialog" aria-labelledby="mobile-nav-title">
                 <div class="workspace-drawer-heading"><strong id="mobile-nav-title">ContextHub</strong><button type="button" class="icon-button" data-dialog-close aria-label="@T("關閉主選單", "Close main menu")" autofocus>×</button></div>
-                <WorkspaceNavigation Groups="groups" IdPrefix="mobile-nav" />
+                <WorkspaceNavigation Groups="primaryGroups" IdPrefix="mobile-nav" />
             </dialog>
             <dialog id="workspace-command" lang="@DashboardLanguage.Current" class="command-palette workspace-command-dialog" aria-labelledby="command-title">
                 <div class="command-palette-header">

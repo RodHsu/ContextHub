@@ -2,7 +2,7 @@ using Microsoft.AspNetCore.Components.Routing;
 
 namespace Memory.Dashboard.Services;
 
-public sealed record DashboardNavigationItem(string Mark, string Label, string Href, string Description, NavLinkMatch Match = NavLinkMatch.Prefix, bool RequiresAdmin = true);
+public sealed record DashboardNavigationItem(string Mark, string Label, string Href, string Description, NavLinkMatch Match = NavLinkMatch.Prefix, bool RequiresAdmin = true, bool ShowInPrimaryNavigation = true);
 public sealed record DashboardNavigationGroup(string Label, IReadOnlyList<DashboardNavigationItem> Items);
 public sealed record DomainSurfaceLink(string Label, string Href, string Purpose);
 
@@ -21,20 +21,20 @@ public static class DashboardNavigation
             new("F", T("受管檔案", "Managed files"), "/files", T("檔案、版本、隔離與權限", "Files, versions, quarantine, and permissions"), RequiresAdmin: false),
             new("M", T("記憶資料", "Memories"), "/memories", T("搜尋、內容與 revisions", "Search, content, and revisions"), RequiresAdmin: false),
             new("G", T("記憶圖譜", "Memory graph"), "/graph", T("關係與整合視圖", "Relationships and connected views"), RequiresAdmin: false),
-            new("S", T("資料來源", "Data sources"), "/sources", T("來源與同步狀態", "Sources and sync status")),
-            new("R", T("記憶整理", "Memory retention"), "/retention", T("保留、封存與治理候選", "Retention, archiving, and review candidates"))
+            new("S", T("資料來源", "Data sources"), "/sources", T("來源與同步狀態", "Sources and sync status"), ShowInPrimaryNavigation: false),
+            new("R", T("記憶整理", "Memory retention"), "/retention", T("保留、封存與治理候選", "Retention, archiving, and review candidates"), ShowInPrimaryNavigation: false)
         ]),
         new(T("Agent 自動化", "Agent automation"), [
             new("A", T("Agent 執行", "Agent executions"), "/agent-executions", T("Queue、lease、retry 與 evidence", "Queues, leases, retries, and evidence")),
-            new("K", T("Agent Skills", "Agent skills"), "/skills", T("Skills lifecycle 與 telemetry", "Skill lifecycle and telemetry")),
-            new("C", T("連線狀態", "Connectivity"), "/connectivity", "Agent connectivity telemetry")
+            new("K", T("Agent 技能", "Agent skills"), "/skills", T("Skills lifecycle 與 telemetry", "Skill lifecycle and telemetry")),
+            new("C", T("連線狀態", "Connectivity"), "/connectivity", "Agent connectivity telemetry", ShowInPrimaryNavigation: false)
         ]),
         new(T("治理與安全", "Governance and security"), [
             new("Z", T("Secrets 與 MFA", "Secrets and MFA"), "/secrets", T("Credential inventory、assurance 與稽核", "Credentials, assurance, and audit")),
             new("I", T("治理建議", "Governance recommendations"), "/inbox", T("檢視與處理系統產生的建議", "Review system recommendations")),
-            new("V", T("治理檢查", "Governance checks"), "/governance", T("政策、例外與 receipts", "Policies, exceptions, and receipts")),
+            new("V", T("治理檢查", "Governance checks"), "/governance", T("政策、例外與 receipts", "Policies, exceptions, and receipts"), ShowInPrimaryNavigation: false),
             new("Q", T("ChatGPT 寫入審核", "ChatGPT write review"), "/chatgpt-proposals", T("提案 review 與 read-back", "Review proposals and verify results")),
-            new("E", T("評估驗證", "Evaluation"), "/evaluation", T("評估 runs 與 evidence", "Evaluation runs and evidence")),
+            new("E", T("評估驗證", "Evaluation"), "/evaluation", T("評估 runs 與 evidence", "Evaluation runs and evidence"), ShowInPrimaryNavigation: false),
             new("X", T("安全管理", "Security administration"), "/security", T("角色、session 與稽核", "Roles, sessions, and audit"))
         ]),
         new(T("營運與監控", "Operations and monitoring"), [
@@ -60,6 +60,11 @@ public static class DashboardNavigation
 
     public static IEnumerable<DashboardNavigationGroup> VisibleGroups(bool isAdmin)
         => Groups.Select(group => new DashboardNavigationGroup(group.Label, group.Items.Where(item => isAdmin || !item.RequiresAdmin).ToArray()))
+            .Where(group => group.Items.Count > 0);
+
+    public static IEnumerable<DashboardNavigationGroup> PrimaryGroups(bool isAdmin)
+        => VisibleGroups(isAdmin)
+            .Select(group => new DashboardNavigationGroup(group.Label, group.Items.Where(item => item.ShowInPrimaryNavigation).ToArray()))
             .Where(group => group.Items.Count > 0);
 
     public static DashboardNavigationGroup? FindGroup(string href)

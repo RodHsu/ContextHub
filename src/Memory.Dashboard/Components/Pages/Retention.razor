@@ -15,12 +15,12 @@
               Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body retention-page-body">
     <Actions>
-        <div class="page-actions-status">
+        <div class="page-actions-status scoped-action-status">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt"
                            IsRefreshing="_loading"
                            PollingIntervalSeconds="@PollingIntervalSeconds" />
         </div>
-        <div class="page-actions-primary">
+        <div class="page-actions-primary scoped-action-primary">
             <button class="primary-button" @onclick="ClassifyRetentionAsync" disabled="@RetentionActionDisabled">@T("產生整理清單", "Generate retention list")</button>
         </div>
     </Actions>

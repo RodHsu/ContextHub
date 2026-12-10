@@ -1476,10 +1476,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             DateTimeOffset.UtcNow));
 
     public Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<LogEntryResult>>(BuildLogs(DateTimeOffset.UtcNow));
+        => Task.FromResult<IReadOnlyList<LogEntryResult>>(IsLogLoadFixture() ? SearchLogLoadFixture(request) : BuildLogs(DateTimeOffset.UtcNow));
 
     public Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken)
-        => Task.FromResult<LogEntryResult?>(BuildLogs(DateTimeOffset.UtcNow).FirstOrDefault(log => log.Id == id) ?? BuildLogs(DateTimeOffset.UtcNow).FirstOrDefault());
+        => Task.FromResult<LogEntryResult?>(IsLogLoadFixture()
+            ? LogLoadRows.Value.SingleOrDefault(log => log.Id == id)
+            : BuildLogs(DateTimeOffset.UtcNow).FirstOrDefault(log => log.Id == id) ?? BuildLogs(DateTimeOffset.UtcNow).FirstOrDefault());
 
     public Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, CancellationToken cancellationToken)
     {
@@ -1711,6 +1713,20 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(ProjectWorkItemListRequest request, CancellationToken cancellationToken)
     {
+        if (GetWorkItemLoadRows(request.ProjectId) is { } loadRows)
+        {
+            var filterTerm = request.Query?.Trim();
+            return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>(loadRows
+                .Where(row => request.IncludeArchived || !row.IsArchived)
+                .Where(row => request.Status is null || row.Status == request.Status)
+                .Where(row => request.DefinitionState is null || row.DefinitionState == request.DefinitionState)
+                .Where(row => string.IsNullOrEmpty(filterTerm) ||
+                    row.Title.Contains(filterTerm, StringComparison.OrdinalIgnoreCase) ||
+                    row.Description.Contains(filterTerm, StringComparison.OrdinalIgnoreCase) ||
+                    row.Tags.Any(tag => tag.Contains(filterTerm, StringComparison.OrdinalIgnoreCase)))
+                .Skip(request.Offset).Take(request.Limit).ToArray());
+        }
+
         IReadOnlyList<ProjectWorkItemResult> rows = ReadChecklistFixture(request.ProjectId)
             ?? (ProjectContext.Matches(request.ProjectId, "dashboard-test")
                 ? [new ProjectWorkItemResult(Guid.Parse("88000000-0000-0000-0000-000000000001"), "dashboard-test", "完成 Dashboard 驗證", "測試自訂專案代辦。", ["release", "ui"], [new(Guid.Parse("88000000-0000-0000-0000-000000000011"), "完成 API 測試", true, 0), new(Guid.Parse("88000000-0000-0000-0000-000000000012"), "完成瀏覽器測試", false, 1)], ProjectWorkItemStatus.InProgress, 80, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null)
@@ -1728,7 +1744,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     }
 
     public async Task<ProjectWorkItemResult?> GetWorkItemForEditAsync(string projectId, Guid workItemId, CancellationToken cancellationToken)
-        => (await GetProjectWorkItemsAsync(new(projectId, IncludeArchived: true), cancellationToken)).SingleOrDefault(item => item.Id == workItemId);
+        => GetWorkItemLoadRows(projectId) is { } loadRows
+            ? loadRows.SingleOrDefault(item => item.Id == workItemId)
+            : (await GetProjectWorkItemsAsync(new(projectId, IncludeArchived: true), cancellationToken)).SingleOrDefault(item => item.Id == workItemId);
 
     public Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(ProjectWorkItemCreateRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new ProjectWorkItemResult(Guid.NewGuid(), request.ProjectId, request.Title, request.Description ?? string.Empty, request.Tags ?? [], (request.ChecklistItems ?? []).Select((content, index) => new ProjectWorkItemChecklistItemResult(Guid.NewGuid(), content, false, index)).ToArray(), ProjectWorkItemStatus.Pending, request.Priority, request.DueAt, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null));
@@ -1741,6 +1759,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<SourceConnectionResult>> GetSourcesAsync(SourceListRequest request, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<SourceConnectionResult>>(
+            IsSourceLoadFixture() ? ListSourceLoadFixture(request) :
             Profile == DashboardBrowserTestProfile.Empty
                 ? []
                 :

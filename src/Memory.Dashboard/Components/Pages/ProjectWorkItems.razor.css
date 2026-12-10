@@ -193,3 +193,163 @@
         width: 100%;
     }
 }
+
+/* Split view: long lists and details scroll locally instead of expanding the document. */
+.project-work-items-workspace {
+    grid-template-columns: minmax(0, 54fr) minmax(0, 46fr);
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    overflow: hidden;
+    block-size: clamp(32rem, calc(var(--dashboard-viewport-height, 100dvh) - 10rem), 56rem);
+    min-block-size: 0;
+    min-inline-size: 0;
+}
+
+.project-work-items-list-panel {
+    display: flex;
+    flex-direction: column;
+    min-block-size: 0;
+}
+
+.project-work-items-list-panel > :not(.project-work-items-list-scroll) {
+    flex: 0 0 auto;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.project-work-items-list-scroll {
+    flex: 1 1 0;
+    min-block-size: 5rem;
+    max-block-size: none;
+    overflow: auto;
+}
+
+.project-work-items-filter-toolbar {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+}
+
+.project-work-items-filter-toolbar > select,
+.project-work-items-filter-toolbar input[type="search"] {
+    inline-size: 100%;
+    min-inline-size: 0;
+}
+
+.project-work-items-search {
+    grid-column: 1 / -1;
+    min-inline-size: 0;
+}
+
+.project-work-items-list-column-labels,
+.project-work-item-list-item {
+    grid-template-columns: minmax(0, .8fr) minmax(0, 1.4fr) minmax(0, .7fr);
+}
+
+.project-work-item-list-summary .status-badge,
+.project-work-item-list-progress {
+    min-inline-size: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.project-work-item-detail-panel {
+    min-block-size: 0;
+    min-inline-size: 0;
+    grid-template-rows: auto minmax(0, 1fr);
+}
+
+.project-work-item-detail-scroll {
+    overflow: auto;
+    min-block-size: 0;
+    flex: 1 1 auto;
+    padding: .65rem;
+}
+
+.work-items-detail-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .55rem;
+    padding: .6rem .8rem;
+    border-block-end: 1px solid var(--border);
+}
+
+.work-items-detail-header h2,
+.project-work-items-list-panel h2 {
+    margin: 0;
+}
+
+.work-items-back { display: none; }
+
+.project-work-items-list-scroll:focus-visible,
+.project-work-item-detail-scroll:focus-visible,
+.project-work-item-list-item:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+@media (width <= 960px) {
+    .project-work-items-workspace {
+        grid-template-columns: minmax(0, 1fr);
+        block-size: auto;
+        grid-template-rows: auto;
+        max-block-size: none;
+    }
+
+    .project-work-items-list-panel { border: 0; }
+    .project-work-items-list-scroll { flex-basis: auto; max-block-size: min(55dvh, 30rem); }
+    .project-work-item-detail-panel { display: none; }
+    .is-viewing-detail .project-work-items-list-panel { display: none; }
+    .is-viewing-detail .project-work-item-detail-panel { display: grid; }
+    .project-work-item-detail-scroll { max-block-size: min(70dvh, 44rem); }
+    .work-items-back { display: inline-flex; }
+}
+
+@media (width <= 720px) {
+    .project-work-items-list-column-labels { display: none; }
+    .project-work-item-list-item { grid-template-columns: minmax(0, 1fr) minmax(0, .4fr); }
+    .project-work-item-list-progress { grid-column: 2; grid-row: 1 / span 2; }
+}
+
+@media (pointer: coarse) {
+    .project-work-item-list-item,
+    .work-items-back { min-block-size: 44px; }
+}
+
+.work-items-filter-toggle { display: none; }
+
+.work-items-extra-filters {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+    gap: .45rem;
+    min-inline-size: 0;
+}
+
+.work-items-extra-filters > select {
+    inline-size: 100%;
+    min-inline-size: 0;
+}
+
+.work-items-extra-filters > label {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+}
+
+@media (width <= 720px) {
+    .work-items-filter-toggle { display: inline-flex; justify-self: start; }
+    .work-items-extra-filters:not(.is-expanded) { display: none; }
+}
+
+@media (pointer: coarse) {
+    .work-items-filter-toggle { min-block-size: 44px; }
+}
+
+/* Keep the complete text in the DOM; selecting the row exposes it in the detail pane. */
+.project-work-item-list-project code,
+.project-work-item-list-tags,
+.project-work-item-list-summary strong {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
