@@ -4,49 +4,50 @@
 @inject IJSRuntime JsRuntime
 @inject AuthenticationStateProvider Authentication
 
-<PageTitle>ContextHub | 跨專案討論</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
 @{ var renderedScope = _scope; }
 
-<PageViewport Title="跨專案討論" Subtitle="只顯示目前專案可參與的討論；主責專案與參與者會決定每一串的可見範圍。" BodyClass="page-viewport-body discussions-page-body">
+<PageViewport Title="@PageHeading" Language="@DashboardLanguage.Current"
+              Subtitle="@T("討論的可見範圍由主責專案與參與專案決定。", "The host and participant projects determine who can see each discussion.")" BodyClass="page-viewport-body discussions-page-body">
     <Actions>
-        <div class="page-actions-primary"><button class="primary-button" @onclick="() => ToggleComposer(renderedScope)" disabled="@(_loading || renderedScope is null || _projects.Count == 0)">建立跨專案討論</button></div>
+        <div class="page-actions-primary"><button class="primary-button" @onclick="() => ToggleComposer(renderedScope)" disabled="@(_loading || renderedScope is null || _projects.Count == 0)">@T("建立跨專案討論", "New cross-project discussion")</button></div>
     </Actions>
     <ChildContent>
-        @if (!string.IsNullOrWhiteSpace(_error)) { <div class="inline-error">@_error</div> }
+        @if (!string.IsNullOrWhiteSpace(_error)) { <div class="inline-error" role="alert">@_error</div> }
         @if (_creating)
         {
             <section class="discussion-compose panel">
-                <div class="panel-heading-row"><div><div class="panel-title">建立跨專案討論</div><div class="panel-heading-meta">先選主責專案，再填入可見的參與專案。</div></div><button class="ghost-button" @onclick="() => ToggleComposer(renderedScope)">取消</button></div>
+                <div class="panel-heading-row"><div><div class="panel-title">@T("建立跨專案討論", "New cross-project discussion")</div><div class="panel-heading-meta">@T("先選主責專案，再填入可見的參與專案。", "Choose the host project and add participants.")</div></div><button class="ghost-button" @onclick="() => ToggleComposer(renderedScope)">@T("取消", "Cancel")</button></div>
                 <div class="discussion-compose-grid">
-                    <label><span>主責專案</span><select value="@_newHostProjectId" @onchange="args => UpdateDraft(renderedScope, args, value => _newHostProjectId = value)">@foreach (var project in _projects) { <option value="@project.Information.ProjectId">@project.Information.DisplayName</option> }</select></label>
-                    <label><span>發送專案</span><select value="@_newSenderProjectId" @onchange="args => UpdateDraft(renderedScope, args, value => _newSenderProjectId = value)">@foreach (var project in _projects) { <option value="@project.Information.ProjectId">@project.Information.DisplayName</option> }</select></label>
-                    <label><span>討論標題</span><input value="@_newTitle" @onchange="args => UpdateDraft(renderedScope, args, value => _newTitle = value)" placeholder="例如：API contract 對齊" /></label>
-                    <label class="discussion-compose-wide"><span>參與專案</span><input value="@_newParticipants" @onchange="args => UpdateDraft(renderedScope, args, value => _newParticipants = value)" placeholder="Vital_AirMeet, Vital_AirMeet_BackEnd" /><small>以逗號分隔；建立者與主責專案會自動加入。</small></label>
-                    <label class="discussion-compose-wide"><span>第一則訊息</span><textarea value="@_newMessage" @onchange="args => UpdateDraft(renderedScope, args, value => _newMessage = value)" placeholder="說明要討論的決策、問題或交接事項。"></textarea></label>
+                    <label><span>@T("主責專案", "Host project")</span><select value="@_newHostProjectId" @onchange="args => UpdateDraft(renderedScope, args, value => _newHostProjectId = value)">@foreach (var project in _projects) { <option value="@project.Information.ProjectId">@project.Information.DisplayName</option> }</select></label>
+                    <label><span>@T("發送專案", "Sending project")</span><select value="@_newSenderProjectId" @onchange="args => UpdateDraft(renderedScope, args, value => _newSenderProjectId = value)">@foreach (var project in _projects) { <option value="@project.Information.ProjectId">@project.Information.DisplayName</option> }</select></label>
+                    <label><span>@T("討論標題", "Discussion title")</span><input value="@_newTitle" @onchange="args => UpdateDraft(renderedScope, args, value => _newTitle = value)" placeholder="@T("例如：API contract 對齊", "Example: API contract alignment")" /></label>
+                    <label class="discussion-compose-wide"><span>@T("參與專案", "Participant projects")</span><input value="@_newParticipants" @onchange="args => UpdateDraft(renderedScope, args, value => _newParticipants = value)" placeholder="Vital_AirMeet, Vital_AirMeet_BackEnd" /><small>@T("以逗號分隔；建立者與主責專案會自動加入。", "Separate project IDs with commas. The sender and host join automatically.")</small></label>
+                    <label class="discussion-compose-wide"><span>@T("第一則訊息", "First message")</span><textarea value="@_newMessage" @onchange="args => UpdateDraft(renderedScope, args, value => _newMessage = value)" placeholder="@T("說明要討論的決策、問題或交接事項。", "Describe the decision, question, or handoff.")"></textarea></label>
                 </div>
-                <div class="discussion-compose-actions"><button class="primary-button" @onclick="() => CreateAsync(renderedScope)" disabled="@_loading">建立並送出</button></div>
+                <div class="discussion-compose-actions"><button class="primary-button" @onclick="() => CreateAsync(renderedScope)" disabled="@_loading">@T("建立並送出", "Create and send")</button></div>
             </section>
         }
         <section class="discussions-workspace">
             <aside class="discussion-list-panel">
-                <div class="panel-heading-row discussion-list-heading"><div><div class="panel-title">相關討論</div><div class="panel-heading-meta">依專案、參與者、狀態或內容篩選</div></div><button class="ghost-button" @onclick="() => LoadAsync(renderedScope)" disabled="@(_loading || renderedScope is null)">重新整理</button></div>
-                <div class="discussion-filter-toolbar" aria-label="討論篩選">
-                    <select value="@_readerProjectId" @onchange="args => ReaderProjectChangedAsync(renderedScope, args)" aria-label="讀取身分">
+                <div class="panel-heading-row discussion-list-heading"><div><div class="panel-title">@T("相關討論", "Related discussions")</div><div class="panel-heading-meta">@T("依標題、專案、參與者或狀態篩選", "Filter by title, project, participant, or status.")</div></div><button class="ghost-button" @onclick="() => LoadAsync(renderedScope)" disabled="@(_loading || renderedScope is null)">@T("重新整理", "Refresh")</button></div>
+                <div class="discussion-filter-toolbar" aria-label="@T("討論篩選", "Discussion filters")">
+                    <select value="@_readerProjectId" @onchange="args => ReaderProjectChangedAsync(renderedScope, args)" aria-label="@T("讀取身分", "Reading project")">
                         @foreach (var project in _projects)
                         {
-                            <option value="@project.Information.ProjectId">以 @project.Information.DisplayName 讀取</option>
+                            <option value="@project.Information.ProjectId">@T($"以 {project.Information.DisplayName} 讀取", $"Read as {project.Information.DisplayName}")</option>
                         }
                     </select>
-                    <input @bind="_search" @bind:event="oninput" @bind:after="ApplyFiltersAsync" placeholder="搜尋討論內容或主題" aria-label="搜尋討論" />
-                    <select @bind="_hostProjectFilter" @bind:after="ApplyFiltersAsync" aria-label="篩選主責專案"><option value="">所有主責專案</option>@foreach (var project in HostProjects) { <option value="@project">@project</option> }</select>
-                    <select @bind="_participantProjectFilter" @bind:after="ApplyFiltersAsync" aria-label="篩選參與專案"><option value="">所有參與專案</option>@foreach (var project in ParticipantProjects) { <option value="@project">@project</option> }</select>
-                    <select @bind="_statusFilter" @bind:after="ApplyFiltersAsync" aria-label="篩選狀態"><option value="">所有狀態</option>@foreach (var status in Statuses) { <option value="@status">@status</option> }</select>
-                    <label><input type="checkbox" @bind="_includeArchived" @bind:after="() => LoadAsync(renderedScope)" /> 顯示已封存</label>
+                    <input @bind="_search" @bind:event="oninput" @bind:after="ApplyFiltersAsync" placeholder="@T("依標題或專案搜尋", "Search by title or project")" aria-label="@T("搜尋討論", "Search discussions")" />
+                    <select @bind="_hostProjectFilter" @bind:after="ApplyFiltersAsync" aria-label="@T("篩選主責專案", "Filter host project")"><option value="">@T("所有主責專案", "All host projects")</option>@foreach (var project in HostProjects) { <option value="@project">@project</option> }</select>
+                    <select @bind="_participantProjectFilter" @bind:after="ApplyFiltersAsync" aria-label="@T("篩選參與專案", "Filter participant project")"><option value="">@T("所有參與專案", "All participant projects")</option>@foreach (var project in ParticipantProjects) { <option value="@project">@project</option> }</select>
+                    <select @bind="_statusFilter" @bind:after="ApplyFiltersAsync" aria-label="@T("篩選狀態", "Filter status")"><option value="">@T("所有狀態", "All statuses")</option>@foreach (var status in Statuses) { <option value="@status">@StatusLabel(status)</option> }</select>
+                    <label><input type="checkbox" @bind="_includeArchived" @bind:after="() => LoadAsync(renderedScope)" /> @T("顯示已封存", "Show archived")</label>
                 </div>
-                <div class="discussion-list-column-labels" aria-hidden="true"><span></span><span>專案與參與者</span><span>討論內容</span><span>最後活動</span></div>
+                <div class="discussion-list-column-labels" aria-hidden="true"><span></span><span>@T("專案與參與者", "Projects and participants")</span><span>@T("討論內容", "Discussion")</span><span>@T("最後活動", "Last activity")</span></div>
                 <div class="discussion-list-scroll" data-scroll-viewport="true">
-                    @if (FilteredThreads.Count == 0) { <div class="empty-inline">沒有符合篩選條件的討論。</div> }
+                    @if (FilteredThreads.Count == 0) { <div class="empty-inline">@T("沒有符合篩選條件的討論。", "No discussions match these filters.")</div> }
                     @foreach (var thread in PagedThreads)
                     {
                         var unreadCount = EffectiveUnreadCount(thread);
@@ -55,22 +56,22 @@
                                 aria-label="@DiscussionItemLabel(thread, unreadCount)">
                             <span class="discussion-unread-dot" aria-hidden="true"></span>
                             <span class="discussion-list-project"><code>@thread.HostProjectId</code><span class="discussion-list-participants">@string.Join(" · ", thread.ParticipantProjectIds)</span></span>
-                            <span class="discussion-list-summary"><strong>@thread.Title</strong><span class="discussion-list-summary-meta"><span class="status-badge discussion-list-status @(IsOpenThread(thread) ? "success" : "neutral")">@(thread.IsArchived ? "已封存" : thread.Status)</span><span>@(unreadCount > 0 ? $"{unreadCount} 則未讀" : "已讀")</span></span></span>
+                            <span class="discussion-list-summary"><strong>@thread.Title</strong><span class="discussion-list-summary-meta"><span class="status-badge discussion-list-status @(IsOpenThread(thread) ? "success" : "neutral")">@StatusLabel(thread.Status, thread.IsArchived)</span><span>@UnreadLabel(unreadCount)</span></span></span>
                             <span class="discussion-list-time"><ClientLocalTime Value="thread.UpdatedAt" /></span>
                         </button>
                     }
                 </div>
                 <footer class="discussion-pagination">
                     <span>@PageRangeLabel</span>
-                    <div><button class="ghost-button" @onclick="PreviousPageAsync" disabled="@(_currentPage <= 1 || _loading)">上一頁</button>@for (var page = 1; page <= PageCount; page++) { var pageNumber = page; <button class="page-number @(_currentPage == pageNumber ? "selected" : string.Empty)" @onclick="() => GoToPageAsync(pageNumber)" aria-label="第 @pageNumber 頁">@pageNumber</button> }<button class="ghost-button" @onclick="NextPageAsync" disabled="@(_currentPage >= PageCount || _loading)">下一頁</button></div>
+                    <div><button class="ghost-button" @onclick="PreviousPageAsync" disabled="@(_currentPage <= 1 || _loading)">@T("上一頁", "Previous page")</button>@for (var page = 1; page <= PageCount; page++) { var pageNumber = page; <button class="page-number @(_currentPage == pageNumber ? "selected" : string.Empty)" @onclick="() => GoToPageAsync(pageNumber)" aria-label="@T($"第 {pageNumber} 頁", $"Page {pageNumber}")" aria-current="@(_currentPage == pageNumber ? "page" : null)">@pageNumber</button> }<button class="ghost-button" @onclick="NextPageAsync" disabled="@(_currentPage >= PageCount || _loading)">@T("下一頁", "Next page")</button></div>
                 </footer>
             </aside>
-            <main class="discussion-thread-panel">
-                @if (_selected is not { } renderedThread) { <div class="empty-state">從左側選擇一個討論串。</div> }
+            <section class="discussion-thread-panel" aria-label="@T("討論串", "Discussion thread")">
+                @if (_selected is not { } renderedThread) { <div class="empty-state">@T("從左側選擇一個討論串。", "Select a discussion.")</div> }
                 else
                 {
-                    <div class="discussion-thread-heading"><div><div class="studio-eyebrow">主責專案 <code>@_selected.HostProjectId</code></div><h2>@_selected.Title</h2><div class="discussion-participant-chips">@foreach (var participant in _selected.ParticipantProjectIds) { <span class="discussion-chip @(string.Equals(participant, _selected.HostProjectId, StringComparison.OrdinalIgnoreCase) ? "host" : string.Empty)">@participant</span> }</div></div><div class="discussion-heading-side"><span class="status-badge @(IsOpenThread(_selected) ? "success" : "neutral")">@(_selected.IsArchived ? "已封存" : _selected.Status)</span>@if (CanCloseSelected) { <button class="ghost-button" @onclick="() => CloseSelectedAsync(renderedScope, renderedThread)" disabled="@_loading">關閉討論</button> }@if (CanArchiveSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(renderedScope, renderedThread, true)" disabled="@_loading">封存</button> }@if (CanRestoreSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(renderedScope, renderedThread, false)" disabled="@_loading">還原</button> } else if (ShowClosePermissionHint) { <span class="discussion-close-permission">僅主責專案 <code>@_selected.HostProjectId</code> 可關閉或封存</span> }<span><ClientLocalTime Value="_selected.UpdatedAt" /></span></div></div>
-                    <div class="discussion-thread-meta"><span>參與專案 @(_selected.ParticipantProjectIds.Count)</span><span>讀取身分 @_selected.ReaderProjectId</span><span>內容僅對參與專案可見</span></div>
+                    <div class="discussion-thread-heading"><div><div class="studio-eyebrow">@T("主責專案", "Host project") <code>@_selected.HostProjectId</code></div><h2>@_selected.Title</h2><div class="discussion-participant-chips">@foreach (var participant in _selected.ParticipantProjectIds) { <span class="discussion-chip @(string.Equals(participant, _selected.HostProjectId, StringComparison.OrdinalIgnoreCase) ? "host" : string.Empty)">@participant</span> }</div></div><div class="discussion-heading-side"><span class="status-badge @(IsOpenThread(_selected) ? "success" : "neutral")">@StatusLabel(_selected.Status, _selected.IsArchived)</span>@if (CanCloseSelected) { <button class="ghost-button" @onclick="() => CloseSelectedAsync(renderedScope, renderedThread)" disabled="@_loading">@T("關閉討論", "Close discussion")</button> }@if (CanArchiveSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(renderedScope, renderedThread, true)" disabled="@_loading">@T("封存", "Archive")</button> }@if (CanRestoreSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(renderedScope, renderedThread, false)" disabled="@_loading">@T("還原", "Restore")</button> } else if (ShowClosePermissionHint) { <span class="discussion-close-permission">@T("僅主責專案", "Only the host project") <code>@_selected.HostProjectId</code> @T("可關閉或封存", "can close or archive this discussion.")</span> }<span><ClientLocalTime Value="_selected.UpdatedAt" /></span></div></div>
+                    <div class="discussion-thread-meta"><span>@T("參與專案", "Participant projects") · @DashboardFormatting.Integer(_selected.ParticipantProjectIds.Count)</span><span>@T("讀取身分", "Reading project") · @_selected.ReaderProjectId</span><span>@T("內容僅對參與專案可見", "Visible to participant projects")</span></div>
                     <div class="discussion-message-stream" data-scroll-viewport="true" @onscroll="() => MessageStreamScrolledAsync(renderedScope, renderedThread)">
                         @foreach (var message in _selected.Messages)
                         {
@@ -84,7 +85,7 @@
                                     <span class="discussion-message-meta">
                                         @if (isUnread)
                                         {
-                                            <span class="discussion-message-unread">未讀</span>
+                                            <span class="discussion-message-unread">@T("未讀", "Unread")</span>
                                         }
                                         <ClientLocalTime Value="message.CreatedAt" />
                                     </span>
@@ -93,14 +94,17 @@
                             </article>
                         }
                     </div>
-                    <div class="discussion-reply"><select value="@_replyProjectId" @onchange="args => UpdateDraft(renderedScope, args, value => _replyProjectId = value, renderedThread)" aria-label="回覆專案" disabled="@(!CanReplySelected)">@foreach (var participant in _selected.ParticipantProjectIds.Where(IsKnownReplyProject)) { <option value="@participant">以 @participant 回覆</option> }</select><textarea value="@_reply" @onchange="args => UpdateDraft(renderedScope, args, value => _reply = value, renderedThread)" placeholder="@(CanReplySelected ? "回覆討論…" : "此討論串已關閉或封存，無法回覆。")" disabled="@(!CanReplySelected)"></textarea><button class="primary-button" @onclick="() => ReplyAsync(renderedScope, renderedThread)" disabled="@(_loading || !CanReplySelected || string.IsNullOrWhiteSpace(_reply))">送出</button></div>
+                    <div class="discussion-reply"><select value="@_replyProjectId" @onchange="args => UpdateDraft(renderedScope, args, value => _replyProjectId = value, renderedThread)" aria-label="@T("回覆專案", "Replying project")" disabled="@(!CanReplySelected)">@foreach (var participant in _selected.ParticipantProjectIds.Where(IsKnownReplyProject)) { <option value="@participant">@T($"以 {participant} 回覆", $"Reply as {participant}")</option> }</select><textarea value="@_reply" @onchange="args => UpdateDraft(renderedScope, args, value => _reply = value, renderedThread)" aria-label="@T("回覆內容", "Reply message")" placeholder="@(CanReplySelected ? T("回覆討論…", "Write a reply…") : T("此討論串已關閉或封存，無法回覆。", "This discussion is closed or archived."))" disabled="@(!CanReplySelected)"></textarea><button class="primary-button" @onclick="() => ReplyAsync(renderedScope, renderedThread)" disabled="@(_loading || !CanReplySelected || string.IsNullOrWhiteSpace(_reply))">@T("送出", "Send")</button></div>
                 }
-            </main>
+            </section>
         </section>
     </ChildContent>
 </PageViewport>
 
 @code {
+    private static string PageHeading => T("跨專案討論", "Cross-project discussions");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private const int PageSize = 15;
     private IReadOnlyList<ProjectInformationListItem> _projects = [];
     private IReadOnlyList<DiscussionThreadResult> _threads = [];
@@ -133,7 +137,18 @@
     private IReadOnlyList<string> ParticipantProjects => _threads.SelectMany(thread => thread.ParticipantProjectIds).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(project => project).ToArray();
     private IReadOnlyList<string> Statuses => _threads.Select(thread => thread.Status).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(status => status).ToArray();
     private int PageCount => Math.Max(1, (int)Math.Ceiling(FilteredThreads.Count / (double)PageSize));
-    private string PageRangeLabel => FilteredThreads.Count == 0 ? "顯示 0 筆" : $"顯示 {((_currentPage - 1) * PageSize) + 1}–{Math.Min(_currentPage * PageSize, FilteredThreads.Count)}，共 {FilteredThreads.Count} 筆";
+    private string PageRangeLabel
+    {
+        get
+        {
+            var count = FilteredThreads.Count;
+            if (count == 0) return T("顯示 0 筆", "Showing 0 discussions");
+
+            var start = ((_currentPage - 1) * PageSize) + 1;
+            var end = Math.Min(_currentPage * PageSize, count);
+            return T($"顯示 {start}–{end}，共 {count} 筆", $"Showing {start}–{end} of {count} discussions");
+        }
+    }
 
     protected override Task OnInitializedAsync()
     {
@@ -373,7 +388,7 @@
         if (active.Identity.Account is not null &&
             (!IsKnownProject(_newHostProjectId) || !IsKnownProject(_newSenderProjectId) || participants.Any(project => !IsKnownProject(project))))
         {
-            _error = "請從目前帳號可見的專案選擇討論參與者。";
+            _error = T("請從目前帳號可見的專案選擇討論參與者。", "Choose participants from projects available to the current account.");
             return;
         }
 
@@ -418,7 +433,8 @@
         catch (OperationCanceledException) when (scope.Token.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (await CanPublishAsync(scope)) _error = ex.Message;
+            if (await CanPublishAsync(scope))
+                _error = DashboardUiErrorFormatter.BuildActionError(T("討論操作", "Discussion operation"), ex);
         }
     }
 
@@ -517,7 +533,23 @@
         => _selectedUnreadMessageIds.Contains(messageId);
 
     private static string DiscussionItemLabel(DiscussionThreadResult thread, int unreadCount)
-        => unreadCount > 0 ? $"{thread.Title}，{unreadCount} 則未讀" : $"{thread.Title}，已讀";
+        => T($"{thread.Title}，{UnreadLabel(unreadCount)}", $"{thread.Title}, {UnreadLabel(unreadCount)}");
+
+    private static string UnreadLabel(int unreadCount) => unreadCount > 0
+        ? T($"{DashboardFormatting.Integer(unreadCount)} 則未讀", $"{DashboardFormatting.Integer(unreadCount)} unread")
+        : T("已讀", "Read");
+
+    private static string StatusLabel(string status, bool archived = false)
+    {
+        if (archived) return T("已封存", "Archived");
+
+        return status switch
+        {
+            "Open" => T("開放", "Open"),
+            "Closed" => T("已關閉", "Closed"),
+            _ => status
+        };
+    }
 
     private string ResolveInitialReaderProjectId(IReadOnlyList<DiscussionThreadResult> threads)
     {

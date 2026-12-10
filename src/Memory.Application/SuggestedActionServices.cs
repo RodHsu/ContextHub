@@ -96,9 +96,7 @@ public sealed class SuggestedActionService(
                 case SuggestedActionType.ReviewConflictCandidate:
                     if (TryReadString(payload, "findingId") is { } findingKey)
                     {
-                        var finding = await dbContext.GovernanceFindings
-                            .ForActor(actor)
-                            .FirstOrDefaultAsync(x => x.DedupKey == findingKey, cancellationToken);
+                        var finding = await FindLinkedFindingAsync(entity, findingKey, cancellationToken);
                         if (finding is not null)
                         {
                             if (entity.Type == SuggestedActionType.MergeDuplicateCandidate)
@@ -156,7 +154,7 @@ public sealed class SuggestedActionService(
         var payload = DeserializePayload(entity.PayloadJson);
         if (TryReadString(payload, "findingId") is { } findingKey)
         {
-            var finding = await dbContext.GovernanceFindings.FirstOrDefaultAsync(x => x.DedupKey == findingKey, cancellationToken);
+            var finding = await FindLinkedFindingAsync(entity, findingKey, cancellationToken);
             if (finding is not null)
             {
                 await governanceService.DismissAsync(finding.Id, cancellationToken);
@@ -268,6 +266,7 @@ public sealed class SuggestedActionService(
 
         var candidates = await dbContext.SuggestedActions
             .Where(x => x.Id != terminal.Id &&
+                        x.TenantId == terminal.TenantId && x.OwnerUserId == terminal.OwnerUserId &&
                         Memory.Application.ProjectContext.Matches(x.ProjectId, terminal.ProjectId) &&
                         x.Type == terminal.Type &&
                         (x.Status == SuggestedActionStatus.Pending || x.Status == SuggestedActionStatus.Accepted))
@@ -278,6 +277,11 @@ public sealed class SuggestedActionService(
             candidate.UpdatedAt = clock.UtcNow;
         }
     }
+
+    private Task<GovernanceFinding?> FindLinkedFindingAsync(SuggestedAction action, string findingKey, CancellationToken cancellationToken)
+        => dbContext.GovernanceFindings.FirstOrDefaultAsync(finding =>
+            finding.TenantId == action.TenantId && finding.OwnerUserId == action.OwnerUserId &&
+            ProjectContext.Matches(finding.ProjectId, action.ProjectId) && finding.DedupKey == findingKey, cancellationToken);
 
     private static decimal AuthorityScore(MemoryItem memory)
     {

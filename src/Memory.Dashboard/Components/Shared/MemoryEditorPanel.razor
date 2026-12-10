@@ -5,42 +5,42 @@
 @if (State.IsEditable)
 {
     var selection = State.SelectionGeneration;
-    <section class="memory-detail-section memory-editor" aria-label="記憶編輯">
+    <section class="memory-detail-section memory-editor" aria-label="@T("記憶編輯", "Memory editing")">
         @if (State.Base is null && !State.OutcomeUnknown)
         {
             <button type="button" class="ghost-button" data-testid="memory-edit-open" disabled="@State.Busy"
-                    @onclick="() => OpenAsync(selection)">編輯記憶</button>
+                    @onclick="() => OpenAsync(selection)">@T("編輯記憶", "Edit memory")</button>
         }
         @if (State.Base is { } original)
         {
             <form @onsubmit="() => SubmitAsync(selection, State.ApplyAsync)" @onsubmit:preventDefault
-                  autocomplete="off" aria-label="編輯記憶表單">
-                <p class="stack-item-meta">原讀取版本 @original.Version</p>
+                  autocomplete="off" aria-label="@T("編輯記憶表單", "Edit memory form")">
+                <p class="stack-item-meta">@T($"原讀取版本 {original.Version}", $"Originally loaded version {original.Version}")</p>
                 <fieldset disabled="@(!State.CanChangeDraft)" class="memory-editor-fields">
                     <label>
-                        <span>標題</span>
+                        <span>@T("標題", "Title")</span>
                         <input value="@(State.Draft.Title ?? original.Title)" data-testid="memory-edit-title"
                                @oninput="args => Change(selection, State.Draft with { Title = Text(args) })" />
                     </label>
                     <label>
-                        <span>摘要</span>
+                        <span>@T("摘要", "Summary")</span>
                         <textarea rows="2" value="@(State.Draft.Summary ?? original.Summary)"
                                   @oninput="args => Change(selection, State.Draft with { Summary = Text(args) })"></textarea>
                     </label>
                     <label>
-                        <span>內容</span>
+                        <span>@T("內容", "Content")</span>
                         <textarea rows="5" data-testid="memory-edit-content" value="@(State.Draft.Content ?? original.Content)"
                                   @oninput="args => Change(selection, State.Draft with { Content = Text(args) })"></textarea>
                     </label>
                     <label>
-                        <span>標籤（逗號分隔）</span>
+                        <span>@T("標籤（逗號分隔）", "Tags (comma-separated)")</span>
                         <input value="@_tagText" @oninput="args => ChangeTags(selection, args)" />
                     </label>
                 </fieldset>
                 <div class="memory-editor-actions">
-                    <button type="submit" class="primary-button" data-testid="memory-edit-submit" disabled="@(!State.CanApply)">儲存編輯</button>
+                    <button type="submit" class="primary-button" data-testid="memory-edit-submit" disabled="@(!State.CanApply)">@T("儲存編輯", "Save changes")</button>
                     <button type="button" class="ghost-button" disabled="@(State.Busy || State.OutcomeUnknown)"
-                            @onclick="() => Close(selection)">捨棄草稿</button>
+                            @onclick="() => Close(selection)">@T("捨棄草稿", "Discard draft")</button>
                 </div>
             </form>
         }
@@ -48,34 +48,36 @@
         @if (State.OutcomeUnknown)
         {
             <button type="button" class="ghost-button" data-testid="memory-edit-recover"
-                    @onclick="() => SubmitAsync(selection, State.RecoverAsync)">核對原請求回執</button>
+                    @onclick="() => SubmitAsync(selection, State.RecoverAsync)">@T("核對原請求回執", "Check original request receipt")</button>
         }
         @if (State.ConflictCode is not null)
         {
             @if (State.ServerVersion is long serverVersion)
             {
-                <p class="stack-item-meta">伺服器回報版本 @serverVersion</p>
+                <p class="stack-item-meta">@T($"伺服器回報版本 {serverVersion}", $"Server reports version {serverVersion}")</p>
             }
             <button type="button" class="ghost-button" data-testid="memory-edit-reload" disabled="@State.Busy"
-                    @onclick="() => ReloadAsync(selection)">重新讀取並比較</button>
+                    @onclick="() => ReloadAsync(selection)">@T("重新讀取並比較", "Reload and compare")</button>
         }
         @if (State.Comparison is { } latest)
         {
-            <section class="detail-reader" aria-label="重新讀取的記憶">
+            <section class="detail-reader" aria-label="@T("重新讀取的記憶", "Reloaded memory")">
                 <div class="detail-reader-header">
-                    <div class="detail-reader-title">版本 @latest.Version · @latest.Title</div>
+                    <div class="detail-reader-title">@T($"版本 {latest.Version}", $"Version {latest.Version}") · @latest.Title</div>
                 </div>
                 <p>@latest.Summary</p>
                 <p class="stack-item-meta">@string.Join("、", latest.Tags)</p>
                 <pre class="detail-reader-body memory-editor-comparison">@latest.Content</pre>
                 <button type="button" class="ghost-button" data-testid="memory-edit-adopt" disabled="@State.Busy"
-                        @onclick="() => Adopt(selection, latest)">採用此版本並保留草稿</button>
+                        @onclick="() => Adopt(selection, latest)">@T("採用此版本並保留草稿", "Use this version and keep the draft")</button>
             </section>
         }
     </section>
 }
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [CascadingParameter] private Task<AuthenticationState>? AuthenticationState { get; set; }
     [Parameter] public MemoryDocument? Document { get; set; }
     [Parameter] public EventCallback<(MemoryEditReceipt Receipt, string SubjectKey, DashboardExportAccount? Account)> Committed { get; set; }

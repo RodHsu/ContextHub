@@ -4,43 +4,43 @@
 @inject AuthenticationStateProvider Authentication
 
 <section id="@PanelId" class="file-version-panel" aria-labelledby="@TitleId" data-managed-file-delete-recovery="@(RecoveryOnly ? "true" : null)">
-    <div class="subpanel-title" id="@TitleId">檔案刪除</div>
+    <div class="subpanel-title" id="@TitleId">@T("檔案刪除", "File deletion")</div>
     @if (RecoveryOnly)
     {
-        <p>尚未取得「@Source.FileName」及其所有版本的刪除回執。</p>
+        <p>@T($"尚未取得「{Source.FileName}」及其所有版本的刪除回執。", $"The deletion receipt for {Source.FileName} and all its versions is unconfirmed.")</p>
     }
 
     @if (_account is not null && !_confirmed)
     {
         @if (_uncertain && _pending is { } pending)
         {
-            <button type="button" class="ghost-button" @onclick="() => RetryAsync(pending)" disabled="@_busy">重試同一筆刪除</button>
+            <button type="button" class="ghost-button" @onclick="() => RetryAsync(pending)" disabled="@_busy">@T("重試同一筆刪除", "Retry the same deletion")</button>
         }
         else if (!RecoveryOnly && _confirmation is { } confirmation)
         {
-            <p>此操作會邏輯刪除「@Source.FileName」及其所有版本。</p>
+            <p>@T($"此操作會邏輯刪除「{Source.FileName}」及其所有版本。", $"This will logically delete {Source.FileName} and all its versions.")</p>
             <form method="post" aria-labelledby="managed-file-delete-title"
                   @onsubmit="() => ConfirmAsync(confirmation)" @onsubmit:preventDefault="true">
                 <fieldset disabled="@_busy" aria-labelledby="managed-file-delete-title">
-                    <label for="managed-file-delete-reason">刪除原因（不要輸入秘密）</label>
+                    <label for="managed-file-delete-reason">@T("刪除原因（不要輸入秘密）", "Deletion reason (do not enter secrets)")</label>
                     <textarea id="managed-file-delete-reason" name="Reason" required maxlength="1000"
                               autocomplete="off" @bind="confirmation.Reason" @bind:event="oninput"></textarea>
                     <div class="detail-actions">
-                        <button type="submit" class="primary-button">確認邏輯刪除</button>
-                        <button type="button" class="ghost-button" @onclick="() => Cancel(confirmation)">取消</button>
+                        <button type="submit" class="primary-button">@T("確認邏輯刪除", "Confirm logical deletion")</button>
+                        <button type="button" class="ghost-button" @onclick="() => Cancel(confirmation)">@T("取消", "Cancel")</button>
                     </div>
                 </fieldset>
             </form>
         }
         else if (!RecoveryOnly)
         {
-            <button type="button" class="ghost-button" @onclick="Open">準備刪除</button>
+            <button type="button" class="ghost-button" @onclick="Open">@T("準備刪除", "Prepare deletion")</button>
         }
     }
 
     @if (_busy)
     {
-        <p role="status">正在確認刪除回執。</p>
+        <p role="status">@T("正在確認刪除回執。", "Verifying the deletion receipt.")</p>
     }
     @if (_error is { } error)
     {
@@ -49,6 +49,8 @@
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public ManagedFileInventoryResult Source { get; set; } = default!;
     [Parameter, EditorRequired] public Func<bool> IsCurrentSource { get; set; } = default!;
     [Parameter] public bool RecoveryOnly { get; set; }
@@ -77,11 +79,11 @@
             _account = account;
             _pending = FindRecovery?.Invoke(account);
             _uncertain = _pending is not null;
-            if (_uncertain) _error = "尚未取得刪除回執，可重試同一筆請求。";
+            if (_uncertain) _error = T("尚未取得刪除回執，可重試同一筆請求。", "The deletion receipt is unconfirmed. You can retry the original request.");
         }
         catch (UnauthorizedAccessException)
         {
-            if (IsCurrent(token)) _error = "目前帳號無法提出刪除請求。";
+            if (IsCurrent(token)) _error = T("目前帳號無法提出刪除請求。", "Your account cannot request deletion.");
         }
     }
 
@@ -107,7 +109,7 @@
         var reason = confirmation.Reason.Trim();
         if (reason.Length is < 1 or > 1000)
         {
-            _error = "請輸入有效的刪除原因（最多 1000 字）。";
+            _error = T("請輸入有效的刪除原因（最多 1000 字）。", "Enter a deletion reason (up to 1,000 characters).");
             return Task.CompletedTask;
         }
 
@@ -150,7 +152,7 @@
             or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Conflict)
         {
             if (!IsCurrent(token)) return;
-            _error = "目前無法刪除這個檔案。請刷新後確認檔案狀態及權限。";
+            _error = T("目前無法刪除這個檔案。請刷新後確認檔案狀態及權限。", "Could not delete this file. Refresh to check its status and your access.");
             _pending = null;
             _confirmation = null;
             UpdateRecovery?.Invoke(account, request, false);
@@ -160,7 +162,7 @@
             if (!IsCurrent(token) || _confirmed) return;
             _uncertain = true;
             _confirmation = null;
-            _error = "尚未取得刪除回執，可重試同一筆請求。";
+            _error = T("尚未取得刪除回執，可重試同一筆請求。", "The deletion receipt is unconfirmed. You can retry the original request.");
         }
         finally { _busy = false; }
     }
@@ -181,7 +183,7 @@
             _account = null;
             _pending = null;
             _confirmation = null;
-            _error = "登入帳號已變更。請重新選取檔案後再操作。";
+            _error = T("登入帳號已變更。請重新選取檔案後再操作。", "The signed-in account changed. Select the file again.");
             return false;
         }
     }

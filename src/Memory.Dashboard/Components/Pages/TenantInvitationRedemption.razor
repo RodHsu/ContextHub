@@ -3,35 +3,38 @@
 @attribute [AllowAnonymous]
 @attribute [ExcludeFromInteractiveRouting]
 
-<PageTitle>ContextHub | 領取成員邀請</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<section class="login-card" aria-labelledby="invitation-redemption-title">
-    <h1 id="invitation-redemption-title" class="login-card-title">領取成員邀請</h1>
-    <p>請輸入租戶管理者交付的一次性代碼，並設定登入密碼。</p>
+<section class="login-card" aria-labelledby="invitation-redemption-title" lang="@DashboardLanguage.Current">
+    <h1 id="invitation-redemption-title" class="login-card-title">@PageHeading</h1>
+    <p>@T("請輸入租戶管理者交付的一次性代碼，並設定登入密碼。", "Enter the one-time code from your tenant administrator and set your sign-in password.")</p>
     @if (string.Equals(Error, "invalid", StringComparison.Ordinal))
     {
-        <p role="alert">無法領取邀請。請核對代碼與密碼，或聯絡租戶管理者。</p>
+        <p role="alert">@T("無法領取邀請。請核對代碼與密碼，或聯絡租戶管理者。", "Could not redeem the invitation. Check the code and password, or contact your tenant administrator.")</p>
     }
     <form method="post" action="@DashboardTenantInvitationRoutes.Submit" class="login-form">
         <AntiforgeryToken />
         <label class="login-field" for="invitation-code">
-            <span>一次性代碼</span>
+            <span>@T("一次性代碼", "One-time code")</span>
             <input id="invitation-code" name="Code" type="password" autocomplete="off" maxlength="128" required />
         </label>
         <label class="login-field" for="invitation-password">
-            <span>新密碼（至少 8 個字元）</span>
+            <span>@T("新密碼（至少 8 個字元）", "New password (at least 8 characters)")</span>
             <input id="invitation-password" name="Password" type="password" autocomplete="new-password" minlength="8" maxlength="1024" required />
         </label>
         <label class="login-field" for="invitation-confirmation">
-            <span>確認新密碼</span>
+            <span>@T("確認新密碼", "Confirm new password")</span>
             <input id="invitation-confirmation" name="Confirmation" type="password" autocomplete="new-password" minlength="8" maxlength="1024" required />
         </label>
-        <button class="primary-button login-button" type="submit">領取邀請</button>
+        <button class="primary-button login-button" type="submit">@T("領取邀請", "Redeem invitation")</button>
     </form>
-    <a href="/login">返回登入</a>
+    <a href="/login">@T("返回登入", "Back to sign-in")</a>
 </section>
 
 @code {
+    private static string PageHeading => T("領取成員邀請", "Redeem member invitation");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [SupplyParameterFromQuery]
     public string? Error { get; set; }
 }

@@ -2,61 +2,64 @@
 @inject IContextHubApiClient ApiClient
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 
-<PageTitle>Context Hub | 治理檢查</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="治理檢查"
-              Subtitle="集中處理重複、衝突、過期與需要重建索引的治理項目。"
+<PageViewport Title="@PageHeading"
+              Subtitle="@T("集中處理重複、衝突、過期與需要重建索引的治理項目。", "Review duplicate, conflicting, stale, and unindexed records.")"
+              Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body">
     <Actions>
         <div class="page-actions-status">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" />
         </div>
         <div class="page-actions-secondary">
-            <button class="ghost-button" @onclick="AnalyzeAsync" disabled="@_loading">執行治理分析</button>
+            <button class="ghost-button" @onclick="AnalyzeAsync" disabled="@_loading">@T("執行治理分析", "Run governance analysis")</button>
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">重新整理</button>
+            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
         </div>
     </Actions>
     <ChildContent>
-        <DomainSurfaceNav Title="治理與安全"
-                          Authority="Governance findings / receipts / RequiresUserDecision authority"
+        <DomainSurfaceNav Title="@T("治理與安全", "Governance and security")"
+                          AuthorityLabel="@T("資料範圍", "Data scope")"
+                          Authority="@T("治理項目、回執與人工裁決", "Governance findings, receipts, and manual adjudication")"
+                          NavigationLabel="@T("治理與安全導覽", "Governance and security navigation")"
                           CurrentHref="/governance"
                           Links="GovernanceLinks" />
         <div class="governance-page-stack">
             <ConversationAdjudicationPanel />
             @if (!string.IsNullOrWhiteSpace(_loadError))
             {
-                <div class="inline-error">@_loadError</div>
+                <div class="inline-error" role="alert">@_loadError</div>
             }
 
             <div class="metric-grid">
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">治理項目總數：</span>
+                        <span class="metric-label-inline">@T("治理項目總數：", "Total findings")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(_findings.Count)</span>
-                        <span class="metric-meta-inline">筆項目</span>
+                        <span class="metric-meta-inline">@T("筆項目", "findings")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">待處理：</span>
+                        <span class="metric-label-inline">@T("待處理：", "Open")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(OpenFindings)</span>
-                        <span class="metric-meta-inline">筆待處理</span>
+                        <span class="metric-meta-inline">@T("筆待處理", "open findings")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">需要重建索引：</span>
+                        <span class="metric-label-inline">@T("需要重建索引：", "Reindex required")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(ReindexFindings)</span>
-                        <span class="metric-meta-inline">筆需重建索引</span>
+                        <span class="metric-meta-inline">@T("筆需重建索引", "to reindex")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">來源異常：</span>
+                        <span class="metric-label-inline">@T("來源異常：", "Source issues")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(SourceFindings)</span>
-                        <span class="metric-meta-inline">筆來源異常</span>
+                        <span class="metric-meta-inline">@T("筆來源異常", "source issues")</span>
                     </div>
                 </section>
             </div>
@@ -66,18 +69,18 @@
                     <section class="panel panel-scroll">
                         <div class="panel-heading-row">
                             <div>
-                                <div class="panel-title">治理清單 (@DashboardFormatting.Integer(_findings.Count))</div>
-                                <div class="panel-heading-meta">這裡只顯示真實治理項目，來源來自治理分析結果，不會自動塞示範資料。</div>
+                                <div class="panel-title">@T("治理清單", "Findings") (@DashboardFormatting.Integer(_findings.Count))</div>
+                                <div class="panel-heading-meta">@T("這裡只顯示真實治理項目，來源來自治理分析結果，不會自動塞示範資料。", "Findings appear here after a governance analysis.")</div>
                             </div>
                         </div>
                         @if (_findings.Count == 0)
                         {
                             <div class="empty-inline">
-                                <div class="empty-inline-title">尚未產生治理項目</div>
-                                <div class="empty-inline-copy">請先有來源與記憶資料，再執行治理分析。分析後才會出現過期或缺少來源、重複或衝突，以及需重建索引等項目。</div>
+                                <div class="empty-inline-title">@T("尚未產生治理項目", "No governance findings yet")</div>
+                                <div class="empty-inline-copy">@T("請先有來源與記憶資料，再執行治理分析。分析後才會出現過期或缺少來源、重複或衝突，以及需重建索引等項目。", "Add sources and memories, then run governance analysis to identify items that need attention.")</div>
                                 <div class="empty-inline-actions">
-                                    <button class="primary-button" @onclick="AnalyzeAsync" disabled="@_loading">執行治理分析</button>
-                                    <a class="ghost-button" href="/sources">前往資料來源</a>
+                                    <button class="primary-button" @onclick="AnalyzeAsync" disabled="@_loading">@T("執行治理分析", "Run governance analysis")</button>
+                                    <a class="ghost-button" href="/sources">@T("前往資料來源", "Open data sources")</a>
                                 </div>
                             </div>
                         }
@@ -90,7 +93,9 @@
                                         <article class="@FindingItemCss(finding.Id)" @onclick="@(() => SelectFinding(finding.Id))">
                                             <div class="stack-item-split">
                                                 <div class="stack-item-content">
-                                                    <div class="stack-item-title">@finding.Title</div>
+                                                    <button type="button" class="stack-item-title review-item-button"
+                                                            aria-current="@(_selectedFinding?.Id == finding.Id ? "true" : null)"
+                                                            @onclick="@(() => SelectFinding(finding.Id))" @onclick:stopPropagation="true">@finding.Title</button>
                                                     <div class="stack-item-copy">@DashboardText.Label(finding.Type)</div>
                                                     <div class="stack-item-meta">@finding.Summary</div>
                                                 </div>
@@ -105,14 +110,14 @@
                         }
                     </section>
 
-                    <section class="panel detail-panel panel-scroll">
-                        <div class="panel-title">治理細節</div>
+                    <section class="panel detail-panel panel-scroll" aria-labelledby="governance-finding-detail-title">
+                        <div class="panel-title" id="governance-finding-detail-title">@T("治理細節", "Finding details")</div>
                         <div class="panel-scroll-body detail-scroll-shell">
                             @if (_selectedFinding is null)
                             {
                                 <div class="empty-inline">
-                                    <div class="empty-inline-title">尚未選擇治理項目</div>
-                                    <div class="empty-inline-copy">執行治理分析後，點選左側項目，這裡會顯示關聯記憶、來源連線與可採取的處理動作。</div>
+                                    <div class="empty-inline-title">@T("尚未選擇治理項目", "No finding selected")</div>
+                                    <div class="empty-inline-copy">@T("執行治理分析後，點選左側項目，這裡會顯示關聯記憶、來源連線與可採取的處理動作。", "Select a finding to review related memories, its source connection, and available actions.")</div>
                                 </div>
                             }
                             else
@@ -123,24 +128,24 @@
                                 </div>
 
                                 <dl class="definition-grid">
-                                    <div><dt>專案</dt><dd>@_selectedFinding.ProjectId</dd></div>
-                                    <div><dt>去重鍵</dt><dd>@_selectedFinding.DedupKey</dd></div>
-                                    <div><dt>來源連線</dt><dd>@(_selectedFinding.SourceConnectionId?.ToString() ?? "n/a")</dd></div>
-                                    <div><dt>主要記憶</dt><dd>@(_selectedFinding.PrimaryMemoryId?.ToString() ?? "n/a")</dd></div>
-                                    <div><dt>次要記憶</dt><dd>@(_selectedFinding.SecondaryMemoryId?.ToString() ?? "n/a")</dd></div>
-                                    <div><dt>建立時間</dt><dd><ClientLocalTime Value="_selectedFinding.CreatedAt" /></dd></div>
-                                    <div><dt>最近更新</dt><dd><ClientLocalTime Value="_selectedFinding.UpdatedAt" /></dd></div>
+                                    <div><dt>@T("專案", "Project")</dt><dd>@_selectedFinding.ProjectId</dd></div>
+                                    <div><dt>@T("去重鍵", "Deduplication key")</dt><dd>@_selectedFinding.DedupKey</dd></div>
+                                    <div><dt>@T("來源連線", "Source connection")</dt><dd>@(_selectedFinding.SourceConnectionId?.ToString() ?? T("未提供", "Not available"))</dd></div>
+                                    <div><dt>@T("主要記憶", "Primary memory")</dt><dd>@(_selectedFinding.PrimaryMemoryId?.ToString() ?? T("未提供", "Not available"))</dd></div>
+                                    <div><dt>@T("次要記憶", "Secondary memory")</dt><dd>@(_selectedFinding.SecondaryMemoryId?.ToString() ?? T("未提供", "Not available"))</dd></div>
+                                    <div><dt>@T("建立時間", "Created")</dt><dd><ClientLocalTime Value="_selectedFinding.CreatedAt" /></dd></div>
+                                    <div><dt>@T("最近更新", "Last updated")</dt><dd><ClientLocalTime Value="_selectedFinding.UpdatedAt" /></dd></div>
                                 </dl>
 
-                                <div class="subpanel-title">摘要</div>
+                                <div class="subpanel-title">@T("摘要", "Summary")</div>
                                 <div class="code-block">@_selectedFinding.Summary</div>
 
-                                <div class="subpanel-title">詳細資料 JSON</div>
+                                <div class="subpanel-title">@T("詳細資料 JSON", "Details JSON")</div>
                                 <div class="code-block">@_selectedFinding.DetailsJson</div>
 
                                 <div class="inline-actions">
-                                    <button class="ghost-button" @onclick="@(() => AcceptAsync(_selectedFinding.Id))" disabled="@_loading">接受</button>
-                                    <button class="ghost-button" @onclick="@(() => DismissAsync(_selectedFinding.Id))" disabled="@_loading">忽略</button>
+                                    <button class="ghost-button" @onclick="@(() => DecideAsync(_selectedFinding.Id, accept: true))" disabled="@(_loading || !CanDecide(_selectedFinding.Status))">@T("接受", "Accept")</button>
+                                    <button class="ghost-button" @onclick="@(() => DecideAsync(_selectedFinding.Id, accept: false))" disabled="@(_loading || !CanDecide(_selectedFinding.Status))">@T("忽略", "Dismiss")</button>
                                 </div>
                             }
                         </div>
@@ -150,20 +155,23 @@
 
             @if (!string.IsNullOrWhiteSpace(_message))
             {
-                <DashboardToast Message="@_message" Sequence="@_messageSequence" OnDismiss="@(() => _message = null)" />
+                <DashboardToast Message="@_message" IsError="_messageIsError" Sequence="@_messageSequence" OnDismiss="@(() => _message = null)" />
             }
         </div>
     </ChildContent>
 </PageViewport>
 
 @code {
-    private static readonly IReadOnlyList<DomainSurfaceLink> GovernanceLinks =
+    private static string PageHeading => T("治理檢查", "Governance checks");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    private static IReadOnlyList<DomainSurfaceLink> GovernanceLinks =>
     [
-        new("治理建議", "/inbox", "系統產生的同步、索引與治理建議"),
-        new("治理檢查", "/governance", "Findings、coverage 與 receipts"),
-        new("寫入審核", "/chatgpt-proposals", "Proposal authority 與 read-back"),
-        new("安全管理", "/security", "角色、grants 與 audit"),
-        new("Secrets 與 MFA", "/secrets", "Credential assurance 與 security evidence")
+        new(T("治理建議", "Governance recommendations"), "/inbox", T("系統產生的同步、索引與治理建議", "Sync, index, and governance recommendations")),
+        new(T("治理檢查", "Governance checks"), "/governance", T("治理項目、涵蓋範圍與回執", "Findings, coverage, and receipts")),
+        new(T("寫入審核", "Write review"), "/chatgpt-proposals", T("審核提案與確認寫入結果", "Proposal review and verification")),
+        new(T("安全管理", "Security administration"), "/security", T("角色、授權與稽核", "Roles, grants, and audit")),
+        new(T("Secrets 與 MFA", "Secrets and MFA"), "/secrets", T("憑證安全與稽核紀錄", "Credential assurance and audit evidence"))
     ];
     private IReadOnlyList<GovernanceFindingResult> _findings = [];
     private GovernanceFindingResult? _selectedFinding;
@@ -172,6 +180,7 @@
     private DateTimeOffset? _lastUpdatedAt;
     private string? _loadError;
     private string? _message;
+    private bool _messageIsError;
     private long _messageSequence;
 
     private int OpenFindings => _findings.Count(item => item.Status == GovernanceFindingStatus.Open);
@@ -187,7 +196,21 @@
 
     private async Task LoadAsync()
     {
+        if (_loading) return;
+
         _loading = true;
+        try
+        {
+            await ReadFindingsAsync();
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task ReadFindingsAsync()
+    {
         try
         {
             _findings = await ApiClient.GetGovernanceFindingsAsync(
@@ -199,26 +222,27 @@
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError("治理檢查", ex, _findings.Count > 0);
-        }
-        finally
-        {
-            _loading = false;
+            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _findings.Count > 0);
         }
     }
 
     private async Task AnalyzeAsync()
     {
+        if (_loading) return;
+
         _loading = true;
+        _message = null;
         try
         {
             var result = await ApiClient.AnalyzeGovernanceAsync(new GovernanceAnalyzeRequest(_projectId), CancellationToken.None);
-            ShowMessage($"治理分析完成：目前 {DashboardFormatting.Integer(result.OpenFindingCount)} 筆待處理 findings、{DashboardFormatting.Integer(result.PendingActionCount)} 筆待處理建議。");
-            await LoadAsync();
+            ShowMessage(T(
+                $"治理分析完成：目前 {DashboardFormatting.Integer(result.OpenFindingCount)} 筆待處理項目、{DashboardFormatting.Integer(result.PendingActionCount)} 筆待處理建議。",
+                $"Governance analysis finished with {DashboardFormatting.Integer(result.OpenFindingCount)} open findings and {DashboardFormatting.Integer(result.PendingActionCount)} pending recommendations."));
+            await ReadFindingsAsync();
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError("執行治理分析", ex));
+            ShowMessage(DashboardUiErrorFormatter.BuildActionError(T("執行治理分析", "Run governance analysis"), ex), isError: true);
         }
         finally
         {
@@ -229,33 +253,39 @@
     private void SelectFinding(Guid id)
         => _selectedFinding = _findings.FirstOrDefault(item => item.Id == id);
 
-    private async Task AcceptAsync(Guid id)
+    private async Task DecideAsync(Guid id, bool accept)
     {
+        if (_loading || _selectedFinding is not { } selected || selected.Id != id || !CanDecide(selected.Status))
+            return;
+
+        _loading = true;
+        _message = null;
+        var expectedStatus = accept ? GovernanceFindingStatus.Accepted : GovernanceFindingStatus.Dismissed;
+        var operation = accept ? T("接受治理項目", "Accept finding") : T("忽略治理項目", "Dismiss finding");
         try
         {
-            _selectedFinding = await ApiClient.AcceptGovernanceFindingAsync(id, CancellationToken.None);
-            ShowMessage("治理項目已接受。");
-            await LoadAsync();
+            var result = accept
+                ? await ApiClient.AcceptGovernanceFindingAsync(id, CancellationToken.None)
+                : await ApiClient.DismissGovernanceFindingAsync(id, CancellationToken.None);
+            if (result.Id != id || result.Status != expectedStatus)
+                throw new InvalidOperationException(T("目前無法確認治理項目狀態。請重新整理。", "The finding status is unconfirmed. Refresh to check it."));
+
+            _findings = _findings.Select(item => item.Id == id ? result : item).ToArray();
+            if (_selectedFinding?.Id == id) _selectedFinding = result;
+            ShowMessage(accept ? T("治理項目已接受。", "Finding accepted.") : T("治理項目已忽略。", "Finding dismissed."));
+            await ReadFindingsAsync();
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError("接受治理項目", ex));
+            ShowMessage(DashboardUiErrorFormatter.BuildActionError(operation, ex), isError: true);
+        }
+        finally
+        {
+            _loading = false;
         }
     }
 
-    private async Task DismissAsync(Guid id)
-    {
-        try
-        {
-            _selectedFinding = await ApiClient.DismissGovernanceFindingAsync(id, CancellationToken.None);
-            ShowMessage("治理項目已忽略。");
-            await LoadAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError("忽略治理項目", ex));
-        }
-    }
+    private static bool CanDecide(GovernanceFindingStatus status) => status == GovernanceFindingStatus.Open;
 
     private GovernanceFindingResult? ResolveSelectedFinding()
     {
@@ -285,9 +315,10 @@
             _ => "neutral"
         };
 
-    private void ShowMessage(string message)
+    private void ShowMessage(string message, bool isError = false)
     {
         _message = message;
+        _messageIsError = isError;
         _messageSequence++;
     }
 }

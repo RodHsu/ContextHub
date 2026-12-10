@@ -76,23 +76,42 @@
     scrollbar-gutter: stable;
 }
 
-.project-tree-row {
-    --tree-indent: calc(var(--tree-depth) * 1.35rem);
-    position: relative;
+.project-tree-branch {
     display: grid;
-    grid-template-columns: 1.25rem minmax(13rem, 1fr) auto auto;
+    grid-template-columns: 2.75rem minmax(0, 1fr);
+    align-items: center;
+    min-inline-size: 0;
+    padding-inline-start: min(calc(var(--tree-depth) * 0.9rem), 20%);
+    border-block-end: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+}
+
+.project-tree-expander {
+    grid-column: 1;
+    grid-row: 1;
+    inline-size: 2.75rem;
+    min-block-size: 2.75rem;
+    color: var(--text);
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+}
+
+.project-tree-row {
+    grid-column: 2;
+    grid-row: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     gap: 0.65rem;
     align-items: center;
-    min-width: 42rem;
+    min-width: 0;
     min-height: 3rem;
-    padding: 0.55rem 0.75rem 0.55rem calc(0.75rem + var(--tree-indent));
+    padding: 0.55rem 0.75rem;
     border: 0;
-    border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
     border-radius: 0;
     color: var(--text);
     background: transparent;
     cursor: pointer;
-    text-align: left;
+    text-align: start;
 }
 
 .project-tree-row:hover,
@@ -105,27 +124,6 @@
     box-shadow: inset 3px 0 0 var(--accent);
 }
 
-.project-tree-connectors {
-    position: absolute;
-    inset-block: 0;
-    left: calc(1rem + var(--tree-indent));
-    width: 1px;
-    background: color-mix(in srgb, var(--border-strong) 68%, transparent);
-}
-
-.project-tree-node-icon {
-    display: grid;
-    place-items: center;
-    width: 1.25rem;
-    height: 1.25rem;
-    color: var(--accent);
-}
-
-.project-tree-node-icon svg {
-    width: 1rem;
-    height: 1rem;
-}
-
 .project-tree-node-main {
     display: grid;
     gap: 0.15rem;
@@ -136,9 +134,7 @@
     color: var(--text-strong);
     font-size: 0.9rem;
     font-weight: 650;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
 
 .project-tree-node-main code,
@@ -364,14 +360,15 @@
     }
 
     .project-tree-row {
-        grid-template-columns: 1.25rem minmax(11rem, 1fr);
-        grid-auto-columns: max-content;
-        min-width: 31rem;
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 0.35rem;
     }
 
-    .project-tree-node-count,
-    .project-tree-status {
-        grid-column: 2;
+    .project-tree-node-main {
+        grid-column: 1 / -1;
+    }
+
+    .project-tree-row .project-tree-status {
         justify-self: start;
     }
 

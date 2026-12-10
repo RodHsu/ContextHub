@@ -1,8 +1,8 @@
 @page "/account/authentication"
 
-<PageTitle>個人驗證 | Context Hub</PageTitle>
+<PageTitle>@($"{Title} | ContextHub")</PageTitle>
 
-<PageViewport Title="個人驗證" BodyClass="page-viewport-body page-grid-body">
+<PageViewport Title="@Title" Language="@DashboardLanguage.Current" BodyClass="page-viewport-body page-grid-body">
     <ChildContent>
         <AuthorizeView>
             <Authorized Context="session">
@@ -11,3 +11,7 @@
         </AuthorizeView>
     </ChildContent>
 </PageViewport>
+
+@code {
+    private static string Title => DashboardLanguage.Text("個人驗證", "Personal authentication");
+}

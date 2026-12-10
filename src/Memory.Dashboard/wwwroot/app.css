@@ -402,7 +402,8 @@ textarea {
 }
 
 .agent-executions-page-body,
-.skills-page-body {
+.skills-page-body,
+.tenant-invitations-page-body {
     grid-auto-rows: max-content;
 }
 
@@ -429,6 +430,15 @@ textarea {
 
 .memories-page-body > .memories-workspace-layout {
     min-height: max-content;
+}
+
+@media (max-width: 767px), (max-height: 640px) {
+    .memories-page-body,
+    .logs-page-body {
+        grid-template-rows: none;
+        grid-auto-rows: max-content;
+        align-content: start;
+    }
 }
 
 .page-grid-body,
@@ -3005,7 +3015,8 @@ textarea {
 }
 
 .retention-page-body {
-    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    align-content: start;
 }
 
 .retention-command-panel {
@@ -3838,6 +3849,11 @@ textarea {
 .storage-filter-actions,
 .storage-pagination-actions {
     justify-content: flex-end;
+}
+
+.storage-pagination-actions {
+    min-width: 0;
+    flex-wrap: wrap;
 }
 
 .storage-summary-grid {
@@ -5751,6 +5767,15 @@ textarea:focus {
     accent-color: var(--accent);
 }
 
+.settings-toggle-grid .toggle-field > input[type="checkbox"] {
+    flex-shrink: 0;
+}
+
+.settings-toggle-grid .toggle-field > span {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
 .split-layout {
     grid-template-columns: minmax(0, 1.05fr) minmax(340px, 0.95fr);
     gap: 0.9rem;
@@ -6600,6 +6625,33 @@ textarea:focus {
     word-break: break-word;
 }
 
+.logs-date-filter {
+    display: grid;
+    gap: .35rem;
+    min-width: 0;
+}
+
+.logs-select-button,
+.review-item-button {
+    width: 100%;
+    min-height: 1.5rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    user-select: text;
+}
+
+.logs-select-button:focus-visible,
+.review-item-button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
 .logs-time-cell .client-local-time,
 .logs-message-cell,
 .logs-trace-cell,
@@ -7372,7 +7424,9 @@ textarea:focus {
     grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
 }
 
-.evaluation-form-grid .field-label-secondary {
+.evaluation-form-grid .field-label-secondary,
+.evaluation-case-grid .field-label-secondary,
+.evaluation-run-grid .field-label-secondary {
     white-space: normal;
     overflow-wrap: anywhere;
 }
@@ -10028,7 +10082,13 @@ a.button-like {
 }
 
 .operations-service-list > article {
-    grid-template-columns: auto minmax(8rem, .35fr) minmax(0, 1fr);
+    grid-template-columns: fit-content(35%) minmax(0, .35fr) minmax(0, 1fr);
+}
+
+.operations-service-list > article > .status-badge,
+.operations-service-list > article > strong {
+    overflow-wrap: anywhere;
+    white-space: normal;
 }
 
 .high-risk-operation {
@@ -10082,9 +10142,12 @@ a.button-like {
     }
 
     .overview-queue-item,
-    .overview-work-list > article,
-    .operations-service-list > article {
+    .overview-work-list > article {
         grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .operations-service-list > article {
+        grid-template-columns: fit-content(45%) minmax(0, 1fr);
     }
 
     .overview-queue-item > .client-relative-time,

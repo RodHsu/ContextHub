@@ -229,23 +229,17 @@ public partial class WorkItemEditorPanel
     }
 
     private void ResetValidation() { _priorityValid = _dueValid = true; _priorityInput = _dueInput = string.Empty; }
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private static string UtcInput(DateTimeOffset? value) => value?.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture) ?? string.Empty;
-    private static string UtcText(DateTimeOffset? value) => value?.ToUniversalTime().ToString("u", CultureInfo.InvariantCulture) ?? "未設定";
+    private static string UtcText(DateTimeOffset? value) => value?.ToUniversalTime().ToString("yyyy/MM/dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture) ?? T("未設定", "Not set");
     private static string StatusLabel(ProjectWorkItemStatus value) => value switch
     {
-        ProjectWorkItemStatus.Pending => "待處理",
-        ProjectWorkItemStatus.InProgress => "進行中",
-        ProjectWorkItemStatus.Blocked => "已阻塞",
-        ProjectWorkItemStatus.Completed => "已完成",
-        _ => "已取消"
-    };
-    private static string DefinitionLabel(ProjectWorkItemDefinitionState value) => value switch
-    {
-        ProjectWorkItemDefinitionState.Discussing => "討論中",
-        ProjectWorkItemDefinitionState.Draft => "草稿",
-        ProjectWorkItemDefinitionState.ReadyForDevelopment => "可進入開發",
-        ProjectWorkItemDefinitionState.Frozen => "已凍結",
-        _ => "已取代"
+        ProjectWorkItemStatus.Pending => T("待處理", "Pending"),
+        ProjectWorkItemStatus.InProgress => T("進行中", "In progress"),
+        ProjectWorkItemStatus.Blocked => T("已阻塞", "Blocked"),
+        ProjectWorkItemStatus.Completed => T("已完成", "Completed"),
+        _ => T("已取消", "Cancelled")
     };
     public void Dispose()
     {

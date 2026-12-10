@@ -3,57 +3,57 @@
 @inject IContextHubApiClient ApiClient
 @inject AuthenticationStateProvider Authentication
 
-<PageTitle>Context Hub | 專案樹狀圖</PageTitle>
+<PageTitle>@($"ContextHub | {Title}")</PageTitle>
 
-<PageViewport Title="專案樹狀圖"
-              Subtitle="檢視目前可讀專案的父子層級、生命週期與工作入口。"
-              BodyClass="page-viewport-body project-tree-page-body">
+<PageViewport Title="@Title"
+              Subtitle="@T("檢視目前可讀專案的父子層級、生命週期與工作入口。", "Browse the hierarchy and lifecycle of projects you can access.")"
+              Language="@DashboardLanguage.Current" BodyClass="page-viewport-body project-tree-page-body">
     <Actions>
         <div class="page-actions-secondary">
-            <button class="ghost-button" @onclick="LoadAsync" disabled="@_loading">重新載入</button>
+            <button class="ghost-button" @onclick="LoadAsync" disabled="@_loading">@T("重新載入", "Reload")</button>
         </div>
     </Actions>
     <ChildContent>
-        <section class="metric-grid project-tree-metrics" aria-label="專案樹摘要">
+        <section class="metric-grid project-tree-metrics" aria-label="@T("專案樹摘要", "Project tree summary")">
             <article class="metric-card">
-                <div class="metric-label">總專案</div>
+                <div class="metric-label">@T("總專案", "Projects")</div>
                 <div class="metric-value">@_projects.Count</div>
-                <div class="metric-meta">目前清單</div>
+                <div class="metric-meta">@T("目前清單", "Currently listed")</div>
             </article>
             <article class="metric-card">
-                <div class="metric-label">根節點</div>
+                <div class="metric-label">@T("根節點", "Root projects")</div>
                 <div class="metric-value">@RootCount</div>
-                <div class="metric-meta">未被其他專案掛載</div>
+                <div class="metric-meta">@T("未被其他專案掛載", "No parent in the current tree")</div>
             </article>
             <article class="metric-card">
-                <div class="metric-label">有下屬專案</div>
+                <div class="metric-label">@T("有下屬專案", "Projects with children")</div>
                 <div class="metric-value">@ParentCount</div>
-                <div class="metric-meta">已設定 children</div>
+                <div class="metric-meta">@T("已設定 children", "Have child projects")</div>
             </article>
             <article class="metric-card">
-                <div class="metric-label">已封存 / 隱藏</div>
+                <div class="metric-label">@T("已封存 / 隱藏", "Archived or hidden")</div>
                 <div class="metric-value">@InactiveCount</div>
-                <div class="metric-meta">需要開啟篩選才完整</div>
+                <div class="metric-meta">@T("需要開啟篩選才完整", "Use the filter to include these projects")</div>
             </article>
         </section>
 
         <section class="project-tree-workspace">
-            <section class="project-tree-panel" aria-label="專案樹">
+            <section class="project-tree-panel" aria-label="@T("專案樹", "Project tree")">
                 <div class="project-tree-toolbar">
                     <label class="project-tree-search">
-                        <span>搜尋</span>
-                        <input @bind="_query" @bind:event="oninput" placeholder="ProjectId 或顯示名稱" aria-label="搜尋專案" />
+                        <span>@T("搜尋", "Search")</span>
+                        <input @bind="_query" @bind:event="oninput" placeholder="@T("ProjectId 或顯示名稱", "Project ID or display name")" aria-label="@T("搜尋專案", "Search projects")" />
                     </label>
                     <label class="project-tree-toggle">
                         <input type="checkbox" @bind="_includeInactive" @bind:after="LoadAsync" disabled="@_loading" />
-                        顯示已隱藏 / 封存
+                        @T("顯示已隱藏 / 封存", "Show hidden or archived projects")
                     </label>
                 </div>
 
                 <div class="project-tree-list" data-scroll-viewport="true">
                     @if (_loading)
                     {
-                        <div class="project-tree-state">正在載入專案樹狀圖。</div>
+                        <div class="project-tree-state">@T("正在載入專案樹狀圖。", "Loading the project tree.")</div>
                     }
                     else if (!string.IsNullOrWhiteSpace(_error))
                     {
@@ -61,42 +61,45 @@
                     }
                     else if (FilteredRows.Count == 0)
                     {
-                        <div class="project-tree-state">沒有符合條件的專案。</div>
+                        <div class="project-tree-state">@T("沒有符合條件的專案。", "No projects match your search.")</div>
                     }
                     else
                     {
                         @foreach (var row in FilteredRows)
                         {
-                            <button class="@TreeRowClass(row)"
-                                    style="--tree-depth: @row.Depth"
-                                    @onclick="@(() => SelectProject(row.Project.ProjectId))"
-                                    aria-pressed="@(SelectedProject?.ProjectId == row.Project.ProjectId)">
-                                <span class="project-tree-connectors" aria-hidden="true"></span>
-                                <span class="project-tree-node-icon" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                                        <rect x="4" y="5" width="16" height="14" rx="2" />
-                                        <path d="M8 9h8" />
-                                        <path d="M8 13h5" />
-                                    </svg>
-                                </span>
-                                <span class="project-tree-node-main">
-                                    <strong>@ProjectDisplayName(row.Project)</strong>
-                                    <code>@row.Project.ProjectId</code>
-                                </span>
-                                <span class="project-tree-node-count">@ChildCount(row.Project.ProjectId)</span>
-                                <span class="@StatusChipClass(row.Project)">@ProjectStatus(row.Project)</span>
-                            </button>
+                            <div class="project-tree-branch" style="--tree-depth: @row.Depth" @key="row.Project.ProjectId">
+                                @if (string.IsNullOrWhiteSpace(_query) && ChildCount(row.Project.ProjectId) > 0)
+                                {
+                                    var expanded = !_collapsed.Contains(row.Project.ProjectId);
+                                    <button type="button" class="project-tree-expander" aria-expanded="@(expanded ? "true" : "false")"
+                                            aria-label="@($"{(expanded ? T("收合", "Collapse") : T("展開", "Expand"))} {ProjectDisplayName(row.Project)}")"
+                                            @onclick="() => ToggleBranch(row.Project.ProjectId)">
+                                        <span aria-hidden="true">@(expanded ? "▾" : "▸")</span>
+                                    </button>
+                                }
+                                <button type="button" class="@TreeRowClass(row)"
+                                        @ref="row.Element"
+                                        @onclick="() => SelectProject(row.Project.ProjectId)"
+                                        aria-pressed="@ProjectContext.Matches(_selectedProjectId, row.Project.ProjectId)">
+                                    <span class="project-tree-node-main">
+                                        <strong>@ProjectDisplayName(row.Project)</strong>
+                                        <code>@row.Project.ProjectId</code>
+                                    </span>
+                                    <span class="project-tree-node-count">@ChildCount(row.Project.ProjectId)</span>
+                                    <span class="@StatusChipClass(row.Project)">@ProjectStatus(row.Project)</span>
+                                </button>
+                            </div>
                         }
                     }
                 </div>
             </section>
 
-            <aside class="project-tree-inspector" aria-label="專案檢視">
+            <aside class="project-tree-inspector" aria-label="@T("專案檢視", "Project details")">
                 @if (SelectedProject is null)
                 {
                     <div class="project-tree-empty-detail">
-                        <span>尚未選取專案</span>
-                        <p>從左側樹狀圖選取一個專案後，可檢視生命週期、下屬專案與工作入口。</p>
+                        <span>@T("尚未選取專案", "No project selected")</span>
+                        <p>@T("從左側樹狀圖選取一個專案後，可檢視生命週期、下屬專案與工作入口。", "Select a project to view its lifecycle, children, and work links.")</p>
                     </div>
                 }
                 else
@@ -109,39 +112,39 @@
 
                     <dl class="project-tree-facts">
                         <div>
-                            <dt>記憶筆數</dt>
+                            <dt>@T("記憶筆數", "Memories")</dt>
                             <dd>@SelectedItemCount</dd>
                         </div>
                         <div>
-                            <dt>直接下屬</dt>
+                            <dt>@T("直接下屬", "Direct children")</dt>
                             <dd>@SelectedChildren.Count</dd>
                         </div>
                         <div>
-                            <dt>最後更新</dt>
+                            <dt>@T("最後更新", "Last updated")</dt>
                             <dd>@SelectedProject.UpdatedAt.LocalDateTime.ToString("yyyy/MM/dd HH:mm")</dd>
                         </div>
                     </dl>
 
                     <section class="project-tree-description">
-                        <span>專案描述</span>
-                        <p>@(string.IsNullOrWhiteSpace(SelectedProject.Description) ? "尚未建立專案描述。" : SelectedProject.Description)</p>
+                        <span>@T("專案描述", "Project description")</span>
+                        <p>@(string.IsNullOrWhiteSpace(SelectedProject.Description) ? T("尚未建立專案描述。", "No project description.") : SelectedProject.Description)</p>
                     </section>
 
                     <section class="project-tree-children">
                         <div class="project-tree-section-heading">
-                            <span>下屬專案</span>
-                            <small>@SelectedChildren.Count 個</small>
+                            <span>@T("下屬專案", "Child projects")</span>
+                            <small>@DashboardFormatting.Integer(SelectedChildren.Count)</small>
                         </div>
                         @if (SelectedChildren.Count == 0)
                         {
-                            <p>沒有直接下屬專案。</p>
+                            <p>@T("沒有直接下屬專案。", "No direct child projects.")</p>
                         }
                         else
                         {
                             <div class="project-tree-child-list">
                                 @foreach (var child in SelectedChildren)
                                 {
-                                    <button @onclick="@(() => SelectProject(child.ProjectId))">
+                                    <button type="button" @onclick="() => LocateProject(child.ProjectId)">
                                         <span>@ProjectDisplayName(child)</span>
                                         <code>@child.ProjectId</code>
                                     </button>
@@ -159,11 +162,12 @@
                         </section>
                     }
 
-                    <nav class="project-tree-quick-links" aria-label="專案工作入口">
-                        <a href="@ProjectInfoHref">專案工作區</a>
-                        <a href="/project-work-items">專案待辦</a>
-                        <a href="/discussions">跨專案討論</a>
-                        <a href="/memories">記憶資料</a>
+                    <nav class="project-tree-quick-links" aria-label="@T("專案工作入口", "Project work links")">
+                        <a href="@ProjectInfoHref">@T("專案工作區", "Project workspace")</a>
+                        <a href="/project-work-items">@T("專案待辦", "Project work items")</a>
+                        <a href="/discussions">@T("跨專案討論", "Cross-project discussions")</a>
+                        <a href="/memories">@T("記憶資料", "Memories")</a>
+                        <a href="/graph">@T("查看記憶圖譜", "View the memory graph")</a>
                     </nav>
                 }
             </aside>
@@ -172,9 +176,15 @@
 </PageViewport>
 
 @code {
+    private static string Title => T("專案樹狀圖", "Project tree");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private readonly CancellationTokenSource _lifetime = new();
     private IReadOnlyList<ProjectInformationListItem> _projects = [];
     private IReadOnlyDictionary<string, IReadOnlyList<string>> _childrenByProjectId = new Dictionary<string, IReadOnlyList<string>>(ProjectContext.IdentityComparer);
+    private readonly HashSet<string> _collapsed = new(ProjectContext.IdentityComparer);
+    private IReadOnlyList<ProjectTreeRow> _rows = [];
+    private ProjectTreeRow? _focusRow;
     private DashboardProjectAccount? _identity;
     private string _query = string.Empty;
     private string? _selectedProjectId;
@@ -227,6 +237,8 @@
                 ProjectContext.IdentityComparer);
             _projects = projects;
             _childrenByProjectId = children;
+            _collapsed.IntersectWith(projectIds);
+            _rows = BuildRows();
             _selectedProjectId = ResolveSelectedProjectId();
         }
         catch (UnauthorizedAccessException)
@@ -238,7 +250,7 @@
             if (IsCurrent())
             {
                 ClearProjects();
-                _error = "無法載入專案樹，請重新載入。";
+                _error = T("無法載入專案樹，請重新載入。", "Could not load the project tree. Try reloading.");
             }
         }
         finally
@@ -280,7 +292,7 @@
         _identity = null;
         ClearProjects();
         _loading = false;
-        _error = "登入帳號已變更或無法驗證，請重新載入專案樹。";
+        _error = T("登入帳號已變更或無法驗證，請重新載入專案樹。", "The signed-in account changed or could not be verified. Reload the project tree.");
     }
 
     private void ClearProjects()
@@ -288,6 +300,18 @@
         _projects = [];
         _childrenByProjectId = new Dictionary<string, IReadOnlyList<string>>(ProjectContext.IdentityComparer);
         _selectedProjectId = null;
+        _collapsed.Clear();
+        _rows = [];
+        _focusRow = null;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusRow is { } row)
+        {
+            _focusRow = null;
+            await row.Element.FocusAsync();
+        }
     }
 
     public void Dispose()
@@ -302,15 +326,27 @@
     {
         get
         {
-            var rows = BuildRows();
-            if (string.IsNullOrWhiteSpace(_query))
+            var visible = new List<ProjectTreeRow>();
+            var query = _query.Trim();
+            if (query.Length == 0)
             {
-                return rows;
+                int? collapsedDepth = null;
+                foreach (var row in _rows)
+                {
+                    if (collapsedDepth is { } depth && row.Depth > depth) continue;
+                    visible.Add(row);
+                    collapsedDepth = _collapsed.Contains(row.Project.ProjectId) ? row.Depth : null;
+                }
+                return visible;
             }
 
-            return rows
-                .Where(row => Matches(row.Project, _query))
-                .ToArray();
+            var matches = new HashSet<string>(ProjectContext.IdentityComparer);
+            foreach (var row in _rows.Reverse())
+            {
+                if (Matches(row.Project, query)) matches.Add(row.Project.ProjectId);
+                if (matches.Contains(row.Project.ProjectId) && row.Parent is { } parent) matches.Add(parent.Project.ProjectId);
+            }
+            return _rows.Where(row => matches.Contains(row.Project.ProjectId)).ToArray();
         }
     }
 
@@ -360,31 +396,32 @@
         var visited = new HashSet<string>(ProjectContext.IdentityComparer);
         foreach (var rootProjectId in RootProjectIds)
         {
-            AppendRows(rootProjectId, 0, rows, visited);
+            AppendRows(rootProjectId, null, rows, visited);
         }
 
         foreach (var projectId in _projects.Select(project => project.Information.ProjectId).OrderBy(projectId => projectId, StringComparer.OrdinalIgnoreCase))
         {
             if (!visited.Contains(projectId))
             {
-                AppendRows(projectId, 0, rows, visited);
+                AppendRows(projectId, null, rows, visited);
             }
         }
 
         return rows;
     }
 
-    private void AppendRows(string projectId, int depth, List<ProjectTreeRow> rows, HashSet<string> visited)
+    private void AppendRows(string projectId, ProjectTreeRow? parent, List<ProjectTreeRow> rows, HashSet<string> visited)
     {
         if (!visited.Add(projectId) || FindProject(projectId) is not { } project)
         {
             return;
         }
 
-        rows.Add(new ProjectTreeRow(project, depth));
+        var row = new ProjectTreeRow(project, parent);
+        rows.Add(row);
         foreach (var childProjectId in GetChildren(projectId))
         {
-            AppendRows(childProjectId, depth + 1, rows, visited);
+            AppendRows(childProjectId, row, rows, visited);
         }
     }
 
@@ -409,6 +446,22 @@
     private void SelectProject(string projectId)
         => _selectedProjectId = projectId;
 
+    private void ToggleBranch(string projectId)
+    {
+        if (!_collapsed.Add(projectId)) _collapsed.Remove(projectId);
+    }
+
+    private void LocateProject(string projectId)
+    {
+        var row = _rows.FirstOrDefault(row => ProjectContext.Matches(row.Project.ProjectId, projectId));
+        if (row is null) return;
+        _query = string.Empty;
+        for (var parent = row.Parent; parent is not null; parent = parent.Parent)
+            _collapsed.Remove(parent.Project.ProjectId);
+        SelectProject(projectId);
+        _focusRow = row;
+    }
+
     private static bool Matches(ProjectInformationResult project, string query)
         => project.ProjectId.Contains(query, StringComparison.OrdinalIgnoreCase) ||
            project.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase);
@@ -417,7 +470,7 @@
         => string.IsNullOrWhiteSpace(project.DisplayName) ? project.ProjectId : project.DisplayName;
 
     private static string ProjectStatus(ProjectInformationResult project)
-        => project.IsArchived ? "已封存" : project.IsHidden ? "已隱藏" : "使用中";
+        => project.IsArchived ? T("已封存", "Archived") : project.IsHidden ? T("已隱藏", "Hidden") : T("使用中", "Active");
 
     private static string StatusChipClass(ProjectInformationResult project)
         => project.IsArchived ? "project-tree-status is-archived" : project.IsHidden ? "project-tree-status is-hidden" : "project-tree-status";
@@ -430,5 +483,11 @@
     private int ChildCount(string projectId)
         => GetChildren(projectId).Count;
 
-    private sealed record ProjectTreeRow(ProjectInformationResult Project, int Depth);
+    private sealed class ProjectTreeRow(ProjectInformationResult project, ProjectTreeRow? parent)
+    {
+        public ProjectInformationResult Project { get; } = project;
+        public ProjectTreeRow? Parent { get; } = parent;
+        public int Depth { get; } = parent is null ? 0 : parent.Depth + 1;
+        public ElementReference Element { get; set; }
+    }
 }

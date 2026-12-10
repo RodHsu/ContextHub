@@ -4,10 +4,10 @@
 <section class="panel cache-telemetry-panel" aria-labelledby="cache-telemetry-title" aria-busy="@_loading.ToString().ToLowerInvariant()">
     <div class="cache-telemetry-heading">
         <div>
-            <h2 id="cache-telemetry-title" class="panel-title">分層快取觀測</h2>
-            <p class="cache-telemetry-note">期間數值依命中與未命中總數加權；最終互動結果、各快取層與背景刷新分開統計。</p>
+            <h2 id="cache-telemetry-title" class="panel-title">@T("分層快取觀測", "Layered cache metrics")</h2>
+            <p class="cache-telemetry-note">@T("期間數值依命中與未命中總數加權；最終互動結果、各快取層與背景刷新分開統計。", "Rates use total hits and misses over the selected window. Interactive results, individual cache layers, and background refreshes are measured separately.")</p>
         </div>
-        <div class="cache-periods" role="group" aria-label="快取統計期間">
+        <div class="cache-periods" role="group" aria-label="@T("快取統計期間", "Cache metrics period")">
             @foreach (var period in Periods)
             {
                 <button type="button" class="ghost-button @(_period == period ? "is-selected" : null)"
@@ -21,38 +21,38 @@
     }
     @if (_metrics is not { Supported: true })
     {
-        <div class="empty-inline cache-metrics-unavailable">@(_loading ? "正在載入期間快取統計…" : "期間快取統計未知：目前 API 未提供此能力或資料暫不可用。")</div>
+        <div class="empty-inline cache-metrics-unavailable">@(_loading ? T("正在載入期間快取統計…", "Loading cache metrics…") : T("期間快取統計未知：目前 API 未提供此能力或資料暫不可用。", "Cache metrics for this period are unavailable."))</div>
     }
     else
     {
         var interactive = CacheTelemetryPresentation.InteractiveResults(_metrics.Series);
         <div class="cache-window-status" role="status">
             <span class="status-badge @(_metrics.CoverageStatus == "Observed" ? "neutral" : "warn")">@CacheTelemetryPresentation.Coverage(_metrics.CoverageStatus)</span>
-            <span>完整分鐘 <ClientLocalTime Value="_metrics.StartedAtUtc" /> — <ClientLocalTime Value="_metrics.EndedAtUtc" /></span>
-            <span>觀測 <ClientLocalTime Value="_metrics.ObservedAtUtc" /></span>
+            <span>@T("完整分鐘", "Complete minutes") <ClientLocalTime Value="_metrics.StartedAtUtc" /> — <ClientLocalTime Value="_metrics.EndedAtUtc" /></span>
+            <span>@T("觀測", "Observed") <ClientLocalTime Value="_metrics.ObservedAtUtc" /></span>
         </div>
-        <p class="cache-telemetry-note">預期副本清單未知；覆蓋率僅含已觀測實例。</p>
+        <p class="cache-telemetry-note">@T("預期副本清單未知；覆蓋率僅含已觀測實例。", "Coverage includes the observed instances. The expected replica list is unavailable.")</p>
         <div class="cache-summary-grid">
             <article class="cache-summary-card" data-testid="interactive-cache-rate">
-                <span>互動最終結果命中率</span>
+                <span>@T("互動最終結果命中率", "Interactive result hit rate")</span>
                 <strong>@CacheTelemetryPresentation.Rate(interactive)</strong>
-                <small>@DashboardFormatting.Integer(interactive.Hits) 命中 / @DashboardFormatting.Integer(interactive.Samples) 次判定</small>
-                <small>僅互動請求；不含巢狀查詢或圖譜背景流量</small>
+                <small>@T($"{DashboardFormatting.Integer(interactive.Hits)} 命中 / {DashboardFormatting.Integer(interactive.Samples)} 次判定", $"{DashboardFormatting.Integer(interactive.Hits)} hits / {DashboardFormatting.Integer(interactive.Samples)} results")</small>
+                <small>@T("僅互動請求；不含巢狀查詢或圖譜背景流量", "Interactive requests only, excluding nested queries and background graph traffic.")</small>
             </article>
             <article class="cache-summary-card">
-                <span>已觀測程序啟動批次</span>
+                <span>@T("已觀測程序啟動批次", "Observed process starts")</span>
                 <strong>@DashboardFormatting.Integer(_metrics.Instances.Count)</strong>
-                <small>以 instance 與 boot 分開累計；重啟不覆寫歷史</small>
+                <small>@T("以 instance 與 boot 分開累計；重啟不覆寫歷史", "Counts are tracked by instance and boot. Previous counts are retained across restarts.")</small>
             </article>
             <article class="cache-summary-card">
-                <span>實例啟動後累計丟棄</span>
+                <span>@T("實例啟動後累計丟棄", "Dropped samples since startup")</span>
                 <strong>@DashboardFormatting.Integer(_metrics.DroppedSamples)</strong>
-                <small>窗口內已觀測啟動批次的累計值；不等於期間遺失量。正常每 @_metrics.FlushIntervalSeconds 秒落盤；異常終止或儲存故障造成的未落盤遺失量未知</small>
+                <small>@T($"窗口內已觀測啟動批次的累計值；不等於期間遺失量。正常每 {_metrics.FlushIntervalSeconds} 秒落盤；異常終止或儲存故障造成的未落盤遺失量未知", $"Cumulative counts for observed boots within the window. Data is normally written every {_metrics.FlushIntervalSeconds} seconds. Unflushed losses after an unexpected shutdown or storage failure are unknown.")</small>
             </article>
         </div>
         @if (_metrics.CoverageStartedAtUtc is { } coverageStart)
         {
-            <p class="cache-telemetry-note">可用觀測起點 <ClientLocalTime Value="coverageStart" />；所選期間超出觀測歷史時，只顯示已有資料。</p>
+            <p class="cache-telemetry-note">@T("可用觀測起點", "Coverage starts") <ClientLocalTime Value="coverageStart" />@T("；所選期間超出觀測歷史時，只顯示已有資料。", ". Coverage extends only as far back as the available history.")</p>
         }
         <div class="cache-series-grid">
             @foreach (var series in _metrics.Series.Where(x => !IsLatency(x.Kind) && !CacheMetricKinds.IsOrigin(x.Kind) && x.Kind != CacheMetricKinds.EffectiveRightsReconciliation).OrderBy(x => x.TrafficClass).ThenBy(x => x.Kind))
@@ -62,54 +62,54 @@
                     <div class="cache-series-rate">@CacheTelemetryPresentation.Rate(series)</div>
                     @if (series.HitRate is { } rate)
                     {
-                        <meter min="0" max="100" value="@rate.ToString(System.Globalization.CultureInfo.InvariantCulture)" aria-label="@(CacheTelemetryPresentation.Kind(series.Kind) + " " + CacheTelemetryPresentation.Traffic(series.TrafficClass) + "命中率")">@CacheTelemetryPresentation.Rate(series)</meter>
+                        <meter min="0" max="100" value="@rate.ToString(System.Globalization.CultureInfo.InvariantCulture)" aria-label="@(CacheTelemetryPresentation.Kind(series.Kind) + " " + CacheTelemetryPresentation.Traffic(series.TrafficClass) + T("命中率", " hit rate"))">@CacheTelemetryPresentation.Rate(series)</meter>
                     }
-                    <div class="cache-series-detail">命中 @DashboardFormatting.Integer(series.Hits) · 未命中 @DashboardFormatting.Integer(series.Misses) · 寫入 @DashboardFormatting.Integer(series.Sets)</div>
-                    <div class="cache-series-detail">略過 @DashboardFormatting.Integer(series.Bypasses) · 錯誤 @DashboardFormatting.Integer(series.Errors) · 無效內容 @DashboardFormatting.Integer(series.InvalidPayloads)</div>
+                    <div class="cache-series-detail">@T("命中", "Hits") @DashboardFormatting.Integer(series.Hits) · @T("未命中", "Misses") @DashboardFormatting.Integer(series.Misses) · @T("寫入", "Writes") @DashboardFormatting.Integer(series.Sets)</div>
+                    <div class="cache-series-detail">@T("略過", "Bypasses") @DashboardFormatting.Integer(series.Bypasses) · @T("錯誤", "Errors") @DashboardFormatting.Integer(series.Errors) · @T("無效內容", "Invalid payloads") @DashboardFormatting.Integer(series.InvalidPayloads)</div>
                 </article>
             }
         </div>
-        <h3 class="cache-latency-title">期間回源次數</h3>
+        <h3 class="cache-latency-title">@T("期間回源次數", "Origin requests by layer")</h3>
         @if (!_metrics.Series.Any(x => CacheMetricKinds.IsOrigin(x.Kind)))
         {
-            <p class="cache-telemetry-note">目前期間沒有回源樣本；不能據此判定回源為零。</p>
+            <p class="cache-telemetry-note">@T("目前期間沒有回源樣本；不能據此判定回源為零。", "Origin request counts are unknown for this period because no samples are available.")</p>
         }
         <div class="cache-series-grid" data-testid="cache-origin-load">
             @foreach (var series in _metrics.Series.Where(x => CacheMetricKinds.IsOrigin(x.Kind)).OrderBy(x => x.Kind).ThenBy(x => x.TrafficClass))
             {
                 <article class="cache-series-card">
                     <div class="cache-series-heading"><strong>@CacheTelemetryPresentation.Kind(series.Kind)</strong><span>@CacheTelemetryPresentation.Traffic(series.TrafficClass)</span></div>
-                    <div class="cache-series-rate">@DashboardFormatting.Integer(series.Observations) 次</div>
-                    <small>實際進入回源路徑；包含之後失敗的嘗試</small>
+                    <div class="cache-series-rate">@DashboardFormatting.Integer(series.Observations) @T("次", "observations")</div>
+                    <small>@T("實際進入回源路徑；包含之後失敗的嘗試", "Counts origin requests that started, including attempts that subsequently failed.")</small>
                 </article>
             }
         </div>
-        <p class="cache-telemetry-note">各層在開始回源時獨立計數，並非由未命中、略過或錯誤推算。工作脈絡重建可能使用其他層快取；各層次數不能相加當作使用者請求或 SQL 指令總數。</p>
-        <h3 class="cache-latency-title">期間延遲</h3>
+        <p class="cache-telemetry-note">@T("各層在開始回源時獨立計數，並非由未命中、略過或錯誤推算。工作脈絡重建可能使用其他層快取；各層次數不能相加當作使用者請求或 SQL 指令總數。", "Each layer counts requests when it starts fetching from the origin. Working-context rebuilds can use caches in other layers, so one user request or SQL command can contribute to multiple counts.")</p>
+        <h3 class="cache-latency-title">@T("期間延遲", "Latency for the selected period")</h3>
         @if (!_metrics.Series.Any(x => IsLatency(x.Kind)))
         {
-            <p class="cache-telemetry-note">目前期間沒有延遲樣本。</p>
+            <p class="cache-telemetry-note">@T("目前期間沒有延遲樣本。", "No latency samples are available for this period.")</p>
         }
         <div class="cache-series-grid">
             @foreach (var series in _metrics.Series.Where(x => IsLatency(x.Kind)).OrderBy(x => x.Kind).ThenBy(x => x.TrafficClass))
             {
                 <article class="cache-series-card">
                     <div class="cache-series-heading"><strong>@LatencyLabel(series.Kind)</strong><span>@CacheTelemetryPresentation.Traffic(series.TrafficClass)</span></div>
-                    <div class="cache-series-rate">@(series.Observations > 0 ? $"{DashboardFormatting.Decimal(series.DurationMs / series.Observations)} ms" : "無樣本")</div>
-                    <small>累計耗時加權平均 · @DashboardFormatting.Integer(series.Observations) 次</small>
+                    <div class="cache-series-rate">@(series.Observations > 0 ? $"{DashboardFormatting.Decimal(series.DurationMs / series.Observations)} ms" : T("無樣本", "No samples"))</div>
+                    <small>累計耗時加權平均 · @DashboardFormatting.Integer(series.Observations) @T("次", "observations")</small>
                 </article>
             }
         </div>
-        <p class="cache-telemetry-note">查詢計算、遙測寫入與伺服器回應各有獨立母體；伺服器耗時含回應處理，但不包含用戶端網路與畫面呈現。HTTP MCP transport 可能包含非檢索呼叫，不將各均值相加。</p>
+        <p class="cache-telemetry-note">@T("查詢計算、遙測寫入與伺服器回應各有獨立母體；伺服器耗時含回應處理，但不包含用戶端網路與畫面呈現。HTTP MCP transport 可能包含非檢索呼叫，不將各均值相加。", "Query computation, telemetry writes, and server responses have separate sample sets. Server duration includes response processing and excludes the client network and rendering. MCP over HTTP can include calls unrelated to retrieval, so each average applies to its own sample set.")</p>
         <details class="cache-instance-details">
-            <summary>程序、重啟與落盤覆蓋</summary>
-            <div class="cache-instance-scroll" tabindex="0" role="region" aria-label="程序快取指標覆蓋表，可水平捲動">
+            <summary>@T("程序、重啟與落盤覆蓋", "Process restarts and persistence coverage")</summary>
+            <div class="cache-instance-scroll" tabindex="0" role="region" aria-label="@T("程序快取指標覆蓋表，可水平捲動", "Process cache metrics coverage")">
                 <table class="cache-instance-table">
-                    <thead><tr><th scope="col">Instance</th><th scope="col">Boot</th><th scope="col">啟動</th><th scope="col">最近落盤</th><th scope="col">觀測 / 預期分鐘</th><th scope="col">待落盤（最後成功快照）</th><th scope="col">啟動後丟棄</th><th scope="col">狀態</th></tr></thead>
+                    <thead><tr><th scope="col">@T("實例", "Instance")</th><th scope="col">@T("啟動批次", "Boot")</th><th scope="col">@T("啟動", "Started")</th><th scope="col">@T("最近落盤", "Last persisted")</th><th scope="col">@T("觀測 / 預期分鐘", "Observed / expected minutes")</th><th scope="col">@T("待落盤（最後成功快照）", "Pending persistence at last successful snapshot")</th><th scope="col">@T("啟動後丟棄", "Dropped since startup")</th><th scope="col">@T("狀態", "Status")</th></tr></thead>
                     <tbody>
                         @foreach (var instance in _metrics.Instances)
                         {
-                            <tr><th scope="row">@instance.InstanceId</th><td>@instance.BootId</td><td><ClientLocalTime Value="instance.StartedAtUtc" /></td><td><ClientLocalTime Value="instance.LastFlushedAtUtc" /></td><td>@instance.ObservedMinutes / @instance.ExpectedMinutes</td><td>@instance.PendingBuckets</td><td>@instance.DroppedSamples</td><td>@(instance.UncleanShutdown ? "失聯或非正常結束，可能遺失資料" : instance.StoppedAtUtc.HasValue ? "已正常停止" : "已觀測")</td></tr>
+                            <tr><th scope="row">@instance.InstanceId</th><td>@instance.BootId</td><td><ClientLocalTime Value="instance.StartedAtUtc" /></td><td><ClientLocalTime Value="instance.LastFlushedAtUtc" /></td><td>@instance.ObservedMinutes / @instance.ExpectedMinutes</td><td>@instance.PendingBuckets</td><td>@instance.DroppedSamples</td><td>@(instance.UncleanShutdown ? T("失聯或非正常結束，可能遺失資料", "Disconnected or stopped unexpectedly. Some data may be missing.") : instance.StoppedAtUtc.HasValue ? T("已正常停止", "Stopped normally") : T("已觀測", "Observed"))</td></tr>
                         }
                     </tbody>
                 </table>
@@ -117,62 +117,64 @@
         </details>
     }
     <section class="cache-refresh-section" data-testid="rights-reconciliation">
-        <h3>有效權限快取對帳</h3>
+        <h3>@T("有效權限快取對帳", "Effective permissions cache reconciliation")</h3>
         @if (_metrics is { Supported: true } metrics &&
             metrics.Series.FirstOrDefault(x => x.Kind == CacheMetricKinds.EffectiveRightsReconciliation && x.TrafficClass == "application") is { } reconciliation)
         {
             <dl class="cache-summary-grid cache-reconciliation-grid">
                 <div class="cache-summary-card">
-                    <dt>權威查詢成功</dt>
+                    <dt>@T("權威查詢成功", "Successful authority reads")</dt>
                     <dd>@DashboardFormatting.Integer(reconciliation.Observations)</dd>
                 </div>
                 <div class="cache-summary-card">
-                    <dt>對帳查詢失敗</dt>
+                    <dt>@T("對帳查詢失敗", "Reconciliation read failures")</dt>
                     <dd>@DashboardFormatting.Integer(reconciliation.Errors)</dd>
                 </div>
                 <div class="cache-summary-card">
-                    <dt>空快取略過</dt>
+                    <dt>@T("空快取略過", "Skipped empty caches")</dt>
                     <dd>@DashboardFormatting.Integer(reconciliation.Bypasses)</dd>
                 </div>
             </dl>
-            <p class="cache-telemetry-note">以批次計數，包含所選期間已落盤的完整分鐘，覆蓋範圍限於已觀測副本。</p>
+            <p class="cache-telemetry-note">@T("以批次計數，包含所選期間已落盤的完整分鐘，覆蓋範圍限於已觀測副本。", "Counts batches from persisted full minutes in the selected period, across observed replicas.")</p>
         }
         else
         {
-            <p class="cache-telemetry-note">@(_loading ? "正在載入對帳統計…" : "對帳狀態未知，目前期間沒有可用樣本。")</p>
+            <p class="cache-telemetry-note">@(_loading ? T("正在載入對帳統計…", "Loading reconciliation metrics…") : T("對帳狀態未知，目前期間沒有可用樣本。", "Reconciliation status is unknown because no samples are available for this period."))</p>
         }
     </section>
     <div class="cache-graph-section cache-refresh-section">
-        <h3>圖譜刷新</h3>
+        <h3>@T("圖譜刷新", "Graph refresh")</h3>
         @if (_graphError is not null)
         {
             <div class="inline-error" role="status">@_graphError</div>
         }
         @if (_graph is null)
         {
-            <p class="cache-telemetry-note">@(_loading ? "正在載入刷新狀態…" : "刷新狀態未知：API 未提供或暫不可用。")</p>
+            <p class="cache-telemetry-note">@(_loading ? T("正在載入刷新狀態…", "Loading refresh status…") : T("刷新狀態未知：API 未提供或暫不可用。", "Graph refresh status is unavailable."))</p>
         }
         else
         {
             <div class="cache-graph-grid">
-                <div><span>最近刷新嘗試 Generation</span><strong>@_graph.Generation</strong><small>@(_graph.Stale ? "待更新或尚無快照" : "資料有效") · @_graph.Scope</small></div>
-                <div><span>刷新模式</span><strong>@_graph.Mode</strong><small>@(_graph.LeaseActive ? "刷新租約使用中" : "無執行中的租約")</small></div>
-                <div><span>待更新專案</span><strong>@_graph.DirtyProjectCount</strong><small>@(_graph.DirtyAgeSeconds.HasValue ? $"最久等待 {DashboardFormatting.Decimal(_graph.DirtyAgeSeconds.Value)} 秒" : "等待時間未知")</small></div>
-                <div><span>增量 / 完整刷新</span><strong>@_graph.IncrementalBuilds / @_graph.FullBuilds</strong><small>累積完成次數</small></div>
-                <div><span>略過 / 合併請求</span><strong>@_graph.Skipped / @_graph.Deduplicated</strong><small>無變更略過與併發合併</small></div>
-                <div><span>失敗</span><strong>@_graph.Failures</strong><small>@(string.IsNullOrWhiteSpace(_graph.LastError) ? "未記錄錯誤" : _graph.LastError)</small></div>
+                <div><span>@T("最近刷新嘗試 Generation", "Latest attempted refresh generation")</span><strong>@_graph.Generation</strong><small>@(_graph.Stale ? T("待更新或尚無快照", "Pending refresh or snapshot unavailable") : T("資料有效", "Current")) · @_graph.Scope</small></div>
+                <div><span>@T("刷新模式", "Refresh mode")</span><strong>@_graph.Mode</strong><small>@(_graph.LeaseActive ? T("刷新租約使用中", "Refresh lease active") : T("無執行中的租約", "No active lease"))</small></div>
+                <div><span>@T("待更新專案", "Projects pending refresh")</span><strong>@_graph.DirtyProjectCount</strong><small>@(_graph.DirtyAgeSeconds.HasValue ? T($"最久等待 {DashboardFormatting.Decimal(_graph.DirtyAgeSeconds.Value)} 秒", $"Longest wait: {DashboardFormatting.Decimal(_graph.DirtyAgeSeconds.Value)} s") : T("等待時間未知", "Wait time unknown"))</small></div>
+                <div><span>@T("增量 / 完整刷新", "Incremental / full refreshes")</span><strong>@_graph.IncrementalBuilds / @_graph.FullBuilds</strong><small>@T("累積完成次數", "Completed refreshes")</small></div>
+                <div><span>@T("略過 / 合併請求", "Skipped / combined requests")</span><strong>@_graph.Skipped / @_graph.Deduplicated</strong><small>@T("無變更略過與併發合併", "Skipped unchanged requests and combined concurrent requests")</small></div>
+                <div><span>@T("失敗", "Failures")</span><strong>@_graph.Failures</strong><small>@(string.IsNullOrWhiteSpace(_graph.LastError) ? T("未記錄錯誤", "No error recorded") : _graph.LastError)</small></div>
             </div>
             <div class="cache-window-status">
-                <span>最近成功 @if (_graph.LastSuccessAtUtc is { } successAt) { <ClientLocalTime Value="successAt" /> } else { <span>未知</span> }</span>
-                <span>最近完整刷新 @if (_graph.LastFullAtUtc is { } fullAt) { <ClientLocalTime Value="fullAt" /> } else { <span>未知</span> }</span>
-                <span>最近檢查 @if (_graph.LastCheckedAtUtc is { } checkedAt) { <ClientLocalTime Value="checkedAt" /> } else { <span>未知</span> }</span>
+                <span>@T("最近成功", "Last success") @if (_graph.LastSuccessAtUtc is { } successAt) { <ClientLocalTime Value="successAt" /> } else { <span>@T("未知", "Unknown")</span> }</span>
+                <span>@T("最近完整刷新", "Last full refresh") @if (_graph.LastFullAtUtc is { } fullAt) { <ClientLocalTime Value="fullAt" /> } else { <span>@T("未知", "Unknown")</span> }</span>
+                <span>@T("最近檢查", "Last check") @if (_graph.LastCheckedAtUtc is { } checkedAt) { <ClientLocalTime Value="checkedAt" /> } else { <span>@T("未知", "Unknown")</span> }</span>
             </div>
         }
     </div>
-    <p class="cache-telemetry-note">下方 Redis keyspace 與 PostgreSQL buffer 為各服務統計重設後的累積值，母體與此期間圖表不同，請勿直接比較命中率。</p>
+    <p class="cache-telemetry-note">@T("下方 Redis keyspace 與 PostgreSQL buffer 為各服務統計重設後的累積值，母體與此期間圖表不同，請勿直接比較命中率。", "Redis keyspace and PostgreSQL buffer counters below accumulate from each service's last statistics reset. Their hit rates cover different periods and populations from the chart above.")</p>
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter] public DateTimeOffset? RefreshAt { get; set; }
     private static readonly string[] Periods = ["24H", "3D", "7D", "14D", "30D"];
     private string _period = "24H";
@@ -189,9 +191,9 @@
     private static bool IsLatency(string kind) => kind is "query-compute" or "telemetry-write" or "server-request";
     private static string LatencyLabel(string kind) => kind switch
     {
-        "query-compute" => "查詢計算",
-        "telemetry-write" => "遙測寫入",
-        _ => "伺服器回應"
+        "query-compute" => T("查詢計算", "Query computation"),
+        "telemetry-write" => T("遙測寫入", "Telemetry writes"),
+        _ => T("伺服器回應", "Server responses")
     };
 
     protected override async Task OnParametersSetAsync()
@@ -233,7 +235,7 @@
                 if (metrics is not null && metrics.Period != period)
                 {
                     _metrics = null;
-                    _metricsError = "期間統計的回應期間不符，請稍後刷新。";
+                    _metricsError = T("期間統計的回應期間不符，請稍後刷新。", "The response did not match the selected period. Refresh and try again.");
                     return;
                 }
 
@@ -245,7 +247,7 @@
             {
                 if (generation != _generation) return;
                 _metrics = null;
-                _metricsError = "期間統計載入失敗，請稍後刷新；目前無法判斷命中率。";
+                _metricsError = T("期間統計載入失敗，請稍後刷新；目前無法判斷命中率。", "Could not load the period metrics. Refresh to check the hit rate.");
             }
         }
 
@@ -263,7 +265,7 @@
             {
                 if (generation != _generation) return;
                 _graph = null;
-                _graphError = "圖譜刷新狀態載入失敗；目前無法判斷資料新鮮度。";
+                _graphError = T("圖譜刷新狀態載入失敗；目前無法判斷資料新鮮度。", "Could not load graph refresh status. Data freshness is unknown.");
             }
         }
     }

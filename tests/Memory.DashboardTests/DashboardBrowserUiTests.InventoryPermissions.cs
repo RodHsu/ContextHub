@@ -16,7 +16,7 @@ public sealed partial class DashboardBrowserUiTests
         await using var context = await _fixture.CreateContextAsync(new("inventory-permission", width, height));
         var page = await context.NewPageAsync();
         await LoginAndOpenAsync(page, route + "?uiProfile=InventoryPermissions");
-        var scope = page.GetByRole(AriaRole.Combobox, new() { Name = "Project scope", Exact = true });
+        var scope = page.GetByRole(AriaRole.Combobox, new() { Name = "專案範圍", Exact = true });
         await scope.SelectOptionAsync("dashboard-test");
         await Expect(page.Locator(".domain-list-panel tbody tr")).ToHaveCountAsync(2);
         await Expect(page.Locator(".rights-list")).ToBeVisibleAsync();
@@ -38,7 +38,7 @@ public sealed partial class DashboardBrowserUiTests
         await using var context = await _fixture.CreateContextAsync(new("inventory-revocation", width, height));
         var page = await context.NewPageAsync();
         await LoginAndOpenAsync(page, route + "?uiProfile=InventoryPermissions");
-        var scope = page.GetByRole(AriaRole.Combobox, new() { Name = "Project scope", Exact = true });
+        var scope = page.GetByRole(AriaRole.Combobox, new() { Name = "專案範圍", Exact = true });
         await scope.SelectOptionAsync("dashboard-test-revoked");
         await Expect(page.Locator(".domain-list-panel tbody tr")).ToHaveCountAsync(2);
         await Expect(page.Locator(".rights-list")).ToBeVisibleAsync();
@@ -60,7 +60,7 @@ public sealed partial class DashboardBrowserUiTests
         await using var context = await _fixture.CreateContextAsync(new("inventory-server-error", width, height));
         var page = await context.NewPageAsync();
         await LoginAndOpenAsync(page, route + "?uiProfile=InventoryPermissions");
-        var scope = page.GetByRole(AriaRole.Combobox, new() { Name = "Project scope", Exact = true });
+        var scope = page.GetByRole(AriaRole.Combobox, new() { Name = "專案範圍", Exact = true });
         await scope.SelectOptionAsync("dashboard-test-transient");
         await Expect(page.Locator(".domain-list-panel tbody tr")).ToHaveCountAsync(2);
         await page.GetByRole(AriaRole.Button, new() { Name = "刷新", Exact = true }).ClickAsync();
@@ -89,8 +89,8 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(permission).ToContainTextAsync("選擇已授權的專案");
         await Expect(permission).ToContainTextAsync("聯絡管理者");
         await Expect(permission.GetByRole(AriaRole.Button)).ToHaveCountAsync(0);
-        await Expect(page.GetByRole(AriaRole.Combobox, new() { Name = "Project scope", Exact = true })).ToHaveValueAsync(projectId);
-        await Expect(page.GetByRole(AriaRole.Combobox, new() { Name = "Project scope", Exact = true })).ToBeEnabledAsync();
+        await Expect(page.GetByRole(AriaRole.Combobox, new() { Name = "專案範圍", Exact = true })).ToHaveValueAsync(projectId);
+        await Expect(page.GetByRole(AriaRole.Combobox, new() { Name = "專案範圍", Exact = true })).ToBeEnabledAsync();
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "刷新", Exact = true })).ToBeDisabledAsync();
         await Expect(page.Locator(".domain-list-panel, .domain-detail-panel, .rights-list, .high-risk-operation")).ToHaveCountAsync(0);
         await Expect(page.Locator(".dashboard-async-state-empty, .dashboard-async-state-degraded, .dashboard-async-state-error")).ToHaveCountAsync(0);

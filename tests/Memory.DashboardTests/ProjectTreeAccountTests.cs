@@ -429,7 +429,7 @@ public sealed class ProjectTreeAccountTests
 
         renderer.Elements().Where(element => Equals(element.Attribute("class"), "metric-value")).Select(element => element.Text.Trim())
             .Should().Equal("3", "2", "1", "0");
-        Rows().Select(element => element.Attribute("style")).Should().Equal("--tree-depth: 0", "--tree-depth: 1", "--tree-depth: 0");
+        renderer.Elements().Where(element => Equals(element.Attribute("class"), "project-tree-branch")).Select(element => element.Attribute("style")).Should().Equal("--tree-depth: 0", "--tree-depth: 1", "--tree-depth: 0");
         var visibleChild = Rows().Single(element => element.Text.Contains("Child project", StringComparison.Ordinal));
         visibleChild.Text.Should().Contain(catalogChild).And.NotContain(equivalentChild);
         renderer.Elements().Should().NotContain(element => element.Text.Contains(unavailable, StringComparison.Ordinal));

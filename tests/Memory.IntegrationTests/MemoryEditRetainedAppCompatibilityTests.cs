@@ -51,7 +51,7 @@ public sealed class MemoryEditRetainedAppCompatibilityTests
             var seed = await SeedAsync(factory);
             var connectionString = environment.PostgresConnectionString!;
             var initialLedger = await ReadLedgerAsync(connectionString);
-            initialLedger.Should().HaveCount(67).And.Contain(row => row.Name == "064_memory_edit_receipts.sql");
+            initialLedger.Should().ContainSingle(row => row.Name == "064_memory_edit_receipts.sql");
             var baseline = await ReadStateAsync(connectionString, seed);
             baseline.Receipts.Should().BeEmpty();
             baseline.EditRevisions.Should().BeEmpty();

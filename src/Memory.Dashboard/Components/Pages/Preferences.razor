@@ -1,46 +1,48 @@
 @page "/preferences"
 @inject IContextHubApiClient ApiClient
 
-<PageTitle>Context Hub | 使用者偏好</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="使用者偏好"
-              Subtitle="維護會跨 session 與專案沿用的明確偏好。"
+<PageViewport Title="@PageHeading"
+              Subtitle="@T("維護會跨 session 與專案沿用的明確偏好。", "Manage preferences that persist across sessions and projects.")"
+              Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body split-page-body preferences-page-body">
     <Actions>
+        <DashboardLanguageSwitcher />
         <div class="page-actions-status">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt"
                            IsRefreshing="_loading" />
         </div>
         <div class="page-actions-secondary">
-            <button class="ghost-button" @onclick="StartNewPreference" disabled="@_loading">建立新偏好</button>
+            <button class="ghost-button" @onclick="StartNewPreference" disabled="@_loading">@T("建立新偏好", "New preference")</button>
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="SaveAsync" disabled="@_loading">儲存偏好</button>
+            <button class="primary-button" @onclick="SaveAsync" disabled="@_loading">@T("儲存偏好", "Save preference")</button>
         </div>
     </Actions>
     <ChildContent>
 
     <div class="split-layout preferences-workspace-layout">
     <section class="panel panel-scroll preferences-editor-panel">
-        <div class="panel-title">偏好編輯</div>
+        <div class="panel-title">@T("偏好編輯", "Edit preference")</div>
         <div class="panel-scroll-body detail-scroll-shell">
             <div class="stack-item-meta preference-editor-meta">
                 @if (_selectedPreferenceId.HasValue)
                 {
-                    <span>目前編輯：@_key</span>
+                    <span>@T("目前編輯", "Editing") · @_key</span>
                 }
                 else
                 {
-                    <span>建立新的使用者偏好項目。</span>
+                    <span>@T("建立新的使用者偏好項目。", "Create a new preference.")</span>
                 }
             </div>
             <div class="form-grid">
                 <label>
-                    <span>鍵值 (Key)</span>
+                    <span>@T("鍵值 (Key)", "Key")</span>
                     <input @bind="_key" placeholder="preferred-language" />
                 </label>
                 <label>
-                    <span>類別 (Kind)</span>
+                    <span>@T("類別 (Kind)", "Category")</span>
                     <select @bind="_kind">
                         @foreach (var kind in Enum.GetValues<UserPreferenceKind>())
                         {
@@ -49,19 +51,19 @@
                     </select>
                 </label>
                 <label class="span-2">
-                    <span>標題 (Title)</span>
-                    <input @bind="_title" placeholder="偏好繁體中文" />
+                    <span>@T("標題 (Title)", "Title")</span>
+                    <input @bind="_title" placeholder="@T("偏好繁體中文", "Prefer Traditional Chinese")" />
                 </label>
                 <label class="span-2">
-                    <span>內容 (Content)</span>
+                    <span>@T("內容 (Content)", "Content")</span>
                     <textarea @bind="_content"></textarea>
                 </label>
                 <label class="span-2">
-                    <span>原因說明 (Rationale)</span>
+                    <span>@T("原因說明 (Rationale)", "Rationale")</span>
                     <textarea @bind="_rationale"></textarea>
                 </label>
                 <label class="span-2">
-                    <span>標籤 (Tags)</span>
+                    <span>@T("標籤 (Tags)", "Tags")</span>
                     <input @bind="_tags" placeholder="language, style" />
                 </label>
             </div>
@@ -69,8 +71,8 @@
     </section>
 
     <section class="panel detail-panel preferences-list-panel">
-        <div class="panel-title">已儲存偏好</div>
-        <div class="badge-strip preference-filter-strip" aria-label="偏好類別篩選">
+        <div class="panel-title">@T("已儲存偏好", "Saved preferences")</div>
+        <div class="badge-strip preference-filter-strip" aria-label="@T("偏好類別篩選", "Filter preferences by category")">
             @foreach (var kind in Enum.GetValues<UserPreferenceKind>())
             {
                 <button class="ghost-button preference-filter-button @(_filterKind == kind ? "is-active" : string.Empty)"
@@ -79,14 +81,14 @@
             }
             <button class="ghost-button preference-filter-button @(!_filterKind.HasValue ? "is-active" : string.Empty)"
                     aria-pressed="@(!_filterKind.HasValue)"
-                    @onclick="@(() => FilterAsync(null))">全部 (@DashboardFormatting.Integer(_allPreferences.Count))</button>
+                    @onclick="@(() => FilterAsync(null))">@T("全部", "All") (@DashboardFormatting.Integer(_allPreferences.Count))</button>
         </div>
 
-        <nav class="preferences-pagination" aria-label="偏好分頁">
-            <span title="本次查詢最多載入 50 筆；分頁僅涵蓋已載入資料">符合 @_preferences.Count 筆 · 第 @(_pageIndex + 1) / @PageCount 頁（載入上限 50 筆）</span>
+        <nav class="preferences-pagination" aria-label="@T("偏好分頁", "Preference pagination")">
+            <span title="@T("本次查詢最多載入 50 筆；分頁僅涵蓋已載入資料", "This query loads up to 50 results. Pagination covers the loaded results.")">@T($"符合 {_preferences.Count} 筆 · 第 {_pageIndex + 1} / {PageCount} 頁（載入上限 50 筆）", $"{_preferences.Count} matches · Page {_pageIndex + 1} of {PageCount} (up to 50 results loaded)")</span>
             <div>
-                <button type="button" class="ghost-button" aria-label="上一頁偏好" disabled="@(_pageIndex == 0)" @onclick="() => ChangePage(-1)">上一頁</button>
-                <button type="button" class="ghost-button" aria-label="下一頁偏好" disabled="@(_pageIndex + 1 >= PageCount)" @onclick="() => ChangePage(1)">下一頁</button>
+                <button type="button" class="ghost-button" aria-label="@T("上一頁偏好", "Previous preference page")" disabled="@(_pageIndex == 0)" @onclick="() => ChangePage(-1)">@T("上一頁", "Previous")</button>
+                <button type="button" class="ghost-button" aria-label="@T("下一頁偏好", "Next preference page")" disabled="@(_pageIndex + 1 >= PageCount)" @onclick="() => ChangePage(1)">@T("下一頁", "Next")</button>
             </div>
         </nav>
         <div class="stack-scroll-shell preferences-list-scroll-shell" data-scroll-viewport="true">
@@ -103,9 +105,9 @@
                                 <div class="stack-item-meta">@string.Join(", ", item.Tags.Select(DashboardText.PreferenceTag))</div>
                             </div>
                             <div class="stack-item-actions stack-item-actions-inline">
-                                <button class="ghost-button" @onclick="@(() => SelectPreference(item))" @onclick:stopPropagation="true">編輯</button>
+                                <button class="ghost-button" @onclick="@(() => SelectPreference(item))" @onclick:stopPropagation="true">@T("編輯", "Edit")</button>
                                 <button class="ghost-button" @onclick="@(() => ToggleArchiveAsync(item))" @onclick:stopPropagation="true">
-                                @(item.Status == MemoryStatus.Active ? "封存" : "還原")
+                                @(item.Status == MemoryStatus.Active ? T("封存", "Archive") : T("還原", "Restore"))
                                 </button>
                             </div>
                         </div>
@@ -124,6 +126,9 @@
 </PageViewport>
 
 @code {
+    private static string PageHeading => T("使用者偏好", "User preferences");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private string _key = string.Empty;
     private UserPreferenceKind _kind = UserPreferenceKind.CommunicationStyle;
     private string _title = string.Empty;
@@ -185,7 +190,7 @@
 
         _selectedPreferenceId = saved.Id;
         PopulateEditor(saved);
-        ShowMessage("偏好已儲存。");
+        ShowMessage(T("偏好已儲存。", "Preference saved."));
         await LoadAsync();
     }
 
@@ -208,7 +213,7 @@
     private void SelectPreference(UserPreferenceResult item)
     {
         PopulateEditor(item);
-        ShowMessage($"已載入偏好：{item.Key}");
+        ShowMessage(T($"已載入偏好：{item.Key}", $"Loaded preference {item.Key}."));
     }
 
     private void StartNewPreference()
@@ -227,7 +232,7 @@
         _confidence = 0.95m;
         if (setMessage)
         {
-            ShowMessage("已切換為建立新偏好。");
+            ShowMessage(T("已切換為建立新偏好。", "Ready to create a new preference."));
         }
         else
         {

@@ -18,6 +18,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private readonly IWebHostEnvironment _environment;
     private ProjectInformationResult? _projectInformation;
     private int _personalMfaStatusReads;
+    private int _memoryQueryFailureFixtureReads;
+    private int _memoryDetailFailureFixtureReads;
+    private int _performanceFailureFixtureReads;
     private DashboardExportAccount? _personalTotpFixtureAccount;
     private Guid? _personalTotpFixtureFactorId;
     private bool _personalTotpFixtureActive;
@@ -611,6 +614,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         ];
         if (!UseFileDeleteFixture()) return Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>(files);
 
+        if (UseFileTagFixture()) files[0] = files[0] with { Classification = FileClassification.Normal };
         files[1] = files[1] with { Lifecycle = FileVersionLifecycle.Ready, Classification = FileClassification.Normal };
         return Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>(files
             .Where(file => _deletedFixtureRequest is not { } deleted || deleted.FileId != file.FileId || deleted.Target?.ProjectId != projectId)
@@ -719,6 +723,31 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         CancellationToken cancellationToken)
         => GetManagedFileMetadataAsync(projectId, fileId, cancellationToken);
 
+    public async Task<ManagedFileCanonicalTagCandidatesResult?> GetManagedFileCanonicalTagCandidatesAsync(
+        string projectId, Guid fileId, string? search, int limit, int offset, DashboardExportAccount account,
+        CancellationToken cancellationToken)
+    {
+        if (!UseFileTagFixture() || projectId != DownloadFixtureProject || fileId != DownloadFixtureFileId)
+        {
+            return null;
+        }
+
+        ArgumentNullException.ThrowIfNull(account);
+        var source = await GetManagedFileMetadataAsync(projectId, fileId, cancellationToken);
+        if (source is not { Classification: FileClassification.Normal, Lifecycle: FileVersionLifecycle.Ready })
+        {
+            return null;
+        }
+
+        ManagedFileCanonicalTagCandidate candidate = new(
+            Guid.Parse("aaaaaaaa-3000-0000-0000-000000000001"),
+            "Release readiness · 跨部門資料審核 · International platform operations", 1);
+        IReadOnlyList<ManagedFileCanonicalTagCandidate> candidates =
+            offset == 0 && limit > 0 && (string.IsNullOrWhiteSpace(search) ||
+                candidate.Name.Contains(search, StringComparison.OrdinalIgnoreCase)) ? [candidate] : [];
+        return new(fileId, projectId, source.FileVersionId, source.ClassificationRevision, offset, false, candidates);
+    }
+
     private static ManagedFileMetadataPage FileNameFixturePage(IReadOnlyList<ManagedFileInventoryResult> files, int limit, int offset)
         => new(files.Skip(offset).Take(limit).ToArray(), limit, offset, (long)offset + limit < files.Count);
 
@@ -826,6 +855,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => _environment.IsEnvironment("Testing") &&
             QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
                 .TryGetValue("fileDeleteFixture", out var enabled) && enabled == "true";
+
+    private bool UseFileTagFixture()
+        => UseFileDeleteFixture() &&
+            QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+                .TryGetValue("fileTagFixture", out var enabled) && enabled == "true";
 
     private bool UseFileUsageFixture()
         => _environment.IsEnvironment("Testing") &&
@@ -1037,6 +1071,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("memoryReadRecoveryFixture") && request.Query == "synthetic search" &&
+            Interlocked.Increment(ref _memoryQueryFailureFixtureReads) == 1)
+            return Task.FromException<PagedResult<MemoryListItemResult>>(
+                new HttpRequestException("Synthetic list failure", null, HttpStatusCode.ServiceUnavailable));
+
         var memories = BuildMemories().AsEnumerable();
 
         if (!string.IsNullOrWhiteSpace(request.ProjectId))
@@ -1257,6 +1296,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("memoryReadRecoveryFixture") && Interlocked.Increment(ref _memoryDetailFailureFixtureReads) == 1)
+            return Task.FromException<MemoryDetailsResult?>(
+                new HttpRequestException("Synthetic detail failure", null, HttpStatusCode.ServiceUnavailable));
+
         var document = BuildMemories().FirstOrDefault(memory => memory.Id == id) ?? BuildMemories().FirstOrDefault();
         if (document is null)
         {
@@ -1999,6 +2042,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("performanceFailureFixture") && Interlocked.Increment(ref _performanceFailureFixtureReads) == 1)
+            return Task.FromException<PerformanceMeasureResult>(
+                new HttpRequestException("Synthetic measurement failure", null, HttpStatusCode.ServiceUnavailable));
+
         var multiplier = Profile == DashboardBrowserTestProfile.Dense ? 4 : 1;
         return Task.FromResult(new PerformanceMeasureResult(
             "Http",

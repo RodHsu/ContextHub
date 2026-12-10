@@ -40,6 +40,7 @@ public sealed class DashboardNavigationAuthorizationTests
 
     [Theory]
     [InlineData("/project-tree")]
+    [InlineData("/service-resources")]
     [InlineData("/settings")]
     [InlineData("/security")]
     [InlineData("/secrets")]

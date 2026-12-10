@@ -9,9 +9,12 @@ namespace Memory.DashboardTests;
 public sealed partial class DashboardBrowserUiTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Passkey_sign_in_submits_only_the_ceremony_and_rejects_external_navigation(bool externalDestination)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Passkey_sign_in_recovers_from_failure_and_submits_only_the_ceremony(
+        bool externalDestination, bool authenticatorUnavailable)
     {
         const string optionsPath = "/account/login/passkey/options";
         const string completePath = "/account/login/passkey/complete";
@@ -74,7 +77,10 @@ public sealed partial class DashboardBrowserUiTests
                 async () => {
                     const form = document.querySelector('form[action="/account/login"]');
                     if (!form.querySelector('[data-passkey-login]')) {
-                        form.insertAdjacentHTML('beforeend', `<div hidden data-passkey-login>
+                        form.insertAdjacentHTML('beforeend', `<div hidden data-passkey-login
+                            data-message-opening="正在開啟通行金鑰驗證。"
+                            data-message-completing="正在完成登入。"
+                            data-message-failed="無法使用通行金鑰登入。請重試或使用帳號密碼。">
                             <button type="button" data-passkey-login-button>使用通行金鑰登入</button>
                             <p role="status" data-passkey-login-status></p>
                         </div>`);
@@ -83,14 +89,37 @@ public sealed partial class DashboardBrowserUiTests
                 }
                 """);
 
-            await page.RouteAsync(new Uri(baseUri, optionsPath).ToString(), route => FulfillPasskeySignInJsonAsync(route, new
+            var optionsIssued = 0;
+            if (authenticatorUnavailable)
             {
-                ceremonyId,
-                expiresAt = DateTimeOffset.UtcNow.AddMinutes(1),
-                options = new { challenge, rpId = "localhost", allowCredentials = Array.Empty<object>(), userVerification = "required" }
-            }));
-            await page.RouteAsync(new Uri(baseUri, completePath).ToString(), route => FulfillPasskeySignInJsonAsync(route,
-                new { returnUrl = externalDestination ? externalUrl : $"/account/..{normalizedDestination}" }));
+                await page.EvaluateAsync("""
+                    () => {
+                        const credentials = navigator.credentials;
+                        const get = credentials.get.bind(credentials);
+                        credentials.get = request => {
+                            credentials.get = get;
+                            return Promise.reject(new DOMException('No eligible authenticator in this attempt.', 'NotAllowedError'));
+                        };
+                    }
+                    """);
+            }
+
+            await page.RouteAsync(new Uri(baseUri, optionsPath).ToString(), route =>
+            {
+                var firstAttempt = Interlocked.Increment(ref optionsIssued) == 1;
+                return FulfillPasskeySignInJsonAsync(route, new
+                {
+                    ceremonyId,
+                    expiresAt = DateTimeOffset.UtcNow.AddMinutes(firstAttempt && !authenticatorUnavailable ? -1 : 1),
+                    options = new { challenge, rpId = "localhost", allowCredentials = Array.Empty<object>(), userVerification = "required" }
+                });
+            });
+            var completions = 0;
+            await page.RouteAsync(new Uri(baseUri, completePath).ToString(), route =>
+            {
+                Interlocked.Increment(ref completions);
+                return FulfillPasskeySignInJsonAsync(route, new { returnUrl = externalDestination ? externalUrl : $"/account/..{normalizedDestination}" });
+            });
             await page.RouteAsync(new Uri(baseUri, normalizedDestination).ToString(), route => route.FulfillAsync(new()
             {
                 ContentType = "text/html",
@@ -103,9 +132,15 @@ public sealed partial class DashboardBrowserUiTests
                 return route.AbortAsync();
             });
 
+            var passkeyButton = form.GetByRole(AriaRole.Button, new() { Name = "使用通行金鑰登入", Exact = true });
+            await passkeyButton.ClickAsync();
+            await Expect(form.GetByRole(AriaRole.Status)).ToContainTextAsync("無法使用通行金鑰登入");
+            await Expect(passkeyButton).ToBeEnabledAsync();
+            await Expect(passwordSubmit).ToBeEnabledAsync();
+            Assert.Equal(0, Volatile.Read(ref completions));
+
             var optionsRequestTask = page.WaitForRequestAsync(request => new Uri(request.Url).AbsolutePath == optionsPath);
             var completeRequestTask = page.WaitForRequestAsync(request => new Uri(request.Url).AbsolutePath == completePath);
-            var passkeyButton = form.GetByRole(AriaRole.Button, new() { Name = "使用通行金鑰登入", Exact = true });
             await passkeyButton.ClickAsync();
 
             var optionsRequest = await optionsRequestTask;
@@ -150,6 +185,8 @@ public sealed partial class DashboardBrowserUiTests
             }
 
             Assert.False(attemptedExternalNavigation);
+            Assert.Equal(2, Volatile.Read(ref optionsIssued));
+            Assert.Equal(1, Volatile.Read(ref completions));
         }
         finally
         {

@@ -471,14 +471,31 @@ public sealed class RedisMaintenanceModeStore(
                 : fallback.Trim();
 }
 
-public sealed class MaintenanceRunQueryService(IDbContextFactory<MemoryDbContext> dbContextFactory) : IMaintenanceRunQueryService
+public sealed class MaintenanceRunQueryService(
+    IDbContextFactory<MemoryDbContext> dbContextFactory,
+    IRequestActorAccessor actorAccessor) : IMaintenanceRunQueryService
 {
     public async Task<IReadOnlyList<MaintenanceRunResult>> ListRunsAsync(int limit, CancellationToken cancellationToken)
     {
         var normalizedLimit = Math.Clamp(limit, 1, 500);
         await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-        var runs = await dbContext.MaintenanceRuns
-            .AsNoTracking()
+        var query = dbContext.MaintenanceRuns.AsNoTracking();
+        var actor = actorAccessor.Current;
+        if (actor.IsInteractiveUser)
+        {
+            if (actor.TenantId is { } tenantId)
+            {
+                var tenantPolicy = JsonSerializer.Serialize(new { tenantId });
+                query = query.Where(run => run.MaintenanceType != MaintenanceRunType.MemoryDataRetention ||
+                                           EF.Functions.JsonContains(run.PolicyJson, tenantPolicy));
+            }
+            else
+            {
+                query = query.Where(run => run.MaintenanceType != MaintenanceRunType.MemoryDataRetention);
+            }
+        }
+
+        var runs = await query
             .OrderByDescending(x => x.StartedAt)
             .ThenByDescending(x => x.Id)
             .Take(normalizedLimit)
@@ -3036,6 +3053,7 @@ public sealed class MemoryDataRetentionService(
             PolicyJson = JsonSerializer.Serialize(new
             {
                 mode,
+                tenantId = request.TenantId,
                 archivedItemsRetentionDays = policy.ArchivedItemsRetentionDays,
                 hitWindowDays = policy.HitWindowDays,
                 maxRecentHitCount = policy.MaxRecentHitCount,

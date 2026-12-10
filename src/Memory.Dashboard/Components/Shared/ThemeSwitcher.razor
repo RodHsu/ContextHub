@@ -1,12 +1,12 @@
 @inject IJSRuntime JsRuntime
 
 <label class="theme-switcher">
-    <span class="theme-switcher-toggle-label">主題</span>
-    <select class="theme-switcher-toggle" aria-label="主題" @bind="_preference" @bind:after="SetThemeAsync">
-        <option value="light">淺色</option>
-        <option value="dark">深色</option>
-        <option value="black">純黑</option>
-        <option value="system">跟隨系統</option>
+    <span class="theme-switcher-toggle-label">@DashboardLanguage.Text("主題", "Theme")</span>
+    <select class="theme-switcher-toggle" aria-label="@DashboardLanguage.Text("主題", "Theme")" @bind="_preference" @bind:after="SetThemeAsync">
+        <option value="light">@DashboardLanguage.Text("淺色", "Light")</option>
+        <option value="dark">@DashboardLanguage.Text("深色", "Dark")</option>
+        <option value="black">@DashboardLanguage.Text("純黑", "Black")</option>
+        <option value="system">@DashboardLanguage.Text("跟隨系統", "System")</option>
     </select>
 </label>
 

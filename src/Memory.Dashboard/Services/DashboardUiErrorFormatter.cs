@@ -26,34 +26,36 @@ internal static class DashboardUiErrorFormatter
         }
 
         var ageSeconds = Math.Max(1, (int)Math.Floor(age.TotalSeconds));
-        return $"{subject}資料延遲 {ageSeconds} 秒，畫面顯示的是最後一份可用資料。";
+        return DashboardLanguage.Text(
+            $"{subject}資料延遲 {ageSeconds} 秒，畫面顯示的是最後一份可用資料。",
+            $"{subject} data is {ageSeconds} seconds old. Showing the last available data.");
     }
 
     public static string BuildLoadError(string subject, Exception exception, bool hasCachedData)
     {
         var prefix = hasCachedData
-            ? $"{subject} 刷新失敗，保留最後一份可用資料。"
-            : $"{subject} 載入失敗。";
+            ? DashboardLanguage.Text($"{subject} 刷新失敗，保留最後一份可用資料。", $"{subject} could not be refreshed. Showing the last available data.")
+            : DashboardLanguage.Text($"{subject} 載入失敗。", $"{subject} could not be loaded.");
 
         return $"{prefix} {Describe(exception)}";
     }
 
     public static string BuildActionError(string action, Exception exception)
-        => $"{action}失敗：{Describe(exception)}";
+        => DashboardLanguage.Text($"{action}失敗：{Describe(exception)}", $"{action} failed. {Describe(exception)}");
 
     private static string Describe(Exception exception)
         => exception switch
         {
             HttpRequestException httpException when httpException.StatusCode is HttpStatusCode statusCode
-                => $"API 回應 {(int)statusCode} {statusCode}。",
+                => DashboardLanguage.Text($"API 回應 {(int)statusCode} {statusCode}。", $"The API returned {(int)statusCode} {statusCode}."),
             HttpRequestException
-                => "無法連線到 dashboard API。",
+                => DashboardLanguage.Text("無法連線到 dashboard API。", "Could not connect to the Dashboard API."),
             TaskCanceledException
-                => "要求逾時。",
+                => DashboardLanguage.Text("要求逾時。", "The request timed out."),
             InvalidOperationException invalidOperation when invalidOperation.Message.Contains("empty payload", StringComparison.OrdinalIgnoreCase)
-                => "API 回傳空白內容。",
+                => DashboardLanguage.Text("API 回傳空白內容。", "The API returned an empty response."),
             _ => string.IsNullOrWhiteSpace(exception.Message)
-                ? "發生未預期錯誤。"
-                : exception.Message.Trim().TrimEnd('.').TrimEnd('。') + "。"
+                ? DashboardLanguage.Text("發生未預期錯誤。", "An unexpected error occurred.")
+                : exception.Message.Trim().TrimEnd('.', '。') + DashboardLanguage.Text("。", ".")
         };
 }

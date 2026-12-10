@@ -5,10 +5,11 @@
 @inject AuthenticationStateProvider Authentication
 @inject IJSRuntime JsRuntime
 
-<PageTitle>Context Hub | 記憶資料</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="記憶資料"
-              Subtitle="查詢記憶條目，展開版本紀錄、內容片段與向量。"
+<PageViewport Title="@PageHeading"
+              Language="@DashboardLanguage.Current"
+              Subtitle="@T("查詢記憶條目，展開版本紀錄、內容片段與向量。", "Search memories and view revision history, content chunks, and vectors.")"
               BodyClass="page-viewport-body memories-page-body">
     <Actions>
         <div class="page-actions-status">
@@ -17,28 +18,28 @@
         </div>
         @if (_deepLinkMode)
         {
-            <a class="ghost-button button-link" href="/memories">回到記憶清單</a>
+            <a class="ghost-button button-link" href="/memories">@T("回到記憶清單", "Back to memories")</a>
         }
         else
         {
         <div class="page-actions-secondary">
-            <InfoPopover Label="顯示查詢模式說明" Title="查詢模式">
-                <p><code>目前專案</code> 只查目前 <code>ProjectId</code>。</p>
-                <p><code>目前 + 參考專案</code> 會一併帶入參考專案清單。</p>
-                <p><code>共用綜合層</code> 直接查詢唯讀的 shared summary layer。</p>
+            <InfoPopover Label="@T("顯示查詢模式說明", "Show query mode help")" Title="@T("查詢模式", "Query mode")">
+                <p><code>@T("目前專案", "Current project")</code> @T("只查目前", "Searches the current") <code>ProjectId</code>@T("。", ".")</p>
+                <p><code>@T("目前 + 參考專案", "Current and referenced projects")</code> @T("會一併帶入參考專案清單。", "Includes the referenced project list.")</p>
+                <p><code>@T("共用綜合層", "Shared summary layer")</code> @T("直接查詢唯讀的 shared summary layer。", "Searches the read-only shared summaries.")</p>
             </InfoPopover>
-            <button class="ghost-button" @onclick="RefreshSharedSummaryAsync" disabled="@_loading">重建共用綜合層</button>
+            <button class="ghost-button" @onclick="RefreshSharedSummaryAsync" disabled="@_loading">@T("重建共用綜合層", "Rebuild shared summaries")</button>
             @if (_queryMode == MemoryQueryMode.SummaryOnly)
             {
-                <button class="ghost-button" @onclick="LoadCurrentProjectAsync" disabled="@_loading">回到目前專案</button>
+                <button class="ghost-button" @onclick="LoadCurrentProjectAsync" disabled="@_loading">@T("回到目前專案", "Return to current project")</button>
             }
             else
             {
-                <button class="ghost-button" @onclick="LoadSharedSummaryAsync" disabled="@_loading">查看共用綜合層</button>
+                <button class="ghost-button" @onclick="LoadSharedSummaryAsync" disabled="@_loading">@T("查看共用綜合層", "View shared summaries")</button>
             }
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">查詢</button>
+            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("查詢", "Search")</button>
         </div>
         }
     </Actions>
@@ -49,23 +50,23 @@
     <section class="panel filter-panel filter-panel-stacked memories-filter-panel">
         <div class="filter-panel-heading">
             <div>
-                <div class="panel-title">查詢條件</div>
-                <div class="panel-heading-meta panel-heading-meta-left">先用關鍵字與專案縮小清單，再展開進階條件處理來源、狀態與 shared summary layer。</div>
+                <div class="panel-title">@T("查詢條件", "Search filters")</div>
+                <div class="panel-heading-meta panel-heading-meta-left">@T("先用關鍵字與專案縮小清單，再展開進階條件處理來源、狀態與 shared summary layer。", "Search by keyword and project, or expand the advanced filters for sources, status, and shared summaries.")</div>
             </div>
         </div>
         <div class="filter-grid filter-quick-grid memories-filter-grid">
             <label class="dashboard-scope-field">
-                <span>關鍵字</span>
-                <input @bind="_query" placeholder="搜尋標題 / 摘要 / 來源參照" />
+                <span>@T("關鍵字", "Keyword")</span>
+                <input @bind="_query" placeholder="@T("搜尋標題 / 摘要 / 來源參照", "Search by title, summary, or source reference")" />
             </label>
             <div class="project-suggestion-field">
-                <label class="dashboard-scope-field" for="memory-project-query">目前專案</label>
+                <label class="dashboard-scope-field" for="memory-project-query">@T("目前專案", "Current project")</label>
                 <input id="memory-project-query" @bind="_projectIdInput"
                        @bind:event="oninput"
                        @bind:after="HandleProjectIdInputAsync"
                        @onfocus="ShowProjectSuggestionsAsync"
                        autocomplete="off"
-                       placeholder="目前專案 (Project Id，可模糊搜尋)" />
+                       placeholder="@T("目前專案 (Project Id，可模糊搜尋)", "Search by current project ID")" />
                 @if (_projectSuggestions.Count > 0)
                 {
                     <div class="project-suggestion-list">
@@ -75,24 +76,24 @@
                                     class="project-suggestion-item"
                                     @onclick="@(() => SelectProjectSuggestionAsync(suggestion.ProjectId))">
                                 <span>@suggestion.ProjectId</span>
-                                <small>@DashboardFormatting.Integer(suggestion.ItemCount) 筆</small>
+                                <small>@T($"{DashboardFormatting.Integer(suggestion.ItemCount)} 筆", $"{DashboardFormatting.Integer(suggestion.ItemCount)} entries")</small>
                             </button>
                         }
                     </div>
                 }
             </div>
             <label class="dashboard-scope-field">
-                <span>查詢模式</span>
+                <span>@T("查詢模式", "Query mode")</span>
                 <select @bind="_queryMode" @bind:after="InvalidateSelection">
-                    <option value="@MemoryQueryMode.CurrentOnly">目前專案</option>
-                    <option value="@MemoryQueryMode.CurrentPlusReferencedProjects">目前 + 參考專案</option>
-                    <option value="@MemoryQueryMode.SummaryOnly">共用綜合層</option>
+                    <option value="@MemoryQueryMode.CurrentOnly">@T("目前專案", "Current project")</option>
+                    <option value="@MemoryQueryMode.CurrentPlusReferencedProjects">@T("目前 + 參考專案", "Current and referenced projects")</option>
+                    <option value="@MemoryQueryMode.SummaryOnly">@T("共用綜合層", "Shared summary layer")</option>
                 </select>
             </label>
             <label class="dashboard-scope-field">
-                <span>記憶範圍</span>
+                <span>@T("記憶範圍", "Memory scope")</span>
                 <select @bind="_scope" @bind:after="InvalidateSelection">
-                    <option value="">全部範圍</option>
+                    <option value="">@T("全部範圍", "All scopes")</option>
                     @foreach (var scope in Enum.GetValues<MemoryScope>())
                     {
                         <option value="@scope">@DashboardText.Label(scope)</option>
@@ -100,9 +101,9 @@
                 </select>
             </label>
             <label class="dashboard-scope-field">
-                <span>記憶類型</span>
+                <span>@T("記憶類型", "Memory type")</span>
                 <select @bind="_memoryType">
-                    <option value="">全部類型</option>
+                    <option value="">@T("全部類型", "All types")</option>
                     @foreach (var type in Enum.GetValues<MemoryType>())
                     {
                         <option value="@type">@DashboardText.Label(type)</option>
@@ -112,18 +113,18 @@
         </div>
         <details class="filter-advanced">
             <summary>
-                <span>進階篩選</span>
-                <small>參考專案、狀態、來源與標籤</small>
+                <span>@T("進階篩選", "Advanced filters")</span>
+                <small>@T("參考專案、狀態、來源與標籤", "Referenced projects, status, source, and tags")</small>
             </summary>
             <div class="filter-grid advanced-filter-grid memories-advanced-filter-grid">
                 <label class="dashboard-scope-field">
-                    <span>參考專案</span>
-                    <input @bind="_includedProjectIds" @bind:after="InvalidateSelection" placeholder="參考專案，以逗號分隔" />
+                    <span>@T("參考專案", "Referenced projects")</span>
+                    <input @bind="_includedProjectIds" @bind:after="InvalidateSelection" placeholder="@T("參考專案，以逗號分隔", "Referenced projects, separated by commas")" />
                 </label>
                 <label class="dashboard-scope-field">
-                    <span>記憶狀態</span>
+                    <span>@T("記憶狀態", "Memory status")</span>
                     <select @bind="_status">
-                        <option value="">全部狀態</option>
+                        <option value="">@T("全部狀態", "All statuses")</option>
                         @foreach (var status in Enum.GetValues<MemoryStatus>())
                         {
                             <option value="@status">@DashboardText.Label(status)</option>
@@ -131,23 +132,30 @@
                     </select>
                 </label>
                 <label class="dashboard-scope-field">
-                    <span>來源類型</span>
-                    <input @bind="_sourceType" placeholder="來源類型 (Source Type)" />
+                    <span>@T("來源類型", "Source type")</span>
+                    <input @bind="_sourceType" placeholder="@T("來源類型 (Source Type)", "Source type")" />
                 </label>
                 <label class="dashboard-scope-field">
-                    <span>標籤</span>
-                    <input @bind="_tag" placeholder="標籤 (Tag)" />
+                    <span>@T("標籤", "Tags")</span>
+                    <input @bind="_tag" placeholder="@T("標籤 (Tag)", "Tag")" />
                 </label>
                 <label class="toggle-field">
                     <input type="checkbox" @bind="_useSummaryLayer" @bind:after="InvalidateSelection" />
-                    <span>一併讀取綜合層</span>
+                    <span>@T("一併讀取綜合層", "Include shared summaries")</span>
                 </label>
             </div>
         </details>
     </section>
     }
 
-    @if (!_deepLinkMode && _page is null)
+    @if (!_deepLinkMode && _listError)
+    {
+        <DashboardAsyncState State="error" Title="@T("無法載入記憶清單", "Could not load memories")"
+                             Message="@T("請確認連線或存取權限後重試。", "Check your connection or access, then retry.")">
+            <Action><button type="button" class="ghost-button" @onclick="LoadAsync" disabled="@_loading">@T("重試", "Retry")</button></Action>
+        </DashboardAsyncState>
+    }
+    else if (!_deepLinkMode && _page is null)
     {
         <div class="split-layout">
         <section class="panel skeleton-panel">
@@ -177,12 +185,12 @@
         @if (!_deepLinkMode && _page is { } page)
         {
         <section class="panel memories-list-panel">
-            <div class="panel-title">記憶條目 (@DashboardFormatting.Integer(page.TotalCount))</div>
+            <div class="panel-title">@T("記憶條目", "Memory entries") (@DashboardFormatting.Integer(page.TotalCount))</div>
             @if (page.TotalCount == 0 && _checkpointStaging.Count > 0)
             {
                 <div class="empty-inline">
-                    <div class="empty-inline-title">正式 memory 查不到，但有 checkpoint staging</div>
-                    <div class="empty-inline-copy">這些資料仍在 conversation checkpoint / insight pipeline，尚未確認正式入庫。</div>
+                    <div class="empty-inline-title">@T("正式 memory 查不到，但有 checkpoint staging", "Matching conversation checkpoints")</div>
+                    <div class="empty-inline-copy">@T("這些資料仍在 conversation checkpoint / insight pipeline，尚未確認正式入庫。", "These records are still in the checkpoint and insight pipeline, awaiting confirmation in memory storage.")</div>
                 </div>
                 <div class="stack-list">
                     @foreach (var checkpoint in _checkpointStaging)
@@ -207,7 +215,7 @@
                 </div>
             }
             <div class="table-scroll-shell table-scroll-shell-tall memories-table-scroll-shell"
-                 data-scroll-viewport="true">
+                 data-scroll-viewport="true" role="region" tabindex="0" aria-label="@T("記憶條目", "Memory entries")">
                 <table class="data-table data-table-clickable memories-table">
                     <colgroup>
                         <col class="memories-table-col-title" />
@@ -218,11 +226,11 @@
                     </colgroup>
                     <thead>
                         <tr>
-                            <th class="memories-table-head">記憶內容</th>
-                            <th class="memories-table-head">專案與範圍</th>
-                            <th class="memories-table-head">類型與狀態</th>
-                            <th class="memories-table-head">來源與標籤</th>
-                            <th class="memories-table-head">更新時間</th>
+                            <th class="memories-table-head">@T("記憶內容", "Memory content")</th>
+                            <th class="memories-table-head">@T("專案與範圍", "Project and scope")</th>
+                            <th class="memories-table-head">@T("類型與狀態", "Type and status")</th>
+                            <th class="memories-table-head">@T("來源與標籤", "Source and tags")</th>
+                            <th class="memories-table-head">@T("更新時間", "Updated")</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -242,7 +250,7 @@
                                     <div class="table-subtitle">@DashboardText.Label(item.Scope)</div>
                                     @if (item.IsReadOnly)
                                     {
-                                        <div class="table-subtitle">綜合摘要 / 唯讀</div>
+                                        <div class="table-subtitle">@T("綜合摘要 / 唯讀", "Shared summary / read-only")</div>
                                     }
                                 </td>
                                 <td>
@@ -263,7 +271,7 @@
         }
 
         <section class="panel detail-panel memories-detail-panel">
-            <div class="panel-title">@(_deepLinkMode ? _selected?.Document.Title ?? "記憶資料細節" : "細節")</div>
+            <div class="panel-title">@(_deepLinkMode ? _selected?.Document.Title ?? T("記憶資料細節", "Memory details") : T("細節", "Details"))</div>
             <div class="panel-scroll-body detail-scroll-shell memory-detail-shell">
                 <MemoryEditorPanel Document="@(_loadedScope && _queryMode != MemoryQueryMode.SummaryOnly ? _selected?.Document : null)"
                                    Committed="RefreshEditedMemoryAsync" />
@@ -271,38 +279,42 @@
                 {
                     @if (_deepLinkMode)
                     {
-                        <div class="empty-inline" role="status">@(_loading ? "正在讀取記憶資料。" : "無法開啟指定的記憶資料。")</div>
+                        <div class="empty-inline" role="status">@(_loading ? T("正在讀取記憶資料。", "Reading the memory.") : T("無法開啟指定的記憶資料。", "Could not open the requested memory."))</div>
+                    }
+                    else if (_selectionError)
+                    {
+                        <div class="inline-error" role="alert">@T("無法讀取記憶內容。請重新選取後再試。", "Could not load the memory. Select it again to retry.")</div>
                     }
                     else
                     {
-                        <div class="empty-inline">點選左側記憶條目後顯示版本紀錄、內容片段與向量。</div>
+                        <div class="empty-inline">@T("點選左側記憶條目後顯示版本紀錄、內容片段與向量。", "Select a memory to view its revisions, chunks, and vectors.")</div>
                     }
                 }
                 else
                 {
                     <div class="memory-detail-body">
                         <dl class="definition-grid memory-detail-definition-grid">
-                            <div><dt>外部鍵值 (External Key)</dt><dd>@_selected.Document.ExternalKey</dd></div>
-                            <div><dt>專案 (Project)</dt><dd>@_selected.Document.ProjectId</dd></div>
-                            <div><dt>來源 (Source)</dt><dd>@_selected.Document.SourceType / @_selected.Document.SourceRef</dd></div>
-                            <div><dt>重要性 (Importance)</dt><dd>@_selected.Document.Importance</dd></div>
-                            <div><dt>可信度 (Confidence)</dt><dd>@_selected.Document.Confidence</dd></div>
-                            <div><dt>版本 (Version)</dt><dd>@_selected.Document.Version</dd></div>
-                            <div><dt>狀態 (Status)</dt><dd>@DashboardText.Label(_selected.Document.Status)</dd></div>
-                            <div><dt>建立時間 (Created)</dt><dd><ClientLocalTime Value="_selected.Document.CreatedAt" /></dd></div>
-                            <div><dt>更新時間 (Updated)</dt><dd><ClientLocalTime Value="_selected.Document.UpdatedAt" /></dd></div>
+                            <div><dt>@T("外部鍵值 (External Key)", "External key")</dt><dd>@_selected.Document.ExternalKey</dd></div>
+                            <div><dt>@T("專案 (Project)", "Project")</dt><dd>@_selected.Document.ProjectId</dd></div>
+                            <div><dt>@T("來源 (Source)", "Source")</dt><dd>@_selected.Document.SourceType / @_selected.Document.SourceRef</dd></div>
+                            <div><dt>@T("重要性 (Importance)", "Importance")</dt><dd>@_selected.Document.Importance</dd></div>
+                            <div><dt>@T("可信度 (Confidence)", "Confidence")</dt><dd>@_selected.Document.Confidence</dd></div>
+                            <div><dt>@T("版本 (Version)", "Version")</dt><dd>@_selected.Document.Version</dd></div>
+                            <div><dt>@T("狀態 (Status)", "Status")</dt><dd>@DashboardText.Label(_selected.Document.Status)</dd></div>
+                            <div><dt>@T("建立時間 (Created)", "Created")</dt><dd><ClientLocalTime Value="_selected.Document.CreatedAt" /></dd></div>
+                            <div><dt>@T("更新時間 (Updated)", "Updated")</dt><dd><ClientLocalTime Value="_selected.Document.UpdatedAt" /></dd></div>
                         </dl>
 
                         @if (_selected.SourceContext is not null)
                         {
                             <section class="memory-detail-section">
-                                <div class="subpanel-title">來源脈絡</div>
+                                <div class="subpanel-title">@T("來源脈絡", "Source context")</div>
                                 <dl class="definition-grid">
-                                    <div><dt>連接器</dt><dd>@(_selected.SourceContext.ConnectorName ?? "n/a")</dd></div>
-                                    <div><dt>連接器 ID</dt><dd>@(_selected.SourceContext.SourceConnectionId?.ToString() ?? "n/a")</dd></div>
-                                    <div><dt>來源版本</dt><dd>@(_selected.SourceContext.SourceVersion ?? "n/a")</dd></div>
+                                    <div><dt>@T("連接器", "Connector")</dt><dd>@(_selected.SourceContext.ConnectorName ?? "n/a")</dd></div>
+                                    <div><dt>@T("連接器 ID", "Connector ID")</dt><dd>@(_selected.SourceContext.SourceConnectionId?.ToString() ?? "n/a")</dd></div>
+                                    <div><dt>@T("來源版本", "Source revision")</dt><dd>@(_selected.SourceContext.SourceVersion ?? "n/a")</dd></div>
                                     <div>
-                                        <dt>最近同步</dt>
+                                        <dt>@T("最近同步", "Last sync")</dt>
                                         <dd>
                                             @if (_selected.SourceContext.LastSuccessfulSyncAt.HasValue)
                                             {
@@ -322,16 +334,16 @@
                             </section>
                         }
 
-                        <section class="detail-reader memory-detail-content-reader" aria-label="記憶內容閱讀區">
+                        <section class="detail-reader memory-detail-content-reader" aria-label="@T("記憶內容閱讀區", "Memory content reader")">
                             <div class="detail-reader-header">
                                 <div>
-                                    <div class="detail-reader-title">內容</div>
-                                    <div class="detail-reader-meta">Markdown / 來源文字</div>
+                                    <div class="detail-reader-title">@T("內容", "Content")</div>
+                                    <div class="detail-reader-meta">@T("Markdown / 來源文字", "Markdown / source text")</div>
                                 </div>
                                 <button class="ghost-button detail-reader-copy-button"
                                         type="button"
-                                        @onclick="@(() => CopyTextAsync(_selected.Document.Content, "已複製 memory 內容。"))">
-                                    複製內容
+                                        @onclick="@(() => CopyTextAsync(_selected.Document.Content, T("已複製 memory 內容。", "Memory content copied.")))">
+                                    @T("複製內容", "Copy content")
                                 </button>
                             </div>
                             <pre class="detail-reader-body memory-detail-content-block">@_selected.Document.Content</pre>
@@ -347,8 +359,8 @@
                         <section class="memory-detail-section">
                             <div class="section-heading-row">
                                 <div>
-                                    <div class="subpanel-title">內容片段</div>
-                                    <div class="section-heading-meta">@DashboardFormatting.Integer(_selected.Chunks.Count) 個內容片段</div>
+                                    <div class="subpanel-title">@T("內容片段", "Content chunks")</div>
+                                    <div class="section-heading-meta">@T($"{DashboardFormatting.Integer(_selected.Chunks.Count)} 個內容片段", $"Chunks: {DashboardFormatting.Integer(_selected.Chunks.Count)}")</div>
                                 </div>
                             </div>
                             <div class="stack-list memory-chunk-list memory-detail-list-scroll-shell memory-chunk-scroll-shell"
@@ -359,12 +371,12 @@
                                         <div class="chunk-reader-header">
                                             <div>
                                                 <div class="chunk-reader-title">@DashboardText.Label(chunk.ChunkKind) / #@chunk.ChunkIndex</div>
-                                                <div class="chunk-reader-meta">@DashboardFormatting.Integer(chunk.Vectors.Count) 筆向量</div>
+                                                <div class="chunk-reader-meta">@T($"{DashboardFormatting.Integer(chunk.Vectors.Count)} 筆向量", $"Vectors: {DashboardFormatting.Integer(chunk.Vectors.Count)}")</div>
                                             </div>
                                             <button class="ghost-button detail-reader-copy-button"
                                                     type="button"
-                                                    @onclick="@(() => CopyTextAsync(chunk.ChunkText, $"已複製內容片段 #{chunk.ChunkIndex}。"))">
-                                                複製
+                                                    @onclick="@(() => CopyTextAsync(chunk.ChunkText, T($"已複製內容片段 #{chunk.ChunkIndex}。", $"Copied content chunk #{chunk.ChunkIndex}.")))">
+                                                @T("複製", "Copy")
                                             </button>
                                         </div>
                                         <pre class="chunk-reader-body">@chunk.ChunkText</pre>
@@ -376,7 +388,7 @@
                         @if (_selected.Findings?.Count > 0)
                         {
                             <section class="memory-detail-section">
-                                <div class="subpanel-title">治理發現</div>
+                                <div class="subpanel-title">@T("治理發現", "Governance findings")</div>
                                 <div class="stack-list">
                                     @foreach (var finding in _selected.Findings)
                                     {
@@ -393,7 +405,7 @@
                         @if (_selected.Links?.Count > 0)
                         {
                             <section class="memory-detail-section">
-                                <div class="subpanel-title">關聯連結</div>
+                                <div class="subpanel-title">@T("關聯連結", "Related links")</div>
                                 <div class="stack-list">
                                     @foreach (var link in _selected.Links)
                                     {
@@ -421,6 +433,9 @@
 </PageViewport>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    private static string PageHeading => T("記憶資料", "Memories");
     [Parameter, SupplyParameterFromQuery(Name = "projectId")] public string? LinkProjectId { get; set; }
     [Parameter, SupplyParameterFromQuery(Name = "memoryId")] public string? LinkMemoryId { get; set; }
 
@@ -446,6 +461,8 @@
     private (string? ProjectId, string? MemoryId)? _appliedLink;
     private IReadOnlyList<ConversationCheckpointSearchResult> _checkpointStaging = [];
     private bool _loading;
+    private bool _listError;
+    private bool _selectionError;
     private DateTimeOffset? _lastUpdatedAt;
     private string? _message;
     private long _messageSequence;
@@ -478,6 +495,7 @@
         _deepLinkMode = link.ProjectId is not null || link.MemoryId is not null;
         InvalidateSelection();
         _page = null;
+        _listError = false;
         _loading = false;
         _lastUpdatedAt = null;
         ClearMessage();
@@ -562,6 +580,8 @@
         var scope = _scopeGeneration;
         _loadedScope = false;
         _selected = null;
+        _selectionError = false;
+        _listError = false;
         _loading = true;
         await InvokeAsync(StateHasChanged);
         try
@@ -599,6 +619,15 @@
             _checkpointStaging = checkpoints;
             _lastUpdatedAt = DateTimeOffset.UtcNow;
         }
+        catch (Exception error) when (IsMemoryRequestFailure(error))
+        {
+            if (scope == _scopeGeneration)
+            {
+                _page = null;
+                _checkpointStaging = [];
+                _listError = true;
+            }
+        }
         finally
         {
             if (!_deepLinkMode) _loading = false;
@@ -611,12 +640,20 @@
 
         var request = ++_selectionRequest;
         _selected = null;
+        _selectionError = false;
         var project = _page?.Items.FirstOrDefault(item => item.Id == id)?.ProjectId;
-        var details = await ApiClient.GetMemoryDetailsAsync(id, CancellationToken.None);
-        if (request == _selectionRequest && details?.Document.Id == id &&
-            project is not null && ProjectContext.Matches(project, details.Document.ProjectId))
+        try
         {
-            _selected = details;
+            var details = await ApiClient.GetMemoryDetailsAsync(id, CancellationToken.None);
+            if (request == _selectionRequest && details?.Document.Id == id &&
+                project is not null && ProjectContext.Matches(project, details.Document.ProjectId))
+            {
+                _selected = details;
+            }
+        }
+        catch (Exception error) when (IsMemoryRequestFailure(error))
+        {
+            if (request == _selectionRequest) _selectionError = true;
         }
     }
 
@@ -626,6 +663,7 @@
         _selectionRequest++;
         _loadedScope = false;
         _selected = null;
+        _selectionError = false;
     }
 
     private async Task RefreshEditedMemoryAsync((MemoryEditReceipt Receipt, string SubjectKey, DashboardExportAccount? Account) edit)
@@ -680,7 +718,7 @@
                     5),
                 CancellationToken.None);
         }
-        catch (InvalidOperationException)
+        catch (Exception error) when (IsMemoryRequestFailure(error))
         {
             return [];
         }
@@ -726,9 +764,14 @@
                 CancellationToken.None);
 
             ShowMessage(projectId is null
-                ? $"已排入全部共用綜合層重建工作：{result.JobId}"
-                : $"已排入共用綜合層重建工作：{result.JobId}");
+                ? T($"已排入全部共用綜合層重建工作：{result.JobId}", $"Queued a rebuild of all shared summaries. Job ID {result.JobId}.")
+                : T($"已排入共用綜合層重建工作：{result.JobId}", $"Queued a shared summary rebuild. Job ID {result.JobId}."));
             _lastUpdatedAt = DateTimeOffset.UtcNow;
+        }
+        catch (Exception error) when (IsMemoryRequestFailure(error))
+        {
+            if (!_deepLinkMode)
+                ShowMessage(T("無法確認共用綜合層重建是否已排入。請查看背景工作。", "Could not confirm the shared summary rebuild. Check background jobs."));
         }
         finally
         {
@@ -759,7 +802,7 @@
         }
         catch (JSException)
         {
-            ShowMessage("複製失敗，請改用手動複製內容。");
+            ShowMessage(T("複製失敗，請改用手動複製內容。", "Copy failed. Copy the content manually."));
         }
     }
 
@@ -790,9 +833,21 @@
     {
         if (_deepLinkMode) return;
 
-        var suggestions = await ApiClient.GetMemoryProjectsAsync(query, 8, CancellationToken.None);
-        if (!_deepLinkMode) _projectSuggestions = suggestions;
+        var scope = _scopeGeneration;
+        try
+        {
+            var suggestions = await ApiClient.GetMemoryProjectsAsync(query, 8, CancellationToken.None);
+            if (scope == _scopeGeneration) _projectSuggestions = suggestions;
+        }
+        catch (Exception error) when (IsMemoryRequestFailure(error))
+        {
+            if (scope == _scopeGeneration) _projectSuggestions = [];
+        }
     }
+
+    private static bool IsMemoryRequestFailure(Exception error)
+        => error is HttpRequestException or InvalidOperationException or UnauthorizedAccessException or
+            System.Text.Json.JsonException or OperationCanceledException;
 
     private void CaptureProjectShortcutState()
     {
@@ -837,20 +892,20 @@
     private static string PipelineStatusText(string status)
         => status.ToLowerInvariant() switch
         {
-            "checkpoint-only" => "已在 checkpoint，尚未正式入庫",
-            "ingest-pending" => "等待產生 insight",
-            "ingest-failed" => "insight 產生失敗",
-            "insight-pending" => "insight 待 promotion",
-            "promotion-pending" => "promotion 排程中",
-            "promotion-failed" => "promotion 失敗",
-            "promoted" => "已正式入庫",
+            "checkpoint-only" => T("已在 checkpoint，尚未正式入庫", "Awaiting storage from checkpoint"),
+            "ingest-pending" => T("等待產生 insight", "Awaiting insight"),
+            "ingest-failed" => T("insight 產生失敗", "Insight generation failed"),
+            "insight-pending" => T("insight 待 promotion", "Insight awaiting promotion"),
+            "promotion-pending" => T("promotion 排程中", "Promotion queued"),
+            "promotion-failed" => T("promotion 失敗", "Promotion failed"),
+            "promoted" => T("已正式入庫", "Stored in memory"),
             _ => status
         };
 
     private static string BuildTagSummary(IReadOnlyList<string> tags)
         => tags.Count == 0
-            ? "無標籤"
-            : string.Join("、", tags.Take(3)) + (tags.Count > 3 ? $" +{tags.Count - 3}" : string.Empty);
+            ? T("無標籤", "No tags")
+            : string.Join(T("、", ", "), tags.Take(3)) + (tags.Count > 3 ? $" +{tags.Count - 3}" : string.Empty);
 
     private static string? NormalizeEmpty(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value;

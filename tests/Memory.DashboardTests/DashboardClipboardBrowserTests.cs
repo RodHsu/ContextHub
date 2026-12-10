@@ -106,7 +106,7 @@ public sealed partial class DashboardBrowserUiTests
             await commandPanel.GetByRole(AriaRole.Button, new() { Name = "複製整理計畫", Exact = true }).ClickAsync();
             await AssertClipboardToastAsync(page, "已複製整理計畫，可供人工或 agent 審核。");
             await commandPanel.GetByRole(AriaRole.Button, new() { Name = "複製原始結果", Exact = true }).ClickAsync();
-            await AssertClipboardToastAsync(page, "已複製 retention 原始結果。");
+            await AssertClipboardToastAsync(page, "已複製整理原始結果。");
         }
 
         (await page.EvaluateAsync<int>("() => window.__clipboardConsumerCalls")).Should().Be(expectedCalls);
@@ -149,8 +149,8 @@ public sealed partial class DashboardBrowserUiTests
             {
                 Has = page.GetByText("Token 管理", new() { Exact = true })
             });
-            var ownerSelect = tokenPanel.Locator("label:has(> span:text-is(\"Owner\")) > select");
-            (await ownerSelect.CountAsync()).Should().Be(1);
+            var ownerSelect = tokenPanel.GetByLabel("權杖擁有者", new() { Exact = true });
+            await ownerSelect.WaitForAsync(new() { State = WaitForSelectorState.Visible });
             await ownerSelect.SelectOptionAsync(new SelectOptionValue { Index = 1 });
             await tokenPanel.GetByLabel("Token 名稱", new() { Exact = true }).FillAsync("clipboard regression");
             await tokenPanel.GetByRole(AriaRole.Button, new() { Name = "建立 Token", Exact = true }).ClickAsync();

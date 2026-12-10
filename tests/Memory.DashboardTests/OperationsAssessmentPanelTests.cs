@@ -30,15 +30,15 @@ public sealed class OperationsAssessmentPanelTests
     private static readonly DateTimeOffset EndUtc = new(2026, 12, 3, 8, 0, 0, TimeSpan.Zero);
 
     [Theory]
-    [InlineData(PlatformBackgroundRunStatus.Pending, false, true, 0, "In progress")]
-    [InlineData(PlatformBackgroundRunStatus.Running, false, true, 0, "In progress")]
-    [InlineData(PlatformBackgroundRunStatus.RetryScheduled, false, true, 1, "Retry scheduled")]
-    [InlineData(PlatformBackgroundRunStatus.Cancelled, false, true, 0, "Incomplete")]
-    [InlineData(PlatformBackgroundRunStatus.Completed, false, true, 0, "Incomplete")]
-    [InlineData(PlatformBackgroundRunStatus.Completed, true, false, 0, "Unverified")]
-    [InlineData(PlatformBackgroundRunStatus.Completed, true, true, 0, "Healthy")]
-    [InlineData(PlatformBackgroundRunStatus.Completed, true, true, 1, "Attention")]
-    [InlineData(PlatformBackgroundRunStatus.DeadLetter, false, true, 0, "Attention")]
+    [InlineData(PlatformBackgroundRunStatus.Pending, false, true, 0, "進行中")]
+    [InlineData(PlatformBackgroundRunStatus.Running, false, true, 0, "進行中")]
+    [InlineData(PlatformBackgroundRunStatus.RetryScheduled, false, true, 1, "已排程重試")]
+    [InlineData(PlatformBackgroundRunStatus.Cancelled, false, true, 0, "未完成")]
+    [InlineData(PlatformBackgroundRunStatus.Completed, false, true, 0, "未完成")]
+    [InlineData(PlatformBackgroundRunStatus.Completed, true, false, 0, "未確認")]
+    [InlineData(PlatformBackgroundRunStatus.Completed, true, true, 0, "正常")]
+    [InlineData(PlatformBackgroundRunStatus.Completed, true, true, 1, "需注意")]
+    [InlineData(PlatformBackgroundRunStatus.DeadLetter, false, true, 0, "需注意")]
     public async Task Operations_summarizes_both_run_modes_using_actual_completion_evidence(
         PlatformBackgroundRunStatus status, bool coverageComplete, bool authoritative, long failed, string summary)
     {

@@ -3,75 +3,211 @@
 @inject IContextHubApiClient ApiClient
 @inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Authentication
 
-<PageTitle>Context Hub | Agent Executions</PageTitle>
+<PageTitle>@($"ContextHub | {Title}")</PageTitle>
 
-<PageViewport Title="Agent Executions" Subtitle="權威執行佇列、lease、retry、checkpoint 與 Skills runtime 狀態；不等同 Work Item 商務生命週期。" BodyClass="page-viewport-body agent-executions-page-body">
+<PageViewport Title="@Title"
+              Subtitle="@T("查閱專案的執行佇列、租約與稽核紀錄。", "Review the project's execution queue, leases, and audit records.")"
+              Language="@DashboardLanguage.Current"
+              BodyClass="page-viewport-body agent-executions-page-body">
     <Actions>
-        <div class="page-actions-secondary"><label>ProjectId <input @bind="_projectId" @bind:after="OnProjectChanged" /></label></div>
-        <div class="page-actions-primary"><button class="primary-button" @onclick="LoadAsync" disabled="@_loading">重新整理</button></div>
+        <label class="dashboard-scope-field execution-project-field">
+            <span>@T("專案 ID", "Project ID")</span>
+            <input @bind="_projectId" @bind:after="OnProjectChanged" />
+        </label>
+        <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
+        <DashboardLanguageSwitcher />
     </Actions>
     <ChildContent>
-        <DomainSurfaceNav Title="Agents"
-                          Authority="AgentExecution package / lease / checkpoint / evidence authority"
+        <DomainSurfaceNav Title="@T("Agent 功能", "Agent tools")"
+                          AuthorityLabel="@T("資料範圍", "Data scope")"
+                          Authority="@T("執行套件、租約、檢查點與稽核證據", "Execution packages, leases, checkpoints, and audit evidence")"
+                          NavigationLabel="@T("Agent 功能導覽", "Agent tools navigation")"
                           CurrentHref="/agent-executions"
-                          Links="AgentLinks" />
-        @if (!string.IsNullOrWhiteSpace(_error)) { <div class="inline-error">@_error</div> }
-        <div class="metric-grid">
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">Ready：</span><span class="metric-value-inline">@Count(AgentExecutionStatus.Ready)</span></div></section>
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">Active leases：</span><span class="metric-value-inline">@DisplayCount(_dashboard?.ActiveLeases)</span></div></section>
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">Blocked：</span><span class="metric-value-inline">@Count(AgentExecutionStatus.Blocked)</span></div></section>
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">Expired／Retry：</span><span class="metric-value-inline">@DisplayCount(_dashboard is null ? null : _dashboard.ExpiredLeases + _dashboard.RetryableFailures)</span></div></section>
+                          Links="@AgentLinks" />
+        @if (!string.IsNullOrWhiteSpace(_error))
+        {
+            <div class="inline-error" role="alert">@_error</div>
+        }
+        else if (_loading || _loadingDetail)
+        {
+            <div role="status">@T("正在讀取執行資料…", "Loading execution data…")</div>
+        }
+
+        <div class="metric-grid execution-metrics">
+            <section class="panel metric-card metric-card-inline">
+                <div class="metric-inline-line">
+                    <span class="metric-label-inline">@StatusLabel(AgentExecutionStatus.Ready)</span>
+                    <span class="metric-value-inline">@Count(AgentExecutionStatus.Ready)</span>
+                </div>
+            </section>
+            <section class="panel metric-card metric-card-inline">
+                <div class="metric-inline-line">
+                    <span class="metric-label-inline">@T("有效租約", "Active leases")</span>
+                    <span class="metric-value-inline">@DisplayCount(_dashboard?.ActiveLeases)</span>
+                </div>
+            </section>
+            <section class="panel metric-card metric-card-inline">
+                <div class="metric-inline-line">
+                    <span class="metric-label-inline">@StatusLabel(AgentExecutionStatus.Blocked)</span>
+                    <span class="metric-value-inline">@Count(AgentExecutionStatus.Blocked)</span>
+                </div>
+            </section>
+            <section class="panel metric-card metric-card-inline">
+                <div class="metric-inline-line">
+                    <span class="metric-label-inline">@T("租約逾期或可重試", "Expired leases or retries")</span>
+                    <span class="metric-value-inline">@DisplayCount(_dashboard is null ? null : _dashboard.ExpiredLeases + _dashboard.RetryableFailures)</span>
+                </div>
+            </section>
         </div>
 
         <section class="panel">
-            <div class="panel-heading-row"><div><div class="panel-title">Queue 與 lifecycle</div><div class="panel-heading-meta">Eligibility、priority、repository、agent type 與 capability filter 全由 server-side claim 套用。</div></div></div>
-            <div class="table-scroll"><table class="data-table"><thead><tr><th>Status</th><th>Count</th></tr></thead><tbody>
-                @foreach (var status in Enum.GetValues<AgentExecutionStatus>()) { <tr><td><span class="status-badge @StatusClass(status)">@status</span></td><td>@Count(status)</td></tr> }
-            </tbody></table></div>
+            <h2 class="panel-title" id="execution-queue-title">@T("佇列狀態", "Queue status")</h2>
+            <div class="table-scroll execution-table" role="region" aria-labelledby="execution-queue-title" tabindex="0">
+                <table class="data-table" aria-labelledby="execution-queue-title">
+                    <thead>
+                        <tr><th scope="col">@T("狀態", "Status")</th><th scope="col">@T("數量", "Count")</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var status in Enum.GetValues<AgentExecutionStatus>())
+                        {
+                            <tr>
+                                <th scope="row"><span class="status-badge @StatusClass(status)">@StatusLabel(status)</span></th>
+                                <td>@Count(status)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
         </section>
 
         <section class="panel">
-            <div class="panel-heading-row"><div><div class="panel-title">Recent executions</div><div class="panel-heading-meta">Package hash、attempt 與 lease fencing version 可供 audit；lease token 不會顯示。</div></div></div>
-            <div class="table-scroll"><table class="data-table"><thead><tr><th>Execution / Work Item</th><th>Repository / Agent</th><th>Status</th><th>Attempt</th><th>Lease</th><th>Updated</th><th>Audit</th></tr></thead><tbody>
-                @foreach (var item in _dashboard?.Recent ?? [])
-                {
-                    <tr><td><span class="code-inline">@Short(item.Id)</span><br/><span class="muted">@Short(item.WorkItemId) · @ShortHash(item.PackageHash)</span></td><td>@item.RepositoryId<br/><span class="muted">@item.AgentType · @(string.IsNullOrWhiteSpace(item.ClaimedByAgentId) ? "unclaimed" : item.ClaimedByAgentId)</span></td><td><span class="status-badge @StatusClass(item.Status)">@item.Status</span>@if (!string.IsNullOrWhiteSpace(item.FailureClass)) { <div class="muted">@item.FailureClass</div> }</td><td>@item.Attempt / @item.MaxAttempts</td><td>v@item.LeaseVersion<br/><span class="muted">@item.LeaseExpiresAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</span></td><td>@item.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</td><td><button class="secondary-button" @onclick="() => LoadDetailAsync(item.Id)" disabled="@(_loading || _loadingDetail)">檢視</button></td></tr>
-                }
-                @if (_dashboard is { Recent.Count: 0 }) { <tr><td colspan="7">此 Project 尚無 AgentExecution。</td></tr> }
-                else if (_dashboard is null && !_loading && string.IsNullOrWhiteSpace(_error)) { <tr><td colspan="7">請重新整理以讀取此 Project 的 AgentExecution。</td></tr> }
-            </tbody></table></div>
+            <h2 class="panel-title" id="recent-executions-title">@T("近期執行", "Recent executions")</h2>
+            <div class="table-scroll execution-table" role="region" aria-labelledby="recent-executions-title" tabindex="0">
+                <table class="data-table" aria-labelledby="recent-executions-title">
+                    <thead>
+                        <tr>
+                            <th scope="col">@T("執行／待辦識別碼", "Execution / work item ID")</th>
+                            <th scope="col">@T("儲存庫／Agent", "Repository / agent")</th>
+                            <th scope="col">@T("狀態", "Status")</th>
+                            <th scope="col">@T("嘗試次數", "Attempts")</th>
+                            <th scope="col">@T("租約", "Lease")</th>
+                            <th scope="col">@T("更新時間", "Updated")</th>
+                            <th scope="col">@T("稽核", "Audit")</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in _dashboard?.Recent ?? [])
+                        {
+                            <tr>
+                                <th scope="row">
+                                    <code class="code-inline">@Short(item.Id)</code><br />
+                                    <span class="muted">@Short(item.WorkItemId) · @ShortHash(item.PackageHash)</span>
+                                </th>
+                                <td>@item.RepositoryId<br /><span class="muted">@item.AgentType · @(string.IsNullOrWhiteSpace(item.ClaimedByAgentId) ? T("未領取", "Unclaimed") : item.ClaimedByAgentId)</span></td>
+                                <td>
+                                    <span class="status-badge @StatusClass(item.Status)">@StatusLabel(item.Status)</span>
+                                    @if (!string.IsNullOrWhiteSpace(item.FailureClass))
+                                    {
+                                        <div class="muted">@item.FailureClass</div>
+                                    }
+                                </td>
+                                <td>@item.Attempt / @item.MaxAttempts</td>
+                                <td>
+                                    <span>v@(item.LeaseVersion)</span>
+                                    @if (item.LeaseExpiresAt is { } expiresAt)
+                                    {
+                                        <br /><time datetime="@expiresAt.ToString("O")">@DashboardFormatting.Timestamp(expiresAt)</time>
+                                    }
+                                </td>
+                                <td><time datetime="@item.UpdatedAt.ToString("O")">@DashboardFormatting.Timestamp(item.UpdatedAt)</time></td>
+                                <td><button class="secondary-button" @onclick="() => LoadDetailAsync(item.Id)" disabled="@(_loading || _loadingDetail)">@T("檢視", "View")</button></td>
+                            </tr>
+                        }
+                        @if (_dashboard is { Recent.Count: 0 })
+                        {
+                            <tr><td colspan="7">@T("此專案尚無執行紀錄。", "This project has no executions yet.")</td></tr>
+                        }
+                        else if (_dashboard is null && !_loading && string.IsNullOrWhiteSpace(_error))
+                        {
+                            <tr><td colspan="7">@T("請重新整理以讀取此專案的執行紀錄。", "Refresh to load executions for this project.")</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
         </section>
 
         @if (_detail is not null)
         {
             <section class="panel">
-                <div class="panel-heading-row"><div><div class="panel-title">Execution audit drill-down</div><div class="panel-heading-meta"><span class="code-inline">@_detail.Id</span> · package <span class="code-inline">@_detail.PackageHash</span></div></div></div>
-                <div class="stack-list">
-                    <div class="stack-item"><div class="stack-item-title">Objective</div><div class="stack-item-copy selectable-text">@_detail.Package.Objective</div></div>
-                    <div class="stack-item"><div class="stack-item-title">Authority / validation</div><div class="stack-item-copy selectable-text">Authority: @Join(_detail.Package.AuthorityRefs)<br/>Required validation: @Join(_detail.Package.RequiredValidation)<br/>Allowed actions: @Join(_detail.Package.AllowedActions)</div></div>
+                <h2 class="panel-title" id="execution-audit-title">@T("執行稽核明細", "Execution audit details")</h2>
+                <div class="panel-heading-meta">
+                    <code class="code-inline">@_detail.Id</code> · @T("套件雜湊", "Package hash")
+                    <code class="code-inline">@_detail.PackageHash</code>
                 </div>
-                <div class="table-scroll"><table class="data-table"><thead><tr><th>Sequence</th><th>Event</th><th>Agent</th><th>Timestamp</th><th>Payload</th></tr></thead><tbody>
-                    @foreach (var auditEvent in _detail.Events ?? [])
-                    {
-                        <tr><td>@auditEvent.Sequence</td><td>@auditEvent.EventType</td><td>@auditEvent.AgentId</td><td>@auditEvent.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</td><td><span class="code-inline selectable-text">@auditEvent.PayloadJson</span></td></tr>
-                    }
-                    @if ((_detail.Events?.Count ?? 0) == 0) { <tr><td colspan="5">尚無 audit events。</td></tr> }
-                </tbody></table></div>
+                <div class="stack-list">
+                    <div class="stack-item">
+                        <div class="stack-item-title">@T("目標", "Objective")</div>
+                        <div class="stack-item-copy selectable-text">@_detail.Package.Objective</div>
+                    </div>
+                    <div class="stack-item">
+                        <div class="stack-item-title">@T("授權與驗證", "Authority and validation")</div>
+                        <div class="stack-item-copy selectable-text">
+                            @T("授權依據", "Authority references") · @Join(_detail.Package.AuthorityRefs)<br />
+                            @T("必須驗證", "Required validation") · @Join(_detail.Package.RequiredValidation)<br />
+                            @T("允許操作", "Allowed actions") · @Join(_detail.Package.AllowedActions)
+                        </div>
+                    </div>
+                </div>
+                <div class="table-scroll execution-table" role="region" aria-labelledby="execution-audit-title" tabindex="0">
+                    <table class="data-table" aria-labelledby="execution-audit-title">
+                        <thead>
+                            <tr>
+                                <th scope="col">@T("序號", "Sequence")</th>
+                                <th scope="col">@T("事件", "Event")</th>
+                                <th scope="col">Agent</th>
+                                <th scope="col">@T("時間", "Timestamp")</th>
+                                <th scope="col">@T("事件資料", "Payload")</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var auditEvent in _detail.Events ?? [])
+                            {
+                                <tr>
+                                    <th scope="row">@auditEvent.Sequence</th>
+                                    <td>@EventLabel(auditEvent.EventType)</td>
+                                    <td>@auditEvent.AgentId</td>
+                                    <td><time datetime="@auditEvent.CreatedAt.ToString("O")">@DashboardFormatting.Timestamp(auditEvent.CreatedAt)</time></td>
+                                    <td><code class="code-inline selectable-text">@auditEvent.PayloadJson</code></td>
+                                </tr>
+                            }
+                            @if ((_detail.Events?.Count ?? 0) == 0)
+                            {
+                                <tr><td colspan="5">@T("尚無稽核事件。", "No audit events yet.")</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
             </section>
         }
 
-        <section class="panel"><div class="panel-title">安全邊界</div><div class="stack-item-copy">Execution 完成只會記錄執行證據，不會自動完成、取消或封存 Work Item。Skills exact-version snapshot 在 heartbeat／checkpoint 重新驗證；revoked 或 policy drift 會 fail closed。</div></section>
+        <section class="panel">
+            <h2 class="panel-title">@T("執行與待辦狀態", "Execution and work item status")</h2>
+            <div class="stack-item-copy">@T("執行完成後會記錄稽核證據，待辦仍維持原狀態。回報進度時會重新驗證 Skills 的指定版本。", "Completion records audit evidence and preserves the work item's status. Checkpoints and heartbeats revalidate pinned skill versions.")</div>
+        </section>
     </ChildContent>
 </PageViewport>
 
 @code {
-    private static readonly IReadOnlyList<DomainSurfaceLink> AgentLinks =
+    private static string Title => T("Agent 執行", "Agent executions");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+    private static IReadOnlyList<DomainSurfaceLink> AgentLinks =>
     [
-        new("Agent 執行", "/agent-executions", "Queue、worker、lease、retry、checkpoint 與 evidence"),
-        new("Agent Skills", "/skills", "Registry、governance、sandbox 與 telemetry"),
-        new("連線狀態", "/connectivity", "Agent connectivity projection"),
-        new("營運健康", "/operations#agent-executions", "Canonical queue 與 worker health")
+        new(Title, "/agent-executions", T("查看執行佇列、租約與稽核紀錄", "Review the execution queue, leases, and audit records")),
+        new(T("Agent 技能", "Agent skills"), "/skills", T("查看技能登錄、治理與沙箱", "Review the skill registry, governance, and sandbox")),
+        new(T("連線狀態", "Connectivity"), "/connectivity", T("查看 Agent 連線", "Review agent connectivity")),
+        new(T("營運健康", "Operations health"), "/operations#agent-executions", T("查看佇列與工作程序健康狀態", "Review queue and worker health"))
     ];
+
     private string _projectId = "ContextHub";
     private string? _requestedProjectId;
     private long _viewRevision;
@@ -132,7 +268,7 @@
 
             if (account is null)
             {
-                _error = "目前無法確認執行看板的登入帳號。";
+                _error = T("目前無法確認執行看板的登入帳號。", "The signed-in account could not be confirmed.");
                 return;
             }
 
@@ -145,7 +281,7 @@
                 || dashboard.Recent.Any(item => !ProjectContext.Matches(item.ProjectId, projectId)))
             {
                 _dashboard = null;
-                _error = "執行清單的專案與查詢不符。請重新整理。";
+                _error = T("執行清單的專案與查詢不符。請重新整理。", "The returned executions belong to a different project. Refresh and try again.");
                 return;
             }
 
@@ -184,7 +320,7 @@
 
             if (detail is null)
             {
-                _error = "目前無法讀取此執行紀錄。";
+                _error = T("目前無法讀取此執行紀錄。", "This execution record is unavailable.");
                 return;
             }
 
@@ -194,7 +330,7 @@
                 || detail.Package.WorkItemId != selected.WorkItemId
                 || !ProjectContext.Matches(detail.Package.ProjectId, selected.ProjectId))
             {
-                _error = "執行紀錄的識別與所選項目不符。請重新整理。";
+                _error = T("執行紀錄的識別與所選項目不符。請重新整理。", "The execution record does not match the selected item. Refresh and try again.");
                 return;
             }
 
@@ -222,7 +358,7 @@
         if (current == account) return true;
         _account = null;
         ClearReadState();
-        _error = "執行看板的登入帳號已變更。請重新整理。";
+        _error = T("執行看板的登入帳號已變更。請重新整理。", "The signed-in account has changed. Refresh and try again.");
         return false;
     }
 
@@ -232,11 +368,11 @@
             exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden })
         {
             ClearReadState();
-            _error = "目前帳號無法讀取此執行資料。";
+            _error = T("目前帳號無法讀取此執行資料。", "This account cannot read the execution data.");
         }
         else
         {
-            _error = "執行資料暫時無法讀取。請重新整理。";
+            _error = T("執行資料暫時無法讀取。請重新整理。", "Execution data is temporarily unavailable. Refresh and try again.");
         }
     }
 
@@ -263,7 +399,42 @@
     private static string DisplayCount(int? count) => count?.ToString() ?? "—";
     private static string Short(Guid id) => id.ToString("N")[..12];
     private static string ShortHash(string hash) => hash.Length <= 12 ? hash : hash[..12];
-    private static string Join(IReadOnlyList<string> values) => values.Count == 0 ? "none" : string.Join(", ", values);
+    private static string Join(IReadOnlyList<string> values) => values.Count == 0 ? T("無", "None") : string.Join(", ", values);
+    private static string StatusLabel(AgentExecutionStatus status) => status switch
+    {
+        AgentExecutionStatus.Ready => T("待領取", "Ready"),
+        AgentExecutionStatus.Claimed => T("已領取", "Claimed"),
+        AgentExecutionStatus.Running => T("執行中", "Running"),
+        AgentExecutionStatus.Blocked => T("受阻", "Blocked"),
+        AgentExecutionStatus.FailedRetryable => T("失敗，可重試", "Failed, retryable"),
+        AgentExecutionStatus.FailedTerminal => T("失敗，已終止", "Failed, terminal"),
+        AgentExecutionStatus.Completed => T("已完成", "Completed"),
+        AgentExecutionStatus.Abandoned => T("已放棄", "Abandoned"),
+        AgentExecutionStatus.Expired => T("已逾期", "Expired"),
+        AgentExecutionStatus.Cancelled => T("已取消", "Cancelled"),
+        _ => T("未知狀態", "Unknown status")
+    };
+
+    private static string EventLabel(AgentExecutionEventType eventType) => eventType switch
+    {
+        AgentExecutionEventType.Prepared => T("已準備", "Prepared"),
+        AgentExecutionEventType.Claimed => StatusLabel(AgentExecutionStatus.Claimed),
+        AgentExecutionEventType.Started => T("已開始", "Started"),
+        AgentExecutionEventType.Heartbeat => T("租約續期", "Heartbeat"),
+        AgentExecutionEventType.Checkpoint => T("已記錄檢查點", "Checkpoint"),
+        AgentExecutionEventType.Blocked => StatusLabel(AgentExecutionStatus.Blocked),
+        AgentExecutionEventType.Failed => T("失敗", "Failed"),
+        AgentExecutionEventType.Completed => StatusLabel(AgentExecutionStatus.Completed),
+        AgentExecutionEventType.Abandoned => StatusLabel(AgentExecutionStatus.Abandoned),
+        AgentExecutionEventType.Expired => StatusLabel(AgentExecutionStatus.Expired),
+        AgentExecutionEventType.Cancelled => StatusLabel(AgentExecutionStatus.Cancelled),
+        AgentExecutionEventType.SkillSnapshotRevalidated => T("已重新驗證技能快照", "Skill snapshot revalidated"),
+        AgentExecutionEventType.ResourcesResolved => T("已解析資源", "Resources resolved"),
+        AgentExecutionEventType.ResourceResolutionBlocked => T("資源解析受阻", "Resource resolution blocked"),
+        AgentExecutionEventType.ResourceApprovalGranted => T("資源已核准", "Resource approval granted"),
+        _ => T("未知事件", "Unknown event")
+    };
+
     private static string StatusClass(AgentExecutionStatus status) => status switch
     {
         AgentExecutionStatus.Completed => "ok",

@@ -181,7 +181,7 @@ public sealed class JobsReindexScopeTests
         await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.MountAsync<Jobs>();
 
-        var field = renderer.Elements().Single(item => Equals(item.Attribute("placeholder"), "可留空表示全量"));
+        var field = renderer.Elements().Single(item => Equals(item.Attribute("placeholder"), "留空處理所有記憶"));
         await renderer.DispatchAsync(field, "onchange", new ChangeEventArgs { Value = input });
         var button = renderer.Elements().Single(item => item.Tag == "button" && item.Text.Trim() == action);
         await renderer.DispatchAsync(button, "onclick", new MouseEventArgs());

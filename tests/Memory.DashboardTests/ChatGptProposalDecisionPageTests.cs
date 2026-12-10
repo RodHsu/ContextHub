@@ -21,6 +21,7 @@ public sealed class ChatGptProposalDecisionPageTests
         await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.MountAsync<ChatGptProposals>();
 
+        handler.ListQueries.Should().ContainSingle().Which.Should().NotContain("projectId=");
         await renderer.ClickAsync("proposal-approve");
 
         renderer.Elements().Should().Contain(element => element.Text.Contains("無法確認原提案是否已寫入", StringComparison.Ordinal));
@@ -72,6 +73,25 @@ public sealed class ChatGptProposalDecisionPageTests
         handler.Rejections.Should().ContainSingle().Which.Should().Be($"/api/chatgpt/proposals/{handler.Proposal.Id:D}/reject");
     }
 
+    [Fact]
+    public async Task Confirmed_approval_remains_visible_if_refresh_fails()
+    {
+        using var handler = new ProposalHandler(HttpStatusCode.OK, failRefreshAfterApproval: true);
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = Services(http);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<ChatGptProposals>();
+
+        await renderer.ClickAsync("proposal-approve");
+
+        renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "alert") &&
+            element.Text.Contains("刷新失敗", StringComparison.Ordinal));
+        renderer.Elements().Should().Contain(element => element.Text == "已寫入");
+        renderer.Elements().Should().NotContain(element => Equals(element.Attribute("data-testid"), "proposal-approve") ||
+            Equals(element.Attribute("data-testid"), "proposal-reject"));
+        handler.Approvals.Should().ContainSingle();
+    }
+
     private static ServiceProvider Services(HttpClient http) => new ServiceCollection().AddLogging()
         .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
         .AddSingleton<NavigationManager>(new TestNavigationManager())
@@ -85,7 +105,7 @@ public sealed class ChatGptProposalDecisionPageTests
             => throw new InvalidOperationException("Navigation is not supported by this rendering fixture.");
     }
 
-    private sealed class ProposalHandler(HttpStatusCode firstOutcome) : HttpMessageHandler
+    private sealed class ProposalHandler(HttpStatusCode firstOutcome, bool failRefreshAfterApproval = false) : HttpMessageHandler
     {
         public ChatGptProposalResult Proposal { get; } = new(
             Guid.NewGuid(), WorkItemProposalContract.ToolName, ChatGptProposalStatus.Pending,
@@ -94,15 +114,21 @@ public sealed class ChatGptProposalDecisionPageTests
 
         public List<string> Approvals { get; } = [];
         public List<string> Rejections { get; } = [];
+        public List<string> ListQueries { get; } = [];
         private bool _applied;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (request.Method == HttpMethod.Get)
+            {
+                ListQueries.Add(request.RequestUri!.Query);
+                if (_applied && failRefreshAfterApproval)
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = JsonContent.Create(_applied ? Array.Empty<ChatGptProposalResult>() : [Proposal])
                 });
+            }
 
             var path = request.RequestUri!.AbsolutePath;
             if (request.Method == HttpMethod.Post && path.EndsWith("/reject", StringComparison.Ordinal))
@@ -113,7 +139,7 @@ public sealed class ChatGptProposalDecisionPageTests
             if (request.Method != HttpMethod.Post || !path.EndsWith("/approve", StringComparison.Ordinal))
                 throw new InvalidOperationException("Unexpected test request.");
             Approvals.Add(path);
-            if (Approvals.Count == 1)
+            if (Approvals.Count == 1 && firstOutcome != HttpStatusCode.OK)
                 return Task.FromResult(new HttpResponseMessage(firstOutcome)
                 {
                     Content = JsonContent.Create(new { code = firstOutcome == HttpStatusCode.Conflict ? "StaleReadVersion" : "ProposalOutcomeUnknown" })

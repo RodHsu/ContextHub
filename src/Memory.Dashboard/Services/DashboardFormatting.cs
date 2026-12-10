@@ -57,5 +57,5 @@ public static class DashboardFormatting
     }
 
     public static string Timestamp(DateTimeOffset value)
-        => value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+        => value.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss", DisplayCulture);
 }

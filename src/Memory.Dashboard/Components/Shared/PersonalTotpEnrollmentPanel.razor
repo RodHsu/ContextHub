@@ -4,42 +4,42 @@
 @implements IDisposable
 
 <section aria-labelledby="personal-totp-heading">
-    <h3 id="personal-totp-heading" @ref="_heading" tabindex="-1">設定驗證器應用程式</h3>
+    <h3 id="personal-totp-heading" @ref="_heading" tabindex="-1">@T("設定驗證器應用程式", "Set up an authenticator app")</h3>
     <p role="status">@_notice</p>
 
     @if (_recoveryCodes is { } codes)
     {
-        <p>驗證器已啟用。請離線保存下列單次復原碼，離開這個畫面後無法重看。</p>
+        <p>@T("驗證器已啟用。請離線保存下列單次復原碼，離開這個畫面後無法重看。", "Your authenticator is enabled. Save these one-time recovery codes offline before leaving this screen.")</p>
         <ul>
             @foreach (var recoveryCode in codes)
             {
                 <li><code>@recoveryCode</code></li>
             }
         </ul>
-        <button type="button" class="primary-button" @onclick="CloseAsync">我已保存復原碼</button>
+        <button type="button" class="primary-button" @onclick="CloseAsync">@T("我已保存復原碼", "I saved the recovery codes")</button>
     }
     else if (_needsStatusRefresh)
     {
-        <button type="button" class="ghost-button" @onclick="CloseAsync">重新讀取驗證狀態</button>
+        <button type="button" class="ghost-button" @onclick="CloseAsync">@T("重新讀取驗證狀態", "Refresh authentication status")</button>
     }
     else if (_setup is { } setup)
     {
-        <p>在驗證器應用程式手動輸入這組設定金鑰，再輸入應用程式產生的驗證碼。</p>
-        <p>設定金鑰 <code>@setup.Secret</code></p>
-        <p>設定期限 <ClientLocalTime Value="setup.ExpiresAt" /></p>
+        <p>@T("在驗證器應用程式手動輸入這組設定金鑰，再輸入應用程式產生的驗證碼。", "Enter this setup key in your authenticator app, then enter the code it generates.")</p>
+        <p>@T("設定金鑰", "Setup key") <code>@setup.Secret</code></p>
+        <p>@T("設定期限", "Setup expires") <ClientLocalTime Value="setup.ExpiresAt" /></p>
 
         <form action="/account/authentication" method="post" aria-labelledby="personal-totp-heading" @onsubmit="ConfirmAsync" @onsubmit:preventDefault="true">
             <div class="settings-form-grid">
                 <div>
-                    <label for="personal-totp-code">6 位數驗證碼</label>
+                    <label for="personal-totp-code">@T("6 位數驗證碼", "6-digit verification code")</label>
                     <input id="personal-totp-code" name="code" type="text" inputmode="numeric"
                            autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false"
                            pattern="[0-9]{6}" maxlength="6" required disabled="@_busy" @bind="_code" />
                 </div>
             </div>
             <div class="settings-button-row">
-                <button type="submit" class="primary-button" disabled="@_busy">啟用驗證器</button>
-                <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">取消設定</button>
+                <button type="submit" class="primary-button" disabled="@_busy">@T("啟用驗證器", "Enable authenticator")</button>
+                <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">@T("取消設定", "Cancel setup")</button>
             </div>
         </form>
     }
@@ -48,24 +48,26 @@
         <form action="/account/authentication" method="post" aria-labelledby="personal-totp-heading" @onsubmit="StartAsync" @onsubmit:preventDefault="true">
             <div class="settings-form-grid">
                 <div>
-                    <label for="personal-totp-password">目前帳號密碼</label>
+                    <label for="personal-totp-password">@T("目前帳號密碼", "Current account password")</label>
                     <input id="personal-totp-password" name="password" type="password" autocomplete="current-password"
                            required disabled="@_busy" @bind="_password" />
                 </div>
             </div>
             <div class="settings-button-row">
-                <button type="submit" class="primary-button" disabled="@_busy">驗證密碼並取得設定金鑰</button>
-                <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">取消設定</button>
+                <button type="submit" class="primary-button" disabled="@_busy">@T("驗證密碼並取得設定金鑰", "Verify password and get setup key")</button>
+                <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">@T("取消設定", "Cancel setup")</button>
             </div>
         </form>
     }
     else
     {
-        <button type="button" class="primary-button" @onclick="ShowPassword">開始設定驗證器</button>
+        <button type="button" class="primary-button" @onclick="ShowPassword">@T("開始設定驗證器", "Set up authenticator")</button>
     }
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired]
     public DashboardExportAccount Account { get; set; } = default!;
 
@@ -112,7 +114,7 @@
         _password = string.Empty;
         var token = _lifetime.Token;
         _busy = true;
-        _notice = "正在驗證密碼。";
+        _notice = T("正在驗證密碼。", "Verifying your password.");
         try
         {
             await account.EnsureCurrentAsync(Authentication);
@@ -134,7 +136,7 @@
         }
         catch (Exception exception) when (IsSetupFailure(exception))
         {
-            if (!_disposed) RequireStatusRefresh("無法繼續設定。請先重新讀取驗證狀態。");
+            if (!_disposed) RequireStatusRefresh(T("無法繼續設定。請先重新讀取驗證狀態。", "Setup could not continue. Refresh authentication status before retrying."));
         }
         finally
         {
@@ -152,14 +154,14 @@
         _code = string.Empty;
         var token = _lifetime.Token;
         _busy = true;
-        _notice = "正在確認驗證碼。";
+        _notice = T("正在確認驗證碼。", "Checking the verification code.");
         try
         {
             await account.EnsureCurrentAsync(Authentication);
             token.ThrowIfCancellationRequested();
             if (_setup?.FactorId != factorId || _setup.ExpiresAt <= DateTimeOffset.UtcNow)
             {
-                RequireStatusRefresh("設定已到期。請重新讀取驗證狀態。");
+                RequireStatusRefresh(T("設定已到期。請重新讀取驗證狀態。", "Setup expired. Refresh authentication status before retrying."));
                 return;
             }
 
@@ -179,7 +181,7 @@
         }
         catch (Exception exception) when (IsSetupFailure(exception))
         {
-            if (!_disposed) RequireStatusRefresh("無法確認設定結果。請先重新讀取驗證狀態。");
+            if (!_disposed) RequireStatusRefresh(T("無法確認設定結果。請先重新讀取驗證狀態。", "The setup result could not be confirmed. Refresh authentication status before retrying."));
         }
         finally
         {
@@ -196,7 +198,7 @@
             await InvokeAsync(() =>
             {
                 if (_disposed || _setup?.FactorId != factorId) return;
-                RequireStatusRefresh("設定已到期。請重新讀取驗證狀態。");
+                RequireStatusRefresh(T("設定已到期。請重新讀取驗證狀態。", "Setup expired. Refresh authentication status before retrying."));
                 StateHasChanged();
             });
         }

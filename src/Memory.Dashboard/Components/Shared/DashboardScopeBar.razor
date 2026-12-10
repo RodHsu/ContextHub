@@ -2,11 +2,11 @@
 
 <section class="panel dashboard-scope-bar" aria-label="@AriaLabel">
     <label class="dashboard-scope-field">
-        <span>Project scope</span>
+        <span>@DashboardLanguage.Text("專案範圍", "Project scope")</span>
         <select value="@ProjectId" @onchange="HandleProjectChanged" disabled="@Disabled">
             @if (AllowAllProjects)
             {
-                <option value="@ProjectContext.AllProjectIdsSentinel">全部專案</option>
+                <option value="@ProjectContext.AllProjectIdsSentinel">@DashboardLanguage.Text("全部專案", "All projects")</option>
             }
             @foreach (var option in ScopedProjectIds)
             {
@@ -15,7 +15,7 @@
         </select>
     </label>
     <label class="dashboard-scope-field dashboard-scope-search">
-        <span>搜尋目前畫面</span>
+        <span>@DashboardLanguage.Text("搜尋目前畫面", "Search this page")</span>
         <input type="search"
                value="@SearchText"
                @oninput="HandleSearchChanged"
@@ -33,14 +33,14 @@
 </section>
 
 @code {
-    [Parameter] public string AriaLabel { get; set; } = "頁面範圍與篩選";
+    [Parameter] public string AriaLabel { get; set; } = DashboardLanguage.Text("頁面範圍與篩選", "Page scope and filters");
     [Parameter] public string ProjectId { get; set; } = ProjectContext.AllProjectIdsSentinel;
     [Parameter] public EventCallback<string> ProjectIdChanged { get; set; }
     [Parameter] public IReadOnlyList<string> ProjectIds { get; set; } = [];
     [Parameter] public bool AllowAllProjects { get; set; } = true;
     [Parameter] public string SearchText { get; set; } = string.Empty;
     [Parameter] public EventCallback<string> SearchTextChanged { get; set; }
-    [Parameter] public string SearchPlaceholder { get; set; } = "依名稱或狀態篩選";
+    [Parameter] public string SearchPlaceholder { get; set; } = DashboardLanguage.Text("依名稱或狀態篩選", "Filter by name or status");
     [Parameter] public RenderFragment? Filters { get; set; }
     [Parameter] public RenderFragment? Actions { get; set; }
 

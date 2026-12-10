@@ -5,17 +5,18 @@
 @using Memory.Dashboard.Services
 @inject IContextHubApiClient ApiClient
 
-<PageTitle>ChatGPT 寫入審核</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="ChatGPT 寫入審核"
-              Subtitle="在 ChatGPT 提案寫入長期記憶或偏好前，先完成內容、來源與狀態檢查。"
+<PageViewport Title="@PageHeading"
+              Language="@DashboardLanguage.Current"
+              Subtitle="@T("在 ChatGPT 提案寫入長期記憶或偏好前，先完成內容、來源與狀態檢查。", "Review the contents, source, and status of ChatGPT proposals before writing memories or preferences.")"
               BodyClass="page-viewport-body chatgpt-proposals-page-body">
     <Actions>
         <div class="page-actions-status">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" />
         </div>
         <div class="page-actions-primary">
-            <button type="button" class="primary-button" @onclick="LoadAsync" disabled="@IsBusy">重新整理</button>
+            <button type="button" class="primary-button" @onclick="LoadAsync" disabled="@IsBusy">@T("重新整理", "Refresh")</button>
         </div>
     </Actions>
     <ChildContent>
@@ -23,21 +24,21 @@
             <section class="filter-panel chatgpt-proposals-filter">
                 <div class="filter-grid">
                     <label>
-                        <span>專案</span>
-                        <input @bind="_projectId" placeholder="ContextHub" />
+                        <span>@T("專案", "Project")</span>
+                        <input @bind="_projectId" placeholder="@T("所有可用專案", "All accessible projects")" />
                     </label>
                     <label>
-                        <span>狀態</span>
-                        <select @bind="_status">
-                            <option value="">全部</option>
-                            <option value="Pending">待審核</option>
-                            <option value="Applied">已套用</option>
-                            <option value="Rejected">已拒絕</option>
-                            <option value="Failed">失敗</option>
+                        <span id="proposal-status-filter-label">@T("狀態", "Status")</span>
+                        <select @bind="_status" aria-labelledby="proposal-status-filter-label">
+                            <option value="">@T("全部", "All statuses")</option>
+                            <option value="Pending">@T("待審核", "Pending review")</option>
+                            <option value="Applied">@T("已套用", "Applied")</option>
+                            <option value="Rejected">@T("已拒絕", "Rejected")</option>
+                            <option value="Failed">@T("失敗", "Failed")</option>
                         </select>
                     </label>
                     <div class="filter-action-cell">
-                        <button type="button" class="ghost-button" @onclick="LoadAsync" disabled="@IsBusy">套用</button>
+                        <button type="button" class="ghost-button" @onclick="LoadAsync" disabled="@IsBusy">@T("套用", "Apply filters")</button>
                     </div>
                 </div>
             </section>
@@ -50,41 +51,41 @@
             <div class="metric-grid chatgpt-proposals-summary">
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">目前清單：</span>
+                        <span class="metric-label-inline">@T("目前清單：", "Current results")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(_proposals.Count)</span>
-                        <span class="metric-meta-inline">筆提案</span>
+                        <span class="metric-meta-inline">@T("筆提案", "proposals")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">待審核：</span>
+                        <span class="metric-label-inline">@T("待審核：", "Pending review")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(PendingCount)</span>
-                        <span class="metric-meta-inline">筆待審核</span>
+                        <span class="metric-meta-inline">@T("筆待審核", "pending")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">已處理：</span>
+                        <span class="metric-label-inline">@T("已處理：", "Reviewed")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(ResolvedCount)</span>
-                        <span class="metric-meta-inline">筆已處理</span>
+                        <span class="metric-meta-inline">@T("筆已處理", "reviewed")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">異常：</span>
+                        <span class="metric-label-inline">@T("異常：", "Failed")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(FailedCount)</span>
-                        <span class="metric-meta-inline">筆失敗</span>
+                        <span class="metric-meta-inline">@T("筆失敗", "failed")</span>
                     </div>
                 </section>
             </div>
 
             @if (_loading && _proposals.Count == 0)
             {
-                <div class="empty-inline">讀取中...</div>
+                <div class="empty-inline">@T("讀取中...", "Loading…")</div>
             }
             else if (_proposals.Count == 0)
             {
-                <div class="empty-state">目前沒有符合條件的 ChatGPT 提案。</div>
+                <div class="empty-state">@T("目前沒有符合條件的 ChatGPT 提案。", "No ChatGPT proposals match these filters.")</div>
             }
             else
             {
@@ -93,8 +94,8 @@
                         <section class="panel panel-scroll chatgpt-proposals-list-panel">
                             <div class="panel-heading-row">
                                 <div>
-                                    <div class="panel-title">提案佇列</div>
-                                    <div class="panel-heading-meta">先選擇左側項目，再在右側檢查內容與寫入結果。</div>
+                                    <div class="panel-title">@T("提案佇列", "Proposal queue")</div>
+                                    <div class="panel-heading-meta">@T("先選擇左側項目，再在右側檢查內容與寫入結果。", "Select a proposal to review its contents and write results.")</div>
                                 </div>
                                 <span class="status-badge neutral">@DashboardFormatting.Integer(_proposals.Count)</span>
                             </div>
@@ -108,7 +109,9 @@
                                                 <span class="status-badge @StatusClass(item.Status)">@StatusLabel(item.Status)</span>
                                                 <code>@item.ToolName</code>
                                             </div>
-                                            <div class="stack-item-title">@item.Title</div>
+                                            <button type="button" class="stack-item-title review-item-button"
+                                                    aria-current="@(SelectedProposal?.Id == item.Id ? "true" : null)"
+                                                    @onclick="() => SelectProposal(item.Id)" @onclick:stopPropagation="true">@item.Title</button>
                                             <div class="stack-item-copy">@item.Summary</div>
                                             <div class="chatgpt-proposal-card-meta">
                                                 <span>@item.ProjectId</span>
@@ -125,10 +128,10 @@
                             </div>
                         </section>
 
-                        <section class="panel detail-panel panel-scroll chatgpt-proposals-detail-panel">
+                        <section class="panel detail-panel panel-scroll chatgpt-proposals-detail-panel" aria-labelledby="proposal-review-detail-title">
                             <div class="panel-heading-row">
                                 <div>
-                                    <div class="panel-title">審核細節</div>
+                                    <div class="panel-title" id="proposal-review-detail-title">@T("審核細節", "Review details")</div>
                                     <div class="panel-heading-meta">@DecisionStateText(SelectedProposal)</div>
                                 </div>
                                 @if (SelectedProposal is not null)
@@ -141,8 +144,8 @@
                                 @if (SelectedProposal is null)
                                 {
                                     <div class="empty-inline">
-                                        <div class="empty-inline-title">尚未選擇提案</div>
-                                        <div class="empty-inline-copy">點選左側提案後，這裡會顯示來源、內容、錯誤與可執行的批准或拒絕動作。</div>
+                                        <div class="empty-inline-title">@T("尚未選擇提案", "No proposal selected")</div>
+                                        <div class="empty-inline-copy">@T("點選左側提案後，這裡會顯示來源、內容、錯誤與可執行的批准或拒絕動作。", "Select a proposal to review its source, content, errors, and available decisions.")</div>
                                     </div>
                                 }
                                 else
@@ -152,8 +155,8 @@
                                     @if (selected.Status == ChatGptProposalStatus.Pending)
                                     {
                                         <div class="chatgpt-proposals-safety-notice">
-                                            <strong>尚未寫入 ContextHub</strong>
-                                            <span>批准後才會產生長期記憶或偏好變更；拒絕會保留審核紀錄但不寫入。</span>
+                                            <strong>@T("尚未寫入 ContextHub", "Awaiting a review decision")</strong>
+                                            <span>@T("批准後才會產生長期記憶或偏好變更；拒絕會保留審核紀錄但不寫入。", "Approval applies the proposed memory or preference change. Rejection records the review decision.")</span>
                                         </div>
                                     }
 
@@ -161,33 +164,33 @@
                                     <div class="stack-item-copy">@selected.Summary</div>
 
                                     <dl class="definition-grid chatgpt-proposals-definition-grid">
-                                        <div><dt>專案</dt><dd>@selected.ProjectId</dd></div>
-                                        <div><dt>Tool</dt><dd><code>@selected.ToolName</code></dd></div>
-                                        <div><dt>來源</dt><dd>@DisplayUser(selected)</dd></div>
-                                        <div><dt>OAuth 主體</dt><dd class="stack-item-copy">@selected.OAuthSubject</dd></div>
-                                        <div><dt>建立時間</dt><dd><ClientLocalTime Value="selected.CreatedAt" /></dd></div>
-                                        <div><dt>更新時間</dt><dd><ClientLocalTime Value="selected.UpdatedAt" /></dd></div>
+                                        <div><dt>@T("專案", "Project")</dt><dd>@selected.ProjectId</dd></div>
+                                        <div><dt>@T("工具", "Tool")</dt><dd><code>@selected.ToolName</code></dd></div>
+                                        <div><dt>@T("來源", "Source")</dt><dd>@DisplayUser(selected)</dd></div>
+                                        <div><dt>@T("OAuth 主體", "OAuth subject")</dt><dd class="stack-item-copy">@selected.OAuthSubject</dd></div>
+                                        <div><dt>@T("建立時間", "Created")</dt><dd><ClientLocalTime Value="selected.CreatedAt" /></dd></div>
+                                        <div><dt>@T("更新時間", "Updated")</dt><dd><ClientLocalTime Value="selected.UpdatedAt" /></dd></div>
                                     </dl>
 
-                                    <div class="subpanel-title">內容 JSON</div>
+                                    <div class="subpanel-title">@T("內容 JSON", "Content JSON")</div>
                                     <pre class="payload-preview code-block chatgpt-proposals-payload">@selected.PayloadJson</pre>
 
                                     @if (!string.IsNullOrWhiteSpace(selected.Error))
                                     {
-                                        <div class="subpanel-title">錯誤訊息</div>
+                                        <div class="subpanel-title">@T("錯誤訊息", "Error details")</div>
                                         <div class="code-block inline-error">@selected.Error</div>
                                     }
                                     else if (selected.AppliedResourceId.HasValue)
                                     {
                                         <div class="chatgpt-proposals-result">
-                                            <span class="status-badge ok">已寫入</span>
+                                            <span class="status-badge ok">@T("已寫入", "Written")</span>
                                             <code>@selected.AppliedResourceId</code>
                                         </div>
                                     }
 
                                     <div class="chatgpt-proposals-decision-zone">
                                         <div>
-                                            <div class="subpanel-title">決策</div>
+                                            <div class="subpanel-title">@T("決策", "Decision")</div>
                                             <div class="panel-heading-meta">@DecisionStateText(selected)</div>
                                         </div>
                                         @if (selected.Status == ChatGptProposalStatus.Pending)
@@ -195,13 +198,13 @@
                                             var unconfirmed = _unconfirmedProposals.Contains(selected.Id);
                                             @if (unconfirmed)
                                             {
-                                                <p role="status" data-testid="proposal-unconfirmed">無法確認原提案是否已寫入。請用下方按鈕確認同一筆提案，避免建立新的請求。</p>
+                                                <p role="status" data-testid="proposal-unconfirmed">@T("無法確認原提案是否已寫入。請用下方按鈕確認同一筆提案，避免建立新的請求。", "The write result is unconfirmed. Use the button below to check the original proposal.")</p>
                                             }
                                             <div class="inline-actions">
-                                                <button type="button" class="primary-button" data-testid="proposal-approve" @onclick="() => DecideAsync(selected.Id, approve: true)" disabled="@IsBusy">@(unconfirmed ? "確認原提案結果" : "批准寫入")</button>
+                                                <button type="button" class="primary-button" data-testid="proposal-approve" @onclick="() => DecideAsync(selected.Id, approve: true)" disabled="@IsBusy">@(unconfirmed ? T("確認原提案結果", "Check original proposal result") : T("批准寫入", "Approve write"))</button>
                                                 @if (!unconfirmed)
                                                 {
-                                                    <button type="button" class="ghost-button chatgpt-proposals-reject-button" data-testid="proposal-reject" @onclick="() => DecideAsync(selected.Id, approve: false)" disabled="@IsBusy">拒絕</button>
+                                                    <button type="button" class="ghost-button chatgpt-proposals-reject-button" data-testid="proposal-reject" @onclick="() => DecideAsync(selected.Id, approve: false)" disabled="@IsBusy">@T("拒絕", "Reject")</button>
                                                 }
                                             </div>
                                         }
@@ -217,10 +220,13 @@
 </PageViewport>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    private static string PageHeading => T("ChatGPT 寫入審核", "ChatGPT write review");
     private List<ChatGptProposalResult> _proposals = [];
     private Guid? _selectedProposalId;
-    private string _projectId = "ContextHub";
-    private string _status = "Pending";
+    private string _projectId = string.Empty;
+    private string _status = nameof(ChatGptProposalStatus.Pending);
     private bool _loading;
     private bool _deciding;
     private readonly HashSet<Guid> _unconfirmedProposals = [];
@@ -266,7 +272,7 @@
         }
         catch (Exception ex)
         {
-            _error = DashboardUiErrorFormatter.BuildLoadError("ChatGPT proposal", ex, _proposals.Count > 0);
+            _error = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _proposals.Count > 0);
             _selectedProposalId = ResolveSelectedProposalId();
         }
         finally
@@ -297,6 +303,7 @@
                 : await ApiClient.RejectChatGptProposalAsync(proposal.Id, "Rejected from Dashboard.", CancellationToken.None);
             if (result.Id != proposal.Id || result.Status == ChatGptProposalStatus.Pending)
                 throw new InvalidOperationException("The proposal result is unconfirmed.");
+            _proposals = _proposals.Select(item => item.Id == proposal.Id ? result : item).ToList();
             _unconfirmedProposals.Remove(proposal.Id);
         }
         catch (Exception exception) when (approve && proposal.ToolName == WorkItemProposalContract.ToolName && IsUnconfirmed(exception))
@@ -306,7 +313,7 @@
         }
         catch (Exception)
         {
-            _error = "無法完成提案決策。請重新整理並核對原提案的狀態。";
+            _error = T("無法完成提案決策。請重新整理並核對原提案的狀態。", "Could not complete the decision. Refresh to check the original proposal status.");
             return;
         }
         finally
@@ -343,17 +350,17 @@
         }
 
         return string.IsNullOrWhiteSpace(item.OAuthSubject)
-            ? "未知使用者"
+            ? T("未知使用者", "Unknown user")
             : item.OAuthSubject;
     }
 
     private static string StatusLabel(ChatGptProposalStatus status)
         => status switch
         {
-            ChatGptProposalStatus.Pending => "待審核",
-            ChatGptProposalStatus.Applied => "已寫入",
-            ChatGptProposalStatus.Rejected => "已拒絕",
-            ChatGptProposalStatus.Failed => "失敗",
+            ChatGptProposalStatus.Pending => T("待審核", "Pending review"),
+            ChatGptProposalStatus.Applied => T("已寫入", "Written"),
+            ChatGptProposalStatus.Rejected => T("已拒絕", "Rejected"),
+            ChatGptProposalStatus.Failed => T("失敗", "Failed"),
             _ => status.ToString()
         };
 
@@ -370,10 +377,10 @@
     private static string DecisionStateText(ChatGptProposalResult? item)
         => item?.Status switch
         {
-            ChatGptProposalStatus.Pending => "等待人工審核；目前不會寫入 ContextHub。",
-            ChatGptProposalStatus.Applied => "此 proposal 已批准並寫入 ContextHub。",
-            ChatGptProposalStatus.Rejected => "此 proposal 已拒絕，不會寫入 ContextHub。",
-            ChatGptProposalStatus.Failed => "此 proposal 執行失敗，請檢查錯誤與 payload。",
-            _ => "選擇 proposal 以檢查詳細內容。"
+            ChatGptProposalStatus.Pending => T("等待人工審核；目前不會寫入 ContextHub。", "Waiting for review before writing to ContextHub."),
+            ChatGptProposalStatus.Applied => T("此提案已批准並寫入 ContextHub。", "This proposal was approved and written to ContextHub."),
+            ChatGptProposalStatus.Rejected => T("此提案已拒絕。", "This proposal was rejected."),
+            ChatGptProposalStatus.Failed => T("此提案執行失敗，請檢查錯誤與請求內容。", "This proposal failed. Review the error and the payload."),
+            _ => T("請選擇提案以檢查詳細內容。", "Select a proposal to review its details.")
         };
 }

@@ -6,6 +6,47 @@ namespace Memory.DashboardTests;
 
 public sealed partial class DashboardBrowserUiTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task File_Forms_Should_Keep_The_Topbar_Visible_After_Scrolling_In_A_Short_Viewport(bool english)
+    {
+        const string route = "/files?fileDownloadFixture=true";
+        var purpose = string.Concat(Enumerable.Repeat("跨部門資料審核 English operations review ", 5)).Trim();
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new("short-files", 350, 396));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, route);
+        if (english)
+        {
+            await page.GotoAsync(new Uri(_fixture.BaseUri, "/preferences").ToString());
+            await page.GetByRole(AriaRole.Button, new() { Name = "English", Exact = true }).ClickAsync();
+            await Expect(page.Locator(".page-viewport")).ToHaveAttributeAsync("lang", "en");
+            await page.GotoAsync(new Uri(_fixture.BaseUri, route).ToString());
+        }
+
+        await Expect(page.Locator(".dashboard-shell")).ToHaveAttributeAsync("data-dashboard-interactive", "true");
+        await page.Locator(".dashboard-scope-bar select").SelectOptionAsync("dashboard-test");
+        var file = page.GetByRole(AriaRole.Button, new() { Name = "release-evidence.pdf", Exact = true });
+        await Expect(file).ToBeVisibleAsync();
+        var filter = page.Locator(".dashboard-scope-bar input");
+        await filter.FillAsync(english ? "Sensitive" : "敏感");
+        await Expect(page.Locator(".file-select-button")).ToHaveCountAsync(1);
+        await file.PressAsync("Enter");
+
+        var upload = page.Locator("#managed-file-upload-purpose");
+        var download = page.Locator("#managed-file-download-purpose");
+        await upload.FillAsync(purpose);
+        await download.FillAsync(purpose);
+        await download.EvaluateAsync("element => element.scrollIntoView({ block: 'center' })");
+        await Expect(upload).ToHaveValueAsync(purpose);
+        await Expect(download).ToHaveValueAsync(purpose);
+        await Expect(download).ToBeInViewportAsync(new() { Ratio = 1 });
+        await Expect(page.Locator(".topbar [data-mobile-nav-open]")).ToBeInViewportAsync(new() { Ratio = 1 });
+        await Expect(page.Locator(".topbar form button")).ToBeInViewportAsync(new() { Ratio = 1 });
+        Assert.Equal(0, await page.EvaluateAsync<int>("window.scrollY"));
+    }
+
     [Fact]
     public async Task File_Download_Should_Save_The_Selected_Historical_Version_Using_The_Native_Form()
     {

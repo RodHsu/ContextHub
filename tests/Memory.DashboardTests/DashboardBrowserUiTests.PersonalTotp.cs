@@ -10,7 +10,7 @@ public sealed partial class DashboardBrowserUiTests
     {
         const string authenticationPath = "/account/authentication";
         await _fixture.EnsureDashboardRunningAsync();
-        await using var context = await _fixture.CreateContextAsync(new("personal-totp", 390, 844));
+        await using var context = await _fixture.CreateContextAsync(new("personal-totp", 320, 844));
         var page = await context.NewPageAsync();
 
         await LoginAndOpenAsync(page, authenticationPath);
@@ -33,6 +33,7 @@ public sealed partial class DashboardBrowserUiTests
         await page.GetByRole(AriaRole.Button, new() { Name = "驗證密碼並取得設定金鑰", Exact = true }).ClickAsync();
 
         await Expect(seed).ToBeVisibleAsync();
+        Assert.True(await page.Locator("main").EvaluateAsync<bool>("element => element.scrollWidth <= element.clientWidth + 2"));
         await Expect(password).ToHaveCountAsync(0);
         await Expect(firstRecoveryCode).ToHaveCountAsync(0);
         var code = page.GetByLabel("6 位數驗證碼", new() { Exact = true });

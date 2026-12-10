@@ -58,7 +58,7 @@ public sealed partial class DashboardBrowserUiTests
         {
             var before = _fixture.PreferenceMetadataRequests.Count;
             await page.GetByRole(AriaRole.Button, new() { Name = "儲存偏好", Exact = true }).ClickAsync();
-            await Expect(page.Locator(".preference-editor-meta")).ToHaveTextAsync($"目前編輯：{savedKey}");
+            await Expect(page.Locator(".preference-editor-meta")).ToHaveTextAsync($"目前編輯 · {savedKey}");
             await Expect(page.Locator(".preferences-list-panel").GetByText(savedContent, new() { Exact = true })).ToBeVisibleAsync();
             await page.Locator(".toast").Filter(new() { HasText = "偏好已儲存。" }).WaitForAsync();
             for (var attempt = 0; attempt < 50 && _fixture.PreferenceMetadataRequests.Count <= before; attempt++)

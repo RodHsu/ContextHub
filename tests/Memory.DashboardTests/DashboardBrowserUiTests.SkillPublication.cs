@@ -44,6 +44,11 @@ public sealed partial class DashboardBrowserUiTests
         await prepare.ClickAsync();
         var evidence = panel.GetByLabel("使用既有核准證據", new() { Exact = true });
         await evidence.CheckAsync();
+        if (width <= 600)
+        {
+            var columns = await panel.Locator("#skill-publish-evidence").EvaluateAsync<string>("element => getComputedStyle(element).gridTemplateColumns");
+            Assert.Single(columns.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        }
         var reference = panel.GetByLabel("核准參照", new() { Exact = true });
         await Expect(reference).ToHaveValueAsync("");
         await Expect(waiver).Not.ToBeCheckedAsync();

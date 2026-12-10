@@ -20,12 +20,17 @@ public sealed class DashboardTenantInvitationEntryTests(DashboardApplicationFact
         manage.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
-    [Fact]
-    public async Task Isolated_redeem_form_posts_credentials_and_rejects_missing_antiforgery()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Isolated_redeem_form_posts_credentials_and_rejects_missing_antiforgery(bool english)
     {
         await using var isolated = factory.WithWebHostBuilder(builder =>
             builder.UseSetting(DashboardTenantInvitationRoutes.EnabledKey, "true"));
         using var client = isolated.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        if (english)
+            client.DefaultRequestHeaders.Add("Cookie", ".AspNetCore.Culture=c=|uic=en");
+
         using var page = await client.GetAsync(DashboardTenantInvitationRoutes.Redeem);
         page.StatusCode.Should().Be(HttpStatusCode.OK);
         page.Headers.CacheControl!.NoStore.Should().BeTrue();
@@ -33,6 +38,7 @@ public sealed class DashboardTenantInvitationEntryTests(DashboardApplicationFact
         html.Should().Contain($"method=\"post\" action=\"{DashboardTenantInvitationRoutes.Submit}\"")
             .And.Contain("for=\"invitation-code\"")
             .And.Contain("autocomplete=\"new-password\"");
+        WebUtility.HtmlDecode(html).Should().Contain(english ? "Redeem member invitation" : "領取成員邀請");
         var token = Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"");
         token.Success.Should().BeTrue();
 
@@ -40,6 +46,9 @@ public sealed class DashboardTenantInvitationEntryTests(DashboardApplicationFact
         using var invalid = await client.PostAsync(DashboardTenantInvitationRoutes.Submit, new FormUrlEncodedContent(fields));
         invalid.StatusCode.Should().Be(HttpStatusCode.BadRequest, "unexpected redirect was {0}", invalid.Headers.Location);
         invalid.Headers.Location.Should().BeNull();
+        (await invalid.Content.ReadAsStringAsync()).Should().Contain(english
+            ? "Invitation form validation failed"
+            : "邀請表單驗證失敗");
 
         fields["__RequestVerificationToken"] = WebUtility.HtmlDecode(token.Groups[1].Value);
         using var valid = await client.PostAsync(DashboardTenantInvitationRoutes.Submit, new FormUrlEncodedContent(fields));

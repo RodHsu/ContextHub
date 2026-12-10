@@ -3,41 +3,43 @@
 
 <form id="managed-file-upload" @ref="_form" method="post" action="/files/uploads/admit"
       class="file-version-panel managed-file-upload" aria-labelledby="managed-file-upload-title"
-      data-project-id="@ProjectId" data-append-file-id="@AppendFileId" data-append-file-name="@AppendFileName">
+      lang="@DashboardLanguage.Current" data-project-id="@ProjectId" data-append-file-id="@AppendFileId" data-append-file-name="@AppendFileName">
     <AntiforgeryToken />
-    <div class="subpanel-title" id="managed-file-upload-title">上傳檔案</div>
+    <div class="subpanel-title" id="managed-file-upload-title">@T("上傳檔案", "Upload a file")</div>
     <fieldset data-upload-fields aria-labelledby="managed-file-upload-title">
-        <label for="managed-file-upload-intent">上傳方式</label>
+        <label for="managed-file-upload-intent">@T("上傳方式", "Upload mode")</label>
         <select id="managed-file-upload-intent" name="Intent">
-            <option value="CreateNewFile">建立新檔案</option>
+            <option value="CreateNewFile">@T("建立新檔案", "Create a new file")</option>
             @if (AppendFileId.HasValue)
             {
-                <option value="CreateNewVersion">新增版本至 @AppendFileName</option>
+                <option value="CreateNewVersion">@T($"新增版本至 {AppendFileName}", $"Add a version to {AppendFileName}")</option>
             }
         </select>
-        <label for="managed-file-upload-file">選擇檔案</label>
+        <label for="managed-file-upload-file">@T("選擇檔案", "Select file")</label>
         <input id="managed-file-upload-file" type="file" name="UploadFile" required />
-        <label for="managed-file-upload-purpose">上傳用途（不要輸入秘密）</label>
+        <label for="managed-file-upload-purpose">@T("上傳用途（不要輸入秘密）", "Upload purpose (do not enter secrets)")</label>
         <input id="managed-file-upload-purpose" name="Purpose" type="text" required maxlength="200" autocomplete="off" />
     </fieldset>
     <div class="detail-actions">
-        <button type="submit" class="primary-button" data-upload-start disabled>開始上傳</button>
-        <button type="button" class="ghost-button" data-upload-pause hidden>暫停上傳</button>
-        <button type="button" class="ghost-button" data-upload-recover hidden>繼續上傳</button>
-        <button type="button" class="ghost-button" data-upload-reset hidden>清除本次上傳</button>
+        <button type="submit" class="primary-button" data-upload-start disabled>@T("開始上傳", "Start upload")</button>
+        <button type="button" class="ghost-button" data-upload-pause hidden>@T("暫停上傳", "Pause upload")</button>
+        <button type="button" class="ghost-button" data-upload-recover hidden>@T("繼續上傳", "Continue upload")</button>
+        <button type="button" class="ghost-button" data-upload-reset hidden>@T("清除本次上傳", "Clear this upload")</button>
     </div>
     <div class="managed-file-upload-progress" data-upload-progress hidden>
-        <label for="managed-file-upload-progress">上傳進度</label>
+        <label for="managed-file-upload-progress">@T("上傳進度", "Upload progress")</label>
         <progress id="managed-file-upload-progress" value="0" max="1"></progress>
     </div>
     <p role="status" data-upload-status></p>
     @if (_unavailable)
     {
-        <p role="alert">目前無法啟動檔案上傳，請重新整理後再試。</p>
+        <p role="alert">@T("目前無法啟動檔案上傳，請重新整理後再試。", "File upload could not start. Refresh and try again.")</p>
     }
 </form>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
     [Parameter] public Guid? AppendFileId { get; set; }
     [Parameter] public string? AppendFileName { get; set; }

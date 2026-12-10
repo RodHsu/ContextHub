@@ -4,10 +4,10 @@
 @inject AuthenticationStateProvider Authentication
 
 <section class="memory-detail-section" aria-labelledby="@HeadingId">
-    <h3 id="@HeadingId" class="subpanel-title">正式標籤</h3>
+    <h3 id="@HeadingId" class="subpanel-title">@T("正式標籤", "Canonical tags")</h3>
     @if (_account is not null)
     {
-        <button type="button" class="ghost-button" disabled="@_working" @onclick="ReloadAsync">讀取標籤</button>
+        <button type="button" class="ghost-button" disabled="@_working" @onclick="ReloadAsync">@T("讀取標籤", "Load tags")</button>
     }
     @if (_bindings is { } bindings)
     {
@@ -22,24 +22,24 @@
         }
         else
         {
-            <p>目前沒有正式標籤。</p>
+            <p>@T("目前沒有正式標籤。", "No canonical tags are assigned.")</p>
         }
         @if (bindings.Offset > 0 || bindings.HasMore)
         {
-            <nav class="file-pagination" aria-label="已綁定標籤分頁">
+            <nav class="file-pagination" aria-label="@T("已綁定標籤分頁", "Assigned tag pagination")">
                 <button type="button" class="ghost-button" disabled="@(_working || bindings.Offset == 0)"
-                        @onclick="() => ReloadAsync(Math.Max(0, bindings.Offset - PageSize))">上一頁標籤</button>
+                        @onclick="() => ReloadAsync(Math.Max(0, bindings.Offset - PageSize))">@T("上一頁標籤", "Previous tag page")</button>
                 <button type="button" class="ghost-button" disabled="@(_working || !bindings.HasMore || bindings.Offset > MaxOffset - PageSize)"
-                        @onclick="() => ReloadAsync(bindings.Offset + PageSize)">下一頁標籤</button>
+                        @onclick="() => ReloadAsync(bindings.Offset + PageSize)">@T("下一頁標籤", "Next tag page")</button>
             </nav>
         }
         @if (!_writeDenied && _pending is null)
         {
             <search>
                 <form action="@WorkspacePath" method="get" aria-labelledby="@SearchLabelId" @onsubmit="SearchAsync" @onsubmit:preventDefault>
-                    <label id="@SearchLabelId" for="@SearchId">搜尋可指派的標籤</label>
+                    <label id="@SearchLabelId" for="@SearchId">@T("搜尋可指派的標籤", "Search assignable tags")</label>
                     <input id="@SearchId" type="search" name="search" maxlength="100" autocomplete="off" spellcheck="false" @bind="_search" />
-                    <button type="submit" class="ghost-button" disabled="@_working">查詢候選標籤</button>
+                    <button type="submit" class="ghost-button" disabled="@_working">@T("查詢候選標籤", "Find candidate tags")</button>
                 </form>
             </search>
         }
@@ -48,25 +48,25 @@
             <form action="@AssignmentPath" method="post" aria-labelledby="@HeadingId" @onsubmit="AssignAsync" @onsubmit:preventDefault>
                 @if (_pending is null && _candidates is { } choices)
                 {
-                    <label for="@SelectId">選擇標籤（必填）</label>
+                    <label for="@SelectId">@T("選擇標籤（必填）", "Tag (required)")</label>
                     <select id="@SelectId" name="definitionId" required @bind="_selection">
-                        <option value="" disabled>請選擇標籤</option>
+                        <option value="" disabled>@T("請選擇標籤", "Choose a tag")</option>
                         @foreach (var candidate in choices.Items)
                         {
                             <option @key="candidate.DefinitionId" value="@candidate.DefinitionId.ToString("D")">@candidate.Name</option>
                         }
                     </select>
                 }
-                <button type="submit" class="primary-button" disabled="@_working">@(_pending is null ? "指派標籤" : "重試原指派")</button>
+                <button type="submit" class="primary-button" disabled="@_working">@(_pending is null ? T("指派標籤", "Assign tag") : T("重試原指派", "Retry the original assignment"))</button>
             </form>
         }
         @if (_pending is null && _candidates is { } page && (page.Offset > 0 || page.HasMore))
         {
-            <nav class="file-pagination" aria-label="可指派標籤分頁">
+            <nav class="file-pagination" aria-label="@T("可指派標籤分頁", "Assignable tag pagination")">
                 <button type="button" class="ghost-button" disabled="@(_working || page.Offset == 0)"
-                        @onclick="() => ReadCandidatesAsync(_appliedSearch, Math.Max(0, page.Offset - PageSize))">上一頁候選</button>
+                        @onclick="() => ReadCandidatesAsync(_appliedSearch, Math.Max(0, page.Offset - PageSize))">@T("上一頁候選", "Previous candidate page")</button>
                 <button type="button" class="ghost-button" disabled="@(_working || !page.HasMore || page.Offset > MaxOffset - PageSize)"
-                        @onclick="() => ReadCandidatesAsync(_appliedSearch, page.Offset + PageSize)">下一頁候選</button>
+                        @onclick="() => ReadCandidatesAsync(_appliedSearch, page.Offset + PageSize)">@T("下一頁候選", "Next candidate page")</button>
             </nav>
         }
     }
@@ -74,6 +74,8 @@
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public MemoryCanonicalTagSource Source { get; set; } = default!;
     [Parameter, EditorRequired] public Func<bool> IsCurrentSource { get; set; } = default!;
     [Parameter, EditorRequired] public MemoryCanonicalTagRecovery Recovery { get; set; } = default!;
@@ -127,20 +129,20 @@
         _writeDenied = false;
         _bindings = null;
         ClearCandidates();
-        _status = "正在讀取標籤…";
+        _status = T("正在讀取標籤…", "Loading tags…");
         var token = _lifetime.Token;
         try
         {
             if (!await IsCurrentAsync(account, token)) return;
             var loaded = await ReadBindingsAsync(account, offset, token);
             if (await IsCurrentAsync(account, token))
-                _status = !loaded ? "無法讀取目前條目的標籤。請重新載入資料並確認權限。"
-                    : _pending is not null ? "尚未取得指派回執，可使用原請求重試。" : null;
+                _status = !loaded ? T("無法讀取目前條目的標籤。請重新載入資料並確認權限。", "Could not load the current item's tags. Reload the item and check your permissions.")
+                    : _pending is not null ? T("尚未取得指派回執，可使用原請求重試。", "The assignment receipt is pending. You can retry the original request.") : null;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception)
         {
-            if (await IsCurrentAsync(account, token)) _status = "標籤讀取未完成，請重試。";
+            if (await IsCurrentAsync(account, token)) _status = T("標籤讀取未完成，請重試。", "Tag loading did not finish. Retry.");
         }
         finally { _working = false; }
     }
@@ -167,7 +169,7 @@
             _bindings is not { } bindings || offset is < 0 or > MaxOffset) return;
         _working = true;
         ClearCandidates();
-        _status = "正在查詢候選標籤…";
+        _status = T("正在查詢候選標籤…", "Finding candidate tags…");
         var token = _lifetime.Token;
         try
         {
@@ -181,12 +183,12 @@
                 page.Items.Any(item => item.DefinitionId == Guid.Empty || string.IsNullOrWhiteSpace(item.Name) ||
                     item.DefinitionRevision is <= 0 or long.MaxValue))
             {
-                _status = "資料已變更或候選標籤無法核對，請重新讀取標籤。";
+                _status = T("資料已變更或候選標籤無法核對，請重新讀取標籤。", "The data changed or candidates could not be verified. Reload the tags.");
                 return;
             }
             _appliedSearch = search;
             _candidates = page;
-            _status = page.Items.Count == 0 ? "本頁沒有可指派的標籤。" : null;
+            _status = page.Items.Count == 0 ? T("本頁沒有可指派的標籤。", "No assignable tags on this page.") : null;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.Forbidden)
@@ -194,12 +196,12 @@
             if (await IsCurrentAsync(account, token))
             {
                 _writeDenied = true;
-                _status = "目前帳號沒有標籤指派權限。";
+                _status = T("目前帳號沒有標籤指派權限。", "This account cannot assign tags.");
             }
         }
         catch (Exception)
         {
-            if (await IsCurrentAsync(account, token)) _status = "候選標籤讀取未完成，請重試。";
+            if (await IsCurrentAsync(account, token)) _status = T("候選標籤讀取未完成，請重試。", "Candidate tags could not be loaded. Retry.");
         }
         finally { _working = false; }
     }
@@ -219,7 +221,7 @@
         }
 
         _working = true;
-        _status = "正在確認標籤指派…";
+        _status = T("正在確認標籤指派…", "Confirming the tag assignment…");
         var token = _lifetime.Token;
         var confirmed = false;
         try
@@ -235,7 +237,7 @@
             _bindings = null;
             var refreshed = await ReadBindingsAsync(account, 0, token);
             if (await IsCurrentAsync(account, token))
-                _status = refreshed ? "已確認指派並更新標籤。" : "已確認指派，請重新讀取目前標籤。";
+                _status = refreshed ? T("已確認指派並更新標籤。", "Assignment confirmed and tags refreshed.") : T("已確認指派，請重新讀取目前標籤。", "Assignment confirmed. Reload the current tags.");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (HttpRequestException error) when (!confirmed && (error.StatusCode == HttpStatusCode.Conflict ||
@@ -244,12 +246,12 @@
             if (!await IsCurrentAsync(account, token)) return;
             ClearIntent(account, request);
             _bindings = null;
-            _status = "指派未完成。請重新讀取目前標籤，再查詢候選。";
+            _status = T("指派未完成。請重新讀取目前標籤，再查詢候選。", "Assignment is incomplete. Reload the current tags and search again.");
         }
         catch (Exception)
         {
             if (await IsCurrentAsync(account, token))
-                _status = confirmed ? "已確認指派，請重新讀取目前標籤。" : "尚未取得指派回執，可使用原請求重試。";
+                _status = confirmed ? T("已確認指派，請重新讀取目前標籤。", "Assignment confirmed. Reload the current tags.") : T("尚未取得指派回執，可使用原請求重試。", "The assignment receipt is pending. You can retry the original request.");
         }
         finally { _working = false; }
     }
@@ -305,7 +307,7 @@
         _pending = null;
         ClearCandidates();
         _search = string.Empty;
-        _status = "無法確認目前帳號。請重新載入資料後再操作。";
+        _status = T("無法確認目前帳號。請重新載入資料後再操作。", "Could not confirm the signed-in account. Reload the item and try again.");
     }
 
     public void Dispose()

@@ -55,12 +55,12 @@
             }
             @if (item.IsArchived) { <p class="authority-callout">已封存；先還原，再修改內容。還原只改封存狀態，保留草稿。</p> }
             <div class="form-grid">
-                <label>標題<input data-testid="editor-title" value="@TitleValue" maxlength="200" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => TitleChanged(args)))" /></label>
+                <label>@T("標題", "Title")<input data-testid="editor-title" value="@TitleValue" maxlength="200" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => TitleChanged(args)))" /></label>
                 <label>說明<textarea data-testid="editor-description" value="@DescriptionValue" maxlength="12000" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DescriptionChanged(args)))"></textarea></label>
                 <label>標籤（逗號分隔）<input data-testid="editor-tags" value="@TagsValue" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => TagsChanged(args)))" /></label>
                 <label>優先級<input type="number" data-testid="editor-priority" min="0" max="100" value="@PriorityValue" aria-invalid="@((!_priorityValid).ToString().ToLowerInvariant())" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => PriorityChanged(args)))" /></label>
-                <label>定義成熟度<select data-testid="editor-definition" value="@DefinitionValue" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DefinitionChanged(args)))">
-                    @foreach (var definition in Enum.GetValues<ProjectWorkItemDefinitionState>()) { <option value="@definition">@DefinitionLabel(definition)</option> }
+                <label>@T("成熟度", "Maturity") <strong>@WorkItemMaturityDisplay.Label(WorkItemMaturityDisplay.Effective(State.Draft.DefinitionState ?? item.DefinitionState, State.Draft.Status ?? item.Status))</strong><select data-testid="editor-definition" value="@DefinitionValue" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DefinitionChanged(args)))">
+                    @foreach (var definition in Enum.GetValues<ProjectWorkItemDefinitionState>()) { <option value="@definition">@WorkItemMaturityDisplay.DefinitionLabel(definition)</option> }
                 </select></label>
                 <label>到期時間處理<select data-testid="editor-due-mode" value="@DueMode" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DueModeChanged(args)))"><option value="Keep">未修改（保留）</option><option value="Set">設定 UTC 日期時間</option><option value="Clear">明確清除</option></select></label>
                 <label>到期時間（UTC）<input type="datetime-local" step="1" data-testid="editor-due-at" value="@DueInputValue" aria-label="到期時間 UTC" aria-invalid="@((!_dueValid).ToString().ToLowerInvariant())" disabled="@(FieldsDisabled || DueMode != EditDueAtMode.Set)" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DueValueChanged(args)))" /></label>
@@ -80,11 +80,11 @@
                     <p>不會因伺服器回報較新版本而自動代填。</p>
                     <table class="data-table"><thead><tr><th>欄位</th><th>原讀取</th><th>新讀取</th><th>目前草稿</th></tr></thead><tbody>
                         <tr><th>版本</th><td data-testid="comparison-base-revision">@item.Revision</td><td>@current.Revision</td><td>保留原草稿，尚未送出</td></tr>
-                        <tr><th>標題</th><td>@item.Title</td><td data-testid="comparison-current-title">@current.Title</td><td>@TitleValue</td></tr>
+                        <tr><th>@T("標題", "Title")</th><td>@item.Title</td><td data-testid="comparison-current-title">@current.Title</td><td>@TitleValue</td></tr>
                         <tr><th>說明</th><td>@item.Description</td><td>@current.Description</td><td>@DescriptionValue</td></tr>
-                        <tr><th>標籤</th><td>@string.Join(", ", item.Tags)</td><td>@string.Join(", ", current.Tags)</td><td>@TagsValue</td></tr>
+                        <tr><th>@T("標籤", "Tags")</th><td>@string.Join(", ", item.Tags)</td><td>@string.Join(", ", current.Tags)</td><td>@TagsValue</td></tr>
                         <tr><th>優先級</th><td>@item.Priority</td><td>@current.Priority</td><td>@PriorityValue</td></tr>
-                        <tr><th>定義成熟度</th><td>@DefinitionLabel(item.DefinitionState)</td><td>@DefinitionLabel(current.DefinitionState)</td><td>@DefinitionValue</td></tr>
+                        <tr><th>@T("成熟度", "Maturity")</th><td>@WorkItemMaturityDisplay.Label(WorkItemMaturityDisplay.Effective(item.DefinitionState, item.Status))</td><td>@WorkItemMaturityDisplay.Label(WorkItemMaturityDisplay.Effective(current.DefinitionState, current.Status))</td><td>@DefinitionValue</td></tr>
                         <tr><th>到期時間 UTC</th><td>@UtcText(item.DueAt)</td><td>@UtcText(current.DueAt)</td><td>@DueMode · @DueInputValue</td></tr>
                     </tbody></table>
                     <p>檢核項目數：@item.ChecklistItems.Count → @current.ChecklistItems.Count；採用後按新讀取的穩定 ID 操作。</p>
@@ -129,7 +129,7 @@
                             <button class="primary-button" type="button" data-testid="editor-checklist-submit" disabled="@(!CanSubmitChecklistDraft)"
                                     @onclick="@(() => InScopeAsync(renderedGeneration, () => SubmitChecklistDraftAsync(renderedRevision, pending)))">@(removing ? "確認移除" : "儲存檢核項目")</button>
                             <button class="ghost-button" type="button" data-testid="editor-checklist-cancel" disabled="@ChecklistDraftReadOnly"
-                                    @onclick="@(() => InScope(renderedGeneration, () => CancelChecklistDraft(pending)))">取消</button>
+                                    @onclick="@(() => InScope(renderedGeneration, () => CancelChecklistDraft(pending)))">@T("取消", "Cancel")</button>
                         </div>
                     </section>
                 }
@@ -148,11 +148,11 @@
                                 <button class="ghost-button" type="button" data-testid="@($"editor-checklist-edit-{leaf.Id:N}")" aria-describedby="@labelId" disabled="@StructuralDisabled"
                                         @onclick="@(() => InScope(renderedGeneration, () => StartChecklistChange(renderedRevision, leaf.Id, WorkItemEditOperation.ChecklistText)))">修改</button>
                                 <button class="ghost-button" type="button" data-testid="@($"editor-checklist-up-{leaf.Id:N}")" aria-describedby="@labelId" disabled="@(StructuralDisabled || index == 0)"
-                                        @onclick="@(() => InScopeAsync(renderedGeneration, () => MoveChecklistItemAsync(renderedRevision, leaf.Id, -1)))">上移</button>
+                                        @onclick="@(() => InScopeAsync(renderedGeneration, () => MoveChecklistItemAsync(renderedRevision, leaf.Id, -1)))">@T("上移", "Move up")</button>
                                 <button class="ghost-button" type="button" data-testid="@($"editor-checklist-down-{leaf.Id:N}")" aria-describedby="@labelId" disabled="@(StructuralDisabled || index == checklist.Length - 1)"
-                                        @onclick="@(() => InScopeAsync(renderedGeneration, () => MoveChecklistItemAsync(renderedRevision, leaf.Id, 1)))">下移</button>
+                                        @onclick="@(() => InScopeAsync(renderedGeneration, () => MoveChecklistItemAsync(renderedRevision, leaf.Id, 1)))">@T("下移", "Move down")</button>
                                 <button class="ghost-button" type="button" data-testid="@($"editor-checklist-remove-{leaf.Id:N}")" aria-describedby="@labelId" disabled="@StructuralDisabled"
-                                        @onclick="@(() => InScope(renderedGeneration, () => StartChecklistChange(renderedRevision, leaf.Id, WorkItemEditOperation.ChecklistRemove)))">移除</button>
+                                        @onclick="@(() => InScope(renderedGeneration, () => StartChecklistChange(renderedRevision, leaf.Id, WorkItemEditOperation.ChecklistRemove)))">@T("移除", "Remove")</button>
                             </div>
                         </li>
                     }

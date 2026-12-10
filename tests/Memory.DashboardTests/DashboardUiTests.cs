@@ -42,7 +42,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         AssertNoStoreHeaders(response);
 
-        var html = await response.Content.ReadAsStringAsync();
+        var html = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
         html.Should().Contain("ContextHub");
         html.Should().Contain("登入 ContextHub");
         html.Should().Contain("login-card");
@@ -261,8 +261,8 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
     }
 
     [Theory]
-    [InlineData("/files", "受管檔案", "File inventory", "Effective rights", "server")]
-    [InlineData("/secrets", "Secrets 與 MFA", "Credential inventory", "Foundation 權限判定與來源", "伺服器會依操作另行核對 Secret 授權、驗證強度及執行租約")]
+    [InlineData("/files", "受管檔案", "檔案清單", "有效權限", "要求解除 quarantine")]
+    [InlineData("/secrets", "Secrets 與 MFA", "憑證清冊", "Foundation 權限判定與來源", "伺服器會依操作另行核對 Secret 授權、驗證強度及執行租約")]
     public async Task Wave6B_Domain_Surfaces_Should_Render_Authority_Rights_And_Server_Assurance(
         string route,
         string heading,
@@ -518,11 +518,11 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         monitoringHtml.Should().Contain("快取略過 / 錯誤");
         monitoringHtml.Should().Contain("緩衝命中率");
         monitoringHtml.Should().Contain("次區塊存取");
-        monitoringHtml.Should().Contain("資源趨勢");
+        monitoringHtml.Should().Contain("流量趨勢");
         monitoringHtml.Should().NotContain("Agent MCP 延遲");
         monitoringHtml.Should().NotContain("Agent 最近");
-        monitoringHtml.Should().Contain("Compose 服務資源");
-        monitoringHtml.Should().Contain("Docker 主機");
+        monitoringHtml.Should().NotContain("monitoring-containers-table");
+        monitoringHtml.Should().NotContain("Docker 主機");
         monitoringHtml.Should().Contain("命令總量");
         monitoringHtml.Should().Contain("連線數");
         monitoringHtml.Should().Contain("交易已提交");
@@ -542,15 +542,21 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         monitoringHtml.Should().NotContain("儲存量暫以 Redis used_memory 顯示邏輯使用量");
         monitoringHtml.Should().NotContain("儲存量暫以目前資料庫大小顯示邏輯使用量");
 
+        using var resourcesResponse = await client.GetAsync("/service-resources");
+        resourcesResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var resourcesHtml = WebUtility.HtmlDecode(await resourcesResponse.Content.ReadAsStringAsync());
+        resourcesHtml.Should().Contain("Compose 服務資源").And.Contain("Docker 主機").And.Contain("資源趨勢");
+        resourcesHtml.Should().NotContain("monitoring-context-savings-panel");
+
         using var jobsResponse = await client.GetAsync("/jobs");
         jobsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var jobsHtml = WebUtility.HtmlDecode(await jobsResponse.Content.ReadAsStringAsync());
         jobsHtml.Should().Contain("工作細節");
         jobsHtml.Should().Contain("複製 JSON");
-        jobsHtml.Should().Contain("Memory Retention");
+        jobsHtml.Should().Contain("記憶整理");
         jobsHtml.Should().Contain("開啟記憶整理");
         jobsHtml.Should().Contain("快速產生清單");
-        jobsHtml.Should().Contain("完整檢視、篩選、逐筆 action 與 note 編輯請到記憶整理頁。");
+        jobsHtml.Should().Contain("在記憶整理可篩選候選，並逐筆編輯決策與備註。");
 
         using var retentionResponse = await client.GetAsync("/retention");
         retentionResponse.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -605,11 +611,11 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         settingsHtml.Should().Contain("維運操作");
         settingsHtml.Should().Contain("settings-layout");
         settingsHtml.Should().Contain("settings-form-grid");
-        settingsHtml.Should().Contain("Snapshot Cadence");
+        settingsHtml.Should().Contain("快照更新間隔");
         settingsHtml.Should().Contain("核心狀態");
         settingsHtml.Should().Contain("圖表與即時資料");
         settingsHtml.Should().Contain("近期維運摘要");
-        settingsHtml.Should().Contain("Legacy Page Polling");
+        settingsHtml.Should().Contain("各頁重新整理間隔");
         settingsHtml.Should().Contain("資料匯出 / 匯入");
         settingsHtml.Should().Contain("匯出所選項目");
         settingsHtml.Should().Contain("預覽匯入");
@@ -621,9 +627,9 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         using var agentExecutionsResponse = await client.GetAsync("/agent-executions");
         agentExecutionsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var agentExecutionsHtml = WebUtility.HtmlDecode(await agentExecutionsResponse.Content.ReadAsStringAsync());
-        agentExecutionsHtml.Should().Contain("Agent Executions");
-        agentExecutionsHtml.Should().Contain("Active leases");
-        agentExecutionsHtml.Should().Contain("Execution 完成只會記錄執行證據");
+        agentExecutionsHtml.Should().Contain("Agent 執行");
+        agentExecutionsHtml.Should().Contain("有效租約");
+        agentExecutionsHtml.Should().Contain("執行完成後會記錄稽核證據");
 
         using var mcpToolsResponse = await client.GetAsync("/mcp-tools");
         mcpToolsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -658,7 +664,6 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         mcpToolsHtml.Should().Contain("/api/projects/hierarchy/*, /api/discussions/*");
         mcpToolsHtml.Should().Contain("memory_delete");
         mcpToolsHtml.Should().Contain("需核准");
-        mcpToolsHtml.Should().Contain("中文說明");
         mcpToolsHtml.Should().Contain("mcp-tools-page-stack");
         mcpToolsHtml.Should().Contain("mcp-capability-grid");
 
@@ -689,11 +694,11 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         projectInformationResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var projectInformationHtml = WebUtility.HtmlDecode(await projectInformationResponse.Content.ReadAsStringAsync());
         projectInformationHtml.Should().Contain("project-studio");
-        projectInformationHtml.Should().Contain("Context contract");
+        projectInformationHtml.Should().Contain("工作上下文來源");
         projectInformationHtml.Should().Contain("system:project-information");
         projectInformationHtml.Should().Contain("下屬專案");
         projectInformationHtml.Should().Contain("child-projects-picker");
-        projectInformationHtml.Should().Contain("直接勾選");
+        projectInformationHtml.Should().Contain("逐一勾選下屬專案");
         projectInformationHtml.Should().NotContain("<details");
         projectInformationHtml.Should().Contain("專案工作區");
         projectInformationHtml.Should().Contain("project-workspace-links");
@@ -712,9 +717,9 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         discussionsHtml.Should().Contain("跨專案討論");
         discussionsHtml.Should().Contain("建立跨專案討論");
         discussionsHtml.Should().Contain("相關討論");
-        discussionsHtml.Should().Contain("依專案、參與者、狀態或內容篩選");
+        discussionsHtml.Should().Contain("依標題、專案、參與者或狀態篩選");
         discussionsHtml.Should().Contain("讀取身分");
-        discussionsHtml.Should().Contain("搜尋討論內容或主題");
+        discussionsHtml.Should().Contain("依標題或專案搜尋");
         discussionsHtml.Should().Contain("顯示");
         discussionsHtml.Should().Contain("顯示已封存");
         discussionsHtml.Should().Contain("參與專案");
@@ -731,8 +736,8 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         projectWorkItemsHtml.Should().Contain("完成進度");
         projectWorkItemsHtml.Should().Contain("顯示已封存");
         projectWorkItemsHtml.Should().Contain("封存");
-        projectWorkItemsHtml.Should().Contain("定義成熟度");
-        projectWorkItemsHtml.Should().Contain("可進入開發");
+        projectWorkItemsHtml.Should().Contain("成熟度");
+        projectWorkItemsHtml.Should().Contain("可開發");
 
         using var graphResponse = await client.GetAsync("/graph");
         graphResponse.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -771,13 +776,13 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         skillsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var skillsHtml = WebUtility.HtmlDecode(await skillsResponse.Content.ReadAsStringAsync());
         skillsHtml.Should().Contain("Agent Skills");
-        skillsHtml.Should().Contain("Registry");
+        skillsHtml.Should().Contain("登錄簿、版本與綁定");
         skillsHtml.Should().Contain("重建並啟用索引");
         skillsHtml.Should().Contain("7／30／90 日 Funnel");
-        skillsHtml.Should().Contain("Portable import");
-        skillsHtml.Should().Contain("Search index generations");
-        skillsHtml.Should().Contain("Execution resolution audit");
-        skillsHtml.Should().Contain("Daily telemetry trend");
+        skillsHtml.Should().Contain("可攜式技能匯入");
+        skillsHtml.Should().Contain("搜尋索引版本");
+        skillsHtml.Should().Contain("執行選用稽核");
+        skillsHtml.Should().Contain("每日遙測趨勢");
 
         using var evaluationResponse = await client.GetAsync("/evaluation");
         evaluationResponse.StatusCode.Should().Be(HttpStatusCode.OK);

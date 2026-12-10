@@ -156,11 +156,11 @@ public sealed class ProjectWorkItemEditorPageTests
         if (statusFirst)
         {
             await ChangeFilterAsync(renderer, "篩選待辦狀態", ProjectWorkItemStatus.InProgress.ToString());
-            await ChangeFilterAsync(renderer, "篩選定義成熟度", ProjectWorkItemDefinitionState.ReadyForDevelopment.ToString());
+            await ChangeFilterAsync(renderer, "篩選成熟度", "InDevelopment");
         }
         else
         {
-            await ChangeFilterAsync(renderer, "篩選定義成熟度", ProjectWorkItemDefinitionState.ReadyForDevelopment.ToString());
+            await ChangeFilterAsync(renderer, "篩選成熟度", "InDevelopment");
             await ChangeFilterAsync(renderer, "篩選待辦狀態", ProjectWorkItemStatus.InProgress.ToString());
         }
 
@@ -168,18 +168,23 @@ public sealed class ProjectWorkItemEditorPageTests
         Visible(runningDraft).Should().BeFalse();
         Visible(pendingReady).Should().BeFalse();
 
-        await ChangeFilterAsync(renderer, "篩選定義成熟度", string.Empty);
+        await ChangeFilterAsync(renderer, "篩選成熟度", string.Empty);
         Visible(ready).Should().BeTrue();
         Visible(runningDraft).Should().BeTrue();
         Visible(pendingReady).Should().BeFalse();
         ProjectWorkItemListRequest[] expectedRequests =
         [
             statusFirst ? new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101)
-                : new("ContextHub", Limit: 101, DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment),
+                : new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101, DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment),
             new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101, DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment),
             new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101)
         ];
         requests.Should().Equal(expectedRequests);
+
+        await ChangeFilterAsync(renderer, "篩選待辦狀態", string.Empty);
+        await ChangeFilterAsync(renderer, "篩選成熟度", ProjectWorkItemDefinitionState.ReadyForDevelopment.ToString());
+        Visible(pendingReady).Should().BeTrue();
+        Visible(ready).Should().BeFalse();
         Filter(renderer, "篩選待辦狀態").Text.Should().Contain("已完成");
         api.CountProjects.Should().Equal("ContextHub");
 
@@ -345,11 +350,11 @@ public sealed class ProjectWorkItemEditorPageTests
         await renderer.ChangeAsync("work-items-project", api.First.ProjectId);
         await renderer.ChangeAsync("editor-title", "draft kept across maturity filters");
 
-        var oldFilter = ChangeFilterAsync(renderer, "篩選定義成熟度", ProjectWorkItemDefinitionState.Draft.ToString());
+        var oldFilter = ChangeFilterAsync(renderer, "篩選成熟度", ProjectWorkItemDefinitionState.Draft.ToString());
         try
         {
             await renderer.FlushAsync();
-            await ChangeFilterAsync(renderer, "篩選定義成熟度", ProjectWorkItemDefinitionState.Frozen.ToString());
+            await ChangeFilterAsync(renderer, "篩選成熟度", ProjectWorkItemDefinitionState.Frozen.ToString());
             renderer.Find($"work-item-select-{current.Id:N}").Text.Should().Contain(current.Title);
             oldFilter.IsCompleted.Should().BeFalse();
         }

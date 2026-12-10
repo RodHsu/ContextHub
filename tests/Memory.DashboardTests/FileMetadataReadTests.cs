@@ -654,7 +654,7 @@ public sealed class FileMetadataReadTests
 
         var html = WebUtility.HtmlDecode(await RenderAsync(api));
 
-        html.Should().Contain("沒有受管檔案存取權限").And.NotContain("private").And.NotContain("File inventory");
+        html.Should().Contain("沒有受管檔案存取權限").And.NotContain("private").And.NotContain("domain-workspace-grid");
         handler.Requests.Should().ContainSingle().Which.Uri.AbsolutePath.Should().Be("/api/files/inventory");
     }
 

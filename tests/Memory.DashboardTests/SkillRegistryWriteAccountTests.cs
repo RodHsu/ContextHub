@@ -490,8 +490,8 @@ public sealed class SkillRegistryWriteAccountTests
 
         public Task InvokeAsync(WriteOperation operation) => ClickAsync(operation switch
         {
-            WriteOperation.Binding => "Upsert binding",
-            WriteOperation.ObserveSource => "Record source observation",
+            WriteOperation.Binding => "儲存綁定",
+            WriteOperation.ObserveSource => "記錄來源觀測",
             WriteOperation.Reconcile => "彙總 Telemetry",
             _ => throw new ArgumentOutOfRangeException(nameof(operation))
         });
@@ -515,7 +515,7 @@ public sealed class SkillRegistryWriteAccountTests
         public Task SetSourceAvailabilityAsync(bool value)
         {
             var checkbox = renderer.Elements()
-                .SkipWhile(element => element.Tag != "label" || element.Text.Trim() != "Source available")
+                .SkipWhile(element => element.Tag != "label" || element.Text.Trim() != "來源可用")
                 .Skip(1).First();
             return renderer.DispatchAsync(checkbox, "onchange", new ChangeEventArgs { Value = value });
         }

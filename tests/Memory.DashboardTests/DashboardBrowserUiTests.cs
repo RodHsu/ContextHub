@@ -654,7 +654,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         await page.Locator(".discussion-list-item").First.WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         await page.GetByRole(AriaRole.Button, new() { Name = "關閉討論" }).ClickAsync();
 
-        await page.Locator(".discussion-thread-heading .status-badge:has-text('Closed')").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
+        await page.Locator(".discussion-thread-heading .status-badge:has-text('已關閉')").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         (await page.Locator(".discussion-reply textarea").IsDisabledAsync()).Should().BeTrue();
         (await page.Locator(".discussion-reply button").IsDisabledAsync()).Should().BeTrue();
     }
@@ -667,12 +667,12 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         var page = await context.NewPageAsync();
 
         await LoginAndOpenAsync(page, "/discussions");
-        await page.Locator(".discussion-list-status:has-text('Closed')").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
+        await page.Locator(".discussion-list-status:has-text('已關閉')").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         await page.Locator(".discussion-close-permission").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         (await page.Locator(".discussion-close-permission").InnerTextAsync()).Should().Contain("僅主責專案");
 
         await page.Locator(".discussion-list-item", new PageLocatorOptions { HasTextString = "API contract 6 對齊" }).ClickAsync();
-        await page.Locator(".discussion-thread-heading .status-badge:has-text('Closed')").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
+        await page.Locator(".discussion-thread-heading .status-badge:has-text('已關閉')").WaitForAsync(new LocatorWaitForOptions { State = WaitForSelectorState.Visible });
         (await page.Locator(".discussion-reply textarea").IsDisabledAsync()).Should().BeTrue();
     }
 
@@ -1969,7 +1969,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         text.Should().Contain("請填寫評測組名稱");
         text.Should().Contain("請填寫案例標籤");
         text.Should().Contain("請填寫查詢字串");
-        text.Should().Contain("請至少提供一個 expected external key");
+        text.Should().Contain("請提供至少一個預期外部鍵");
     }
 
     [Fact]
@@ -2337,7 +2337,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         initialUpdatedText.Should().NotBeNullOrWhiteSpace();
         initialUpdatedText.Should().NotContain("UTC");
         initialUpdatedText.Should().NotContain("GMT");
-        initialUpdatedText.Should().MatchRegex(@"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$");
+        initialUpdatedText.Should().MatchRegex(@"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}$");
 
         await page.GetByRole(AriaRole.Button, new() { Name = "查看共用綜合層" }).ClickAsync();
         await page.WaitForTimeoutAsync(500);
@@ -2346,7 +2346,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         refreshedUpdatedText.Should().NotBeNullOrWhiteSpace();
         refreshedUpdatedText.Should().NotContain("UTC");
         refreshedUpdatedText.Should().NotContain("GMT");
-        refreshedUpdatedText.Should().MatchRegex(@"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$");
+        refreshedUpdatedText.Should().MatchRegex(@"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}$");
 
         var rowHeights = await page.EvaluateAsync<double[]>(
             "() => Array.from(document.querySelectorAll('.memories-table tbody tr')).slice(0, 4).map(row => row.getBoundingClientRect().height)");
@@ -3787,38 +3787,36 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         cards.All(card => card.GetProperty("width").GetInt32() > 200).Should().BeTrue();
     }
 
-    [Fact]
-    public async Task Monitoring_Top_Panels_Should_Stay_On_A_Single_Row_On_Wide_2k_Viewport()
+    [Theory]
+    [InlineData("/monitoring", "核心狀態")]
+    [InlineData("/service-resources", "Docker 主機")]
+    public async Task Monitoring_and_service_resources_have_their_own_full_width_top_panel(string route, string title)
     {
         await _fixture.EnsureDashboardRunningAsync();
         var viewport = Viewports.Single(candidate => candidate.Name == "wide-2k");
         await using var context = await _fixture.CreateContextAsync(viewport);
         var page = await context.NewPageAsync();
 
-        await LoginAndOpenAsync(page, "/monitoring?uiProfile=dense");
+        await LoginAndOpenAsync(page, route + "?uiProfile=dense");
 
-        var layoutJson = await page.EvaluateAsync<string>(
-            @"() => JSON.stringify(Array.from(document.querySelectorAll('.monitoring-top-grid > .panel')).map(card => ({
-                top: Math.round(card.getBoundingClientRect().top),
-                width: Math.round(card.getBoundingClientRect().width)
-            })))");
-
-        using var document = JsonDocument.Parse(layoutJson);
-        var cards = document.RootElement.EnumerateArray().ToArray();
-        cards.Should().HaveCount(2);
-        cards.Select(card => card.GetProperty("top").GetInt32()).Distinct().Should().HaveCount(1);
-        cards.All(card => card.GetProperty("width").GetInt32() > 150).Should().BeTrue();
+        var top = page.Locator(".monitoring-top-grid");
+        var panel = top.Locator(":scope > .panel");
+        await Expect(panel).ToHaveCountAsync(1);
+        await Expect(panel.GetByText(title, new() { Exact = true })).ToBeVisibleAsync();
+        var availableWidth = await top.EvaluateAsync<double>("element => element.getBoundingClientRect().width");
+        var panelWidth = await panel.EvaluateAsync<double>("element => element.getBoundingClientRect().width");
+        panelWidth.Should().BeApproximately(availableWidth, 2);
     }
 
     [Fact]
-    public async Task Monitoring_Docker_Host_Cards_Should_Stay_On_A_Single_Row_On_Wide_2k_Viewport()
+    public async Task Service_Resources_Docker_Host_Cards_Should_Stay_On_A_Single_Row_On_Wide_2k_Viewport()
     {
         await _fixture.EnsureDashboardRunningAsync();
         var viewport = Viewports.Single(candidate => candidate.Name == "wide-2k");
         await using var context = await _fixture.CreateContextAsync(viewport);
         var page = await context.NewPageAsync();
 
-        await LoginAndOpenAsync(page, "/monitoring?uiProfile=dense");
+        await LoginAndOpenAsync(page, "/service-resources?uiProfile=dense");
 
         var layoutJson = await page.EvaluateAsync<string>(
             @"() => JSON.stringify(Array.from(document.querySelectorAll('.runtime-host-card')).map(card => ({

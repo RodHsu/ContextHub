@@ -4,26 +4,28 @@
 @inject AuthenticationStateProvider Authentication
 
 <section class="panel" id="managed-file-assessments" aria-labelledby="managed-file-assessments-title">
-    <div class="panel-title" id="managed-file-assessments-title">檔案安全評估</div>
+    <div class="panel-title" id="managed-file-assessments-title">@T("檔案安全評估", "File security assessments")</div>
     @if (_activeRequest is not null)
     {
-        <div class="empty-inline">正在載入檔案安全評估。</div>
+        <div class="empty-inline">@T("正在載入檔案安全評估。", "Loading file security assessments.")</div>
     }
     <div class="@(_status is null ? null : "empty-inline")" role="status">@_status</div>
     @if (_result is { } result)
     {
         <div class="panel-heading-meta">
-            已提交評估：<ClientLocalTime Value="result.FromUtc" /> 至 <ClientLocalTime Value="result.ToUtc" />
+            @T("已提交評估：", "Submitted assessments ")<ClientLocalTime Value="result.FromUtc" /> @T("至", "to") <ClientLocalTime Value="result.ToUtc" />
         </div>
         <div class="metric-strip operations-metric-strip">
-            <div><span>已套用</span><strong>@DashboardFormatting.Integer(result.AppliedCount)</strong></div>
-            <div><span>掃描器不可用</span><strong>@DashboardFormatting.Integer(result.ScannerUnavailableCount)</strong></div>
-            <div><span>解析器不支援</span><strong>@DashboardFormatting.Integer(result.ParserUnsupportedCount)</strong></div>
+            <div><span>@T("已套用", "Applied")</span><strong>@DashboardFormatting.Integer(result.AppliedCount)</strong></div>
+            <div><span>@T("掃描器不可用", "Scanner unavailable")</span><strong>@DashboardFormatting.Integer(result.ScannerUnavailableCount)</strong></div>
+            <div><span>@T("解析器不支援", "Parser unsupported")</span><strong>@DashboardFormatting.Integer(result.ParserUnsupportedCount)</strong></div>
         </div>
     }
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
     [Parameter] public int RefreshVersion { get; set; }
 
@@ -56,7 +58,7 @@
             ProjectContext.Matches(projectId, ProjectContext.DefaultProjectId) ||
             ProjectContext.IsShared(projectId) || ProjectContext.IsUser(projectId))
         {
-            _status = "選擇專案以查看近 24 小時的評估紀錄。";
+            _status = T("選擇專案以查看近 24 小時的評估紀錄。", "Select a project to view assessments from the past 24 hours.");
             return;
         }
 
@@ -70,7 +72,7 @@
             if (!IsCurrent()) return;
             if (account is null)
             {
-                _status = "沒有檢視此專案檔案安全評估的權限。";
+                _status = T("沒有檢視此專案檔案安全評估的權限。", "You do not have permission to view file security assessments for this project.");
                 return;
             }
 
@@ -87,9 +89,9 @@
                 status = error switch
                 {
                     UnauthorizedAccessException or HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden }
-                        => "沒有檢視此專案檔案安全評估的權限。",
-                    HttpRequestException { StatusCode: HttpStatusCode.NotFound } => "目前無法取得此專案的檔案安全評估。",
-                    _ => "無法載入檔案安全評估，請刷新後再試。"
+                        => T("沒有檢視此專案檔案安全評估的權限。", "You do not have permission to view file security assessments for this project."),
+                    HttpRequestException { StatusCode: HttpStatusCode.NotFound } => T("目前無法取得此專案的檔案安全評估。", "File security assessments are unavailable for this project."),
+                    _ => T("無法載入檔案安全評估，請刷新後再試。", "Could not load file security assessments. Refresh to try again.")
                 };
             }
 
@@ -104,7 +106,7 @@
             }
             else
             {
-                _status = "沒有檢視此專案檔案安全評估的權限。";
+                _status = T("沒有檢視此專案檔案安全評估的權限。", "You do not have permission to view file security assessments for this project.");
             }
         }
         finally

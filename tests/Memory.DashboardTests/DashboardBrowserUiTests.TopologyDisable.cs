@@ -10,6 +10,38 @@ public sealed partial class DashboardBrowserUiTests
     private const string TopologyDisableFixtureAuditId = "43a1263e-ab3a-40fa-9b3f-48b213c0cad8";
 
     [Fact]
+    public async Task Project_Topology_Tree_Should_Find_And_Reveal_A_Child_On_A_Narrow_Viewport()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new("topology-tree-narrow", 320, 640));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/project-tree");
+
+        var tree = page.GetByRole(AriaRole.Region, new() { Name = "專案樹", Exact = true });
+        var childId = tree.GetByText("dashboard-test-secondary", new() { Exact = true });
+        await tree.GetByRole(AriaRole.Button, new() { Name = "收合 Dashboard test", Exact = true }).ClickAsync();
+        await Expect(childId).ToHaveCountAsync(0);
+
+        var search = tree.GetByRole(AriaRole.Textbox, new() { Name = "搜尋專案" });
+        await search.FillAsync("dashboard-test-secondary");
+        await Expect(childId).ToBeVisibleAsync();
+        await Expect(tree.GetByText("dashboard-test", new() { Exact = true })).ToBeVisibleAsync();
+        await search.FillAsync(string.Empty);
+        await Expect(childId).ToHaveCountAsync(0);
+
+        var inspector = page.GetByRole(AriaRole.Complementary, new() { Name = "專案檢視" });
+        await SelectTopologyDisableFixtureProjectAsync(page, inspector, "dashboard-test", "Dashboard test");
+        await inspector.GetByRole(AriaRole.Button, new() { Name = "Dashboard test secondary dashboard-test-secondary" }).ClickAsync();
+        await Expect(childId).ToBeVisibleAsync();
+        await Expect(tree.GetByRole(AriaRole.Button).Filter(new()
+        {
+            Has = page.GetByText("dashboard-test-secondary", new() { Exact = true })
+        })).ToBeFocusedAsync();
+        await Expect(inspector.GetByRole(AriaRole.Heading, new() { Name = "Dashboard test secondary" })).ToBeVisibleAsync();
+        Assert.True(await tree.EvaluateAsync<bool>("tree => tree.scrollWidth <= tree.clientWidth + 1"));
+    }
+
+    [Fact]
     public async Task Project_Topology_Disable_Should_Keep_The_Edge_Until_Explicit_Confirmation_And_Show_The_Receipt()
     {
         await _fixture.EnsureDashboardRunningAsync();

@@ -5,21 +5,21 @@
 @implements IAsyncDisposable
 
 <section aria-labelledby="personal-webauthn-heading">
-    <h3 id="personal-webauthn-heading">設定通行金鑰或安全金鑰</h3>
+    <h3 id="personal-webauthn-heading">@T("設定通行金鑰或安全金鑰", "Set up a passkey or security key")</h3>
     <p role="status">@_notice</p>
 
     @if (_needsStatusRefresh)
     {
-        <button type="button" class="ghost-button" @onclick="CloseAsync">重新讀取驗證狀態</button>
+        <button type="button" class="ghost-button" @onclick="CloseAsync">@T("重新讀取驗證狀態", "Refresh authentication status")</button>
     }
     else if (_options is { } options)
     {
-        <p>在裝置上依提示驗證身分。註冊期限 <ClientLocalTime Value="options.ExpiresAt" /></p>
+        <p>@T("在裝置上依提示驗證身分。註冊期限", "Follow the prompts on your device. Registration expires") <ClientLocalTime Value="options.ExpiresAt" /></p>
         <div class="settings-button-row">
             <button type="button" class="primary-button" @ref="_createButton" disabled="@(!_promptReady || _busy)">
-                建立 WebAuthn 憑證
+                @T("建立 WebAuthn 憑證", "Create WebAuthn credential")
             </button>
-            <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">取消設定</button>
+            <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">@T("取消設定", "Cancel setup")</button>
         </div>
     }
     else if (_showVerification)
@@ -28,16 +28,16 @@
               @onsubmit="StartAsync" @onsubmit:preventDefault="true">
             <div class="settings-form-grid">
                 <div>
-                    <label for="personal-webauthn-kind">認證裝置</label>
+                    <label for="personal-webauthn-kind">@T("認證裝置", "Authenticator")</label>
                     <select id="personal-webauthn-kind" name="kind" disabled="@_busy" @bind="_kind">
-                        <option value="@WebAuthnCredentialKind.Passkey">通行金鑰</option>
-                        <option value="@WebAuthnCredentialKind.RoamingSecurityKey">實體安全金鑰</option>
+                        <option value="@WebAuthnCredentialKind.Passkey">@T("通行金鑰", "Passkey")</option>
+                        <option value="@WebAuthnCredentialKind.RoamingSecurityKey">@T("實體安全金鑰", "Physical security key")</option>
                     </select>
                 </div>
                 @if (UseTotp)
                 {
                     <div>
-                        <label for="personal-webauthn-code">6 位數驗證碼</label>
+                        <label for="personal-webauthn-code">@T("6 位數驗證碼", "6-digit verification code")</label>
                         <input id="personal-webauthn-code" name="code" type="text" inputmode="numeric"
                                autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false"
                                pattern="[0-9]{6}" maxlength="6" required disabled="@_busy" @bind="_code" />
@@ -46,29 +46,31 @@
                 else
                 {
                     <div>
-                        <label for="personal-webauthn-password">目前帳號密碼</label>
+                        <label for="personal-webauthn-password">@T("目前帳號密碼", "Current account password")</label>
                         <input id="personal-webauthn-password" name="password" type="password" autocomplete="current-password"
                                required disabled="@_busy" @bind="_password" />
                     </div>
                 }
             </div>
             <div class="settings-button-row">
-                <button type="submit" class="primary-button" disabled="@_busy">@(UseTotp ? "驗證 TOTP 並取得註冊選項" : "驗證密碼並取得註冊選項")</button>
-                <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">取消設定</button>
+                <button type="submit" class="primary-button" disabled="@_busy">@(UseTotp ? T("驗證 TOTP 並取得註冊選項", "Verify TOTP and get registration options") : T("驗證密碼並取得註冊選項", "Verify password and get registration options"))</button>
+                <button type="button" class="ghost-button" disabled="@_busy" @onclick="CloseAsync">@T("取消設定", "Cancel setup")</button>
             </div>
         </form>
     }
     else if (_supported is true)
     {
-        <button type="button" class="primary-button" @onclick="ShowVerificationAsync">開始設定通行金鑰</button>
+        <button type="button" class="primary-button" @onclick="ShowVerificationAsync">@T("開始設定通行金鑰", "Set up a passkey")</button>
     }
     else if (_supported is false)
     {
-        <p>目前的瀏覽器或連線無法使用 WebAuthn。</p>
+        <p>@T("目前的瀏覽器或連線無法使用 WebAuthn。", "WebAuthn is unavailable in this browser or connection.")</p>
     }
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired]
     public DashboardExportAccount Account { get; set; } = default!;
 
@@ -139,7 +141,7 @@
         catch (Exception ex) when (IsRegistrationFailure(ex))
         {
             if (!_disposed && _options?.CeremonyId == options.CeremonyId)
-                await RequireStatusRefreshAsync("無法顯示裝置驗證提示。請重新讀取驗證狀態。");
+                await RequireStatusRefreshAsync(T("無法顯示裝置驗證提示。請重新讀取驗證狀態。", "The device verification prompt could not open. Refresh authentication status."));
         }
         if (!_disposed) StateHasChanged();
     }
@@ -164,7 +166,7 @@
         _code = string.Empty;
         var token = _lifetime.Token;
         _busy = true;
-        _notice = useTotp ? "正在驗證 TOTP。" : "正在驗證密碼。";
+        _notice = useTotp ? T("正在驗證 TOTP。", "Verifying the TOTP code.") : T("正在驗證密碼。", "Verifying your password.");
         try
         {
             await account.EnsureCurrentAsync(Authentication);
@@ -186,7 +188,7 @@
         }
         catch (Exception ex) when (IsRegistrationFailure(ex))
         {
-            if (!_disposed) await RequireStatusRefreshAsync("無法繼續註冊。請重新讀取驗證狀態。");
+            if (!_disposed) await RequireStatusRefreshAsync(T("無法繼續註冊。請重新讀取驗證狀態。", "Registration could not continue. Refresh authentication status."));
         }
         finally
         {
@@ -202,7 +204,7 @@
         var account = Account;
         var token = _lifetime.Token;
         _busy = true;
-        _notice = "正在驗證裝置回應。";
+        _notice = T("正在驗證裝置回應。", "Verifying the response from your device.");
         StateHasChanged();
         try
         {
@@ -211,7 +213,7 @@
             if (_options?.CeremonyId != ceremonyId || _options.ExpiresAt <= DateTimeOffset.UtcNow ||
                 credential.ValueKind != JsonValueKind.Object)
             {
-                await RequireStatusRefreshAsync("無法繼續註冊。請重新讀取驗證狀態。");
+                await RequireStatusRefreshAsync(T("無法繼續註冊。請重新讀取驗證狀態。", "Registration could not continue. Refresh authentication status."));
                 return;
             }
 
@@ -225,7 +227,7 @@
         }
         catch (Exception ex) when (IsRegistrationFailure(ex))
         {
-            if (!_disposed) await RequireStatusRefreshAsync("無法確認註冊結果。請先重新讀取驗證狀態。");
+            if (!_disposed) await RequireStatusRefreshAsync(T("無法確認註冊結果。請先重新讀取驗證狀態。", "The registration result could not be confirmed. Refresh authentication status before retrying."));
         }
         finally
         {
@@ -238,7 +240,7 @@
     public async Task RegistrationFailedAsync(Guid ceremonyId)
     {
         if (_disposed || _busy || _options?.CeremonyId != ceremonyId) return;
-        await RequireStatusRefreshAsync("裝置驗證未完成。請重新讀取驗證狀態。");
+        await RequireStatusRefreshAsync(T("裝置驗證未完成。請重新讀取驗證狀態。", "Device verification did not finish. Refresh authentication status."));
         if (!_disposed) StateHasChanged();
     }
 
@@ -251,7 +253,7 @@
             await InvokeAsync(async () =>
             {
                 if (_disposed || _options?.CeremonyId != ceremonyId || _busy) return;
-                await RequireStatusRefreshAsync("註冊已到期。請重新讀取驗證狀態。");
+                await RequireStatusRefreshAsync(T("註冊已到期。請重新讀取驗證狀態。", "Registration expired. Refresh authentication status."));
                 if (!_disposed) StateHasChanged();
             });
         }

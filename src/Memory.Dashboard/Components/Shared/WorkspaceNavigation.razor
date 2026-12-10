@@ -31,7 +31,7 @@
         var path = "/" + Navigation.ToBaseRelativePath(Navigation.Uri);
         if (_lastPath is null)
         {
-            _collapsed.UnionWith(Groups.Where(group => group.Label is not ("總覽" or "專案與協作" or "知識與檔案") && !group.Items.Any(item => DashboardNavigation.IsCurrent(item, path))).Select(group => group.Label));
+            _collapsed.UnionWith(Groups.Where(group => !group.Items.Any(item => item.Href is "/" or "/project-information" or "/memories" || DashboardNavigation.IsCurrent(item, path))).Select(group => group.Label));
         }
         if (_lastPath != path)
         {

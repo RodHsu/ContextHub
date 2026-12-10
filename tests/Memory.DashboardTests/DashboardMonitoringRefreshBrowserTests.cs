@@ -57,7 +57,7 @@ public sealed class DashboardMonitoringRefreshBrowserTests
             var error = page.Locator(".monitoring-page-body > .inline-error");
 
             await ExpectSnapshotAsync("淨節省 80 tokens", "實際呼叫次數：7 次", initial);
-            var chart = panel.GetByRole(AriaRole.Img, new() { Name = "Monitoring net context saving percent trend" });
+            var chart = panel.GetByRole(AriaRole.Img, new() { Name = "Context 淨節省比例趨勢" });
             var segments = chart.Locator("polyline.savings");
             await Expect(segments).ToHaveCountAsync(2);
             await Expect(segments.Nth(0)).ToHaveAttributeAsync("points", "6,48 82,8");

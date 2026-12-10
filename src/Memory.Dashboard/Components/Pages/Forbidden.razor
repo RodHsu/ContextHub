@@ -1,17 +1,23 @@
 @page "/forbidden"
 
-<PageTitle>Context Hub | 無權限</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="無權限"
-              Subtitle="目前帳號只能存取自己的記憶資料、記憶圖譜、使用者偏好與 Token。">
+<PageViewport Title="@PageHeading"
+              Language="@DashboardLanguage.Current"
+              Subtitle="@T("目前帳號只能存取自己的記憶資料、記憶圖譜、使用者偏好與 Token。", "Your account can access its own memories, memory graph, preferences, and tokens.")">
     <ChildContent>
         <section class="panel">
-            <div class="panel-title">無法存取此頁面</div>
-            <div class="empty-inline">請回到個人工作區，或請管理員調整帳號角色。</div>
+            <div class="panel-title">@T("無法存取此頁面", "This page requires additional permissions")</div>
+            <div class="empty-inline">@T("請回到個人工作區，或請管理員調整帳號角色。", "Return to your workspace or contact your administrator to review your role.")</div>
             <div class="settings-button-row">
-                <a class="primary-button" href="/memories">前往記憶資料</a>
-                <a class="ghost-button" href="/account/tokens">管理我的 Token</a>
+                <a class="primary-button" href="/memories">@T("前往記憶資料", "Open memories")</a>
+                <a class="ghost-button" href="/account/tokens">@T("管理我的 Token", "Manage my tokens")</a>
             </div>
         </section>
     </ChildContent>
 </PageViewport>
+
+@code {
+    private static string PageHeading => T("無權限", "Access denied");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+}

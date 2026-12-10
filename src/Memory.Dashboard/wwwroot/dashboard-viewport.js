@@ -12,32 +12,33 @@ function setMetric(name, value) {
 }
 
 function updateViewportMetrics() {
-    const viewportHeight = Math.max(window.innerHeight || 0, 480);
-    const viewportWidth = Math.max(window.innerWidth || 0, 320);
+    const viewportHeight = window.innerHeight;
+    const viewportWidth = window.innerWidth;
+    const panelSizingHeight = Math.max(viewportHeight, 480);
 
     const isWide = viewportWidth >= 1600;
     const isDesktop = viewportWidth >= 1200;
     const isTablet = viewportWidth >= 960;
 
     const panelScrollMaxHeight = clamp(
-        viewportHeight - (isWide ? 250 : isDesktop ? 272 : isTablet ? 304 : 336),
+        panelSizingHeight - (isWide ? 250 : isDesktop ? 272 : isTablet ? 304 : 336),
         280,
         isWide ? 900 : 780);
 
     const tallPanelScrollMaxHeight = clamp(
-        viewportHeight - (isWide ? 206 : isDesktop ? 224 : isTablet ? 252 : 284),
+        panelSizingHeight - (isWide ? 206 : isDesktop ? 224 : isTablet ? 252 : 284),
         340,
         isWide ? 980 : 860);
 
     const codeBlockMaxHeight = clamp(
-        viewportHeight - (isWide ? 428 : isDesktop ? 452 : isTablet ? 492 : 536),
+        panelSizingHeight - (isWide ? 428 : isDesktop ? 452 : isTablet ? 492 : 536),
         200,
         560);
 
     const storagePanelMaxHeight = clamp(
-        viewportHeight - (isWide ? 114 : isDesktop ? 122 : isTablet ? 150 : 184),
+        panelSizingHeight - (isWide ? 114 : isDesktop ? 122 : isTablet ? 150 : 184),
         280,
-        viewportHeight - 32);
+        panelSizingHeight - 32);
 
     setMetric("--dashboard-viewport-height", viewportHeight);
     setMetric("--dashboard-viewport-width", viewportWidth);

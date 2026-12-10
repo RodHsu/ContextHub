@@ -3,27 +3,27 @@
 @inject IContextHubApiClient ApiClient
 @inject AuthenticationStateProvider AuthenticationState
 
-<section class="file-reuse-panel" aria-label="以新用途建立檔案">
-    <div class="subpanel-title">以新用途建立檔案</div>
-    <p>來源為 @Source.FileName（v@Source.VersionNumber）。新檔案共用內容，並等待安全掃描。</p>
+<section class="file-reuse-panel" aria-label="@T("以新用途建立檔案", "Create a file for a new purpose")">
+    <div class="subpanel-title">@T("以新用途建立檔案", "Create a file for a new purpose")</div>
+    <p>@T($"來源為 {Source.FileName}（v{Source.VersionNumber}）。新檔案共用內容，並等待安全掃描。", $"Source: {Source.FileName} (v{Source.VersionNumber}). The new file shares the content and awaits a security scan.")</p>
     @if (_receipt is null)
     {
         <fieldset disabled="@(_account is null || _busy || _pending is not null)">
-            <label>新檔名<input maxlength="512" @bind="_fileName" @bind:event="oninput" /></label>
-            <label>新用途（不要輸入秘密）<input maxlength="200" @bind="_purpose" @bind:event="oninput" /></label>
-            <button type="button" class="ghost-button" @onclick="PrepareAsync">核對來源版本</button>
+            <label>@T("新檔名", "New file name")<input maxlength="512" @bind="_fileName" @bind:event="oninput" /></label>
+            <label>@T("新用途（不要輸入秘密）", "New purpose (do not enter secrets)")<input maxlength="200" @bind="_purpose" @bind:event="oninput" /></label>
+            <button type="button" class="ghost-button" @onclick="PrepareAsync">@T("核對來源版本", "Verify source version")</button>
         </fieldset>
     }
     @if (_pending is { } pending && _receipt is null)
     {
         var retry = _uncertain;
-        <p>準備在 @pending.ProjectId 建立「@pending.FileName」，用途為「@pending.Purpose」。</p>
+        <p>@T($"準備在 {pending.ProjectId} 建立「{pending.FileName}」，用途為「{pending.Purpose}」。", $"Create {pending.FileName} in {pending.ProjectId} for this purpose: {pending.Purpose}.")</p>
         <button type="button" class="primary-button" @onclick="() => ConfirmAsync(pending, retry)" disabled="@_busy">
-            @(retry ? "重試同一筆確認" : "確認建立檔案")
+            @(retry ? T("重試同一筆確認", "Retry the same confirmation") : T("確認建立檔案", "Confirm file creation"))
         </button>
         @if (!retry)
         {
-            <button type="button" class="ghost-button" @onclick="() => EditDetails(pending)" disabled="@_busy">修改內容</button>
+            <button type="button" class="ghost-button" @onclick="() => EditDetails(pending)" disabled="@_busy">@T("修改內容", "Edit details")</button>
         }
     }
     <div role="status">@Status</div>
@@ -31,6 +31,8 @@
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
     [Parameter, EditorRequired] public ManagedFileInventoryResult Source { get; set; } = default!;
     [Parameter] public Func<DashboardExportAccount, ConfirmManagedFileReuseRequest?>? FindRecovery { get; set; }
@@ -47,8 +49,8 @@
     private ConfirmManagedFileReuseRequest? _pending;
     private ManagedFileReuseReceipt? _receipt;
 
-    private string? Status => _receipt is { } receipt ? $"已取得建立回執，檔案識別碼 {receipt.FileId:D}。"
-        : _busy ? "正在確認檔案資料…" : null;
+    private string? Status => _receipt is { } receipt ? T($"已取得建立回執，檔案識別碼 {receipt.FileId:D}。", $"Creation receipt received. File ID: {receipt.FileId:D}.")
+        : _busy ? T("正在確認檔案資料…", "Verifying file information…") : null;
 
     protected override async Task OnInitializedAsync()
     {
@@ -67,7 +69,7 @@
         _fileName = request.FileName;
         _purpose = request.Purpose;
         _uncertain = true;
-        _error = "尚未取得建立回執。可用同一筆請求重試。";
+        _error = T("尚未取得建立回執。可用同一筆請求重試。", "The creation receipt is unconfirmed. Retry the same request.");
     }
 
     private async Task PrepareAsync()
@@ -78,7 +80,7 @@
         var purpose = _purpose.Trim();
         if (fileName.Length is 0 or > 512 || purpose.Length is 0 or > 200 || fileName.Any(char.IsControl) || purpose.Any(char.IsControl))
         {
-            _error = "請填寫有效的新檔名與新用途。";
+            _error = T("請填寫有效的新檔名與新用途。", "Enter a valid new file name and purpose.");
             return;
         }
 
@@ -92,7 +94,7 @@
             if (content is null || content.FileId != Source.FileId || content.FileVersionId != Source.FileVersionId ||
                 content.SizeBytes is not > 0 || content.ContentSha256 is not { Length: 64 } digest || !digest.All(Uri.IsHexDigit))
             {
-                _error = "無法核對目前版本的內容識別，請檢查下載權限、用途及安全狀態。";
+                _error = T("無法核對目前版本的內容識別，請檢查下載權限、用途及安全狀態。", "Could not verify the content identity of this version. Check download access, purpose, and security status.");
                 return;
             }
 
@@ -100,7 +102,7 @@
                 digest, content.SizeBytes.Value, fileName, purpose, Guid.NewGuid().ToString("D"));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception) { _error = "來源版本核對未完成，請再試一次。"; }
+        catch (Exception) { _error = T("來源版本核對未完成，請再試一次。", "Could not verify the source version. Try again."); }
         finally { _busy = false; }
     }
 
@@ -131,13 +133,13 @@
             if (token.IsCancellationRequested) return;
             _pending = null;
             UpdateRecovery?.Invoke(account, request, false);
-            _error = "伺服器拒絕建立檔案。請重新載入來源版本並確認權限、用途及新檔名。";
+            _error = T("伺服器拒絕建立檔案。請重新載入來源版本並確認權限、用途及新檔名。", "The server rejected the request. Reload the source version and check access, purpose, and the new file name.");
         }
         catch (Exception)
         {
             if (token.IsCancellationRequested) return;
             _uncertain = true;
-            _error = "尚未取得建立回執。留在此處可用同一筆請求重試。";
+            _error = T("尚未取得建立回執。留在此處可用同一筆請求重試。", "The creation receipt is unconfirmed. Stay here to retry the same request.");
         }
         finally { _busy = false; }
     }
@@ -161,7 +163,7 @@
         _fileName = _purpose = string.Empty;
         _pending = null;
         _receipt = null;
-        _error = "登入帳號已變更或無法確認。請重新登入後再操作。";
+        _error = T("登入帳號已變更或無法確認。請重新登入後再操作。", "The signed-in account changed or could not be verified. Sign in again to continue.");
     }
 
     public void Dispose()

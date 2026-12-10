@@ -4,14 +4,14 @@
 <section class="memory-detail-section" aria-labelledby="memory-revision-heading">
     <div class="section-heading-row">
         <div>
-            <div class="subpanel-title" id="memory-revision-heading">版本紀錄</div>
+            <div class="subpanel-title" id="memory-revision-heading">@T("版本紀錄", "Revision history")</div>
             @if (_page is not null)
             {
-                <div class="section-heading-meta">第 @_page.Page 頁，共 @DashboardFormatting.Integer(_page.TotalCount) 筆</div>
+                <div class="section-heading-meta">@T($"第 {_page.Page} 頁，共 {DashboardFormatting.Integer(_page.TotalCount)} 筆", $"Page {_page.Page} / {DashboardFormatting.Integer(_page.TotalCount)} total revisions")</div>
             }
             else
             {
-                <div class="section-heading-meta">@(Details.HasMoreRevisions ? "最近版本" : $"{DashboardFormatting.Integer(Details.Revisions.Count)} 筆版本紀錄")</div>
+                <div class="section-heading-meta">@(Details.HasMoreRevisions ? T("最近版本", "Recent revisions") : T($"{DashboardFormatting.Integer(Details.Revisions.Count)} 筆版本紀錄", $"{DashboardFormatting.Integer(Details.Revisions.Count)} revisions"))</div>
             }
         </div>
     </div>
@@ -19,34 +19,34 @@
         @foreach (var revision in Revisions)
         {
             <article class="stack-item memory-revision-card" @key="revision.Id">
-                <div class="stack-item-title">v@revision.Version / @ChangedByText(revision.ChangedBy)</div>
+                <div class="stack-item-title">v@(revision.Version) / @ChangedByText(revision.ChangedBy)</div>
                 <div class="stack-item-copy memory-revision-summary">@revision.Title - @revision.Summary</div>
                 <div class="stack-item-meta"><ClientLocalTime Value="revision.CreatedAt" /></div>
                 @if (EnableReads)
                 {
                     <button class="ghost-button" type="button" disabled="@_busy"
-                            aria-label="@($"讀取版本 {revision.Version}：{revision.Title}")"
-                            @onclick="() => OpenAsync(revision.Id)">讀取內容</button>
+                            aria-label="@T($"讀取版本 {revision.Version}：{revision.Title}", $"Open revision {revision.Version}: {revision.Title}")"
+                            @onclick="() => OpenAsync(revision.Id)">@T("讀取內容", "Open content")</button>
                 }
             </article>
         }
     </div>
     @if (EnableReads && (PageNumber > 1 || HasNext))
     {
-        <div class="section-heading-row" aria-label="版本紀錄分頁">
+        <div class="section-heading-row" aria-label="@T("版本紀錄分頁", "Revision history pagination")">
             <button class="ghost-button" type="button" disabled="@(_busy || PageNumber <= 1)"
-                    @onclick="() => LoadPageAsync(PageNumber - 1)">上一頁</button>
+                    @onclick="() => LoadPageAsync(PageNumber - 1)">@T("上一頁", "Previous page")</button>
             <button class="ghost-button" type="button" disabled="@(_busy || !HasNext)"
-                    @onclick="() => LoadPageAsync(PageNumber + 1)">下一頁</button>
+                    @onclick="() => LoadPageAsync(PageNumber + 1)">@T("下一頁", "Next page")</button>
         </div>
     }
     <div role="status" class="stack-item-meta">@_message</div>
     @if (_revision is not null)
     {
-        <section class="detail-reader" aria-label="歷史版本內容">
+        <section class="detail-reader" aria-label="@T("歷史版本內容", "Historical revision content")">
             <div class="detail-reader-header">
                 <div class="detail-reader-title">v@_revision.Version / @_revision.Title</div>
-                <button class="ghost-button" type="button" @onclick="Close">關閉歷史內容</button>
+                <button class="ghost-button" type="button" @onclick="Close">@T("關閉歷史內容", "Close historical content")</button>
             </div>
             <pre class="detail-reader-body memory-detail-content-block">@_revision.Content</pre>
         </section>
@@ -54,6 +54,8 @@
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private const int PageSize = 5;
     private readonly CancellationTokenSource _cancel = new();
     private PagedResult<MemoryRevisionResult>? _page;
@@ -75,23 +77,23 @@
         if (_busy) return;
         _busy = true;
         _revision = null;
-        _message = "正在載入版本紀錄。";
+        _message = T("正在載入版本紀錄。", "Loading revision history.");
         try
         {
             var result = await ApiClient.GetMemoryRevisionsAsync(Details.Document.ProjectId, Details.Document.Id, page, PageSize, _cancel.Token);
             if (result is null || result.Page != page || result.PageSize != PageSize)
             {
-                _message = "無法載入版本紀錄。";
+                _message = T("無法載入版本紀錄。", "Could not load revision history.");
                 return;
             }
 
             _page = result;
-            _message = $"已載入版本紀錄第 {result.Page} 頁。";
+            _message = T($"已載入版本紀錄第 {result.Page} 頁。", $"Loaded revision history page {result.Page}.");
         }
         catch (OperationCanceledException) when (_cancel.IsCancellationRequested) { }
         catch (Exception error) when (error is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException)
         {
-            _message = "無法載入版本紀錄。";
+            _message = T("無法載入版本紀錄。", "Could not load revision history.");
         }
         finally
         {
@@ -104,24 +106,24 @@
         if (_busy) return;
         _busy = true;
         _revision = null;
-        _message = "正在讀取歷史版本。";
+        _message = T("正在讀取歷史版本。", "Reading the historical revision.");
         try
         {
             var result = await ApiClient.GetMemoryRevisionAsync(Details.Document.ProjectId, Details.Document.Id, revisionId, _cancel.Token);
             if (result is null || result.Id != revisionId || result.MemoryId != Details.Document.Id ||
                 !ProjectContext.Matches(result.ProjectId, Details.Document.ProjectId))
             {
-                _message = "這個版本已無法讀取。";
+                _message = T("這個版本已無法讀取。", "This revision is unavailable.");
                 return;
             }
 
             _revision = result;
-            _message = $"已讀取歷史版本 {result.Version}。";
+            _message = T($"已讀取歷史版本 {result.Version}。", $"Opened historical revision {result.Version}.");
         }
         catch (OperationCanceledException) when (_cancel.IsCancellationRequested) { }
         catch (Exception error) when (error is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException)
         {
-            _message = "無法讀取歷史版本。";
+            _message = T("無法讀取歷史版本。", "Could not read the historical revision.");
         }
         finally
         {
@@ -144,10 +146,10 @@
     private static string ChangedByText(string changedBy)
         => changedBy.ToLowerInvariant() switch
         {
-            "upsert" => "寫入更新",
-            "update" => "內容更新",
-            "archive" => "封存",
-            "restore" => "還原",
+            "upsert" => T("寫入更新", "Upsert"),
+            "update" => T("內容更新", "Update"),
+            "archive" => T("封存", "Archive"),
+            "restore" => T("還原", "Restore"),
             _ => changedBy
         };
 }

@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text.Json;
 using FluentAssertions;
 using Memory.Application;
@@ -7,6 +8,7 @@ using Memory.Dashboard.Services;
 using Memory.Domain;
 using Memory.Infrastructure;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -59,6 +61,51 @@ public sealed class RetentionGovernedActionsTests
     }
 
     [Fact]
+    public async Task A_newer_readable_run_updates_the_recommendation_without_losing_the_review_draft()
+    {
+        using var transport = new RetentionTransport();
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://context-hub.example.test") };
+        var clipboard = new ReviewPlanClipboard();
+        using var services = CreateServices(http, clipboard);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Retention>();
+
+        await ClickAsync(renderer, "預覽刪除");
+        var action = renderer.Elements().Last(element => element.Tag == "select");
+        await renderer.DispatchAsync(action, "onchange", new ChangeEventArgs { Value = "Keep" });
+        var note = renderer.Elements().Single(element => element.Tag == "textarea");
+        await renderer.DispatchAsync(note, "onchange", new ChangeEventArgs { Value = "Existing review note" });
+
+        var started = DateTimeOffset.UtcNow.AddMinutes(1);
+        transport.Runs =
+        [
+            new(Guid.NewGuid(), MaintenanceRunType.MemoryDataRetention, MaintenanceRunStatus.Running,
+                started.AddMinutes(1), null, "schedule", "{}", "{}", ""),
+            new(Guid.NewGuid(), MaintenanceRunType.MemoryDataRetention, MaintenanceRunStatus.Completed,
+                started, started.AddSeconds(1), "schedule", "{}", """
+                {
+                  "autoDeleteCandidateCount": 0,
+                  "reviewCandidateCount": 1,
+                  "reviewCandidates": [{"memoryId":"62000000-0000-0000-0000-000000000001",
+                    "projectId":"retention-review-fixture","title":"Updated review candidate",
+                    "recommendedAction":"Archive","reasonCodes":["latestReviewSignal"]}]
+                }
+                """, "")
+        ];
+        await ClickAsync(renderer, "重新分類");
+        await ClickAsync(renderer, "複製整理計畫");
+
+        using var plan = JsonDocument.Parse(clipboard.Copies.Should().ContainSingle().Which);
+        var item = plan.RootElement.EnumerateArray().Should().ContainSingle().Which;
+        item.GetProperty("kind").GetString().Should().Be("review");
+        item.GetProperty("title").GetString().Should().Be("Updated review candidate");
+        item.GetProperty("recommendedAction").GetString().Should().Be("Archive");
+        item.GetProperty("selectedAction").GetString().Should().Be("Keep");
+        item.GetProperty("note").GetString().Should().Be("Existing review note");
+        item.GetProperty("reasonCodes")[0].GetString().Should().Be("latestReviewSignal");
+    }
+
+    [Fact]
     public async Task Jobs_retention_quick_action_still_classifies_without_direct_delete()
     {
         using var transport = new RetentionTransport();
@@ -84,11 +131,19 @@ public sealed class RetentionGovernedActionsTests
             .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
             .AddSingleton<IJSRuntime>(clipboard)
             .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<AuthenticationStateProvider, TestAuthentication>()
             .AddSingleton(Options.Create(new DashboardOptions()))
             .AddSingleton(Options.Create(new MemoryOptions()))
             .AddSingleton<IInstanceSettingsService, LocalOnlyInstanceSettingsService>()
             .AddSingleton<IDashboardRuntimeSettingsAccessor, DashboardRuntimeSettingsAccessor>()
             .BuildServiceProvider();
+
+    private sealed class TestAuthentication : AuthenticationStateProvider
+    {
+        public override Task<AuthenticationState> GetAuthenticationStateAsync()
+            => Task.FromResult(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity(
+                [new(ClaimTypes.Name, "retention-fixture"), new(ClaimTypes.Role, TenantUserRole.Owner.ToString())], "fixture"))));
+    }
 
     private sealed class TestNavigationManager : NavigationManager
     {
@@ -116,6 +171,7 @@ public sealed class RetentionGovernedActionsTests
     private sealed class RetentionTransport : HttpMessageHandler
     {
         public List<MemoryDataRetentionRunRequest> Requests { get; } = [];
+        public IReadOnlyList<MaintenanceRunResult> Runs { get; set; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -135,7 +191,7 @@ public sealed class RetentionGovernedActionsTests
             {
                 "/api/maintenance/status" => Json(new MaintenanceStatusResult(
                     MaintenancePhase.Inactive, false, string.Empty, string.Empty, null, null, null, null, string.Empty, 15, 0, [])),
-                "/api/maintenance/runs" => Json(Array.Empty<MaintenanceRunResult>()),
+                "/api/maintenance/runs" => Json(Runs),
                 "/api/jobs" => Json(new PagedResult<JobListItemResult>([], 1, 25, 0)),
                 _ => throw new InvalidOperationException($"Unexpected test request: {request.RequestUri.AbsolutePath}")
             };

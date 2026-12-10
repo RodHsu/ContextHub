@@ -5,21 +5,21 @@
 
 @if (_wasAvailable || _candidateReadFailed)
 {
-    <section class="subpanel" aria-label="新增標籤綁定" aria-busy="@(_loading ? "true" : "false")">
-        <div class="subpanel-title">新增標籤綁定</div>
+    <section class="subpanel" aria-label="@T("新增標籤綁定", "Add a tag binding")" aria-busy="@(_loading ? "true" : "false")">
+        <div class="subpanel-title">@T("新增標籤綁定", "Add a tag binding")</div>
         <div class="detail-actions">
             <label class="dashboard-scope-field">
-                <span>篩選標籤</span>
+                <span>@T("篩選標籤", "Filter tags")</span>
                 <input @bind="_search" maxlength="100" disabled="@(!CanChoose)" />
             </label>
-            <button type="button" class="ghost-button" disabled="@(!CanChoose)" @onclick="() => ReadCandidatesAsync(0, submittedSearch: _search.Trim())">查詢</button>
+            <button type="button" class="ghost-button" disabled="@(!CanChoose)" @onclick="() => ReadCandidatesAsync(0, submittedSearch: _search.Trim())">@T("查詢", "Search")</button>
         </div>
         @if (_page is { } page)
         {
             <label class="dashboard-scope-field">
-                <span>可綁定的標籤</span>
+                <span>@T("可綁定的標籤", "Available tags")</span>
                 <select value="@_selectedId.ToString("D")" @onchange="SelectCandidate" disabled="@(!CanChoose || page.Items.Count == 0)">
-                    <option value="@Guid.Empty.ToString("D")">選擇標籤</option>
+                    <option value="@Guid.Empty.ToString("D")">@T("選擇標籤", "Select a tag")</option>
                     @foreach (var candidate in page.Items)
                     {
                         <option value="@candidate.DefinitionId.ToString("D")">@candidate.Name</option>
@@ -28,27 +28,29 @@
             </label>
             @if (page.Offset > 0 || page.HasMore)
             {
-                <nav class="file-pagination" aria-label="可綁定的標籤分頁">
+                <nav class="file-pagination" aria-label="@T("可綁定的標籤分頁", "Available tag pagination")">
                     <button type="button" class="ghost-button" disabled="@(!CanChoose || page.Offset == 0)"
-                            @onclick="() => ReadCandidatesAsync(Math.Max(0, page.Offset - PageSize))">上頁</button>
+                            @onclick="() => ReadCandidatesAsync(Math.Max(0, page.Offset - PageSize))">@T("上頁", "Previous page")</button>
                     <button type="button" class="ghost-button" disabled="@(!CanChoose || !page.HasMore || page.Offset + PageSize > MaxOffset)"
-                            @onclick="() => ReadCandidatesAsync(page.Offset + PageSize)">下頁</button>
+                            @onclick="() => ReadCandidatesAsync(page.Offset + PageSize)">@T("下頁", "Next page")</button>
                 </nav>
             }
         }
         @if (_pending is not null)
         {
-            <button type="button" class="primary-button" disabled="@_saving" @onclick="AssignAsync">重試原請求</button>
+            <button type="button" class="primary-button" disabled="@_saving" @onclick="AssignAsync">@T("重試原請求", "Retry the original request")</button>
         }
         else
         {
-            <button type="button" class="primary-button" disabled="@(!CanChoose || _selectedId == Guid.Empty)" @onclick="AssignAsync">綁定標籤</button>
+            <button type="button" class="primary-button" disabled="@(!CanChoose || _selectedId == Guid.Empty)" @onclick="AssignAsync">@T("綁定標籤", "Bind tag")</button>
         }
     </section>
 }
 <span role="status">@StatusMessage</span>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public Guid SkillId { get; set; }
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
     [Parameter, EditorRequired] public DashboardExportAccount Account { get; set; } = default!;
@@ -71,8 +73,8 @@
     private bool _disposed;
 
     private bool CanChoose => !_loading && !_saving && _pending is null;
-    private string StatusMessage => _saving ? "正在處理標籤綁定。" : _loading ? string.Empty :
-        _notice.Length > 0 ? _notice : _page is { Items.Count: 0 } ? "目前沒有符合條件的標籤。" : string.Empty;
+    private string StatusMessage => _saving ? T("正在處理標籤綁定。", "Updating the tag binding.") : _loading ? string.Empty :
+        _notice.Length > 0 ? _notice : _page is { Items.Count: 0 } ? T("目前沒有符合條件的標籤。", "No tags match the current filter.") : string.Empty;
 
     protected override Task OnInitializedAsync()
     {
@@ -107,7 +109,7 @@
             _candidateReadFailed = false;
             _wasAvailable |= _page is not null;
             if (_page is null && _wasAvailable && _notice.Length == 0)
-                _notice = "目前無法讀取可綁定的標籤。";
+                _notice = T("目前無法讀取可綁定的標籤。", "Available tags could not be loaded.");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (UnauthorizedAccessException) { ClearAccountState(); }
@@ -143,7 +145,7 @@
                 ContextHubApiClient.IsTransientStatusCode(status) ? previousPage : null;
             _candidateReadFailed = true;
             if (_notice.Length == 0)
-                _notice = "目前無法讀取可綁定的標籤。";
+                _notice = T("目前無法讀取可綁定的標籤。", "Available tags could not be loaded.");
         }
         finally { _loading = false; }
     }
@@ -182,7 +184,7 @@
                 receipt.DefinitionId == request.DefinitionId && ProjectContext.Matches(receipt.ProjectId, request.ProjectId) &&
                 receipt.RequestId == request.RequestId && receipt.PreviousDefinitionRevision == request.ExpectedDefinitionRevision &&
                 receipt.DefinitionRevision == request.ExpectedDefinitionRevision + 1;
-            _notice = confirmed ? "標籤已綁定。" : "暫時無法確認結果，可以重試原請求。";
+            _notice = confirmed ? T("標籤已綁定。", "Tag bound.") : T("暫時無法確認結果，可以重試原請求。", "The outcome is unconfirmed. You can retry the original request.");
             if (confirmed)
             {
                 _pending = null;
@@ -196,14 +198,14 @@
             if (_disposed) return;
 
             _pending = null;
-            _notice = error.StatusCode == HttpStatusCode.Conflict ? "標籤狀態已變更，請重新選擇。" : "目前無法綁定此標籤。";
+            _notice = error.StatusCode == HttpStatusCode.Conflict ? T("標籤狀態已變更，請重新選擇。", "Tag status changed. Select it again.") : T("目前無法綁定此標籤。", "Could not bind this tag.");
             refresh = true;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception)
         {
             if (!_disposed)
-                _notice = "暫時無法確認結果，可以重試原請求。";
+                _notice = T("暫時無法確認結果，可以重試原請求。", "The outcome is unconfirmed. You can retry the original request.");
         }
         finally { _saving = false; }
 

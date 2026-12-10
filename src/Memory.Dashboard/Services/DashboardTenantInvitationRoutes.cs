@@ -20,7 +20,9 @@ internal static class DashboardTenantInvitationRoutes
             CancellationToken cancellationToken) =>
         {
             if (!context.Request.HasFormContentType || !await antiforgery.IsRequestValidAsync(context))
-                return Results.Text("邀請表單驗證失敗。請重新開啟領取邀請頁面。", statusCode: StatusCodes.Status400BadRequest);
+                return Results.Text(DashboardLanguage.Text(
+                    "邀請表單驗證失敗。請重新開啟領取邀請頁面。",
+                    "Invitation form validation failed. Reopen the invitation page."), statusCode: StatusCodes.Status400BadRequest);
 
             var form = await context.Request.ReadFormAsync(cancellationToken);
             var password = form["Password"].ToString();

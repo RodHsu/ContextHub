@@ -2161,6 +2161,16 @@ maintenance.MapPost("/memory-data-retention/run", async (
     IRequestActorAccessor actorAccessor,
     IHostApplicationLifetime applicationLifetime) =>
 {
+    var actor = actorAccessor.Current;
+    if (actor.IsInteractiveUser)
+    {
+        if (actor.TenantId is not { } tenantId ||
+            (request.Mode == MemoryDataRetentionRunMode.ApplyMaintenanceCleanup && !request.PreviewOnly))
+            return Results.Forbid();
+
+        request = request with { TenantId = tenantId };
+    }
+
     try
     {
         var result = await service.RunAsync(

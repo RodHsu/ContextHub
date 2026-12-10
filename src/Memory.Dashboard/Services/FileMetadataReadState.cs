@@ -7,6 +7,8 @@ namespace Memory.Dashboard.Services;
 
 public sealed class FileMetadataReadState(IContextHubApiClient api, AuthenticationStateProvider? inventoryAuthentication = null) : IDisposable
 {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     public const int PageSize = 25;
     public const int MaxCanonicalTagOffset = 10_000;
     private CancellationTokenSource? _pageRequest;
@@ -107,7 +109,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
                 page.ParentFileIds.Count > PageSize || (page.HasMore && page.ParentFileIds.Count != PageSize) ||
                 page.ParentFileIds.Any(id => id == Guid.Empty || id == version.FileId) ||
                 page.ParentFileIds.Distinct().Count() != page.ParentFileIds.Count)
-                ParentsError = "目前無法取得檔案沿革。";
+                ParentsError = T("目前無法取得檔案沿革。", "File lineage is unavailable.");
             else
                 Parents = page;
         }
@@ -119,11 +121,11 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
                 if (account is not null && IsTransientDisclosureFailure(exception))
                 {
                     _parentRetry = (account, requestedOffset);
-                    ParentsError = "檔案沿革暫時無法讀取。請再次讀取以重試同一頁。";
+                    ParentsError = T("檔案沿革暫時無法讀取。請再次讀取以重試同一頁。", "File lineage is temporarily unavailable. Read again to retry the same page.");
                 }
                 else
                 {
-                    ParentsError = "檔案沿革讀取未完成，請重試。";
+                    ParentsError = T("檔案沿革讀取未完成，請重試。", "Could not read file lineage. Try again.");
                 }
             }
         }
@@ -165,7 +167,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
                 page.Items.Any(tag => tag is null || tag.BindingId == Guid.Empty || tag.TagId == Guid.Empty ||
                     string.IsNullOrWhiteSpace(tag.Name) || tag.TagRevision <= 0) ||
                 page.Items.Select(tag => tag.BindingId).Distinct().Count() != page.Items.Count)
-                CanonicalTagsError = "目前無法取得檔案標籤。";
+                CanonicalTagsError = T("目前無法取得檔案標籤。", "File tags are unavailable.");
             else
                 CanonicalTags = page;
         }
@@ -177,11 +179,11 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
                 if (account is not null && IsTransientDisclosureFailure(exception))
                 {
                     _tagRetry = (account, requestedOffset);
-                    CanonicalTagsError = "檔案標籤暫時無法讀取。請再次讀取以重試同一頁。";
+                    CanonicalTagsError = T("檔案標籤暫時無法讀取。請再次讀取以重試同一頁。", "File tags are temporarily unavailable. Read again to retry the same page.");
                 }
                 else
                 {
-                    CanonicalTagsError = "標籤讀取未完成，請重試。";
+                    CanonicalTagsError = T("標籤讀取未完成，請重試。", "Could not read the tags. Try again.");
                 }
             }
         }
@@ -198,7 +200,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         ClearContentMetadata();
         if (Version is not { } version) return;
         if (string.IsNullOrWhiteSpace(purpose) || purpose.Trim().Length > 200)
-        { ContentError = "請輸入不含秘密的明確用途（最多 200 字）。"; return; }
+        { ContentError = T("請輸入不含秘密的明確用途（最多 200 字）。", "Enter a specific purpose without secrets (up to 200 characters)."); return; }
         var project = ProjectId;
         var selection = _selectionRequest;
         var request = _contentRequest = new();
@@ -213,14 +215,14 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
             var result = await api.ReadFileContentMetadataAsync(project, version.FileId, version.FileVersionId, purpose, account, token);
             if (!IsCurrent() || !await IsDisclosureAccountCurrentAsync(authentication, account) || !IsCurrent()) return;
             if (result is null || result.FileId != version.FileId || result.FileVersionId != version.FileVersionId)
-                ContentError = "大小與雜湊不可用：尚未通過目前版本的下載授權，或服務未提供此資料。";
+                ContentError = T("大小與雜湊不可用：尚未通過目前版本的下載授權，或服務未提供此資料。", "Size and hash are unavailable. Recheck download access for this version. The service may omit these details.");
             else ContentMetadata = result;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception)
         {
             if (IsCurrent() && (account is null || await IsDisclosureAccountCurrentAsync(authentication, account)) && IsCurrent())
-                ContentError = "大小與雜湊讀取未完成，請確認用途與下載權限。";
+                ContentError = T("大小與雜湊讀取未完成，請確認用途與下載權限。", "Could not read size and hash. Check the purpose and download access.");
         }
         finally { if (IsCurrent()) ContentLoading = false; }
     }
@@ -262,7 +264,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
             if (result is null || result.FileId != version.FileId || result.FileVersionId != version.FileVersionId ||
                 result.Offset != requestedOffset || result.Limit != PageSize || result.Items is null || result.Items.Count > PageSize ||
                 !result.Items.All(entry => entry is not null && auditIds.Add(entry.AuditId)))
-                AuditError = "稽核資料不可用；不代表沒有稽核紀錄。";
+                AuditError = T("稽核資料不可用；不代表沒有稽核紀錄。", "Audit data is unavailable. Records may still exist.");
             else Audit = result;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -273,11 +275,11 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
                 if (account is not null && IsTransientDisclosureFailure(exception))
                 {
                     _auditRetry = (account, requestedOffset);
-                    AuditError = "稽核暫時無法讀取。請再次讀取以重試同一頁。";
+                    AuditError = T("稽核暫時無法讀取。請再次讀取以重試同一頁。", "Audit data is temporarily unavailable. Read again to retry the same page.");
                 }
                 else
                 {
-                    AuditError = "稽核讀取未完成；需要既有稽核讀取資格。";
+                    AuditError = T("稽核讀取未完成；需要既有稽核讀取資格。", "Could not read audit data. This action requires audit read access.");
                 }
             }
         }
@@ -324,22 +326,22 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
             if (result is null || result.FileId != version.FileId || result.FileVersionId != version.FileVersionId ||
                 !ProjectContext.Matches(result.ProjectId, project) || result.ClassificationRevision != version.ClassificationRevision ||
                 (result.ApprovedRescanPending && !result.NeedsRescan))
-                QuarantineReviewStatus = "目前無法核對此版本的隔離覆核狀態，請刷新檔案後再試。";
+                QuarantineReviewStatus = T("目前無法核對此版本的隔離覆核狀態，請刷新檔案後再試。", "Could not verify quarantine review for this version. Refresh the file and try again.");
             else if (result.ApprovedRescanPending)
-                QuarantineReviewStatus = "已確認有核准的重掃待辦。";
+                QuarantineReviewStatus = T("已確認有核准的重掃待辦。", "An approved rescan is pending.");
             else if (result.NeedsRescan)
-                QuarantineReviewStatus = "此版本待重掃，尚無已核准的重掃紀錄。";
+                QuarantineReviewStatus = T("此版本待重掃，尚無已核准的重掃紀錄。", "This version is pending a rescan. No approved rescan is recorded yet.");
             else
-                QuarantineReviewStatus = "此版本目前沒有待重掃紀錄。";
+                QuarantineReviewStatus = T("此版本目前沒有待重掃紀錄。", "This version has no pending rescan on record.");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (error is UnauthorizedAccessException || IsAccessDenied(error))
         {
-            if (IsCurrent()) QuarantineReviewStatus = "沒有讀取此版本隔離覆核狀態的權限。";
+            if (IsCurrent()) QuarantineReviewStatus = T("沒有讀取此版本隔離覆核狀態的權限。", "You do not have permission to read quarantine review for this version.");
         }
         catch (Exception)
         {
-            if (IsCurrent()) QuarantineReviewStatus = "隔離覆核狀態讀取未完成，請重試。";
+            if (IsCurrent()) QuarantineReviewStatus = T("隔離覆核狀態讀取未完成，請重試。", "Could not read quarantine review status. Try again.");
         }
         finally { if (IsCurrent()) QuarantineReviewLoading = false; }
     }
@@ -409,7 +411,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
                 if (!await InventoryRequestIsCurrentAsync()) return;
                 if (page is null)
                 {
-                    Error = "目前服務未提供專案檔名搜尋。可清除搜尋，返回檔案清單。";
+                    Error = T("目前服務未提供專案檔名搜尋。可清除搜尋，返回檔案清單。", "This service does not support project file name search. Clear the search to return to the file list.");
                     return;
                 }
             }
@@ -464,10 +466,10 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
                 Legacy = cachedLegacy;
                 HasMore = cachedHasMore;
             }
-            var subject = name is null ? "受管檔案" : "專案檔名搜尋";
+            var subject = name is null ? T("受管檔案", "managed files") : T("專案檔名搜尋", "project file name search");
             Error = httpFailure is not null
                 ? DashboardUiErrorFormatter.BuildLoadError(subject, httpFailure, Files.Count > 0)
-                : $"{subject}讀取未完成，請確認權限或稍後重試。";
+                : T($"{subject}讀取未完成，請確認權限或稍後重試。", $"Could not load {subject}. Check your access or try again later.");
         }
         finally { if (ReferenceEquals(request, _pageRequest)) Loading = false; }
 
@@ -600,7 +602,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         }
         catch (Exception)
         {
-            if (await SelectionIsCurrentAsync()) SelectionError = "無法載入檔案詳情或權限；請重新選取以重試。";
+            if (await SelectionIsCurrentAsync()) SelectionError = T("無法載入檔案詳情或權限；請重新選取以重試。", "Could not load file details or rights. Select the file again to retry.");
         }
         finally { if (ReferenceEquals(request, _selectionRequest)) SelectionLoading = false; }
 

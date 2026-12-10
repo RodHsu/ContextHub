@@ -1,10 +1,11 @@
 @page "/performance"
 @inject IContextHubApiClient ApiClient
 
-<PageTitle>Context Hub | 效能</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="效能"
-              Subtitle="量測 chunking、embedding 與 hybrid search 表現。"
+<PageViewport Title="@PageHeading"
+              Language="@DashboardLanguage.Current"
+              Subtitle="@T("量測 chunking、embedding 與 hybrid search 表現。", "Measure chunking, embeddings, and hybrid search performance.")"
               BodyClass="page-viewport-body performance-page-body">
     <Actions>
         <div class="page-actions-status">
@@ -12,7 +13,7 @@
                            IsRefreshing="_loading" />
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="MeasureAsync" disabled="@_loading">開始量測</button>
+            <button class="primary-button" @onclick="MeasureAsync" disabled="@_loading">@T("開始量測", "Start measurement")</button>
         </div>
     </Actions>
     <ChildContent>
@@ -20,44 +21,44 @@
         <section class="panel">
             <div class="form-grid performance-form-grid">
                 <label class="span-2">
-                    <span>查詢文字 (Query)</span>
+                    <span>@T("查詢文字 (Query)", "Query")</span>
                     <input @bind="_query" />
                 </label>
                 <label class="span-2 performance-document-field">
-                    <span>測試文件 (Document)</span>
+                    <span>@T("測試文件 (Document)", "Test document")</span>
                     <textarea @bind="_document"></textarea>
                 </label>
                 <div class="span-2 performance-inline-controls @InlineControlLayoutClass()">
                     <label>
                         <span class="field-label">
-                            <span class="field-label-primary">搜尋上限</span>
-                            <span class="field-label-secondary">Search Limit</span>
+                            <span class="field-label-primary">@T("搜尋上限", "Search limit")</span>
+
                         </span>
                         <input type="number" min="1" max="50" @bind="_searchLimit" />
                     </label>
                     <label>
                         <span class="field-label">
-                            <span class="field-label-primary">預熱次數</span>
-                            <span class="field-label-secondary">Warmup Iterations</span>
+                            <span class="field-label-primary">@T("預熱次數", "Warmup iterations")</span>
+
                         </span>
                         <input type="number" min="0" max="10" @bind="_warmupIterations" />
                     </label>
                     <label>
                         <span class="field-label">
-                            <span class="field-label-primary">量測模式</span>
-                            <span class="field-label-secondary">Measurement Mode</span>
+                            <span class="field-label-primary" id="performance-measurement-mode-label">@T("量測模式", "Measurement mode")</span>
+
                         </span>
-                        <select @bind="_measurementMode">
-                            <option value="@PerformanceMeasurementMode.Iterations">固定次數</option>
-                            <option value="@PerformanceMeasurementMode.Duration">固定時長</option>
+                        <select @bind="_measurementMode" aria-labelledby="performance-measurement-mode-label">
+                            <option value="@PerformanceMeasurementMode.Iterations">@T("固定次數", "Fixed iterations")</option>
+                            <option value="@PerformanceMeasurementMode.Duration">@T("固定時長", "Fixed duration")</option>
                         </select>
                     </label>
                     @if (_measurementMode == PerformanceMeasurementMode.Iterations)
                     {
                         <label>
                             <span class="field-label">
-                                <span class="field-label-primary">量測次數</span>
-                                <span class="field-label-secondary">Measurement Iterations</span>
+                                <span class="field-label-primary">@T("量測次數", "Measurement iterations")</span>
+
                             </span>
                             <input type="number" min="1" max="50" @bind="_measurementIterations" />
                         </label>
@@ -66,15 +67,15 @@
                     {
                         <label>
                             <span class="field-label">
-                                <span class="field-label-primary">量測秒數</span>
-                                <span class="field-label-secondary">Measurement Duration Seconds</span>
+                                <span class="field-label-primary">@T("量測秒數", "Duration in seconds")</span>
+
                             </span>
                             <input type="number" min="1" max="300" @bind="_measurementDurationSeconds" />
                         </label>
                         <label>
                             <span class="field-label">
-                                <span class="field-label-primary">最大迭代數</span>
-                                <span class="field-label-secondary">Max Measurement Iterations</span>
+                                <span class="field-label-primary">@T("最大迭代數", "Maximum iterations")</span>
+
                             </span>
                             <input type="number" min="1" max="20000" @bind="_maxMeasurementIterations" />
                         </label>
@@ -83,12 +84,12 @@
             </div>
             <div class="performance-config-footer">
                 <div class="performance-guidance-card">
-                    <div class="metric-label">建議用途</div>
+                    <div class="metric-label">@T("建議用途", "Suggested use")</div>
                     <div class="performance-guidance-copy">@ModeGuidance()</div>
-                    <div class="metric-meta">目前會用 active profile、目前資料庫狀態與既有索引條件進行量測。</div>
+                    <div class="metric-meta">@T("目前會用 active profile、目前資料庫狀態與既有索引條件進行量測。", "Uses the active profile, current database state, and existing indexes.")</div>
                 </div>
                 <div class="performance-mode-inline-card">
-                    <div class="metric-label">目前模式</div>
+                    <div class="metric-label">@T("目前模式", "Current mode")</div>
                     <div class="performance-mode-inline-value">@ModeLabel(_measurementMode)</div>
                     <div class="metric-meta">@ModeSummary(_measurementMode)</div>
                 </div>
@@ -96,56 +97,60 @@
         </section>
 
         <div class="performance-results-shell page-scroll-host">
+            @if (_error is not null)
+            {
+                <div class="inline-error" role="alert">@_error</div>
+            }
             @if (_result is not null)
             {
                 <section class="panel performance-results-panel">
-                    <div class="panel-title">量測結果總覽</div>
+                    <div class="panel-title">@T("量測結果總覽", "Measurement results")</div>
                     <div class="performance-run-meta">
-                        <div class="performance-run-pill">預熱 @DashboardFormatting.Integer(_result.WarmupIterations) 次</div>
-                        <div class="performance-run-pill">量測 @DashboardFormatting.Integer(_result.MeasurementIterations) 次</div>
-                        <div class="performance-run-pill">請求時長 @RequestedDurationText(_result)</div>
-                        <div class="performance-run-pill">迭代上限 @DashboardFormatting.Integer(_result.MaxMeasurementIterations)</div>
+                        <div class="performance-run-pill">@T($"預熱 {DashboardFormatting.Integer(_result.WarmupIterations)} 次", $"Warmup iterations: {DashboardFormatting.Integer(_result.WarmupIterations)}")</div>
+                        <div class="performance-run-pill">@T($"量測 {DashboardFormatting.Integer(_result.MeasurementIterations)} 次", $"Measured iterations: {DashboardFormatting.Integer(_result.MeasurementIterations)}")</div>
+                        <div class="performance-run-pill">@T("請求時長", "Requested duration") @RequestedDurationText(_result)</div>
+                        <div class="performance-run-pill">@T("迭代上限", "Iteration limit") @DashboardFormatting.Integer(_result.MaxMeasurementIterations)</div>
                     </div>
 
                     <div class="performance-kpi-grid">
                         <article class="performance-kpi-card">
-                            <div class="metric-label">向量設定</div>
+                            <div class="metric-label">@T("向量設定", "Embedding configuration")</div>
                             <div class="performance-kpi-value">@_result.EmbeddingProfile</div>
-                            <div class="performance-kpi-meta">@_result.ModelKey / @DashboardFormatting.Integer(_result.Dimensions) 維</div>
+                            <div class="performance-kpi-meta">@_result.ModelKey / @DashboardFormatting.Integer(_result.Dimensions) @T("維", "dimensions")</div>
                         </article>
                         <article class="performance-kpi-card">
-                            <div class="metric-label">量測模式</div>
+                            <div class="metric-label">@T("量測模式", "Measurement mode")</div>
                             <div class="performance-kpi-value">@ModeLabel(_result.MeasurementMode)</div>
                             <div class="performance-kpi-meta">@ResultModeMeta(_result)</div>
                         </article>
                         <article class="performance-kpi-card">
-                            <div class="metric-label">量測總時長</div>
+                            <div class="metric-label">@T("量測總時長", "Total duration")</div>
                             <div class="performance-kpi-value">@FormatDuration(_result.TotalMeasurementMilliseconds)</div>
-                            <div class="performance-kpi-meta">原始值 @DashboardFormatting.Integer((long)Math.Round(_result.TotalMeasurementMilliseconds)) ms</div>
+                            <div class="performance-kpi-meta">@T("原始值", "Raw duration") @DashboardFormatting.Integer((long)Math.Round(_result.TotalMeasurementMilliseconds)) ms</div>
                         </article>
                         <article class="performance-kpi-card">
-                            <div class="metric-label">切塊數量</div>
+                            <div class="metric-label">@T("切塊數量", "Chunks")</div>
                             <div class="performance-kpi-value">@DashboardFormatting.Integer(_result.ChunkCount)</div>
-                            <div class="performance-kpi-meta">Token Estimate @DashboardFormatting.Integer(_result.DocumentTokenEstimate)</div>
+                            <div class="performance-kpi-meta">@T("預估 Token 數", "Estimated tokens") @DashboardFormatting.Integer(_result.DocumentTokenEstimate)</div>
                         </article>
                         <article class="performance-kpi-card">
-                            <div class="metric-label">命中筆數</div>
+                            <div class="metric-label">@T("命中筆數", "Hits")</div>
                             <div class="performance-kpi-value">@DashboardFormatting.Integer(_result.HybridHitCount)</div>
-                            <div class="performance-kpi-meta">Keyword @DashboardFormatting.Integer(_result.KeywordHitCount) / Vector @DashboardFormatting.Integer(_result.VectorHitCount)</div>
+                            <div class="performance-kpi-meta">@T("關鍵字", "Keyword") @DashboardFormatting.Integer(_result.KeywordHitCount) / @T("向量", "Vector") @DashboardFormatting.Integer(_result.VectorHitCount)</div>
                         </article>
                     </div>
 
-                    <div class="subpanel-title">效能指標 (Performance Metrics)</div>
-                    <div class="table-scroll-shell performance-metrics-table-shell">
+                    <div class="subpanel-title" id="performance-metrics-title">@T("效能指標 (Performance Metrics)", "Performance metrics")</div>
+                    <div class="table-scroll-shell performance-metrics-table-shell" role="region" aria-labelledby="performance-metrics-title" tabindex="0">
                         <table class="data-table">
                             <thead>
                                 <tr>
-                                    <th>指標 (Metric)</th>
-                                    <th>平均 (Avg)</th>
+                                    <th>@T("指標 (Metric)", "Metric")</th>
+                                    <th>@T("平均 (Avg)", "Average")</th>
                                     <th>P95</th>
-                                    <th>最小 (Min)</th>
-                                    <th>最大 (Max)</th>
-                                    <th>吞吐量 (Throughput)</th>
+                                    <th>@T("最小 (Min)", "Minimum")</th>
+                                    <th>@T("最大 (Max)", "Maximum")</th>
+                                    <th>@T("吞吐量 (Throughput)", "Throughput")</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -167,13 +172,16 @@
             }
             else
             {
-                <div class="empty-inline">尚未執行量測，填好條件後點選開始量測。</div>
+                <div class="empty-inline">@T("尚未執行量測，填好條件後點選開始量測。", "Enter the measurement settings and select Start measurement.")</div>
             }
         </div>
     </ChildContent>
 </PageViewport>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    private static string PageHeading => T("效能", "Performance");
     private string _query = "compose smoke verification";
     private string _document = "Measure the current runtime profile and verify the compose deployment is healthy.";
     private int _searchLimit = 5;
@@ -184,11 +192,15 @@
     private int _maxMeasurementIterations = 5000;
     private PerformanceMeasureResult? _result;
     private bool _loading;
+    private string? _error;
     private DateTimeOffset? _lastUpdatedAt;
 
     private async Task MeasureAsync()
     {
+        if (_loading) return;
+
         _loading = true;
+        _error = null;
         await InvokeAsync(StateHasChanged);
         try
         {
@@ -205,6 +217,10 @@
                 CancellationToken.None);
             _lastUpdatedAt = DateTimeOffset.UtcNow;
         }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException)
+        {
+            _error = DashboardUiErrorFormatter.BuildActionError(T("效能量測", "Performance measurement"), error);
+        }
         finally
         {
             _loading = false;
@@ -213,26 +229,26 @@
 
     private string ModeGuidance()
         => _measurementMode == PerformanceMeasurementMode.Duration
-            ? "適合看較穩定的平均表現，會持續量測到指定秒數或達到最大迭代上限。"
-            : "適合快速比較參數變更前後差異，但容易受瞬時波動影響。";
+            ? T("適合看較穩定的平均表現，會持續量測到指定秒數或達到最大迭代上限。", "Use this mode for steadier averages. The run stops at the requested duration or maximum iteration count.")
+            : T("適合快速比較參數變更前後差異，但容易受瞬時波動影響。", "Use this mode for a quick comparison after changing parameters. Short-lived variation can affect the result.");
 
     private static string ModeLabel(PerformanceMeasurementMode mode)
-        => mode == PerformanceMeasurementMode.Duration ? "固定時長" : "固定次數";
+        => mode == PerformanceMeasurementMode.Duration ? T("固定時長", "Fixed duration") : T("固定次數", "Fixed iterations");
 
     private static string ModeSummary(PerformanceMeasurementMode mode)
         => mode == PerformanceMeasurementMode.Duration
-            ? "偏向看穩定平均值，適合比較 profile、threads 與資料量調整後的整體趨勢。"
-            : "偏向快速驗證單次調整差異，適合前期細部調校。";
+            ? T("偏向看穩定平均值，適合比較 profile、threads 與資料量調整後的整體趨勢。", "Compare average performance after changing the profile, thread count, or data volume.")
+            : T("偏向快速驗證單次調整差異，適合前期細部調校。", "Quickly check the effect of a single adjustment during tuning.");
 
     private static string ResultModeMeta(PerformanceMeasureResult result)
         => result.MeasurementMode == PerformanceMeasurementMode.Duration
-            ? $"指定 {result.RequestedMeasurementDurationSeconds} 秒 / 上限 {result.MaxMeasurementIterations} 次"
-            : $"完成 {result.MeasurementIterations} 次 / 預熱 {result.WarmupIterations} 次";
+            ? T($"指定 {result.RequestedMeasurementDurationSeconds} 秒 / 上限 {result.MaxMeasurementIterations} 次", $"Requested {result.RequestedMeasurementDurationSeconds} s / maximum {result.MaxMeasurementIterations} iterations")
+            : T($"完成 {result.MeasurementIterations} 次 / 預熱 {result.WarmupIterations} 次", $"{result.MeasurementIterations} completed / {result.WarmupIterations} warmup iterations");
 
     private static string RequestedDurationText(PerformanceMeasureResult result)
         => result.MeasurementMode == PerformanceMeasurementMode.Duration
-            ? $"{result.RequestedMeasurementDurationSeconds} 秒"
-            : "不適用";
+            ? T($"{result.RequestedMeasurementDurationSeconds} 秒", $"{result.RequestedMeasurementDurationSeconds} s")
+            : T("不適用", "Not applicable");
 
     private static string FormatDuration(double milliseconds)
         => milliseconds >= 1000

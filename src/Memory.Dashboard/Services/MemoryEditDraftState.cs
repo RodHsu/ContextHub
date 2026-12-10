@@ -50,7 +50,7 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
         ClearEditor();
         LastReceipt = null;
         _pending = eligible is not null && _unresolved.TryGetValue(Key(eligible), out var pending) ? pending : null;
-        if (_pending is not null) Message = "原儲存結果尚未確認，請核對原請求的回執。";
+        if (_pending is not null) Message = DashboardLanguage.Text("原儲存結果尚未確認，請核對原請求的回執。", "The original save is unconfirmed. Check its request receipt.");
     }
 
     public Task OpenAsync() => Base is null ? ReadAsync(compare: false) : Task.CompletedTask;
@@ -96,11 +96,11 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
         }
         catch (Exception error) when (error is ArgumentException or MemoryScoreValidationException or SafeEditConflictException)
         {
-            Message = "無法建立有效編輯。請檢查草稿後再儲存。";
+            Message = DashboardLanguage.Text("無法建立有效編輯。請檢查草稿後再儲存。", "Review the draft before saving.");
             return;
         }
 
-        var request = BeginRequest("正在儲存編輯。");
+        var request = BeginRequest(DashboardLanguage.Text("正在儲存編輯。", "Saving changes."));
         try
         {
             if (!await CurrentActorAsync(request)) return;
@@ -117,23 +117,23 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
             Forget(pending);
             ConflictCode = error.Code;
             ServerVersion = error.Code == SafeEditConflictCodes.StaleReadVersion ? error.CurrentRevision : null;
-            Message = "儲存發生衝突，草稿已保留。請重新讀取並比較目前版本。";
+            Message = DashboardLanguage.Text("儲存發生衝突，草稿已保留。請重新讀取並比較目前版本。", "Save conflict. Your draft is still available. Reload and compare the current version.");
         }
         catch (NotSupportedException)
         {
             if (!await CurrentActorAsync(request)) return;
             Forget(pending);
-            Message = "此伺服器尚未提供版本化編輯。草稿已保留。";
+            Message = DashboardLanguage.Text("此伺服器尚未提供版本化編輯。草稿已保留。", "Versioned editing is unavailable on this server. Your draft is still available.");
         }
         catch (HttpRequestException error) when (DefiniteRejection(error.StatusCode))
         {
             if (!await CurrentActorAsync(request)) return;
             Forget(pending);
-            Message = "伺服器拒絕此編輯。請確認權限或欄位，草稿已保留。";
+            Message = DashboardLanguage.Text("伺服器拒絕此編輯。請確認權限或欄位，草稿已保留。", "The server rejected this edit. Check the fields and your permissions. Your draft is still available.");
         }
         catch (Exception)
         {
-            if (await CurrentActorAsync(request)) Message = "儲存結果未知。請核對原請求的回執。";
+            if (await CurrentActorAsync(request)) Message = DashboardLanguage.Text("儲存結果未知。請核對原請求的回執。", "Save result unknown. Check the original request receipt.");
         }
         finally { FinishRequest(request); }
     }
@@ -141,7 +141,7 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
     public async Task RecoverAsync()
     {
         if (!OutcomeUnknown || _pending is not { } pending) return;
-        var request = BeginRequest("正在核對原請求的回執。");
+        var request = BeginRequest(DashboardLanguage.Text("正在核對原請求的回執。", "Checking the original request receipt."));
         try
         {
             if (!await CurrentActorAsync(request)) return;
@@ -150,7 +150,7 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
         }
         catch (Exception)
         {
-            if (await CurrentActorAsync(request)) Message = "無法核對原請求的回執。結果仍未知。";
+            if (await CurrentActorAsync(request)) Message = DashboardLanguage.Text("無法核對原請求的回執。結果仍未知。", "Could not verify the original request receipt. The result remains unknown.");
         }
         finally { FinishRequest(request); }
     }
@@ -158,7 +158,7 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
     private async Task ReadAsync(bool compare)
     {
         if (_selection is not { } selected || Busy || _pending is not null) return;
-        var request = BeginRequest("正在讀取目前版本。");
+        var request = BeginRequest(DashboardLanguage.Text("正在讀取目前版本。", "Loading the current version."));
         if (compare) Comparison = null;
         try
         {
@@ -169,7 +169,7 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
                 (compare && (document!.Version < Base!.Version || document.Version < ServerVersion ||
                     (ConflictCode == SafeEditConflictCodes.StaleReadVersion && document.Version == Base.Version))))
             {
-                Message = "目前範圍或版本無法確認。草稿已保留。";
+                Message = DashboardLanguage.Text("目前範圍或版本無法確認。草稿已保留。", "Could not confirm the current scope or version. Your draft is still available.");
                 return;
             }
 
@@ -179,7 +179,7 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
         }
         catch (Exception)
         {
-            if (await CurrentActorAsync(request)) Message = "無法讀取可編輯的記憶。";
+            if (await CurrentActorAsync(request)) Message = DashboardLanguage.Text("無法讀取可編輯的記憶。", "Could not read the editable memory.");
         }
         finally { FinishRequest(request); }
     }
@@ -204,14 +204,14 @@ internal sealed class MemoryEditDraftState(IMemoryEditingApi api, Func<string>? 
             receipt.HashVersion != original.HashVersion || receipt.PreviousVersion != pending.ExpectedVersion ||
             receipt.Version <= receipt.PreviousVersion || receipt.Version - receipt.PreviousVersion != 1)
         {
-            Message = "尚未確認原請求的回執，結果仍未知。";
+            Message = DashboardLanguage.Text("尚未確認原請求的回執，結果仍未知。", "The original request receipt remains unconfirmed.");
             return;
         }
 
         Forget(pending);
         ClearEditor();
         LastReceipt = receipt;
-        Message = $"已確認編輯回執，提交版本 {receipt.Version}。";
+        Message = DashboardLanguage.Text($"已確認編輯回執，提交版本 {receipt.Version}。", $"Edit confirmed. Committed version {receipt.Version}.");
     }
 
     private void Forget(PendingEdit pending)

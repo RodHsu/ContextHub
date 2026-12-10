@@ -35,11 +35,11 @@ public sealed partial class DashboardBrowserUiTests
 
         var registry = page.Locator("section.panel").Filter(new()
         {
-            Has = page.GetByText("Registry / versions / bindings", new() { Exact = true })
+            Has = page.GetByText("登錄簿、版本與綁定", new() { Exact = true })
         });
         var firstRow = registry.Locator("article.stack-item").Filter(new() { HasText = firstSkill });
         await firstRow.ClickAsync();
-        await Expect(registry.GetByText($"{firstSkill} details", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(registry.GetByText($"{firstSkill} 明細", new() { Exact = true })).ToBeVisibleAsync();
 
         if (selectionChange == "refresh")
         {
@@ -60,11 +60,114 @@ public sealed partial class DashboardBrowserUiTests
         // Preview releases the fixture's blocked first read and renders after its continuation.
         var import = page.Locator("#skill-import-panel");
         await FillSkillImportFixtureAsync(import);
-        await import.GetByRole(AriaRole.Button, new() { Name = "Preview", Exact = true }).PressAsync("Enter");
+        await import.GetByRole(AriaRole.Button, new() { Name = "預覽", Exact = true }).PressAsync("Enter");
         await Expect(import.GetByRole(AriaRole.Status)).ToContainTextAsync("預覽已完成");
         await Expect(details).ToContainTextAsync(expectedRevision);
         await Expect(details).Not.ToContainTextAsync("stale-alpha-revision");
         await Expect(page.Locator(".inline-error")).ToHaveCountAsync(0);
+    }
+
+    [Theory]
+    [InlineData(1366, 768)]
+    [InlineData(768, 900)]
+    [InlineData(390, 844)]
+    [InlineData(320, 384)]
+    public async Task Agent_Executions_Should_Keep_Content_Reachable(int width, int height)
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("execution-layout", width, height));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/agent-executions?skillsExecutionFixture=true");
+        await Expect(page.GetByRole(AriaRole.Row).Filter(new() { HasText = "browser-audit-repository" })).ToBeVisibleAsync();
+        await VerifyLayoutAsync("zh-Hant", "Agent 執行", "近期執行", "狀態", "已完成", "檢視", "執行稽核明細");
+        await page.EvaluateAsync("document.querySelector('.content').scrollTop = 0");
+        await page.GetByRole(AriaRole.Button, new() { Name = "English", Exact = true }).ClickAsync();
+        await VerifyLayoutAsync("en", "Agent executions", "Recent executions", "Status", "Completed", "View", "Execution audit details");
+
+        await page.ReloadAsync();
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Agent executions", Exact = true })).ToBeVisibleAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "中文（繁體）", Exact = true }).ClickAsync();
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Agent 執行", Exact = true })).ToBeVisibleAsync();
+
+        async Task VerifyLayoutAsync(string language, string title, string recentTitle, string status, string completed, string view, string auditTitle)
+        {
+            await Expect(page.Locator(".page-viewport")).ToHaveAttributeAsync("lang", language);
+            await Expect(page.Locator(".dashboard-shell")).ToHaveAttributeAsync("data-dashboard-interactive", "true");
+            var heading = page.GetByRole(AriaRole.Heading, new() { Name = title, Exact = true });
+            await Expect(heading).ToBeInViewportAsync();
+            await Expect(page.GetByRole(AriaRole.Columnheader, new() { Name = status, Exact = true }).First).ToBeVisibleAsync();
+            (await page.EvaluateAsync<bool>("""
+                () => {
+                    const topbar = document.querySelector('.topbar').getBoundingClientRect();
+                    const heading = document.querySelector('.page-header h1').getBoundingClientRect();
+                    const subtitle = document.querySelector('.page-subtitle');
+                    const main = document.querySelector('.content');
+                    return heading.top >= topbar.bottom && main.scrollWidth <= main.clientWidth + 1
+                        && subtitle.scrollHeight <= subtitle.clientHeight + 1;
+                }
+                """)).Should().BeTrue($"the title, subtitle and content must fit at {width} CSS px in {language}");
+            await CaptureAsync(language, "top");
+
+            var recent = page.GetByRole(AriaRole.Region, new() { Name = recentTitle, Exact = true });
+            var row = recent.GetByRole(AriaRole.Row).Filter(new() { HasText = "browser-audit-repository" });
+            await Expect(row).ToContainTextAsync(completed);
+            await Expect(row).ToContainTextAsync("2024/10/04");
+            await Expect(row).ToContainTextAsync(new Regex(@"\bv\d+\b"));
+            await recent.FocusAsync();
+            await Expect(recent).ToBeFocusedAsync();
+            if (width <= 390)
+            {
+                await recent.PressAsync("ArrowRight");
+                await page.WaitForFunctionAsync("element => element.scrollLeft > 0", await recent.ElementHandleAsync());
+            }
+
+            var auditButton = row.GetByRole(AriaRole.Button, new() { Name = view, Exact = true });
+            await page.Keyboard.PressAsync("Tab");
+            await Expect(auditButton).ToBeFocusedAsync();
+            await page.WaitForFunctionAsync("""
+                button => {
+                    const bounds = button.getBoundingClientRect();
+                    const topbar = document.querySelector('.topbar').getBoundingClientRect();
+                    return bounds.top >= topbar.bottom
+                        && button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+                }
+                """, await auditButton.ElementHandleAsync());
+            await auditButton.PressAsync("Enter");
+            var audit = page.GetByRole(AriaRole.Region, new() { Name = auditTitle, Exact = true });
+            await Expect(audit.GetByRole(AriaRole.Row).Filter(new() { HasText = "browser-audit-completion" }))
+                .ToContainTextAsync(completed);
+            await audit.ScrollIntoViewIfNeededAsync();
+            await CaptureAsync(language, "audit");
+        }
+
+        Task<byte[]> CaptureAsync(string language, string scene)
+            => page.ScreenshotAsync(new()
+            {
+                Path = Path.Combine(_fixture.ArtifactDirectory, $"agent-executions-{width}-{language}-{scene}.png")
+            });
+    }
+
+    [Fact]
+    public async Task Service_Resources_Should_Open_From_Live_Monitoring_And_Keep_Its_Own_Table()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("service-resources", 390, 844));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/monitoring");
+        var main = page.GetByRole(AriaRole.Main);
+        await Expect(main.GetByText("核心狀態", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(main.Locator(".monitoring-containers-table")).ToHaveCountAsync(0);
+
+        await main.GetByRole(AriaRole.Link, new() { Name = "服務資源", Exact = true }).ClickAsync();
+        await Expect(main.GetByRole(AriaRole.Heading, new() { Name = "服務資源", Exact = true })).ToBeVisibleAsync();
+        var resources = main.GetByRole(AriaRole.Region, new() { Name = "Compose 服務資源", Exact = true });
+        await resources.FocusAsync();
+        await Expect(resources).ToBeFocusedAsync();
+        await Expect(resources.GetByRole(AriaRole.Columnheader, new() { Name = "重啟次數 (Restart)", Exact = true })).ToBeVisibleAsync();
+        await Expect(main.Locator(".monitoring-context-savings-panel")).ToHaveCountAsync(0);
+
+        await main.GetByRole(AriaRole.Link, new() { Name = "即時監控", Exact = true }).ClickAsync();
+        await Expect(main.GetByRole(AriaRole.Heading, new() { Name = "狀態監控", Exact = true })).ToBeVisibleAsync();
     }
 
     [Fact]
@@ -79,42 +182,42 @@ public sealed partial class DashboardBrowserUiTests
         await LoginAndOpenAsync(page, "/agent-executions" + fixtureQuery);
 
         var recentExecution = page.GetByRole(AriaRole.Row).Filter(new() { HasText = "browser-audit-repository" });
-        await Expect(recentExecution).ToContainTextAsync("Completed");
+        await Expect(recentExecution).ToContainTextAsync("已完成");
         await recentExecution.GetByRole(AriaRole.Button, new() { Name = "檢視", Exact = true }).ClickAsync();
 
         var executionAudit = page.Locator("section.panel").Filter(new()
         {
-            Has = page.GetByText("Execution audit drill-down", new() { Exact = true })
+            Has = page.GetByText("執行稽核明細", new() { Exact = true })
         });
         await Expect(executionAudit).ToContainTextAsync(executionId);
         await Expect(executionAudit).ToContainTextAsync(new string('b', 64));
         await Expect(executionAudit.GetByRole(AriaRole.Row).Filter(new() { HasText = "browser-audit-completion" }))
-            .ToContainTextAsync("Completed");
+            .ToContainTextAsync("已完成");
         await Expect(recentExecution).Not.ToContainTextAsync(new Regex(@"lease[-_\s]?token", RegexOptions.IgnoreCase));
         await Expect(executionAudit).Not.ToContainTextAsync(new Regex(@"lease[-_\s]?token", RegexOptions.IgnoreCase));
 
-        var skillsLink = page.Locator(".domain-surface-nav").GetByRole(AriaRole.Link, new() { Name = "Agent Skills", Exact = true });
+        var skillsLink = page.Locator(".domain-surface-nav").GetByRole(AriaRole.Link, new() { Name = "Agent 技能", Exact = true });
         await Expect(skillsLink).ToHaveAttributeAsync("href", "/skills");
         await page.GotoAsync(new Uri(_fixture.BaseUri, "/skills" + fixtureQuery).ToString());
         await Expect(page.Locator(".dashboard-shell")).ToHaveAttributeAsync("data-dashboard-interactive", "true");
 
         var skillAudit = page.Locator("section.panel").Filter(new()
         {
-            Has = page.GetByText("Execution resolution audit", new() { Exact = true })
+            Has = page.GetByText("執行選用稽核", new() { Exact = true })
         }).Locator("article.stack-item").Filter(new() { HasText = executionId });
         await Expect(skillAudit).ToContainTextAsync(skillName);
         await Expect(skillAudit).ToContainTextAsync("1.2.3");
-        await Expect(skillAudit).ToContainTextAsync("Pinned");
+        await Expect(skillAudit).ToContainTextAsync("已固定");
         await Expect(skillAudit).ToContainTextAsync(new string('a', 12));
 
         var registry = page.Locator("section.panel").Filter(new()
         {
-            Has = page.GetByText("Registry / versions / bindings", new() { Exact = true })
+            Has = page.GetByText("登錄簿、版本與綁定", new() { Exact = true })
         });
         await registry.Locator("article.stack-item").Filter(new() { HasText = skillName }).ClickAsync();
         var version = registry.GetByRole(AriaRole.Row).Filter(new() { HasText = "1.2.3" });
         await Expect(version).ToContainTextAsync("Published");
-        await Expect(version).ToContainTextAsync("Default");
+        await Expect(version).ToContainTextAsync("預設版本");
         await Expect(version).ToContainTextAsync(new string('a', 12));
     }
 }
@@ -165,7 +268,7 @@ public sealed class AgentExecutionsScopeTests
 
             pending.SetResult(original);
             await oldRead.WaitAsync(timeout.Token);
-            RenderedText(renderer).Should().NotContain(original.Id.ToString()).And.NotContain("Execution audit drill-down");
+            RenderedText(renderer).Should().NotContain(original.Id.ToString()).And.NotContain("執行稽核明細");
             await ClickAsync(renderer, "檢視");
             RenderedText(renderer).Should().Contain(current.Id.ToString());
             summaryAccounts.Should().Equal(originalAccount, currentAccount);
@@ -270,14 +373,14 @@ public sealed class AgentExecutionsScopeTests
         await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.MountAsync<AgentExecutions>();
         await ClickAsync(renderer, "檢視");
-        RenderedText(renderer).Should().Contain("Execution audit drill-down").And.Contain(current.Id.ToString());
+        RenderedText(renderer).Should().Contain("執行稽核明細").And.Contain(current.Id.ToString());
 
         await ClickAsync(renderer, "檢視");
-        RenderedText(renderer).Should().NotContain("Execution audit drill-down").And.NotContain(current.Id.ToString())
+        RenderedText(renderer).Should().NotContain("執行稽核明細").And.NotContain(current.Id.ToString())
             .And.Contain(mismatch == "missing" ? "目前無法讀取此執行紀錄" : "執行紀錄的識別與所選項目不符");
 
         await ClickAsync(renderer, "檢視");
-        RenderedText(renderer).Should().Contain("Execution audit drill-down").And.Contain(current.Id.ToString());
+        RenderedText(renderer).Should().Contain("執行稽核明細").And.Contain(current.Id.ToString());
     }
 
     [Theory]
@@ -318,7 +421,7 @@ public sealed class AgentExecutionsScopeTests
 
             var projectInput = renderer.Elements().Single(element => element.Tag == "input" && element.Events.ContainsKey("onchange"));
             await renderer.DispatchAsync(projectInput, "onchange", new ChangeEventArgs { Value = $" {nextProject} " });
-            RenderedText(renderer).Should().NotContain(original.RepositoryId).And.NotContain("此 Project 尚無 AgentExecution。");
+            RenderedText(renderer).Should().NotContain(original.RepositoryId).And.NotContain("此專案尚無執行紀錄。");
             await ClickAsync(renderer, "重新整理");
             RenderedText(renderer).Should().Contain(current.RepositoryId).And.NotContain(original.RepositoryId);
 
@@ -335,10 +438,10 @@ public sealed class AgentExecutionsScopeTests
 
             await Task.WhenAll(pendingDetail, pendingSummary);
             RenderedText(renderer).Should().Contain(current.RepositoryId).And.NotContain(original.RepositoryId)
-                .And.NotContain(original.Id.ToString()).And.NotContain(staleError).And.NotContain("Execution audit drill-down");
+                .And.NotContain(original.Id.ToString()).And.NotContain(staleError).And.NotContain("執行稽核明細");
 
             await ClickAsync(renderer, "檢視");
-            RenderedText(renderer).Should().Contain("Execution audit drill-down").And.Contain(current.Id.ToString());
+            RenderedText(renderer).Should().Contain("執行稽核明細").And.Contain(current.Id.ToString());
             projectReads.Should().Equal(original.ProjectId, original.ProjectId, nextProject);
             detailReads.Should().Equal(original.Id, current.Id);
         }

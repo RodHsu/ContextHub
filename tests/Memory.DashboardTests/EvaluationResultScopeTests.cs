@@ -25,7 +25,7 @@ public sealed class EvaluationResultScopeTests
         await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.MountAsync<Evaluation>();
         await ClickAsync(renderer, "button", "執行目前評測組");
-        DisplayedResult(renderer).Should().Be("Completed");
+        DisplayedResult(renderer).Should().Be("已完成");
 
         await ChangeProjectAsync(renderer, "other");
         var refresh = ClickAsync(renderer, "button", "重新整理");
@@ -66,7 +66,7 @@ public sealed class EvaluationResultScopeTests
         fail = true;
         await ClickAsync(renderer, "button", "重新整理");
         renderer.Elements().Should().Contain(element => element.Tag == "article" && element.Text.Contains(first.Name));
-        DisplayedResult(renderer).Should().Be("Completed");
+        DisplayedResult(renderer).Should().Be("已完成");
     }
 
     [Fact]
@@ -90,7 +90,7 @@ public sealed class EvaluationResultScopeTests
             pending.SetResult(Result(first));
             await run;
             requests.Should().Equal(first.ProjectId, first.ProjectId);
-            DisplayedResult(renderer).Should().Be("Completed");
+            DisplayedResult(renderer).Should().Be("已完成");
         }
         finally
         {
@@ -213,7 +213,7 @@ public sealed class EvaluationResultScopeTests
             var message = changeProject ? "已在專案「other」建立評測集" : "評測集已建立";
             var activeSuite = changeProject ? first.Name : created.Name;
             var inactiveSuite = changeProject ? created.Name : first.Name;
-            renderer.Elements().Should().Contain(element => Equals(element.Attribute("class"), "toast") &&
+            renderer.Elements().Should().Contain(element => (element.Attribute("class") as string ?? "").Split(" ", StringSplitOptions.RemoveEmptyEntries).Contains("toast") &&
                 element.Text.Contains(message));
             renderer.Elements().Should().Contain(element => element.Tag == "input" && Equals(element.Attribute("value"), "New draft suite"));
             renderer.Elements().Should().Contain(element => element.Tag == "article" && element.Text.Contains(activeSuite));
@@ -227,6 +227,60 @@ public sealed class EvaluationResultScopeTests
     }
 
     [Fact]
+    public async Task A_created_suite_remains_in_the_new_projects_list_when_the_readback_fails()
+    {
+        var existing = Suite("Existing suite");
+        var created = Suite("New suite", "other");
+        using var services = Services([existing], _ => throw new InvalidOperationException("An evaluation was not requested"),
+            project => project == created.ProjectId
+                ? Task.FromException<IReadOnlyList<EvaluationSuiteResult>>(new HttpRequestException("Fixture unavailable"))
+                : Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>([existing]),
+            _ => Task.FromResult(created));
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Evaluation>();
+        await FillCreateDraftAsync(renderer, created);
+
+        await ClickAsync(renderer, "button", "建立評測集");
+
+        renderer.Elements().Should().Contain(element => element.Tag == "article" && element.Text.Contains(created.Name));
+        renderer.Elements().Should().NotContain(element => element.Tag == "article" && element.Text.Contains(existing.Name));
+        renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "alert") &&
+            element.Text.Contains("保留最後一份可用資料"));
+    }
+
+    [Fact]
+    public async Task The_same_suite_cannot_be_submitted_again_while_its_run_is_pending()
+    {
+        var suite = Suite("Evaluation suite");
+        var pending = new TaskCompletionSource<EvaluationRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var submitted = new List<Guid>();
+        using var services = Services([suite], id =>
+        {
+            submitted.Add(id);
+            return pending.Task;
+        });
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Evaluation>();
+        var run = ClickAsync(renderer, "button", "執行目前評測組");
+        try
+        {
+            await renderer.FlushAsync();
+            var runActions = renderer.Elements().Where(element => element.Tag == "button" &&
+                (element.Text.Trim() == "執行" || element.Text.Trim() == "執行目前評測組"));
+            runActions.Should().HaveCount(2).And.OnlyContain(action => action.Disabled);
+            submitted.Should().Equal(suite.Id);
+        }
+        finally
+        {
+            pending.SetResult(Result(suite));
+            await run;
+        }
+
+        await ClickAsync(renderer, "button", "執行");
+        submitted.Should().Equal(suite.Id, suite.Id);
+    }
+
+    [Fact]
     public async Task Selecting_another_suite_clears_the_previous_suites_result()
     {
         var first = Suite("First");
@@ -235,7 +289,7 @@ public sealed class EvaluationResultScopeTests
         await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.MountAsync<Evaluation>();
         await ClickAsync(renderer, "button", "執行目前評測組");
-        DisplayedResult(renderer).Should().Be("Completed");
+        DisplayedResult(renderer).Should().Be("已完成");
         await ClickAsync(renderer, "article", second.Name);
         DisplayedResult(renderer).Should().Be("未執行");
     }
@@ -258,7 +312,7 @@ public sealed class EvaluationResultScopeTests
             await renderer.FlushAsync();
             await ClickAsync(renderer, "article", second.Name);
             await ClickAsync(renderer, "button", "執行目前評測組");
-            DisplayedResult(renderer).Should().Be("Failed");
+            DisplayedResult(renderer).Should().Be("失敗");
 
             if (fail)
             {
@@ -270,7 +324,7 @@ public sealed class EvaluationResultScopeTests
             }
 
             await oldRun;
-            DisplayedResult(renderer).Should().Be("Failed");
+            DisplayedResult(renderer).Should().Be("失敗");
             renderer.Elements().Should().NotContain(element =>
                 element.Text.Contains("Stale evaluation failure", StringComparison.Ordinal));
         }
@@ -290,12 +344,12 @@ public sealed class EvaluationResultScopeTests
         await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.MountAsync<Evaluation>();
         await ClickAsync(renderer, "button", "執行目前評測組");
-        DisplayedResult(renderer).Should().Be("Completed");
+        DisplayedResult(renderer).Should().Be("已完成");
 
         returned = returned with { SuiteId = Guid.NewGuid(), Status = EvaluationRunStatus.Failed };
         await ClickAsync(renderer, "button", "執行目前評測組");
-        DisplayedResult(renderer).Should().Be("Completed");
-        renderer.Elements().Should().Contain(element => Equals(element.Attribute("class"), "toast") &&
+        DisplayedResult(renderer).Should().Be("已完成");
+        renderer.Elements().Should().Contain(element => (element.Attribute("class") as string ?? "").Split(" ", StringSplitOptions.RemoveEmptyEntries).Contains("toast") &&
             element.Text.Contains("評測回應與請求的評測組或專案不符", StringComparison.Ordinal));
     }
 

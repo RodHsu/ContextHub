@@ -3,10 +3,11 @@
 @inject IContextHubApiClient ApiClient
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 
-<PageTitle>Context Hub | 狀態監控</PageTitle>
+<PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-<PageViewport Title="狀態監控"
-              Subtitle="集中檢視服務、資料庫與資源壓力變化。"
+<PageViewport Title="@PageHeading"
+              Subtitle="@PageSubtitle"
+              Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body monitoring-page-body">
     <Actions>
         <div class="page-actions-status">
@@ -17,14 +18,23 @@
                            WarningText="@SnapshotWarningText()" />
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="RefreshAsync" disabled="@_loading">刷新</button>
+            <button class="primary-button" @onclick="RefreshAsync" disabled="@_loading">@T("刷新", "Refresh")</button>
+            @if (ResourcesOnly)
+            {
+                <a class="ghost-button button-link" href="/monitoring">@T("即時監控", "Live monitoring")</a>
+            }
+            else
+            {
+                <a class="ghost-button button-link" href="/service-resources">@T("服務資源", "Service resources")</a>
+                <a class="ghost-button button-link" href="/logs">@T("事件與日誌", "Events and logs")</a>
+            }
         </div>
     </Actions>
     <ChildContent>
 
     @if (!string.IsNullOrWhiteSpace(_loadError))
     {
-        <div class="inline-error">@_loadError</div>
+        <div class="inline-error" role="alert">@_loadError</div>
     }
 
     @if (_monitoring is null)
@@ -46,509 +56,671 @@
     else
     {
         <div class="monitoring-page-stack page-scroll-host monitoring-workspace-section">
-            <CacheTelemetryPanel RefreshAt="_lastUpdatedAt" />
+            @if (!ResourcesOnly)
+            {
+                <CacheTelemetryPanel RefreshAt="_lastUpdatedAt" />
+            }
             <div class="monitoring-top-grid">
-                <section class="panel">
-                    <div class="panel-title">核心狀態</div>
-                    <div class="badge-strip monitoring-service-strip">
-                        @foreach (var service in _monitoring.Services)
+                @if (!ResourcesOnly)
+                {
+                    <section class="panel">
+                        <div class="panel-title">@T("核心狀態", "Core status")</div>
+                        <div class="badge-strip monitoring-service-strip">
+                            @foreach (var service in _monitoring.Services)
+                            {
+                                <span class="status-badge @StatusClass(service.Status)">@ServiceDisplayName(service.Name): @StatusText(service.Status)</span>
+                            }
+                        </div>
+
+                        <dl class="definition-grid">
+                            <div>
+                                <dt>@T("命名空間 (Namespace)", "Namespace")</dt>
+                                <dd>@_monitoring.Namespace</dd>
+                            </div>
+                            <div>
+                                <dt>@T("建置版本 (Build Version)", "Build version")</dt>
+                                <dd>@_monitoring.BuildVersion</dd>
+                            </div>
+                            <div>
+                                <dt>@T("建置時間 (Build Time)", "Build time")</dt>
+                                <dd><ClientLocalTime Value="_monitoring.BuildTimestampUtc" /></dd>
+                            </div>
+                            <div>
+                                <dt>@T("服務數量", "Services")</dt>
+                                <dd>@DashboardFormatting.Integer(_monitoring.Services.Count)</dd>
+                            </div>
+                        </dl>
+                    </section>
+
+                }
+                else if (_monitoring.DockerHost is { } dockerHost)
+                {
+                    <section class="panel">
+                        <div class="panel-title">@T("Docker 主機", "Docker host")</div>
+                        @if (string.Equals(dockerHost.Status, "unavailable", StringComparison.OrdinalIgnoreCase))
                         {
-                            <span class="status-badge @StatusClass(service.Status)">@ServiceDisplayName(service.Name): @StatusText(service.Status)</span>
+                            <p class="empty-inline">@T("目前無法取得 Docker 主機指標。", "Docker host metrics are unavailable.")</p>
                         }
-                    </div>
-
-                    <dl class="definition-grid">
-                        <div>
-                            <dt>命名空間 (Namespace)</dt>
-                            <dd>@_monitoring.Namespace</dd>
-                        </div>
-                        <div>
-                            <dt>建置版本 (Build Version)</dt>
-                            <dd>@_monitoring.BuildVersion</dd>
-                        </div>
-                        <div>
-                            <dt>建置時間 (Build Time)</dt>
-                            <dd><ClientLocalTime Value="_monitoring.BuildTimestampUtc" /></dd>
-                        </div>
-                        <div>
-                            <dt>服務數量</dt>
-                            <dd>@DashboardFormatting.Integer(_monitoring.Services.Count)</dd>
-                        </div>
-                    </dl>
-                </section>
-
-                <section class="panel">
-                    <div class="panel-title">Docker 主機 (Docker Host)</div>
-                    <div class="runtime-host-grid">
-                        <article class="host-stat runtime-host-card">
-                            <span>Host</span>
-                            <strong>@(_monitoring.DockerHost?.Host.HostName ?? "unavailable")</strong>
-                            <div class="stack-item-meta">@(_monitoring.DockerHost?.Host.ServerVersion ?? "unavailable")</div>
-                        </article>
-                        <article class="host-stat runtime-host-card">
-                            <span>CPU</span>
-                            <strong>@DashboardFormatting.Integer(_monitoring.DockerHost?.Host.CpuCount ?? 0) cores</strong>
-                            <div class="stack-item-meta">@StatusText(_monitoring.DockerHost?.Status ?? "unavailable")</div>
-                        </article>
-                        <article class="host-stat runtime-host-card">
-                            <span>Total Memory</span>
-                            <strong>@DashboardFormatting.Bytes(_monitoring.DockerHost?.Host.TotalMemoryBytes ?? 0)</strong>
-                            <div class="stack-item-meta">可用 @DashboardFormatting.Bytes(_monitoring.DockerHost?.Host.EstimatedAvailableMemoryBytes ?? 0)</div>
-                        </article>
-                        <article class="host-stat runtime-host-card">
-                            <span>Compose Footprint</span>
-                            <strong>@DashboardFormatting.Integer(_monitoring.DockerHost?.Host.ActiveContainerCount ?? 0) containers</strong>
-                            <div class="stack-item-meta">@DashboardFormatting.Integer(_monitoring.DockerHost?.Host.VolumeCount ?? 0) volumes / @DashboardFormatting.Integer(_monitoring.DockerHost?.Host.ImageCount ?? 0) images</div>
-                        </article>
-                    </div>
-
-                    @if (!string.IsNullOrWhiteSpace(_monitoring.DockerHost?.Error))
-                    {
-                        <div class="inline-error runtime-host-error">@_monitoring.DockerHost.Error</div>
-                    }
-                </section>
+                        else
+                        {
+                            <div class="runtime-host-grid">
+                                <article class="host-stat runtime-host-card">
+                                    <span>@T("主機", "Host")</span>
+                                    <strong>@(dockerHost.Host.HostName ?? "unavailable")</strong>
+                                    <div class="stack-item-meta">@(dockerHost.Host.ServerVersion ?? "unavailable")</div>
+                                </article>
+                                <article class="host-stat runtime-host-card">
+                                    <span>CPU</span>
+                                    <strong>@DashboardFormatting.Integer(dockerHost.Host.CpuCount) @T("核心", "cores")</strong>
+                                    <div class="stack-item-meta">@StatusText(dockerHost.Status)</div>
+                                </article>
+                                <article class="host-stat runtime-host-card">
+                                    <span>@T("記憶體總量", "Total memory")</span>
+                                    <strong>@DashboardFormatting.Bytes(dockerHost.Host.TotalMemoryBytes)</strong>
+                                    <div class="stack-item-meta">@T("可用", "Available") @DashboardFormatting.Bytes(dockerHost.Host.EstimatedAvailableMemoryBytes)</div>
+                                </article>
+                                <article class="host-stat runtime-host-card">
+                                    <span>@T("Compose 資源", "Compose footprint")</span>
+                                    <strong>@DashboardFormatting.Integer(dockerHost.Host.ActiveContainerCount) @T("個容器", "containers")</strong>
+                                    <div class="stack-item-meta">@DashboardFormatting.Integer(dockerHost.Host.VolumeCount) @T("個磁碟區", "volumes") / @DashboardFormatting.Integer(dockerHost.Host.ImageCount) @T("個映像檔", "images")</div>
+                                </article>
+                            </div>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(dockerHost.Error))
+                        {
+                            <div class="inline-error runtime-host-error">@dockerHost.Error</div>
+                        }
+                    </section>
+                }
             </div>
 
             <section class="panel">
                 <div class="panel-heading-row">
-                    <div class="panel-title">資源趨勢</div>
+                    <div class="panel-title">@(ResourcesOnly ? T("資源趨勢", "Resource trends") : T("流量趨勢", "Traffic trends"))</div>
                     <div class="panel-heading-meta resource-chart-panel-meta">@ResourceChartPanelNote()</div>
                 </div>
                 <div class="resource-chart-grid">
-                    <article class="resource-chart-card">
-                        <div class="resource-chart-header">
-                            <div>
-                                <div class="resource-chart-title">CPU 使用率 (CPU Usage)</div>
-                                <div class="resource-chart-value">@DashboardFormatting.Percent(CurrentCpuPercent())</div>
-                                <div class="resource-chart-summary">近期平均 @DashboardFormatting.Percent(AverageCpuPercent()) / 範圍 @PercentRange(_monitoring.ResourceSamples?.Select(x => x.CpuPercent) ?? [])</div>
-                            </div>
-                        </div>
-                        <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="CPU usage trend">
-                            @foreach (var guide in ChartGuideLines())
-                            {
-                                <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
-                            }
-                            <polyline class="resource-line cpu" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.CpuPercent) ?? [], PercentChartMax)"></polyline>
-                        </svg>
-                        <div class="resource-chart-meta">Compose service 群組原始 CPU 聚合值 / 0-100% 固定軸</div>
-                    </article>
-
-                    <article class="resource-chart-card">
-                        <div class="resource-chart-header">
-                            <div>
-                                <div class="resource-chart-title">記憶體使用量 (Memory Usage)</div>
-                                <div class="resource-chart-value">@DashboardFormatting.Bytes(CurrentMemoryUsageBytes())</div>
-                                <div class="resource-chart-summary">近期平均 @DashboardFormatting.Bytes(AverageMemoryUsageBytes()) / 範圍 @PercentRange(_monitoring.ResourceSamples?.Select(x => x.MemoryPercent) ?? [])</div>
-                            </div>
-                        </div>
-                        <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="Memory usage trend">
-                            @foreach (var guide in ChartGuideLines())
-                            {
-                                <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
-                            }
-                            <polyline class="resource-line memory" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.MemoryPercent) ?? [], PercentChartMax)"></polyline>
-                        </svg>
-                        <div class="resource-chart-meta">占主機 @DashboardFormatting.Percent(CurrentMemoryPercent()) / 0-100% 固定軸</div>
-                    </article>
-
-                    <article class="resource-chart-card">
-                        <div class="resource-chart-header">
-                            <div>
-                                <div class="resource-chart-title">網路吞吐量 (Network Throughput)</div>
-                                <div class="resource-chart-stats">
-                                    <div class="resource-inline-stat">
-                                        <span>接收 (RX)</span>
-                                        <div class="resource-inline-stat-value">
-                                            <strong>@FormatRate(CurrentNetworkRxBytesPerSecond())</strong>
-                                            <small>平均 @FormatRate(AverageNetworkRxBytesPerSecond())</small>
-                                        </div>
-                                    </div>
-                                    <div class="resource-inline-stat">
-                                        <span>傳送 (TX)</span>
-                                        <div class="resource-inline-stat-value">
-                                            <strong>@FormatRate(CurrentNetworkTxBytesPerSecond())</strong>
-                                            <small>平均 @FormatRate(AverageNetworkTxBytesPerSecond())</small>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                        <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="Network throughput trend">
-                            @foreach (var guide in ChartGuideLines())
-                            {
-                                <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
-                            }
-                            <polyline class="resource-line rx" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.NetworkRxBytesPerSecond) ?? [], MaxNetworkRate())"></polyline>
-                            <polyline class="resource-line tx" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.NetworkTxBytesPerSecond) ?? [], MaxNetworkRate())"></polyline>
-                        </svg>
-                        <div class="resource-chart-legend">
-                            <span class="resource-legend-item"><i class="legend-swatch rx"></i>接收 (RX)</span>
-                            <span class="resource-legend-item"><i class="legend-swatch tx"></i>傳送 (TX)</span>
-                        </div>
-                    </article>
-
-                    <article class="resource-chart-card">
-                        <div class="resource-chart-header">
-                            <div>
-                                <div class="resource-chart-title">磁碟吞吐量 (Disk Throughput)</div>
-                                <div class="resource-chart-stats">
-                                    <div class="resource-inline-stat">
-                                        <span>讀取 (Read)</span>
-                                        <div class="resource-inline-stat-value">
-                                            <strong>@FormatRate(CurrentDiskReadBytesPerSecond())</strong>
-                                            <small>平均 @FormatRate(AverageDiskReadBytesPerSecond())</small>
-                                        </div>
-                                    </div>
-                                    <div class="resource-inline-stat">
-                                        <span>寫入 (Write)</span>
-                                        <div class="resource-inline-stat-value">
-                                            <strong>@FormatRate(CurrentDiskWriteBytesPerSecond())</strong>
-                                            <small>平均 @FormatRate(AverageDiskWriteBytesPerSecond())</small>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                        <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="Disk throughput trend">
-                            @foreach (var guide in ChartGuideLines())
-                            {
-                                <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
-                            }
-                            <polyline class="resource-line read" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.DiskReadBytesPerSecond) ?? [], MaxDiskRate())"></polyline>
-                            <polyline class="resource-line write" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.DiskWriteBytesPerSecond) ?? [], MaxDiskRate())"></polyline>
-                        </svg>
-                        <div class="resource-chart-legend">
-                            <span class="resource-legend-item"><i class="legend-swatch read"></i>讀取 (Read)</span>
-                            <span class="resource-legend-item"><i class="legend-swatch write"></i>寫入 (Write)</span>
-                        </div>
-                    </article>
-
-                    <article class="resource-chart-card">
-                        <div class="resource-chart-header">
-                            <div>
-                                <div class="resource-chart-title">近期呼叫趨勢 (Recent Request Traffic)</div>
-                                <div class="resource-chart-stats">
-                                    <div class="resource-inline-stat">
-                                        <span>進站 (Inbound)</span>
-                                        <div class="resource-inline-stat-value">
-                                            <strong>@FormatCountRate(CurrentInboundRequestsPerSecond())</strong>
-                                            <small>平均 @FormatCountRate(AverageInboundRequestsPerSecond())</small>
-                                        </div>
-                                    </div>
-                                    <div class="resource-inline-stat">
-                                        <span>傳出 (Outbound)</span>
-                                        <div class="resource-inline-stat-value">
-                                            <strong>@FormatCountRate(CurrentOutboundRequestsPerSecond())</strong>
-                                            <small>平均 @FormatCountRate(AverageOutboundRequestsPerSecond())</small>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                        <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="Recent request traffic trend">
-                            @foreach (var guide in ChartGuideLines())
-                            {
-                                <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
-                            }
-                            <polyline class="resource-line inbound" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => (double)x.InboundRequests) ?? [], MaxRequestTrafficRate())"></polyline>
-                            <polyline class="resource-line outbound" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => (double)x.OutboundRequests) ?? [], MaxRequestTrafficRate())"></polyline>
-                        </svg>
-                        <div class="resource-chart-legend">
-                            <span class="resource-legend-item"><i class="legend-swatch inbound"></i>進站 (Inbound)</span>
-                            <span class="resource-legend-item"><i class="legend-swatch outbound"></i>傳出 (Outbound)</span>
-                        </div>
-                    </article>
-
-                    @if ((_monitoring.DiscussionActivity ?? CreateEmptyDiscussionActivity(_monitoring.SnapshotAtUtc)) is { } discussionActivity)
+                    @if (ResourcesOnly && _monitoring.ResourceSamples is { Count: > 0 })
                     {
-                        <article class="resource-chart-card discussion-activity-chart-card">
+                        <article class="resource-chart-card">
                             <div class="resource-chart-header">
                                 <div>
-                                    <div class="resource-chart-title">近期對話串溝通 (Recent Discussion Messages)</div>
-                                    <div class="resource-chart-stats">
-                                        <div class="resource-inline-stat">
-                                            <span>近 24 小時</span>
-                                            <div class="resource-inline-stat-value">
-                                                <strong>@DashboardFormatting.Integer(discussionActivity.RecentMessageCount) 則</strong>
-                                                <small>@DashboardFormatting.Integer(discussionActivity.ThreadCount) 個討論串</small>
-                                            </div>
-                                        </div>
-                                        <div class="resource-inline-stat">
-                                            <span>開啟中</span>
-                                            <div class="resource-inline-stat-value">
-                                                <strong>@DashboardFormatting.Integer(discussionActivity.OpenThreadCount)</strong>
-                                                <small>與 API 呼叫獨立計數</small>
-                                            </div>
-                                        </div>
-                                    </div>
+                                    <div class="resource-chart-title">@T("CPU 使用率 (CPU Usage)", "CPU usage")</div>
+                                    <div class="resource-chart-value">@DashboardFormatting.Percent(CurrentCpuPercent())</div>
+                                    <div class="resource-chart-summary">@T("近期平均", "Recent average") @DashboardFormatting.Percent(AverageCpuPercent()) / @T("範圍", "Range") @PercentRange(_monitoring.ResourceSamples?.Select(x => x.CpuPercent) ?? [])</div>
                                 </div>
                             </div>
-                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="Recent discussion message trend">
+                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("CPU 使用率趨勢", "CPU usage trend")">
                                 @foreach (var guide in ChartGuideLines())
                                 {
                                     <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
                                 }
-                                <polyline class="resource-line discussion" points="@BuildLinePoints(discussionActivity.Trend.Select(x => (double)x.MessageCount))"></polyline>
+                                <polyline class="resource-line cpu" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.CpuPercent) ?? [], PercentChartMax)"></polyline>
                             </svg>
-                            <div class="resource-chart-meta">最近 24 小時、每小時訊息數；不混入進站或傳出 API 呼叫。</div>
+                            <div class="resource-chart-meta">@T("Compose service 群組原始 CPU 聚合值 / 0-100% 固定軸", "Aggregate Compose CPU usage on a fixed 0–100% scale")</div>
                         </article>
-                    }
 
+                        <article class="resource-chart-card">
+                            <div class="resource-chart-header">
+                                <div>
+                                    <div class="resource-chart-title">@T("記憶體使用量 (Memory Usage)", "Memory usage")</div>
+                                    <div class="resource-chart-value">@DashboardFormatting.Bytes(CurrentMemoryUsageBytes())</div>
+                                    <div class="resource-chart-summary">@T("近期平均", "Recent average") @DashboardFormatting.Bytes(AverageMemoryUsageBytes()) / @T("範圍", "Range") @PercentRange(_monitoring.ResourceSamples?.Select(x => x.MemoryPercent) ?? [])</div>
+                                </div>
+                            </div>
+                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("記憶體使用量趨勢", "Memory usage trend")">
+                                @foreach (var guide in ChartGuideLines())
+                                {
+                                    <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
+                                }
+                                <polyline class="resource-line memory" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.MemoryPercent) ?? [], PercentChartMax)"></polyline>
+                            </svg>
+                            <div class="resource-chart-meta">@T("占主機", "Share of host memory") @DashboardFormatting.Percent(CurrentMemoryPercent()) / @T("0-100% 固定軸", "Fixed 0–100% scale")</div>
+                        </article>
+
+                        <article class="resource-chart-card">
+                            <div class="resource-chart-header">
+                                <div>
+                                    <div class="resource-chart-title">@T("網路吞吐量 (Network Throughput)", "Network throughput")</div>
+                                    <div class="resource-chart-stats">
+                                        <div class="resource-inline-stat">
+                                            <span>@T("接收 (RX)", "Receive (RX)")</span>
+                                            <div class="resource-inline-stat-value">
+                                                <strong>@FormatRate(CurrentNetworkRxBytesPerSecond())</strong>
+                                                <small>@T("平均", "Average") @FormatRate(AverageNetworkRxBytesPerSecond())</small>
+                                            </div>
+                                        </div>
+                                        <div class="resource-inline-stat">
+                                            <span>@T("傳送 (TX)", "Transmit (TX)")</span>
+                                            <div class="resource-inline-stat-value">
+                                                <strong>@FormatRate(CurrentNetworkTxBytesPerSecond())</strong>
+                                                <small>@T("平均", "Average") @FormatRate(AverageNetworkTxBytesPerSecond())</small>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("網路吞吐量趨勢", "Network throughput trend")">
+                                @foreach (var guide in ChartGuideLines())
+                                {
+                                    <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
+                                }
+                                <polyline class="resource-line rx" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.NetworkRxBytesPerSecond) ?? [], MaxNetworkRate())"></polyline>
+                                <polyline class="resource-line tx" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.NetworkTxBytesPerSecond) ?? [], MaxNetworkRate())"></polyline>
+                            </svg>
+                            <div class="resource-chart-legend">
+                                <span class="resource-legend-item"><i class="legend-swatch rx"></i>@T("接收 (RX)", "Receive (RX)")</span>
+                                <span class="resource-legend-item"><i class="legend-swatch tx"></i>@T("傳送 (TX)", "Transmit (TX)")</span>
+                            </div>
+                        </article>
+
+                        <article class="resource-chart-card">
+                            <div class="resource-chart-header">
+                                <div>
+                                    <div class="resource-chart-title">@T("磁碟吞吐量 (Disk Throughput)", "Disk throughput")</div>
+                                    <div class="resource-chart-stats">
+                                        <div class="resource-inline-stat">
+                                            <span>@T("讀取 (Read)", "Read")</span>
+                                            <div class="resource-inline-stat-value">
+                                                <strong>@FormatRate(CurrentDiskReadBytesPerSecond())</strong>
+                                                <small>@T("平均", "Average") @FormatRate(AverageDiskReadBytesPerSecond())</small>
+                                            </div>
+                                        </div>
+                                        <div class="resource-inline-stat">
+                                            <span>@T("寫入 (Write)", "Write")</span>
+                                            <div class="resource-inline-stat-value">
+                                                <strong>@FormatRate(CurrentDiskWriteBytesPerSecond())</strong>
+                                                <small>@T("平均", "Average") @FormatRate(AverageDiskWriteBytesPerSecond())</small>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("磁碟吞吐量趨勢", "Disk throughput trend")">
+                                @foreach (var guide in ChartGuideLines())
+                                {
+                                    <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
+                                }
+                                <polyline class="resource-line read" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.DiskReadBytesPerSecond) ?? [], MaxDiskRate())"></polyline>
+                                <polyline class="resource-line write" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.DiskWriteBytesPerSecond) ?? [], MaxDiskRate())"></polyline>
+                            </svg>
+                            <div class="resource-chart-legend">
+                                <span class="resource-legend-item"><i class="legend-swatch read"></i>@T("讀取 (Read)", "Read")</span>
+                                <span class="resource-legend-item"><i class="legend-swatch write"></i>@T("寫入 (Write)", "Write")</span>
+                            </div>
+                        </article>
+
+                    }
+                    else if (ResourcesOnly)
+                    {
+                        <p class="empty-inline">@T("目前沒有服務資源樣本。", "No service resource samples are available.")</p>
+                    }
+                    else
+                    {
+                        <article class="resource-chart-card">
+                            <div class="resource-chart-header">
+                                <div>
+                                    <div class="resource-chart-title">@T("近期呼叫趨勢 (Recent Request Traffic)", "Recent request traffic")</div>
+                                    <div class="resource-chart-stats">
+                                        <div class="resource-inline-stat">
+                                            <span>@T("進站 (Inbound)", "Inbound")</span>
+                                            <div class="resource-inline-stat-value">
+                                                <strong>@FormatCountRate(CurrentInboundRequestsPerSecond())</strong>
+                                                <small>@T("平均", "Average") @FormatCountRate(AverageInboundRequestsPerSecond())</small>
+                                            </div>
+                                        </div>
+                                        <div class="resource-inline-stat">
+                                            <span>@T("傳出 (Outbound)", "Outbound")</span>
+                                            <div class="resource-inline-stat-value">
+                                                <strong>@FormatCountRate(CurrentOutboundRequestsPerSecond())</strong>
+                                                <small>@T("平均", "Average") @FormatCountRate(AverageOutboundRequestsPerSecond())</small>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("近期呼叫流量趨勢", "Recent request traffic trend")">
+                                @foreach (var guide in ChartGuideLines())
+                                {
+                                    <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
+                                }
+                                <polyline class="resource-line inbound" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => (double)x.InboundRequests) ?? [], MaxRequestTrafficRate())"></polyline>
+                                <polyline class="resource-line outbound" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => (double)x.OutboundRequests) ?? [], MaxRequestTrafficRate())"></polyline>
+                            </svg>
+                            <div class="resource-chart-legend">
+                                <span class="resource-legend-item"><i class="legend-swatch inbound"></i>@T("進站 (Inbound)", "Inbound")</span>
+                                <span class="resource-legend-item"><i class="legend-swatch outbound"></i>@T("傳出 (Outbound)", "Outbound")</span>
+                            </div>
+                        </article>
+
+                        @if ((_monitoring.DiscussionActivity ?? CreateEmptyDiscussionActivity(_monitoring.SnapshotAtUtc)) is { } discussionActivity)
+                        {
+                            <article class="resource-chart-card discussion-activity-chart-card">
+                                <div class="resource-chart-header">
+                                    <div>
+                                        <div class="resource-chart-title">@T("近期對話串溝通 (Recent Discussion Messages)", "Recent discussion messages")</div>
+                                        <div class="resource-chart-stats">
+                                            <div class="resource-inline-stat">
+                                                <span>@T("近 24 小時", "Last 24 hours")</span>
+                                                <div class="resource-inline-stat-value">
+                                                    <strong>@DashboardFormatting.Integer(discussionActivity.RecentMessageCount) @T("則", "messages")</strong>
+                                                    <small>@DashboardFormatting.Integer(discussionActivity.ThreadCount) @T("個討論串", "threads")</small>
+                                                </div>
+                                            </div>
+                                            <div class="resource-inline-stat">
+                                                <span>@T("開啟中", "Open threads")</span>
+                                                <div class="resource-inline-stat-value">
+                                                    <strong>@DashboardFormatting.Integer(discussionActivity.OpenThreadCount)</strong>
+                                                    <small>@T("與 API 呼叫獨立計數", "Counted separately from API traffic")</small>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <svg class="resource-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("近期討論訊息趨勢", "Recent discussion message trend")">
+                                    @foreach (var guide in ChartGuideLines())
+                                    {
+                                        <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
+                                    }
+                                    <polyline class="resource-line discussion" points="@BuildLinePoints(discussionActivity.Trend.Select(x => (double)x.MessageCount))"></polyline>
+                                </svg>
+                                <div class="resource-chart-meta">@T("最近 24 小時、每小時訊息數；不混入進站或傳出 API 呼叫。", "Hourly discussion messages over the past 24 hours, counted separately from API requests.")</div>
+                            </article>
+                        }
+                    }
                 </div>
             </section>
 
-            @if ((_monitoring.ContextSavings ?? CreateEmptyContextSavings(_monitoring.SnapshotAtUtc)) is { } contextSavings)
+            @if (!ResourcesOnly)
             {
-                <section class="panel monitoring-context-savings-panel">
-                <div class="monitoring-telemetry-header">
-                    <div>
-                        <div class="panel-title">Token 節省量</div>
-                        <div class="settings-section-meta">@ContextSavingsStateText(contextSavings) / @ContextSavingsWindowText(contextSavings)</div>
+                @if ((_monitoring.ContextSavings ?? CreateEmptyContextSavings(_monitoring.SnapshotAtUtc)) is { } contextSavings)
+                {
+                    <section class="panel monitoring-context-savings-panel">
+                    <div class="monitoring-telemetry-header">
+                        <div>
+                            <div class="panel-title">@T("Token 節省量", "Token savings")</div>
+                            <div class="settings-section-meta">@ContextSavingsStateText(contextSavings) / @ContextSavingsWindowText(contextSavings)</div>
+                        </div>
+                        <span class="status-badge @ContextSavingsConfidenceClass(contextSavings.Confidence)">@(contextSavings.HasData ? T("可信度 ", "Confidence: ") + ContextSavingsConfidenceText(contextSavings.Confidence) : T("可信度未知", "Confidence unknown"))</span>
                     </div>
-                    <span class="status-badge @ContextSavingsConfidenceClass(contextSavings.Confidence)">@(contextSavings.HasData ? "可信度 " + ContextSavingsConfidenceText(contextSavings.Confidence) : "可信度未知")</span>
-                </div>
-                <div class="monitoring-context-savings-grid">
-                    @foreach (var window in ContextSavingsWindows(contextSavings))
-                    {
-                        <article class="monitoring-context-savings-window" title="@ContextSavingsTokenModeTooltip(window)">
-                            <span>@window.Label 節省量 / 快取命中率</span>
-                            <strong>@NetSavingsText(window)</strong>
-                            <small>
-                                <span>淨額比例：@NetSavingsPercentText(window)</span>
-                                <span>正向節省：@SavingsPartText(window, true)</span>
-                                <span>增加量：@SavingsPartText(window, false)</span>
-                                <span>資料：@SavingsDataText(window)</span>
-                                @if (HasUsableSavings(window))
+                    <div class="monitoring-context-savings-grid">
+                        @foreach (var window in ContextSavingsWindows(contextSavings))
+                        {
+                            <article class="monitoring-context-savings-window" title="@ContextSavingsTokenModeTooltip(window)">
+                                <span>@T($"{window.Label} 節省量 / 快取命中率", $"{window.Label} savings / cache hit rate")</span>
+                                <strong>@NetSavingsText(window)</strong>
+                                <small>
+                                    <span>@T("淨額比例：", "Net savings rate: ")@NetSavingsPercentText(window)</span>
+                                    <span>@T("正向節省：", "Positive savings: ")@SavingsPartText(window, true)</span>
+                                    <span>@T("增加量：", "Increase: ")@SavingsPartText(window, false)</span>
+                                    <span>@T("資料：", "Data: ")@SavingsDataText(window)</span>
+                                    @if (HasUsableSavings(window))
+                                    {
+                                        <span>@T("同批 baseline", "Same-sample baseline") @DashboardFormatting.Integer(window.BaselineTokenEstimate) / returned @DashboardFormatting.Integer(window.ReturnedTokenEstimate)</span>
+                                        <span>@T("快取", "Cache hit rate") @DashboardFormatting.Percent(window.CacheHitPercent)</span>
+                                    }
+                                    <span class="context-savings-call-count">@(T("有效樣本：", "Usable samples: ") + (HasUsableSavings(window) || window.UnusableSampleCount.HasValue ? CountText(window.SampleCount) : T("未知（無可用樣本）", "Unknown (no usable samples)")))</span>
+                                    <span class="context-savings-call-count">@(T("實際呼叫次數：", "Actual tool calls: ") + ToolCallCountText(window, ContextSavingsSnapshotSection() is not null))</span>
+                                    <span>@T("滾動窗口：", "Rolling window: ")<ClientLocalTime Value="window.WindowStartedAtUtc" /> — <ClientLocalTime Value="window.WindowEndedAtUtc" /></span>
+                                </small>
+                            </article>
+                        }
+                        <article>
+                            <span>@T("最後樣本", "Last sample")</span>
+                            <strong>
+                                @if (contextSavings.LastSampleAtUtc.HasValue)
                                 {
-                                    <span>同批 baseline @DashboardFormatting.Integer(window.BaselineTokenEstimate) / returned @DashboardFormatting.Integer(window.ReturnedTokenEstimate)</span>
-                                    <span>快取 @DashboardFormatting.Percent(window.CacheHitPercent)</span>
+                                    <ClientLocalTime Value="contextSavings.LastSampleAtUtc.Value" />
                                 }
-                                <span class="context-savings-call-count">有效樣本：@(HasUsableSavings(window) || window.UnusableSampleCount.HasValue ? DashboardFormatting.Integer(window.SampleCount) + " 次" : "未知（無可用樣本）")</span>
-                                <span class="context-savings-call-count">實際呼叫次數：@ToolCallCountText(window, ContextSavingsSnapshotSection() is not null)</span>
-                                <span>滾動窗口：<ClientLocalTime Value="window.WindowStartedAtUtc" /> — <ClientLocalTime Value="window.WindowEndedAtUtc" /></span>
-                            </small>
+                                else
+                                {
+                                    <span>@T("等待樣本", "Waiting for a sample")</span>
+                                }
+                            </strong>
+                            <small>@ContextSavingsWindowText(contextSavings)</small>
                         </article>
-                    }
-                    <article>
-                        <span>最後樣本</span>
-                        <strong>
-                            @if (contextSavings.LastSampleAtUtc.HasValue)
+                        <article>
+                            <span>@T("來源覆蓋率", "Source coverage")</span>
+                            @if (contextSavings.HasData && ContextSavingsWindows(contextSavings).FirstOrDefault() is { } primary && HasUsableSavings(primary))
                             {
-                                <ClientLocalTime Value="contextSavings.LastSampleAtUtc.Value" />
+                                <strong>@DashboardFormatting.Percent(contextSavings.SourceCoveragePercent)</strong>
+                                <small>@DashboardFormatting.Integer(contextSavings.ReturnedTokenEstimate) returned tokens</small>
                             }
                             else
                             {
-                                <span>等待樣本</span>
+                                <strong>@T("未知（沒有可用的主窗口樣本）", "Unknown (no usable samples in the primary window)")</strong>
+                                <small>@T("returned tokens 未知；不以零代替。", "Returned token count is unknown.")</small>
                             }
-                        </strong>
-                        <small>@ContextSavingsWindowText(contextSavings)</small>
-                    </article>
-                    <article>
-                        <span>來源覆蓋率</span>
-                        @if (contextSavings.HasData && ContextSavingsWindows(contextSavings).FirstOrDefault() is { } primary && HasUsableSavings(primary))
-                        {
-                            <strong>@DashboardFormatting.Percent(contextSavings.SourceCoveragePercent)</strong>
-                            <small>@DashboardFormatting.Integer(contextSavings.ReturnedTokenEstimate) returned tokens</small>
-                        }
-                        else
-                        {
-                            <strong>未知（沒有可用的主窗口樣本）</strong>
-                            <small>returned tokens 未知；不以零代替。</small>
-                        }
-                    </article>
-                    <article>
-                        <span>Context 節省快照</span>
-                        @if (ContextSavingsSnapshotSection() is { } snapshot)
-                        {
-                            <strong><ClientLocalTime Value="snapshot.CapturedAtUtc" /></strong>
-                            <small>@(snapshot.IsStale ? "已過期" : "未達過期門檻") / 更新間隔 @snapshot.RefreshIntervalSeconds 秒 / @(string.IsNullOrWhiteSpace(snapshot.LastError) ? "未記錄刷新錯誤" : "刷新錯誤，保留既有快照")</small>
-                        }
-                        else
-                        {
-                            <strong>未知（沒有可用的分區快照時間）</strong>
-                        }
-                        <small>頁首時間是 UI 載入時間，不等於快照或最後樣本時間。</small>
-                    </article>
-                    <div class="settings-section-meta">主值為同批有效樣本的 baseline − returned；正向節省減增加量等於淨額。比例以同批 baseline 為分母。只計選定回傳文字，embedding tokenizer／估算值均不是完整 JSON、目標 LLM token 或帳單。樣本與 MCP／Gateway invocation 的分母不同。樣本來源有界：最近 30 天最多 50,000 筆成功 working-context 事件，各窗口只計其中可用資料。</div>
-                    <div class="monitoring-context-savings-trend">
-                        <div class="settings-section-meta">淨額比例趨勢：依正負值自動縮放；無基準分母的區段不連線。</div>
-                        <svg class="resource-line-chart context-savings-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="Monitoring net context saving percent trend">
-                            @foreach (var guide in new[] { 14, 28, 42 })
+                        </article>
+                        <article>
+                            <span>@T("Context 節省快照", "Context savings snapshot")</span>
+                            @if (ContextSavingsSnapshotSection() is { } snapshot)
                             {
-                                <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
+                                <strong><ClientLocalTime Value="snapshot.CapturedAtUtc" /></strong>
+                                <small>@(snapshot.IsStale ? T("已過期", "Stale") : T("未達過期門檻", "Current")) / @T($"更新間隔 {snapshot.RefreshIntervalSeconds} 秒", $"Refresh interval {snapshot.RefreshIntervalSeconds} s") / @(string.IsNullOrWhiteSpace(snapshot.LastError) ? T("未記錄刷新錯誤", "No refresh error recorded") : T("刷新錯誤，保留既有快照", "Refresh failed, showing the last available snapshot"))</small>
                             }
-                            @foreach (var segment in BuildSavingsLineSegments(contextSavings.Trend))
+                            else
                             {
-                                <polyline class="resource-line savings" points="@segment"></polyline>
-                                @foreach (var point in segment.Split(' '))
+                                <strong>@T("未知（沒有可用的分區快照時間）", "Unknown (no snapshot time available)")</strong>
+                            }
+                            <small>@T("頁首時間是 UI 載入時間，不等於快照或最後樣本時間。", "The page header shows when the UI loaded. The snapshot and last sample have their own timestamps.")</small>
+                        </article>
+                        <div class="settings-section-meta">@T("主值為同批有效樣本的 baseline − returned；正向節省減增加量等於淨額。比例以同批 baseline 為分母。只計選定回傳文字，embedding tokenizer／估算值均不是完整 JSON、目標 LLM token 或帳單。樣本與 MCP／Gateway invocation 的分母不同。樣本來源有界：最近 30 天最多 50,000 筆成功 working-context 事件，各窗口只計其中可用資料。", "Net savings subtract returned tokens from the baseline for the same eligible samples. The rate uses that same baseline. Counts cover selected response text. They exclude the rest of the JSON and use an embedding tokenizer or an estimate, so the target model and billing totals can differ. Sample counts and MCP or Gateway invocation counts measure different events. Each window uses eligible records from up to 50,000 successful working-context events in the past 30 days.")</div>
+                        <div class="monitoring-context-savings-trend">
+                            <div class="settings-section-meta">@T("淨額比例趨勢：依正負值自動縮放；無基準分母的區段不連線。", "The net savings chart scales for positive and negative values. Periods without a baseline appear as gaps.")</div>
+                            <svg class="resource-line-chart context-savings-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("Context 淨節省比例趨勢", "Monitoring net context saving percent trend")">
+                                @foreach (var guide in new[] { 14, 28, 42 })
                                 {
-                                    var coordinate = point.Split(',');
-                                    <circle class="context-savings-point" cx="@coordinate[0]" cy="@coordinate[1]" r="2" fill="currentColor"></circle>
+                                    <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
                                 }
-                            }
-                        </svg>
+                                @foreach (var segment in BuildSavingsLineSegments(contextSavings.Trend))
+                                {
+                                    <polyline class="resource-line savings" points="@segment"></polyline>
+                                    @foreach (var point in segment.Split(' '))
+                                    {
+                                        var coordinate = point.Split(',');
+                                        <circle class="context-savings-point" cx="@coordinate[0]" cy="@coordinate[1]" r="2" fill="currentColor"></circle>
+                                    }
+                                }
+                            </svg>
+                        </div>
                     </div>
+                    </section>
+                }
+
+                <div class="monitoring-telemetry-grid">
+                    <section class="panel monitoring-telemetry-panel">
+                        <div class="monitoring-telemetry-header">
+                            <div>
+                                <div class="panel-title">Redis</div>
+                                <div class="settings-section-meta">@T("快取命中率、命中量、鍵數、命令處理量、進出流量與容器 I/O。", "Cache hit rate, hits, keys, commands, network traffic, and container I/O.")</div>
+                            </div>
+                            <span class="status-badge @StatusClass(_monitoring.Redis.Status)">@StatusText(_monitoring.Redis.Status)</span>
+                        </div>
+
+                        @if (!string.IsNullOrWhiteSpace(_monitoring.Redis.Warning))
+                        {
+                            <div class="inline-error monitoring-inline-warning">@_monitoring.Redis.Warning</div>
+                        }
+
+                        <div class="runtime-dependency-kpi-grid">
+                            <article class="runtime-dependency-kpi">
+                                <span class="metric-label-with-info">@T("已用記憶體", "Memory used")
+                                    <InfoPopover Label="@T("顯示已用記憶體說明", "About memory used")" Icon="i"
+                                                 Title="@T("已用記憶體", "Memory used")"
+                                                 Text="@T("Redis 目前配置並使用中的記憶體量。若接近 Max Memory，可能會觸發 eviction 或造成寫入壓力。", "Memory currently allocated and used by Redis. Approaching Max Memory can cause evictions or write pressure.")" /></span>
+                                <strong>@DashboardFormatting.Bytes(_monitoring.Redis.UsedMemoryBytes)</strong>
+                            </article>
+                            <article class="runtime-dependency-kpi">
+                                <span class="metric-label-with-info">@T("Redis 命中率", "Redis hit rate")
+                                    <InfoPopover Label="@T("顯示 Redis 命中率說明", "About Redis hit rate")" Icon="i"
+                                                 Title="@T("Redis 命中率", "Redis hit rate")"
+                                                 Text="@T("Redis server keyspace hits / (hits + misses)。這是 Redis 端實際 key lookup 的命中率，可用來判斷 Redis 內部快取是否有效服務讀取。", "Redis keyspace hits divided by hits plus misses. It measures lookups on the Redis server.")" /></span>
+                                <strong>@(_monitoring.Redis.KeyspaceLookups == 0 ? T("無樣本", "No samples") : DashboardFormatting.Percent(_monitoring.Redis.KeyspaceHitPercent))</strong>
+                                <small>@T("Redis 啟動後累積", "Since Redis started") · @DashboardFormatting.Integer(_monitoring.Redis.KeyspaceLookups) lookups</small>
+                            </article>
+                            <article class="runtime-dependency-kpi">
+                                <span class="metric-label-with-info">@T("應用程序累積命中率", "Application hit rate since startup")
+                                    <InfoPopover Label="@T("顯示應用快取命中率說明", "About application hit rate since startup")" Icon="i"
+                                                 Title="@T("應用程序累積命中率", "Application hit rate since startup")"
+                                                 Text="@T("快照收集程序自啟動後的 hits / (hits + misses)，重啟會歸零；不是叢集或所選期間統計。期間統計請看上方分層快取觀測。", "The collector's hits divided by hits plus misses since startup. It resets on restart. See layered cache metrics for the selected window.")" /></span>
+                                <strong>@(_monitoring.Redis.CacheLookups == 0 ? T("無樣本", "No samples") : DashboardFormatting.Percent(_monitoring.Redis.CacheHitPercent))</strong>
+                                <small>@T("單一收集程序", "Single collector") · @DashboardFormatting.Integer(_monitoring.Redis.CacheLookups) lookups</small>
+                            </article>
+                            <article class="runtime-dependency-kpi">
+                                <span class="metric-label-with-info">@T("鍵數", "Keys")
+                                    <InfoPopover Label="@T("顯示鍵數說明", "About keys")" Icon="i"
+                                                 Title="@T("鍵數", "Keys")"
+                                                 Text="@T("目前 Redis 內可見 key 的數量。突然暴增通常代表 cache key 維度過寬、TTL 不合理，或背景工作產生過多暫存資料。", "Keys currently visible in Redis. Spikes may reflect broad cache key dimensions, long TTLs, or temporary data from background jobs.")" /></span>
+                                <strong>@DashboardFormatting.Integer(_monitoring.Redis.KeyCount)</strong>
+                            </article>
+                            <article class="runtime-dependency-kpi">
+                                <span class="metric-label-with-info">@T("儲存量", "Storage usage")
+                                    <InfoPopover Label="@T("顯示儲存量說明", "About storage usage")" Icon="i"
+                                                 Title="@T("儲存量", "Storage usage")"
+                                                 Text="@T("優先顯示 Redis Docker volume 的粗略儲存占用。Docker 無法回報 volume 用量（例如 host bind mount）時，會改以 Redis 目前記憶體用量顯示邏輯使用量。", "Shows estimated Redis Docker volume usage when available. For bind mounts and other volumes without size reporting, it uses Redis memory usage as a logical estimate.")" /></span>
+                                <strong>@DashboardFormatting.Bytes(_monitoring.Redis.PersistentStorageBytes)</strong>
+                            </article>
+                        </div>
+
+                        <dl class="definition-grid monitoring-definition-grid">
+                            <div><dt class="metric-label-with-info">@T("記憶體上限", "Memory limit")
+                                    <InfoPopover Label="@T("顯示記憶體上限說明", "About memory limit")" Icon="i"
+                                                 Title="@T("記憶體上限", "Memory limit")"
+                                                 Text="@T("Redis maxmemory 設定或容器偵測到的上限。已用記憶體接近此值時，需觀察 eviction 與命中率。", "The Redis maxmemory setting or detected container limit. Watch eviction and hit rates as usage approaches this limit.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.MaxMemoryBytes)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("命令總量", "Commands processed")
+                                    <InfoPopover Label="@T("顯示命令總量說明", "About commands processed")" Icon="i"
+                                                 Title="@T("命令總量", "Commands processed")"
+                                                 Text="@T("Redis 啟動後處理過的命令累積數。可用來對照流量尖峰、快取活動與應用重試。", "Total commands since Redis started. Compare with traffic spikes, cache activity, and application retries.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.TotalCommandsProcessed)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("累積進站流量", "Total inbound traffic")
+                                    <InfoPopover Label="@T("顯示累積進站流量說明", "About total inbound traffic")" Icon="i"
+                                                 Title="@T("累積進站流量", "Total inbound traffic")"
+                                                 Text="@T("Redis container 累積 RX。突然升高時，可對照 cache rebuild、批次查詢或背景工作。", "Bytes received by the Redis container. Spikes may correspond to cache rebuilds, batch queries, or background jobs.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.TotalNetInputBytes)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("累積傳出流量", "Total outbound traffic")
+                                    <InfoPopover Label="@T("顯示累積傳出流量說明", "About total outbound traffic")" Icon="i"
+                                                 Title="@T("累積傳出流量", "Total outbound traffic")"
+                                                 Text="@T("Redis container 累積 TX。高傳出量通常代表快取命中後大量回傳資料。", "Bytes sent by the Redis container. Outbound traffic can rise when cache hits return large results.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.TotalNetOutputBytes)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("即時進站", "Inbound rate")
+                                    <InfoPopover Label="@T("顯示即時進站說明", "About inbound rate")" Icon="i"
+                                                 Title="@T("即時進站", "Inbound rate")"
+                                                 Text="@T("Redis 目前每秒輸入速率。用來觀察短時間寫入或查詢流量變化。", "The current Redis input rate per second, useful for short-term changes in writes or queries.")" /></dt><dd>@($"{DashboardFormatting.Decimal(_monitoring.Redis.InstantaneousInputKbps)} KB/s")</dd></div>
+                            <div><dt class="metric-label-with-info">@T("即時傳出", "Outbound rate")
+                                    <InfoPopover Label="@T("顯示即時傳出說明", "About outbound rate")" Icon="i"
+                                                 Title="@T("即時傳出", "Outbound rate")"
+                                                 Text="@T("Redis 目前每秒輸出速率。若長時間高於平常值，需對照應用快取讀取量。", "The current Redis output rate per second. Compare sustained increases with application cache reads.")" /></dt><dd>@($"{DashboardFormatting.Decimal(_monitoring.Redis.InstantaneousOutputKbps)} KB/s")</dd></div>
+                            <div><dt class="metric-label-with-info">@T("Redis 命中 / 未命中", "Redis hits / misses")
+                                    <InfoPopover Label="@T("顯示 Redis 命中未命中說明", "About Redis hits / misses")" Icon="i"
+                                                 Title="@T("Redis 命中 / 未命中", "Redis hits / misses")"
+                                                 Text="@T("Redis keyspace hits 與 misses 累積值，是 Redis 命中率的分子與分母來源。", "Cumulative Redis keyspace hits and misses used to calculate the Redis hit rate.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.KeyspaceHits) / @DashboardFormatting.Integer(_monitoring.Redis.KeyspaceMisses)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("應用快取命中 / 未命中", "Application cache hits / misses")
+                                    <InfoPopover Label="@T("顯示應用快取命中未命中說明", "About application cache hits / misses")" Icon="i"
+                                                 Title="@T("應用快取命中 / 未命中", "Application cache hits / misses")"
+                                                 Text="@T("ContextHub 應用層快取 hits 與 misses。可用來判斷程式是否真的走快取路徑。", "ContextHub application cache hits and misses. They show how often requests use the cache.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.CacheHits) / @DashboardFormatting.Integer(_monitoring.Redis.CacheMisses)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("應用快取寫入", "Application cache writes")
+                                    <InfoPopover Label="@T("顯示應用快取寫入說明", "About application cache writes")" Icon="i"
+                                                 Title="@T("應用快取寫入", "Application cache writes")"
+                                                 Text="@T("應用層成功寫入快取的次數。若持續增加但命中率低，可能 key 設計或 TTL 需要調整。", "Successful application cache writes. Check key design and TTLs if writes rise while the hit rate stays low.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.CacheSets)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("快取略過 / 錯誤", "Cache bypasses / errors")
+                                    <InfoPopover Label="@T("顯示快取略過錯誤說明", "About cache bypasses / errors")" Icon="i"
+                                                 Title="@T("快取略過 / 錯誤", "Cache bypasses / errors")"
+                                                 Text="@T("略過快取與快取錯誤累積值。錯誤增加時，需檢查 Redis 連線、序列化或 timeout。", "Cumulative bypasses and errors. Check Redis connectivity, serialization, and timeouts if errors increase.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.CacheBypasses) / @DashboardFormatting.Integer(_monitoring.Redis.CacheErrors)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("過期鍵", "Expired keys")
+                                    <InfoPopover Label="@T("顯示過期鍵說明", "About expired keys")" Icon="i"
+                                                 Title="@T("過期鍵", "Expired keys")"
+                                                 Text="@T("因 TTL 到期而被 Redis 移除的 key 數。可用來判斷快取生命週期是否正常運作。", "Keys Redis removed after their TTL expired.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.ExpiredKeys)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("淘汰鍵", "Evicted keys")
+                                    <InfoPopover Label="@T("顯示淘汰鍵說明", "About evicted keys")" Icon="i"
+                                                 Title="@T("淘汰鍵", "Evicted keys")"
+                                                 Text="@T("因記憶體壓力被 Redis eviction policy 淘汰的 key 數。正常情況應低且穩定；增加代表記憶體或 TTL 壓力。", "Keys Redis evicted under memory pressure. A sustained increase may indicate memory or TTL pressure.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.EvictedKeys)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("容器網路", "Container network")
+                                    <InfoPopover Label="@T("顯示容器網路說明", "About container network")" Icon="i"
+                                                 Title="@T("容器網路", "Container network")"
+                                                 Text="@T("Redis container 層級累積 RX / TX，用來確認服務間傳輸量是否異常。", "Cumulative Redis container bytes received and sent, useful when investigating traffic between services.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.NetworkRxBytes) RX / @DashboardFormatting.Bytes(_monitoring.Redis.NetworkTxBytes) TX</dd></div>
+                            <div><dt class="metric-label-with-info">@T("容器磁碟 I/O", "Container disk I/O")
+                                    <InfoPopover Label="@T("顯示容器磁碟 I/O 說明", "About container disk i/o")" Icon="i"
+                                                 Title="@T("容器磁碟 I/O", "Container disk I/O")"
+                                                 Text="@T("Redis container 層級累積讀寫量。若持久化開啟，高寫入可能與 AOF/RDB 或資料重建有關。", "Cumulative Redis container reads and writes. With persistence enabled, heavy writes may come from AOF, RDB, or data rebuilds.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.DiskReadBytes) @T("讀取", "read") / @DashboardFormatting.Bytes(_monitoring.Redis.DiskWriteBytes) @T("寫入", "written")</dd></div>
+                            <div class="monitoring-definition-span"><dt class="metric-label-with-info">@T("儲存目標", "Storage target")
+                                    <InfoPopover Label="@T("顯示儲存目標說明", "About storage target")" Icon="i"
+                                                 Title="@T("儲存目標", "Storage target")"
+                                                 Text="@T("Redis 使用的 Docker volume 或 host path。清理或備份前要確認這個位置。", "The Docker volume or host path Redis uses. Check this location before cleanup or backup.")" /></dt><dd>@_monitoring.Redis.PersistentStorageName</dd></div>
+                            <div class="monitoring-definition-span"><dt class="metric-label-with-info">@T("容器", "Container")
+                                    <InfoPopover Label="@T("顯示容器說明", "About container")" Icon="i"
+                                                 Title="@T("容器", "Container")"
+                                                 Text="@T("目前偵測到的 Redis compose container、執行狀態、健康狀態與 restart 次數。", "The detected Redis Compose container, its running state, health, and restart count.")" /></dt><dd>@ContainerSummary("redis")</dd></div>
+                        </dl>
+                    </section>
+
+                    <section class="panel monitoring-telemetry-panel">
+                        <div class="monitoring-telemetry-header">
+                            <div>
+                                <div class="panel-title">PostgreSQL</div>
+                                <div class="settings-section-meta">@T("資料庫大小、交易次數、buffer cache 命中率、I/O 量與容器流量。", "Database size, transactions, buffer cache hit rate, I/O, and container traffic.")</div>
+                            </div>
+                            <span class="status-badge @StatusClass(_monitoring.Postgres.Status)">@StatusText(_monitoring.Postgres.Status)</span>
+                        </div>
+
+                        @if (!string.IsNullOrWhiteSpace(_monitoring.Postgres.Warning))
+                        {
+                            <div class="inline-error monitoring-inline-warning">@_monitoring.Postgres.Warning</div>
+                        }
+
+                        <div class="runtime-dependency-kpi-grid">
+                            <article class="runtime-dependency-kpi">
+                                <span class="metric-label-with-info">@T("資料庫大小", "Database size")
+                                    <InfoPopover Label="@T("顯示資料庫大小說明", "About database size")" Icon="i"
+                                                 Title="@T("資料庫大小", "Database size")"
+                                                 Text="@T("目前 ContextHub PostgreSQL 資料庫的實際資料大小。持續上升通常代表記憶、日誌、retrieval telemetry 或 job history 正在累積，需搭配資料保留策略與資料表大小一起看。", "Current size of the ContextHub PostgreSQL database. Check table size and retention as memories, logs, retrieval telemetry, or job history accumulate.")" /></span>
+                                <strong>@DashboardFormatting.Bytes(_monitoring.Postgres.DatabaseSizeBytes)</strong>
+                            </article>
+                            <article class="runtime-dependency-kpi">
+                                <span class="metric-label-with-info">@T("緩衝命中率", "Buffer cache hit rate")
+                                    <InfoPopover Label="@T("顯示緩衝命中率說明", "About buffer cache hit rate")" Icon="i"
+                                                 Title="@T("緩衝命中率", "Buffer cache hit rate")"
+                                                 Text="@T("PostgreSQL shared buffer hits / (hits + disk reads)。命中率下降通常代表 working set 變大、查詢掃描過多、索引不足或資料庫記憶體配置不足。", "PostgreSQL shared-buffer hits divided by hits plus disk reads. A decline may reflect a larger working set, scanning, missing indexes, or memory settings.")" /></span>
+                                <strong>@(_monitoring.Postgres.BlockAccesses == 0 ? T("無樣本", "No samples") : DashboardFormatting.Percent(_monitoring.Postgres.BlockCacheHitPercent))</strong>
+                                <small>@T("PostgreSQL 統計重設後累積", "Since PostgreSQL stats reset") · @DashboardFormatting.Integer(_monitoring.Postgres.BlockAccesses) @T("次區塊存取", "block accesses")</small>
+                            </article>
+                            <article class="runtime-dependency-kpi">
+                                <span class="metric-label-with-info">@T("連線數", "Connections")
+                                    <InfoPopover Label="@T("顯示連線數說明", "About connections")" Icon="i"
+                                                 Title="@T("連線數", "Connections")"
+                                                 Text="@T("目前連到 PostgreSQL 的 active connections 數量。短暫升高通常正常；長時間接近連線上限時，可能是連線池設定、慢查詢或未釋放連線造成。", "Current PostgreSQL connections. A count close to the connection limit over time may indicate pool settings, slow queries, or connections that stayed open.")" /></span>
+                                <strong>@DashboardFormatting.Integer(_monitoring.Postgres.ActiveConnections)</strong>
+                            </article>
+                            <article class="runtime-dependency-kpi">
+                                <span class="metric-label-with-info">@T("儲存量", "Storage usage")
+                                    <InfoPopover Label="@T("顯示儲存量說明", "About storage usage")" Icon="i"
+                                                 Title="@T("儲存量", "Storage usage")"
+                                                 Text="@T("優先顯示 PostgreSQL Docker volume 的粗略儲存占用。Docker 無法回報 volume 用量時，會改以目前資料庫大小顯示邏輯使用量；兩者仍可能因 WAL、索引或未回收空間而不同。", "Shows estimated PostgreSQL Docker volume usage when available, with current database size as a fallback. WAL, indexes, and unreclaimed space can make the sizes differ.")" /></span>
+                                <strong>@DashboardFormatting.Bytes(_monitoring.Postgres.PersistentStorageBytes)</strong>
+                            </article>
+                        </div>
+
+                        <dl class="definition-grid monitoring-definition-grid">
+                            <div><dt class="metric-label-with-info">@T("交易已提交", "Committed transactions")
+                                    <InfoPopover Label="@T("顯示交易已提交說明", "About committed transactions")" Icon="i"
+                                                 Title="@T("交易已提交", "Committed transactions")"
+                                                 Text="@T("已成功 commit 的 transaction 累積數。這是整體寫入與查詢活動量指標；單看數值大小不是問題，重點是與交易回滾、延遲和錯誤率一起判斷。", "Cumulative committed transactions. Compare with rollbacks, latency, and error rates to understand activity.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.TransactionsCommitted)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("交易已回滾", "Rolled-back transactions")
+                                    <InfoPopover Label="@T("顯示交易已回滾說明", "About rolled-back transactions")" Icon="i"
+                                                 Title="@T("交易已回滾", "Rolled-back transactions")"
+                                                 Text="@T("被 rollback 的 transaction 累積數。少量可能來自正常錯誤處理；若比例上升，通常要檢查例外、交易逾時、constraint violation 或應用程式重試策略。", "Cumulative rolled-back transactions. If the proportion rises, check exceptions, transaction timeouts, constraint violations, and retries.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.TransactionsRolledBack)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("磁碟讀取 blocks", "Blocks read from disk")
+                                    <InfoPopover Label="@T("顯示磁碟讀取 blocks 說明", "About blocks read from disk")" Icon="i"
+                                                 Title="@T("磁碟讀取 blocks", "Blocks read from disk")"
+                                                 Text="@T("PostgreSQL 從磁碟讀取的資料 block 數。相對緩衝命中 blocks 偏高時，代表 buffer cache 命中不足或查詢正在掃描大量資料，可能需要檢查索引、查詢條件與 cache / memory 配置。", "Blocks read from disk. A high read count relative to cache hits may indicate large scans or a low cache hit rate.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.BlocksRead)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("緩衝命中 blocks", "Buffer cache block hits")
+                                    <InfoPopover Label="@T("顯示緩衝命中 blocks 說明", "About buffer cache block hits")" Icon="i"
+                                                 Title="@T("緩衝命中 blocks", "Buffer cache block hits")"
+                                                 Text="@T("PostgreSQL 從 shared buffer cache 命中的資料 block 數。通常越高越好；和磁碟讀取 blocks 搭配可估算 cache hit ratio，命中率下降時要看是否有大查詢或 working set 變大。", "Blocks served from the PostgreSQL shared buffer cache. Compare with disk reads to assess the cache hit rate.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.BlocksHit)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("掃描列數", "Rows scanned")
+                                    <InfoPopover Label="@T("顯示掃描列數說明", "About rows scanned")" Icon="i"
+                                                 Title="@T("掃描列數", "Rows scanned")"
+                                                 Text="@T("查詢掃描或返回處理過的 row 累積量，通常反映讀取工作量。若明顯高於實際頁面需求，可能有過寬查詢、缺索引或列表未限制筆數。", "Rows returned or scanned by queries. Large counts relative to page needs can indicate broad queries, missing indexes, or unlimited result sets.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsReturned)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("取回列數", "Rows fetched")
+                                    <InfoPopover Label="@T("顯示取回列數說明", "About rows fetched")" Icon="i"
+                                                 Title="@T("取回列數", "Rows fetched")"
+                                                 Text="@T("透過查詢取出的 row 累積量。可用來觀察應用程式實際取資料量；與掃描列數差距過大時，通常要回頭看查詢計畫與資料掃描效率。", "Rows fetched by queries. Compare with rows scanned when reviewing query plans and scan efficiency.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsFetched)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("新增列數", "Rows inserted")
+                                    <InfoPopover Label="@T("顯示新增列數說明", "About rows inserted")" Icon="i"
+                                                 Title="@T("新增列數", "Rows inserted")"
+                                                 Text="@T("新增 row 的累積數。上升代表記憶、log、job、source sync 或 telemetry 正在寫入；若速度異常，需檢查背景工作是否重複寫入或資料保留策略是否不足。", "Cumulative inserts, including memories, logs, jobs, sync, and telemetry. Review duplicate jobs and retention if the rate rises unexpectedly.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsInserted)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("更新列數", "Rows updated")
+                                    <InfoPopover Label="@T("顯示更新列數說明", "About rows updated")" Icon="i"
+                                                 Title="@T("更新列數", "Rows updated")"
+                                                 Text="@T("更新 row 的累積數。高更新量可能來自 job 狀態、summary refresh、偏好設定或同步狀態；若伴隨 table bloat 或慢查詢，需評估 vacuum 與索引更新成本。", "Cumulative updates, including jobs, summaries, preferences, and sync. Check vacuum and index costs if table bloat or slow queries accompany high activity.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsUpdated)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("刪除列數", "Rows deleted")
+                                    <InfoPopover Label="@T("顯示刪除列數說明", "About rows deleted")" Icon="i"
+                                                 Title="@T("刪除列數", "Rows deleted")"
+                                                 Text="@T("刪除 row 的累積數。刪除後空間不一定立刻回到作業系統，仍需 autovacuum / vacuum 回收；若刪除量大，需觀察 table bloat 與 vacuum 是否跟得上。", "Cumulative deletes. Vacuum can reclaim space after deletion. Check table bloat and vacuum progress during large deletions.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsDeleted)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("暫存檔數 / 大小", "Temporary files / size")
+                                    <InfoPopover Label="@T("顯示暫存檔說明", "About temporary files / size")" Icon="i"
+                                                 Title="@T("暫存檔數 / 大小", "Temporary files / size")"
+                                                 Text="@T("查詢排序、hash join 或中間結果超出記憶體時建立的暫存檔數與大小。持續增加通常代表查詢太大、work_mem 不足，或缺少能降低排序 / join 成本的索引。", "Count and size of files written when sorts, hash joins, or intermediate results exceed memory. Check query size, work_mem, and relevant indexes if usage keeps rising.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.TempFiles) / @DashboardFormatting.Bytes(_monitoring.Postgres.TempBytes)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("死結次數", "Deadlocks")
+                                    <InfoPopover Label="@T("顯示死結次數說明", "About deadlocks")" Icon="i"
+                                                 Title="@T("死結次數", "Deadlocks")"
+                                                 Text="@T("PostgreSQL 偵測到互相等待鎖而中止其中一個 transaction 的次數。正常情況應接近 0；若出現增加，通常要檢查交易順序、鎖定範圍與長交易。", "Transactions PostgreSQL aborted when they waited on one another's locks. Check transaction order, lock scope, and long transactions if deadlocks increase.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.Deadlocks)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("容器網路", "Container network")
+                                    <InfoPopover Label="@T("顯示容器網路說明", "About container network")" Icon="i"
+                                                 Title="@T("容器網路", "Container network")"
+                                                 Text="@T("PostgreSQL container 層級的累積網路 RX / TX。它反映 DB 與其他服務間的傳輸量；突然升高時可對照查詢量、匯入匯出或背景同步。", "Cumulative PostgreSQL container bytes received and sent. Compare spikes with query volume, transfers, and background sync.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Postgres.NetworkRxBytes) RX / @DashboardFormatting.Bytes(_monitoring.Postgres.NetworkTxBytes) TX</dd></div>
+                            <div><dt class="metric-label-with-info">@T("容器磁碟 I/O", "Container disk I/O")
+                                    <InfoPopover Label="@T("顯示容器磁碟 I/O 說明", "About container disk i/o")" Icon="i"
+                                                 Title="@T("容器磁碟 I/O", "Container disk I/O")"
+                                                 Text="@T("PostgreSQL container 層級的累積磁碟讀寫量。高寫入通常與資料寫入、WAL、checkpoint 或 vacuum 有關；高讀取可能表示 cache miss 或大量掃描。", "Cumulative PostgreSQL container reads and writes. Heavy writes may come from WAL, checkpoints, or vacuum. Heavy reads may indicate scans or cache misses.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Postgres.DiskReadBytes) @T("讀取", "read") / @DashboardFormatting.Bytes(_monitoring.Postgres.DiskWriteBytes) @T("寫入", "written")</dd></div>
+                            <div class="monitoring-definition-span"><dt class="metric-label-with-info">@T("儲存目標", "Storage target")
+                                    <InfoPopover Label="@T("顯示儲存目標說明", "About storage target")" Icon="i"
+                                                 Title="@T("儲存目標", "Storage target")"
+                                                 Text="@T("PostgreSQL 使用的 Docker volume 或 host path。用來確認資料落在哪個持久化儲存；備份、搬移或清理前應確認這個位置。", "The Docker volume or host path that holds PostgreSQL data. Check this location before backup, relocation, or cleanup.")" /></dt><dd>@_monitoring.Postgres.PersistentStorageName</dd></div>
+                            <div class="monitoring-definition-span"><dt class="metric-label-with-info">@T("容器", "Container")
+                                    <InfoPopover Label="@T("顯示容器說明", "About container")" Icon="i"
+                                                 Title="@T("容器", "Container")"
+                                                 Text="@T("目前偵測到的 PostgreSQL compose container、執行狀態、健康狀態與 restart 次數。若 health 非 healthy 或 restart 增加，優先看 container logs。", "The detected PostgreSQL Compose container, its running state, health, and restart count. Check container logs if health degrades or restarts increase.")" /></dt><dd>@ContainerSummary("postgres")</dd></div>
+                        </dl>
+                    </section>
                 </div>
+
+            }
+            else
+            {
+                <section class="panel">
+                    <h2 class="panel-title" id="compose-service-title">@T("Compose 服務資源", "Compose service resources")</h2>
+                    <div class="table-scroll-shell table-scroll-shell-tall service-resources-table" role="region" aria-labelledby="compose-service-title" tabindex="0">
+                        <table class="data-table monitoring-containers-table">
+                            <thead>
+                                <tr>
+                                    <th class="monitoring-service-col">@T("服務 (Service)", "Service")</th>
+                                    <th class="monitoring-container-col">@T("容器 (Container)", "Container")</th>
+                                    <th class="monitoring-state-col">@T("狀態 (State)", "State")</th>
+                                    <th class="monitoring-cpu-col">CPU</th>
+                                    <th class="monitoring-memory-col">@T("記憶體 (Memory)", "Memory")</th>
+                                    <th class="monitoring-network-col">@T("網路 (Network)", "Network")</th>
+                                    <th class="monitoring-disk-col">@T("磁碟 I/O (Disk I/O)", "Disk I/O")</th>
+                                    <th class="monitoring-restart-col">@T("重啟次數 (Restart)", "Restarts")</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @if (_monitoring.DependencyResources is not { Containers.Count: > 0 })
+                                {
+                                    <tr><td colspan="8">@T("目前沒有 Compose 容器資料。", "No Compose container data is available.")</td></tr>
+                                }
+                                @foreach (var container in _monitoring.DependencyResources?.Containers ?? [])
+                                {
+                                    <tr>
+                                        <td class="monitoring-service-cell">@ServiceDisplayName(container.Service)</td>
+                                        <td class="monitoring-container-cell">@container.Name</td>
+                                        <td class="monitoring-state-cell">
+                                            <span class="status-badge @StatusClass(container.State)">@StatusText(container.State)</span>
+                                            <span class="status-badge @StatusClass(container.Health)">@StatusText(container.Health)</span>
+                                        </td>
+                                        <td class="monitoring-cpu-cell">@DashboardFormatting.Percent(container.CpuPercent)</td>
+                                        <td class="monitoring-memory-cell">@DashboardFormatting.Bytes(container.MemoryUsageBytes) / @DashboardFormatting.Bytes(container.MemoryLimitBytes)</td>
+                                        <td class="monitoring-network-cell">@DashboardFormatting.Bytes(container.NetworkRxBytes) / @DashboardFormatting.Bytes(container.NetworkTxBytes)</td>
+                                        <td class="monitoring-disk-cell">@DashboardFormatting.Bytes(container.DiskReadBytes) / @DashboardFormatting.Bytes(container.DiskWriteBytes)</td>
+                                        <td class="monitoring-restart-cell">@DashboardFormatting.Integer(container.RestartCount)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
                 </section>
             }
-
-            <div class="monitoring-telemetry-grid">
-                <section class="panel monitoring-telemetry-panel">
-                    <div class="monitoring-telemetry-header">
-                        <div>
-                            <div class="panel-title">Redis</div>
-                            <div class="settings-section-meta">快取命中率、命中量、鍵數、命令處理量、進出流量與容器 I/O。</div>
-                        </div>
-                        <span class="status-badge @StatusClass(_monitoring.Redis.Status)">@StatusText(_monitoring.Redis.Status)</span>
-                    </div>
-
-                    @if (!string.IsNullOrWhiteSpace(_monitoring.Redis.Warning))
-                    {
-                        <div class="inline-error monitoring-inline-warning">@_monitoring.Redis.Warning</div>
-                    }
-
-                    <div class="runtime-dependency-kpi-grid">
-                        <article class="runtime-dependency-kpi">
-                            <span class="metric-label-with-info">已用記憶體 <InfoPopover Label="顯示已用記憶體說明" Icon="i" Title="已用記憶體" Text="Redis 目前配置並使用中的記憶體量。若接近 Max Memory，可能會觸發 eviction 或造成寫入壓力。" /></span>
-                            <strong>@DashboardFormatting.Bytes(_monitoring.Redis.UsedMemoryBytes)</strong>
-                        </article>
-                        <article class="runtime-dependency-kpi">
-                            <span class="metric-label-with-info">Redis 命中率 <InfoPopover Label="顯示 Redis 命中率說明" Icon="i" Title="Redis 命中率" Text="Redis server keyspace hits / (hits + misses)。這是 Redis 端實際 key lookup 的命中率，可用來判斷 Redis 內部快取是否有效服務讀取。" /></span>
-                            <strong>@(_monitoring.Redis.KeyspaceLookups == 0 ? "無樣本" : DashboardFormatting.Percent(_monitoring.Redis.KeyspaceHitPercent))</strong>
-                            <small>Redis 啟動後累積 · @DashboardFormatting.Integer(_monitoring.Redis.KeyspaceLookups) lookups</small>
-                        </article>
-                        <article class="runtime-dependency-kpi">
-                            <span class="metric-label-with-info">應用程序累積命中率 <InfoPopover Label="顯示應用快取命中率說明" Icon="i" Title="應用程序累積命中率" Text="快照收集程序自啟動後的 hits / (hits + misses)，重啟會歸零；不是叢集或所選期間統計。期間統計請看上方分層快取觀測。" /></span>
-                            <strong>@(_monitoring.Redis.CacheLookups == 0 ? "無樣本" : DashboardFormatting.Percent(_monitoring.Redis.CacheHitPercent))</strong>
-                            <small>單一收集程序 · @DashboardFormatting.Integer(_monitoring.Redis.CacheLookups) lookups</small>
-                        </article>
-                        <article class="runtime-dependency-kpi">
-                            <span class="metric-label-with-info">鍵數 <InfoPopover Label="顯示鍵數說明" Icon="i" Title="鍵數" Text="目前 Redis 內可見 key 的數量。突然暴增通常代表 cache key 維度過寬、TTL 不合理，或背景工作產生過多暫存資料。" /></span>
-                            <strong>@DashboardFormatting.Integer(_monitoring.Redis.KeyCount)</strong>
-                        </article>
-                        <article class="runtime-dependency-kpi">
-                            <span class="metric-label-with-info">儲存量 <InfoPopover Label="顯示儲存量說明" Icon="i" Title="儲存量" Text="優先顯示 Redis Docker volume 的粗略儲存占用。Docker 無法回報 volume 用量（例如 host bind mount）時，會改以 Redis 目前記憶體用量顯示邏輯使用量。" /></span>
-                            <strong>@DashboardFormatting.Bytes(_monitoring.Redis.PersistentStorageBytes)</strong>
-                        </article>
-                    </div>
-
-                    <dl class="definition-grid monitoring-definition-grid">
-                        <div><dt class="metric-label-with-info">記憶體上限 <InfoPopover Label="顯示記憶體上限說明" Icon="i" Title="記憶體上限" Text="Redis maxmemory 設定或容器偵測到的上限。已用記憶體接近此值時，需觀察 eviction 與命中率。" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.MaxMemoryBytes)</dd></div>
-                        <div><dt class="metric-label-with-info">命令總量 <InfoPopover Label="顯示命令總量說明" Icon="i" Title="命令總量" Text="Redis 啟動後處理過的命令累積數。可用來對照流量尖峰、快取活動與應用重試。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.TotalCommandsProcessed)</dd></div>
-                        <div><dt class="metric-label-with-info">累積進站流量 <InfoPopover Label="顯示累積進站流量說明" Icon="i" Title="累積進站流量" Text="Redis container 累積 RX。突然升高時，可對照 cache rebuild、批次查詢或背景工作。" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.TotalNetInputBytes)</dd></div>
-                        <div><dt class="metric-label-with-info">累積傳出流量 <InfoPopover Label="顯示累積傳出流量說明" Icon="i" Title="累積傳出流量" Text="Redis container 累積 TX。高傳出量通常代表快取命中後大量回傳資料。" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.TotalNetOutputBytes)</dd></div>
-                        <div><dt class="metric-label-with-info">即時進站 <InfoPopover Label="顯示即時進站說明" Icon="i" Title="即時進站" Text="Redis 目前每秒輸入速率。用來觀察短時間寫入或查詢流量變化。" /></dt><dd>@($"{DashboardFormatting.Decimal(_monitoring.Redis.InstantaneousInputKbps)} KB/s")</dd></div>
-                        <div><dt class="metric-label-with-info">即時傳出 <InfoPopover Label="顯示即時傳出說明" Icon="i" Title="即時傳出" Text="Redis 目前每秒輸出速率。若長時間高於平常值，需對照應用快取讀取量。" /></dt><dd>@($"{DashboardFormatting.Decimal(_monitoring.Redis.InstantaneousOutputKbps)} KB/s")</dd></div>
-                        <div><dt class="metric-label-with-info">Redis 命中 / 未命中 <InfoPopover Label="顯示 Redis 命中未命中說明" Icon="i" Title="Redis 命中 / 未命中" Text="Redis keyspace hits 與 misses 累積值，是 Redis 命中率的分子與分母來源。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.KeyspaceHits) / @DashboardFormatting.Integer(_monitoring.Redis.KeyspaceMisses)</dd></div>
-                        <div><dt class="metric-label-with-info">應用快取命中 / 未命中 <InfoPopover Label="顯示應用快取命中未命中說明" Icon="i" Title="應用快取命中 / 未命中" Text="ContextHub 應用層快取 hits 與 misses。可用來判斷程式是否真的走快取路徑。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.CacheHits) / @DashboardFormatting.Integer(_monitoring.Redis.CacheMisses)</dd></div>
-                        <div><dt class="metric-label-with-info">應用快取寫入 <InfoPopover Label="顯示應用快取寫入說明" Icon="i" Title="應用快取寫入" Text="應用層成功寫入快取的次數。若持續增加但命中率低，可能 key 設計或 TTL 需要調整。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.CacheSets)</dd></div>
-                        <div><dt class="metric-label-with-info">快取略過 / 錯誤 <InfoPopover Label="顯示快取略過錯誤說明" Icon="i" Title="快取略過 / 錯誤" Text="略過快取與快取錯誤累積值。錯誤增加時，需檢查 Redis 連線、序列化或 timeout。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.CacheBypasses) / @DashboardFormatting.Integer(_monitoring.Redis.CacheErrors)</dd></div>
-                        <div><dt class="metric-label-with-info">過期鍵 <InfoPopover Label="顯示過期鍵說明" Icon="i" Title="過期鍵" Text="因 TTL 到期而被 Redis 移除的 key 數。可用來判斷快取生命週期是否正常運作。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.ExpiredKeys)</dd></div>
-                        <div><dt class="metric-label-with-info">淘汰鍵 <InfoPopover Label="顯示淘汰鍵說明" Icon="i" Title="淘汰鍵" Text="因記憶體壓力被 Redis eviction policy 淘汰的 key 數。正常情況應低且穩定；增加代表記憶體或 TTL 壓力。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.EvictedKeys)</dd></div>
-                        <div><dt class="metric-label-with-info">容器網路 <InfoPopover Label="顯示容器網路說明" Icon="i" Title="容器網路" Text="Redis container 層級累積 RX / TX，用來確認服務間傳輸量是否異常。" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.NetworkRxBytes) RX / @DashboardFormatting.Bytes(_monitoring.Redis.NetworkTxBytes) TX</dd></div>
-                        <div><dt class="metric-label-with-info">容器磁碟 I/O <InfoPopover Label="顯示容器磁碟 I/O 說明" Icon="i" Title="容器磁碟 I/O" Text="Redis container 層級累積讀寫量。若持久化開啟，高寫入可能與 AOF/RDB 或資料重建有關。" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.DiskReadBytes) Read / @DashboardFormatting.Bytes(_monitoring.Redis.DiskWriteBytes) Write</dd></div>
-                        <div class="monitoring-definition-span"><dt class="metric-label-with-info">儲存目標 <InfoPopover Label="顯示儲存目標說明" Icon="i" Title="儲存目標" Text="Redis 使用的 Docker volume 或 host path。清理或備份前要確認這個位置。" /></dt><dd>@_monitoring.Redis.PersistentStorageName</dd></div>
-                        <div class="monitoring-definition-span"><dt class="metric-label-with-info">容器 <InfoPopover Label="顯示容器說明" Icon="i" Title="容器" Text="目前偵測到的 Redis compose container、執行狀態、健康狀態與 restart 次數。" /></dt><dd>@ContainerSummary("redis")</dd></div>
-                    </dl>
-                </section>
-
-                <section class="panel monitoring-telemetry-panel">
-                    <div class="monitoring-telemetry-header">
-                        <div>
-                            <div class="panel-title">PostgreSQL</div>
-                            <div class="settings-section-meta">資料庫大小、交易次數、buffer cache 命中率、I/O 量與容器流量。</div>
-                        </div>
-                        <span class="status-badge @StatusClass(_monitoring.Postgres.Status)">@StatusText(_monitoring.Postgres.Status)</span>
-                    </div>
-
-                    @if (!string.IsNullOrWhiteSpace(_monitoring.Postgres.Warning))
-                    {
-                        <div class="inline-error monitoring-inline-warning">@_monitoring.Postgres.Warning</div>
-                    }
-
-                    <div class="runtime-dependency-kpi-grid">
-                        <article class="runtime-dependency-kpi">
-                            <span class="metric-label-with-info">資料庫大小 <InfoPopover Label="顯示資料庫大小說明" Icon="i" Title="資料庫大小" Text="目前 ContextHub PostgreSQL 資料庫的實際資料大小。持續上升通常代表記憶、日誌、retrieval telemetry 或 job history 正在累積，需搭配資料保留策略與資料表大小一起看。" /></span>
-                            <strong>@DashboardFormatting.Bytes(_monitoring.Postgres.DatabaseSizeBytes)</strong>
-                        </article>
-                        <article class="runtime-dependency-kpi">
-                            <span class="metric-label-with-info">緩衝命中率 <InfoPopover Label="顯示緩衝命中率說明" Icon="i" Title="緩衝命中率" Text="PostgreSQL shared buffer hits / (hits + disk reads)。命中率下降通常代表 working set 變大、查詢掃描過多、索引不足或資料庫記憶體配置不足。" /></span>
-                            <strong>@(_monitoring.Postgres.BlockAccesses == 0 ? "無樣本" : DashboardFormatting.Percent(_monitoring.Postgres.BlockCacheHitPercent))</strong>
-                            <small>PostgreSQL 統計重設後累積 · @DashboardFormatting.Integer(_monitoring.Postgres.BlockAccesses) 次區塊存取</small>
-                        </article>
-                        <article class="runtime-dependency-kpi">
-                            <span class="metric-label-with-info">連線數 <InfoPopover Label="顯示連線數說明" Icon="i" Title="連線數" Text="目前連到 PostgreSQL 的 active connections 數量。短暫升高通常正常；長時間接近連線上限時，可能是連線池設定、慢查詢或未釋放連線造成。" /></span>
-                            <strong>@DashboardFormatting.Integer(_monitoring.Postgres.ActiveConnections)</strong>
-                        </article>
-                        <article class="runtime-dependency-kpi">
-                            <span class="metric-label-with-info">儲存量 <InfoPopover Label="顯示儲存量說明" Icon="i" Title="儲存量" Text="優先顯示 PostgreSQL Docker volume 的粗略儲存占用。Docker 無法回報 volume 用量時，會改以目前資料庫大小顯示邏輯使用量；兩者仍可能因 WAL、索引或未回收空間而不同。" /></span>
-                            <strong>@DashboardFormatting.Bytes(_monitoring.Postgres.PersistentStorageBytes)</strong>
-                        </article>
-                    </div>
-
-                    <dl class="definition-grid monitoring-definition-grid">
-                        <div><dt class="metric-label-with-info">交易已提交 <InfoPopover Label="顯示交易已提交說明" Icon="i" Title="交易已提交" Text="已成功 commit 的 transaction 累積數。這是整體寫入與查詢活動量指標；單看數值大小不是問題，重點是與交易回滾、延遲和錯誤率一起判斷。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.TransactionsCommitted)</dd></div>
-                        <div><dt class="metric-label-with-info">交易已回滾 <InfoPopover Label="顯示交易已回滾說明" Icon="i" Title="交易已回滾" Text="被 rollback 的 transaction 累積數。少量可能來自正常錯誤處理；若比例上升，通常要檢查例外、交易逾時、constraint violation 或應用程式重試策略。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.TransactionsRolledBack)</dd></div>
-                        <div><dt class="metric-label-with-info">磁碟讀取 blocks <InfoPopover Label="顯示磁碟讀取 blocks 說明" Icon="i" Title="磁碟讀取 blocks" Text="PostgreSQL 從磁碟讀取的資料 block 數。相對緩衝命中 blocks 偏高時，代表 buffer cache 命中不足或查詢正在掃描大量資料，可能需要檢查索引、查詢條件與 cache / memory 配置。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.BlocksRead)</dd></div>
-                        <div><dt class="metric-label-with-info">緩衝命中 blocks <InfoPopover Label="顯示緩衝命中 blocks 說明" Icon="i" Title="緩衝命中 blocks" Text="PostgreSQL 從 shared buffer cache 命中的資料 block 數。通常越高越好；和磁碟讀取 blocks 搭配可估算 cache hit ratio，命中率下降時要看是否有大查詢或 working set 變大。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.BlocksHit)</dd></div>
-                        <div><dt class="metric-label-with-info">掃描列數 <InfoPopover Label="顯示掃描列數說明" Icon="i" Title="掃描列數" Text="查詢掃描或返回處理過的 row 累積量，通常反映讀取工作量。若明顯高於實際頁面需求，可能有過寬查詢、缺索引或列表未限制筆數。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsReturned)</dd></div>
-                        <div><dt class="metric-label-with-info">取回列數 <InfoPopover Label="顯示取回列數說明" Icon="i" Title="取回列數" Text="透過查詢取出的 row 累積量。可用來觀察應用程式實際取資料量；與掃描列數差距過大時，通常要回頭看查詢計畫與資料掃描效率。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsFetched)</dd></div>
-                        <div><dt class="metric-label-with-info">新增列數 <InfoPopover Label="顯示新增列數說明" Icon="i" Title="新增列數" Text="新增 row 的累積數。上升代表記憶、log、job、source sync 或 telemetry 正在寫入；若速度異常，需檢查背景工作是否重複寫入或資料保留策略是否不足。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsInserted)</dd></div>
-                        <div><dt class="metric-label-with-info">更新列數 <InfoPopover Label="顯示更新列數說明" Icon="i" Title="更新列數" Text="更新 row 的累積數。高更新量可能來自 job 狀態、summary refresh、偏好設定或同步狀態；若伴隨 table bloat 或慢查詢，需評估 vacuum 與索引更新成本。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsUpdated)</dd></div>
-                        <div><dt class="metric-label-with-info">刪除列數 <InfoPopover Label="顯示刪除列數說明" Icon="i" Title="刪除列數" Text="刪除 row 的累積數。刪除後空間不一定立刻回到作業系統，仍需 autovacuum / vacuum 回收；若刪除量大，需觀察 table bloat 與 vacuum 是否跟得上。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsDeleted)</dd></div>
-                        <div><dt class="metric-label-with-info">暫存檔數 / 大小 <InfoPopover Label="顯示暫存檔說明" Icon="i" Title="暫存檔數 / 大小" Text="查詢排序、hash join 或中間結果超出記憶體時建立的暫存檔數與大小。持續增加通常代表查詢太大、work_mem 不足，或缺少能降低排序 / join 成本的索引。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.TempFiles) / @DashboardFormatting.Bytes(_monitoring.Postgres.TempBytes)</dd></div>
-                        <div><dt class="metric-label-with-info">死結次數 <InfoPopover Label="顯示死結次數說明" Icon="i" Title="死結次數" Text="PostgreSQL 偵測到互相等待鎖而中止其中一個 transaction 的次數。正常情況應接近 0；若出現增加，通常要檢查交易順序、鎖定範圍與長交易。" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.Deadlocks)</dd></div>
-                        <div><dt class="metric-label-with-info">容器網路 <InfoPopover Label="顯示容器網路說明" Icon="i" Title="容器網路" Text="PostgreSQL container 層級的累積網路 RX / TX。它反映 DB 與其他服務間的傳輸量；突然升高時可對照查詢量、匯入匯出或背景同步。" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Postgres.NetworkRxBytes) RX / @DashboardFormatting.Bytes(_monitoring.Postgres.NetworkTxBytes) TX</dd></div>
-                        <div><dt class="metric-label-with-info">容器磁碟 I/O <InfoPopover Label="顯示容器磁碟 I/O 說明" Icon="i" Title="容器磁碟 I/O" Text="PostgreSQL container 層級的累積磁碟讀寫量。高寫入通常與資料寫入、WAL、checkpoint 或 vacuum 有關；高讀取可能表示 cache miss 或大量掃描。" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Postgres.DiskReadBytes) 讀取 / @DashboardFormatting.Bytes(_monitoring.Postgres.DiskWriteBytes) 寫入</dd></div>
-                        <div class="monitoring-definition-span"><dt class="metric-label-with-info">儲存目標 <InfoPopover Label="顯示儲存目標說明" Icon="i" Title="儲存目標" Text="PostgreSQL 使用的 Docker volume 或 host path。用來確認資料落在哪個持久化儲存；備份、搬移或清理前應確認這個位置。" /></dt><dd>@_monitoring.Postgres.PersistentStorageName</dd></div>
-                        <div class="monitoring-definition-span"><dt class="metric-label-with-info">容器 <InfoPopover Label="顯示容器說明" Icon="i" Title="容器" Text="目前偵測到的 PostgreSQL compose container、執行狀態、健康狀態與 restart 次數。若 health 非 healthy 或 restart 增加，優先看 container logs。" /></dt><dd>@ContainerSummary("postgres")</dd></div>
-                    </dl>
-                </section>
-            </div>
-
-            <section class="panel">
-                <div class="panel-title">Compose 服務資源</div>
-                <div class="table-scroll-shell table-scroll-shell-tall">
-                    <table class="data-table monitoring-containers-table">
-                        <thead>
-                            <tr>
-                                <th class="monitoring-service-col">服務 (Service)</th>
-                                <th class="monitoring-container-col">容器 (Container)</th>
-                                <th class="monitoring-state-col">狀態 (State)</th>
-                                <th class="monitoring-cpu-col">CPU</th>
-                                <th class="monitoring-memory-col">記憶體 (Memory)</th>
-                                <th class="monitoring-network-col">網路 (Network)</th>
-                                <th class="monitoring-disk-col">磁碟 I/O (Disk I/O)</th>
-                                <th class="monitoring-restart-col">重啟次數 (Restart)</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            @foreach (var container in _monitoring.DependencyResources?.Containers ?? [])
-                            {
-                                <tr>
-                                    <td class="monitoring-service-cell">@ServiceDisplayName(container.Service)</td>
-                                    <td class="monitoring-container-cell">@container.Name</td>
-                                    <td class="monitoring-state-cell">
-                                        <span class="status-badge @StatusClass(container.State)">@StatusText(container.State)</span>
-                                        <span class="status-badge @StatusClass(container.Health)">@StatusText(container.Health)</span>
-                                    </td>
-                                    <td class="monitoring-cpu-cell">@DashboardFormatting.Percent(container.CpuPercent)</td>
-                                    <td class="monitoring-memory-cell">@DashboardFormatting.Bytes(container.MemoryUsageBytes) / @DashboardFormatting.Bytes(container.MemoryLimitBytes)</td>
-                                    <td class="monitoring-network-cell">@DashboardFormatting.Bytes(container.NetworkRxBytes) / @DashboardFormatting.Bytes(container.NetworkTxBytes)</td>
-                                    <td class="monitoring-disk-cell">@DashboardFormatting.Bytes(container.DiskReadBytes) / @DashboardFormatting.Bytes(container.DiskWriteBytes)</td>
-                                    <td class="monitoring-restart-cell">@DashboardFormatting.Integer(container.RestartCount)</td>
-                                </tr>
-                            }
-                        </tbody>
-                    </table>
-                </div>
-            </section>
         </div>
     }
     </ChildContent>
 </PageViewport>
 
 @code {
+    [Parameter] public bool ResourcesOnly { get; set; }
+
+    private string PageHeading => ResourcesOnly ? T("服務資源", "Service resources") : T("狀態監控", "Live monitoring");
+    private string PageSubtitle => ResourcesOnly
+        ? T("查看 Compose 容器的健康狀態、重啟次數與資源使用量。", "Review Compose container health, restarts, and resource usage.")
+        : T("查看整體服務健康、流量與資料庫指標。", "Review overall service health, traffic, and database metrics.");
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     private readonly CancellationTokenSource _cts = new();
     private const double PercentChartMax = 100d;
     private Task? _pollingTask;
@@ -597,7 +769,7 @@
         catch (Exception ex)
         {
             if (!cancellationToken.IsCancellationRequested)
-                _loadError = DashboardUiErrorFormatter.BuildLoadError("狀態監控", ex, _monitoring is not null);
+                _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _monitoring is not null);
         }
         finally
         {
@@ -652,13 +824,14 @@
 
     private static string NetSavingsText(DashboardContextSavingsWindowResult window)
     {
-        if (!HasUsableSavings(window)) return window.UnusableSampleCount > 0 ? "未知（樣本缺值或無效）" : "無可用樣本";
+        if (!HasUsableSavings(window)) return window.UnusableSampleCount > 0 ? T("未知（樣本缺值或無效）", "Unknown (missing or invalid samples)") : T("無可用樣本", "No usable samples");
         var net = window.BaselineTokenEstimate - window.ReturnedTokenEstimate;
-        return $"{(net < 0 ? "淨增加" : "淨節省")} {DashboardFormatting.Integer(Math.Abs(net))} tokens";
+        var label = net < 0 ? T("淨增加", "Net increase") : T("淨節省", "Net savings");
+        return $"{label} {DashboardFormatting.Integer(Math.Abs(net))} tokens";
     }
 
     private static string NetSavingsPercentText(DashboardContextSavingsWindowResult window)
-        => !HasUsableSavings(window) ? "未知" : window.BaselineTokenEstimate == 0 ? "不適用（baseline 為零）"
+        => !HasUsableSavings(window) ? T("未知", "Unknown") : window.BaselineTokenEstimate == 0 ? T("不適用（baseline 為零）", "Unavailable (zero baseline)")
             : DashboardFormatting.Percent((window.BaselineTokenEstimate - window.ReturnedTokenEstimate) / (double)window.BaselineTokenEstimate * 100d);
 
     private static string SavingsPartText(DashboardContextSavingsWindowResult window, bool positive)
@@ -666,19 +839,22 @@
         if (!HasUsableSavings(window) || window.SavingsCalculationVersion != "net-br-v1" ||
             window.PositiveSavedTokens is not { } p || p < 0 || window.IncreasedTokens is not { } i || i < 0 ||
             p - i != window.BaselineTokenEstimate - window.ReturnedTokenEstimate)
-            return "未知（沒有可核分項）";
+            return T("未知（沒有可核分項）", "Unknown (no verifiable breakdown)");
         return $"{DashboardFormatting.Integer(positive ? p : i)} tokens";
     }
 
     private static string SavingsDataText(DashboardContextSavingsWindowResult window)
-        => window.UnusableSampleCount is not { } rejected ? "舊快照：缺樣本完整性資訊"
-            : rejected > 0 ? $"排除 {rejected} 筆缺值／無效樣本；其餘樣本可計算"
-            : HasUsableSavings(window) ? "有效樣本可計算" : "無樣本";
+        => window.UnusableSampleCount is not { } rejected ? T("舊快照：缺樣本完整性資訊", "Legacy snapshot without sample quality details")
+            : rejected > 0 ? T($"排除 {rejected} 筆缺值／無效樣本；其餘樣本可計算", $"Excluded {rejected} incomplete or invalid samples. The remaining samples are usable.")
+            : HasUsableSavings(window) ? T("有效樣本可計算", "Usable samples available") : T("無樣本", "No samples");
 
     private static string ToolCallCountText(DashboardContextSavingsWindowResult window, bool hasSnapshotSection)
         => window.ActualToolCallCount > 0 || hasSnapshotSection || window.SavingsCalculationVersion == "net-br-v1"
-            ? DashboardFormatting.Integer(window.ActualToolCallCount) + " 次"
-            : "未知（沒有可核快照）";
+            ? CountText(window.ActualToolCallCount)
+            : T("未知（沒有可核快照）", "Unknown (no verifiable snapshot)");
+
+    private static string CountText(long count)
+        => DashboardFormatting.Integer(count) + T(" 次", string.Empty);
 
     private DashboardSnapshotSectionStatusResult? ContextSavingsSnapshotSection()
         => _monitoring?.SnapshotStatus?.Sections.FirstOrDefault(x => x.Key == DashboardSnapshotKeys.ContextSavings && x.RefreshIntervalSeconds > 0);
@@ -806,38 +982,41 @@
     {
         var tokenMode = window.TokenCountingMode switch
         {
-            TokenCountingModes.Exact => $"使用 tokenizer 精準 token 計算，exact coverage {DashboardFormatting.Percent(window.ExactCoveragePercent)}。",
-            TokenCountingModes.Mixed => $"部分樣本使用 tokenizer 精準 token，exact coverage {DashboardFormatting.Percent(window.ExactCoveragePercent)}，不足部分採估算 token。",
-            _ => "目前使用低成本估算 token；embedding tokenizer 無可用精準覆蓋。"
+            TokenCountingModes.Exact => T($"使用 tokenizer 精準 token 計算，exact coverage {DashboardFormatting.Percent(window.ExactCoveragePercent)}。", $"Uses exact tokenizer counts with {DashboardFormatting.Percent(window.ExactCoveragePercent)} coverage."),
+            TokenCountingModes.Mixed => T($"部分樣本使用 tokenizer 精準 token，exact coverage {DashboardFormatting.Percent(window.ExactCoveragePercent)}，不足部分採估算 token。", $"Uses exact tokenizer counts for {DashboardFormatting.Percent(window.ExactCoveragePercent)} of samples and estimates the remainder."),
+            _ => T("目前使用低成本估算 token；embedding tokenizer 無可用精準覆蓋。", "Uses a token estimate because exact embedding-tokenizer counts are unavailable.")
         };
 
-        return $"{tokenMode} 有效樣本只包含可計算節省量的成功 working-context；實際呼叫次數包含 MCP 與 ChatGPT Gateway 的成功及失敗工具 invocation。";
+        return T($"{tokenMode} 有效樣本只包含可計算節省量的成功 working-context；實際呼叫次數包含 MCP 與 ChatGPT Gateway 的成功及失敗工具 invocation。", $"{tokenMode} Usable samples come from successful working-context requests with measurable savings. Actual tool calls count successful and failed MCP and ChatGPT Gateway invocations.");
     }
 
     private static string ContextSavingsStateText(DashboardContextSavingsResult savings)
     {
         var window = ContextSavingsWindows(savings).FirstOrDefault();
         if (window?.UnusableSampleCount > 0)
-            return savings.HasData ? "有可用樣本；部分事件缺值／無效" : "未知：已收到事件，但沒有可計算樣本";
-        return savings.HasRecentData ? "成功的 working-context telemetry"
-            : window?.UnusableSampleCount == 0 ? "主窗口無樣本"
-            : "未知：等待可核 working-context telemetry";
+            return savings.HasData ? T("有可用樣本；部分事件缺值／無效", "Some samples are usable. Other events are incomplete or invalid.") : T("未知：已收到事件，但沒有可計算樣本", "Unknown. Events arrived without usable samples.");
+        return savings.HasRecentData ? T("成功的 working-context telemetry", "Successful working-context telemetry")
+            : window?.UnusableSampleCount == 0 ? T("主窗口無樣本", "No samples in the primary window")
+            : T("未知：等待可核 working-context telemetry", "Unknown. Waiting for verifiable working-context telemetry.");
     }
 
     private static string ContextSavingsWindowText(DashboardContextSavingsResult savings)
-        => savings.WindowLabel.Replace("最近", "主視窗：最近", StringComparison.Ordinal);
+        => savings.WindowLabel == "最近 24 小時"
+            ? T("主視窗：最近 24 小時", "Primary window: last 24 hours")
+            : savings.WindowLabel;
 
     private static string ContextSavingsConfidenceText(string confidence)
         => confidence switch
         {
-            ContextSavingsEstimator.HighConfidence => "高",
-            ContextSavingsEstimator.MediumConfidence => "中",
-            ContextSavingsEstimator.LowConfidence => "低",
+            ContextSavingsEstimator.HighConfidence => T("高", "High"),
+            ContextSavingsEstimator.MediumConfidence => T("中", "Medium"),
+            ContextSavingsEstimator.LowConfidence => T("低", "Low"),
             _ => confidence
         };
 
     private string ResourceChartPanelNote()
-        => $"每 {DashboardFormatting.Integer(PollingIntervalSeconds)} 秒刷新 / 最近 {DashboardFormatting.Integer(_monitoring?.ResourceSamples?.Count ?? 0)} 筆資源樣本";
+        => T($"每 {DashboardFormatting.Integer(PollingIntervalSeconds)} 秒刷新 / 最近 {DashboardFormatting.Integer(_monitoring?.ResourceSamples?.Count ?? 0)} 筆樣本",
+            $"Refreshes every {DashboardFormatting.Integer(PollingIntervalSeconds)} seconds / {DashboardFormatting.Integer(_monitoring?.ResourceSamples?.Count ?? 0)} recent samples");
 
     private double CurrentCpuPercent()
         => _monitoring?.ResourceSamples?.LastOrDefault()?.CpuPercent ?? 0d;
@@ -933,8 +1112,8 @@
     {
         var container = _monitoring?.DependencyResources?.Containers.FirstOrDefault(x => string.Equals(x.Service, serviceName, StringComparison.OrdinalIgnoreCase));
         return container is null
-            ? "未偵測 compose 容器"
-            : $"{container.Name} / {StatusText(container.State)} / {StatusText(container.Health)} / restart {DashboardFormatting.Integer(container.RestartCount)}";
+            ? T("未偵測 compose 容器", "Compose container unavailable")
+            : $"{container.Name} / {StatusText(container.State)} / {StatusText(container.Health)} / {T("重啟", "restarts")} {DashboardFormatting.Integer(container.RestartCount)}";
     }
 
     private static IEnumerable<int> ChartGuideLines()
@@ -986,7 +1165,7 @@
         => _monitoring?.SnapshotStatus?.SnapshotAtUtc ?? _monitoring?.SnapshotAtUtc;
 
     private string? SnapshotWarningText()
-        => DashboardUiErrorFormatter.BuildSnapshotWarning(PageSnapshotStatus(), "狀態監控");
+        => DashboardUiErrorFormatter.BuildSnapshotWarning(PageSnapshotStatus(), PageHeading);
 
     public ValueTask DisposeAsync()
     {

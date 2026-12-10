@@ -5,32 +5,34 @@
 @inject AuthenticationStateProvider Authentication
 
 <section class="panel" id="managed-file-usage" aria-labelledby="managed-file-usage-title">
-    <h2 class="panel-title" id="managed-file-usage-title">受管檔案用量</h2>
+    <h2 class="panel-title" id="managed-file-usage-title">@T("受管檔案用量", "Managed file usage")</h2>
     @if (_activeRequest is not null)
     {
-        <p class="empty-inline">正在載入受管檔案用量。</p>
+        <p class="empty-inline">@T("正在載入受管檔案用量。", "Loading managed file usage.")</p>
     }
     <div class="@(_status is null ? null : "empty-inline")" role="status">@_status</div>
 
     @if (_result is { } usage)
     {
         <dl class="definition-grid">
-            <div><dt>可用實體物件數（不重複）</dt><dd data-usage-metric="readyObjectCount">@DashboardFormatting.Integer(usage.ReadyObjectCount)</dd></div>
-            <div><dt>可用實體物件明文容量</dt><dd data-usage-metric="readyObjectPlaintextBytes">@DashboardFormatting.Bytes(usage.ReadyObjectPlaintextBytes)</dd></div>
-            <div><dt>現有檔案版本數</dt><dd data-usage-metric="liveVersionCount">@DashboardFormatting.Integer(usage.LiveVersionCount)</dd></div>
-            <div><dt>現有檔案版本邏輯容量</dt><dd data-usage-metric="liveVersionLogicalBytes">@DashboardFormatting.Bytes(usage.LiveVersionLogicalBytes)</dd></div>
-            <div><dt>進行中的上傳數</dt><dd data-usage-metric="activeUploadCount">@DashboardFormatting.Integer(usage.ActiveUploadCount)</dd></div>
-            <div><dt>進行中的上傳宣告容量</dt><dd data-usage-metric="activeUploadDeclaredBytes">@DashboardFormatting.Bytes(usage.ActiveUploadDeclaredBytes)</dd></div>
-            <div><dt>進行中的上傳已接收容量</dt><dd data-usage-metric="activeUploadReceivedBytes">@DashboardFormatting.Bytes(usage.ActiveUploadReceivedBytes)</dd></div>
-            <div><dt>待回收物件數</dt><dd data-usage-metric="pendingPrimaryDeletionObjectCount">@DashboardFormatting.Integer(usage.PendingPrimaryDeletionObjectCount)</dd></div>
-            <div><dt>待回收物件明文容量</dt><dd data-usage-metric="pendingPrimaryDeletionPlaintextBytes">@DashboardFormatting.Bytes(usage.PendingPrimaryDeletionPlaintextBytes)</dd></div>
-            <div><dt>已確認從主要儲存刪除的物件數</dt><dd data-usage-metric="primaryDeletedObjectCount">@DashboardFormatting.Integer(usage.PrimaryDeletedObjectCount)</dd></div>
-            <div><dt>已確認從主要儲存刪除的物件明文容量</dt><dd data-usage-metric="primaryDeletedPlaintextBytes">@DashboardFormatting.Bytes(usage.PrimaryDeletedPlaintextBytes)</dd></div>
+            <div><dt>@T("可用實體物件數（不重複）", "Unique ready objects")</dt><dd data-usage-metric="readyObjectCount">@DashboardFormatting.Integer(usage.ReadyObjectCount)</dd></div>
+            <div><dt>@T("可用實體物件明文容量", "Ready object plaintext size")</dt><dd data-usage-metric="readyObjectPlaintextBytes">@DashboardFormatting.Bytes(usage.ReadyObjectPlaintextBytes)</dd></div>
+            <div><dt>@T("現有檔案版本數", "Live file versions")</dt><dd data-usage-metric="liveVersionCount">@DashboardFormatting.Integer(usage.LiveVersionCount)</dd></div>
+            <div><dt>@T("現有檔案版本邏輯容量", "Live version logical size")</dt><dd data-usage-metric="liveVersionLogicalBytes">@DashboardFormatting.Bytes(usage.LiveVersionLogicalBytes)</dd></div>
+            <div><dt>@T("進行中的上傳數", "Active uploads")</dt><dd data-usage-metric="activeUploadCount">@DashboardFormatting.Integer(usage.ActiveUploadCount)</dd></div>
+            <div><dt>@T("進行中的上傳宣告容量", "Active upload declared size")</dt><dd data-usage-metric="activeUploadDeclaredBytes">@DashboardFormatting.Bytes(usage.ActiveUploadDeclaredBytes)</dd></div>
+            <div><dt>@T("進行中的上傳已接收容量", "Active upload received size")</dt><dd data-usage-metric="activeUploadReceivedBytes">@DashboardFormatting.Bytes(usage.ActiveUploadReceivedBytes)</dd></div>
+            <div><dt>@T("待回收物件數", "Objects awaiting deletion")</dt><dd data-usage-metric="pendingPrimaryDeletionObjectCount">@DashboardFormatting.Integer(usage.PendingPrimaryDeletionObjectCount)</dd></div>
+            <div><dt>@T("待回收物件明文容量", "Plaintext size awaiting deletion")</dt><dd data-usage-metric="pendingPrimaryDeletionPlaintextBytes">@DashboardFormatting.Bytes(usage.PendingPrimaryDeletionPlaintextBytes)</dd></div>
+            <div><dt>@T("已確認從主要儲存刪除的物件數", "Objects confirmed deleted from primary storage")</dt><dd data-usage-metric="primaryDeletedObjectCount">@DashboardFormatting.Integer(usage.PrimaryDeletedObjectCount)</dd></div>
+            <div><dt>@T("已確認從主要儲存刪除的物件明文容量", "Plaintext size confirmed deleted from primary storage")</dt><dd data-usage-metric="primaryDeletedPlaintextBytes">@DashboardFormatting.Bytes(usage.PrimaryDeletedPlaintextBytes)</dd></div>
         </dl>
     }
 </section>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
     [Parameter] public int RefreshVersion { get; set; }
 
@@ -76,7 +78,7 @@
             if (!IsCurrent(request)) return;
 
             _result = result;
-            _status = result is null ? "目前無法取得受管檔案用量。" : null;
+            _status = result is null ? T("目前無法取得受管檔案用量。", "Managed file usage is unavailable.") : null;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
@@ -86,10 +88,10 @@
                 _status = error switch
                 {
                     UnauthorizedAccessException or HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden }
-                        => "沒有檢視目前範圍檔案用量的權限。",
+                        => T("沒有檢視目前範圍檔案用量的權限。", "You do not have permission to view file usage for this scope."),
                     HttpRequestException { StatusCode: HttpStatusCode.NotFound or HttpStatusCode.NotImplemented }
-                        => "目前無法取得受管檔案用量。",
-                    _ => "無法載入受管檔案用量，請刷新後再試。"
+                        => T("目前無法取得受管檔案用量。", "Managed file usage is unavailable."),
+                    _ => T("無法載入受管檔案用量，請刷新後再試。", "Could not load managed file usage. Refresh to try again.")
                 };
             }
         }
