@@ -1968,6 +1968,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         {
             ["projectId"] = request.ProjectId,
             ["status"] = request.Status?.ToString(),
+            ["excludeStatus"] = request.ExcludeStatus?.ToString(),
             ["definitionState"] = request.DefinitionState?.ToString(),
             ["limit"] = request.Limit.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["offset"] = request.Offset == 0 ? null : request.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture),

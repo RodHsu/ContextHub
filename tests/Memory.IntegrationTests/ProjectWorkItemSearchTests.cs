@@ -11,6 +11,46 @@ namespace Memory.IntegrationTests;
 public sealed class ProjectWorkItemSearchTests(ContainerTestEnvironment environment) : IClassFixture<ContainerTestEnvironment>
 {
     [DockerRequiredFact]
+    public async Task Five_hundred_rows_apply_maturity_filters_before_paging()
+    {
+        await using var scope = environment.GetFactory().Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var owner = await db.TenantUsers.AsNoTracking().SingleAsync(user => user.Username == "contract-test-admin");
+        var project = $"work-item-maturity-{Guid.NewGuid():N}";
+        var now = DateTimeOffset.UtcNow;
+        var rows = Enumerable.Range(1, 500).Select(index => new ProjectWorkItem
+        {
+            TenantId = owner.TenantId,
+            OwnerUserId = owner.Id,
+            ProjectId = project,
+            Title = $"工作項目 {index:000} / Work item",
+            Description = string.Concat(Enumerable.Repeat("合成資料 Synthetic acceptance item. ", 40)),
+            Status = index <= 200 ? ProjectWorkItemStatus.InProgress : ProjectWorkItemStatus.Pending,
+            DefinitionState = ProjectWorkItemDefinitionState.ReadyForDevelopment,
+            CreatedAt = now.AddMinutes(-index),
+            UpdatedAt = now.AddMinutes(-index)
+        }).ToArray();
+        db.ProjectWorkItems.AddRange(rows);
+        await db.SaveChangesAsync();
+
+        services.GetRequiredService<IRequestActorAccessor>().Current = new ContextHubRequestActor(
+            owner.TenantId, owner.Id, owner.Username, owner.Role, [SecurityScopes.MemoryRead], [project], IsAuthenticated: true);
+        var service = services.GetRequiredService<IProjectWorkItemService>();
+        var request = new ProjectWorkItemListRequest(project, DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment);
+        var ready = request with { ExcludeStatus = ProjectWorkItemStatus.InProgress };
+        for (var offset = 0; offset < 300; offset += 100)
+        {
+            var page = await service.ListAsync(ready with { Offset = offset }, default);
+            page.Select(item => item.Id).Should().Equal(rows.Skip(200 + offset).Take(100).Select(item => item.Id));
+        }
+        (await service.ListAsync(ready with { Offset = 300 }, default)).Should().BeEmpty();
+        (await service.ListAsync(request with { Status = ProjectWorkItemStatus.InProgress, Offset = 100 }, default))
+            .Select(item => item.Id).Should().Equal(rows.Skip(100).Take(100).Select(item => item.Id));
+        (await service.ListAsync(ready with { Status = ProjectWorkItemStatus.InProgress }, default)).Should().BeEmpty();
+    }
+
+    [DockerRequiredFact]
     public async Task Literal_search_filters_title_description_and_tags_before_paging_within_the_authorized_scope()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));

@@ -1379,7 +1379,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
                 await Assertions.Expect(page.Locator("#work-items-detail-heading")).ToBeFocusedAsync();
                 await page.GetByTestId("work-items-back").ClickAsync();
                 await Assertions.Expect(items).ToBeVisibleAsync();
-                await Assertions.Expect(page.Locator("#work-items-list-heading")).ToBeFocusedAsync();
+                await Assertions.Expect(page.Locator(".project-work-item-list-item").First).ToBeFocusedAsync();
             }
             var search = page.GetByRole(AriaRole.Searchbox, new() { Name = "搜尋待辦" });
             await search.FillAsync("no-matching-work-item");

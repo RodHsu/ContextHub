@@ -267,6 +267,16 @@
                     </tbody>
                 </table>
             </div>
+            @if (page.Page > 1 || TotalPages(page) > 1)
+            {
+                <nav class="detail-actions" aria-label="@T("記憶條目分頁", "Memory pagination")">
+                    <button type="button" class="ghost-button" disabled="@(_loading || page.Page <= 1)"
+                            @onclick="() => LoadPageAsync(page, page.Page - 1)">@T("上一頁記憶", "Previous memories page")</button>
+                    <span role="status">@T($"第 {page.Page} 頁，共 {TotalPages(page)} 頁", $"Page {page.Page} of {TotalPages(page)}")</span>
+                    <button type="button" class="ghost-button" disabled="@(_loading || page.Page >= TotalPages(page))"
+                            @onclick="() => LoadPageAsync(page, page.Page + 1)">@T("下一頁記憶", "Next memories page")</button>
+                </nav>
+            }
         </section>
         }
 
@@ -571,7 +581,23 @@
         InvalidateSelection();
     }
 
-    private async Task LoadAsync()
+    private MemoryListRequest? _appliedListRequest;
+
+    private static int TotalPages(PagedResult<MemoryListItemResult> page)
+        => (int)Math.Max(1L, ((long)page.TotalCount + page.PageSize - 1) / Math.Max(page.PageSize, 1));
+
+    private Task LoadAsync() => LoadResultsAsync(new MemoryListRequest(
+        _query, Parse<MemoryScope>(_scope), Parse<MemoryType>(_memoryType), Parse<MemoryStatus>(_status),
+        string.IsNullOrWhiteSpace(_sourceType) ? null : _sourceType, string.IsNullOrWhiteSpace(_tag) ? null : _tag,
+        ResolveSelectedProjectId(), ResolveProjectQuery(), ParseProjectIds(_includedProjectIds), _queryMode, _useSummaryLayer));
+
+    private Task LoadPageAsync(PagedResult<MemoryListItemResult> visiblePage, int target)
+        => !_loading && _loadedScope && ReferenceEquals(visiblePage, _page) && _appliedListRequest is { } applied &&
+            target >= 1 && target <= TotalPages(visiblePage)
+            ? LoadResultsAsync(applied with { Page = target })
+            : Task.CompletedTask;
+
+    private async Task LoadResultsAsync(MemoryListRequest listRequest)
     {
         if (_deepLinkMode) return;
 
@@ -586,25 +612,11 @@
         await InvokeAsync(StateHasChanged);
         try
         {
-            var page = await ApiClient.GetMemoriesAsync(
-                new MemoryListRequest(
-                    _query,
-                    Parse<MemoryScope>(_scope),
-                    Parse<MemoryType>(_memoryType),
-                    Parse<MemoryStatus>(_status),
-                    string.IsNullOrWhiteSpace(_sourceType) ? null : _sourceType,
-                    string.IsNullOrWhiteSpace(_tag) ? null : _tag,
-                    ResolveSelectedProjectId(),
-                    ResolveProjectQuery(),
-                    ParseProjectIds(_includedProjectIds),
-                    _queryMode,
-                    _useSummaryLayer,
-                    1,
-                    25),
-                CancellationToken.None);
+            var page = await ApiClient.GetMemoriesAsync(listRequest, CancellationToken.None);
 
             if (scope != _scopeGeneration) return;
             _page = page;
+            _appliedListRequest = listRequest;
             _loadedScope = true;
             if (minimumSelection == _selectionRequest && previousSelection is Guid selectedId &&
                 _page.Items.Any(item => item.Id == selectedId))
@@ -612,8 +624,8 @@
                 await SelectAsync(selectedId);
             }
 
-            var checkpoints = page.TotalCount == 0 && !string.IsNullOrWhiteSpace(_query)
-                ? await LoadCheckpointStagingAsync()
+            var checkpoints = page.TotalCount == 0 && !string.IsNullOrWhiteSpace(listRequest.Query)
+                ? await LoadCheckpointStagingAsync(listRequest)
                 : [];
             if (scope != _scopeGeneration) return;
             _checkpointStaging = checkpoints;
@@ -706,14 +718,14 @@
         }
     }
 
-    private async Task<IReadOnlyList<ConversationCheckpointSearchResult>> LoadCheckpointStagingAsync()
+    private async Task<IReadOnlyList<ConversationCheckpointSearchResult>> LoadCheckpointStagingAsync(MemoryListRequest listRequest)
     {
         try
         {
             return await ApiClient.SearchConversationCheckpointsAsync(
                 new ConversationCheckpointSearchRequest(
-                    _query,
-                    ResolveSelectedProjectId(),
+                    listRequest.Query,
+                    listRequest.ProjectId,
                     null,
                     5),
                 CancellationToken.None);

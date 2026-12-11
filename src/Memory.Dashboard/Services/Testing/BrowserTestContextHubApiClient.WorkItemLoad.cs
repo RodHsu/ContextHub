@@ -71,12 +71,12 @@ internal sealed partial class BrowserTestContextHubApiClient
                 [new(Guid.Parse($"78510000-0000-0000-0000-{index:000000000000}"), $"檢核步驟 / Check {longToken}", false, 0)],
                 status,
                 50,
-                null,
+                index == 500 ? date.AddDays(10) : null,
                 timestamp,
                 timestamp,
                 null)
             {
-                DefinitionState = index % 2 == 0
+                DefinitionState = index <= 200 && index % 2 == 0
                     ? ProjectWorkItemDefinitionState.Draft
                     : ProjectWorkItemDefinitionState.ReadyForDevelopment,
                 Revision = 1

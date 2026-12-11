@@ -146,7 +146,8 @@
             else if (_jobs is { } jobs)
             {
                 var totalPages = TotalJobPages(jobs);
-                <div class="table-scroll-shell table-scroll-shell-tall jobs-table-shell">
+                <div class="table-scroll-shell table-scroll-shell-tall jobs-table-shell" tabindex="0" role="region"
+                     aria-label="@T("背景工作清單", "Background job list")">
                     <table class="data-table data-table-clickable jobs-table">
                         <colgroup>
                             <col class="jobs-table-col-time" />

@@ -45,6 +45,7 @@ public sealed partial class DashboardBrowserUiTests
     [Trait("Category", "DashboardRouteInventory")]
     [InlineData(320, 700)]
     [InlineData(375, 800)]
+    [InlineData(390, 844)]
     [InlineData(768, 1024)]
     [InlineData(1024, 768)]
     [InlineData(1440, 900)]
@@ -70,7 +71,7 @@ public sealed partial class DashboardBrowserUiTests
             {
                 await using var context = await _fixture.CreateContextAsync(viewport);
                 var page = await context.NewPageAsync();
-                await LoginAndOpenAsync(page, role == "admin" ? "/preferences" : "/account/authentication");
+                await LoginAndOpenAsync(page, role == "admin" ? "/operations?fileUsageFixture=true" : "/account/authentication");
                 foreach (var language in new[] { "zh-Hant", "en" })
                 {
                     if (language == "en")

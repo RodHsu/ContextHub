@@ -13,6 +13,7 @@ public sealed partial class DashboardBrowserUiTests
     [Theory]
     [InlineData(320, 700)]
     [InlineData(375, 800)]
+    [InlineData(390, 844)]
     [InlineData(768, 1024)]
     [InlineData(1024, 768)]
     [InlineData(1440, 900)]
@@ -69,6 +70,18 @@ public sealed partial class DashboardBrowserUiTests
             await Expect(rows).ToHaveCountAsync(1);
             await WorkItemLoadRow(page, 500).ClickAsync();
             await ExpectWorkItemLoadLastDetailAsync(page);
+            if (language == "en")
+            {
+                var editor = page.GetByRole(AriaRole.Region, new() { Name = "Secure work item editor" });
+                await Expect(editor.GetByLabel("Description", new() { Exact = true })).ToBeVisibleAsync();
+                await editor.GetByRole(AriaRole.Button, new() { Name = "Reload for comparison" }).ClickAsync();
+                await Expect(editor.GetByRole(AriaRole.Columnheader, new() { Name = "Current draft" })).ToBeVisibleAsync();
+                var comparison = editor.GetByRole(AriaRole.Region, new() { Name = "Work item revision comparison" });
+                await Expect(comparison.GetByRole(AriaRole.Row).Filter(new() { HasText = "Due date and time (UTC)" }).GetByRole(AriaRole.Cell).Last)
+                    .ToHaveTextAsync("2026/12/11 00:00:00 UTC");
+                await Expect(comparison.GetByRole(AriaRole.Row).Filter(new() { HasText = "Maturity" }).GetByRole(AriaRole.Cell).Last)
+                    .ToHaveTextAsync("Ready for development");
+            }
             evidence.Add(await AssertWorkItemLoadGeometryAsync(page, language, "detail", width));
             await SaveWorkItemLoadScreenshotAsync(page, $"work-items-load-{width}-{language}-detail");
 
@@ -143,11 +156,44 @@ public sealed partial class DashboardBrowserUiTests
         ids.Distinct(StringComparer.Ordinal).Should().HaveCount(500);
         var geometry = await AssertWorkItemLoadGeometryAsync(page, "zh-Hant", "list-500", 320);
         ((double)geometry.ListScrollHeight).Should().BeGreaterThan(geometry.ListHeight);
-        await WorkItemLoadRow(page, 500).ClickAsync();
+        await WorkItemLoadRow(page, 500).PressAsync("Enter");
         await ExpectWorkItemLoadLastDetailAsync(page);
-        await page.GetByTestId("work-items-back").ClickAsync();
+        await page.GetByTestId("work-items-back").PressAsync("Enter");
         await Expect(rows).ToHaveCountAsync(500);
-        await Expect(WorkItemLoadRow(page, 500)).ToBeVisibleAsync();
+        await Expect(WorkItemLoadRow(page, 500)).ToBeFocusedAsync();
+    }
+
+    [Fact]
+    public async Task Work_items_500_should_filter_both_maturities_before_pagination_and_reset_detail_scroll()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("work-items-maturity-500", 1440, 900));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, SingleProjectWorkItemLoadUrl);
+        var maturity = page.GetByLabel("篩選成熟度");
+        await maturity.SelectOptionAsync("ReadyForDevelopment");
+        await Expect(WorkItemLoadRow(page, 202)).ToBeVisibleAsync();
+        await Expect(WorkItemLoadRow(page, 1)).ToHaveCountAsync(0);
+        await Expect(WorkItemLoadRows(page)).ToHaveCountAsync(100);
+        await page.GetByTestId("work-items-next").ClickAsync();
+        await Expect(WorkItemLoadRow(page, 402)).ToBeVisibleAsync();
+        await Expect(WorkItemLoadRows(page)).ToHaveCountAsync(50);
+        await maturity.SelectOptionAsync("InDevelopment");
+        await Expect(WorkItemLoadRow(page, 1)).ToBeVisibleAsync();
+        await Expect(WorkItemLoadRow(page, 202)).ToHaveCountAsync(0);
+        var status = page.GetByLabel("篩選待辦狀態");
+        await status.SelectOptionAsync("Pending");
+        await Expect(WorkItemLoadRows(page)).ToHaveCountAsync(0);
+        await status.SelectOptionAsync(string.Empty);
+
+        await WorkItemLoadRow(page, 1).ClickAsync();
+        var detail = page.GetByTestId("work-items-detail-scroll");
+        await Expect(page.GetByTestId("editor-title")).ToHaveValueAsync(new System.Text.RegularExpressions.Regex("^LOAD-001"));
+        var scrolled = await detail.EvaluateAsync<int>("element => { element.scrollTop = element.scrollHeight; return element.scrollTop; }");
+        scrolled.Should().BeGreaterThan(0);
+        await WorkItemLoadRow(page, 3).ClickAsync();
+        await Expect(page.GetByTestId("editor-title")).ToHaveValueAsync(new System.Text.RegularExpressions.Regex("^LOAD-003"));
+        (await detail.EvaluateAsync<int>("element => element.scrollTop")).Should().Be(0);
     }
 
     private static async Task ExpectWorkItemLoadLastDetailAsync(IPage page)

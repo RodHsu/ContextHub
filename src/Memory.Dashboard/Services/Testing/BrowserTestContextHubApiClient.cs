@@ -701,7 +701,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(account);
-        if (FileNameSearchFixtureMode() != "true") return Task.FromResult<ManagedFileMetadataPage?>(null);
+        if (FileNameSearchFixtureMode() is not ("true" or "load")) return Task.FromResult<ManagedFileMetadataPage?>(null);
         if (limit != FileMetadataReadState.PageSize || offset < 0)
             throw new HttpRequestException("Synthetic filename page bounds did not match.", null, HttpStatusCode.BadRequest);
 
@@ -751,8 +751,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private static ManagedFileMetadataPage FileNameFixturePage(IReadOnlyList<ManagedFileInventoryResult> files, int limit, int offset)
         => new(files.Skip(offset).Take(limit).ToArray(), limit, offset, (long)offset + limit < files.Count);
 
-    private static IReadOnlyList<ManagedFileInventoryResult> GetFileNameFixtureFiles(string projectId)
-        => ProjectContext.Matches(projectId, DownloadFixtureProject) ? FileNameFixtureFiles : [];
+    private IReadOnlyList<ManagedFileInventoryResult> GetFileNameFixtureFiles(string projectId)
+        => !ProjectContext.Matches(projectId, DownloadFixtureProject) ? [] :
+            FileNameSearchFixtureMode() == "load" ? FileInventoryLoad : FileNameFixtureFiles;
 
     private static readonly IReadOnlyList<ManagedFileInventoryResult> FileNameFixtureFiles = Enumerable.Range(1, 51)
         .Select(index => new ManagedFileInventoryResult(
@@ -847,7 +848,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private string? FileNameSearchFixtureMode()
         => _environment.IsEnvironment("Testing") &&
             QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
-                .TryGetValue("fileNameSearchFixture", out var mode) && mode.ToString() is "true" or "unsupported"
+                .TryGetValue("fileNameSearchFixture", out var mode) && mode.ToString() is "true" or "unsupported" or "load"
             ? mode.ToString()
             : null;
 
@@ -1088,6 +1089,17 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             memories = memories.Where(document => document.ProjectId.Contains(request.ProjectQuery, StringComparison.OrdinalIgnoreCase));
         }
 
+        var load = IsFixtureEnabled("inventoryLoad");
+        if (load)
+        {
+            memories = memories.Where(document => (request.Scope is null || document.Scope == request.Scope) &&
+                (request.MemoryType is null || document.MemoryType == request.MemoryType) &&
+                (request.Status is null || document.Status == request.Status) &&
+                (request.SourceType is null || document.SourceType == request.SourceType) &&
+                (request.Tag is null || document.Tags.Contains(request.Tag, StringComparer.OrdinalIgnoreCase)) &&
+                (ContainsLoadText(document.Title, request.Query) || ContainsLoadText(document.Content, request.Query) ||
+                    ContainsLoadText(document.SourceRef, request.Query)));
+        }
         var items = memories.Select(document => new MemoryListItemResult(
             document.Id,
             document.ProjectId,
@@ -1106,6 +1118,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             document.UpdatedAt,
             document.IsReadOnly)).ToArray();
 
+        if (load) return Task.FromResult(InventoryPage(items, request.Page, request.PageSize));
         return Task.FromResult(new PagedResult<MemoryListItemResult>(
             items,
             request.Page,
@@ -1300,7 +1313,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             return Task.FromException<MemoryDetailsResult?>(
                 new HttpRequestException("Synthetic detail failure", null, HttpStatusCode.ServiceUnavailable));
 
-        var document = BuildMemories().FirstOrDefault(memory => memory.Id == id) ?? BuildMemories().FirstOrDefault();
+        var memories = BuildMemories();
+        var document = memories.FirstOrDefault(memory => memory.Id == id);
+        if (document is null && !IsFixtureEnabled("inventoryLoad")) document = memories.FirstOrDefault();
         if (document is null)
         {
             return Task.FromResult<MemoryDetailsResult?>(null);
@@ -1485,6 +1500,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("inventoryLoad"))
+        {
+            var matches = BuildJobLoad().Where(job => (request.Status is null || job.Status == request.Status) &&
+                (request.JobType is null || job.JobType == request.JobType)).ToArray();
+            return Task.FromResult(InventoryPage(matches, request.Page, request.PageSize));
+        }
         var jobs = BuildJobs(DateTimeOffset.UtcNow);
         return Task.FromResult(new PagedResult<JobListItemResult>(jobs, request.Page, request.PageSize, jobs.Count));
     }
@@ -1719,6 +1740,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>(loadRows
                 .Where(row => request.IncludeArchived || !row.IsArchived)
                 .Where(row => request.Status is null || row.Status == request.Status)
+                .Where(row => request.ExcludeStatus is null || row.Status != request.ExcludeStatus)
                 .Where(row => request.DefinitionState is null || row.DefinitionState == request.DefinitionState)
                 .Where(row => string.IsNullOrEmpty(filterTerm) ||
                     row.Title.Contains(filterTerm, StringComparison.OrdinalIgnoreCase) ||
@@ -1999,6 +2021,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<StorageTableSummaryResult>> GetStorageTablesAsync(CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("inventoryLoad"))
+            return Task.FromResult<IReadOnlyList<StorageTableSummaryResult>>(
+                [new("memory_items", "Synthetic memory data", InventoryLoadCount, StorageLoadColumns)]);
         IReadOnlyList<StorageTableSummaryResult> tables = Profile switch
         {
             DashboardBrowserTestProfile.Empty =>
@@ -2025,6 +2050,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<StorageTableRowsResult> GetStorageRowsAsync(StorageRowsRequest request, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("inventoryLoad"))
+            return Task.FromResult(ReadStorageLoad(request));
         var rows = Profile switch
         {
             DashboardBrowserTestProfile.Empty => Array.Empty<StorageRowResult>(),
@@ -2461,6 +2488,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     private IReadOnlyList<MemoryDocument> BuildMemories()
     {
+        if (IsFixtureEnabled("inventoryLoad")) return BuildMemoryLoad();
         if (Profile == DashboardBrowserTestProfile.Empty)
         {
             return [];
