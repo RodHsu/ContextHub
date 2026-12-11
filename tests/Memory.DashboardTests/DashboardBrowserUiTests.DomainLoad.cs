@@ -256,7 +256,7 @@ public sealed partial class DashboardBrowserUiTests
 
         var managedTokenRows = page.GetByRole(AriaRole.Region, new() { Name = english ? "Token management" : "Token 管理" })
             .Locator("tbody tr");
-        var nextManagedTokenPage = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Token pagination" : "權杖分頁" })
+        var nextManagedTokenPage = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Token pagination" : "權杖分頁", Exact = true })
             .GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
         await ReadInventoryPagesAsync(managedTokenRows, nextManagedTokenPage, "LOAD-TOKEN", 50);
 
@@ -282,7 +282,7 @@ public sealed partial class DashboardBrowserUiTests
         await using var memberContext = await _fixture.CreateContextAsync(new("token-domain-load", width, height));
         page = await memberContext.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/account/tokens?domainLoad=tokens", english, member: true);
-        var nextTokenPage = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Token pagination" : "權杖分頁" })
+        var nextTokenPage = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Token pagination" : "權杖分頁", Exact = true })
             .GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
         await ReadInventoryPagesAsync(page.Locator(".security-token-table tbody tr"), nextTokenPage, "LOAD-TOKEN", 50);
         var more = page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("LOAD-TOKEN-500") });
