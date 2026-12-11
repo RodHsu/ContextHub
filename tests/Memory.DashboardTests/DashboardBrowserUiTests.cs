@@ -3942,6 +3942,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         var page = await context.NewPageAsync();
 
         await LoginAndOpenAsync(page, "/security?uiProfile=normal");
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = "重新讀取", Exact = true })).ToBeVisibleAsync();
 
         var layoutJson = await page.EvaluateAsync<string>(
             @"() => {
@@ -3967,7 +3968,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
                     myTokenTable: rectOf('.security-my-token-table-shell'),
                     tenantPanel: rectOf('.security-layout > .panel:nth-of-type(2)'),
                     refreshStatus: rectOf('.security-header-actions .refresh-status-shell'),
-                    reloadButton: rectOf('.security-header-actions .ghost-button')
+                    reloadButton: rectOf('.page-actions .scoped-action-primary .ghost-button')
                 });
             }");
 

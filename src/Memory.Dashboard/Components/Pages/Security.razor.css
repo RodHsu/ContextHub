@@ -1,3 +1,9 @@
+.security-header-actions {
+    align-items: flex-start;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+}
+
 .scoped-action-status,
 .scoped-action-primary {
     min-inline-size: 0;

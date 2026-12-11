@@ -20,10 +20,13 @@ public sealed partial class DashboardBrowserUiTests
         await LoginAndOpenAsync(page, "/logs?logLoad=500");
 
         await CheckAsync("zh-Hant", "關鍵字", "查詢", "複製 JSON");
+        var interactiveShell = page.Locator(".dashboard-shell[data-dashboard-interactive='true']");
         await page.GotoAsync(new Uri(_fixture.BaseUri, "/preferences").ToString());
+        await Expect(interactiveShell).ToBeVisibleAsync(new() { Timeout = 20_000 });
         await page.GetByRole(AriaRole.Button, new() { Name = "English", Exact = true }).ClickAsync();
         await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "en");
         await page.GotoAsync(new Uri(_fixture.BaseUri, "/logs?logLoad=500").ToString());
+        await Expect(interactiveShell).ToBeVisibleAsync(new() { Timeout = 20_000 });
         await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "en");
         await CheckAsync("en", "Keyword", "Search", "Copy JSON");
 
