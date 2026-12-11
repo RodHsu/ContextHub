@@ -18,9 +18,10 @@ public static class DashboardText
         _ => value.ToString()
     };
 
-    public static string Label(SecurityAuditEventType value) => value switch
+    public static string AuditEventLabel(SecurityAuditEventType value, string outcome) => value switch
     {
         SecurityAuditEventType.TenantCreated => T("已建立租戶", "Tenant created"),
+        SecurityAuditEventType.TenantUserCreated when outcome == "Updated" => T("已更新租戶帳戶", "Tenant account updated"),
         SecurityAuditEventType.TenantUserCreated => T("已建立租戶帳戶", "Tenant account created"),
         SecurityAuditEventType.ProjectGrantUpserted => T("已更新專案授權", "Project grant updated"),
         SecurityAuditEventType.ApiTokenCreated => T("已建立 API 權杖", "API token created"),
@@ -45,6 +46,13 @@ public static class DashboardText
     {
         "Succeeded" => T("成功", "Succeeded"),
         "Failed" => T("失敗", "Failed"),
+        "Updated" => T("已更新", "Updated"),
+        "MissingToken" => T("缺少權杖", "Missing token"),
+        "InvalidToken" => T("權杖無效", "Invalid token"),
+        "TenantInactive" => T("租戶未啟用", "Tenant inactive"),
+        "UserInactive" => T("帳戶未啟用", "Account inactive"),
+        "TokenRevoked" => T("權杖已撤銷", "Token revoked"),
+        "TokenExpired" => T("權杖已到期", "Token expired"),
         "Denied" => T("拒絕", "Denied"),
         "Excluded" => T("已排除", "Excluded"),
         "Revoked" => T("已撤銷", "Revoked"),

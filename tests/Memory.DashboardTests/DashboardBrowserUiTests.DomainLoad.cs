@@ -226,6 +226,9 @@ public sealed partial class DashboardBrowserUiTests
         var audit = page.GetByRole(AriaRole.Region, new() { Name = english ? "Security audit" : "安全稽核" });
         var events = audit.Locator("tbody tr");
         await Expect(events).ToHaveCountAsync(100);
+        await Expect(events.First).ToContainTextAsync(english ? "Tenant account updated" : "已更新租戶帳戶");
+        await Expect(events.Nth(1).GetByText(english ? "Token expired" : "權杖已到期", new() { Exact = true }))
+            .ToHaveAttributeAsync("title", "TokenExpired");
         await Expect(events.Last).ToContainTextAsync("LOAD-AUDIT-100");
         await Expect(events.Last).ToContainTextAsync(english ? "API token authenticated" : "API 權杖驗證成功");
         await audit.FocusAsync();

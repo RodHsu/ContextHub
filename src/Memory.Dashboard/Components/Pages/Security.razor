@@ -455,7 +455,7 @@
                         {
                             <tr>
                                 <td><ClientLocalTime Value="item.CreatedAt" /></td>
-                                <td title="@item.EventType">@DashboardText.Label(item.EventType)</td>
+                                <td title="@item.EventType">@DashboardText.AuditEventLabel(item.EventType, item.Outcome)</td>
                                 <td title="@item.Outcome">@DashboardText.AuditOutcome(item.Outcome)</td>
                                 <td>@item.IpAddress</td>
                                 <td class="truncate-cell">@item.UserAgent</td>

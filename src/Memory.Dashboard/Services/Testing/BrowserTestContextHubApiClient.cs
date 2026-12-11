@@ -2049,7 +2049,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         SecurityAuditEventResult[] events = IsDomainLoad("security")
             ? DomainRows(index => new SecurityAuditEventResult(
                 InventoryLoadId("789e0000", index), effectiveTenantId, DemoUser(effectiveTenantId).Id, null,
-                SecurityAuditEventType.ApiTokenAuthenticated, "Succeeded", "203.0.113.42",
+                index switch
+                {
+                    1 => SecurityAuditEventType.TenantUserCreated,
+                    2 => SecurityAuditEventType.ApiTokenAuthenticationFailed,
+                    _ => SecurityAuditEventType.ApiTokenAuthenticated
+                },
+                index switch { 1 => "Updated", 2 => "TokenExpired", _ => "Succeeded" }, "203.0.113.42",
                 DomainLoadName("AUDIT", index), "{}", DomainLoadDate.AddMinutes(-index))).ToArray()
             : Profile == DashboardBrowserTestProfile.Empty
             ? []
