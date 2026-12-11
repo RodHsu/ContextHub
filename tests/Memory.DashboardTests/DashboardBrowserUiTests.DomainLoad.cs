@@ -7,9 +7,40 @@ namespace Memory.DashboardTests;
 
 public sealed partial class DashboardBrowserUiTests
 {
+    private static readonly (int Width, int Height, bool English)[] DomainLoadViewportCases =
+    [
+        (320, 700, false), (390, 844, true), (768, 1024, false), (1024, 768, true), (1440, 900, true)
+    ];
+
+    public static IEnumerable<object[]> DomainLoadViewports =>
+        DomainLoadViewportCases.Select(viewport => new object[] { viewport.Width, viewport.Height, viewport.English });
+
+    public static IEnumerable<object[]> DomainLoadQueues =>
+        from queue in new[]
+        {
+            (Route: "/governance", Fixture: "governance", Marker: "FINDING"),
+            (Route: "/inbox", Fixture: "inbox", Marker: "SUGGESTION"),
+            (Route: "/chatgpt-proposals", Fixture: "proposals", Marker: "PROPOSAL")
+        }
+        from viewport in DomainLoadViewportCases
+        select new object[] { queue.Route, queue.Fixture, queue.Marker, viewport.Width, viewport.Height, viewport.English };
+
+    public static IEnumerable<object[]> DomainLoadRegistries =>
+        from registry in new[]
+        {
+            (Route: "/skills", Fixture: "skills", Marker: "SKILL", List: ".credential-name-button", Detail: ".subpanel-title"),
+            (Route: "/evaluation", Fixture: "evaluation", Marker: "SUITE", List: ".review-item-button", Detail: ".detail-scroll-shell dd"),
+            (Route: "/secrets", Fixture: "secrets", Marker: "SECRET", List: ".credential-name-button", Detail: ".domain-detail-panel .panel-title")
+        }
+        from viewport in DomainLoadViewportCases
+        select new object[]
+        {
+            registry.Route, registry.Fixture, registry.Marker, registry.List, registry.Detail,
+            viewport.Width, viewport.Height, viewport.English
+        };
+
     [Theory]
-    [InlineData(320, 700, false)]
-    [InlineData(1440, 900, true)]
+    [MemberData(nameof(DomainLoadViewports))]
     public async Task Domain_500_preferences_reaches_last_page_and_edits_the_last_entry(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("preference-domain-load", width, height));
@@ -27,8 +58,7 @@ public sealed partial class DashboardBrowserUiTests
     }
 
     [Theory]
-    [InlineData(320, 700, false)]
-    [InlineData(1440, 900, true)]
+    [MemberData(nameof(DomainLoadViewports))]
     public async Task Domain_500_diagnostics_respect_graph_observation_and_execution_windows(int width, int height, bool english)
     {
         await using var memberContext = await _fixture.CreateContextAsync(new("graph-domain-load", width, height));
@@ -66,46 +96,41 @@ public sealed partial class DashboardBrowserUiTests
     }
 
     [Theory]
-    [InlineData("/governance", "governance", "FINDING")]
-    [InlineData("/inbox", "inbox", "SUGGESTION")]
-    [InlineData("/chatgpt-proposals", "proposals", "PROPOSAL")]
-    public async Task Domain_500_governance_and_review_queues_page_to_last_item(string route, string fixture, string marker)
+    [MemberData(nameof(DomainLoadQueues))]
+    public async Task Domain_500_governance_and_review_queues_page_to_last_item(string route, string fixture, string marker,
+        int width, int height, bool english)
     {
-        foreach (var (width, height, english) in new[] { (320, 700, false), (1440, 900, true) })
+        await using var context = await _fixture.CreateContextAsync(new($"{fixture}-domain-queue", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, $"{route}?domainLoad={fixture}", english);
+        if (fixture == "proposals")
         {
-            await using var context = await _fixture.CreateContextAsync(new($"{fixture}-domain-queue", width, height));
-            var page = await context.NewPageAsync();
-            await OpenInventoryLoadAsync(page, $"{route}?domainLoad={fixture}", english);
-            if (fixture == "proposals")
-            {
-                await page.GetByLabel(english ? "Status" : "狀態", new() { Exact = true }).SelectOptionAsync(string.Empty);
-                await page.GetByRole(AriaRole.Button, new() { Name = english ? "Apply filters" : "套用" }).PressAsync("Enter");
-            }
-            var rows = page.Locator(".review-item-button").Filter(new() { HasTextRegex = new Regex($"^LOAD-{marker}-") });
-            var next = page.GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
-            await ReadInventoryPagesAsync(rows, next, $"LOAD-{marker}", 100);
-            await rows.Last.PressAsync("Enter");
-            await Expect(rows.Last).ToHaveAttributeAsync("aria-current", "true");
-            await RecordInventoryLoadAsync(page, fixture, width, english, 100, "select-last-page");
-
-            var lastTitle = new Regex($"^LOAD-{marker}-500");
-            var decide = fixture == "proposals" ? (english ? "Reject" : "拒絕") : (english ? "Dismiss" : "忽略");
-            await page.GetByRole(AriaRole.Button, new() { Name = decide, Exact = true }).PressAsync("Enter");
-            await Expect(rows.Filter(new() { HasTextRegex = lastTitle })).ToHaveCountAsync(0);
-            var confirmation = fixture == "proposals"
-                ? page.Locator("main [role=status]").Filter(new() { HasText = "78980000-0000-0000-0000-000000000500" })
-                : page.GetByRole(AriaRole.Button, new() { Name = decide, Exact = true });
-            if (fixture == "proposals")
-                await Expect(confirmation).ToContainTextAsync(english ? "Rejected" : "已拒絕");
-            else
-                await Expect(confirmation).ToBeDisabledAsync();
-            await RecordInventoryLoadAsync(page, fixture, width, english, 100, "last-page-decision-readback");
+            await page.GetByLabel(english ? "Status" : "狀態", new() { Exact = true }).SelectOptionAsync(string.Empty);
+            await page.GetByRole(AriaRole.Button, new() { Name = english ? "Apply filters" : "套用" }).PressAsync("Enter");
         }
+        var rows = page.Locator(".review-item-button").Filter(new() { HasTextRegex = new Regex($"^LOAD-{marker}-") });
+        var next = page.GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
+        await ReadInventoryPagesAsync(rows, next, $"LOAD-{marker}", 100);
+        await rows.Last.PressAsync("Enter");
+        await Expect(rows.Last).ToHaveAttributeAsync("aria-current", "true");
+        await RecordInventoryLoadAsync(page, fixture, width, english, 100, "select-last-page");
+
+        var lastTitle = new Regex($"^LOAD-{marker}-500");
+        var decide = fixture == "proposals" ? (english ? "Reject" : "拒絕") : (english ? "Dismiss" : "忽略");
+        await page.GetByRole(AriaRole.Button, new() { Name = decide, Exact = true }).PressAsync("Enter");
+        await Expect(rows.Filter(new() { HasTextRegex = lastTitle })).ToHaveCountAsync(0);
+        var confirmation = fixture == "proposals"
+            ? page.Locator("main [role=status]").Filter(new() { HasText = "78980000-0000-0000-0000-000000000500" })
+            : page.GetByRole(AriaRole.Button, new() { Name = decide, Exact = true });
+        if (fixture == "proposals")
+            await Expect(confirmation).ToContainTextAsync(english ? "Rejected" : "已拒絕");
+        else
+            await Expect(confirmation).ToBeDisabledAsync();
+        await RecordInventoryLoadAsync(page, fixture, width, english, 100, "last-page-decision-readback");
     }
 
     [Theory]
-    [InlineData(320, 700, false)]
-    [InlineData(1440, 900, true)]
+    [MemberData(nameof(DomainLoadViewports))]
     public async Task Domain_500_discussions_loads_older_batches_and_reads_the_last_thread(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("discussion-domain-load", width, height));
@@ -128,8 +153,7 @@ public sealed partial class DashboardBrowserUiTests
     }
 
     [Theory]
-    [InlineData(320, 700, false)]
-    [InlineData(1440, 900, true)]
+    [MemberData(nameof(DomainLoadViewports))]
     public async Task Domain_500_project_information_and_tree_locate_the_last_project(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("project-domain-load", width, height));
@@ -157,8 +181,7 @@ public sealed partial class DashboardBrowserUiTests
     }
 
     [Theory]
-    [InlineData(320, 700, false)]
-    [InlineData(1440, 900, true)]
+    [MemberData(nameof(DomainLoadViewports))]
     public async Task Domain_500_retention_classifies_filters_and_opens_the_last_candidate(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("retention-domain-load", width, height));
@@ -188,29 +211,24 @@ public sealed partial class DashboardBrowserUiTests
     }
 
     [Theory]
-    [InlineData("/skills", "skills", "SKILL", ".credential-name-button", ".subpanel-title")]
-    [InlineData("/evaluation", "evaluation", "SUITE", ".review-item-button", ".detail-scroll-shell dd")]
-    [InlineData("/secrets", "secrets", "SECRET", ".credential-name-button", ".domain-detail-panel .panel-title")]
-    public async Task Domain_500_admin_registries_open_the_last_record(string route, string fixture, string marker, string listSelector, string detailSelector)
+    [MemberData(nameof(DomainLoadRegistries))]
+    public async Task Domain_500_admin_registries_open_the_last_record(string route, string fixture, string marker, string listSelector, string detailSelector,
+        int width, int height, bool english)
     {
-        foreach (var (width, height, english) in new[] { (320, 700, false), (1440, 900, true) })
-        {
-            await using var context = await _fixture.CreateContextAsync(new($"{fixture}-domain-load", width, height));
-            var page = await context.NewPageAsync();
-            await OpenInventoryLoadAsync(page, $"{route}?domainLoad={fixture}", english);
-            var rows = page.Locator(listSelector).Filter(new() { HasTextRegex = new Regex($"^LOAD-{marker}-") });
-            await Expect(rows).ToHaveCountAsync(500);
-            await Expect(rows.First).ToContainTextAsync($"LOAD-{marker}-001");
-            await Expect(rows.Last).ToContainTextAsync($"LOAD-{marker}-500");
-            await rows.Last.PressAsync("Enter");
-            await Expect(page.Locator(detailSelector).Filter(new() { HasText = $"LOAD-{marker}-500" })).ToBeVisibleAsync();
-            await RecordInventoryLoadAsync(page, fixture, width, english, 500, "select-last");
-        }
+        await using var context = await _fixture.CreateContextAsync(new($"{fixture}-domain-load", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, $"{route}?domainLoad={fixture}", english);
+        var rows = page.Locator(listSelector).Filter(new() { HasTextRegex = new Regex($"^LOAD-{marker}-") });
+        await Expect(rows).ToHaveCountAsync(500);
+        await Expect(rows.First).ToContainTextAsync($"LOAD-{marker}-001");
+        await Expect(rows.Last).ToContainTextAsync($"LOAD-{marker}-500");
+        await rows.Last.PressAsync("Enter");
+        await Expect(page.Locator(detailSelector).Filter(new() { HasText = $"LOAD-{marker}-500" })).ToBeVisibleAsync();
+        await RecordInventoryLoadAsync(page, fixture, width, english, 500, "select-last");
     }
 
     [Theory]
-    [InlineData(320, 700, false)]
-    [InlineData(1440, 900, true)]
+    [MemberData(nameof(DomainLoadViewports))]
     public async Task Domain_500_security_users_and_personal_token_actions_are_reachable(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("security-domain-load", width, height));

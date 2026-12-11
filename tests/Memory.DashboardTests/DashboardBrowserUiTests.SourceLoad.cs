@@ -8,7 +8,9 @@ public sealed partial class DashboardBrowserUiTests
 {
     [Theory]
     [InlineData(320, 700)]
+    [InlineData(390, 844)]
     [InlineData(768, 1024)]
+    [InlineData(1024, 768)]
     [InlineData(1440, 900)]
     public async Task Sources_500_backing_records_should_keep_list_actions_usable(int width, int height)
     {
