@@ -37,14 +37,14 @@
             </tbody></table></div>
             <div class="panel-title">@T("每日遙測趨勢", "Daily telemetry trend")</div>
             <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("日期", "Date")</th><th>@T("曝光", "Impressions")</th><th>@T("已選取", "Selected")</th><th>@T("已拒絕", "Rejected")</th><th>@T("已調用", "Invoked")</th><th>@T("成功", "Success")</th><th>@T("失敗", "Failure")</th></tr></thead><tbody>
-                @foreach (var point in _trend.TakeLast(_windowDays)) { <tr><td>@point.Date</td><td>@point.SearchImpressionCount</td><td>@point.SelectedCount</td><td>@point.RejectedCount</td><td>@point.InvocationCount</td><td>@point.SuccessCount</td><td>@point.FailureCount</td></tr> }
+                @foreach (var point in _trend.TakeLast(_windowDays)) { <tr><td>@DashboardFormatting.Date(point.Date)</td><td>@point.SearchImpressionCount</td><td>@point.SelectedCount</td><td>@point.RejectedCount</td><td>@point.InvocationCount</td><td>@point.SuccessCount</td><td>@point.FailureCount</td></tr> }
             </tbody></table></div>
         </section>
 
         <section class="panel">
             <div class="panel-heading-row"><div><div class="panel-title">@T("搜尋索引版本", "Search index generations")</div><div class="panel-heading-meta">@T("Shadow build 通過 count/benchmark 後才 atomic switch；Retired/RolledBack generation 可人工回復。", "A rebuilt index activates after count and benchmark checks pass. Retired or rolled-back indexes can be restored.")</div></div></div>
             <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("設定檔與模型", "Profile / Model")</th><th>@T("狀態", "Status")</th><th>@T("文件", "Documents")</th><th>@T("門檻", "Threshold")</th><th>@T("啟用時間", "Activated")</th><th></th></tr></thead><tbody>
-                @foreach (var generation in _generations) { <tr><td>@generation.SearchProfileVersion<br/><span class="muted">@generation.EmbeddingModelId / @generation.EmbeddingModelVersion</span></td><td><span class="status-badge @StatusClass(generation.Status)">@generation.Status</span></td><td>@generation.IndexedVersionCount</td><td>@generation.Threshold</td><td>@if (generation.ActivatedAt is { } activatedAt) { <ClientLocalTime Value="activatedAt" /> }</td><td>@if (CanRestoreGeneration(generation)) { <button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(generation)" disabled="@IndexSwitchBusy">@T("回復此索引", "Restore this index")</button> }</td></tr> }
+                @foreach (var generation in _generations) { <tr><td>@generation.SearchProfileVersion<br/><span class="muted">@generation.EmbeddingModelId / @generation.EmbeddingModelVersion</span></td><td><span class="status-badge @StatusClass(generation.Status)">@DashboardText.Label(generation.Status)</span></td><td>@generation.IndexedVersionCount</td><td>@generation.Threshold</td><td>@if (generation.ActivatedAt is { } activatedAt) { <ClientLocalTime Value="activatedAt" /> }</td><td>@if (CanRestoreGeneration(generation)) { <button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(generation)" disabled="@IndexSwitchBusy">@T("回復此索引", "Restore this index")</button> }</td></tr> }
                 @if (_generations.Count == 0) { <tr><td colspan="6">@T("尚無 index generation。", "No search index generations yet.")</td></tr> }
             </tbody></table></div>
             @if (_indexSwitch is { } indexPreview)
@@ -82,7 +82,7 @@
         <section class="panel">
             <div class="panel-heading-row"><div><div class="panel-title">@T("執行選用稽核", "Execution resolution audit")</div><div class="panel-heading-meta">@T("顯示候選 ranking、exact-version/contentHash pin 與 rejection/cancellation evidence；內容已由 server 端套用 tenant、owner、project ACL。", "Shows ranked candidates, pinned versions and hashes, and rejection or cancellation evidence. The server applies tenant, owner, and project access rules.")</div></div></div>
             @foreach (var resolution in _resolutions) {
-                <article class="stack-item"><div class="stack-item-title">@resolution.Status · @T("輪次", "round") @resolution.Round/@resolution.MaxSearchRounds <span class="status-badge neutral">@resolution.ProjectId</span></div><div class="stack-item-meta">@T("執行", "Execution") @resolution.ExecutionId · @T("索引", "Generation") @resolution.SearchGenerationId · @T("查詢", "Query") @ShortHash(resolution.QueryHash)</div>
+                <article class="stack-item"><div class="stack-item-title">@DashboardText.Label(resolution.Status) · @T("輪次", "round") @resolution.Round/@resolution.MaxSearchRounds <span class="status-badge neutral">@resolution.ProjectId</span></div><div class="stack-item-meta">@T("執行", "Execution") @resolution.ExecutionId · @T("索引", "Generation") @resolution.SearchGenerationId · @T("查詢", "Query") @ShortHash(resolution.QueryHash)</div>
                     @foreach (var candidate in resolution.Candidates) { <div class="stack-item-copy">#@candidate.Rank @candidate.SkillName @candidate.Version · @T("分數", "score") @candidate.Score / @candidate.Threshold · @ShortHash(candidate.ContentHash) @if (candidate.Pinned) { <span class="status-badge ok">@(candidate.Released ? T("已解除固定", "Released") : T("已固定", "Pinned"))</span> } · @string.Join(", ", candidate.MatchReasons)</div> }
                     @foreach (var item in resolution.Events.Where(x => x.EventType is SkillTelemetryEventType.Rejected or SkillTelemetryEventType.SelectedThenReleased or SkillTelemetryEventType.Cancellation or SkillTelemetryEventType.InvocationFailed)) { <div class="code-block"><ClientLocalTime Value="item.OccurredAt" /> · @item.EventType · @item.RejectionStage:@item.ReasonClass · @item.ReasonText<br/>@item.EvidenceJson</div> }
                 </article>
@@ -100,7 +100,7 @@
             @if (_skills.Count == 0) { <div class="empty-inline"><div class="empty-inline-title">@T("尚無 Skills", "No skills yet")</div></div> }
             else { <div class="stack-list">@foreach (var skill in _skills) { <article class="stack-item @(skill.Id == _selectedSkillId ? "selected" : null)" @onclick="() => SelectSkill(skill.Id)"><div class="stack-item-title"><button type="button" class="credential-name-button" aria-current="@(skill.Id == _selectedSkillId ? "true" : null)" @onclick="() => SelectSkill(skill.Id)" @onclick:stopPropagation="true">@skill.Name</button> <span class="status-badge neutral">@skill.StableKey</span></div><div class="stack-item-copy">@skill.Description</div><div class="stack-item-meta">@T("中繼資料", "Metadata") v@(skill.MetadataVersion) · @ShortHash(skill.MetadataHash) · @T("預設版本", "Default version") @(skill.DefaultVersionId?.ToString("D") ?? T("未設定", "Not set")) · @T("綁定", "Bindings") @skill.Bindings.Count</div></article> }</div> }
             @if (SelectedSkill is { } selected) {
-                <div class="subpanel"><div class="subpanel-title">@T($"{selected.Name} 明細", $"{selected.Name} details")</div><div class="stack-item-copy">@T("擁有者", "Owner") · @(selected.OwnerUserId?.ToString("D") ?? T("系統", "System"))<br/>@T("維護者", "Maintainers") · @string.Join(", ", selected.Maintainers)<br/>@T("風險", "Risk") · @selected.RiskLevel<br/>@T("使用時機", "When to use") · @selected.WhenToUse</div>
+                <div class="subpanel"><div class="subpanel-title">@T($"{selected.Name} 明細", $"{selected.Name} details")</div><div class="stack-item-copy">@T("擁有者", "Owner") · @(selected.OwnerUserId?.ToString("D") ?? T("系統", "System"))<br/>@T("維護者", "Maintainers") · @string.Join(", ", selected.Maintainers)<br/>@T("風險", "Risk") · @DashboardText.Label(selected.RiskLevel)<br/>@T("使用時機", "When to use") · @selected.WhenToUse</div>
                     <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("版本", "Version")</th><th>@T("狀態", "Status")</th><th>@T("雜湊與來源", "Hash / provenance")</th><th>@T("信任等級", "Trust")</th><th>@T("操作", "Actions")</th></tr></thead><tbody>
                     @for (var position = 0; position < selected.Versions.Count; position++)
                     {
@@ -108,9 +108,9 @@
                         var previous = position + 1 < selected.Versions.Count ? selected.Versions[position + 1] : null;
                         <tr>
                             <td>@version.Version @if (selected.DefaultVersionId == version.Id) { <span class="status-badge ok">@T("預設版本", "Default")</span> }</td>
-                            <td><span class="status-badge @StatusClass(version.Status)">@version.Status</span></td>
+                            <td><span class="status-badge @StatusClass(version.Status)">@DashboardText.Label(version.Status)</span></td>
                             <td><span class="code-inline">@ShortHash(version.ContentHash)</span><br/>@version.SourceKind · @version.SourceRevision</td>
-                            <td>@version.TrustLevel @(version.SignatureVerified ? "✓" : "")</td>
+                            <td>@DashboardText.Label(version.TrustLevel) @(version.SignatureVerified ? "✓" : "")</td>
                             <td>
                                 <button type="button" class="ghost-button" @onclick="() => ExportAsync(version.Id)">@T("匯出", "Export")</button>
                                 @if (previous is not null)

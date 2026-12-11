@@ -38,11 +38,15 @@
                         </select>
                     </label>
                     <div class="filter-action-cell">
-                        <button type="button" class="ghost-button" @onclick="LoadAsync" disabled="@IsBusy">@T("套用", "Apply filters")</button>
+                        <button type="button" class="ghost-button" @onclick="ApplyFiltersAsync" disabled="@IsBusy">@T("套用", "Apply filters")</button>
                     </div>
                 </div>
             </section>
 
+            @if (_decisionReceipt is { } receipt)
+            {
+                <div class="inline-note" role="status">@receipt</div>
+            }
             @if (!string.IsNullOrWhiteSpace(_error))
             {
                 <div class="inline-error" role="alert">@_error</div>
@@ -51,7 +55,7 @@
             <div class="metric-grid chatgpt-proposals-summary">
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">@T("目前清單：", "Current results")</span>
+                        <span class="metric-label-inline">@T("本頁提案", "Proposals on this page")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(_proposals.Count)</span>
                         <span class="metric-meta-inline">@T("筆提案", "proposals")</span>
                     </div>
@@ -79,6 +83,9 @@
                 </section>
             </div>
 
+            <OffsetListPager Label="@T("提案分頁", "Proposal pagination")" PageSize="PageSize" Offset="_offset"
+                             HasMore="_hasMore" Busy="IsBusy" OffsetChanged="LoadPageAsync" />
+
             @if (_loading && _proposals.Count == 0)
             {
                 <div class="empty-inline">@T("讀取中...", "Loading…")</div>
@@ -100,7 +107,7 @@
                                 <span class="status-badge neutral">@DashboardFormatting.Integer(_proposals.Count)</span>
                             </div>
 
-                            <div class="panel-scroll-body chatgpt-proposals-queue-scroll">
+                            <div @key="_offset" class="panel-scroll-body chatgpt-proposals-queue-scroll">
                                 <div class="stack-list chatgpt-proposals-list">
                                     @foreach (var item in _proposals)
                                     {
@@ -223,6 +230,10 @@
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
     private static string PageHeading => T("ChatGPT 寫入審核", "ChatGPT write review");
+    private const int PageSize = 100;
+    private ChatGptProposalListRequest? _appliedRequest;
+    private int _offset;
+    private bool _hasMore;
     private List<ChatGptProposalResult> _proposals = [];
     private Guid? _selectedProposalId;
     private string _projectId = string.Empty;
@@ -232,6 +243,7 @@
     private readonly HashSet<Guid> _unconfirmedProposals = [];
     private bool IsBusy => _loading || _deciding;
     private string _error = string.Empty;
+    private string? _decisionReceipt;
     private DateTimeOffset? _lastUpdatedAt;
 
     private ChatGptProposalResult? SelectedProposal
@@ -248,23 +260,30 @@
     protected override async Task OnInitializedAsync()
         => await LoadAsync();
 
-    private async Task LoadAsync()
+    private Task ApplyFiltersAsync() => LoadAsync(ReadFilters());
+
+    private ChatGptProposalListRequest ReadFilters() => new(
+        string.IsNullOrWhiteSpace(_projectId) ? null : _projectId.Trim(),
+        string.IsNullOrWhiteSpace(_status) ? null : Enum.Parse<ChatGptProposalStatus>(_status), PageSize + 1);
+
+    private Task LoadAsync() => LoadAsync(_appliedRequest ?? ReadFilters());
+
+    private Task LoadPageAsync(int offset) => _appliedRequest is { } request
+        ? LoadAsync(request with { Offset = offset }) : Task.CompletedTask;
+
+    private async Task LoadAsync(ChatGptProposalListRequest request)
     {
         if (IsBusy) return;
         _loading = true;
         _error = string.Empty;
         try
         {
-            ChatGptProposalStatus? parsedStatus = string.IsNullOrWhiteSpace(_status)
-                ? null
-                : Enum.Parse<ChatGptProposalStatus>(_status);
-            var result = await ApiClient.GetChatGptProposalsAsync(
-                new ChatGptProposalListRequest(
-                    string.IsNullOrWhiteSpace(_projectId) ? null : _projectId.Trim(),
-                    parsedStatus,
-                    100),
-                CancellationToken.None);
-            _proposals = result.ToList();
+            var result = await ApiClient.GetChatGptProposalsAsync(request, CancellationToken.None);
+            if (_appliedRequest != request) _decisionReceipt = null;
+            _appliedRequest = request;
+            _offset = request.Offset;
+            _hasMore = result.Count > PageSize;
+            _proposals = result.Take(PageSize).ToList();
             foreach (var resolved in result.Where(item => item.Status != ChatGptProposalStatus.Pending))
                 _unconfirmedProposals.Remove(resolved.Id);
             _selectedProposalId = ResolveSelectedProposalId();
@@ -295,6 +314,7 @@
             (!approve && _unconfirmedProposals.Contains(id))) return;
 
         _deciding = true;
+        _decisionReceipt = null;
         _error = string.Empty;
         try
         {
@@ -305,6 +325,8 @@
                 throw new InvalidOperationException("The proposal result is unconfirmed.");
             _proposals = _proposals.Select(item => item.Id == proposal.Id ? result : item).ToList();
             _unconfirmedProposals.Remove(proposal.Id);
+            var status = StatusLabel(result.Status);
+            _decisionReceipt = T($"提案 {result.Id} 的狀態為 {status}。", $"Proposal {result.Id} status is {status}.");
         }
         catch (Exception exception) when (approve && proposal.ToolName == WorkItemProposalContract.ToolName && IsUnconfirmed(exception))
         {

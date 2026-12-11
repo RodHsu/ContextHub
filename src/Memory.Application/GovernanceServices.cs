@@ -35,6 +35,8 @@ public sealed class GovernanceService(
 
         var entities = await query
             .OrderByDescending(x => x.UpdatedAt)
+            .ThenBy(x => x.Id)
+            .Skip(Math.Max(0, request.Offset))
             .Take(Math.Clamp(request.Limit, 1, 200))
             .ToListAsync(cancellationToken);
         return entities.Select(Map).ToArray();

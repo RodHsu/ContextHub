@@ -161,7 +161,11 @@
                         @foreach (var tenant in _tenants)
                         {
                             <tr class="@SelectedTenantClass(tenant)" @onclick="@(() => SelectTenantAsync(tenant.Id))">
-                                <td>@tenant.Slug</td>
+                                <td>
+                                    <button type="button" class="table-title review-item-button"
+                                            aria-current="@(_selectedTenantId == tenant.Id ? "true" : null)"
+                                            @onclick="() => SelectTenantAsync(tenant.Id)" @onclick:stopPropagation="true">@tenant.Slug</button>
+                                </td>
                                 <td>@tenant.DisplayName</td>
                                 <td><span class="status-badge @StatusClass(tenant.Status.ToString())">@DashboardText.Status(tenant.Status.ToString())</span></td>
                                 <td><ClientLocalTime Value="tenant.UpdatedAt" /></td>
@@ -372,7 +376,7 @@
                                         <button type="button" class="ghost-button" @onclick="@(() => EditToken(token))" @onclick:stopPropagation="true" disabled="@(_loading || token.RevokedAt.HasValue)">@T("編輯", "Edit")</button>
                                         <button type="button"
                                                 class="ghost-button security-token-more-button"
-                                                aria-expanded="@(_openTokenActionsId == token.Id)"
+                                                aria-expanded="@(_openTokenActionsId == token.Id ? "true" : "false")"
                                                 aria-label="@T($"更多 Token 操作，包含重新產生 Token：{token.Name}", $"More token actions, including regenerate: {token.Name}")"
                                                 title="@T("更多 Token 操作", "More token actions")"
                                                 @onclick="@(() => ToggleTokenActions(token.Id))"
@@ -451,8 +455,8 @@
                         {
                             <tr>
                                 <td><ClientLocalTime Value="item.CreatedAt" /></td>
-                                <td>@item.EventType</td>
-                                <td>@item.Outcome</td>
+                                <td title="@item.EventType">@DashboardText.Label(item.EventType)</td>
+                                <td title="@item.Outcome">@DashboardText.AuditOutcome(item.Outcome)</td>
                                 <td>@item.IpAddress</td>
                                 <td class="truncate-cell">@item.UserAgent</td>
                             </tr>

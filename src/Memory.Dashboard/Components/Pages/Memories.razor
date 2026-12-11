@@ -152,7 +152,7 @@
     {
         <DashboardAsyncState State="error" Title="@T("無法載入記憶清單", "Could not load memories")"
                              Message="@T("請確認連線或存取權限後重試。", "Check your connection or access, then retry.")">
-            <Action><button type="button" class="ghost-button" @onclick="LoadAsync" disabled="@_loading">@T("重試", "Retry")</button></Action>
+            <Action><button type="button" class="ghost-button" @onclick="RetryListAsync" disabled="@_loading">@T("重試", "Retry")</button></Action>
         </DashboardAsyncState>
     }
     else if (!_deepLinkMode && _page is null)
@@ -270,10 +270,10 @@
             @if (page.Page > 1 || TotalPages(page) > 1)
             {
                 <nav class="detail-actions" aria-label="@T("記憶條目分頁", "Memory pagination")">
-                    <button type="button" class="ghost-button" disabled="@(_loading || page.Page <= 1)"
+                    <button type="button" class="ghost-button" disabled="@(_loading || !_loadedScope || page.Page <= 1)"
                             @onclick="() => LoadPageAsync(page, page.Page - 1)">@T("上一頁記憶", "Previous memories page")</button>
                     <span role="status">@T($"第 {page.Page} 頁，共 {TotalPages(page)} 頁", $"Page {page.Page} of {TotalPages(page)}")</span>
-                    <button type="button" class="ghost-button" disabled="@(_loading || page.Page >= TotalPages(page))"
+                    <button type="button" class="ghost-button" disabled="@(_loading || !_loadedScope || page.Page >= TotalPages(page))"
                             @onclick="() => LoadPageAsync(page, page.Page + 1)">@T("下一頁記憶", "Next memories page")</button>
                 </nav>
             }
@@ -462,6 +462,7 @@
     private string? _sourceType;
     private string? _tag;
     private PagedResult<MemoryListItemResult>? _page;
+    private MemoryListRequest? _appliedListRequest, _failedListRequest;
     private MemoryDetailsResult? _selected;
     private long _selectionRequest;
     private ((long Selection, string SubjectKey, DashboardExportAccount? Account) Source, int Version)? _editReadbackFloor;
@@ -581,8 +582,6 @@
         InvalidateSelection();
     }
 
-    private MemoryListRequest? _appliedListRequest;
-
     private static int TotalPages(PagedResult<MemoryListItemResult> page)
         => (int)Math.Max(1L, ((long)page.TotalCount + page.PageSize - 1) / Math.Max(page.PageSize, 1));
 
@@ -590,6 +589,8 @@
         _query, Parse<MemoryScope>(_scope), Parse<MemoryType>(_memoryType), Parse<MemoryStatus>(_status),
         string.IsNullOrWhiteSpace(_sourceType) ? null : _sourceType, string.IsNullOrWhiteSpace(_tag) ? null : _tag,
         ResolveSelectedProjectId(), ResolveProjectQuery(), ParseProjectIds(_includedProjectIds), _queryMode, _useSummaryLayer));
+
+    private Task RetryListAsync() => _failedListRequest is { } request ? LoadResultsAsync(request) : LoadAsync();
 
     private Task LoadPageAsync(PagedResult<MemoryListItemResult> visiblePage, int target)
         => !_loading && _loadedScope && ReferenceEquals(visiblePage, _page) && _appliedListRequest is { } applied &&
@@ -608,6 +609,7 @@
         _selected = null;
         _selectionError = false;
         _listError = false;
+        _failedListRequest = null;
         _loading = true;
         await InvokeAsync(StateHasChanged);
         try
@@ -637,6 +639,7 @@
             {
                 _page = null;
                 _checkpointStaging = [];
+                _failedListRequest = listRequest;
                 _listError = true;
             }
         }
@@ -672,6 +675,7 @@
     private void InvalidateSelection()
     {
         _scopeGeneration++;
+        _failedListRequest = null;
         _selectionRequest++;
         _loadedScope = false;
         _selected = null;

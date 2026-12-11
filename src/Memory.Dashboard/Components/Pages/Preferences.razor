@@ -76,19 +76,24 @@
             @foreach (var kind in Enum.GetValues<UserPreferenceKind>())
             {
                 <button class="ghost-button preference-filter-button @(_filterKind == kind ? "is-active" : string.Empty)"
-                        aria-pressed="@(_filterKind == kind)"
+                        aria-pressed="@(_filterKind == kind ? "true" : "false")"
                         @onclick="@(() => FilterAsync(kind))">@DashboardText.Label(kind) (@DashboardFormatting.Integer(CountByKind(kind)))</button>
             }
             <button class="ghost-button preference-filter-button @(!_filterKind.HasValue ? "is-active" : string.Empty)"
-                    aria-pressed="@(!_filterKind.HasValue)"
+                    aria-pressed="@(!_filterKind.HasValue ? "true" : "false")"
                     @onclick="@(() => FilterAsync(null))">@T("全部", "All") (@DashboardFormatting.Integer(_allPreferences.Count))</button>
         </div>
 
         <nav class="preferences-pagination" aria-label="@T("偏好分頁", "Preference pagination")">
-            <span title="@T("本次查詢最多載入 50 筆；分頁僅涵蓋已載入資料", "This query loads up to 50 results. Pagination covers the loaded results.")">@T($"符合 {_preferences.Count} 筆 · 第 {_pageIndex + 1} / {PageCount} 頁（載入上限 50 筆）", $"{_preferences.Count} matches · Page {_pageIndex + 1} of {PageCount} (up to 50 results loaded)")</span>
+            <span role="status">@T($"已載入 {_preferences.Count} 筆相符偏好 · 第 {_pageIndex + 1} / {PageCount} 頁", $"{_preferences.Count} loaded matches · Page {_pageIndex + 1} of {PageCount}")</span>
             <div>
                 <button type="button" class="ghost-button" aria-label="@T("上一頁偏好", "Previous preference page")" disabled="@(_pageIndex == 0)" @onclick="() => ChangePage(-1)">@T("上一頁", "Previous")</button>
                 <button type="button" class="ghost-button" aria-label="@T("下一頁偏好", "Next preference page")" disabled="@(_pageIndex + 1 >= PageCount)" @onclick="() => ChangePage(1)">@T("下一頁", "Next")</button>
+                @if (PageCount > 2)
+                {
+                    <button type="button" class="ghost-button" disabled="@(_pageIndex + 1 == PageCount)"
+                            @onclick="() => ChangePage(PageCount - 1 - _pageIndex)">@T("最後一頁", "Last page")</button>
+                }
             </div>
         </nav>
         <div class="stack-scroll-shell preferences-list-scroll-shell" data-scroll-viewport="true">
@@ -102,7 +107,7 @@
                             <div class="stack-item-content">
                                 <div class="stack-item-title">@DashboardText.Label(item.Kind) / @item.Title</div>
                                 <div class="stack-item-copy">@item.Content</div>
-                                <div class="stack-item-meta">@string.Join(", ", item.Tags.Select(DashboardText.PreferenceTag))</div>
+                                <div class="stack-item-meta">@string.Join(", ", item.Tags)</div>
                             </div>
                             <div class="stack-item-actions stack-item-actions-inline">
                                 <button class="ghost-button" @onclick="@(() => SelectPreference(item))" @onclick:stopPropagation="true">@T("編輯", "Edit")</button>
@@ -144,6 +149,7 @@
     private IReadOnlyList<UserPreferenceResult> _allPreferences = [];
     private IReadOnlyList<UserPreferenceResult> _preferences = [];
     private const int PageSize = 10;
+    private const int PreferenceLoadLimit = 500;
     private int _pageIndex;
     private int PageCount => Math.Max(1, (_preferences.Count + PageSize - 1) / PageSize);
     private IEnumerable<UserPreferenceResult> PagedPreferences => _preferences.Skip(_pageIndex * PageSize).Take(PageSize);
@@ -159,7 +165,7 @@
         await InvokeAsync(StateHasChanged);
         try
         {
-            _allPreferences = await ApiClient.GetPreferencesAsync(null, includeArchived: true, limit: 50, CancellationToken.None);
+            _allPreferences = await ApiClient.GetPreferencesAsync(null, includeArchived: true, limit: PreferenceLoadLimit, CancellationToken.None);
             _preferences = _filterKind.HasValue
                 ? _allPreferences.Where(x => x.Kind == _filterKind.Value).ToArray()
                 : _allPreferences;

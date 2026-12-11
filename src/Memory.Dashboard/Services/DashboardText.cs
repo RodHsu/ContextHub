@@ -7,6 +7,101 @@ public static class DashboardText
 {
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
+    public static string Label(SecretKind value) => value switch
+    {
+        SecretKind.Opaque => T("不透明憑證", "Opaque credential"),
+        SecretKind.ApiToken => T("API 權杖", "API token"),
+        SecretKind.OAuthCredential => T("OAuth 憑證", "OAuth credential"),
+        SecretKind.SshPrivateKeyPkcs8 => T("SSH 私鑰（PKCS#8）", "SSH private key (PKCS#8)"),
+        SecretKind.SshCertificateAuthorityReference => T("SSH 憑證授權單位參照", "SSH certificate authority reference"),
+        SecretKind.TotpSeed => T("TOTP 種子", "TOTP seed"),
+        _ => value.ToString()
+    };
+
+    public static string Label(SecurityAuditEventType value) => value switch
+    {
+        SecurityAuditEventType.TenantCreated => T("已建立租戶", "Tenant created"),
+        SecurityAuditEventType.TenantUserCreated => T("已建立租戶帳戶", "Tenant account created"),
+        SecurityAuditEventType.ProjectGrantUpserted => T("已更新專案授權", "Project grant updated"),
+        SecurityAuditEventType.ApiTokenCreated => T("已建立 API 權杖", "API token created"),
+        SecurityAuditEventType.ApiTokenUpdated => T("已更新 API 權杖", "API token updated"),
+        SecurityAuditEventType.ApiTokenRevoked => T("已撤銷 API 權杖", "API token revoked"),
+        SecurityAuditEventType.ApiTokenAuthenticated => T("API 權杖驗證成功", "API token authenticated"),
+        SecurityAuditEventType.ApiTokenAuthenticationFailed => T("API 權杖驗證失敗", "API token authentication failed"),
+        SecurityAuditEventType.ApiTokenProjectDenied => T("API 權杖無專案權限", "API token denied project access"),
+        SecurityAuditEventType.ProjectDisplayNameUpdated => T("已更新專案顯示名稱", "Project display name updated"),
+        SecurityAuditEventType.ConversationInsightGovernanceUpdated => T("已更新對話洞察治理", "Conversation insight governance updated"),
+        SecurityAuditEventType.GovernanceFindingGovernanceUpdated => T("已更新治理檢查紀錄", "Governance finding updated"),
+        SecurityAuditEventType.ProjectWorkItemGovernanceExclusionUpdated => T("已更新待辦的治理排除", "Work item governance exclusion updated"),
+        SecurityAuditEventType.GovernanceBatchItemProcessed => T("已處理治理批次項目", "Governance batch item processed"),
+        SecurityAuditEventType.GovernanceBatchExecutionCompleted => T("治理批次執行完成", "Governance batch execution completed"),
+        SecurityAuditEventType.TenantMemberInvitationIssued => T("已發送成員邀請", "Member invitation issued"),
+        SecurityAuditEventType.TenantMemberInvitationRevoked => T("已撤銷成員邀請", "Member invitation revoked"),
+        SecurityAuditEventType.TenantMemberInvitationRedeemed => T("已領取成員邀請", "Member invitation redeemed"),
+        _ => value.ToString()
+    };
+
+    public static string AuditOutcome(string value) => value switch
+    {
+        "Succeeded" => T("成功", "Succeeded"),
+        "Failed" => T("失敗", "Failed"),
+        "Denied" => T("拒絕", "Denied"),
+        "Excluded" => T("已排除", "Excluded"),
+        "Revoked" => T("已撤銷", "Revoked"),
+        _ => value
+    };
+
+    public static string Label(SkillLifecycleStatus value) => value switch
+    {
+        SkillLifecycleStatus.Draft => T("草稿", "Draft"),
+        SkillLifecycleStatus.Published => T("已發布", "Published"),
+        SkillLifecycleStatus.Deprecated => T("已淘汰", "Deprecated"),
+        SkillLifecycleStatus.Revoked => T("已撤銷", "Revoked"),
+        SkillLifecycleStatus.Archived => T("已歸檔", "Archived"),
+        _ => value.ToString()
+    };
+
+    public static string Label(SkillTrustLevel value) => value switch
+    {
+        SkillTrustLevel.Unverified => T("未驗證", "Unverified"),
+        SkillTrustLevel.SourceVerified => T("來源已驗證", "Source verified"),
+        SkillTrustLevel.Signed => T("已簽署", "Signed"),
+        SkillTrustLevel.Attested => T("已證明", "Attested"),
+        SkillTrustLevel.Trusted => T("受信任", "Trusted"),
+        _ => value.ToString()
+    };
+
+    public static string Label(SkillRiskLevel value) => value switch
+    {
+        SkillRiskLevel.Low => T("低", "Low"),
+        SkillRiskLevel.Medium => T("中", "Medium"),
+        SkillRiskLevel.High => T("高", "High"),
+        SkillRiskLevel.Critical => T("嚴重", "Critical"),
+        _ => value.ToString()
+    };
+
+    public static string Label(SkillSearchGenerationStatus value) => value switch
+    {
+        SkillSearchGenerationStatus.Building => T("建置中", "Building"),
+        SkillSearchGenerationStatus.Validating => T("驗證中", "Validating"),
+        SkillSearchGenerationStatus.Active => T("使用中", "Active"),
+        SkillSearchGenerationStatus.Failed => T("失敗", "Failed"),
+        SkillSearchGenerationStatus.RolledBack => T("已回復", "Rolled back"),
+        SkillSearchGenerationStatus.Retired => T("已停用", "Retired"),
+        _ => value.ToString()
+    };
+
+    public static string Label(SkillResolutionStatus value) => value switch
+    {
+        SkillResolutionStatus.Searching => T("搜尋中", "Searching"),
+        SkillResolutionStatus.NoApplicableSkill => T("無適用技能", "No applicable skill"),
+        SkillResolutionStatus.Selected => T("已選取", "Selected"),
+        SkillResolutionStatus.RequiresHumanDecision => T("需人工決策", "Requires a decision"),
+        SkillResolutionStatus.Cancelled => T("已取消", "Cancelled"),
+        SkillResolutionStatus.Completed => T("已完成", "Completed"),
+        _ => value.ToString()
+    };
+
     public static string Label(MemoryScope value)
         => value switch
         {
@@ -141,18 +236,6 @@ public static class DashboardText
             "Vector Search" => T("向量搜尋 (Vector Search)", "Vector Search"),
             "Hybrid Search" => T("混合搜尋 (Hybrid Search)", "Hybrid Search"),
             _ => name
-        };
-
-    public static string PreferenceTag(string tag)
-        => tag switch
-        {
-            "user-preference" => "使用者偏好",
-            nameof(UserPreferenceKind.CommunicationStyle) => T("溝通風格", "Communication style"),
-            nameof(UserPreferenceKind.EngineeringPrinciple) => T("工程原則", "Engineering principle"),
-            nameof(UserPreferenceKind.ToolingPreference) => T("工具偏好", "Tooling preference"),
-            nameof(UserPreferenceKind.Constraint) => T("限制條件", "Constraint"),
-            nameof(UserPreferenceKind.AntiPattern) => T("反模式", "Anti-pattern"),
-            _ => tag
         };
 
     public static string Label(SourceKind value)

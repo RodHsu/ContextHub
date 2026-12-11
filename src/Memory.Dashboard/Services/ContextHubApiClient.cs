@@ -1676,7 +1676,8 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         {
             ["projectId"] = request.ProjectId,
             ["status"] = request.Status?.ToString(),
-            ["limit"] = request.Limit.ToString()
+            ["limit"] = request.Limit.ToString(),
+            ["offset"] = request.Offset == 0 ? null : request.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture)
         };
 
         return GetRequiredAsync<IReadOnlyList<ChatGptProposalResult>>(
@@ -1893,7 +1894,15 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
     private Task<IReadOnlyList<DiscussionThreadResult>> GetDiscussionThreadsCoreAsync(DiscussionThreadListRequest request, DashboardExportAccount? account, CancellationToken cancellationToken)
     {
-        var query = new Dictionary<string, string?> { ["projectId"] = request.ProjectId, ["hostProjectId"] = request.HostProjectId, ["status"] = request.Status, ["limit"] = request.Limit.ToString(), ["includeArchived"] = request.IncludeArchived.ToString() };
+        var query = new Dictionary<string, string?>
+        {
+            ["projectId"] = request.ProjectId,
+            ["hostProjectId"] = request.HostProjectId,
+            ["status"] = request.Status,
+            ["limit"] = request.Limit.ToString(),
+            ["includeArchived"] = request.IncludeArchived.ToString(),
+            ["offset"] = request.Offset == 0 ? null : request.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        };
         return GetRequiredAsync<IReadOnlyList<DiscussionThreadResult>>(QueryHelpers.AddQueryString("/api/discussions/threads", query), cancellationToken,
             account is null ? FailureStatus.None : FailureStatus.Direct, account);
     }
@@ -2956,7 +2965,8 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ["projectId"] = request.ProjectId,
             ["type"] = request.Type?.ToString(),
             ["status"] = request.Status?.ToString(),
-            ["limit"] = request.Limit.ToString()
+            ["limit"] = request.Limit.ToString(),
+            ["offset"] = request.Offset == 0 ? null : request.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture)
         };
 
         return QueryHelpers.AddQueryString("/api/governance/findings", query);
@@ -2969,7 +2979,8 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ["projectId"] = request.ProjectId,
             ["status"] = request.Status?.ToString(),
             ["type"] = request.Type?.ToString(),
-            ["limit"] = request.Limit.ToString()
+            ["limit"] = request.Limit.ToString(),
+            ["offset"] = request.Offset == 0 ? null : request.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture)
         };
 
         return QueryHelpers.AddQueryString("/api/actions", query);

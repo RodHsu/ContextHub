@@ -64,7 +64,11 @@ public sealed record GovernanceFindingListRequest(
     string ProjectId = ProjectContext.DefaultProjectId,
     GovernanceFindingType? Type = null,
     GovernanceFindingStatus? Status = null,
-    int Limit = 100);
+    int Limit = 100)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int Offset { get; init; }
+}
 
 public sealed record GovernanceAnalyzeRequest(
     string ProjectId = ProjectContext.DefaultProjectId);

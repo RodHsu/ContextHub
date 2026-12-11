@@ -29,6 +29,28 @@ public sealed partial class DashboardBrowserUiTests
         await page.GetByRole(AriaRole.Button, new() { Name = english ? "Search" : "查詢", Exact = true }).ClickAsync();
         await Expect(rows).ToHaveCountAsync(1);
         await Expect(rows.First).ToContainTextAsync("LOAD-MEMORY-500");
+        await RecordInventoryLoadAsync(page, "memories", width, english, 1, "search-last");
+    }
+
+    [Fact]
+    public async Task Inventory_500_memories_retries_the_same_page_on_wide_desktop()
+    {
+        await using var context = await _fixture.CreateContextAsync(new("memory-inventory-wide-retry", 1600, 900));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/memories?inventoryLoad=true&inventoryRetryFixture=true", english: true, member: true);
+        var rows = page.Locator(".memories-table tbody tr");
+        await Expect(rows.First).ToContainTextAsync("LOAD-MEMORY-001");
+        var next = page.GetByRole(AriaRole.Button, new() { Name = "Next memories page" });
+        await next.PressAsync("Enter");
+        await Expect(page.GetByText("Could not load memories", new() { Exact = true })).ToBeVisibleAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Retry", Exact = true }).PressAsync("Enter");
+        await Expect(rows.First).ToContainTextAsync("LOAD-MEMORY-026");
+        var pager = page.GetByRole(AriaRole.Navigation, new() { Name = "Memory pagination" });
+        var inside = await pager.EvaluateAsync<bool>("pager => pager.getBoundingClientRect().bottom <= pager.parentElement.getBoundingClientRect().bottom + 1");
+        inside.Should().BeTrue();
+        await RecordInventoryLoadAsync(page, "memories", 1600, true, 25, "retry-page-2");
+        await page.Locator("#memory-project-query").FillAsync("different-project");
+        await Expect(next).ToBeDisabledAsync();
     }
 
     [Theory]
@@ -68,6 +90,7 @@ public sealed partial class DashboardBrowserUiTests
         await ReadInventoryPagesAsync(rows, next, "LOAD-JOB", 25);
         await rows.Last.GetByRole(AriaRole.Button).PressAsync("Enter");
         await Expect(page.Locator(".job-detail-id")).ToHaveTextAsync("78710000-0000-0000-0000-000000000500");
+        await Expect(page.Locator(".detail-panel .code-block").Filter(new() { HasText = "LOAD-JOB-500" })).ToBeVisibleAsync();
         await RecordInventoryLoadAsync(page, "jobs", width, english, 25, "read-last-page");
     }
 
@@ -94,6 +117,7 @@ public sealed partial class DashboardBrowserUiTests
         await page.GetByLabel(english ? "Keyword" : "關鍵字").FillAsync("LOAD-STORAGE-500");
         await page.GetByRole(AriaRole.Button, new() { Name = english ? "Search" : "查詢", Exact = true }).ClickAsync();
         await Expect(rows).ToHaveCountAsync(1);
+        await RecordInventoryLoadAsync(page, "storage", width, english, 1, "search-last");
     }
 
     private async Task OpenInventoryLoadAsync(IPage page, string path, bool english, bool member = false)
@@ -106,25 +130,34 @@ public sealed partial class DashboardBrowserUiTests
             await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "en");
         }
         await page.GotoAsync(new Uri(_fixture.BaseUri, path).ToString());
-        await Expect(page.Locator(".dashboard-shell")).ToHaveAttributeAsync("data-dashboard-interactive", "true");
+        await Expect(page.Locator(".dashboard-shell")).ToHaveAttributeAsync("data-dashboard-interactive", "true", new() { Timeout = 20_000 });
         await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", english ? "en" : "zh-Hant");
     }
 
     private static async Task ReadInventoryPagesAsync(ILocator rows, ILocator next, string prefix, int pageSize)
     {
+        var identifiers = new HashSet<string>(StringComparer.Ordinal);
+        var marker = new Regex($@"\b{Regex.Escape(prefix)}-\d{{3}}\b", RegexOptions.CultureInvariant);
         for (var first = 1; first <= 500; first += pageSize)
         {
             await Expect(rows.First).ToContainTextAsync($"{prefix}-{first:000}");
             await Expect(rows.Last).ToContainTextAsync($"{prefix}-{first + pageSize - 1:000}");
             await Expect(rows).ToHaveCountAsync(pageSize);
+            foreach (var row in await rows.AllTextContentsAsync())
+            {
+                var id = marker.Match(row);
+                id.Success.Should().BeTrue();
+                identifiers.Add(id.Value).Should().BeTrue("each record should appear only once across pages");
+            }
             if (first + pageSize <= 500) await next.PressAsync("Enter");
         }
+        identifiers.Should().HaveCount(500);
         await Expect(next).ToBeDisabledAsync();
     }
 
     private async Task RecordInventoryLoadAsync(IPage page, string route, int width, bool english, int visibleRows, string action)
     {
-        var name = $"{route}-inventory-500-{width}-{(english ? "en" : "zh-Hant")}";
+        var name = $"{route}-inventory-500-{width}-{(english ? "en" : "zh-Hant")}-{action}";
         Directory.CreateDirectory(_fixture.ArtifactDirectory);
         var dimensions = await page.EvaluateAsync<int[]>("""
             () => {

@@ -23,7 +23,7 @@ public sealed partial class DashboardBrowserUiTests
         var replacement = page.GetByRole(AriaRole.Row).Filter(new() { HasText = "2.0.0" });
         var panel = page.Locator("#skill-version-change-panel");
         var reason = panel.Locator("textarea[name=Reason]");
-        await Expect(original).ToContainTextAsync("Published");
+        await Expect(original).ToContainTextAsync("已發布");
         await Expect(original.GetByRole(AriaRole.Cell).First).ToContainTextAsync("預設版本");
         await Expect(replacement.GetByRole(AriaRole.Cell).First).Not.ToContainTextAsync("預設版本");
 
@@ -31,10 +31,10 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(panel).ToContainTextAsync("1.0.0");
         await Expect(reason).ToHaveAttributeAsync("maxlength", "500");
         await reason.FillAsync("Synthetic revoked-version enquiry to abandon");
-        await Expect(original).ToContainTextAsync("Published");
+        await Expect(original).ToContainTextAsync("已發布");
         await panel.GetByRole(AriaRole.Button, new() { Name = "取消", Exact = true }).ClickAsync();
         await Expect(panel).ToHaveCountAsync(0);
-        await Expect(original).ToContainTextAsync("Published");
+        await Expect(original).ToContainTextAsync("已發布");
         await Expect(original.GetByRole(AriaRole.Cell).First).ToContainTextAsync("預設版本");
 
         var deprecate = original.GetByRole(AriaRole.Button, new() { Name = "標示為淘汰", Exact = true });
@@ -63,12 +63,12 @@ public sealed partial class DashboardBrowserUiTests
         await deprecate.ClickAsync();
         await Expect(panel).ToContainTextAsync("1.0.0");
         await Expect(reason).ToHaveValueAsync(string.Empty);
-        await Expect(original).ToContainTextAsync("Published");
+        await Expect(original).ToContainTextAsync("已發布");
         await reason.FillAsync("Synthetic deprecation evidence");
         await panel.GetByRole(AriaRole.Button, new() { Name = "確認標記為過時", Exact = true }).ClickAsync();
         await Expect(status).ToContainTextAsync("已確認版本 1.0.0 已標記為過時。");
-        await Expect(original).ToContainTextAsync("Deprecated");
-        await Expect(replacement).ToContainTextAsync("Published");
+        await Expect(original).ToContainTextAsync("已淘汰");
+        await Expect(replacement).ToContainTextAsync("已發布");
         await Expect(replacement.GetByRole(AriaRole.Cell).First).ToContainTextAsync("預設版本");
     }
 
@@ -90,13 +90,13 @@ public sealed partial class DashboardBrowserUiTests
         var reason = panel.GetByLabel("變更理由（不要輸入秘密）");
         var status = panel.GetByRole(AriaRole.Status);
         var observedDefault = panel.Locator("[data-skill-observed-default]");
-        await Expect(original).ToContainTextAsync("Published");
+        await Expect(original).ToContainTextAsync("已發布");
         await Expect(archiveButton).ToHaveCountAsync(0);
 
         await original.GetByRole(AriaRole.Button, new() { Name = "標示為淘汰", Exact = true }).ClickAsync();
         await reason.FillAsync("Synthetic archive preparation");
         await panel.GetByRole(AriaRole.Button, new() { Name = "確認標記為過時", Exact = true }).ClickAsync();
-        await Expect(original).ToContainTextAsync("Deprecated");
+        await Expect(original).ToContainTextAsync("已淘汰");
         await Expect(original.GetByRole(AriaRole.Cell).First).ToContainTextAsync("預設版本");
         await panel.GetByRole(AriaRole.Button, new() { Name = "完成", Exact = true }).ClickAsync();
 
@@ -105,14 +105,14 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(panel).ToContainTextAsync("清除預設");
         await Expect(reason).ToHaveValueAsync(string.Empty);
         await Expect(reason).ToHaveAttributeAsync("required", string.Empty);
-        await Expect(original).ToContainTextAsync("Deprecated");
+        await Expect(original).ToContainTextAsync("已淘汰");
         await reason.FillAsync("Synthetic archive evidence");
         await panel.GetByRole(AriaRole.Button, new() { Name = "確認歸檔", Exact = true }).ClickAsync();
 
         var prefix = fixture == "alpha" ? "正式讀回顯示" : "已確認";
         await Expect(status).ToContainTextAsync($"{prefix}版本 {version} 已歸檔。");
         await Expect(observedDefault).ToHaveTextAsync(expectedDefault);
-        await Expect(original).ToContainTextAsync("Archived");
+        await Expect(original).ToContainTextAsync("已歸檔");
         await Expect(original.GetByRole(AriaRole.Cell).First).Not.ToContainTextAsync("預設版本");
         await Expect(archiveButton).ToHaveCountAsync(0);
     }
@@ -127,7 +127,7 @@ public sealed partial class DashboardBrowserUiTests
         await page.GetByRole(AriaRole.Button, new() { Name = "Lifecycle fixture beta", Exact = true }).ClickAsync();
 
         var panel = page.Locator("#skill-version-change-panel");
-        foreach (var (version, initialStatus) in new[] { ("4.0.0", "Draft"), ("2.0.0", "Revoked") })
+        foreach (var (version, initialStatus) in new[] { ("4.0.0", "草稿"), ("2.0.0", "已撤銷") })
         {
             var row = page.GetByRole(AriaRole.Row).Filter(new() { HasText = version });
             await Expect(row).ToContainTextAsync(initialStatus);
@@ -136,7 +136,7 @@ public sealed partial class DashboardBrowserUiTests
             await panel.GetByRole(AriaRole.Button, new() { Name = "確認歸檔", Exact = true }).ClickAsync();
             await Expect(panel.GetByRole(AriaRole.Status)).ToHaveTextAsync($"已確認版本 {version} 已歸檔。");
             await Expect(panel.Locator("[data-skill-observed-default]")).ToHaveTextAsync("3.0.0");
-            await Expect(row).ToContainTextAsync("Archived");
+            await Expect(row).ToContainTextAsync("已歸檔");
             await panel.GetByRole(AriaRole.Button, new() { Name = "完成", Exact = true }).ClickAsync();
         }
     }

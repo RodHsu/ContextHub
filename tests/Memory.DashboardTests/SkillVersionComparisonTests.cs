@@ -366,7 +366,7 @@ public sealed class SkillVersionComparisonTests
         var firstDay = new DateOnly(2026, 1, 1);
         var days = Enumerable.Range(0, 90).Select(firstDay.AddDays).ToArray();
         var trend = days.Select(day => new SkillTelemetryTrendPointResult(day, 0, 0, 0, 0, 0, 0)).ToArray();
-        var dates = days.Select(day => day.ToString()).ToArray();
+        var dates = days.Select(day => day.ToString("yyyy/MM/dd", System.Globalization.CultureInfo.InvariantCulture)).ToArray();
         var dateCells = dates.ToHashSet(StringComparer.Ordinal);
         var requestedWindows = new List<int>();
         var skill = Skill("Telemetry skill", "1.0.0");

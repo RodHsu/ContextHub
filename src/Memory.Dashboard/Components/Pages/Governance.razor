@@ -36,7 +36,7 @@
             <div class="metric-grid">
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
-                        <span class="metric-label-inline">@T("治理項目總數：", "Total findings")</span>
+                        <span class="metric-label-inline">@T("本頁治理項目", "Findings on this page")</span>
                         <span class="metric-value-inline">@DashboardFormatting.Integer(_findings.Count)</span>
                         <span class="metric-meta-inline">@T("筆項目", "findings")</span>
                     </div>
@@ -86,7 +86,7 @@
                         }
                         else
                         {
-                            <div class="panel-scroll-body">
+                            <div @key="_offset" class="panel-scroll-body">
                                 <div class="stack-list">
                                     @foreach (var finding in _findings)
                                     {
@@ -108,6 +108,8 @@
                                 </div>
                             </div>
                         }
+                        <OffsetListPager Label="@T("清單分頁", "List pagination")" PageSize="PageSize" Offset="_offset"
+                                         HasMore="_hasMore" Busy="_loading" OffsetChanged="LoadPageAsync" />
                     </section>
 
                     <section class="panel detail-panel panel-scroll" aria-labelledby="governance-finding-detail-title">
@@ -173,6 +175,9 @@
         new(T("安全管理", "Security administration"), "/security", T("角色、授權與稽核", "Roles, grants, and audit")),
         new(T("Secrets 與 MFA", "Secrets and MFA"), "/secrets", T("憑證安全與稽核紀錄", "Credential assurance and audit evidence"))
     ];
+    private const int PageSize = 100;
+    private int _offset;
+    private bool _hasMore;
     private IReadOnlyList<GovernanceFindingResult> _findings = [];
     private GovernanceFindingResult? _selectedFinding;
     private string _projectId = ProjectContext.DefaultProjectId;
@@ -194,14 +199,16 @@
         await LoadAsync();
     }
 
-    private async Task LoadAsync()
+    private Task LoadAsync() => LoadPageAsync(_offset);
+
+    private async Task LoadPageAsync(int offset)
     {
         if (_loading) return;
 
         _loading = true;
         try
         {
-            await ReadFindingsAsync();
+            await ReadFindingsAsync(offset);
         }
         finally
         {
@@ -209,14 +216,18 @@
         }
     }
 
-    private async Task ReadFindingsAsync()
+    private async Task ReadFindingsAsync(int? requestedOffset = null, Guid? confirmedSelectionId = null)
     {
         try
         {
-            _findings = await ApiClient.GetGovernanceFindingsAsync(
-                new GovernanceFindingListRequest(_projectId),
+            var offset = requestedOffset ?? _offset;
+            var items = await ApiClient.GetGovernanceFindingsAsync(
+                new GovernanceFindingListRequest(_projectId, Limit: PageSize + 1) { Offset = offset },
                 CancellationToken.None);
-            _selectedFinding = ResolveSelectedFinding();
+            _findings = items.Take(PageSize).ToArray();
+            _offset = offset;
+            _hasMore = items.Count > PageSize;
+            _selectedFinding = ResolveSelectedFinding(confirmedSelectionId);
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _loadError = null;
         }
@@ -273,7 +284,7 @@
             _findings = _findings.Select(item => item.Id == id ? result : item).ToArray();
             if (_selectedFinding?.Id == id) _selectedFinding = result;
             ShowMessage(accept ? T("治理項目已接受。", "Finding accepted.") : T("治理項目已忽略。", "Finding dismissed."));
-            await ReadFindingsAsync();
+            await ReadFindingsAsync(confirmedSelectionId: id);
         }
         catch (Exception ex)
         {
@@ -287,14 +298,14 @@
 
     private static bool CanDecide(GovernanceFindingStatus status) => status == GovernanceFindingStatus.Open;
 
-    private GovernanceFindingResult? ResolveSelectedFinding()
+    private GovernanceFindingResult? ResolveSelectedFinding(Guid? confirmedSelectionId)
     {
         if (_selectedFinding is not null)
         {
             var current = _findings.FirstOrDefault(item => item.Id == _selectedFinding.Id);
-            if (current is not null)
+            if (current is not null || _selectedFinding.Id == confirmedSelectionId)
             {
-                return current;
+                return current ?? _selectedFinding;
             }
         }
 

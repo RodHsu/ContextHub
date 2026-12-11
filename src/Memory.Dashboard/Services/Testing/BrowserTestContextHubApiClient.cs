@@ -20,6 +20,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private int _personalMfaStatusReads;
     private int _memoryQueryFailureFixtureReads;
     private int _memoryDetailFailureFixtureReads;
+    private int _memoryInventoryPageFailureReads;
     private int _performanceFailureFixtureReads;
     private DashboardExportAccount? _personalTotpFixtureAccount;
     private Guid? _personalTotpFixtureFactorId;
@@ -877,6 +878,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken)
     {
         CheckInventoryPermission(projectId);
+        if (IsDomainLoad("secrets")) return Task.FromResult(ReadSecretLoad(projectId));
         IReadOnlyList<SecretSummary> inventory = Profile == DashboardBrowserTestProfile.Empty
             ? []
             : [
@@ -1072,6 +1074,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("inventoryRetryFixture") && request.Page == 2 &&
+            Interlocked.Increment(ref _memoryInventoryPageFailureReads) == 1)
+            return Task.FromException<PagedResult<MemoryListItemResult>>(
+                new HttpRequestException("Synthetic inventory page failure", null, HttpStatusCode.ServiceUnavailable));
+
         if (IsFixtureEnabled("memoryReadRecoveryFixture") && request.Query == "synthetic search" &&
             Interlocked.Increment(ref _memoryQueryFailureFixtureReads) == 1)
             return Task.FromException<PagedResult<MemoryListItemResult>>(
@@ -1130,7 +1137,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>([]);
 
     public Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<ChatGptProposalResult>>([
+        => Task.FromResult<IReadOnlyList<ChatGptProposalResult>>(IsDomainLoad("proposals") ? ReadProposalLoad(request) : [
             new ChatGptProposalResult(
                 Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
                 "memory_upsert",
@@ -1168,7 +1175,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             DateTimeOffset.UtcNow));
 
     public Task<ChatGptProposalResult> RejectChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken)
-        => Task.FromResult(new ChatGptProposalResult(
+        => Task.FromResult(RecordDomainDismissal("proposals", id, new ChatGptProposalResult(
             id,
             "memory_upsert",
             ChatGptProposalStatus.Rejected,
@@ -1183,7 +1190,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             null,
             note,
             DateTimeOffset.UtcNow.AddMinutes(-12),
-            DateTimeOffset.UtcNow));
+            DateTimeOffset.UtcNow)));
 
     public Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => GetMemoryGraphAsync(request, cancellationToken);
@@ -1432,7 +1439,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken)
     {
-        var items = BuildPreferences();
+        var items = IsDomainLoad("preferences") ? PreferenceDomainLoad : BuildPreferences();
         if (kind.HasValue)
         {
             items = items.Where(item => item.Kind == kind.Value).ToArray();
@@ -1563,7 +1570,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => GetProjectInformationAsync(projectId, cancellationToken);
 
     public Task<ProjectInformationResult?> GetProjectInformationAsync(string projectId, CancellationToken cancellationToken)
-        => Task.FromResult(_projectInformation is not null && string.Equals(_projectInformation.ProjectId, projectId, StringComparison.OrdinalIgnoreCase)
+        => Task.FromResult(IsProjectDomainLoad() ? ProjectDomainLoad.Select(item => item.Information)
+            .FirstOrDefault(item => ProjectContext.Matches(item.ProjectId, projectId)) :
+            _projectInformation is not null && string.Equals(_projectInformation.ProjectId, projectId, StringComparison.OrdinalIgnoreCase)
             ? _projectInformation
             : null);
 
@@ -1573,6 +1582,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(bool includeInactive, CancellationToken cancellationToken)
     {
+        if (IsProjectDomainLoad()) return Task.FromResult(ProjectDomainLoad);
         IReadOnlyList<ProjectInformationListItem> projects =
         [
             new(new ProjectInformationResult(Guid.Parse("cccccccc-0000-0000-0000-000000000001"), "dashboard-test", "Dashboard test", "Dashboard UI test project information.", DateTimeOffset.UtcNow), 3),
@@ -1628,10 +1638,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<ProjectHierarchyResult> GetProjectChildrenAsync(string parentProjectId, CancellationToken cancellationToken)
     {
-        IReadOnlyList<string> children = parentProjectId switch
+        IReadOnlyList<string> children = (IsProjectDomainLoad(), parentProjectId) switch
         {
-            "dashboard-test" => ["dashboard-test-secondary"],
-            "Vital_AirMeet" => ["Vital_AirMeet_BackEnd", "Vital_AirMeet_Document"],
+            (true, "project-load-001") => ["project-load-002", "project-load-499"],
+            (true, "project-load-499") => ["project-load-500"],
+            (_, "dashboard-test") => ["dashboard-test-secondary"],
+            (_, "Vital_AirMeet") => ["Vital_AirMeet_BackEnd", "Vital_AirMeet_Document"],
             _ => []
         };
         return Task.FromResult(new ProjectHierarchyResult(parentProjectId, children, DateTimeOffset.UtcNow));
@@ -1646,6 +1658,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<DiscussionThreadResult>> GetDiscussionThreadsAsync(DiscussionThreadListRequest request, CancellationToken cancellationToken)
     {
+        if (IsDomainLoad("discussions"))
+            return Task.FromResult<IReadOnlyList<DiscussionThreadResult>>(DiscussionDomainLoad
+                .Where(row => (request.ProjectId is null || row.ParticipantProjectIds.Contains(request.ProjectId, ProjectContext.IdentityComparer)) &&
+                    (request.HostProjectId is null || ProjectContext.Matches(row.HostProjectId, request.HostProjectId)) &&
+                    (request.Status is null || row.Status == request.Status))
+                .Skip(request.Offset).Take(request.Limit).ToArray());
         return Task.FromResult<IReadOnlyList<DiscussionThreadResult>>(
             Enumerable.Range(1, 18)
                 .Select(index => new DiscussionThreadResult(
@@ -1662,6 +1680,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<DiscussionThreadDetailResult?> GetDiscussionThreadAsync(Guid threadId, string readerProjectId, CancellationToken cancellationToken)
     {
+        if (IsDomainLoad("discussions"))
+        {
+            var thread = DiscussionDomainLoad.SingleOrDefault(item => item.Id == threadId &&
+                item.ParticipantProjectIds.Contains(readerProjectId, ProjectContext.IdentityComparer));
+            return Task.FromResult<DiscussionThreadDetailResult?>(thread is null ? null : new(
+                thread.Id, thread.HostProjectId, thread.Title, thread.Status, thread.ParticipantProjectIds,
+                [new(thread.Id, thread.HostProjectId, $"DETAIL {thread.Title}", thread.CreatedAt)], thread.CreatedAt, thread.UpdatedAt, readerProjectId));
+        }
         var reader = string.IsNullOrWhiteSpace(readerProjectId) ? "Vital_AirMeet" : readerProjectId;
         var isAllReadThread = threadId == Guid.Parse("77000000-0000-0000-0000-000000000004");
         var isManyUnreadThread = threadId == Guid.Parse("77000000-0000-0000-0000-000000000005");
@@ -1777,7 +1803,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new ProjectWorkItemResult(request.Id, "dashboard-test", request.Title ?? "更新後代辦", request.Description ?? string.Empty, request.Tags ?? [], [], request.Status ?? ProjectWorkItemStatus.InProgress, request.Priority ?? 0, request.DueAt, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, request.Status == ProjectWorkItemStatus.Completed ? DateTimeOffset.UtcNow : null));
 
     public Task<MemoryDataRetentionRunResult> RunMemoryDataRetentionAsync(MemoryDataRetentionRunRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(BuildRetentionResult(request.Mode));
+        => Task.FromResult(BuildRetentionResult(request.Mode, request.PreviewLimit));
 
     public Task<IReadOnlyList<SourceConnectionResult>> GetSourcesAsync(SourceListRequest request, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<SourceConnectionResult>>(
@@ -1804,10 +1830,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             0,
             []);
 
-    private static MemoryDataRetentionRunResult BuildRetentionResult(MemoryDataRetentionRunMode mode)
+    private MemoryDataRetentionRunResult BuildRetentionResult(MemoryDataRetentionRunMode mode, int? previewLimit = null)
     {
         var now = DateTimeOffset.UtcNow;
-        var thresholds = new MemoryDataRetentionPolicyThresholds(365, 180, 0, 0, 0.55m, 0.70m, 50, 90, 20, 5000);
+        var thresholds = new MemoryDataRetentionPolicyThresholds(365, 180, 0, 0, 0.55m, 0.70m, previewLimit ?? 50, 90, 20, 5000);
         var autoDeleteCandidates = new[]
         {
             new MemoryDataRetentionCandidateResult(
@@ -1842,12 +1868,23 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 ["archivedRetentionExpired"],
                 ["highImportance", "highConfidence", "recentHits", "linkedMemory", "protectedType"])
         };
+        var reviewCandidateCount = reviewCandidates.Length;
+        if (IsDomainLoad("retention"))
+        {
+            var example = reviewCandidates[0];
+            reviewCandidateCount = InventoryLoadCount;
+            reviewCandidates = DomainRows(index => example with
+            {
+                MemoryId = InventoryLoadId("789e0000", index),
+                Title = DomainLoadName("RETENTION", index)
+            }).Take(thresholds.PreviewLimit).ToArray();
+        }
         var deletedItems = mode == MemoryDataRetentionRunMode.ApplyAutoDelete ? autoDeleteCandidates.Length : 0;
         var resultJson = System.Text.Json.JsonSerializer.Serialize(new
         {
             mode,
             autoDeleteCandidateCount = autoDeleteCandidates.Length,
-            reviewCandidateCount = reviewCandidates.Length,
+            reviewCandidateCount,
             deletedItems,
             blockedReasons = new[] { "protectedType", "linkedMemory" },
             policyThresholds = thresholds
@@ -1866,7 +1903,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             mode,
             thresholds,
             autoDeleteCandidates.Length,
-            reviewCandidates.Length,
+            reviewCandidateCount,
             autoDeleteCandidates,
             reviewCandidates,
             ["archivedRetentionExpired", "lowImportance", "lowConfidence"],
@@ -1893,7 +1930,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<GovernanceFindingResult>> GetGovernanceFindingsAsync(GovernanceFindingListRequest request, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<GovernanceFindingResult>>(
-            Profile == DashboardBrowserTestProfile.Empty
+            IsDomainLoad("governance") ? ReadFindingLoad(request) : Profile == DashboardBrowserTestProfile.Empty
                 ? []
                 :
                 [
@@ -1910,11 +1947,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new GovernanceFindingResult(id, ProjectContext.DefaultProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Accepted, "接受 finding", "accepted", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
 
     public Task<GovernanceFindingResult> DismissGovernanceFindingAsync(Guid id, CancellationToken cancellationToken)
-        => Task.FromResult(new GovernanceFindingResult(id, ProjectContext.DefaultProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Dismissed, "忽略 finding", "dismissed", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
+        => Task.FromResult(RecordDomainDismissal("governance", id, new GovernanceFindingResult(id, ProjectContext.DefaultProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Dismissed, "忽略 finding", "dismissed", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow)));
 
     public Task<IReadOnlyList<EvaluationSuiteResult>> GetEvaluationSuitesAsync(string projectId, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>(
-            Profile == DashboardBrowserTestProfile.Empty
+            IsDomainLoad("evaluation") ? ReadSuiteLoad(projectId) : Profile == DashboardBrowserTestProfile.Empty
                 ? []
                 :
                 [
@@ -1932,7 +1969,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<SuggestedActionResult>> GetSuggestedActionsAsync(SuggestedActionListRequest request, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<SuggestedActionResult>>(
-            Profile == DashboardBrowserTestProfile.Empty
+            IsDomainLoad("inbox") ? ReadActionLoad(request) : Profile == DashboardBrowserTestProfile.Empty
                 ? []
                 :
                 [
@@ -1943,7 +1980,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new SuggestedActionMutationResult(new SuggestedActionResult(id, ProjectContext.DefaultProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Executed, "重新索引專案", "已執行。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow), Guid.NewGuid()));
 
     public Task<SuggestedActionResult> DismissSuggestedActionAsync(Guid id, CancellationToken cancellationToken)
-        => Task.FromResult(new SuggestedActionResult(id, ProjectContext.DefaultProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Dismissed, "重新索引專案", "已忽略。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, null));
+        => Task.FromResult(RecordDomainDismissal("inbox", id, new SuggestedActionResult(id, ProjectContext.DefaultProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Dismissed, "重新索引專案", "已忽略。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, null)));
 
     public Task<IReadOnlyList<TenantResult>> GetTenantsAsync(bool includeArchived, int limit, CancellationToken cancellationToken)
     {
@@ -1959,7 +1996,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<TenantUserResult>> GetTenantUsersAsync(Guid tenantId, bool includeArchived, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<TenantUserResult>>(
-            Profile == DashboardBrowserTestProfile.Empty
+            IsDomainLoad("security") ? ReadUserLoad(tenantId) : Profile == DashboardBrowserTestProfile.Empty
                 ? []
                 :
                 [
@@ -1981,7 +2018,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<ApiTokenResult>> GetApiTokensAsync(Guid tenantId, bool includeRevoked, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<ApiTokenResult>>(
-            Profile == DashboardBrowserTestProfile.Empty
+            IsDomainLoad("security") || IsDomainLoad("tokens") ? ReadTokenLoad(tenantId) : Profile == DashboardBrowserTestProfile.Empty
                 ? []
                 :
                 [
@@ -2008,7 +2045,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<SecurityAuditEventResult>> GetSecurityAuditEventsAsync(Guid? tenantId, int limit, CancellationToken cancellationToken)
     {
-        SecurityAuditEventResult[] events = Profile == DashboardBrowserTestProfile.Empty
+        var effectiveTenantId = tenantId ?? DemoTenant().Id;
+        SecurityAuditEventResult[] events = IsDomainLoad("security")
+            ? DomainRows(index => new SecurityAuditEventResult(
+                InventoryLoadId("789e0000", index), effectiveTenantId, DemoUser(effectiveTenantId).Id, null,
+                SecurityAuditEventType.ApiTokenAuthenticated, "Succeeded", "203.0.113.42",
+                DomainLoadName("AUDIT", index), "{}", DomainLoadDate.AddMinutes(-index))).ToArray()
+            : Profile == DashboardBrowserTestProfile.Empty
             ? []
             :
             [
@@ -2197,8 +2240,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             return Task.FromResult<IReadOnlyList<AgentConnectivityRecentObservationResult>>([]);
         }
 
-        var now = DateTimeOffset.UtcNow;
-        var rows = Enumerable.Range(0, Math.Min(limit, 10))
+        var load = IsDomainLoad("connectivity");
+        var now = DateTimeOffset.UtcNow.AddSeconds(load ? -1 : 0);
+        var count = load ? InventoryLoadCount : Math.Min(limit, 10);
+        var rows = Enumerable.Range(0, count)
             .Select(index => new AgentConnectivityRecentObservationResult(
                 Guid.Parse($"aaaaaaaa-1111-2222-3333-{index + 1:000000000000}"),
                 string.IsNullOrWhiteSpace(projectId) ? "ContextHub" : projectId,
@@ -2213,6 +2258,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 index == 4,
                 $"browser-test-{index + 1}",
                 now.AddSeconds(-index * 30)))
+            .Take(limit)
             .ToArray();
 
         return Task.FromResult<IReadOnlyList<AgentConnectivityRecentObservationResult>>(rows);
@@ -2488,7 +2534,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     private IReadOnlyList<MemoryDocument> BuildMemories()
     {
-        if (IsFixtureEnabled("inventoryLoad")) return BuildMemoryLoad();
+        if (IsFixtureEnabled("inventoryLoad") || IsDomainLoad("graph")) return BuildMemoryLoad();
         if (Profile == DashboardBrowserTestProfile.Empty)
         {
             return [];
@@ -2974,6 +3020,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, CancellationToken cancellationToken)
     {
+        if (IsDomainLoad("skills")) return Task.FromResult(ReadSkillLoad());
         if (UseSkillLifecycleFixture())
             return Task.FromResult<IReadOnlyList<SkillSummaryResult>>(_lifecycleFixtureSkills.Values.ToArray());
         if (UseSkillImportFixture())
@@ -3006,6 +3053,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<AgentExecutionDashboardResult> GetAgentExecutionDashboardAsync(string projectId, CancellationToken cancellationToken)
     {
+        if (IsDomainLoad("executions"))
+        {
+            var items = ReadExecutionLoad(projectId);
+            return Task.FromResult(new AgentExecutionDashboardResult(projectId,
+                new Dictionary<AgentExecutionStatus, int> { [AgentExecutionStatus.Completed] = items.Count },
+                0, 0, 0, items.Take(25).ToArray()));
+        }
         var useFixture = UseSkillsExecutionFixture(projectId);
         var counts = Enum.GetValues<AgentExecutionStatus>().ToDictionary(status => status, _ => 0);
         if (useFixture)
@@ -3019,7 +3073,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult<IReadOnlyList<AgentExecutionResult>>([]);
 
     public Task<AgentExecutionResult?> GetAgentExecutionAsync(Guid executionId, CancellationToken cancellationToken)
-        => Task.FromResult<AgentExecutionResult?>(UseSkillsExecutionFixture() && executionId == BrowserExecution.Id
+        => Task.FromResult<AgentExecutionResult?>(IsDomainLoad("executions")
+            ? ReadExecutionLoad(InventoryLoadProject).SingleOrDefault(item => item.Id == executionId)
+            : UseSkillsExecutionFixture() && executionId == BrowserExecution.Id
             ? BrowserExecution
             : null);
 

@@ -37,7 +37,11 @@ public sealed class DashboardRetentionAccountAcceptanceTests(ContainerTestEnviro
         var client = scope.ServiceProvider.GetRequiredService<DashboardApiClient>();
 
         var firstResult = await client.RunMemoryDataRetentionAsync(new(Mode: MemoryDataRetentionRunMode.PreviewDelete), firstAccount, ct);
-        var secondResult = await client.RunMemoryDataRetentionAsync(new(Mode: MemoryDataRetentionRunMode.Classify), secondAccount, ct);
+        var secondResult = await client.RunMemoryDataRetentionAsync(new(Mode: MemoryDataRetentionRunMode.PreviewDelete), secondAccount, ct);
+        firstResult.DeletedMemoryItems.Should().Be(1);
+        secondResult.DeletedMemoryItems.Should().Be(1);
+        firstResult.AffectedProjectIds.Should().ContainSingle().Which.Should().Be(first.Item.ProjectId);
+        secondResult.AffectedProjectIds.Should().ContainSingle().Which.Should().Be(second.Item.ProjectId);
         firstResult.AutoDeleteCandidates.Should().ContainSingle().Which.MemoryId.Should().Be(first.Item.Id);
         secondResult.AutoDeleteCandidates.Should().ContainSingle().Which.MemoryId.Should().Be(second.Item.Id);
 

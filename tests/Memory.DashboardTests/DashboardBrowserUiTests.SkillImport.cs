@@ -41,8 +41,8 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(panel.GetByRole(AriaRole.Status)).ToContainTextAsync("相同內容已存在於版本 2.0.0");
 
         var row = page.GetByRole(AriaRole.Row).Filter(new() { HasText = "2.0.0" });
-        await Expect(row).ToContainTextAsync("Draft");
-        await Expect(row).Not.ToContainTextAsync("Published");
+        await Expect(row).ToContainTextAsync("草稿");
+        await Expect(row).Not.ToContainTextAsync("已發布");
     }
 
     [Theory]
@@ -98,7 +98,7 @@ public sealed partial class DashboardBrowserUiTests
             await draft.ClickAsync();
         }
 
-        await Expect(page.GetByRole(AriaRole.Row).Filter(new() { HasText = "1.0.0" })).ToContainTextAsync("Draft");
+        await Expect(page.GetByRole(AriaRole.Row).Filter(new() { HasText = "1.0.0" })).ToContainTextAsync("草稿");
 
         async Task OpenPublicationReviewAsync()
         {

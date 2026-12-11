@@ -47,7 +47,7 @@
                 </div>
                 <div class="discussion-list-column-labels" aria-hidden="true"><span></span><span>@T("專案與參與者", "Projects and participants")</span><span>@T("討論內容", "Discussion")</span><span>@T("最後活動", "Last activity")</span></div>
                 <div class="discussion-list-scroll" data-scroll-viewport="true">
-                    @if (FilteredThreads.Count == 0) { <div class="empty-inline">@T("沒有符合篩選條件的討論。", "No discussions match these filters.")</div> }
+                    @if (FilteredThreads.Count == 0) { <div class="empty-inline">@(_hasMoreThreads ? T("已載入的討論中沒有符合項目。", "No matches in loaded discussions.") : T("沒有符合篩選條件的討論。", "No discussions match these filters."))</div> }
                     @foreach (var thread in PagedThreads)
                     {
                         var unreadCount = EffectiveUnreadCount(thread);
@@ -63,7 +63,12 @@
                 </div>
                 <footer class="discussion-pagination">
                     <span>@PageRangeLabel</span>
-                    <div><button class="ghost-button" @onclick="PreviousPageAsync" disabled="@(_currentPage <= 1 || _loading)">@T("上一頁", "Previous page")</button>@for (var page = 1; page <= PageCount; page++) { var pageNumber = page; <button class="page-number @(_currentPage == pageNumber ? "selected" : string.Empty)" @onclick="() => GoToPageAsync(pageNumber)" aria-label="@T($"第 {pageNumber} 頁", $"Page {pageNumber}")" aria-current="@(_currentPage == pageNumber ? "page" : null)">@pageNumber</button> }<button class="ghost-button" @onclick="NextPageAsync" disabled="@(_currentPage >= PageCount || _loading)">@T("下一頁", "Next page")</button></div>
+                    <div><button class="ghost-button" @onclick="PreviousPageAsync" disabled="@(_currentPage <= 1 || _loading)">@T("上一頁", "Previous page")</button>@foreach (var pageNumber in VisiblePages) { <button class="page-number @(_currentPage == pageNumber ? "selected" : string.Empty)" @onclick="() => GoToPageAsync(pageNumber)" aria-label="@T($"第 {pageNumber} 頁", $"Page {pageNumber}")" aria-current="@(_currentPage == pageNumber ? "page" : null)">@pageNumber</button> }<button class="ghost-button" @onclick="NextPageAsync" disabled="@(_currentPage >= PageCount || _loading)">@T("下一頁", "Next page")</button></div>
+                    @if (_hasMoreThreads)
+                    {
+                        <button type="button" class="ghost-button" disabled="@(_loading || renderedScope is null)"
+                                @onclick="() => LoadMoreAsync(renderedScope)">@T("載入更多討論", "Load more discussions")</button>
+                    }
                 </footer>
             </aside>
             <section class="discussion-thread-panel" aria-label="@T("討論串", "Discussion thread")">
@@ -106,6 +111,7 @@
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
     private const int PageSize = 15;
+    private const int ThreadBatchSize = 100;
     private IReadOnlyList<ProjectInformationListItem> _projects = [];
     private IReadOnlyList<DiscussionThreadResult> _threads = [];
     private DiscussionThreadDetailResult? _selected;
@@ -116,6 +122,8 @@
     private bool _loading, _creating, _includeArchived;
     private bool _advancingReadCursor;
     private int _currentPage = 1;
+    private int _threadOffset;
+    private bool _hasMoreThreads;
     private readonly Dictionary<Guid, DateTimeOffset> _uiReadAt = new();
     private readonly HashSet<Guid> _selectedUnreadMessageIds = [];
     private Guid? _pendingMessageScrollThreadId;
@@ -137,6 +145,8 @@
     private IReadOnlyList<string> ParticipantProjects => _threads.SelectMany(thread => thread.ParticipantProjectIds).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(project => project).ToArray();
     private IReadOnlyList<string> Statuses => _threads.Select(thread => thread.Status).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(status => status).ToArray();
     private int PageCount => Math.Max(1, (int)Math.Ceiling(FilteredThreads.Count / (double)PageSize));
+    private IEnumerable<int> VisiblePages => new[] { 1, _currentPage - 1, _currentPage, _currentPage + 1, PageCount }
+        .Where(page => page >= 1 && page <= PageCount).Distinct().Order();
     private string PageRangeLabel
     {
         get
@@ -146,7 +156,9 @@
 
             var start = ((_currentPage - 1) * PageSize) + 1;
             var end = Math.Min(_currentPage * PageSize, count);
-            return T($"顯示 {start}–{end}，共 {count} 筆", $"Showing {start}–{end} of {count} discussions");
+            return _hasMoreThreads
+                ? T($"顯示 {start}–{end}，本次已載入 {count} 筆相符討論", $"Showing {start}–{end} of {count} loaded matches")
+                : T($"顯示 {start}–{end}，共 {count} 筆", $"Showing {start}–{end} of {count} discussions");
         }
     }
 
@@ -213,10 +225,9 @@
         var generation = ++_listGeneration;
         _loading = true;
         _error = null;
-        _currentPage = 1;
         try
         {
-            var request = new DiscussionThreadListRequest(ProjectId: ReaderProjectIdOrNull, Limit: 100, IncludeArchived: _includeArchived);
+            var request = new DiscussionThreadListRequest(ProjectId: ReaderProjectIdOrNull, Limit: ThreadBatchSize, IncludeArchived: _includeArchived);
             var threads = await ReadThreadsAsync(active, request);
             if (!IsCurrentList(active, generation) || !await CanPublishAsync(active) || !IsCurrentList(active, generation)) return;
             if (string.IsNullOrWhiteSpace(_readerProjectId))
@@ -229,7 +240,34 @@
                 }
             }
             _threads = threads;
+            _currentPage = 1;
+            _threadOffset = threads.Count;
+            _hasMoreThreads = threads.Count == ThreadBatchSize;
             await EnsureSelectionAsync(active, refreshSelectedDetail: true);
+        }
+        finally
+        {
+            if (IsCurrentList(active, generation)) _loading = false;
+        }
+    });
+
+    private Task LoadMoreAsync(DiscussionScope? scope) => InScopeAsync(scope, async active =>
+    {
+        if (_loading || !_hasMoreThreads || _threadOffset > int.MaxValue - ThreadBatchSize ||
+            (active.Identity.Account is not null && !IsKnownProject(_readerProjectId))) return;
+        var generation = ++_listGeneration;
+        _loading = true;
+        _error = null;
+        try
+        {
+            var request = new DiscussionThreadListRequest(ProjectId: ReaderProjectIdOrNull, Limit: ThreadBatchSize,
+                IncludeArchived: _includeArchived, Offset: _threadOffset);
+            var threads = await ReadThreadsAsync(active, request);
+            if (!IsCurrentList(active, generation) || !await CanPublishAsync(active) || !IsCurrentList(active, generation)) return;
+            _threads = _threads.Concat(threads).DistinctBy(thread => thread.Id).ToArray();
+            _threadOffset += threads.Count;
+            _hasMoreThreads = threads.Count == ThreadBatchSize;
+            await EnsureSelectionAsync(active);
         }
         finally
         {
@@ -252,6 +290,8 @@
         var next = ReplaceScope(scope.Identity);
         _readerProjectId = selectedProject;
         _threads = [];
+        _threadOffset = 0;
+        _hasMoreThreads = false;
         _uiReadAt.Clear();
         ResetSelection();
         return LoadAsync(next);
@@ -459,6 +499,8 @@
     {
         _projects = [];
         _threads = [];
+        _threadOffset = 0;
+        _hasMoreThreads = false;
         _readerProjectId = _newHostProjectId = _newSenderProjectId = _newTitle = _newParticipants = _newMessage = string.Empty;
         _search = _hostProjectFilter = _participantProjectFilter = _statusFilter = string.Empty;
         _creating = _includeArchived = false;

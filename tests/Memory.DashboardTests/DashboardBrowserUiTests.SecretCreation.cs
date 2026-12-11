@@ -45,7 +45,7 @@ public sealed partial class DashboardBrowserUiTests
 
         var row = inventory.GetByRole(AriaRole.Row).Filter(new() { HasText = destinationName });
         await Expect(row).ToHaveCountAsync(1);
-        await Expect(row.GetByRole(AriaRole.Cell).Nth(1)).ToHaveTextAsync("ApiToken");
+        await Expect(row.GetByRole(AriaRole.Cell).Nth(1)).ToHaveTextAsync("API 權杖");
         await Expect(row.GetByRole(AriaRole.Cell).Nth(3)).ToHaveTextAsync("-");
         await Expect(password).ToHaveCountAsync(0);
         await Expect(inventory.GetByText(cancelledName, new() { Exact = true })).ToHaveCountAsync(0);

@@ -26,6 +26,10 @@
     overscroll-behavior-y: auto;
 }
 
+.memories-list-panel {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
 .memories-detail-panel .memory-detail-shell {
     min-height: 0;
     max-height: min(48rem, calc(100dvh - 12rem));

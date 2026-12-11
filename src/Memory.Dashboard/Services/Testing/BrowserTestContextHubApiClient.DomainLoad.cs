@@ -1,0 +1,137 @@
+using Memory.Application;
+using Memory.Domain;
+using Microsoft.AspNetCore.WebUtilities;
+
+namespace Memory.Dashboard.Services.Testing;
+
+internal sealed partial class BrowserTestContextHubApiClient
+{
+    private static readonly DateTimeOffset DomainLoadDate = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private static string DomainLoadName(string kind, int index) => $"LOAD-{kind}-{index:000} {InventoryLongValue}";
+
+    private bool IsDomainLoad(string domain) => IsFixtureEnabled("domainLoad", domain);
+
+    private bool IsProjectDomainLoad() => IsDomainLoad("projects") ||
+        (_environment.IsEnvironment("Testing") && QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+            .TryGetValue("projectId", out var value) && ProjectDomainLoad.Any(item =>
+                ProjectContext.Matches(item.Information.ProjectId, value.ToString())));
+
+    private static IEnumerable<T> DomainRows<T>(Func<int, T> build) => Enumerable.Range(1, InventoryLoadCount).Select(build);
+
+    private static ProjectInformationResult ProjectLoadItem(int index)
+        => new(InventoryLoadId("78910000", index), $"project-load-{index:000}",
+            DomainLoadName("PROJECT", index), $"LOAD-PROJECT-DETAIL-{index:000} {InventoryLongValue}", DomainLoadDate);
+
+    private static IReadOnlyList<ProjectInformationListItem> ProjectDomainLoad { get; } = DomainRows(index =>
+        new ProjectInformationListItem(ProjectLoadItem(index), index)).ToArray();
+
+    private static IReadOnlyList<DiscussionThreadResult> DiscussionDomainLoad { get; } = DomainRows(index => new DiscussionThreadResult(
+        InventoryLoadId("78920000", index), "dashboard-test", DomainLoadName("DISCUSSION", index),
+        index % 2 == 0 ? "Open" : "Closed", ["dashboard-test", "Vital_AirMeet", "Vital_AirMeet_BackEnd"], 0,
+        DomainLoadDate.AddMinutes(-index), DomainLoadDate.AddMinutes(-index))).ToArray();
+
+    public Task<IReadOnlyList<DiscussionThreadResult>> GetDiscussionThreadsAsync(DiscussionThreadListRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => IsDomainLoad("discussions") ? GetDiscussionThreadsAsync(request, cancellationToken) : throw new NotSupportedException();
+
+    public Task<DiscussionThreadDetailResult?> GetDiscussionThreadAsync(Guid threadId, string readerProjectId,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => IsDomainLoad("discussions") ? GetDiscussionThreadAsync(threadId, readerProjectId, cancellationToken) : throw new NotSupportedException();
+
+    private static IReadOnlyList<SecretSummary> ReadSecretLoad(string projectId) => DomainRows(index => new SecretSummary(
+        InventoryLoadId("78930000", index), projectId, DomainLoadName("SECRET", index),
+        SecretKind.ApiToken, SecretState.Active, 1, 1, DomainLoadDate.AddMinutes(-index))).ToArray();
+
+    private static IReadOnlyList<TenantUserResult> ReadUserLoad(Guid tenantId) => DomainRows(index => DemoUser(tenantId) with
+    {
+        Id = InventoryLoadId("78940000", index),
+        Username = $"user-load-{index:000}",
+        DisplayName = DomainLoadName("USER", index)
+    }).ToArray();
+
+    private static IReadOnlyList<ApiTokenResult> ReadTokenLoad(Guid tenantId) => DomainRows(index => new ApiTokenResult(
+        InventoryLoadId("78950000", index), tenantId, DemoUser(tenantId).Id, DomainLoadName("TOKEN", index),
+        InventoryLongValue, $"test-{index:000}", "FA00", ["memory:read"], [InventoryLoadProject], null, null, null,
+        string.Empty, string.Empty, DomainLoadDate.AddMinutes(-index), DomainLoadDate.AddMinutes(-index))).ToArray();
+
+    private Guid? _dismissedDomainLoadId;
+
+    private T RecordDomainDismissal<T>(string domain, Guid id, T result)
+    {
+        if (IsDomainLoad(domain)) _dismissedDomainLoadId = id;
+        return result;
+    }
+
+    private IReadOnlyList<GovernanceFindingResult> ReadFindingLoad(GovernanceFindingListRequest request)
+        => DomainRows(index => new GovernanceFindingResult(
+            InventoryLoadId("78960000", index), request.ProjectId, null, null, null, GovernanceFindingType.ReindexRequired,
+            index % 2 == 0 ? GovernanceFindingStatus.Open : GovernanceFindingStatus.Dismissed,
+            DomainLoadName("FINDING", index), InventoryLongValue, "{}", "test", DomainLoadDate, DomainLoadDate.AddMinutes(-index)))
+            .Select(row => row.Id == _dismissedDomainLoadId ? row with { Status = GovernanceFindingStatus.Dismissed, UpdatedAt = DomainLoadDate } : row)
+            .OrderByDescending(row => row.UpdatedAt)
+            .Where(row => (request.Type is null || row.Type == request.Type) &&
+                (request.Status is null || row.Status == request.Status))
+            .Skip(request.Offset).Take(request.Limit).ToArray();
+
+    private IReadOnlyList<SuggestedActionResult> ReadActionLoad(SuggestedActionListRequest request)
+        => DomainRows(index => new SuggestedActionResult(
+            InventoryLoadId("78970000", index), request.ProjectId, SuggestedActionType.ReindexProject,
+            index % 2 == 0 ? SuggestedActionStatus.Pending : SuggestedActionStatus.Executed,
+            DomainLoadName("SUGGESTION", index), InventoryLongValue, "{}", string.Empty, DomainLoadDate,
+            DomainLoadDate.AddMinutes(-index), null))
+            .Select(row => row.Id == _dismissedDomainLoadId ? row with { Status = SuggestedActionStatus.Dismissed, UpdatedAt = DomainLoadDate } : row)
+            .OrderByDescending(row => row.UpdatedAt)
+            .Where(row => (request.Type is null || row.Type == request.Type) &&
+                (request.Status is null || row.Status == request.Status))
+            .Skip(request.Offset).Take(request.Limit).ToArray();
+
+    private IReadOnlyList<ChatGptProposalResult> ReadProposalLoad(ChatGptProposalListRequest request)
+        => DomainRows(index => new ChatGptProposalResult(
+            InventoryLoadId("78980000", index), "memory_upsert", index % 2 == 0 ? ChatGptProposalStatus.Pending : ChatGptProposalStatus.Rejected,
+            InventoryLoadProject, InventoryLoadProject, DomainLoadName("PROPOSAL", index), InventoryLongValue, "{}",
+            "load-test-user", "load@example.test", "Test User", null, string.Empty, DomainLoadDate, DomainLoadDate.AddMinutes(-index)))
+            .Select(row => row.Id == _dismissedDomainLoadId ? row with { Status = ChatGptProposalStatus.Rejected, UpdatedAt = DomainLoadDate } : row)
+            .OrderByDescending(row => row.UpdatedAt)
+            .Where(row => (request.ProjectId is null || ProjectContext.Matches(row.ProjectId, request.ProjectId)) &&
+                (request.Status is null || row.Status == request.Status))
+            .Skip(request.Offset).Take(request.Limit).ToArray();
+
+    private static IReadOnlyList<EvaluationSuiteResult> ReadSuiteLoad(string projectId) => DomainRows(index => new EvaluationSuiteResult(
+        InventoryLoadId("78990000", index), projectId, DomainLoadName("SUITE", index), InventoryLongValue,
+        DomainLoadDate, DomainLoadDate.AddMinutes(-index), [])).ToArray();
+
+    private static IReadOnlyList<SkillSummaryResult> ReadSkillLoad() => DomainRows(index =>
+    {
+        var id = InventoryLoadId("789a0000", index);
+        var versionId = InventoryLoadId("789b0000", index);
+        return BrowserSkill with
+        {
+            Id = id,
+            StableKey = $"skill-load-{index:000}",
+            Name = DomainLoadName("SKILL", index),
+            DefaultVersionId = versionId,
+            Versions = [BrowserSkill.Versions[0] with { Id = versionId, SkillId = id }]
+        };
+    }).ToArray();
+
+    private static IReadOnlyList<AgentExecutionResult> ReadExecutionLoad(string projectId) => DomainRows(index =>
+    {
+        var id = InventoryLoadId("789c0000", index);
+        var repository = DomainLoadName("EXECUTION", index);
+        return BrowserExecution with
+        {
+            Id = id,
+            ProjectId = projectId,
+            RepositoryId = repository,
+            Package = BrowserExecution.Package with { ExecutionId = id, ProjectId = projectId, RepositoryId = repository },
+            UpdatedAt = DomainLoadDate.AddMinutes(-index)
+        };
+    }).ToArray();
+
+    private static IReadOnlyList<UserPreferenceResult> PreferenceDomainLoad { get; } = DomainRows(index => new UserPreferenceResult(
+        InventoryLoadId("789d0000", index), $"preference-load-{index:000}",
+        Enum.GetValues<UserPreferenceKind>()[(index - 1) % Enum.GetValues<UserPreferenceKind>().Length],
+        DomainLoadName("PREFERENCE", index), InventoryLongValue, "Synthetic only", ["test"], .8m, .9m, MemoryStatus.Active,
+        DomainLoadDate, DomainLoadDate.AddMinutes(-index))).ToArray();
+}

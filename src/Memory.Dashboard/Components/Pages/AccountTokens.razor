@@ -90,7 +90,7 @@
                                     <button type="button" class="ghost-button" @onclick="@(() => EditToken(token))" @onclick:stopPropagation="true" disabled="@(_loading || token.RevokedAt.HasValue)">@T("編輯", "Edit")</button>
                                     <button type="button"
                                             class="ghost-button security-token-more-button"
-                                            aria-expanded="@(_openTokenActionsId == token.Id)"
+                                            aria-expanded="@(_openTokenActionsId == token.Id ? "true" : "false")"
                                             aria-label="@T($"更多存取權杖操作，包含重新產生：{token.Name}", $"More access token actions, including regenerate: {token.Name}")"
                                             title="@T("更多存取權杖操作", "More access token actions")"
                                             @onclick="@(() => ToggleTokenActions(token.Id))"

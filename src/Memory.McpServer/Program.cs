@@ -1165,6 +1165,7 @@ governance.MapGet("/findings", async (
     string? type,
     string? status,
     int? limit,
+    int? offset,
     IGovernanceService service,
     CancellationToken cancellationToken) =>
 {
@@ -1181,7 +1182,7 @@ governance.MapGet("/findings", async (
     }
 
     var result = await service.ListAsync(
-        new GovernanceFindingListRequest(ProjectContext.Normalize(projectId), parsedType, parsedStatus, limit ?? 100),
+        new GovernanceFindingListRequest(ProjectContext.Normalize(projectId), parsedType, parsedStatus, limit ?? 100) { Offset = offset ?? 0 },
         cancellationToken);
     return Results.Ok(result);
 });
@@ -1309,6 +1310,7 @@ actions.MapGet(string.Empty, async (
     string? status,
     string? type,
     int? limit,
+    int? offset,
     ISuggestedActionService service,
     CancellationToken cancellationToken) =>
 {
@@ -1325,7 +1327,7 @@ actions.MapGet(string.Empty, async (
     }
 
     var result = await service.ListAsync(
-        new SuggestedActionListRequest(ProjectContext.Normalize(projectId), parsedStatus, parsedType, limit ?? 100),
+        new SuggestedActionListRequest(ProjectContext.Normalize(projectId), parsedStatus, parsedType, limit ?? 100, offset ?? 0),
         cancellationToken);
     return Results.Ok(result);
 });
@@ -1493,8 +1495,8 @@ discussions.MapPost("/threads", async (DiscussionThreadCreateRequest request, IP
     try { return Results.Created($"/api/discussions/threads", await service.CreateThreadAsync(request, cancellationToken)); }
     catch (InvalidOperationException ex) { return Results.ValidationProblem(new Dictionary<string, string[]> { ["discussion"] = [ex.Message] }); }
 });
-discussions.MapGet("/threads", async (string? projectId, string? hostProjectId, string? status, int? limit, bool? includeArchived, IProjectDiscussionService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.ListThreadsAsync(new DiscussionThreadListRequest(projectId, hostProjectId, status, limit ?? 50, includeArchived ?? false), cancellationToken)));
+discussions.MapGet("/threads", async (string? projectId, string? hostProjectId, string? status, int? limit, int? offset, bool? includeArchived, IProjectDiscussionService service, CancellationToken cancellationToken)
+    => Results.Ok(await service.ListThreadsAsync(new DiscussionThreadListRequest(projectId, hostProjectId, status, limit ?? 50, includeArchived ?? false, offset ?? 0), cancellationToken)));
 discussions.MapGet("/threads/{threadId:guid}", async (Guid threadId, string? readerProjectId, IProjectDiscussionService service, CancellationToken cancellationToken) =>
 {
     var result = await service.GetThreadAsync(threadId, readerProjectId, cancellationToken);
@@ -1917,6 +1919,7 @@ chatGpt.MapGet("/proposals", async (
     string? projectId,
     string? status,
     int? limit,
+    int? offset,
     IChatGptProposalService service,
     CancellationToken cancellationToken) =>
 {
@@ -1928,7 +1931,7 @@ chatGpt.MapGet("/proposals", async (
         });
     }
 
-    var result = await service.ListAsync(new ChatGptProposalListRequest(projectId, parsedStatus, limit ?? 50), cancellationToken);
+    var result = await service.ListAsync(new ChatGptProposalListRequest(projectId, parsedStatus, limit ?? 50, offset ?? 0), cancellationToken);
     return Results.Ok(result);
 }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
 

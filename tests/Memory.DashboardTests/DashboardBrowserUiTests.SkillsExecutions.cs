@@ -216,7 +216,7 @@ public sealed partial class DashboardBrowserUiTests
         });
         await registry.Locator("article.stack-item").Filter(new() { HasText = skillName }).ClickAsync();
         var version = registry.GetByRole(AriaRole.Row).Filter(new() { HasText = "1.2.3" });
-        await Expect(version).ToContainTextAsync("Published");
+        await Expect(version).ToContainTextAsync("已發布");
         await Expect(version).ToContainTextAsync("預設版本");
         await Expect(version).ToContainTextAsync(new string('a', 12));
     }

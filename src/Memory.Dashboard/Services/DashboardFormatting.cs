@@ -40,22 +40,29 @@ public static class DashboardFormatting
         var delta = DateTimeOffset.UtcNow - value;
         if (delta.TotalSeconds < 60)
         {
-            return $"{Math.Max((int)delta.TotalSeconds, 0)} 秒前";
+            var seconds = Math.Max((int)delta.TotalSeconds, 0);
+            return DashboardLanguage.Text($"{seconds} 秒前", seconds == 1 ? "1 second ago" : $"{seconds} seconds ago");
         }
 
         if (delta.TotalMinutes < 60)
         {
-            return $"{(int)delta.TotalMinutes} 分鐘前";
+            var minutes = (int)delta.TotalMinutes;
+            return DashboardLanguage.Text($"{minutes} 分鐘前", minutes == 1 ? "1 minute ago" : $"{minutes} minutes ago");
         }
 
         if (delta.TotalHours < 24)
         {
-            return $"{(int)delta.TotalHours} 小時前";
+            var hours = (int)delta.TotalHours;
+            return DashboardLanguage.Text($"{hours} 小時前", hours == 1 ? "1 hour ago" : $"{hours} hours ago");
         }
 
-        return $"{(int)delta.TotalDays} 天前";
+        var days = (int)delta.TotalDays;
+        return DashboardLanguage.Text($"{days} 天前", days == 1 ? "1 day ago" : $"{days} days ago");
     }
 
     public static string Timestamp(DateTimeOffset value)
         => value.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss", DisplayCulture);
+
+    public static string Date(DateOnly value)
+        => value.ToString("yyyy/MM/dd", DisplayCulture);
 }

@@ -21,6 +21,13 @@
                            PollingIntervalSeconds="@PollingIntervalSeconds" />
         </div>
         <div class="page-actions-primary scoped-action-primary">
+            <select @bind="_previewLimit" aria-label="@T("每類候選上限", "Candidate limit per group")" disabled="@RetentionActionDisabled">
+                <option value="">@T("依保留政策", "Use retention policy")</option>
+                @foreach (var limit in new[] { 50, 100, 250, 500 })
+                {
+                    <option value="@limit">@T($"每類最多 {limit} 筆", $"Up to {limit} per group")</option>
+                }
+            </select>
             <button class="primary-button" @onclick="ClassifyRetentionAsync" disabled="@RetentionActionDisabled">@T("產生整理清單", "Generate retention list")</button>
         </div>
     </Actions>
@@ -252,7 +259,9 @@
     private MemoryDataRetentionRunResult? _retentionResult;
     private MemoryDataRetentionRunResult? _latestRunResult;
     private readonly Dictionary<Guid, RetentionDecisionDraft> _decisionDrafts = [];
+    private readonly Dictionary<Guid, (string? Note, MemoryRetentionRecommendedAction? Action)> _stagedDecisions = [];
     private string? _candidateQuery;
+    private int? _previewLimit;
     private string? _candidateKind;
     private string? _actionFilter;
     private string? _decisionFilter;
@@ -346,6 +355,7 @@
             new MemoryDataRetentionRunRequest(
                 TriggeredBy: "dashboard-retention",
                 Mode: MemoryDataRetentionRunMode.Classify,
+                PreviewLimit: _previewLimit,
                 IncludeCandidateDetails: true));
 
     private async Task PreviewRetentionDeleteAsync()
@@ -354,6 +364,7 @@
             new MemoryDataRetentionRunRequest(
                 TriggeredBy: "dashboard-retention",
                 Mode: MemoryDataRetentionRunMode.PreviewDelete,
+                PreviewLimit: _previewLimit,
                 IncludeCandidateDetails: true));
 
     private async Task RunRetentionAsync(string actionName, MemoryDataRetentionRunRequest request)
@@ -406,6 +417,7 @@
         _latestRunResult = null;
         _retentionResult = null;
         _decisionDrafts.Clear();
+        _stagedDecisions.Clear();
         _selectedCandidateId = null;
         _lastUpdatedAt = null;
         _loadError = null;
@@ -426,23 +438,30 @@
             return;
         }
 
-        var candidates = EnumerateCandidateDrafts(CurrentResult).ToArray();
-        foreach (var candidate in candidates)
+        foreach (var previous in _decisionDrafts.Values)
         {
-            if (_decisionDrafts.TryGetValue(candidate.Candidate.MemoryId, out var previous))
+            MemoryRetentionRecommendedAction? action = previous.SelectedAction != previous.Candidate.RecommendedAction
+                ? previous.SelectedAction : null;
+            if (!string.IsNullOrWhiteSpace(previous.Note) || action.HasValue)
             {
-                candidate.Note = previous.Note;
-                if (previous.SelectedAction != previous.Candidate.RecommendedAction)
-                    candidate.SelectedAction = previous.SelectedAction;
+                _stagedDecisions[previous.Candidate.MemoryId] = (previous.Note, action);
+            }
+            else
+            {
+                _stagedDecisions.Remove(previous.Candidate.MemoryId);
+            }
+        }
+
+        _decisionDrafts.Clear();
+        foreach (var candidate in EnumerateCandidateDrafts(CurrentResult))
+        {
+            if (_stagedDecisions.TryGetValue(candidate.Candidate.MemoryId, out var previous))
+            {
+                candidate.Note = previous.Note ?? string.Empty;
+                if (previous.Action.HasValue) candidate.SelectedAction = previous.Action.Value;
             }
 
             _decisionDrafts[candidate.Candidate.MemoryId] = candidate;
-        }
-
-        var candidateIds = candidates.Select(x => x.Candidate.MemoryId).ToHashSet();
-        foreach (var staleId in _decisionDrafts.Keys.Where(id => !candidateIds.Contains(id)).ToArray())
-        {
-            _decisionDrafts.Remove(staleId);
         }
 
         if (_selectedCandidateId is null || !_decisionDrafts.ContainsKey(_selectedCandidateId.Value))

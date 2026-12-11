@@ -80,7 +80,7 @@
                         }
                         else
                         {
-                            <div class="panel-scroll-body">
+                            <div @key="_offset" class="panel-scroll-body">
                                 <div class="stack-list">
                                     @foreach (var action in _actions)
                                     {
@@ -102,6 +102,8 @@
                                 </div>
                             </div>
                         }
+                        <OffsetListPager Label="@T("清單分頁", "List pagination")" PageSize="PageSize" Offset="_offset"
+                                         HasMore="_hasMore" Busy="_loading" OffsetChanged="LoadPageAsync" />
                     </section>
 
                     <section class="panel detail-panel panel-scroll" aria-labelledby="inbox-action-detail-title">
@@ -174,6 +176,9 @@
     private static string PageHeading => T("治理建議", "Governance recommendations");
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
+    private const int PageSize = 100;
+    private int _offset;
+    private bool _hasMore;
     private IReadOnlyList<SuggestedActionResult> _actions = [];
     private SuggestedActionResult? _selectedAction;
     private string _projectId = ProjectContext.DefaultProjectId;
@@ -195,14 +200,16 @@
         await LoadAsync();
     }
 
-    private async Task LoadAsync()
+    private Task LoadAsync() => LoadPageAsync(_offset);
+
+    private async Task LoadPageAsync(int offset)
     {
         if (_loading) return;
 
         _loading = true;
         try
         {
-            await ReadActionsAsync();
+            await ReadActionsAsync(offset);
         }
         finally
         {
@@ -210,14 +217,18 @@
         }
     }
 
-    private async Task ReadActionsAsync()
+    private async Task ReadActionsAsync(int? requestedOffset = null, Guid? confirmedSelectionId = null)
     {
         try
         {
-            _actions = await ApiClient.GetSuggestedActionsAsync(
-                new SuggestedActionListRequest(_projectId, Status: null),
+            var offset = requestedOffset ?? _offset;
+            var items = await ApiClient.GetSuggestedActionsAsync(
+                new SuggestedActionListRequest(_projectId, Status: null, Limit: PageSize + 1, Offset: offset),
                 CancellationToken.None);
-            _selectedAction = ResolveSelectedAction();
+            _actions = items.Take(PageSize).ToArray();
+            _offset = offset;
+            _hasMore = items.Count > PageSize;
+            _selectedAction = ResolveSelectedAction(confirmedSelectionId);
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _loadError = null;
         }
@@ -252,7 +263,7 @@
             _actions = _actions.Select(item => item.Id == id ? result.Action : item).ToArray();
             if (_selectedAction?.Id == id) _selectedAction = result.Action;
             ShowMessage(DecisionMessage(result, accept));
-            await ReadActionsAsync();
+            await ReadActionsAsync(confirmedSelectionId: id);
         }
         catch (Exception ex)
         {
@@ -275,14 +286,14 @@
             : T("建議已接受。", "Recommendation accepted.");
     }
 
-    private SuggestedActionResult? ResolveSelectedAction()
+    private SuggestedActionResult? ResolveSelectedAction(Guid? confirmedSelectionId)
     {
         if (_selectedAction is not null)
         {
             var current = _actions.FirstOrDefault(item => item.Id == _selectedAction.Id);
-            if (current is not null)
+            if (current is not null || _selectedAction.Id == confirmedSelectionId)
             {
-                return current;
+                return current ?? _selectedAction;
             }
         }
 

@@ -1,0 +1,245 @@
+using System.Text.RegularExpressions;
+using FluentAssertions;
+using Microsoft.Playwright;
+using static Microsoft.Playwright.Assertions;
+
+namespace Memory.DashboardTests;
+
+public sealed partial class DashboardBrowserUiTests
+{
+    [Theory]
+    [InlineData(320, 700, false)]
+    [InlineData(1440, 900, true)]
+    public async Task Domain_500_preferences_reaches_last_page_and_edits_the_last_entry(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("preference-domain-load", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/preferences?domainLoad=preferences", english, member: true);
+        var pagination = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Preference pagination" : "偏好分頁" });
+        await Expect(pagination).ToContainTextAsync("500");
+        await pagination.GetByRole(AriaRole.Button, new() { Name = english ? "Last page" : "最後一頁" }).PressAsync("Enter");
+        var rows = page.Locator(".preferences-list-scroll-shell article.stack-item");
+        await Expect(rows).ToHaveCountAsync(10);
+        await Expect(rows.Last).ToContainTextAsync("LOAD-PREFERENCE-500");
+        await rows.Last.GetByRole(AriaRole.Button, new() { Name = english ? "Edit" : "編輯", Exact = true }).PressAsync("Enter");
+        await Expect(page.GetByLabel(english ? "Key" : "鍵值 (Key)", new() { Exact = true })).ToHaveValueAsync("preference-load-500");
+        await RecordInventoryLoadAsync(page, "preferences", width, english, 10, "edit-last");
+    }
+
+    [Theory]
+    [InlineData(320, 700, false)]
+    [InlineData(1440, 900, true)]
+    public async Task Domain_500_diagnostics_respect_graph_observation_and_execution_windows(int width, int height, bool english)
+    {
+        await using var memberContext = await _fixture.CreateContextAsync(new("graph-domain-load", width, height));
+        var page = await memberContext.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/graph?domainLoad=graph", english, member: true);
+        await page.GetByLabel(english ? "Node limit" : "節點上限").FillAsync("120");
+        await page.GetByRole(AriaRole.Button, new() { Name = english ? "Refresh graph" : "更新圖譜" }).ClickAsync();
+        await page.GetByLabel(english ? "Isolated nodes" : "孤立節點", new() { Exact = true }).CheckAsync();
+        var nodes = page.Locator("[data-graph-node-id]");
+        await Expect(nodes.First).ToBeVisibleAsync();
+        var drawnNodes = await nodes.CountAsync();
+        drawnNodes.Should().BeInRange(1, 120);
+        await page.Locator(".graph-view-search-field input").FillAsync("LOAD-MEMORY-001");
+        var firstNode = page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("LOAD-MEMORY-001") });
+        await firstNode.PressAsync("Enter");
+        await Expect(page.Locator(".graph-detail-stack")).ToContainTextAsync("LOAD-MEMORY-001");
+        await RecordInventoryLoadAsync(page, "graph", width, english, drawnNodes, "bounded-canvas-keyboard-select");
+
+        await using var adminContext = await _fixture.CreateContextAsync(new("diagnostics-domain-load", width, height));
+        page = await adminContext.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/connectivity?domainLoad=connectivity", english);
+        var observations = page.GetByRole(AriaRole.Region, new() { Name = english ? "Recent observations" : "最近觀測" }).Locator("tbody tr");
+        await Expect(observations).ToHaveCountAsync(100);
+        await Expect(observations.Last).ToContainTextAsync("browser-test-100");
+        await RecordInventoryLoadAsync(page, "connectivity", width, english, 100, "latest-window");
+
+        await page.GotoAsync(new Uri(_fixture.BaseUri, "/agent-executions?domainLoad=executions").ToString());
+        await Expect(page.Locator(".dashboard-shell")).ToHaveAttributeAsync("data-dashboard-interactive", "true");
+        var executions = page.GetByRole(AriaRole.Region, new() { Name = english ? "Recent executions" : "近期執行" }).Locator("tbody tr");
+        await Expect(executions).ToHaveCountAsync(25);
+        await Expect(executions.Last).ToContainTextAsync("LOAD-EXECUTION-025");
+        await executions.Last.GetByRole(AriaRole.Button).PressAsync("Enter");
+        await Expect(page.GetByText("789c0000-0000-0000-0000-000000000025", new() { Exact = true })).ToBeVisibleAsync();
+        await RecordInventoryLoadAsync(page, "agent-executions", width, english, 25, "latest-window-audit-last");
+    }
+
+    [Theory]
+    [InlineData("/governance", "governance", "FINDING")]
+    [InlineData("/inbox", "inbox", "SUGGESTION")]
+    [InlineData("/chatgpt-proposals", "proposals", "PROPOSAL")]
+    public async Task Domain_500_governance_and_review_queues_page_to_last_item(string route, string fixture, string marker)
+    {
+        foreach (var (width, height, english) in new[] { (320, 700, false), (1440, 900, true) })
+        {
+            await using var context = await _fixture.CreateContextAsync(new($"{fixture}-domain-queue", width, height));
+            var page = await context.NewPageAsync();
+            await OpenInventoryLoadAsync(page, $"{route}?domainLoad={fixture}", english);
+            if (fixture == "proposals")
+            {
+                await page.GetByLabel(english ? "Status" : "狀態", new() { Exact = true }).SelectOptionAsync(string.Empty);
+                await page.GetByRole(AriaRole.Button, new() { Name = english ? "Apply filters" : "套用" }).PressAsync("Enter");
+            }
+            var rows = page.Locator(".review-item-button").Filter(new() { HasTextRegex = new Regex($"^LOAD-{marker}-") });
+            var next = page.GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
+            await ReadInventoryPagesAsync(rows, next, $"LOAD-{marker}", 100);
+            await rows.Last.PressAsync("Enter");
+            await Expect(rows.Last).ToHaveAttributeAsync("aria-current", "true");
+            await RecordInventoryLoadAsync(page, fixture, width, english, 100, "select-last-page");
+
+            var lastTitle = new Regex($"^LOAD-{marker}-500");
+            var decide = fixture == "proposals" ? (english ? "Reject" : "拒絕") : (english ? "Dismiss" : "忽略");
+            await page.GetByRole(AriaRole.Button, new() { Name = decide, Exact = true }).PressAsync("Enter");
+            await Expect(rows.Filter(new() { HasTextRegex = lastTitle })).ToHaveCountAsync(0);
+            var confirmation = fixture == "proposals"
+                ? page.Locator("main [role=status]").Filter(new() { HasText = "78980000-0000-0000-0000-000000000500" })
+                : page.GetByRole(AriaRole.Button, new() { Name = decide, Exact = true });
+            if (fixture == "proposals")
+                await Expect(confirmation).ToContainTextAsync(english ? "Rejected" : "已拒絕");
+            else
+                await Expect(confirmation).ToBeDisabledAsync();
+            await RecordInventoryLoadAsync(page, fixture, width, english, 100, "last-page-decision-readback");
+        }
+    }
+
+    [Theory]
+    [InlineData(320, 700, false)]
+    [InlineData(1440, 900, true)]
+    public async Task Domain_500_discussions_loads_older_batches_and_reads_the_last_thread(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("discussion-domain-load", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/discussions?domainLoad=discussions", english, member: true);
+        var more = page.GetByRole(AriaRole.Button, new() { Name = english ? "Load more discussions" : "載入更多討論" });
+        for (var count = 100; count < 500; count += 100)
+        {
+            await Expect(page.Locator(".discussion-pagination")).ToContainTextAsync(count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            await more.PressAsync("Enter");
+        }
+        await Expect(page.Locator(".discussion-pagination")).ToContainTextAsync("500");
+        await more.PressAsync("Enter");
+        await Expect(more).ToHaveCountAsync(0);
+        await page.GetByRole(AriaRole.Button, new() { Name = english ? "Page 34" : "第 34 頁", Exact = true }).PressAsync("Enter");
+        var last = page.Locator(".discussion-list-item").Filter(new() { HasText = "LOAD-DISCUSSION-500" });
+        await last.PressAsync("Enter");
+        await Expect(page.Locator(".discussion-thread-panel")).ToContainTextAsync("DETAIL LOAD-DISCUSSION-500");
+        await RecordInventoryLoadAsync(page, "discussions", width, english, 5, "load-older-last-thread");
+    }
+
+    [Theory]
+    [InlineData(320, 700, false)]
+    [InlineData(1440, 900, true)]
+    public async Task Domain_500_project_information_and_tree_locate_the_last_project(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("project-domain-load", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/project-information?domainLoad=projects", english, member: true);
+        var projects = page.GetByLabel(english ? "Select project" : "選擇專案", new() { Exact = true });
+        await Expect(projects.Locator("option[value^='project-load-']")).ToHaveCountAsync(500);
+        await projects.SelectOptionAsync("project-load-500");
+        await Expect(page.GetByLabel(english ? "Project description" : "專案描述")).ToHaveValueAsync(new Regex("^LOAD-PROJECT-DETAIL-500"));
+        await RecordInventoryLoadAsync(page, "project-information", width, english, 500, "select-last");
+
+        await using var adminContext = await _fixture.CreateContextAsync(new("project-tree-domain-load", width, height));
+        page = await adminContext.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/project-tree?domainLoad=projects", english);
+        var branch = page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex(english ? "^Collapse LOAD-PROJECT-001" : "^收合 LOAD-PROJECT-001") });
+        await branch.PressAsync("Enter");
+        var last = page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("^LOAD-PROJECT-500") });
+        await Expect(last).ToHaveCountAsync(0);
+        var search = page.GetByLabel(english ? "Search projects" : "搜尋專案");
+        await search.FillAsync("project-load-500");
+        await Expect(last).ToBeVisibleAsync();
+        await last.PressAsync("Enter");
+        await Expect(page.Locator(".project-tree-inspector h2")).ToContainTextAsync("LOAD-PROJECT-500");
+        await RecordInventoryLoadAsync(page, "project-tree", width, english, 1, "locate-last-after-collapse");
+    }
+
+    [Theory]
+    [InlineData(320, 700, false)]
+    [InlineData(1440, 900, true)]
+    public async Task Domain_500_retention_classifies_filters_and_opens_the_last_candidate(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("retention-domain-load", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/retention?domainLoad=retention", english);
+        await page.GetByLabel(english ? "Candidate limit per group" : "每類候選上限").SelectOptionAsync("500");
+        await page.GetByRole(AriaRole.Button, new() { Name = english ? "Generate retention list" : "產生整理清單" }).PressAsync("Enter");
+        var table = page.Locator(".retention-table-shell tbody");
+        await Expect(table.GetByRole(AriaRole.Row)).ToHaveCountAsync(501);
+        await page.GetByLabel(english ? "Search retention candidates" : "搜尋整理候選").FillAsync("LOAD-RETENTION-500");
+        await Expect(table.GetByRole(AriaRole.Row)).ToHaveCountAsync(1);
+        await table.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("^LOAD-RETENTION-500") }).PressAsync("Enter");
+        var note = page.GetByLabel(english ? "Review note" : "審核備註", new() { Exact = false });
+        await note.FillAsync("Synthetic review plan");
+        await Expect(note).ToHaveValueAsync("Synthetic review plan");
+        var limit = page.GetByLabel(english ? "Candidate limit per group" : "每類候選上限");
+        var generate = page.GetByRole(AriaRole.Button, new() { Name = english ? "Generate retention list" : "產生整理清單" });
+        await limit.SelectOptionAsync("50");
+        await generate.PressAsync("Enter");
+        await Expect(table.GetByRole(AriaRole.Row)).ToHaveCountAsync(0);
+        await limit.SelectOptionAsync("500");
+        await generate.PressAsync("Enter");
+        await Expect(table.GetByRole(AriaRole.Row)).ToHaveCountAsync(1);
+        await table.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("^LOAD-RETENTION-500") }).PressAsync("Enter");
+        await Expect(note).ToHaveValueAsync("Synthetic review plan");
+        await RecordInventoryLoadAsync(page, "retention", width, english, 1, "filter-last-and-fill-note");
+    }
+
+    [Theory]
+    [InlineData("/skills", "skills", "SKILL", ".credential-name-button", ".subpanel-title")]
+    [InlineData("/evaluation", "evaluation", "SUITE", ".review-item-button", ".detail-scroll-shell dd")]
+    [InlineData("/secrets", "secrets", "SECRET", ".credential-name-button", ".domain-detail-panel .panel-title")]
+    public async Task Domain_500_admin_registries_open_the_last_record(string route, string fixture, string marker, string listSelector, string detailSelector)
+    {
+        foreach (var (width, height, english) in new[] { (320, 700, false), (1440, 900, true) })
+        {
+            await using var context = await _fixture.CreateContextAsync(new($"{fixture}-domain-load", width, height));
+            var page = await context.NewPageAsync();
+            await OpenInventoryLoadAsync(page, $"{route}?domainLoad={fixture}", english);
+            var rows = page.Locator(listSelector).Filter(new() { HasTextRegex = new Regex($"^LOAD-{marker}-") });
+            await Expect(rows).ToHaveCountAsync(500);
+            await Expect(rows.First).ToContainTextAsync($"LOAD-{marker}-001");
+            await Expect(rows.Last).ToContainTextAsync($"LOAD-{marker}-500");
+            await rows.Last.PressAsync("Enter");
+            await Expect(page.Locator(detailSelector).Filter(new() { HasText = $"LOAD-{marker}-500" })).ToBeVisibleAsync();
+            await RecordInventoryLoadAsync(page, fixture, width, english, 500, "select-last");
+        }
+    }
+
+    [Theory]
+    [InlineData(320, 700, false)]
+    [InlineData(1440, 900, true)]
+    public async Task Domain_500_security_users_and_personal_token_actions_are_reachable(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("security-domain-load", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/security?domainLoad=security", english);
+        var users = page.GetByRole(AriaRole.Region, new() { Name = english ? "Account management" : "帳戶管理" });
+        await Expect(users.Locator("tbody tr")).ToHaveCountAsync(500);
+        await Expect(users.Locator("tbody tr").Last).ToContainTextAsync("LOAD-USER-500");
+        await users.FocusAsync();
+        await users.PressAsync("End");
+        await RecordInventoryLoadAsync(page, "security", width, english, 500, "member-table-last");
+
+        var audit = page.GetByRole(AriaRole.Region, new() { Name = english ? "Security audit" : "安全稽核" });
+        var events = audit.Locator("tbody tr");
+        await Expect(events).ToHaveCountAsync(100);
+        await Expect(events.Last).ToContainTextAsync("LOAD-AUDIT-100");
+        await Expect(events.Last).ToContainTextAsync(english ? "API token authenticated" : "API 權杖驗證成功");
+        await audit.FocusAsync();
+        await audit.PressAsync("End");
+        await RecordInventoryLoadAsync(page, "security-audit", width, english, 100, "latest-audit-window");
+
+        await using var memberContext = await _fixture.CreateContextAsync(new("token-domain-load", width, height));
+        page = await memberContext.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/account/tokens?domainLoad=tokens", english, member: true);
+        await Expect(page.Locator(".security-token-table tbody tr")).ToHaveCountAsync(500);
+        var more = page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("LOAD-TOKEN-500") });
+        await more.PressAsync("Enter");
+        await Expect(more).ToHaveAttributeAsync("aria-expanded", "true");
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = english ? "Regenerate access token" : "重新產生存取權杖", Exact = true })).ToBeVisibleAsync();
+        await RecordInventoryLoadAsync(page, "account-tokens", width, english, 500, "open-last-action-menu");
+    }
+}

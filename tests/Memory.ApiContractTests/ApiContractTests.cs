@@ -924,6 +924,9 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
             $"/api/governance/findings?projectId={ProjectContext.DefaultProjectId}&status=Open");
         findings.Should().NotBeNull();
         findings!.Should().Contain(x => x.Type == GovernanceFindingType.StaleSource);
+        var secondFinding = await client.GetFromJsonAsync<List<GovernanceFindingResult>>(
+            $"/api/governance/findings?projectId={ProjectContext.DefaultProjectId}&status=Open&limit=1&offset=1");
+        secondFinding!.Select(item => item.Id).Should().Equal(findings.Skip(1).Take(1).Select(item => item.Id));
         var memoryFinding = findings.Single(x => x.Type == GovernanceFindingType.LowValueMemoryCandidate);
 
         var dispositionRequest = new GovernanceFindingDispositionRequest(
@@ -957,6 +960,9 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
             $"/api/actions?projectId={ProjectContext.DefaultProjectId}&status=Pending");
         actions.Should().NotBeNull();
         actions!.Should().Contain(x => x.Type == SuggestedActionType.SyncSourceNow);
+        var secondAction = await client.GetFromJsonAsync<List<SuggestedActionResult>>(
+            $"/api/actions?projectId={ProjectContext.DefaultProjectId}&status=Pending&limit=1&offset=1");
+        secondAction!.Select(item => item.Id).Should().Equal(actions.Skip(1).Take(1).Select(item => item.Id));
     }
 
     [DockerRequiredFact]
@@ -3471,6 +3477,9 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
         var restoredList = await client.GetFromJsonAsync<List<DiscussionThreadResult>>(
             $"/api/discussions/threads?projectId={ProjectContext.DefaultProjectId}");
         restoredList.Should().ContainSingle(x => x.Id == created.Id && x.Status == "Closed");
+        var secondThread = await client.GetFromJsonAsync<List<DiscussionThreadResult>>(
+            $"/api/discussions/threads?projectId={ProjectContext.DefaultProjectId}&limit=1&offset=1");
+        secondThread!.Select(item => item.Id).Should().Equal(restoredList!.Skip(1).Take(1).Select(item => item.Id));
     }
 
     [DockerRequiredFact]

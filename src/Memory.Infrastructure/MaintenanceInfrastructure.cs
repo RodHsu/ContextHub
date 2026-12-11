@@ -3117,7 +3117,7 @@ public sealed class MemoryDataRetentionService(
 
             if (mode == MemoryDataRetentionRunMode.PreviewDelete)
             {
-                var preview = await PreviewAsync(connection, cutoff, hitWindowStart, policy, cancellationToken);
+                var preview = await PreviewAsync(connection, cutoff, hitWindowStart, policy, request.TenantId, cancellationToken);
                 deletedItems = preview.DeletedItems;
                 deletedLinks = preview.DeletedLinks;
                 deletedRevisions = preview.DeletedRevisions;
@@ -3369,6 +3369,7 @@ public sealed class MemoryDataRetentionService(
         DateTimeOffset cutoffUtc,
         DateOnly hitWindowStart,
         MemoryDataRetentionPolicy policy,
+        Guid? tenantId,
         CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
@@ -3396,6 +3397,7 @@ public sealed class MemoryDataRetentionService(
                 LEFT JOIN link_degrees ld ON ld.memory_id = mi.id
                 WHERE mi.status = @status
                   AND mi.updated_at < @cutoff
+                  AND (@tenant_id IS NULL OR mi.tenant_id = @tenant_id)
                   AND mi.importance <= @max_importance
                   AND mi.confidence <= @max_confidence
                   AND COALESCE(rh.recent_hit_count, 0) <= @max_recent_hit_count
@@ -3422,6 +3424,7 @@ public sealed class MemoryDataRetentionService(
             """;
         command.Parameters.Add(new NpgsqlParameter<string>("status", MemoryStatusArchived));
         command.Parameters.Add(new NpgsqlParameter<DateTimeOffset>("cutoff", cutoffUtc));
+        command.Parameters.Add(new NpgsqlParameter("tenant_id", NpgsqlDbType.Uuid) { Value = (object?)tenantId ?? DBNull.Value });
         AddPolicyParameters(command, policy, hitWindowStart);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
