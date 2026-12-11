@@ -1984,9 +1984,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<TenantResult>> GetTenantsAsync(bool includeArchived, int limit, CancellationToken cancellationToken)
     {
-        TenantResult[] tenants = Profile == DashboardBrowserTestProfile.Empty
-            ? []
-            : [DemoTenant()];
+        TenantResult[] tenants = IsDomainLoad("security")
+            ? [DemoTenant(), UnavailableSecurityTenant]
+            : Profile == DashboardBrowserTestProfile.Empty ? [] : [DemoTenant()];
 
         return Task.FromResult<IReadOnlyList<TenantResult>>(tenants.Take(limit).ToArray());
     }
@@ -1996,7 +1996,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<TenantUserResult>> GetTenantUsersAsync(Guid tenantId, bool includeArchived, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<TenantUserResult>>(
-            IsDomainLoad("security") ? ReadUserLoad(tenantId) : Profile == DashboardBrowserTestProfile.Empty
+            IsDomainLoad("security")
+                ? tenantId == UnavailableSecurityTenant.Id
+                    ? throw new InvalidOperationException("Synthetic tenant directory unavailable.")
+                    : ReadUserLoad(tenantId)
+                : Profile == DashboardBrowserTestProfile.Empty
                 ? []
                 :
                 [

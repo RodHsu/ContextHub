@@ -58,6 +58,10 @@
             {
                 <div class="empty-inline">@T("先選取租戶後即可管理自己的 Token。", "Select a tenant to manage your tokens.")</div>
             }
+            else if (!_tenantLoaded)
+            {
+                <div class="empty-inline">@(_loading ? T("正在載入租戶資料…", "Loading tenant data…") : T("無法載入租戶資料。請重新讀取。", "Tenant data is unavailable. Reload to try again."))</div>
+            }
             else if (CurrentTenantUser is null)
             {
                 <div class="empty-inline">@T($"目前登入帳號 {_currentUsername} 尚未在此租戶建立帳戶。", $"{_currentUsername} does not have an account in this tenant.")</div>
@@ -68,12 +72,13 @@
                     }
                     else
                     {
-                        <button type="button" class="primary-button" @onclick="CreateCurrentUserAsync" disabled="@_loading">@T("建立我的帳戶", "Create my account")</button>
+                        <button type="button" class="primary-button" @onclick="CreateCurrentUserAsync" disabled="@TenantActionsDisabled">@T("建立我的帳戶", "Create my account")</button>
                     }
                 </div>
             }
             else
             {
+                var myTokens = MyTokens;
                 <div class="settings-form-grid settings-query-grid">
                     <label>
                         <span>@T("Token 名稱", "Token name")</span>
@@ -91,7 +96,7 @@
                     </label>
                 </div>
                 <div class="settings-button-row">
-                    <button type="button" class="primary-button" @onclick="CreateMyTokenAsync" disabled="@_loading">@T("建立我的 Token", "Create my token")</button>
+                    <button type="button" class="primary-button" @onclick="CreateMyTokenAsync" disabled="@TenantActionsDisabled">@T("建立我的 Token", "Create my token")</button>
                 </div>
 
                 <div class="table-scroll-shell security-my-token-table-shell" role="region" aria-label="@T("我的 Token", "My tokens")" tabindex="0">
@@ -107,7 +112,7 @@
                             </tr>
                         </thead>
                         <tbody>
-                            @foreach (var token in MyTokens)
+                            @foreach (var token in myTokens.Skip(_myTokenOffset).Take(SecurityPageSize))
                             {
                                 <tr>
                                     <td>@token.Name</td>
@@ -121,6 +126,9 @@
                         </tbody>
                     </table>
                 </div>
+                <OffsetListPager Label="@T("我的權杖分頁", "My token pagination")" Offset="_myTokenOffset" PageSize="SecurityPageSize"
+                                 HasMore="@(_myTokenOffset + SecurityPageSize < myTokens.Count)" Busy="_loading"
+                                 OffsetChanged="offset => _myTokenOffset = offset" />
             }
         </section>
 
@@ -162,7 +170,7 @@
                         {
                             <tr class="@SelectedTenantClass(tenant)" @onclick="@(() => SelectTenantAsync(tenant.Id))">
                                 <td>
-                                    <button type="button" class="table-title review-item-button"
+                                    <button type="button" class="table-title review-item-button" disabled="@_loading"
                                             aria-current="@(_selectedTenantId == tenant.Id ? "true" : null)"
                                             @onclick="() => SelectTenantAsync(tenant.Id)" @onclick:stopPropagation="true">@tenant.Slug</button>
                                 </td>
@@ -219,7 +227,7 @@
                         </label>
                     </div>
                     <div class="settings-button-row">
-                        <button type="button" class="primary-button" @onclick="CreateUserAsync" disabled="@_loading">@T("新增帳戶", "Add account")</button>
+                        <button type="button" class="primary-button" @onclick="CreateUserAsync" disabled="@TenantActionsDisabled">@T("新增帳戶", "Add account")</button>
                     </div>
                 }
 
@@ -235,7 +243,7 @@
                             </tr>
                         </thead>
                         <tbody>
-                            @foreach (var user in _users)
+                            @foreach (var user in _users.Skip(_userOffset).Take(SecurityPageSize))
                             {
                                 <tr>
                                     <td>@user.Username</td>
@@ -248,6 +256,9 @@
                         </tbody>
                     </table>
                 </div>
+                <OffsetListPager Label="@T("帳戶分頁", "Account pagination")" Offset="_userOffset" PageSize="SecurityPageSize"
+                                 HasMore="@(_userOffset + SecurityPageSize < _users.Count)" Busy="_loading"
+                                 OffsetChanged="offset => _userOffset = offset" />
             }
         </section>
 
@@ -278,7 +289,7 @@
                     </label>
                 </div>
                 <div class="settings-button-row">
-                    <button type="button" class="primary-button" @onclick="SaveGrantAsync" disabled="@_loading">@T("儲存授權", "Save grant")</button>
+                    <button type="button" class="primary-button" @onclick="SaveGrantAsync" disabled="@TenantActionsDisabled">@T("儲存授權", "Save grant")</button>
                 </div>
 
                 <div class="table-scroll-shell" role="region" aria-label="@T("Project 授權", "Project grants")" tabindex="0">
@@ -342,7 +353,7 @@
                     </label>
                 </div>
                 <div class="settings-button-row">
-                    <button type="button" class="primary-button" @onclick="CreateTokenAsync" disabled="@_loading">@T("建立 Token", "Create token")</button>
+                    <button type="button" class="primary-button" @onclick="CreateTokenAsync" disabled="@TenantActionsDisabled">@T("建立 Token", "Create token")</button>
                     <label class="toggle-field settings-inline-toggle-field">
                         <input type="checkbox" @bind="_includeRevokedTokens" />
                         <span>@T("顯示已撤銷", "Include revoked tokens")</span>
@@ -363,7 +374,7 @@
                             </tr>
                         </thead>
                         <tbody>
-                            @foreach (var token in _tokens)
+                            @foreach (var token in _tokens.Skip(_tokenOffset).Take(SecurityPageSize))
                             {
                                 <tr>
                                     <td>@token.Name</td>
@@ -408,6 +419,10 @@
                     </table>
                 </div>
 
+                <OffsetListPager Label="@T("權杖分頁", "Token pagination")" Offset="_tokenOffset" PageSize="SecurityPageSize"
+                                 HasMore="@(_tokenOffset + SecurityPageSize < _tokens.Count)" Busy="_loading"
+                                 OffsetChanged="SelectTokenPage" />
+
                 @if (_editTokenId.HasValue)
                 {
                     <section class="storage-info-panel">
@@ -429,7 +444,7 @@
                             </label>
                         </div>
                         <div class="settings-button-row">
-                            <button type="button" class="primary-button" @onclick="SaveTokenAsync" disabled="@_loading">@T("儲存 Token", "Save token")</button>
+                            <button type="button" class="primary-button" @onclick="SaveTokenAsync" disabled="@TenantActionsDisabled">@T("儲存 Token", "Save token")</button>
                             <button type="button" class="ghost-button" @onclick="CancelTokenEdit" disabled="@_loading">@T("取消", "Cancel")</button>
                         </div>
                     </section>
@@ -485,13 +500,19 @@
     private Task<AuthenticationState>? AuthenticationStateTask { get; set; }
 
     private IReadOnlyList<TenantResult> _tenants = [];
+    private const int SecurityPageSize = 50;
     private IReadOnlyList<TenantUserResult> _users = [];
+    private int _userOffset;
     private IReadOnlyList<TenantProjectGrantResult> _grants = [];
     private IReadOnlyList<ApiTokenResult> _tokens = [];
+    private int _tokenOffset;
+    private int _myTokenOffset;
     private IReadOnlyList<SecurityAuditEventResult> _auditEvents = [];
     private IReadOnlyList<string> _projectOptions = [ProjectContext.DefaultProjectId];
     private Guid? _selectedTenantId;
     private bool _loading;
+    private bool _tenantLoaded;
+    private bool TenantActionsDisabled => _loading || !_tenantLoaded;
     private bool _includeArchivedTenants;
     private bool _includeRevokedTokens;
     private DateTimeOffset? _lastUpdatedAt;
@@ -551,53 +572,100 @@
         await ReloadAsync();
     }
 
-    private async Task ReloadAsync()
-        => await RunLoadingAsync(async () =>
-        {
-            _tenants = await ApiClient.GetTenantsAsync(_includeArchivedTenants, 100, CancellationToken.None);
-            if (_selectedTenantId is null || !_tenants.Any(x => x.Id == _selectedTenantId.Value))
-            {
-                _selectedTenantId = _tenants.FirstOrDefault()?.Id;
-            }
+    private Task ReloadAsync() => RunLoadingAsync(ReloadTenantsAsync);
 
+    private async Task ReloadTenantsAsync()
+    {
+        _tenants = await ApiClient.GetTenantsAsync(_includeArchivedTenants, 100, CancellationToken.None);
+        if (_selectedTenantId is null || !_tenants.Any(x => x.Id == _selectedTenantId.Value))
+        {
+            SetSelectedTenant(_tenants.FirstOrDefault()?.Id);
+        }
+
+        await LoadSelectedTenantAsync();
+    }
+
+    private Task SelectTenantAsync(Guid tenantId)
+        => RunLoadingAsync(async () =>
+        {
+            SetSelectedTenant(tenantId);
             await LoadSelectedTenantAsync();
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
         });
 
-    private async Task SelectTenantAsync(Guid tenantId)
-        => await RunLoadingAsync(async () =>
-        {
-            _selectedTenantId = tenantId;
-            await LoadSelectedTenantAsync();
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
-        });
+    private void SetSelectedTenant(Guid? tenantId)
+    {
+        if (_selectedTenantId == tenantId) return;
+
+        _selectedTenantId = tenantId;
+        _tenantLoaded = false;
+        _lastUpdatedAt = null;
+        ClearMessage();
+        _userUsername = string.Empty;
+        _userDisplayName = string.Empty;
+        _userEmail = string.Empty;
+        _userPassword = string.Empty;
+        _userRole = TenantUserRole.Member;
+        _grantProjectId = ProjectContext.DefaultProjectId;
+        _grantCanRead = true;
+        _grantCanWrite = false;
+        _grantCanManageTokens = false;
+        _myTokenName = string.Empty;
+        _myTokenNotes = string.Empty;
+        _myTokenScopes = "memory:read";
+        _myTokenAllowedProjectIds = ProjectContext.DefaultProjectId;
+        _myTokenExpiresAt = string.Empty;
+        _tokenName = string.Empty;
+        _tokenNotes = string.Empty;
+        _tokenScopes = "memory:read";
+        _tokenAllowedProjectIds = ProjectContext.DefaultProjectId;
+        _tokenExpiresAt = string.Empty;
+        _myTokenOffset = 0;
+        _userOffset = 0;
+        _tokenOffset = 0;
+        _tokenOwnerUserId = null;
+        _users = [];
+        _grants = [];
+        _tokens = [];
+        _auditEvents = [];
+        _projectOptions = [ProjectContext.DefaultProjectId];
+        _openTokenActionsId = null;
+        _createdPlainToken = null;
+        CancelTokenEdit();
+    }
 
     private async Task LoadSelectedTenantAsync()
     {
         if (_selectedTenantId is not Guid tenantId)
         {
-            _users = [];
-            _grants = [];
-            _tokens = [];
             _auditEvents = await ApiClient.GetSecurityAuditEventsAsync(null, 100, CancellationToken.None);
             return;
         }
 
-        _users = await ApiClient.GetTenantUsersAsync(tenantId, includeArchived: false, CancellationToken.None);
-        _grants = await ApiClient.GetTenantProjectGrantsAsync(tenantId, CancellationToken.None);
-        _tokens = await ApiClient.GetApiTokensAsync(tenantId, _includeRevokedTokens, CancellationToken.None);
-        _auditEvents = await ApiClient.GetSecurityAuditEventsAsync(tenantId, 100, CancellationToken.None);
-        _projectOptions = await LoadProjectOptionsAsync();
-        var currentUser = CurrentTenantUser;
-        if (currentUser is not null &&
-            (string.IsNullOrWhiteSpace(_tokenOwnerUserId) || !_users.Any(x => x.Id.ToString() == _tokenOwnerUserId)))
+        var users = await ApiClient.GetTenantUsersAsync(tenantId, includeArchived: false, CancellationToken.None);
+        var grants = await ApiClient.GetTenantProjectGrantsAsync(tenantId, CancellationToken.None);
+        var tokens = await ApiClient.GetApiTokensAsync(tenantId, _includeRevokedTokens, CancellationToken.None);
+        var audit = await ApiClient.GetSecurityAuditEventsAsync(tenantId, 100, CancellationToken.None);
+        var projects = await LoadProjectOptionsAsync();
+
+        _users = users;
+        _grants = grants;
+        _tokens = tokens;
+        _auditEvents = audit;
+        _projectOptions = projects;
+        _tenantLoaded = true;
+        _myTokenOffset = Math.Min(_myTokenOffset, Math.Max(0, (MyTokens.Count - 1) / SecurityPageSize * SecurityPageSize));
+        _userOffset = Math.Min(_userOffset, Math.Max(0, (users.Count - 1) / SecurityPageSize * SecurityPageSize));
+        _tokenOffset = Math.Min(_tokenOffset, Math.Max(0, (tokens.Count - 1) / SecurityPageSize * SecurityPageSize));
+        if (!Guid.TryParse(_tokenOwnerUserId, out var tokenOwnerId) || !_users.Any(user => user.Id == tokenOwnerId))
         {
-            _tokenOwnerUserId = currentUser.Id.ToString();
+            _tokenOwnerUserId = (CurrentTenantUser ?? _users.FirstOrDefault())?.Id.ToString();
         }
-        else
-        {
-            _tokenOwnerUserId ??= _users.FirstOrDefault()?.Id.ToString();
-        }
+    }
+
+    private void SelectTokenPage(int offset)
+    {
+        _tokenOffset = offset;
+        _openTokenActionsId = null;
     }
 
     private async Task CreateTenantAsync()
@@ -607,10 +675,10 @@
             var tenant = await ApiClient.CreateTenantAsync(new TenantCreateRequest(_tenantSlug, _tenantDisplayName), CancellationToken.None);
             _tenantSlug = string.Empty;
             _tenantDisplayName = string.Empty;
-            _selectedTenantId = tenant.Id;
+            SetSelectedTenant(tenant.Id);
             SetMessage(T($"已新增租戶 {tenant.Slug}。", $"Added tenant {tenant.Slug}."));
-            await ReloadAsync();
-        });
+            await ReloadTenantsAsync();
+        }, requiresTenant: false);
     }
 
     private async Task CreateUserAsync()
@@ -825,14 +893,19 @@
     private void ToggleTokenActions(Guid tokenId)
         => _openTokenActionsId = _openTokenActionsId == tokenId ? null : tokenId;
 
-    private async Task RunCommandAsync(Func<Task> action)
-    {
-        _createdPlainToken = null;
-        await RunLoadingAsync(action);
-    }
+    private Task RunCommandAsync(Func<Task> action, bool requiresTenant = true)
+        => RunLoadingAsync(async () =>
+        {
+            if (requiresTenant && !_tenantLoaded) return;
+
+            _createdPlainToken = null;
+            await action();
+        });
 
     private async Task RunLoadingAsync(Func<Task> action)
     {
+        if (_loading) return;
+
         _loading = true;
         ClearError();
         await InvokeAsync(StateHasChanged);

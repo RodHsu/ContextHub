@@ -77,7 +77,7 @@
                         </tr>
                     </thead>
                     <tbody>
-                        @foreach (var token in _tokens)
+                        @foreach (var token in _tokens.Skip(_tokenOffset).Take(TokenPageSize))
                         {
                             <tr>
                                 <td>@token.Name</td>
@@ -122,6 +122,10 @@
                 </table>
             </div>
 
+            <OffsetListPager Label="@T("權杖分頁", "Token pagination")" Offset="_tokenOffset" PageSize="TokenPageSize"
+                             HasMore="@(_tokenOffset + TokenPageSize < _tokens.Count)" Busy="_loading"
+                             OffsetChanged="SelectTokenPage" />
+
             @if (_editTokenId.HasValue)
             {
                 <section class="storage-info-panel">
@@ -156,7 +160,9 @@
     private static string PageHeading => T("我的存取權杖", "My access tokens");
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
+    private const int TokenPageSize = 50;
     private IReadOnlyList<ApiTokenResult> _tokens = [];
+    private int _tokenOffset;
     private IReadOnlyList<string> _projectOptions = [ProjectContext.DefaultProjectId];
     private bool _includeRevoked;
     private bool _loading;
@@ -187,7 +193,7 @@
         => await RunAsync(async () =>
         {
             _projectOptions = await LoadProjectOptionsAsync();
-            _tokens = await ApiClient.GetMyApiTokensAsync(_includeRevoked, CancellationToken.None);
+            await LoadTokensAsync();
             _lastUpdatedAt = DateTimeOffset.UtcNow;
         });
 
@@ -209,8 +215,21 @@
             _notes = string.Empty;
             _message = T($"已建立 Token {result.Token.Name}。", $"Created token {result.Token.Name}.");
             _messageSequence++;
-            _tokens = await ApiClient.GetMyApiTokensAsync(_includeRevoked, CancellationToken.None);
+            _tokenOffset = 0;
+            await LoadTokensAsync();
         }, clearToken: true);
+
+    private async Task LoadTokensAsync()
+    {
+        _tokens = await ApiClient.GetMyApiTokensAsync(_includeRevoked, CancellationToken.None);
+        _tokenOffset = Math.Min(_tokenOffset, Math.Max(0, (_tokens.Count - 1) / TokenPageSize * TokenPageSize));
+    }
+
+    private void SelectTokenPage(int offset)
+    {
+        _tokenOffset = offset;
+        _openTokenActionsId = null;
+    }
 
     private async Task SaveEditAsync()
     {
@@ -233,7 +252,7 @@
             _message = T($"已更新 Token {token.Name}。", $"Updated token {token.Name}.");
             _messageSequence++;
             CancelEdit();
-            _tokens = await ApiClient.GetMyApiTokensAsync(_includeRevoked, CancellationToken.None);
+            await LoadTokensAsync();
         }, clearToken: true);
     }
 
@@ -249,7 +268,7 @@
 
             _message = T($"已撤銷 Token {token.Name}。", $"Revoked token {token.Name}.");
             _messageSequence++;
-            _tokens = await ApiClient.GetMyApiTokensAsync(_includeRevoked, CancellationToken.None);
+            await LoadTokensAsync();
         }, clearToken: true);
 
     private async Task RegenerateAsync(Guid tokenId)
@@ -265,7 +284,7 @@
             _createdPlainToken = result.PlainToken;
             _message = T($"已重新產生 Token {result.Token.Name}，完整 token 只會顯示這一次。", $"Regenerated token {result.Token.Name}. The full token appears once.");
             _messageSequence++;
-            _tokens = await ApiClient.GetMyApiTokensAsync(_includeRevoked, CancellationToken.None);
+            await LoadTokensAsync();
         }, clearToken: true);
 
     private async Task CopyCreatedTokenAsync()

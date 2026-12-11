@@ -126,6 +126,7 @@ public sealed partial class DashboardBrowserUiTests
         if (english)
         {
             await page.GotoAsync(new Uri(_fixture.BaseUri, "/preferences").ToString());
+            await Expect(page.Locator(".dashboard-shell")).ToHaveAttributeAsync("data-dashboard-interactive", "true", new() { Timeout = 20_000 });
             await page.GetByRole(AriaRole.Button, new() { Name = "English", Exact = true }).ClickAsync();
             await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "en");
         }

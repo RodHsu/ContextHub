@@ -235,11 +235,12 @@ public sealed partial class DashboardBrowserUiTests
         var page = await context.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/security?domainLoad=security", english);
         var users = page.GetByRole(AriaRole.Region, new() { Name = english ? "Account management" : "帳戶管理" });
-        await Expect(users.Locator("tbody tr")).ToHaveCountAsync(500);
-        await Expect(users.Locator("tbody tr").Last).ToContainTextAsync("LOAD-USER-500");
+        var nextAccountPage = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Account pagination" : "帳戶分頁" })
+            .GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
+        await ReadInventoryPagesAsync(users.Locator("tbody tr"), nextAccountPage, "LOAD-USER", 50);
         await users.FocusAsync();
         await users.PressAsync("End");
-        await RecordInventoryLoadAsync(page, "security", width, english, 500, "member-table-last");
+        await RecordInventoryLoadAsync(page, "security", width, english, 50, "account-table-last-page");
 
         var audit = page.GetByRole(AriaRole.Region, new() { Name = english ? "Security audit" : "安全稽核" });
         var events = audit.Locator("tbody tr");
@@ -253,14 +254,41 @@ public sealed partial class DashboardBrowserUiTests
         await audit.PressAsync("End");
         await RecordInventoryLoadAsync(page, "security-audit", width, english, 100, "latest-audit-window");
 
+        var managedTokenRows = page.GetByRole(AriaRole.Region, new() { Name = english ? "Token management" : "Token 管理" })
+            .Locator("tbody tr");
+        var nextManagedTokenPage = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Token pagination" : "權杖分頁" })
+            .GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
+        await ReadInventoryPagesAsync(managedTokenRows, nextManagedTokenPage, "LOAD-TOKEN", 50);
+
+        var summaryRows = page.GetByRole(AriaRole.Region, new() { Name = english ? "My tokens" : "我的 Token" }).Locator("tbody tr");
+        var nextSummaryPage = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "My token pagination" : "我的權杖分頁" })
+            .GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
+        await ReadInventoryPagesAsync(summaryRows, nextSummaryPage, "LOAD-TOKEN", 50);
+
+        await page.GetByRole(AriaRole.Button, new() { Name = "unavailable-security-tenant", Exact = true }).PressAsync("Enter");
+        await Expect(page.GetByText(english ? "Tenant data is unavailable. Reload to try again." : "無法載入租戶資料。請重新讀取。",
+            new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = english ? "Save grant" : "儲存授權", Exact = true })).ToBeDisabledAsync();
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = english ? "Create my account" : "建立我的帳戶", Exact = true })).ToHaveCountAsync(0);
+        await Expect(users.Locator("tbody tr")).ToHaveCountAsync(0);
+        await Expect(managedTokenRows).ToHaveCountAsync(0);
+        await Expect(events).ToHaveCountAsync(0);
+        await page.GetByRole(AriaRole.Button, new() { Name = "context-team", Exact = true }).PressAsync("Enter");
+        await Expect(users.Locator("tbody tr").First).ToContainTextAsync("LOAD-USER-001");
+        await Expect(managedTokenRows.First).ToContainTextAsync("LOAD-TOKEN-001");
+        await Expect(summaryRows.First).ToContainTextAsync("LOAD-TOKEN-001");
+        await RecordInventoryLoadAsync(page, "security", width, english, 50, "tenant-failure-then-reset");
+
         await using var memberContext = await _fixture.CreateContextAsync(new("token-domain-load", width, height));
         page = await memberContext.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/account/tokens?domainLoad=tokens", english, member: true);
-        await Expect(page.Locator(".security-token-table tbody tr")).ToHaveCountAsync(500);
+        var nextTokenPage = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Token pagination" : "權杖分頁" })
+            .GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
+        await ReadInventoryPagesAsync(page.Locator(".security-token-table tbody tr"), nextTokenPage, "LOAD-TOKEN", 50);
         var more = page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("LOAD-TOKEN-500") });
         await more.PressAsync("Enter");
         await Expect(more).ToHaveAttributeAsync("aria-expanded", "true");
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = english ? "Regenerate access token" : "重新產生存取權杖", Exact = true })).ToBeVisibleAsync();
-        await RecordInventoryLoadAsync(page, "account-tokens", width, english, 500, "open-last-action-menu");
+        await RecordInventoryLoadAsync(page, "account-tokens", width, english, 50, "open-last-action-menu");
     }
 }

@@ -43,10 +43,17 @@ internal sealed partial class BrowserTestContextHubApiClient
         InventoryLoadId("78930000", index), projectId, DomainLoadName("SECRET", index),
         SecretKind.ApiToken, SecretState.Active, 1, 1, DomainLoadDate.AddMinutes(-index))).ToArray();
 
+    private static TenantResult UnavailableSecurityTenant => DemoTenant() with
+    {
+        Id = Guid.Parse("72000000-0000-0000-0000-000000000002"),
+        Slug = "unavailable-security-tenant",
+        DisplayName = "Unavailable test tenant"
+    };
+
     private static IReadOnlyList<TenantUserResult> ReadUserLoad(Guid tenantId) => DomainRows(index => DemoUser(tenantId) with
     {
-        Id = InventoryLoadId("78940000", index),
-        Username = $"user-load-{index:000}",
+        Id = index == 1 ? DemoUser(tenantId).Id : InventoryLoadId("78940000", index),
+        Username = index == 1 ? "admin" : $"user-load-{index:000}",
         DisplayName = DomainLoadName("USER", index)
     }).ToArray();
 
