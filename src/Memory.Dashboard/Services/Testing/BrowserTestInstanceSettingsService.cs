@@ -138,7 +138,7 @@ internal sealed class BrowserTestInstanceSettingsService(
                     EmbeddingRuntimeSeconds: IsFixtureEnabled("runtimeRecovery") ? 300 : 5,
                     DependenciesHealthSeconds: 5,
                     DockerHostSeconds: 5,
-                    DependencyResourcesSeconds: 5,
+                    DependencyResourcesSeconds: IsFixtureEnabled("monitoringRecovery") ? 300 : 5,
                     RecentOperationsSeconds: 5,
                     ResourceChartSeconds: 5,
                     MemoryGraphIndexSeconds: 15),

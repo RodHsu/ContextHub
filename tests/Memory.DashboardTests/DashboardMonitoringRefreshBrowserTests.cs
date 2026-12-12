@@ -11,6 +11,170 @@ namespace Memory.DashboardTests;
 
 public sealed class DashboardMonitoringRefreshBrowserTests
 {
+    public static IEnumerable<object[]> SnapshotRecoveryViewports =>
+        from viewport in DashboardBrowserUiTests.DomainLoadViewports
+        from resourcesOnly in new[] { false, true }
+        select viewport.Append(resourcesOnly).ToArray();
+
+    [Theory]
+    [MemberData(nameof(SnapshotRecoveryViewports))]
+    public async Task Monitoring_routes_clear_a_denied_snapshot_and_allow_keyboard_recovery(int width, int height, bool english, bool resourcesOnly)
+    {
+        var route = resourcesOnly ? "/service-resources" : "/monitoring";
+        var captured = new DateTimeOffset(2026, 12, 4, 1, 0, 0, TimeSpan.Zero);
+        var snapshot = Snapshot(captured, 100, 20, 7) with
+        {
+            Namespace = "SYNTHETIC-MONITORING-INITIAL",
+            DependencyResources = new("Healthy", "", Enumerable.Range(1, 500).Select(index =>
+                new DockerContainerMetricResult($"LOAD-COMPOSE-{index:000}-跨部門-{new string('W', 85)}", $"service-{index:000}",
+                    "image:v1", "running", "healthy", index, 25.3, 4_194_304, 524_288_000, 20_480, 30_720, 40_960, 51_200)).ToArray(), []),
+            ResourceSamples = Enumerable.Range(1, 500).Select(index =>
+                new DashboardResourceSampleResult(captured.AddSeconds(index - 500), 31, 25, 4_194_304, 20_480,
+                    30_720, 40_960, 51_200, index, index * 2)).ToArray()
+        };
+        var status = StatusCodes.Status200OK;
+        var recovered = false;
+        var denyCache = false;
+        var graphStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseGraph = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var api = builder.Build();
+        api.MapGet("/api/dashboard/monitoring", () =>
+        {
+            var current = Volatile.Read(ref status);
+            return current == StatusCodes.Status200OK
+                ? Results.Json(Volatile.Read(ref recovered)
+                    ? snapshot with { Namespace = "SYNTHETIC-MONITORING-RECOVERED", ContextSavings = Snapshot(captured.AddMinutes(1), 120, 40, 29).ContextSavings }
+                    : snapshot)
+                : Results.Problem(detail: "PRIVATE-MONITORING-DIAGNOSTIC", statusCode: current);
+        });
+        api.MapGet("/api/dashboard/cache-metrics", async (string period, CancellationToken token) =>
+        {
+            if (Volatile.Read(ref denyCache) && period == "3D")
+            {
+                await graphStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+                return Results.Problem(detail: "PRIVATE-CACHE-DIAGNOSTIC", statusCode: StatusCodes.Status403Forbidden);
+            }
+            return Results.Json(new CacheMetricsWindowResult(true, period, captured.AddDays(-1), captured, captured, "Observed", 0,
+                [new("final-result", "interactive", 5, 1, 0, 0, 0, 0, 0),
+                    new("query-compute", "interactive", 0, 0, 0, 0, 0, 0, DurationMs: 300, Observations: 2)], []));
+        });
+        api.MapGet("/api/dashboard/graph-refresh", async (CancellationToken token) =>
+        {
+            if (Volatile.Read(ref denyCache))
+            {
+                graphStarted.TrySetResult();
+                await releaseGraph.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+            }
+            return Results.Json(new DashboardGraphRefreshStatus("global", 42, "incremental", captured, captured, captured,
+                2, 8, true, false, 3, 39, 120, 20, 0, string.Empty));
+        });
+        await api.StartAsync();
+        var fixture = new DashboardBrowserFixture(new Uri(api.Urls.Single()));
+        try
+        {
+            await fixture.InitializeAsync();
+            await using var context = await fixture.CreateContextAsync(new("monitoring-snapshot-recovery", width, height));
+            var page = await context.NewPageAsync();
+            await page.GotoAsync(new Uri(fixture.BaseUri, route).ToString());
+            await page.WaitForURLAsync(url => new Uri(url).AbsolutePath == "/login");
+            await page.Locator("input[name='Username']").FillAsync("admin");
+            await page.Locator("input[name='Password']").FillAsync("ContextHub!123");
+            await page.GetByRole(AriaRole.Button, new() { Name = "登入", Exact = true }).ClickAsync();
+            await page.WaitForURLAsync(url => new Uri(url).AbsolutePath == route);
+            if (english)
+            {
+                await page.GotoAsync(new Uri(fixture.BaseUri, "/preferences").ToString());
+                await Expect(page.Locator(".dashboard-shell[data-dashboard-interactive='true']")).ToBeVisibleAsync();
+                await page.GetByRole(AriaRole.Button, new() { Name = "English", Exact = true }).ClickAsync();
+                await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "en");
+                await page.GotoAsync(new Uri(fixture.BaseUri, route).ToString());
+            }
+            await Expect(page.Locator(".dashboard-shell[data-dashboard-interactive='true']")).ToBeVisibleAsync();
+            var refresh = page.GetByRole(AriaRole.Button, new() { Name = english ? "Refresh" : "刷新", Exact = true });
+            var view = page.Locator(".monitoring-page-stack");
+            var error = page.Locator(".monitoring-page-body > .inline-error");
+            await Expect(view).ToBeVisibleAsync();
+            if (resourcesOnly)
+            {
+                var region = page.Locator(".service-resources-table");
+                var rows = region.Locator("tbody tr");
+                await Expect(rows).ToHaveCountAsync(500);
+                await Expect(rows.Last).ToContainTextAsync("LOAD-COMPOSE-500");
+                await region.FocusAsync();
+                await region.PressAsync("Control+End");
+                await Expect(region).ToBeFocusedAsync();
+                await Expect(rows.Last).ToBeInViewportAsync();
+            }
+            else
+            {
+                await Expect(view).ToContainTextAsync("SYNTHETIC-MONITORING-INITIAL");
+                await Expect(view.Locator(".monitoring-context-savings-panel time").First).ToContainTextAsync("2026/12/");
+                await Expect(view.Locator(".resource-chart-panel-meta")).ToContainTextAsync(english ? "500 recent samples" : "500 筆樣本");
+                await Expect(view.Locator(".cache-telemetry-panel")).ToContainTextAsync(english ? "Weighted average duration" : "累計耗時加權平均");
+            }
+
+            Volatile.Write(ref status, StatusCodes.Status503ServiceUnavailable);
+            await refresh.PressAsync("Enter");
+            await Expect(error).ToContainTextAsync(english ? "Showing the last available data" : "保留最後一份可用資料");
+            await Expect(error).ToContainTextAsync("503");
+            await Expect(view).ToBeVisibleAsync();
+            await CaptureAsync("transient");
+            Volatile.Write(ref status, StatusCodes.Status403Forbidden);
+            await refresh.PressAsync("Enter");
+            await Expect(error).ToContainTextAsync("403");
+            await CaptureAsync("denied");
+            await Expect(view).ToHaveCountAsync(0, new() { Timeout = 2_000 });
+            await Expect(error).Not.ToContainTextAsync("PRIVATE-MONITORING-DIAGNOSTIC");
+            Volatile.Write(ref recovered, true);
+            Volatile.Write(ref status, StatusCodes.Status200OK);
+            await refresh.PressAsync("Enter");
+            await Expect(view).ToBeVisibleAsync();
+            await Expect(error).ToHaveCountAsync(0);
+            await Expect(view).ToContainTextAsync(resourcesOnly ? "LOAD-COMPOSE-500" : "SYNTHETIC-MONITORING-RECOVERED");
+            var pageOverflow = await page.EvaluateAsync<int>("() => document.documentElement.scrollWidth - document.documentElement.clientWidth");
+            pageOverflow.Should().BeInRange(0, 1);
+            await CaptureAsync("recovered");
+
+            if (!resourcesOnly && width == 390)
+            {
+                var cache = page.Locator(".cache-telemetry-panel");
+                await Expect(cache.GetByTestId("interactive-cache-rate")).ToBeVisibleAsync();
+                Volatile.Write(ref denyCache, true);
+                try
+                {
+                    await cache.GetByRole(AriaRole.Button, new() { Name = "3D", Exact = true }).PressAsync("Enter");
+                    await graphStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    await Expect(error).ToContainTextAsync("403");
+                    await Expect(cache).ToHaveCountAsync(0);
+                    await Expect(view).ToHaveCountAsync(0);
+                    await Expect(error).Not.ToContainTextAsync("PRIVATE-CACHE-DIAGNOSTIC");
+                    await CaptureAsync("cache-denied");
+                }
+                finally
+                {
+                    Volatile.Write(ref denyCache, false);
+                    releaseGraph.TrySetResult();
+                }
+                await refresh.PressAsync("Enter");
+                await Expect(cache.GetByTestId("interactive-cache-rate")).ToBeVisibleAsync();
+                await Expect(error).ToHaveCountAsync(0);
+            }
+
+            async Task CaptureAsync(string scene)
+            {
+                Directory.CreateDirectory(fixture.ArtifactDirectory);
+                var name = $"snapshot-{route[1..]}-{width}-{(english ? "en" : "zh-Hant")}-{scene}.png";
+                await page.ScreenshotAsync(new() { Path = Path.Combine(fixture.ArtifactDirectory, name) });
+            }
+        }
+        finally
+        {
+            await fixture.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task Monitoring_polls_new_snapshots_and_serializes_manual_refresh_with_the_timer()
     {

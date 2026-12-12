@@ -1941,7 +1941,7 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
             BuildDependencyResources()));
     }
 
-    public Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken)
+    public Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var now = DateTimeOffset.UtcNow;
         var traffic = BuildTrafficSamples();

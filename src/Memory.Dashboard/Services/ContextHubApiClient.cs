@@ -24,10 +24,12 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
         DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<ConversationAdjudicationReceiptLookupResult>(new NotSupportedException());
     Task<DashboardRuntimeResult> GetRuntimeAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null);
-    Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken);
-    Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken)
+    Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null);
+    Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken, DashboardExportAccount? account = null,
+        bool preserveFailureStatusCode = false)
         => Task.FromResult<CacheMetricsWindowResult?>(null);
-    Task<DashboardGraphRefreshStatus?> GetGraphRefreshStatusAsync(CancellationToken cancellationToken)
+    Task<DashboardGraphRefreshStatus?> GetGraphRefreshStatusAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null,
+        bool preserveFailureStatusCode = false)
         => Task.FromResult<DashboardGraphRefreshStatus?>(null);
     Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, CancellationToken cancellationToken);
     Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, DashboardExportAccount account, CancellationToken cancellationToken);
@@ -494,19 +496,24 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public Task<DashboardRuntimeResult> GetRuntimeAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => GetRequiredAsync<DashboardRuntimeResult>("/api/dashboard/runtime", cancellationToken, FailureStatus.Direct, account);
 
-    public Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken)
-        => GetRequiredAsync<DashboardMonitoringResult>("/api/dashboard/monitoring", cancellationToken);
+    public Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
+        => GetRequiredAsync<DashboardMonitoringResult>("/api/dashboard/monitoring", cancellationToken, FailureStatus.Direct, account);
 
-    public Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken)
+    public Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken, DashboardExportAccount? account = null,
+        bool preserveFailureStatusCode = false)
         => GetOptionalTelemetryAsync<CacheMetricsWindowResult>(
-            QueryHelpers.AddQueryString("/api/dashboard/cache-metrics", "period", period), cancellationToken);
+            QueryHelpers.AddQueryString("/api/dashboard/cache-metrics", "period", period), cancellationToken, preserveFailureStatusCode, account);
 
-    public Task<DashboardGraphRefreshStatus?> GetGraphRefreshStatusAsync(CancellationToken cancellationToken)
-        => GetOptionalTelemetryAsync<DashboardGraphRefreshStatus>("/api/dashboard/graph-refresh", cancellationToken);
+    public Task<DashboardGraphRefreshStatus?> GetGraphRefreshStatusAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null,
+        bool preserveFailureStatusCode = false)
+        => GetOptionalTelemetryAsync<DashboardGraphRefreshStatus>("/api/dashboard/graph-refresh", cancellationToken, preserveFailureStatusCode, account);
 
-    private async Task<T?> GetOptionalTelemetryAsync<T>(string url, CancellationToken cancellationToken, bool preserveFailureStatusCode = false) where T : class
+    private async Task<T?> GetOptionalTelemetryAsync<T>(string url, CancellationToken cancellationToken, bool preserveFailureStatusCode = false,
+        DashboardExportAccount? account = null) where T : class
     {
-        using var response = await httpClient.GetAsync(url, cancellationToken);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        if (account is not null) request.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(request, cancellationToken);
         if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.NotImplemented)
         {
             return null;

@@ -458,6 +458,10 @@ textarea {
     grid-template-rows: max-content auto;
 }
 
+.monitoring-page-body:has(> .monitoring-load-error) {
+    grid-template-rows: max-content minmax(0, 1fr);
+}
+
 .runtime-page-stack {
     display: grid;
     gap: var(--dashboard-grid-gap);

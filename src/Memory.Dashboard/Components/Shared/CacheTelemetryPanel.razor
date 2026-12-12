@@ -96,7 +96,7 @@
                 <article class="cache-series-card">
                     <div class="cache-series-heading"><strong>@LatencyLabel(series.Kind)</strong><span>@CacheTelemetryPresentation.Traffic(series.TrafficClass)</span></div>
                     <div class="cache-series-rate">@(series.Observations > 0 ? $"{DashboardFormatting.Decimal(series.DurationMs / series.Observations)} ms" : T("無樣本", "No samples"))</div>
-                    <small>累計耗時加權平均 · @DashboardFormatting.Integer(series.Observations) @T("次", "observations")</small>
+                    <small>@T("累計耗時加權平均", "Weighted average duration") · @DashboardFormatting.Integer(series.Observations) @T("次", "observations")</small>
                 </article>
             }
         </div>
@@ -176,6 +176,9 @@
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
     [Parameter] public DateTimeOffset? RefreshAt { get; set; }
+    [Parameter] public DashboardExportAccount? Account { get; set; }
+    [Parameter, EditorRequired] public Func<Task<bool>> ConfirmScope { get; set; } = default!;
+    [Parameter] public EventCallback<HttpRequestException> OnAccessDenied { get; set; }
     private static readonly string[] Periods = ["24H", "3D", "7D", "14D", "30D"];
     private string _period = "24H";
     private bool _loading;
@@ -223,15 +226,18 @@
         var generation = ++_generation;
         var period = _period;
         _loading = true;
-        await Task.WhenAll(LoadMetricsAsync(), LoadGraphAsync());
+        if (await CanPublishAsync()) await Task.WhenAll(LoadMetricsAsync(), LoadGraphAsync());
         if (generation == _generation) _loading = false;
+
+        async Task<bool> CanPublishAsync()
+            => generation == _generation && await ConfirmScope() && generation == _generation;
 
         async Task LoadMetricsAsync()
         {
             try
             {
-                var metrics = await ApiClient.GetCacheMetricsAsync(period, token);
-                if (generation != _generation) return;
+                var metrics = await ApiClient.GetCacheMetricsAsync(period, token, Account, preserveFailureStatusCode: true);
+                if (!await CanPublishAsync()) return;
                 if (metrics is not null && metrics.Period != period)
                 {
                     _metrics = null;
@@ -243,9 +249,13 @@
                 _metricsError = null;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (HttpRequestException error) when (IsAccessDenied(error))
+            {
+                if (await CanPublishAsync()) await OnAccessDenied.InvokeAsync(error);
+            }
             catch (Exception)
             {
-                if (generation != _generation) return;
+                if (!await CanPublishAsync()) return;
                 _metrics = null;
                 _metricsError = T("期間統計載入失敗，請稍後刷新；目前無法判斷命中率。", "Could not load the period metrics. Refresh to check the hit rate.");
             }
@@ -255,20 +265,27 @@
         {
             try
             {
-                var graph = await ApiClient.GetGraphRefreshStatusAsync(token);
-                if (generation != _generation) return;
+                var graph = await ApiClient.GetGraphRefreshStatusAsync(token, Account, preserveFailureStatusCode: true);
+                if (!await CanPublishAsync()) return;
                 _graph = graph;
                 _graphError = null;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (HttpRequestException error) when (IsAccessDenied(error))
+            {
+                if (await CanPublishAsync()) await OnAccessDenied.InvokeAsync(error);
+            }
             catch (Exception)
             {
-                if (generation != _generation) return;
+                if (!await CanPublishAsync()) return;
                 _graph = null;
                 _graphError = T("圖譜刷新狀態載入失敗；目前無法判斷資料新鮮度。", "Could not load graph refresh status. Data freshness is unknown.");
             }
         }
     }
+
+    private static bool IsAccessDenied(HttpRequestException error)
+        => error.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden;
 
     public void Dispose()
     {

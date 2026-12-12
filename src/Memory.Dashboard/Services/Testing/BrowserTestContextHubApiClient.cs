@@ -23,6 +23,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private int _memoryInventoryPageFailureReads;
     private int _performanceFailureFixtureReads;
     private int _runtimeRecoveryReads;
+    private int _monitoringRecoveryReads;
     private DashboardExportAccount? _personalTotpFixtureAccount;
     private Guid? _personalTotpFixtureFactorId;
     private bool _personalTotpFixtureActive;
@@ -261,7 +262,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             throw new UnauthorizedAccessException();
     }
 
-    public Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken)
+    public Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken, DashboardExportAccount? account = null,
+        bool preserveFailureStatusCode = false)
     {
         if (period == "30D" && QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query).ContainsKey("cachePeriodMismatchFixture"))
             period = "24H";
@@ -289,7 +291,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             now.AddDays(-1)));
     }
 
-    public Task<DashboardGraphRefreshStatus?> GetGraphRefreshStatusAsync(CancellationToken cancellationToken)
+    public Task<DashboardGraphRefreshStatus?> GetGraphRefreshStatusAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null,
+        bool preserveFailureStatusCode = false)
         => Task.FromResult<DashboardGraphRefreshStatus?>(new("global", 42, "incremental",
             DateTimeOffset.UtcNow.AddSeconds(-20), DateTimeOffset.UtcNow.AddHours(-2), DateTimeOffset.UtcNow,
             2, 8, true, false, 3, 39, 120, 20, 0, string.Empty));
@@ -499,11 +502,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         };
     }
 
-    public Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken)
+    public Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var now = DateTimeOffset.UtcNow;
         var trafficSamples = BuildTrafficSamples();
-        return Task.FromResult(new DashboardMonitoringResult(
+        var monitoring = new DashboardMonitoringResult(
             Profile == DashboardBrowserTestProfile.Dense ? "context-hub-dense-browser-suite" : "test",
             "2026.04.12-browser-test",
             BuildTimestampUtc,
@@ -515,7 +518,25 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             BuildDockerHost(now),
             BuildDependencyResources(),
             BuildResourceSamples(trafficSamples),
-            BuildContextSavings(now)));
+            BuildContextSavings(now));
+        if (!IsFixtureEnabled("monitoringRecovery")) return Task.FromResult(monitoring);
+
+        var read = Interlocked.Increment(ref _monitoringRecoveryReads);
+        if (read is 2 or 3)
+        {
+            return Task.FromException<DashboardMonitoringResult>(new HttpRequestException("PRIVATE-MONITORING-DIAGNOSTIC", null,
+                read == 2 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Forbidden));
+        }
+        return Task.FromResult(monitoring with
+        {
+            Namespace = $"MONITORING-VERSION-{read}",
+            DependencyResources = new("Healthy", "", Enumerable.Range(1, 500).Select(index =>
+                new Memory.Application.DockerContainerMetricResult($"LOAD-COMPOSE-{index:000}-跨部門-{new string('W', 85)}", $"service-{index:000}",
+                    "image:v1", "running", "healthy", index, 25.3, 4_194_304, 524_288_000, 20_480, 30_720, 40_960, 51_200)).ToArray(), []),
+            ResourceSamples = Enumerable.Range(1, 500).Select(index =>
+                new DashboardResourceSampleResult(now.AddSeconds(index - 500), 31, 25, 4_194_304,
+                    20_480, 30_720, 40_960, 51_200, index, index * 2)).ToArray()
+        });
     }
 
     public Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, DashboardExportAccount account, CancellationToken cancellationToken)
