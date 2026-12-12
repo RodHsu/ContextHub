@@ -46,6 +46,7 @@ public sealed class DashboardTenantInvitationEntryTests(DashboardApplicationFact
         page.Headers.CacheControl!.NoStore.Should().BeTrue();
         var html = await page.Content.ReadAsStringAsync();
         html.Should().Contain($"method=\"post\" action=\"{DashboardTenantInvitationRoutes.Submit}\"")
+            .And.Contain($"method=\"post\" action=\"{DashboardLanguage.PreferencePath}\"")
             .And.Contain("for=\"invitation-code\"")
             .And.Contain("autocomplete=\"new-password\"");
         WebUtility.HtmlDecode(html).Should().Contain(english ? "Redeem member invitation" : "領取成員邀請");
@@ -64,6 +65,13 @@ public sealed class DashboardTenantInvitationEntryTests(DashboardApplicationFact
         using var valid = await client.PostAsync(DashboardTenantInvitationRoutes.Submit, new FormUrlEncodedContent(fields));
         valid.StatusCode.Should().Be(HttpStatusCode.Found);
         valid.Headers.Location!.OriginalString.Should().Be($"{DashboardTenantInvitationRoutes.Redeem}?error=invalid");
+        using var invalidPage = await client.GetAsync(valid.Headers.Location);
+        invalidPage.Headers.CacheControl!.NoStore.Should().BeTrue();
+        var invalidHtml = WebUtility.HtmlDecode(await invalidPage.Content.ReadAsStringAsync());
+        invalidHtml.Should().Contain("id=\"invitation-redemption-error\"")
+            .And.Contain("role=\"alert\"")
+            .And.Contain(english ? "Could not redeem the invitation." : "無法領取邀請。");
+        Regex.Matches(invalidHtml, "aria-describedby=\"invitation-redemption-error\"").Should().HaveCount(3);
     }
 
     [Theory]
@@ -84,6 +92,7 @@ public sealed class DashboardTenantInvitationEntryTests(DashboardApplicationFact
         html.Should().Contain("role=\"alert\"")
             .And.Contain(english ? "The redemption result could not be confirmed." : "暫時無法確認邀請領取結果。")
             .And.Contain("name=\"__RequestVerificationToken\"")
+            .And.NotContain("aria-describedby=\"invitation-redemption-error\"")
             .And.NotContain(english ? "Check the code and password" : "請核對代碼與密碼");
     }
 }
