@@ -26,6 +26,7 @@ internal sealed partial class BrowserTestContextHubApiClient
         new(() => BuildWorkItemLoad(WorkItemLoadMode.SingleProject));
     private static readonly Lazy<ProjectWorkItemResult[]> MultipleProjectLoad =
         new(() => BuildWorkItemLoad(WorkItemLoadMode.MultipleProjects));
+    private int _workItemLastPageReads;
 
     private WorkItemLoadMode GetWorkItemLoadMode()
     {

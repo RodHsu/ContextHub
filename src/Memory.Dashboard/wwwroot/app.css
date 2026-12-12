@@ -3188,6 +3188,7 @@ textarea {
 
 /* Project work items follow the discussion master-detail workspace. */
 .project-work-items-page { grid-template-rows: minmax(0, 1fr); }
+.project-work-items-page:has(> .dashboard-async-state-error) { grid-template-rows: max-content; grid-auto-rows: max-content; }
 .project-work-items-workspace { display: grid; grid-template-columns: minmax(26rem, 54fr) minmax(25rem, 46fr); min-height: clamp(30rem, calc(var(--dashboard-viewport-height) - 15rem), 52rem); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg-panel); }
 .project-work-items-list-panel, .project-work-item-detail-panel { min-width: 0; min-height: 0; padding: 0; }
 .project-work-items-list-panel { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); border-right: 1px solid var(--border); }

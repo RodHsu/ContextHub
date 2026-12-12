@@ -61,6 +61,80 @@ public sealed class ProjectWorkItemEditorPageTests
     }
 
     [Fact]
+    public async Task Concurrent_list_denial_takes_precedence_over_a_transient_failure_and_clears_old_rows()
+    {
+        var api = new Api();
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        await renderer.ClickAsync($"work-item-select-{api.First.Id:N}");
+        await renderer.ChangeAsync("editor-title", "private previous draft");
+        api.ReadList = (request, _) => Task.FromException<IReadOnlyList<ProjectWorkItemResult>>(new HttpRequestException(
+            "internal diagnostic", null, request.ProjectId == "ContextHub" ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Forbidden));
+
+        await renderer.ClickAsync("work-items-refresh");
+
+        var elements = renderer.Elements();
+        elements.Single(element => Equals(element.Attribute("role"), "alert")).Text.Should().Contain("403").And.NotContain("internal diagnostic");
+        elements.Should().NotContain(element => ((string?)element.Attribute("data-testid") ?? string.Empty).StartsWith("work-item-select-", StringComparison.Ordinal) ||
+            Equals(element.Attribute("data-testid"), "editor-title"));
+        elements.Should().NotContain(element => element.Tag == "button" && element.Text.Trim() == "重試讀取這一頁");
+    }
+
+    [Fact]
+    public async Task Delayed_count_denial_wins_over_a_transient_list_failure_in_the_same_project()
+    {
+        var api = new Api();
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        await renderer.ChangeAsync("work-items-project", "ContextHub");
+        await renderer.ChangeAsync("editor-title", "previous project draft");
+        var pendingCounts = new TaskCompletionSource<ProjectWorkItemCounts?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.ReadCounts = (_, _) => pendingCounts.Task;
+        api.ReadList = (_, _) => Task.FromException<IReadOnlyList<ProjectWorkItemResult>>(new HttpRequestException(null, null, HttpStatusCode.ServiceUnavailable));
+
+        var refresh = renderer.ClickAsync("work-items-refresh");
+        await renderer.FlushAsync();
+        try
+        {
+            renderer.Elements().Should().NotContain(element => element.Tag == "button" && element.Text.Trim() == "重試讀取這一頁");
+            pendingCounts.SetException(new HttpRequestException(null, null, HttpStatusCode.Forbidden));
+            await refresh.WaitAsync(TimeSpan.FromSeconds(5));
+            var elements = renderer.Elements();
+            elements.Single(element => Equals(element.Attribute("role"), "alert")).Text.Should().Contain("403").And.NotContain("503");
+            elements.Should().NotContain(element => ((string?)element.Attribute("data-testid") ?? string.Empty).StartsWith("work-item-select-", StringComparison.Ordinal) ||
+                Equals(element.Attribute("data-testid"), "editor-title"));
+            elements.Should().NotContain(element => element.Tag == "button" && element.Text.Trim() == "重試讀取這一頁");
+        }
+        finally
+        {
+            pendingCounts.TrySetCanceled();
+            await refresh;
+        }
+    }
+
+    [Fact]
+    public async Task A_new_session_for_the_same_user_rebinds_the_list_to_the_current_account()
+    {
+        var api = new Api();
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        var original = await Auth();
+        await renderer.MountAsync<PageHost>(Parameters(Task.FromResult(original)));
+        api.PageAccounts.Clear();
+        var identity = new ClaimsIdentity(original.User.Claims, original.User.Identity!.AuthenticationType);
+        identity.AddClaim(new Claim(DashboardExportAccount.SessionIdClaim, Guid.NewGuid().ToString("D")));
+        var current = new ClaimsPrincipal(identity);
+
+        await renderer.UpdateAsync(Parameters(Task.FromResult(new AuthenticationState(current))));
+
+        var account = DashboardExportAccount.Require(current);
+        api.PageAccounts.Select(call => call.Operation).Should().Contain(["catalog", "list"]);
+        api.PageAccounts.Should().OnlyContain(call => call.Account == account);
+    }
+
+    [Fact]
     public async Task Same_scope_list_refresh_retains_draft_and_does_not_adopt_a_new_list_revision()
     {
         var api = new Api(); using var services = Services(api);

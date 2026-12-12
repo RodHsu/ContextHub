@@ -1942,6 +1942,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         if (GetWorkItemLoadRows(request.ProjectId) is { } loadRows)
         {
+            if (IsFixtureEnabled("workItemPageRecovery") && request.ProjectId == "dashboard-test" && request.Offset == 400 &&
+                Interlocked.Increment(ref _workItemLastPageReads) == 1)
+            {
+                var status = IsFixtureEnabled("workItemPageDenied") ? HttpStatusCode.Forbidden : HttpStatusCode.ServiceUnavailable;
+                return Task.FromException<IReadOnlyList<ProjectWorkItemResult>>(new HttpRequestException("SYNTHETIC-WORK-ITEM-PAGE-DIAGNOSTIC", null, status));
+            }
+
             var filterTerm = request.Query?.Trim();
             return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>(loadRows
                 .Where(row => request.IncludeArchived || !row.IsArchived)

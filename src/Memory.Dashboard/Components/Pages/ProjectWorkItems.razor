@@ -1,4 +1,5 @@
 @page "/project-work-items"
+@using System.Net
 @implements IDisposable
 @inject IContextHubApiClient ApiClient
 @inject IJSRuntime JsRuntime
@@ -11,6 +12,18 @@
     <Actions><div class="page-actions-primary"><button class="primary-button" data-testid="work-items-compose" @onclick="@(() => InIdentity(renderedAuthGeneration, ToggleComposer))">@T("建立待辦", "New work item")</button></div></Actions>
     <ChildContent>
         @if (!string.IsNullOrWhiteSpace(_error)) { <div class="inline-error">@_error</div> }
+        @if (_listFailure is { } failure)
+        {
+            <DashboardAsyncState State="error" Title="@T("無法讀取待辦清單", "Could not read the work item list")" Message="@failure.Message">
+                <Action>
+                    @if (failure.Retryable)
+                    {
+                        <button @ref="_pageRetryButton" type="button" class="ghost-button"
+                                @onclick="@(() => InIdentityAsync(renderedAuthGeneration, () => RetryPageAsync(failure)))">@T("重試讀取這一頁", "Retry this page")</button>
+                    }
+                </Action>
+            </DashboardAsyncState>
+        }
         @if (_creating)
         {
             <section class="panel project-work-item-compose">
@@ -94,7 +107,7 @@
                 </div>
                 <div class="project-work-items-list-column-labels" aria-hidden="true"><span>@T("專案", "Project")</span><span>@T("工作內容", "Work item")</span><span>@T("進度", "Progress")</span></div>
                 <div class="project-work-items-list-scroll" tabindex="0" role="region" aria-labelledby="work-items-list-heading" @ref="_listScroll" data-testid="work-items-list-scroll" aria-busy="@(_loading ? "true" : "false")">
-                    @if (FilteredItems.Count == 0 && !_loading) { <div class="empty-inline">@T("本頁沒有符合條件的待辦。", "No matching work items on this page.")</div> }
+                    @if (FilteredItems.Count == 0 && !_loading && _listFailure is null) { <div class="empty-inline">@T("本頁沒有符合條件的待辦。", "No matching work items on this page.")</div> }
                     @foreach (var item in FilteredItems)
                     {
                         var completedCount = item.ChecklistItems.Count(check => check.IsCompleted);
@@ -159,10 +172,14 @@
     private ProjectWorkItemResult? _selectedItem;
     private bool _creating, _loading, _includeArchived, _disposed;
     private bool _showDetails, _showFilters, _focusPanel;
-    private ElementReference _listHeading, _detailHeading, _listScroll;
+    private ElementReference _listHeading, _detailHeading, _listScroll, _pageRetryButton;
     private int _offset;
     private bool _hasNextPage;
     private string? _error;
+    private WorkItemsReadFailure? _listFailure;
+    private bool _focusPageRetry;
+    private long? _focusReadbackGeneration;
+    private sealed record WorkItemsReadFailure(long Generation, int Offset, bool RefreshCounts, string Message, bool Retryable);
     private long _generation, _authGeneration;
     private Task<AuthenticationState>? _observedAuthenticationState;
     private bool _observedAuthentication;
@@ -187,11 +204,15 @@
         if (_observedAuthentication && ReferenceEquals(_observedAuthenticationState, AuthenticationState)) return;
         _observedAuthentication = true; _observedAuthenticationState = AuthenticationState;
         if (_subjectKey.Length > 0 && AuthenticationState?.IsCompletedSuccessfully == true &&
-            WorkItemEditorIdentity.SubjectKey(AuthenticationState.Result.User) == _subjectKey) return;
+            WorkItemEditorIdentity.SubjectKey(AuthenticationState.Result.User) == _subjectKey &&
+            IsCurrentAccount(AuthenticationState.Result.User)) return;
         var generation = ++_authGeneration;
         _subjectKey = string.Empty; _account = null; ++_generation; _read?.Cancel();
         _workItemCounts = null;
         _workItemCountsLoading = false;
+        _listFailure = null;
+        _focusPageRetry = false;
+        _focusReadbackGeneration = null;
         _items = []; _projects = []; SelectItem(null); _error = null; _creating = false; _loadedProjectFilter = null;
         _title = _description = _tags = _checklist = _searchInput = _projectId = _createProjectId = string.Empty;
         _appliedQuery = null;
@@ -220,6 +241,12 @@
         catch (Exception) { if (!_disposed && generation == _authGeneration) { _error = T("無法載入目前身份的專案清單。", "Could not load the projects for this account."); _loading = false; } }
     }
 
+    private bool IsCurrentAccount(System.Security.Claims.ClaimsPrincipal user)
+    {
+        try { return DashboardProjectAccount.Read(user).Account == _account; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
     private Task LoadAsync() => LoadAsync(_offset, refreshCounts: true);
 
     private Task ResetPageAsync(bool refreshCounts)
@@ -235,7 +262,12 @@
     private Task NextPageAsync()
         => !_loading && _hasNextPage ? LoadAsync(_offset + PageSize, refreshCounts: false) : Task.CompletedTask;
 
-    private async Task LoadAsync(int offset, bool refreshCounts)
+    private Task RetryPageAsync(WorkItemsReadFailure failure)
+        => !_loading && failure.Retryable && failure.Generation == _generation && ReferenceEquals(failure, _listFailure)
+            ? LoadAsync(failure.Offset, failure.RefreshCounts, focusReadback: true)
+            : Task.CompletedTask;
+
+    private async Task LoadAsync(int offset, bool refreshCounts, bool focusReadback = false)
     {
         if (_disposed || _subjectKey.Length == 0) return;
         _read?.Cancel(); _read?.Dispose(); var request = _read = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -250,6 +282,9 @@
         var query = _appliedQuery;
         var scopeChanged = !string.Equals(_loadedProjectFilter, filterProjectId, StringComparison.Ordinal);
         _loading = true; _error = null;
+        _listFailure = null;
+        _focusPageRetry = false;
+        _focusReadbackGeneration = null;
         // Clear when changing project scope, but a same-scope refresh must not discard
         // a selected draft or substitute its original read revision from a new list.
         if (scopeChanged) { _items = []; SelectItem(null); _showDetails = false; }
@@ -257,10 +292,12 @@
         var countsTask = refreshCounts || _workItemCountsLoading
             ? LoadWorkItemCountsAsync(filterProjectId, generation, subject, account, request)
             : Task.CompletedTask;
+        if (!Current(generation, subject, request)) return;
+        Task<IReadOnlyList<ProjectWorkItemResult>[]>? listRead = null;
         try
         {
             var projectIds = (string.IsNullOrWhiteSpace(filterProjectId) ? _projects.Select(project => project.Information.ProjectId) : [filterProjectId]).ToArray();
-            var resultSets = await Task.WhenAll(projectIds.Select(projectId =>
+            listRead = Task.WhenAll(projectIds.Select(projectId =>
             {
                 var filter = new ProjectWorkItemListRequest(projectId, Status: status, Limit: PageSize + 1, IncludeArchived: includeArchived,
                     Offset: offset, DefinitionState: definitionState) { Query = query, ExcludeStatus = excludedStatus };
@@ -268,6 +305,7 @@
                     ? ApiClient.GetProjectWorkItemsAsync(filter, request.Token)
                     : ApiClient.GetProjectWorkItemsAsync(filter, account, request.Token);
             }));
+            var resultSets = await listRead;
             if (!Current(generation, subject, request)) return;
             if (resultSets.Where((items, index) => items.Any(item => !ProjectContext.Matches(item.ProjectId, projectIds[index]))).Any())
                 throw new InvalidDataException("Work item list response scope is inconsistent.");
@@ -285,8 +323,29 @@
                 SelectItem(listed is null ? selected : KeepNewer(selected, listed));
             }
             else SelectItem(FilteredItems.FirstOrDefault());
+            if (focusReadback) _focusReadbackGeneration = generation;
         }
-        catch (Exception) { if (Current(generation, subject, request)) _error = T("無法載入目前範圍的待辦，請重新讀取。", "Could not load the selected work items. Try refreshing."); }
+        catch (Exception exception)
+        {
+            if (!Current(generation, subject, request)) return;
+            var denied = listRead?.Exception?.Flatten().InnerExceptions.Select(UnwrapReadFailure).FirstOrDefault(IsAccessDenied);
+            var failure = denied ?? UnwrapReadFailure(exception);
+            if (IsAccessDenied(failure))
+            {
+                ClearDeniedList(failure, request);
+                return;
+            }
+
+            // A paired count read can explicitly deny access while the list is temporarily unavailable.
+            await countsTask;
+            if (!Current(generation, subject, request)) return;
+            var retryable = failure is HttpRequestException http && (http.StatusCode is null or HttpStatusCode.RequestTimeout
+                            or HttpStatusCode.TooManyRequests || (int)http.StatusCode.Value is >= 500 and <= 599) || failure is TaskCanceledException;
+            var message = DashboardUiErrorFormatter.BuildLoadError(T("待辦清單", "Work item list"), failure,
+                hasCachedData: FilteredItems.Count > 0, includeExceptionMessage: false);
+            _listFailure = new(generation, offset, refreshCounts, message, retryable);
+            _focusPageRetry = retryable && (!_showDetails || offset != _offset);
+        }
         finally
         {
             if (Current(generation, subject, request))
@@ -296,6 +355,28 @@
             }
         }
         await countsTask;
+    }
+
+    private static Exception UnwrapReadFailure(Exception error) => ContextHubApiClient.GetInventoryHttpFailure(error) ?? error;
+
+    private static bool IsAccessDenied(Exception error) => error is UnauthorizedAccessException or
+        HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden };
+
+    private void ClearDeniedList(Exception failure, CancellationTokenSource request)
+    {
+        var message = DashboardUiErrorFormatter.BuildLoadError(T("待辦清單", "Work item list"), failure,
+            hasCachedData: false, includeExceptionMessage: false);
+        _listFailure = new(++_generation, 0, false, message, false);
+        ++_workItemCountsGeneration;
+        _workItemCounts = null;
+        _workItemCountsLoading = false;
+        _items = [];
+        SelectItem(null);
+        _offset = 0;
+        _hasNextPage = _showDetails = _focusPanel = _focusPageRetry = _loading = false;
+        _focusReadbackGeneration = null;
+        request.Cancel();
+        StateHasChanged();
     }
     private bool Current(long generation, string subject, CancellationTokenSource request)
         => !_disposed && generation == _generation && subject == _subjectKey && ReferenceEquals(_read, request);
@@ -318,8 +399,15 @@
                 ? await ApiClient.GetProjectWorkItemCountsAsync(projectId, request.Token)
                 : await ApiClient.GetProjectWorkItemCountsAsync(projectId, account, request.Token);
         }
-        catch (Exception)
+        catch (Exception exception)
         {
+            var failure = UnwrapReadFailure(exception);
+            if (IsAccessDenied(failure))
+            {
+                if (Current(generation, subject, request) && countGeneration == _workItemCountsGeneration)
+                    ClearDeniedList(failure, request);
+                return;
+            }
             // Counts are optional. The project work item list has its own error state.
         }
 
@@ -347,6 +435,28 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_focusPageRetry)
+        {
+            _focusPageRetry = false;
+            _focusPanel = false;
+            if (!_disposed && _listFailure?.Generation == _generation && _pageRetryButton.Context is not null)
+            {
+                try { await _pageRetryButton.FocusAsync(); }
+                catch (JSDisconnectedException) { }
+            }
+            return;
+        }
+        if (_focusReadbackGeneration is { } generation)
+        {
+            _focusReadbackGeneration = null;
+            _focusPanel = false;
+            if (!_disposed && generation == _generation && _listHeading.Context is not null)
+            {
+                try { await _listHeading.FocusAsync(); }
+                catch (JSDisconnectedException) { }
+            }
+            return;
+        }
         if (!_focusPanel) return;
         _focusPanel = false;
         if (!_showDetails && _listScroll.Context is not null &&

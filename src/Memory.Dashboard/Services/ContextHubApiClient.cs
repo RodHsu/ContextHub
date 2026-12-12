@@ -1792,7 +1792,8 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             return null;
         }
 
-        var projection = await ReadRequiredAsync<WorkItemCountsProjection>(response, cancellationToken);
+        var projection = await ReadRequiredAsync<WorkItemCountsProjection>(response, cancellationToken,
+            account is null ? FailureStatus.LegacyInventory : FailureStatus.Direct);
         if (projection.Information?.ProjectId is not { Length: > 0 } responseProjectId
             || !ProjectContext.Matches(projectId, responseProjectId)
             || projection.WorkItemCounts is not { Completed: long completed, Eligible: long eligible }
@@ -2000,7 +2001,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ["offset"] = request.Offset == 0 ? null : request.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["query"] = request.Query,
             ["includeArchived"] = request.IncludeArchived.ToString()
-        }), cancellationToken, account is null ? FailureStatus.None : FailureStatus.Direct, account);
+        }), cancellationToken, account is null ? FailureStatus.LegacyInventory : FailureStatus.Direct, account);
 
     public async Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(ProjectWorkItemCreateRequest request, CancellationToken cancellationToken)
     {
