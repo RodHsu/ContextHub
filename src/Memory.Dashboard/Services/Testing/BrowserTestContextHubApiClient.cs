@@ -549,7 +549,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             Namespace = recoveryFixture ? $"MONITORING-VERSION-{read}" : monitoring.Namespace,
             DependencyResources = new("Healthy", "", Enumerable.Range(1, 500).Select(index =>
                 new Memory.Application.DockerContainerMetricResult($"LOAD-COMPOSE-{index:000}-跨部門-{new string('W', 85)}", $"service-{index:000}",
-                    "image:v1", "running", "healthy", index, 25.3, 4_194_304, 524_288_000, 20_480, 30_720, 40_960, 51_200)).ToArray(), []),
+                    "image:v1", index switch { 1 => "restarting", 2 => "paused", 3 => "dead", 4 => "created", 5 => "removing", _ => "running" },
+                    index switch { 1 => "starting", 2 => "n/a", 3 => "unhealthy", 4 => "unknown", 5 => "none", _ => "healthy" },
+                    index, 25.3, 4_194_304, 524_288_000, 20_480, 30_720, 40_960, 51_200)).ToArray(), []),
             ResourceSamples = Enumerable.Range(1, 500).Select(index =>
                 new DashboardResourceSampleResult(now.AddSeconds(index - 500), 31, 25, 4_194_304,
                     20_480, 30_720, 40_960, 51_200, index, index * 2)).ToArray()

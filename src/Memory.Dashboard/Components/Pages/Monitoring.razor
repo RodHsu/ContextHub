@@ -686,7 +686,8 @@
                                 <tr>
                                     <th class="monitoring-service-col" scope="col">@T("服務 (Service)", "Service")</th>
                                     <th class="monitoring-container-col" scope="col">@T("容器 (Container)", "Container")</th>
-                                    <th class="monitoring-state-col" scope="col">@T("狀態 (State)", "State")</th>
+                                    <th class="monitoring-state-col" scope="col">@T("容器狀態", "Container state")</th>
+                                    <th class="monitoring-state-col" scope="col">@T("健康狀態", "Health")</th>
                                     <th class="monitoring-cpu-col" scope="col">CPU</th>
                                     <th class="monitoring-memory-col" scope="col">@T("記憶體 (Memory)", "Memory")</th>
                                     <th class="monitoring-network-col" scope="col">@T("網路 (Network)", "Network")</th>
@@ -697,7 +698,7 @@
                             <tbody>
                                 @if (_monitoring.DependencyResources is not { Containers.Count: > 0 })
                                 {
-                                    <tr><td colspan="8">@T("目前沒有 Compose 容器資料。", "No Compose container data is available.")</td></tr>
+                                    <tr><td colspan="9">@T("目前沒有 Compose 容器資料。", "No Compose container data is available.")</td></tr>
                                 }
                                 @foreach (var container in _monitoring.DependencyResources?.Containers ?? [])
                                 {
@@ -705,8 +706,10 @@
                                         <td class="monitoring-service-cell">@ServiceDisplayName(container.Service)</td>
                                         <td class="monitoring-container-cell">@container.Name</td>
                                         <td class="monitoring-state-cell">
-                                            <span class="status-badge @StatusClass(container.State)">@StatusText(container.State)</span>
-                                            <span class="status-badge @StatusClass(container.Health)">@StatusText(container.Health)</span>
+                                            <data class="status-badge @StatusClass(container.State)" value="@container.State">@DashboardText.DockerStatus(container.State)</data>
+                                        </td>
+                                        <td class="monitoring-state-cell">
+                                            <data class="status-badge @StatusClass(container.Health)" value="@container.Health">@DashboardText.DockerStatus(container.Health)</data>
                                         </td>
                                         <td class="monitoring-cpu-cell">@DashboardFormatting.Percent(container.CpuPercent)</td>
                                         <td class="monitoring-memory-cell">@DashboardFormatting.Bytes(container.MemoryUsageBytes) / @DashboardFormatting.Bytes(container.MemoryLimitBytes)</td>
@@ -904,8 +907,8 @@
         => status.ToLowerInvariant() switch
         {
             "healthy" or "ready" or "running" => "ok",
-            "degraded" or "warning" => "warn",
-            "error" or "critical" or "failed" or "unhealthy" or "exited" or "unavailable" => "bad",
+            "degraded" or "warning" or "starting" or "restarting" or "paused" => "warn",
+            "error" or "critical" or "failed" or "unhealthy" or "exited" or "dead" or "unavailable" => "bad",
             _ => "neutral"
         };
 
@@ -1225,7 +1228,7 @@
         var container = _monitoring?.DependencyResources?.Containers.FirstOrDefault(x => string.Equals(x.Service, serviceName, StringComparison.OrdinalIgnoreCase));
         return container is null
             ? T("未偵測 compose 容器", "Compose container unavailable")
-            : $"{container.Name} / {StatusText(container.State)} / {StatusText(container.Health)} / {T("重啟", "restarts")} {DashboardFormatting.Integer(container.RestartCount)}";
+            : $"{container.Name} / {DashboardText.DockerStatus(container.State)} / {DashboardText.DockerStatus(container.Health)} / {T("重啟", "restarts")} {DashboardFormatting.Integer(container.RestartCount)}";
     }
 
     private static IEnumerable<int> ChartGuideLines()

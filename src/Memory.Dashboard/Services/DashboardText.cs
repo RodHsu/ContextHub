@@ -243,6 +243,21 @@ public static class DashboardText
             _ => status
         };
 
+    public static string DockerStatus(string status)
+        => status.ToLowerInvariant() switch
+        {
+            "created" => T("已建立", "Created"),
+            "starting" => T("啟動中", "Starting"),
+            "restarting" => T("重新啟動中", "Restarting"),
+            "paused" => T("已暫停", "Paused"),
+            "removing" => T("移除中", "Removing"),
+            "dead" => T("已失效", "Dead"),
+            "none" => T("未設定健康檢查", "No health check"),
+            "unknown" => T("未知", "Unknown"),
+            "running" or "exited" or "healthy" or "unhealthy" or "n/a" => Status(status),
+            _ => status
+        };
+
     public static string Service(string name)
         => name.ToLowerInvariant() switch
         {

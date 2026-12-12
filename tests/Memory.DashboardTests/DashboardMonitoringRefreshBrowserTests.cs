@@ -14,7 +14,8 @@ public sealed class DashboardMonitoringRefreshBrowserTests
     public static IEnumerable<object[]> SnapshotRecoveryViewports =>
         from viewport in DashboardBrowserUiTests.DomainLoadViewports
         from resourcesOnly in new[] { false, true }
-        select viewport.Append(resourcesOnly).ToArray();
+        from language in resourcesOnly ? new object[] { false, true } : new[] { viewport[2] }
+        select new[] { viewport[0], viewport[1], language, resourcesOnly };
 
     [Theory]
     [MemberData(nameof(SnapshotRecoveryViewports))]
@@ -22,12 +23,23 @@ public sealed class DashboardMonitoringRefreshBrowserTests
     {
         var route = resourcesOnly ? "/service-resources" : "/monitoring";
         var captured = new DateTimeOffset(2026, 12, 4, 1, 0, 0, TimeSpan.Zero);
+        var recoveryStates = new (string State, string Health, string StateZh, string StateEn, string HealthZh, string HealthEn)[]
+        {
+            ("restarting", "starting", "重新啟動中", "Restarting", "啟動中", "Starting"),
+            ("paused", "n/a", "已暫停", "Paused", "未提供", "Unavailable"),
+            ("dead", "unhealthy", "已失效", "Dead", "異常", "Unhealthy"),
+            ("created", "unknown", "已建立", "Created", "未知", "Unknown"),
+            ("removing", "none", "移除中", "Removing", "未設定健康檢查", "No health check"),
+            ("runtime/state-id", "pending", "runtime/state-id", "runtime/state-id", "pending", "pending")
+        };
         var snapshot = Snapshot(captured, 100, 20, 7) with
         {
             Namespace = "SYNTHETIC-MONITORING-INITIAL",
             DependencyResources = new("Healthy", "", Enumerable.Range(1, 500).Select(index =>
                 new DockerContainerMetricResult($"LOAD-COMPOSE-{index:000}-跨部門-{new string('W', 85)}", $"service-{index:000}",
-                    "image:v1", "running", "healthy", index, 25.3, 4_194_304, 524_288_000, 20_480, 30_720, 40_960, 51_200)).ToArray(), []),
+                    "image:v1", index <= recoveryStates.Length ? recoveryStates[index - 1].State : "running",
+                    index <= recoveryStates.Length ? recoveryStates[index - 1].Health : "healthy",
+                    index, 25.3, 4_194_304, 524_288_000, 20_480, 30_720, 40_960, 51_200)).ToArray(), []),
             ResourceSamples = Enumerable.Range(1, 500).Select(index =>
                 new DashboardResourceSampleResult(captured.AddSeconds(index - 500), 31, 25, 4_194_304, 20_480,
                     30_720, 40_960, 51_200, index, index * 2)).ToArray()
@@ -101,6 +113,8 @@ public sealed class DashboardMonitoringRefreshBrowserTests
                 var region = page.Locator(".service-resources-table");
                 var rows = region.Locator("tbody tr");
                 await Expect(rows).ToHaveCountAsync(500);
+                await CaptureAsync("compose-status-first-page");
+                await CheckComposeStatesAsync(region, rows);
                 await Expect(rows.Last).ToContainTextAsync("LOAD-COMPOSE-500");
                 await region.FocusAsync();
                 await region.PressAsync("Control+End");
@@ -133,6 +147,14 @@ public sealed class DashboardMonitoringRefreshBrowserTests
             await Expect(view).ToBeVisibleAsync();
             await Expect(error).ToHaveCountAsync(0);
             await Expect(view).ToContainTextAsync(resourcesOnly ? "LOAD-COMPOSE-500" : "SYNTHETIC-MONITORING-RECOVERED");
+            if (resourcesOnly)
+            {
+                await page.ReloadAsync();
+                await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", english ? "en" : "zh-Hant");
+                var region = page.Locator(".service-resources-table");
+                await CheckComposeStatesAsync(region, region.Locator("tbody tr"));
+                await CaptureAsync("compose-status-after-reload");
+            }
             var pageOverflow = await page.EvaluateAsync<int>("() => document.documentElement.scrollWidth - document.documentElement.clientWidth");
             pageOverflow.Should().BeInRange(0, 1);
             await CaptureAsync("recovered");
@@ -167,6 +189,21 @@ public sealed class DashboardMonitoringRefreshBrowserTests
                 Directory.CreateDirectory(fixture.ArtifactDirectory);
                 var name = $"snapshot-{route[1..]}-{width}-{(english ? "en" : "zh-Hant")}-{scene}.png";
                 await page.ScreenshotAsync(new() { Path = Path.Combine(fixture.ArtifactDirectory, name) });
+            }
+
+            async Task CheckComposeStatesAsync(ILocator region, ILocator rows)
+            {
+                await Expect(region.GetByRole(AriaRole.Columnheader, new() { Name = english ? "Container state" : "容器狀態", Exact = true })).ToBeVisibleAsync();
+                await Expect(region.GetByRole(AriaRole.Columnheader, new() { Name = english ? "Health" : "健康狀態", Exact = true })).ToBeVisibleAsync();
+                for (var index = 0; index < recoveryStates.Length; index++)
+                {
+                    var states = recoveryStates[index];
+                    var cells = rows.Nth(index).GetByRole(AriaRole.Cell);
+                    await Expect(cells.Nth(2)).ToHaveTextAsync(english ? states.StateEn : states.StateZh);
+                    await Expect(cells.Nth(3)).ToHaveTextAsync(english ? states.HealthEn : states.HealthZh);
+                    await Expect(cells.Nth(2).Locator("data")).ToHaveAttributeAsync("value", states.State);
+                    await Expect(cells.Nth(3).Locator("data")).ToHaveAttributeAsync("value", states.Health);
+                }
             }
         }
         finally

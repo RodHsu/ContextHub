@@ -6597,6 +6597,10 @@ textarea:focus {
     table-layout: fixed;
 }
 
+.monitoring-containers-table {
+    min-width: 65rem;
+}
+
 .logs-page-body .logs-table-shell {
     height: auto;
     max-height: none;
@@ -6622,12 +6626,12 @@ textarea:focus {
 
 .monitoring-state-col,
 .monitoring-state-cell {
-    width: 12%;
+    width: 11%;
 }
 
 .monitoring-cpu-col,
 .monitoring-cpu-cell {
-    width: 8%;
+    width: 6%;
 }
 
 .monitoring-memory-col,
@@ -6636,12 +6640,12 @@ textarea:focus {
 .monitoring-network-cell,
 .monitoring-disk-col,
 .monitoring-disk-cell {
-    width: 16%;
+    width: 14%;
 }
 
 .monitoring-restart-col,
 .monitoring-restart-cell {
-    width: 10%;
+    width: 8%;
 }
 
 .logs-time-col,
@@ -6749,26 +6753,6 @@ textarea:focus {
     .logs-trace-col,
     .logs-trace-cell {
         width: 11%;
-    }
-
-    .monitoring-service-col,
-    .monitoring-service-cell {
-        width: 9%;
-    }
-
-    .monitoring-container-col,
-    .monitoring-container-cell {
-        width: 15%;
-    }
-
-    .monitoring-state-col,
-    .monitoring-state-cell {
-        width: 13%;
-    }
-
-    .monitoring-cpu-col,
-    .monitoring-cpu-cell {
-        width: 8%;
     }
 }
 
