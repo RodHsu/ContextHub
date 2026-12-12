@@ -265,6 +265,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, CancellationToken cancellationToken);
     Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => GetJobsAsync(request, cancellationToken);
+    Task<JobResult> GetJobAsync(Guid id, DashboardExportAccount? account, CancellationToken cancellationToken);
     Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, CancellationToken cancellationToken);
     Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => EnqueueReindexAsync(request, cancellationToken);
@@ -2301,10 +2302,13 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => GetRequiredAsync<PagedResult<JobListItemResult>>(BuildJobsUrl(request), cancellationToken, FailureStatus.Direct, account);
 
+    public Task<JobResult> GetJobAsync(Guid id, DashboardExportAccount? account, CancellationToken cancellationToken)
+        => GetRequiredAsync<JobResult>($"/api/jobs/{id:D}", cancellationToken, FailureStatus.Direct, account);
+
     public async Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/jobs/reindex", request, cancellationToken);
-        return await ReadRequiredAsync<EnqueueReindexResult>(response, cancellationToken);
+        return await ReadRequiredAsync<EnqueueReindexResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, DashboardExportAccount account, CancellationToken cancellationToken)

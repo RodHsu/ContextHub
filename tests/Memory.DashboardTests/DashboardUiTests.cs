@@ -2270,6 +2270,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     public Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new EnqueueReindexResult(Guid.NewGuid(), MemoryJobStatus.Pending));
 
+    public Task<JobResult> GetJobAsync(Guid id, DashboardExportAccount? account, CancellationToken cancellationToken)
+        => Task.FromResult(new JobResult(id, MemoryJobType.Reindex, MemoryJobStatus.Pending, "{}", string.Empty,
+            DateTimeOffset.UtcNow, null, null));
+
     public Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new EnqueueSummaryRefreshResult(Guid.NewGuid(), MemoryJobStatus.Pending));
 

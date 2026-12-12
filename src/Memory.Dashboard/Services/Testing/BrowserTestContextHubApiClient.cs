@@ -1517,7 +1517,15 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         if (IsFixtureEnabled("inventoryLoad"))
         {
-            var matches = BuildJobLoad().Where(job => (request.Status is null || job.Status == request.Status) &&
+            if (IsFixtureEnabled("jobsReadbackFixture") && Interlocked.Exchange(ref _jobsReadbackListFailures, 0) == 1)
+                return Task.FromException<PagedResult<JobListItemResult>>(JobsReadbackUnavailable());
+
+            var jobsInInventory = BuildJobLoad();
+            var rows = _jobsReadback is { } queued
+                ? jobsInInventory.Prepend(new JobListItemResult(queued.Id, queued.JobType, queued.Status, queued.PayloadJson,
+                    queued.Error, queued.CreatedAt, queued.StartedAt, queued.CompletedAt, queued.ProjectId))
+                : jobsInInventory;
+            var matches = rows.Where(job => (request.Status is null || job.Status == request.Status) &&
                 (request.JobType is null || job.JobType == request.JobType)).ToArray();
             return Task.FromResult(InventoryPage(matches, request.Page, request.PageSize));
         }
@@ -1526,7 +1534,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     }
 
     public Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new EnqueueReindexResult(Guid.NewGuid(), MemoryJobStatus.Pending));
+        => IsFixtureEnabled("jobsReadbackFixture")
+            ? EnqueueJobsReadbackFixtureAsync(request)
+            : Task.FromResult(new EnqueueReindexResult(Guid.NewGuid(), MemoryJobStatus.Pending));
+
+    public Task<JobResult> GetJobAsync(Guid id, DashboardExportAccount? account, CancellationToken cancellationToken)
+        => ReadJobsReadbackFixtureAsync(id);
 
     public Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new EnqueueSummaryRefreshResult(Guid.NewGuid(), MemoryJobStatus.Pending));

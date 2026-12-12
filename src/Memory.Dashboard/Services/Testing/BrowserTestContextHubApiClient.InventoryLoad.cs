@@ -29,6 +29,37 @@ internal sealed partial class BrowserTestContextHubApiClient
             string.Empty, DateTimeOffset.UnixEpoch.AddMinutes(InventoryLoadCount - index),
             null, null, InventoryLoadProject)).ToArray();
 
+    private int _jobsReadbackListFailures;
+    private int _jobsReadbackAttempts;
+    private JobResult? _jobsReadback;
+    private static Guid JobsReadbackId => InventoryLoadId("78711000", 1);
+
+    private Task<EnqueueReindexResult> EnqueueJobsReadbackFixtureAsync(EnqueueReindexRequest request)
+    {
+        if (request.MemoryItemId != InventoryLoadId("78710000", InventoryLoadCount))
+            return Task.FromException<EnqueueReindexResult>(new InvalidOperationException("The fixture only queues its selected memory."));
+
+        var created = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+        _jobsReadback = new JobResult(JobsReadbackId, MemoryJobType.Reindex, MemoryJobStatus.Pending,
+            """{"marker":"LOAD-JOB-CONFIRMED"}""", string.Empty, created, null, null, request.ProjectId);
+        Interlocked.Exchange(ref _jobsReadbackListFailures, 1);
+        return Task.FromResult(new EnqueueReindexResult(JobsReadbackId, MemoryJobStatus.Pending));
+    }
+
+    private Task<JobResult> ReadJobsReadbackFixtureAsync(Guid id)
+    {
+        if (_jobsReadback is not { } job || job.Id != id)
+            return Task.FromException<JobResult>(new HttpRequestException(null, null, System.Net.HttpStatusCode.NotFound));
+        if (Interlocked.Increment(ref _jobsReadbackAttempts) == 1)
+            return Task.FromException<JobResult>(JobsReadbackUnavailable());
+
+        var completed = job with { Status = MemoryJobStatus.Completed, StartedAt = job.CreatedAt.AddSeconds(1), CompletedAt = job.CreatedAt.AddSeconds(2) };
+        _jobsReadback = completed;
+        return Task.FromResult(completed);
+    }
+
+    private static HttpRequestException JobsReadbackUnavailable() => new(null, null, System.Net.HttpStatusCode.ServiceUnavailable);
+
     private static readonly IReadOnlyList<ManagedFileInventoryResult> FileInventoryLoad =
         Enumerable.Range(1, InventoryLoadCount).Select(index => new ManagedFileInventoryResult(
             InventoryLoadId("78720000", index), InventoryLoadId("78730000", index),
