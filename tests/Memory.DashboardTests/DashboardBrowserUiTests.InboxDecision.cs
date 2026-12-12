@@ -28,7 +28,23 @@ public sealed partial class DashboardBrowserUiTests
         var accept = detail.GetByRole(AriaRole.Button, new() { Name = english ? "Accept and run" : "接受並執行", Exact = true });
         var receipt = workspace.Locator(".inbox-decision-receipt");
         var refresh = page.GetByRole(AriaRole.Button, new() { Name = english ? "Refresh" : "重新整理", Exact = true });
+        var metrics = page.Locator(".inbox-page-stack .metric-grid");
+        var counts = metrics.Locator(".metric-value-inline");
         const string lastJob = "78971000-0000-0000-0000-000000000500";
+        await Expect(rows).ToHaveCountAsync(100);
+        try
+        {
+            await Expect(metrics.Locator(".metric-label-inline")).ToHaveTextAsync(english
+                ? ["Recommendations on this page", "Pending on this page", "Reindex on this page", "Source sync on this page"]
+                : ["本頁建議", "本頁待處理", "本頁重新索引", "本頁來源同步"], new() { Timeout = 2_500 });
+        }
+        catch
+        {
+            await CaptureAsync("baseline-mislabeled-counts");
+            throw;
+        }
+        await Expect(counts).ToHaveTextAsync(["100", "50", "100", "0"]);
+        await CaptureAsync("page-counts");
         for (var index = 1; index <= 4; index++)
         {
             await Expect(pager).ToHaveTextAsync(english ? $"Page {index}" : $"第 {index} 頁");
@@ -52,11 +68,13 @@ public sealed partial class DashboardBrowserUiTests
         }
         await Expect(pager).ToHaveTextAsync(english ? "Page 4" : "第 4 頁");
         await Expect(detail).ToContainTextAsync("LOAD-SUGGESTION-400");
+        await Expect(counts).ToHaveTextAsync(["100", "50", "100", "0"]);
         await Expect(accept).ToBeDisabledAsync();
         await CaptureAsync("page-failure");
         await page.Keyboard.PressAsync("Enter");
         await Expect(pager).ToHaveTextAsync(english ? "Page 5" : "第 5 頁");
         await Expect(workspace.Locator("#inbox-list-title")).ToBeFocusedAsync();
+        await Expect(counts).ToHaveTextAsync(["100", "50", "100", "0"]);
         await rows.Filter(new() { HasText = "LOAD-SUGGESTION-500" }).PressAsync("Enter");
         await Expect(detail).ToContainTextAsync("LOAD-SUGGESTION-500");
         await accept.PressAsync("Enter");
@@ -72,11 +90,12 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(detail).Not.ToContainTextAsync("LOAD-SUGGESTION-500");
         await Expect(accept).ToHaveCountAsync(0);
         await Expect(page.GetByText(english ? "No governance recommendations" : "目前沒有治理建議", new() { Exact = true })).ToHaveCountAsync(0);
-        await Expect(page.Locator(".inbox-page-stack .metric-value-inline").First).ToHaveTextAsync("—");
+        await Expect(counts).ToHaveTextAsync(["—", "—", "—", "—"]);
         await CaptureAsync("denial-clears-receipt");
         await refresh.PressAsync("Enter");
         await Expect(pager).ToHaveTextAsync(english ? "Page 1" : "第 1 頁");
         await Expect(rows.First).ToContainTextAsync("LOAD-SUGGESTION-500");
+        await Expect(counts).ToHaveTextAsync(["100", "49", "100", "0"]);
         await Expect(catalog).ToHaveCountAsync(0);
         await Expect(receipt).ToBeEmptyAsync();
         await Expect(detail.Locator(".status-badge").First).ToHaveTextAsync(english ? "Executed" : "已執行");

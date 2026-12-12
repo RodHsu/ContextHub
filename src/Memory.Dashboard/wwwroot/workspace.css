@@ -216,6 +216,9 @@
 .preferences-pagination > span { color: var(--text-muted); font-size: 0.875rem; }
 .preferences-pagination > div { display: flex; gap: 0.4rem; }
 .workspace-shell .metric-grid { grid-auto-flow: row; grid-auto-columns: auto; }
+.inbox-page-metrics, .inbox-page-metrics dd { margin: 0; }
+.inbox-page-metrics > .metric-card { justify-content: center; gap: 0.35rem; }
+.workspace-shell .inbox-page-metrics .metric-label-inline { flex: none; }
 .workspace-shell .overview-page-body { display: flex; flex: none; flex-direction: column; gap: 1.25rem; height: auto; max-height: none; min-height: 0; overflow: visible; }
 .workspace-shell .overview-page-body > * { flex: none; }
 .workspace-shell .overview-action-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto; gap: 1rem; flex: none; height: auto; min-height: 0; }

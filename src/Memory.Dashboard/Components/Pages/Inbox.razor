@@ -37,36 +37,24 @@
                 </div>
             }
 
-            <div class="metric-grid">
-                <section class="panel metric-card metric-card-inline">
-                    <div class="metric-inline-line">
-                        <span class="metric-label-inline">@T("建議總數：", "Total recommendations")</span>
-                        <span class="metric-value-inline">@CatalogCount(_actions.Count)</span>
-                        <span class="metric-meta-inline">@T("筆建議", "recommendations")</span>
-                    </div>
-                </section>
-                <section class="panel metric-card metric-card-inline">
-                    <div class="metric-inline-line">
-                        <span class="metric-label-inline">@T("待處理：", "Pending")</span>
-                        <span class="metric-value-inline">@CatalogCount(PendingActions)</span>
-                        <span class="metric-meta-inline">@T("筆待處理", "pending")</span>
-                    </div>
-                </section>
-                <section class="panel metric-card metric-card-inline">
-                    <div class="metric-inline-line">
-                        <span class="metric-label-inline">@T("重新索引：", "Reindex")</span>
-                        <span class="metric-value-inline">@CatalogCount(ReindexActions)</span>
-                        <span class="metric-meta-inline">@T("筆需重新索引", "to reindex")</span>
-                    </div>
-                </section>
-                <section class="panel metric-card metric-card-inline">
-                    <div class="metric-inline-line">
-                        <span class="metric-label-inline">@T("同步來源：", "Sync sources")</span>
-                        <span class="metric-value-inline">@CatalogCount(SyncActions)</span>
-                        <span class="metric-meta-inline">@T("筆需同步", "to sync")</span>
-                    </div>
-                </section>
-            </div>
+            <dl class="metric-grid inbox-page-metrics">
+                <div class="panel metric-card">
+                    <dt class="metric-label-inline">@T("本頁建議", "Recommendations on this page")</dt>
+                    <dd class="metric-value-inline">@CatalogCount(_actions.Count)</dd>
+                </div>
+                <div class="panel metric-card">
+                    <dt class="metric-label-inline">@T("本頁待處理", "Pending on this page")</dt>
+                    <dd class="metric-value-inline">@CatalogCount(PendingActions)</dd>
+                </div>
+                <div class="panel metric-card">
+                    <dt class="metric-label-inline">@T("本頁重新索引", "Reindex on this page")</dt>
+                    <dd class="metric-value-inline">@CatalogCount(ReindexActions)</dd>
+                </div>
+                <div class="panel metric-card">
+                    <dt class="metric-label-inline">@T("本頁來源同步", "Source sync on this page")</dt>
+                    <dd class="metric-value-inline">@CatalogCount(SyncActions)</dd>
+                </div>
+            </dl>
 
             <div class="inbox-workspace-section">
                 <div class="split-layout inbox-split-layout">
