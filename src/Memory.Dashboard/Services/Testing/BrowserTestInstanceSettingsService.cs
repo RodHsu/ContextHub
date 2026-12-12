@@ -78,12 +78,14 @@ internal sealed class BrowserTestInstanceSettingsService(
         return Task.FromResult(result);
     }
 
-    private bool UseRecoveryFixture()
+    private bool UseRecoveryFixture() => IsFixtureEnabled("settingsRecovery");
+
+    private bool IsFixtureEnabled(string name)
     {
         try
         {
             return Uri.TryCreate(navigation.Uri, UriKind.Absolute, out var uri) &&
-                QueryHelpers.ParseQuery(uri.Query).TryGetValue("settingsRecovery", out var value) && value == "true";
+                QueryHelpers.ParseQuery(uri.Query).TryGetValue(name, out var value) && value == "true";
         }
         catch (InvalidOperationException)
         {
@@ -133,7 +135,7 @@ internal sealed class BrowserTestInstanceSettingsService(
                 SharedSummaryAutoRefreshEnabled: true,
                 SnapshotPolling: new DashboardSnapshotPollingSettingsResult(
                     StatusCoreSeconds: 5,
-                    EmbeddingRuntimeSeconds: 5,
+                    EmbeddingRuntimeSeconds: IsFixtureEnabled("runtimeRecovery") ? 300 : 5,
                     DependenciesHealthSeconds: 5,
                     DockerHostSeconds: 5,
                     DependencyResourcesSeconds: 5,

@@ -454,6 +454,10 @@ textarea {
     grid-template-rows: auto;
 }
 
+.runtime-page-body:has(> .runtime-load-error) {
+    grid-template-rows: max-content auto;
+}
+
 .runtime-page-stack {
     display: grid;
     gap: var(--dashboard-grid-gap);

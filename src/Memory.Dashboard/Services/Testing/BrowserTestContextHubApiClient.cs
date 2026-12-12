@@ -22,6 +22,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private int _memoryDetailFailureFixtureReads;
     private int _memoryInventoryPageFailureReads;
     private int _performanceFailureFixtureReads;
+    private int _runtimeRecoveryReads;
     private DashboardExportAccount? _personalTotpFixtureAccount;
     private Guid? _personalTotpFixtureFactorId;
     private bool _personalTotpFixtureActive;
@@ -457,10 +458,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             BuildContextSavings(now)));
     }
 
-    public Task<DashboardRuntimeResult> GetRuntimeAsync(CancellationToken cancellationToken)
+    public Task<DashboardRuntimeResult> GetRuntimeAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var now = DateTimeOffset.UtcNow;
-        return Task.FromResult(new DashboardRuntimeResult(
+        var runtime = new DashboardRuntimeResult(
             Profile == DashboardBrowserTestProfile.Dense ? "context-hub-dense-browser-suite" : "test",
             "2026.04.12-browser-test",
             BuildTimestampUtc,
@@ -480,7 +481,22 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             now,
             BuildPageSnapshotStatus(now, Profile == DashboardBrowserTestProfile.Empty),
             BuildDockerHost(now),
-            BuildDependencyResources()));
+            BuildDependencyResources());
+        if (!IsFixtureEnabled("runtimeRecovery")) return Task.FromResult(runtime);
+
+        var read = Interlocked.Increment(ref _runtimeRecoveryReads);
+        return read switch
+        {
+            2 => Task.FromException<DashboardRuntimeResult>(new HttpRequestException("PRIVATE-RUNTIME-DIAGNOSTIC", null,
+                HttpStatusCode.ServiceUnavailable)),
+            4 => Task.FromException<DashboardRuntimeResult>(new HttpRequestException("PRIVATE-RUNTIME-DIAGNOSTIC", null, HttpStatusCode.Forbidden)),
+            _ => Task.FromResult(runtime with
+            {
+                BuildVersion = $"RUNTIME-VERSION-{read}",
+                Parameters = [.. runtime.Parameters, new("Dashboard", "RuntimeConfigKey", "長執行參數" + new string('W', 180), false),
+                    new("Dashboard", "RuntimeSecretKey", "PRIVATE-RUNTIME-SECRET", true)]
+            })
+        };
     }
 
     public Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken)

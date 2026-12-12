@@ -1907,7 +1907,7 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
                 DateTimeOffset.UtcNow.AddMinutes(-10 + index)))
             .ToArray();
 
-    public Task<DashboardRuntimeResult> GetRuntimeAsync(CancellationToken cancellationToken)
+    public Task<DashboardRuntimeResult> GetRuntimeAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var now = DateTimeOffset.UtcNow;
         return Task.FromResult(new DashboardRuntimeResult(
