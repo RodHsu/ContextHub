@@ -10,6 +10,65 @@ public sealed partial class DashboardBrowserUiTests
     private const string SingleProjectWorkItemLoadUrl = "/project-work-items?workItemLoad=single";
     private const string MultiProjectWorkItemLoadUrl = "/project-work-items?workItemLoad=multi";
 
+    public static IEnumerable<object[]> WorkItemMaturityCases =>
+        from viewport in DomainLoadViewportCases
+        from english in new[] { false, true }
+        from member in new[] { false, true }
+        select new object[] { viewport.Width, viewport.Height, english, member };
+
+    [Theory]
+    [MemberData(nameof(WorkItemMaturityCases))]
+    public async Task Work_item_definition_maturity_is_independently_editable_and_filterable(int width, int height, bool english, bool member)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("work-item-independent-maturity", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/project-work-items?checklistEditFixture=maturity", english, member);
+        var row = page.GetByTestId("work-item-select-a9486ac7a2774f8cbe3d7c9bceff1bd3");
+        await row.PressAsync("Enter");
+        var maturity = page.GetByTestId("editor-definition");
+        await Expect(maturity).ToHaveValueAsync("ReadyForDevelopment");
+        await CaptureAsync("original");
+        await Expect(maturity.Locator("option[value=InDevelopment]")).ToHaveTextAsync(english ? "In development" : "開發中");
+        var executionLabel = english ? "In progress" : "進行中";
+        await Expect(row.Locator(".status-badge").First).ToHaveTextAsync(executionLabel);
+        await Expect(row.Locator(".status-badge").Last).ToHaveTextAsync(english ? "Ready for development" : "可開發");
+        await maturity.SelectOptionAsync("InDevelopment");
+        await page.GetByTestId("editor-save").PressAsync("Enter");
+        await Expect(page.GetByTestId("editor-original-revision")).ToHaveTextAsync(english ? "Original revision: 2" : "原讀取版本：2");
+        await Expect(row.Locator(".status-badge").First).ToHaveTextAsync(executionLabel);
+        await Expect(row.Locator(".status-badge").Last).ToHaveTextAsync(english ? "In development" : "開發中");
+        await CaptureAsync("saved");
+
+        var back = page.GetByTestId("work-items-back");
+        if (await back.IsVisibleAsync()) await back.PressAsync("Enter");
+        await Expect(page.Locator("#work-items-list-heading")).ToBeVisibleAsync();
+        var filterToggle = page.GetByTestId("work-items-filter-toggle");
+        if (await filterToggle.IsVisibleAsync() && await filterToggle.GetAttributeAsync("aria-expanded") == "false")
+        {
+            await filterToggle.PressAsync("Enter");
+            await Expect(filterToggle).ToHaveAttributeAsync("aria-expanded", "true");
+        }
+        var maturityFilter = page.GetByLabel(english ? "Filter by maturity" : "篩選成熟度");
+        var executionFilter = page.GetByLabel(english ? "Filter by work item status" : "篩選待辦狀態");
+        await maturityFilter.SelectOptionAsync("InDevelopment");
+        await executionFilter.SelectOptionAsync("Pending");
+        await Expect(row).ToHaveCountAsync(0);
+        await executionFilter.SelectOptionAsync("InProgress");
+        await Expect(row).ToHaveCountAsync(1);
+        await row.PressAsync("Enter");
+        await Expect(maturity).ToHaveValueAsync("InDevelopment");
+        await Expect(page.GetByTestId("editor-original-revision")).ToHaveTextAsync(english ? "Original revision: 2" : "原讀取版本：2");
+        await CaptureAsync("readback");
+
+        async Task CaptureAsync(string scene)
+        {
+            var file = $"work-item-independent-maturity-{width}-{(english ? "en" : "zh-Hant")}-{(member ? "member" : "admin")}-{scene}.png";
+            await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, file) });
+            var overflow = await page.EvaluateAsync<int>("() => document.documentElement.scrollWidth - document.documentElement.clientWidth");
+            overflow.Should().BeInRange(0, 1);
+        }
+    }
+
     [Theory]
     [InlineData(320, 700)]
     [InlineData(375, 800)]
@@ -79,8 +138,8 @@ public sealed partial class DashboardBrowserUiTests
                 var comparison = editor.GetByRole(AriaRole.Region, new() { Name = "Work item revision comparison" });
                 await Expect(comparison.GetByRole(AriaRole.Row).Filter(new() { HasText = "Due date and time (UTC)" }).GetByRole(AriaRole.Cell).Last)
                     .ToHaveTextAsync("2026/12/11 00:00:00 UTC");
-                await Expect(comparison.GetByRole(AriaRole.Row).Filter(new() { HasText = "Maturity" }).GetByRole(AriaRole.Cell).Last)
-                    .ToHaveTextAsync("Ready for development");
+                await Expect(comparison.GetByRole(AriaRole.Row).Filter(new() { HasText = "Definition maturity" }).GetByRole(AriaRole.Cell).Last)
+                    .ToHaveTextAsync("In development");
             }
             evidence.Add(await AssertWorkItemLoadGeometryAsync(page, language, "detail", width));
             await SaveWorkItemLoadScreenshotAsync(page, $"work-items-load-{width}-{language}-detail");
@@ -178,12 +237,14 @@ public sealed partial class DashboardBrowserUiTests
         await page.GetByTestId("work-items-next").ClickAsync();
         await Expect(WorkItemLoadRow(page, 402)).ToBeVisibleAsync();
         await Expect(WorkItemLoadRows(page)).ToHaveCountAsync(50);
+        await Expect(WorkItemLoadRow(page, 499)).ToHaveCountAsync(1);
         await maturity.SelectOptionAsync("InDevelopment");
         await Expect(WorkItemLoadRow(page, 1)).ToBeVisibleAsync();
         await Expect(WorkItemLoadRow(page, 202)).ToHaveCountAsync(0);
         var status = page.GetByLabel("篩選待辦狀態");
         await status.SelectOptionAsync("Pending");
-        await Expect(WorkItemLoadRows(page)).ToHaveCountAsync(0);
+        await Expect(WorkItemLoadRows(page)).ToHaveCountAsync(1);
+        await Expect(WorkItemLoadRow(page, 500)).ToHaveCountAsync(1);
         await status.SelectOptionAsync(string.Empty);
 
         await WorkItemLoadRow(page, 1).ClickAsync();

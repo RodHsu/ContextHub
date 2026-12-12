@@ -77,9 +77,14 @@ internal sealed partial class BrowserTestContextHubApiClient
                 timestamp,
                 null)
             {
-                DefinitionState = index <= 200 && index % 2 == 0
-                    ? ProjectWorkItemDefinitionState.Draft
-                    : ProjectWorkItemDefinitionState.ReadyForDevelopment,
+                DefinitionState = index switch
+                {
+                    500 => ProjectWorkItemDefinitionState.InDevelopment,
+                    499 => ProjectWorkItemDefinitionState.ReadyForDevelopment,
+                    _ when index % 2 != 0 => ProjectWorkItemDefinitionState.InDevelopment,
+                    <= 200 => ProjectWorkItemDefinitionState.Draft,
+                    _ => ProjectWorkItemDefinitionState.ReadyForDevelopment
+                },
                 Revision = 1
             };
         }).ToArray();

@@ -209,10 +209,11 @@ public sealed class ProjectWorkItemEditorPageTests
     {
         var api = new Api();
         var runningDraft = api.First with { Status = ProjectWorkItemStatus.InProgress, DefinitionState = ProjectWorkItemDefinitionState.Draft };
-        var ready = runningDraft with { Id = Guid.NewGuid(), Title = "running ready outside initial page", DefinitionState = ProjectWorkItemDefinitionState.ReadyForDevelopment };
-        var pendingReady = ready with { Id = Guid.NewGuid(), Title = "pending ready outside initial page", Status = ProjectWorkItemStatus.Pending };
+        var developing = runningDraft with { Id = Guid.NewGuid(), Title = "developing outside initial page", DefinitionState = ProjectWorkItemDefinitionState.InDevelopment };
+        var runningReady = developing with { Id = Guid.NewGuid(), Title = "running ready outside initial page", DefinitionState = ProjectWorkItemDefinitionState.ReadyForDevelopment };
+        var pendingReady = runningReady with { Id = Guid.NewGuid(), Title = "pending ready outside initial page", Status = ProjectWorkItemStatus.Pending };
         var rows = Enumerable.Range(0, 99).Select(index => api.First with { Id = Guid.NewGuid(), Title = $"Pending draft {index}" })
-            .Prepend(runningDraft).Append(ready).Append(pendingReady).ToArray();
+            .Prepend(runningDraft).Append(developing).Append(runningReady).Append(pendingReady).ToArray();
         var requests = new List<ProjectWorkItemListRequest>();
         api.ReadList = (request, _) =>
         {
@@ -225,7 +226,7 @@ public sealed class ProjectWorkItemEditorPageTests
         await using var renderer = Renderer(services);
         await renderer.MountAsync<PageHost>(Parameters(Auth()));
         await renderer.ChangeAsync("work-items-project", "ContextHub");
-        Visible(ready).Should().BeFalse();
+        Visible(developing).Should().BeFalse();
         requests.Clear();
 
         if (statusFirst)
@@ -239,19 +240,21 @@ public sealed class ProjectWorkItemEditorPageTests
             await ChangeFilterAsync(renderer, "篩選待辦狀態", ProjectWorkItemStatus.InProgress.ToString());
         }
 
-        Visible(ready).Should().BeTrue();
+        Visible(developing).Should().BeTrue();
+        Visible(runningReady).Should().BeFalse();
         Visible(runningDraft).Should().BeFalse();
         Visible(pendingReady).Should().BeFalse();
 
         await ChangeFilterAsync(renderer, "篩選成熟度", string.Empty);
-        Visible(ready).Should().BeTrue();
+        Visible(developing).Should().BeTrue();
+        Visible(runningReady).Should().BeTrue();
         Visible(runningDraft).Should().BeTrue();
         Visible(pendingReady).Should().BeFalse();
         ProjectWorkItemListRequest[] expectedRequests =
         [
             statusFirst ? new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101)
-                : new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101, DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment),
-            new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101, DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment),
+                : new("ContextHub", Limit: 101, DefinitionState: ProjectWorkItemDefinitionState.InDevelopment),
+            new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101, DefinitionState: ProjectWorkItemDefinitionState.InDevelopment),
             new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101)
         ];
         requests.Should().Equal(expectedRequests);
@@ -259,7 +262,8 @@ public sealed class ProjectWorkItemEditorPageTests
         await ChangeFilterAsync(renderer, "篩選待辦狀態", string.Empty);
         await ChangeFilterAsync(renderer, "篩選成熟度", ProjectWorkItemDefinitionState.ReadyForDevelopment.ToString());
         Visible(pendingReady).Should().BeTrue();
-        Visible(ready).Should().BeFalse();
+        Visible(runningReady).Should().BeTrue();
+        Visible(developing).Should().BeFalse();
         Filter(renderer, "篩選待辦狀態").Text.Should().Contain("已完成");
         api.CountProjects.Should().Equal("ContextHub");
 

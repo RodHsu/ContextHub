@@ -238,8 +238,7 @@ public partial class WorkItemEditorPanel
     private static string UtcInput(DateTimeOffset? value)
         => value is { } timestamp ? DashboardFormatting.DateTimeInput(timestamp.UtcDateTime) : string.Empty;
     private static string UtcText(DateTimeOffset? value) => value?.ToUniversalTime().ToString("yyyy/MM/dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture) ?? T("未設定", "Not set");
-    private string DraftMaturityLabel(ProjectWorkItemResult item) => WorkItemMaturityDisplay.Label(
-        WorkItemMaturityDisplay.Effective(State.Draft.DefinitionState ?? item.DefinitionState, State.Draft.Status ?? item.Status));
+    private string DraftMaturityLabel(ProjectWorkItemResult item) => WorkItemMaturityDisplay.DefinitionLabel(State.Draft.DefinitionState ?? item.DefinitionState);
 
     private string DraftDueLabel(ProjectWorkItemResult item) => DueMode switch
     {

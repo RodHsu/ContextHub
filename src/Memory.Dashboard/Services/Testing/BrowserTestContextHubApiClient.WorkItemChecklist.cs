@@ -100,7 +100,9 @@ internal sealed partial class BrowserTestContextHubApiClient
             WorkItemEditOperation.ChecklistRemove or WorkItemEditOperation.ChecklistReorder;
         var dateEdit = command.Operation == WorkItemEditOperation.Update && command.Patch.DueAt is not null &&
             IsFixtureEnabled("checklistEditFixture", "date");
-        if (fixture is null || command.WorkItemId != fixture.Item.Id || (!checklistEdit && !dateEdit))
+        var maturityEdit = command.Operation == WorkItemEditOperation.Update && command.Patch.DefinitionState.HasValue &&
+            IsFixtureEnabled("checklistEditFixture", "maturity");
+        if (fixture is null || command.WorkItemId != fixture.Item.Id || (!checklistEdit && !dateEdit && !maturityEdit))
             throw new NotSupportedException("Versioned work item edits are unavailable outside the configured fixture.");
 
         lock (fixture)

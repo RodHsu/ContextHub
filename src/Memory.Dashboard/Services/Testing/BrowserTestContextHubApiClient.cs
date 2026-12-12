@@ -2020,7 +2020,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             : (await GetProjectWorkItemsAsync(new(projectId, IncludeArchived: true), cancellationToken)).SingleOrDefault(item => item.Id == workItemId);
 
     public Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(ProjectWorkItemCreateRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new ProjectWorkItemResult(Guid.NewGuid(), request.ProjectId, request.Title, request.Description ?? string.Empty, request.Tags ?? [], (request.ChecklistItems ?? []).Select((content, index) => new ProjectWorkItemChecklistItemResult(Guid.NewGuid(), content, false, index)).ToArray(), ProjectWorkItemStatus.Pending, request.Priority, request.DueAt, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null));
+        => Task.FromResult(new ProjectWorkItemResult(Guid.NewGuid(), request.ProjectId, request.Title, request.Description ?? string.Empty, request.Tags ?? [], (request.ChecklistItems ?? []).Select((content, index) => new ProjectWorkItemChecklistItemResult(Guid.NewGuid(), content, false, index)).ToArray(), ProjectWorkItemStatus.Pending, request.Priority, request.DueAt, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null)
+        {
+            DefinitionState = request.DefinitionState
+        });
 
     public Task<ProjectWorkItemResult> UpdateProjectWorkItemAsync(ProjectWorkItemUpdateRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new ProjectWorkItemResult(request.Id, "dashboard-test", request.Title ?? "更新後代辦", request.Description ?? string.Empty, request.Tags ?? [], [], request.Status ?? ProjectWorkItemStatus.InProgress, request.Priority ?? 0, request.DueAt, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, request.Status == ProjectWorkItemStatus.Completed ? DateTimeOffset.UtcNow : null));

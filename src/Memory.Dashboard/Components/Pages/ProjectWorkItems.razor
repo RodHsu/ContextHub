@@ -28,7 +28,7 @@
         {
             <section class="panel project-work-item-compose">
                 <div class="panel-heading-row"><div><div class="panel-title">@T("建立專案待辦", "Create a project work item")</div><div class="panel-heading-meta">@T("標籤用逗號分隔，檢核清單每行一項。", "Separate tags with commas and enter one checklist item per line.")</div></div><button class="ghost-button" @onclick="@(() => InIdentity(renderedAuthGeneration, ToggleComposer))">@T("取消", "Cancel")</button></div>
-                <div class="project-work-item-form"><label><span>@T("所屬專案", "Project")</span><select value="@_createProjectId" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => _createProjectId = InputText(args)))" aria-label="@T("選擇建立待辦的專案", "Project for the new work item")">@foreach (var project in _projects) { <option value="@project.Information.ProjectId">@project.Information.DisplayName</option> }</select></label><label><span>@T("成熟度", "Maturity")</span><select value="@_createDefinitionState" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => ChangeCreateDefinition(args)))" aria-label="@T("選擇成熟度", "Choose maturity")">@foreach (var state in DefinitionStates) { <option value="@state">@WorkItemMaturityDisplay.DefinitionLabel(state)</option> }</select></label><label><span>@T("標題", "Title")</span><input data-testid="work-items-create-title" value="@_title" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => _title = InputText(args)))" aria-label="@T("待辦標題", "Work item title")" /></label><label><span>@T("標籤", "Tags")</span><input value="@_tags" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => _tags = InputText(args)))" placeholder="@T("發布, API", "release, API")" /></label><label class="wide"><span>@T("內容", "Description")</span><textarea value="@_description" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => _description = InputText(args)))"></textarea></label><label class="wide"><span>@T("檢核清單", "Checklist")</span><textarea value="@_checklist" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => _checklist = InputText(args)))" placeholder="@T("完成 API 測試\n完成瀏覽器驗證", "Complete API tests\nVerify in the browser")"></textarea></label></div>
+                <div class="project-work-item-form"><label><span>@T("所屬專案", "Project")</span><select value="@_createProjectId" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => _createProjectId = InputText(args)))" aria-label="@T("選擇建立待辦的專案", "Project for the new work item")">@foreach (var project in _projects) { <option value="@project.Information.ProjectId">@project.Information.DisplayName</option> }</select></label><label><span>@T("定義成熟度", "Definition maturity")</span><select value="@_createDefinitionState" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => ChangeCreateDefinition(args)))" aria-label="@T("選擇成熟度", "Choose maturity")">@foreach (var state in WorkItemMaturityDisplay.Values) { <option value="@state">@WorkItemMaturityDisplay.DefinitionLabel(state)</option> }</select></label><label><span>@T("標題", "Title")</span><input data-testid="work-items-create-title" value="@_title" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => _title = InputText(args)))" aria-label="@T("待辦標題", "Work item title")" /></label><label><span>@T("標籤", "Tags")</span><input value="@_tags" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => _tags = InputText(args)))" placeholder="@T("發布, API", "release, API")" /></label><label class="wide"><span>@T("內容", "Description")</span><textarea value="@_description" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => _description = InputText(args)))"></textarea></label><label class="wide"><span>@T("檢核清單", "Checklist")</span><textarea value="@_checklist" @onchange="@((ChangeEventArgs args) => InIdentity(renderedAuthGeneration, () => _checklist = InputText(args)))" placeholder="@T("完成 API 測試\n完成瀏覽器驗證", "Complete API tests\nVerify in the browser")"></textarea></label></div>
                 <button class="primary-button" data-testid="work-items-create-submit" @onclick="@(() => InIdentityAsync(renderedAuthGeneration, CreateAsync))" disabled="@_loading">@T("建立", "Create")</button>
             </section>
         }
@@ -72,9 +72,9 @@
                             @onchange="@((ChangeEventArgs args) => InIdentityAsync(renderedAuthGeneration, () => ChangeMaturityFilterAsync(args)))"
                             aria-label="@T("篩選成熟度", "Filter by maturity")">
                         <option value="">@T("所有成熟度", "All maturity levels")</option>
-                        @foreach (var maturity in Enum.GetValues<WorkItemMaturity>())
+                        @foreach (var maturity in WorkItemMaturityDisplay.Values)
                         {
-                            <option value="@maturity">@WorkItemMaturityDisplay.Label(maturity)</option>
+                            <option value="@maturity">@WorkItemMaturityDisplay.DefinitionLabel(maturity)</option>
                         }
                     </select>
                     <label>
@@ -113,7 +113,7 @@
                         var completedCount = item.ChecklistItems.Count(check => check.IsCompleted);
                         <button type="button" data-testid="@($"work-item-select-{item.Id:N}")" aria-controls="work-items-detail" aria-current="@(_selectedId == item.Id ? "true" : null)" class="project-work-item-list-item @(_selectedId == item.Id ? "selected" : string.Empty)" @onclick="@(() => InIdentity(renderedAuthGeneration, () => Select(item.Id)))">
                             <span class="project-work-item-list-project"><code>@item.ProjectId</code><span class="project-work-item-list-tags">@string.Join(" · ", item.Tags.Take(2))</span></span>
-                            <span class="project-work-item-list-summary"><strong>@item.Title</strong><span class="status-badge @StatusClass(item.Status)">@(item.IsArchived ? T("已封存", "Archived") : StatusLabel(item.Status))</span><span class="status-badge neutral">@WorkItemMaturityDisplay.Label(WorkItemMaturityDisplay.Effective(item.DefinitionState, item.Status))</span></span>
+                            <span class="project-work-item-list-summary"><strong>@item.Title</strong><span class="status-badge @StatusClass(item.Status)">@(item.IsArchived ? T("已封存", "Archived") : StatusLabel(item.Status))</span><span class="status-badge neutral">@WorkItemMaturityDisplay.DefinitionLabel(item.DefinitionState)</span></span>
                             <span class="project-work-item-list-progress"><strong>@completedCount/@item.ChecklistItems.Count</strong><span><ClientLocalTime Value="item.UpdatedAt" /></span></span>
                         </button>
                     }
@@ -166,7 +166,7 @@
         _tags = string.Empty, _checklist = string.Empty, _searchInput = string.Empty, _subjectKey = string.Empty;
     private string? _appliedQuery;
     private ProjectWorkItemStatus? _statusFilter;
-    private WorkItemMaturity? _maturityFilter;
+    private ProjectWorkItemDefinitionState? _maturityFilter;
     private ProjectWorkItemDefinitionState _createDefinitionState = ProjectWorkItemDefinitionState.Draft;
     private Guid? _selectedId;
     private ProjectWorkItemResult? _selectedItem;
@@ -189,10 +189,9 @@
     private IReadOnlyList<ProjectWorkItemResult> FilteredItems => _items
         .Where(item => _includeArchived || !item.IsArchived)
         .Where(item => _statusFilter is null || item.Status == _statusFilter)
-        .Where(item => _maturityFilter is null || WorkItemMaturityDisplay.Effective(item.DefinitionState, item.Status) == _maturityFilter)
+        .Where(item => _maturityFilter is null || item.DefinitionState == _maturityFilter)
         .OrderByDescending(item => item.UpdatedAt).ToArray();
     private static IReadOnlyList<ProjectWorkItemStatus> WorkItemStatuses => Enum.GetValues<ProjectWorkItemStatus>();
-    private static IReadOnlyList<ProjectWorkItemDefinitionState> DefinitionStates => Enum.GetValues<ProjectWorkItemDefinitionState>();
     private ProjectWorkItemResult? Selected => _selectedItem;
     private string PageLabel => string.IsNullOrWhiteSpace(_projectId)
         ? T($"各專案第 {_offset / PageSize + 1} 頁", $"Page {_offset / PageSize + 1} per project")
@@ -274,10 +273,8 @@
         var generation = ++_generation; var subject = _subjectKey;
         var account = _account;
         var filterProjectId = _projectId;
-        var maturity = _maturityFilter;
-        var status = _statusFilter ?? (maturity == WorkItemMaturity.InDevelopment ? ProjectWorkItemStatus.InProgress : null);
-        var excludedStatus = maturity == WorkItemMaturity.ReadyForDevelopment ? ProjectWorkItemStatus.InProgress : (ProjectWorkItemStatus?)null;
-        var definitionState = maturity is { } value ? WorkItemMaturityDisplay.DefinitionFilter(value) : (ProjectWorkItemDefinitionState?)null;
+        var definitionState = _maturityFilter;
+        var status = _statusFilter;
         var includeArchived = _includeArchived;
         var query = _appliedQuery;
         var scopeChanged = !string.Equals(_loadedProjectFilter, filterProjectId, StringComparison.Ordinal);
@@ -300,7 +297,7 @@
             listRead = Task.WhenAll(projectIds.Select(projectId =>
             {
                 var filter = new ProjectWorkItemListRequest(projectId, Status: status, Limit: PageSize + 1, IncludeArchived: includeArchived,
-                    Offset: offset, DefinitionState: definitionState) { Query = query, ExcludeStatus = excludedStatus };
+                    Offset: offset, DefinitionState: definitionState) { Query = query };
                 return account is null
                     ? ApiClient.GetProjectWorkItemsAsync(filter, request.Token)
                     : ApiClient.GetProjectWorkItemsAsync(filter, account, request.Token);
@@ -515,7 +512,7 @@
 
     private Task ChangeMaturityFilterAsync(ChangeEventArgs args)
     {
-        _maturityFilter = ParseFilter<WorkItemMaturity>(args);
+        _maturityFilter = ParseFilter<ProjectWorkItemDefinitionState>(args);
         return ResetPageAsync(refreshCounts: false);
     }
 
