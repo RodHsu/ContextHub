@@ -1767,7 +1767,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         }
 
         return await ConfirmProjectInformationAsync(projectId, ReadRequiredAsync<ProjectInformationResult>(response, cancellationToken,
-            account is null ? FailureStatus.None : FailureStatus.Direct));
+            account is null ? FailureStatus.LegacyInventory : FailureStatus.Direct));
     }
 
     public Task<ProjectWorkItemCounts?> GetProjectWorkItemCountsAsync(string projectId, CancellationToken cancellationToken)
@@ -1849,7 +1849,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
     public Task<ProjectHierarchyResult> GetProjectChildrenAsync(string parentProjectId, CancellationToken cancellationToken)
         => ConfirmHierarchyParentAsync(parentProjectId, GetRequiredAsync<ProjectHierarchyResult>(
-            $"/api/projects/hierarchy/{Uri.EscapeDataString(parentProjectId)}", cancellationToken));
+            $"/api/projects/hierarchy/{Uri.EscapeDataString(parentProjectId)}", cancellationToken, FailureStatus.LegacyInventory));
 
     public Task<ProjectHierarchyResult> GetProjectChildrenAsync(
         string parentProjectId, DashboardExportAccount account, CancellationToken cancellationToken)

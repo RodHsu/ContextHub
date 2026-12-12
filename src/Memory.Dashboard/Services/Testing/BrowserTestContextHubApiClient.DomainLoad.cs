@@ -10,6 +10,7 @@ internal sealed partial class BrowserTestContextHubApiClient
 {
     private static readonly DateTimeOffset DomainLoadDate = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
     private int _connectivityFilteredReads;
+    private int _projectWorkspaceHierarchyReads;
 
     private static string DomainLoadName(string kind, int index) => $"LOAD-{kind}-{index:000} {InventoryLongValue}";
 

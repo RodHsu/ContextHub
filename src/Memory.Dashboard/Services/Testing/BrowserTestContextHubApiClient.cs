@@ -1782,6 +1782,15 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<ProjectHierarchyResult> GetProjectChildrenAsync(string parentProjectId, CancellationToken cancellationToken)
     {
+        if (IsProjectDomainLoad() && IsFixtureEnabled("projectWorkspaceReadRecovery") && parentProjectId == "project-load-500" &&
+            Interlocked.Increment(ref _projectWorkspaceHierarchyReads) == 1)
+        {
+            if (IsFixtureEnabled("projectMalformedHierarchy"))
+                return Task.FromResult(new ProjectHierarchyResult(parentProjectId, null!, DateTimeOffset.UtcNow));
+            return Task.FromException<ProjectHierarchyResult>(new HttpRequestException("SYNTHETIC-PROJECT-HIERARCHY-DIAGNOSTIC", null,
+                System.Net.HttpStatusCode.ServiceUnavailable));
+        }
+
         IReadOnlyList<string> children = (IsProjectDomainLoad(), parentProjectId) switch
         {
             (true, "project-load-001") => ["project-load-002", "project-load-499"],

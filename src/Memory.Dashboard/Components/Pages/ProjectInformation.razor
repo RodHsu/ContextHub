@@ -51,9 +51,13 @@
                             {
                                 <ClientLocalTime Value="information.UpdatedAt" />
                             }
-                            else
+                            else if (_loadedProjectId is not null)
                             {
                                 @T("尚未建立", "Not created")
+                            }
+                            else
+                            {
+                                @T("尚未讀取", "Not loaded")
                             }
                         </dd>
                     </div>
@@ -92,7 +96,7 @@
             </aside>
 
             <section class="project-editor" aria-labelledby="project-background-title">
-                <div class="studio-eyebrow" id="project-background-title">@T("工作區背景", "Project background")</div>
+                <div @ref="_readbackHeading" class="studio-eyebrow" id="project-background-title" role="heading" aria-level="2" tabindex="-1">@T("工作區背景", "Project background")</div>
                 <label class="display-name-field">
                     <span>@T("顯示名稱", "Display name")</span>
                     <input @bind="_displayName" disabled="@(!_editing || _loading)" placeholder="ContextHub" />
@@ -103,15 +107,29 @@
                     <small>@T("代理人建立工作上下文時會取得這段描述。", "Agents receive this description when loading working context.")</small>
                     <textarea @bind="_description" disabled="@(!_editing || _loading)" placeholder="@T("產品目標、系統邊界、主要技術選擇與工作背景。", "Product goals, system boundaries, technical decisions, and project context.")"></textarea>
                 </label>
-                @if (!string.IsNullOrWhiteSpace(_message))
+                @if (_readFailure is { } failure)
                 {
-                    <p class="project-feedback">@_message</p>
+                    <DashboardAsyncState State="error" Title="@T("無法讀取專案工作區", "Could not read project workspace")" Message="@failure.Message">
+                        <Action>
+                            <button @ref="_readRetryButton" class="ghost-button" type="button" @onclick="() => RetryReadAsync(failure)">@T("重試讀取專案", "Retry project read")</button>
+                        </Action>
+                    </DashboardAsyncState>
+                }
+                else if (!string.IsNullOrWhiteSpace(_message))
+                {
+                    <p class="project-feedback" role="status">@_message</p>
                 }
             </section>
 
             <aside class="lifecycle-inspector">
                 <div class="studio-eyebrow">@T("專案生命週期", "Project lifecycle")</div>
-                <div class="lifecycle-status"><span class="status-dot"></span><span>@LifecycleStatusLabel</span></div>
+                <div class="lifecycle-status">
+                    @if (_loadedProjectId is not null)
+                    {
+                        <span class="status-dot"></span>
+                    }
+                    <span>@LifecycleStatusLabel</span>
+                </div>
                 <p>@LifecycleDescription</p>
                 <dl class="lifecycle-facts">
                     <div><dt>@T("背景注入", "Working context")</dt><dd>@ContextAvailabilityDescription</dd></div>
@@ -121,7 +139,11 @@
                     <span>@T("封存後規則", "Archive policy")</span>
                     <strong>@T("7 天後符合安全刪除資格", "Eligible for safe deletion after 7 days")</strong>
                     <small>
-                        @if (_information?.SafeDeleteEligibleAt is not { } eligibleAt)
+                        @if (_loadedProjectId is null)
+                        {
+                            @T("尚未讀取", "Not loaded")
+                        }
+                        else if (_information?.SafeDeleteEligibleAt is not { } eligibleAt)
                         {
                             @T("尚未封存", "Not archived")
                         }
@@ -183,6 +205,10 @@
     private IReadOnlyList<ProjectInformationListItem> _projects = [];
     private ProjectInformationResult? _information;
     private string? _message;
+    private ProjectReadFailure? _readFailure;
+    private ElementReference _readRetryButton;
+    private ElementReference _readbackHeading;
+    private bool _focusReadFeedback;
     private bool _loading;
     private bool _editing;
     private bool _includeInactive;
@@ -245,29 +271,59 @@
         await LoadAsync();
     }
 
-    private Task LoadAsync()
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusReadFeedback || _disposed) return;
+        _focusReadFeedback = false;
+
+        var target = _readFailure is not null ? _readRetryButton : _readbackHeading;
+        if (target.Context is null) return;
+        try { await target.FocusAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+
+    private Task RetryReadAsync(ProjectReadFailure failure) => !_loading && ReferenceEquals(failure, _readFailure) &&
+        ProjectContext.Matches(failure.ProjectId, _projectId) ? LoadAsync(focusReadback: true) : Task.CompletedTask;
+
+    private Task LoadAsync(bool focusReadback = false)
     {
         ClearProjectDetails();
         if (string.IsNullOrWhiteSpace(_projectId)) return Task.CompletedTask;
 
         return RunAsync(async request =>
         {
-            var account = request.Identity.Account;
-            var result = account is null
-                ? await ApiClient.GetProjectInformationAsync(request.ProjectId, request.Token)
-                : await ApiClient.GetProjectInformationAsync(request.ProjectId, account, request.Token);
-            if (!await CanPublishAsync(request)) return;
-            var hierarchy = account is null
-                ? await ApiClient.GetProjectChildrenAsync(request.ProjectId, request.Token)
-                : await ApiClient.GetProjectChildrenAsync(request.ProjectId, account, request.Token);
-            if (!await CanPublishAsync(request)) return;
+            try
+            {
+                var account = request.Identity.Account;
+                var result = account is null
+                    ? await ApiClient.GetProjectInformationAsync(request.ProjectId, request.Token)
+                    : await ApiClient.GetProjectInformationAsync(request.ProjectId, account, request.Token);
+                if (!await CanPublishAsync(request)) return;
+                var hierarchy = account is null
+                    ? await ApiClient.GetProjectChildrenAsync(request.ProjectId, request.Token)
+                    : await ApiClient.GetProjectChildrenAsync(request.ProjectId, account, request.Token);
+                if (!await CanPublishAsync(request)) return;
+                var children = hierarchy.ChildProjectIds?.ToArray()
+                    ?? throw new InvalidOperationException("Project hierarchy did not contain a child project list.");
 
-            _displayName = result?.DisplayName ?? request.ProjectId;
-            _description = result?.Description ?? string.Empty;
-            _information = result;
-            _childProjectIds = hierarchy.ChildProjectIds.ToArray();
-            _loadedProjectId = request.ProjectId;
-            _message = result is null ? T("尚未建立此專案的資訊。", "This project has no description yet.") : null;
+                _displayName = result?.DisplayName ?? request.ProjectId;
+                _description = result?.Description ?? string.Empty;
+                _information = result;
+                _childProjectIds = children;
+                _loadedProjectId = request.ProjectId;
+                _message = result is null ? T("尚未建立此專案的資訊。", "This project has no description yet.") : null;
+                _focusReadFeedback = focusReadback;
+            }
+            catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException
+                or System.Text.Json.JsonException or TaskCanceledException)
+            {
+                if (!await CanPublishAsync(request)) return;
+                var httpFailure = ContextHubApiClient.GetInventoryHttpFailure(exception) ?? exception;
+                var message = DashboardUiErrorFormatter.BuildLoadError(T("專案工作區", "Project workspace"), httpFailure,
+                    hasCachedData: false, includeExceptionMessage: false);
+                _readFailure = new(request.ProjectId, message);
+                _focusReadFeedback = true;
+            }
         });
     }
 
@@ -514,6 +570,9 @@
         _description = string.Empty;
         _childProjectIds = [];
         _editing = false;
+        _readFailure = null;
+        _message = null;
+        _focusReadFeedback = false;
     }
 
     public void Dispose()
@@ -549,14 +608,16 @@
             : [.. _childProjectIds, projectId];
     }
 
-    private string LifecycleDescription => _information switch
+    private string LifecycleDescription => _loadedProjectId is null
+        ? T("讀取專案後會顯示生命週期。", "Lifecycle information appears after the project loads.")
+        : _information switch
     {
         { IsArchived: true } => T("已封存：一般搜尋與工作脈絡不會讀取此專案記憶。", "Archived. Default searches and working context exclude this project’s memories."),
         { IsHidden: true } => T("已隱藏：資料保留，僅不顯示於一般專案選單。", "Hidden from the standard project selector. Project data remains available."),
         _ => T("使用中：資料會參與一般搜尋與工作脈絡。", "Active in default searches and working context.")
     };
 
-    private string LifecycleStatusLabel => _information switch
+    private string LifecycleStatusLabel => _loadedProjectId is null ? T("尚未讀取", "Not loaded") : _information switch
     {
         { IsArchived: true } => T("已封存", "Archived"),
         { IsHidden: true } => T("已隱藏", "Hidden"),
@@ -564,11 +625,12 @@
     };
 
     private string ContextAvailabilityDescription
-        => _information?.IsArchived == true ? T("暫停", "Paused") : T("啟用", "Enabled");
+        => _loadedProjectId is null ? "—" : _information?.IsArchived == true ? T("暫停", "Paused") : T("啟用", "Enabled");
 
     private string VisibilityDescription
-        => _information?.IsHidden == true ? T("僅於進階選單顯示", "Visible in the advanced selector") : T("一般專案選單顯示", "Visible in the standard selector");
+        => _loadedProjectId is null ? "—" : _information?.IsHidden == true ? T("僅於進階選單顯示", "Visible in the advanced selector") : T("一般專案選單顯示", "Visible in the standard selector");
 
     private sealed record WorkspaceRequest(
         int Generation, string ProjectId, bool IncludeInactive, DashboardProjectAccount Identity, CancellationToken Token);
+    private sealed record ProjectReadFailure(string ProjectId, string Message);
 }
