@@ -3097,7 +3097,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         if (IsFixtureEnabled("dashboardReadRecovery", "skills") && Interlocked.Increment(ref _skillRegistryRecoveryReads) is 1 or 3)
             throw new InvalidOperationException("Synthetic skill registry failure.");
-        if (IsDomainLoad("skills")) return Task.FromResult(ReadSkillLoad(IsFixtureEnabled("skillExportRecovery")));
+        if (IsDomainLoad("skills"))
+        {
+            var skills = ReadSkillLoad(IsFixtureEnabled("skillExportRecovery"));
+            return Task.FromResult<IReadOnlyList<SkillSummaryResult>>(IsFixtureEnabled("skillCommandRecovery") && _savedSkillBinding is { } saved
+                ? skills.Select(item => item.Id == saved.SkillId ? item with { Bindings = [saved] } : item).ToArray()
+                : skills);
+        }
         if (UseSkillLifecycleFixture())
             return Task.FromResult<IReadOnlyList<SkillSummaryResult>>(_lifecycleFixtureSkills.Values.ToArray());
         if (UseSkillImportFixture())
@@ -3483,6 +3489,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<SkillSummaryResult?> GetBoundSkillAsync(Guid skillId, DashboardExportAccount account, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("skillCommandRecovery") && skillId == SkillCommandRecoveryId && _savedSkillBinding is { } saved)
+        {
+            var selected = ReadSkillLoad(exportRecovery: false).Single(item => item.Id == skillId);
+            return Task.FromResult<SkillSummaryResult?>(selected with { Bindings = [saved] });
+        }
+
         if (UseSkillPublicationFixture())
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -3510,7 +3522,16 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         CancellationToken cancellationToken) => UpsertSkillBindingAsync(request, cancellationToken);
 
     public Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, CancellationToken cancellationToken)
-        => throw new NotSupportedException();
+    {
+        if (!IsFixtureEnabled("skillCommandRecovery") || request.SkillId != SkillCommandRecoveryId)
+            throw new NotSupportedException();
+        if (Interlocked.Increment(ref _skillBindingRecoveryAttempts) == 1)
+            throw new InvalidOperationException("API 回應 409 Conflict：Synthetic binding conflict.");
+        var binding = new SkillBindingResult(Guid.NewGuid(), request.SkillId, request.Scope, request.ScopeValue,
+            request.Mode, request.VersionConstraint, request.ExpectedRevision.GetValueOrDefault() + 1, BrowserAuditTime);
+        _savedSkillBinding = binding;
+        return Task.FromResult(binding);
+    }
 
     public Task<PortableSkillBundle> ExportSkillVersionAsync(Guid skillVersionId, DashboardExportAccount account, CancellationToken cancellationToken)
     {
@@ -3544,6 +3565,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public async Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("skillCommandRecovery") && skillId == SkillCommandRecoveryId && _savedSkillObservation is { } saved)
+        {
+            if (Interlocked.Increment(ref _skillObservationReadbackFailures) == 1)
+                throw new InvalidOperationException("Synthetic source observation readback failure.");
+            return [saved];
+        }
+
         if (SkillsObservationFixtureOutcome() is not { } outcome)
         {
             return [];
@@ -3587,7 +3615,19 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         CancellationToken cancellationToken) => RecordSkillSourceObservationAsync(request, cancellationToken);
 
     public Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request, CancellationToken cancellationToken)
-        => throw new NotSupportedException();
+    {
+        if (!IsFixtureEnabled("skillCommandRecovery") || request.SkillId != SkillCommandRecoveryId)
+            throw new NotSupportedException();
+        var observation = BrowserObservation(request.SkillId, request.ObservedRevision) with
+        {
+            SourceRef = request.SourceRef,
+            ObservedContentHash = request.ObservedContentHash,
+            SourceAvailable = request.SourceAvailable,
+            SignatureVerified = request.SignatureVerified
+        };
+        _savedSkillObservation = observation;
+        return Task.FromResult(observation);
+    }
 
     public Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<SkillResolutionDetailResult>>(UseSkillsExecutionFixture(projectId) && limit > 0

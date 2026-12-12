@@ -25,17 +25,28 @@ public sealed class SkillRegistryWriteAccountTests
     [InlineData("confirmed")]
     [InlineData("wrong-receipt")]
     [InlineData("stale-read")]
+    [InlineData("read-failed")]
+    [InlineData("duplicate-read")]
+    [InlineData("missing-bindings")]
     public async Task Binding_only_updates_the_selected_skill_after_account_bound_readback(string outcome)
     {
         var skill = Skill("Binding read-back fixture");
         var original = skill.Bindings.Single();
         var committed = original with { Revision = original.Revision + 1 };
         var persisted = skill with { MetadataVersion = skill.MetadataVersion + 1, Bindings = [committed] };
-        var readback = outcome == "stale-read" ? skill : persisted;
+        var readback = outcome switch
+        {
+            "stale-read" => skill,
+            "duplicate-read" => persisted with { Bindings = [committed, committed] },
+            "missing-bindings" => persisted with { Bindings = null! },
+            _ => persisted
+        };
         var receipt = outcome == "wrong-receipt" ? committed with { SkillId = Guid.NewGuid() } : committed;
         await using var fixture = new PageFixture(skill, _ => Task.FromResult(skill),
             _ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(receipt) }),
-            readBound: _ => Task.FromResult<SkillSummaryResult?>(readback));
+            readBound: _ => outcome == "read-failed"
+                ? Task.FromException<SkillSummaryResult?>(new InvalidOperationException("fixture bind read failure"))
+                : Task.FromResult<SkillSummaryResult?>(readback));
         await fixture.OpenAsync();
         var registryReads = fixture.RegistryAccounts.Count;
 
@@ -50,7 +61,8 @@ public sealed class SkillRegistryWriteAccountTests
 
         fixture.HasText("已核對更新後的綁定").Should().Be(outcome == "confirmed");
         fixture.HasText("無法核對綁定回應").Should().Be(outcome == "wrong-receipt");
-        fixture.HasText("目前的綁定與回執不一致").Should().Be(outcome == "stale-read");
+        fixture.HasText("目前的綁定與回執不一致").Should().Be(outcome is "stale-read" or "duplicate-read" or "missing-bindings");
+        fixture.HasText("已收到綁定更新回執").Should().Be(outcome == "read-failed");
 
         await fixture.InvokeAsync(WriteOperation.Binding);
         fixture.Transport.Calls.Should().HaveCount(2);
@@ -312,7 +324,13 @@ public sealed class SkillRegistryWriteAccountTests
             fixture.Transport.Calls.Should().ContainSingle();
             fixture.HasText(current.Name).Should().BeTrue();
             fixture.HasText(original.Name).Should().BeFalse();
-            fixture.HasText("fixture server detail").Should().BeFalse();
+            var staleError = operation switch
+            {
+                WriteOperation.Binding => "儲存綁定失敗",
+                WriteOperation.ObserveSource => "記錄來源觀測失敗",
+                _ => "彙總遙測失敗"
+            };
+            fixture.HasText(staleError).Should().BeFalse();
         }
         finally
         {
@@ -522,9 +540,9 @@ public sealed class SkillRegistryWriteAccountTests
 
         public async Task SetBindingScopeAsync(SkillBindingScope scope, string value)
         {
-            var scopeSelect = renderer.Elements().Single(element => element.Tag == "select" &&
-                element.Text.Contains(nameof(SkillBindingScope.Tenant), StringComparison.Ordinal) &&
-                element.Text.Contains(nameof(SkillBindingScope.Execution), StringComparison.Ordinal));
+            var scopeSelect = renderer.Elements()
+                .SkipWhile(element => element.Tag != "label" || !element.Text.TrimStart().StartsWith("綁定範圍", StringComparison.Ordinal))
+                .Skip(1).First(element => element.Tag == "select");
             await renderer.DispatchAsync(scopeSelect, "onchange", new ChangeEventArgs { Value = scope.ToString() });
             var scopeInput = renderer.Elements().Single(element => element.Tag == "input" && Equals(element.Attribute("value"), "ContextHub"));
             await renderer.DispatchAsync(scopeInput, "onchange", new ChangeEventArgs { Value = value });

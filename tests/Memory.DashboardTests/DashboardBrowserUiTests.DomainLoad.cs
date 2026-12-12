@@ -16,6 +16,67 @@ public sealed partial class DashboardBrowserUiTests
         DomainLoadViewportCases.Select(viewport => new object[] { viewport.Width, viewport.Height, viewport.English });
 
     [Theory]
+    [MemberData(nameof(DomainLoadViewports))]
+    public async Task Domain_500_skill_commands_preserve_selection_and_recover_readback(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("skill-command-recovery", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/skills?domainLoad=skills&skillCommandRecovery=true", english);
+        var skills = page.Locator(".credential-name-button");
+        await Expect(skills).ToHaveCountAsync(500);
+        await skills.Last.PressAsync("Enter");
+        await Expect(skills.Last).ToHaveAttributeAsync("aria-current", "true");
+        var scope = page.GetByLabel(english ? "Scope value" : "範圍值", new() { Exact = true });
+        var save = page.GetByRole(AriaRole.Button, new() { Name = english ? "Upsert binding" : "儲存綁定", Exact = true });
+        var error = page.GetByRole(AriaRole.Alert);
+        var scopeMenu = page.GetByRole(AriaRole.Combobox, new() { Name = english ? "Binding scope" : "綁定範圍", Exact = true });
+        await Expect(scopeMenu.GetByRole(AriaRole.Option, new() { Name = english ? "Project" : "專案", Exact = true }))
+            .ToHaveAttributeAsync("value", "Project");
+        var modeMenu = page.GetByRole(AriaRole.Combobox, new() { Name = english ? "Mode" : "模式", Exact = true });
+        await Expect(modeMenu.GetByRole(AriaRole.Option, new() { Name = english ? "Recommended" : "建議使用", Exact = true }))
+            .ToHaveAttributeAsync("value", "Recommended");
+        await scope.FillAsync("fixture-project-recovery");
+        await save.PressAsync("Enter");
+        await Expect(error).ToHaveTextAsync(english
+            ? "Saving the binding failed. An unexpected error occurred."
+            : "儲存綁定失敗：發生未預期錯誤。");
+        await Expect(scope).ToHaveValueAsync("fixture-project-recovery");
+        await error.ScrollIntoViewIfNeededAsync();
+        await RecordInventoryLoadAsync(page, "skills", width, english, 500, "binding-conflict");
+
+        await save.PressAsync("Enter");
+        await Expect(page.Locator(".status-badge").Filter(new() { HasText = "fixture-project-recovery" })).ToBeVisibleAsync();
+        await Expect(error).ToHaveCountAsync(0);
+
+        var revision = page.GetByLabel(english ? "Observed revision" : "觀測到的修訂版", new() { Exact = true });
+        var hash = page.GetByLabel(english ? "Observed hash" : "觀測到的雜湊", new() { Exact = true });
+        var record = page.GetByRole(AriaRole.Button, new() { Name = english ? "Record source observation" : "記錄來源觀測", Exact = true });
+        await revision.FillAsync("phase2-revision");
+        await hash.FillAsync(new string('a', 64));
+        await record.PressAsync("Enter");
+        await Expect(error).ToHaveTextAsync(english
+            ? "The source observation was recorded. Refresh to confirm the latest results."
+            : "來源觀測已記錄。請重新整理確認最新結果。");
+        var observation = page.Locator(".status-badge[title=InSync]").Filter(new() { HasText = "phase2-revision" });
+        await Expect(observation).ToHaveCountAsync(0);
+        await page.GetByRole(AriaRole.Button, new() { Name = english ? "Refresh" : "重新整理", Exact = true }).PressAsync("Enter");
+        await Expect(observation).ToBeVisibleAsync();
+        await Expect(observation).ToContainTextAsync(english ? "In sync" : "一致");
+        await Expect(error).ToHaveCountAsync(0);
+        await record.PressAsync("Enter");
+        var success = page.GetByRole(AriaRole.Status).Filter(new()
+        {
+            HasText = english ? "The new source observation was verified." : "已核對新增的來源觀測。"
+        });
+        await Expect(success).ToHaveCountAsync(1);
+        await skills.First.PressAsync("Enter");
+        await Expect(observation).ToHaveCountAsync(0);
+        await Expect(success).ToHaveCountAsync(0);
+        await Expect(revision).ToHaveValueAsync(string.Empty);
+        await Expect(hash).ToHaveValueAsync(string.Empty);
+    }
+
+    [Theory]
     [InlineData(320, 700, false)]
     [InlineData(390, 844, true)]
     public async Task Security_token_receipt_remains_copyable_if_the_list_refresh_fails(int width, int height, bool english)

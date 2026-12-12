@@ -88,6 +88,36 @@ public static class DashboardText
         _ => value.ToString()
     };
 
+    public static string Label(SkillSourceDriftStatus value) => value switch
+    {
+        SkillSourceDriftStatus.InSync => T("一致", "In sync"),
+        SkillSourceDriftStatus.Changed => T("已變更", "Changed"),
+        SkillSourceDriftStatus.Deleted => T("已刪除", "Deleted"),
+        SkillSourceDriftStatus.TrustChanged => T("信任狀態已變更", "Trust changed"),
+        SkillSourceDriftStatus.Compromised => T("來源已遭入侵", "Source compromised"),
+        _ => value.ToString()
+    };
+
+    public static string Label(SkillBindingScope value) => value switch
+    {
+        SkillBindingScope.Tenant => T("租戶", "Tenant"),
+        SkillBindingScope.Project => T("專案", "Project"),
+        SkillBindingScope.Repository => T("儲存庫", "Repository"),
+        SkillBindingScope.AgentType => T("Agent 類型", "Agent type"),
+        SkillBindingScope.Execution => T("執行", "Execution"),
+        _ => value.ToString()
+    };
+
+    public static string Label(SkillBindingMode value) => value switch
+    {
+        SkillBindingMode.Recommended => T("建議使用", "Recommended"),
+        SkillBindingMode.Auto => T("自動", "Automatic"),
+        SkillBindingMode.Required => T("必要", "Required"),
+        SkillBindingMode.AllowList => T("允許清單", "Allow list"),
+        SkillBindingMode.Disabled => T("已停用", "Disabled"),
+        _ => value.ToString()
+    };
+
     public static string Label(SkillSearchGenerationStatus value) => value switch
     {
         SkillSearchGenerationStatus.Building => T("建置中", "Building"),
