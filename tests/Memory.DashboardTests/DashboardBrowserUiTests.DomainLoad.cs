@@ -268,6 +268,9 @@ public sealed partial class DashboardBrowserUiTests
         await page.GetByRole(AriaRole.Button, new() { Name = "unavailable-security-tenant", Exact = true }).PressAsync("Enter");
         await Expect(page.GetByText(english ? "Tenant data is unavailable. Reload to try again." : "無法載入租戶資料。請重新讀取。",
             new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(page.Locator(".toast-error")).ToHaveTextAsync(english
+            ? "Could not load security data. Try again."
+            : "無法讀取安全管理資料，請重試。");
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = english ? "Save grant" : "儲存授權", Exact = true })).ToBeDisabledAsync();
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = english ? "Create my account" : "建立我的帳戶", Exact = true })).ToHaveCountAsync(0);
         await Expect(users.Locator("tbody tr")).ToHaveCountAsync(0);

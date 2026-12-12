@@ -574,7 +574,7 @@
         await ReloadAsync();
     }
 
-    private Task ReloadAsync() => RunLoadingAsync(ReloadTenantsAsync);
+    private Task ReloadAsync() => RunLoadingAsync(ReloadTenantsAsync, readsTenantDirectory: true);
 
     private async Task ReloadTenantsAsync()
     {
@@ -592,7 +592,7 @@
         {
             SetSelectedTenant(tenantId);
             await LoadSelectedTenantAsync();
-        });
+        }, readsTenantDirectory: true);
 
     private void SetSelectedTenant(Guid? tenantId)
     {
@@ -904,7 +904,7 @@
             await action();
         });
 
-    private async Task RunLoadingAsync(Func<Task> action)
+    private async Task RunLoadingAsync(Func<Task> action, bool readsTenantDirectory = false)
     {
         if (_loading) return;
 
@@ -918,7 +918,9 @@
         }
         catch (Exception ex)
         {
-            SetError(ex.Message);
+            SetError(readsTenantDirectory
+                ? T("無法讀取安全管理資料，請重試。", "Could not load security data. Try again.")
+                : ex.Message);
         }
         finally
         {
