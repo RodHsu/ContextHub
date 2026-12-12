@@ -42,7 +42,7 @@
             }
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("查詢", "Search")</button>
+            <button class="primary-button" type="submit" form="memory-search-form" disabled="@_loading">@T("查詢", "Search")</button>
         </div>
         }
     </Actions>
@@ -50,17 +50,18 @@
 
     @if (!_deepLinkMode)
     {
-    <section class="panel filter-panel filter-panel-stacked memories-filter-panel">
+    <form class="panel filter-panel filter-panel-stacked memories-filter-panel" id="memory-search-form"
+          role="search" aria-labelledby="memory-search-heading" @onsubmit="LoadAsync" @onsubmit:preventDefault>
         <div class="filter-panel-heading">
             <div>
-                <div class="panel-title">@T("查詢條件", "Search filters")</div>
+                <div class="panel-title" id="memory-search-heading">@T("查詢條件", "Search filters")</div>
                 <div class="panel-heading-meta panel-heading-meta-left">@T("先用關鍵字與專案縮小清單，再展開進階條件處理來源、狀態與 shared summary layer。", "Search by keyword and project, or expand the advanced filters for sources, status, and shared summaries.")</div>
             </div>
         </div>
         <div class="filter-grid filter-quick-grid memories-filter-grid">
             <label class="dashboard-scope-field">
                 <span>@T("關鍵字", "Keyword")</span>
-                <input @bind="_query" placeholder="@T("搜尋標題 / 摘要 / 來源參照", "Search by title, summary, or source reference")" />
+                <input type="search" @bind="_query" @bind:event="oninput" placeholder="@T("搜尋標題 / 摘要 / 來源參照", "Search by title, summary, or source reference")" />
             </label>
             <div class="project-suggestion-field">
                 <label class="dashboard-scope-field" for="memory-project-query">@T("目前專案", "Current project")</label>
@@ -122,7 +123,7 @@
             <div class="filter-grid advanced-filter-grid memories-advanced-filter-grid">
                 <label class="dashboard-scope-field">
                     <span>@T("參考專案", "Referenced projects")</span>
-                    <input @bind="_includedProjectIds" @bind:after="InvalidateSelection" placeholder="@T("參考專案，以逗號分隔", "Referenced projects, separated by commas")" />
+                    <input @bind="_includedProjectIds" @bind:event="oninput" @bind:after="InvalidateSelection" placeholder="@T("參考專案，以逗號分隔", "Referenced projects, separated by commas")" />
                 </label>
                 <label class="dashboard-scope-field">
                     <span>@T("記憶狀態", "Memory status")</span>
@@ -136,11 +137,11 @@
                 </label>
                 <label class="dashboard-scope-field">
                     <span>@T("來源類型", "Source type")</span>
-                    <input @bind="_sourceType" placeholder="@T("來源類型 (Source Type)", "Source type")" />
+                    <input @bind="_sourceType" @bind:event="oninput" placeholder="@T("來源類型 (Source Type)", "Source type")" />
                 </label>
                 <label class="dashboard-scope-field">
                     <span>@T("標籤", "Tags")</span>
-                    <input @bind="_tag" placeholder="@T("標籤 (Tag)", "Tag")" />
+                    <input @bind="_tag" @bind:event="oninput" placeholder="@T("標籤 (Tag)", "Tag")" />
                 </label>
                 <label class="toggle-field">
                     <input type="checkbox" @bind="_useSummaryLayer" @bind:after="InvalidateSelection" />
@@ -148,7 +149,7 @@
                 </label>
             </div>
         </details>
-    </section>
+    </form>
     }
 
     @if (!_deepLinkMode && _listError)

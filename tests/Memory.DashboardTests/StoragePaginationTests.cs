@@ -165,8 +165,9 @@ public sealed class StoragePaginationTests
         renderer.Elements().Single(element => element.Tag == "button" && element.Text == "下一頁").Disabled.Should().BeTrue();
         renderer.Elements().Should().Contain(element => element.Text.Contains("近期預覽"));
         await renderer.DispatchAsync(renderer.Elements().Single(element => Equals(element.Attribute("aria-label"), "關鍵字")),
-            "onchange", new ChangeEventArgs { Value = "keyword" });
-        await ClickAsync(renderer, "查詢");
+            "oninput", new ChangeEventArgs { Value = "keyword" });
+        await renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "form" &&
+            Equals(element.Attribute("aria-label"), "查詢資料列")), "onsubmit", EventArgs.Empty);
         renderer.Elements().Single(element => element.Tag == "button" && element.Text == "下一頁").Disabled.Should().BeTrue();
         renderer.Elements().Should().Contain(element => element.Text.Contains("已套用查詢"));
         requests.Should().Equal(new StorageRowsRequest("retrieval_events", PageSize: 25),

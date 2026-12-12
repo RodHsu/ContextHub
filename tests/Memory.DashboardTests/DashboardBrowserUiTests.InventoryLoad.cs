@@ -8,6 +8,83 @@ namespace Memory.DashboardTests;
 
 public sealed partial class DashboardBrowserUiTests
 {
+    public static IEnumerable<object[]> InventoryKeyboardSearchCases =>
+        from viewport in DomainLoadViewportCases
+        from english in new[] { false, true }
+        from memory in new[] { false, true }
+        select new object[] { viewport.Width, viewport.Height, english, memory };
+
+    [Theory]
+    [MemberData(nameof(InventoryKeyboardSearchCases))]
+    public async Task Inventory_500_keyword_fields_submit_search_with_enter(int width, int height, bool english, bool memory)
+    {
+        var route = memory ? "memories" : "storage";
+        var prefix = memory ? "LOAD-MEMORY" : "LOAD-STORAGE";
+        await using var context = await _fixture.CreateContextAsync(new("inventory-keyboard-search", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, $"/{route}?inventoryLoad=true", english, member: memory);
+        if (!memory) await page.GetByRole(AriaRole.Button, new() { Name = "memory_items", Exact = true }).PressAsync("Enter");
+        var rows = page.Locator(memory ? ".memories-table tbody tr" : ".storage-detail-panel tbody tr");
+        var keyword = page.GetByLabel(english ? "Keyword" : "關鍵字", new() { Exact = true });
+        var search = page.GetByRole(AriaRole.Button, new() { Name = english ? "Search" : "查詢", Exact = true });
+        await Expect(rows).ToHaveCountAsync(25);
+        await Expect(rows.First).ToContainTextAsync($"{prefix}-001");
+        await keyword.FillAsync($"{prefix}-500");
+        await Expect(rows.First).ToContainTextAsync($"{prefix}-001");
+        await RecordInventoryLoadAsync(page, route, width, english, 25, "keyboard-draft");
+        await keyword.PressAsync("Enter");
+        await Expect(rows).ToHaveCountAsync(1);
+        await Expect(rows.First).ToContainTextAsync($"{prefix}-500");
+        await RecordInventoryLoadAsync(page, route, width, english, 1, "enter-search-last");
+        await rows.First.GetByRole(AriaRole.Button).PressAsync("Enter");
+        var details = page.Locator(memory ? ".memory-detail-shell" : ".storage-inspector-panel");
+        await Expect(details).ToContainTextAsync($"{prefix}-BODY-500");
+
+        if (memory)
+        {
+            await keyword.ClearAsync();
+            await keyword.PressAsync("Enter");
+        }
+        else
+        {
+            var clear = page.GetByRole(AriaRole.Button, new() { Name = english ? "Clear" : "清除", Exact = true });
+            await clear.PressAsync("Enter");
+        }
+        await Expect(keyword).ToHaveValueAsync(string.Empty);
+        await Expect(rows).ToHaveCountAsync(25);
+        await Expect(rows.First).ToContainTextAsync($"{prefix}-001");
+        await keyword.FillAsync($"{prefix}-500");
+        await search.ClickAsync();
+        await Expect(rows).ToHaveCountAsync(1);
+        await Expect(rows.First).ToContainTextAsync($"{prefix}-500");
+        await RecordInventoryLoadAsync(page, route, width, english, 1, "button-search-last");
+    }
+
+    [Theory]
+    [InlineData(390, 844, false)]
+    [InlineData(1440, 900, true)]
+    public async Task Inventory_500_memories_can_submit_references_and_select_after_leaving_the_field(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("memory-reference-keyboard-search", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/memories?inventoryLoad=true", english, member: true);
+        var rows = page.Locator(".memories-table tbody tr");
+        await Expect(rows).ToHaveCountAsync(25);
+        await page.GetByRole(AriaRole.Combobox, new() { NameRegex = new Regex(english ? "^Query mode\\b" : "^查詢模式") })
+            .SelectOptionAsync("CurrentPlusReferencedProjects");
+        await page.Locator(".filter-advanced > summary").PressAsync("Enter");
+        await page.GetByLabel(english ? "Keyword" : "關鍵字", new() { Exact = true }).FillAsync("LOAD-MEMORY-500");
+        var referenced = page.GetByLabel(english ? "Referenced projects" : "參考專案", new() { Exact = true });
+        await referenced.FillAsync("dashboard-test-secondary");
+        await referenced.PressAsync("Enter");
+        await Expect(rows).ToHaveCountAsync(1);
+        await Expect(rows.First).ToContainTextAsync("LOAD-MEMORY-500");
+        await referenced.PressAsync("Tab");
+        await rows.First.GetByRole(AriaRole.Button).PressAsync("Enter");
+        await Expect(page.Locator(".memory-detail-shell")).ToContainTextAsync("LOAD-MEMORY-BODY-500");
+        await RecordInventoryLoadAsync(page, "memories", width, english, 1, "reference-search-after-blur");
+    }
+
     [Theory]
     [InlineData(320, 700, false)]
     [InlineData(390, 844, true)]

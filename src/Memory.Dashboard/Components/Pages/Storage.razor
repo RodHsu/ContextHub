@@ -63,9 +63,10 @@
             else
             {
                 <div class="storage-content-stack">
-                <section class="storage-query-panel">
+                <form class="storage-query-panel" role="search" aria-label="@T("查詢資料列", "Search rows")"
+                      @onsubmit="ApplyQueryAsync" @onsubmit:preventDefault>
                     <div class="filter-grid storage-filter-grid">
-                        <input @bind="_query" disabled="@_loading" aria-label="@T("關鍵字", "Keyword")" placeholder="@T("關鍵字查詢，可搜尋文字、JSON 或識別碼", "Search text, JSON, or IDs")" />
+                        <input type="search" @bind="_query" @bind:event="oninput" disabled="@_loading" aria-label="@T("關鍵字", "Keyword")" placeholder="@T("關鍵字查詢，可搜尋文字、JSON 或識別碼", "Search text, JSON, or IDs")" />
                         <select @bind="_column" disabled="@_loading" aria-label="@T("搜尋欄位", "Search column")">
                             <option value="">@T("所有可搜尋欄位", "All searchable columns")</option>
                             @foreach (var column in _rows.SearchableColumns)
@@ -80,11 +81,11 @@
                             }
                         </select>
                         <div class="storage-filter-actions">
-                            <button class="primary-button" @onclick="ApplyQueryAsync" disabled="@_loading">@T("查詢", "Search")</button>
-                            <button class="ghost-button" @onclick="ClearQueryAsync" disabled="@_loading">@T("清除", "Clear")</button>
+                            <button class="primary-button" type="submit" disabled="@_loading">@T("查詢", "Search")</button>
+                            <button class="ghost-button" type="button" @onclick="ClearQueryAsync" disabled="@_loading">@T("清除", "Clear")</button>
                         </div>
                     </div>
-                </section>
+                </form>
 
                 <div class="storage-summary-grid">
                     <div class="host-stat">
