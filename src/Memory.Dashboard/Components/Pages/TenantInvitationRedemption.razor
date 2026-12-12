@@ -12,6 +12,10 @@
     {
         <p role="alert">@T("無法領取邀請。請核對代碼與密碼，或聯絡租戶管理者。", "Could not redeem the invitation. Check the code and password, or contact your tenant administrator.")</p>
     }
+    else if (string.Equals(Error, "unavailable", StringComparison.Ordinal))
+    {
+        <p role="alert">@T("暫時無法確認邀請領取結果。請先嘗試登入，或聯絡租戶管理者。", "The redemption result could not be confirmed. Try signing in first, or contact your tenant administrator.")</p>
+    }
     <form method="post" action="@DashboardTenantInvitationRoutes.Submit" class="login-form">
         <AntiforgeryToken />
         <label class="login-field" for="invitation-code">
