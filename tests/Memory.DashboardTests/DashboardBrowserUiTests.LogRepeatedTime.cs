@@ -13,6 +13,78 @@ public sealed partial class DashboardBrowserUiTests
 
     [Theory]
     [MemberData(nameof(LogRepeatedTimeViewports))]
+    public async Task Logs_date_filter_preserves_four_digit_years_with_leading_zeroes(int width, int height, bool english)
+    {
+        var westernZone = width is 320 or 768 or 1440;
+        var zone = westernZone ? "Etc/GMT+10" : "Etc/GMT-12";
+        var localTime = westernZone ? "0099/06/14 14:00:00" : "0099/06/15 12:00:00";
+        await using var context = await _fixture.CreateContextAsync(new("logs-four-digit-year", width, height), zone);
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/logs?logLoad=500&logEarlyYear=true", english);
+        var start = page.GetByLabel(english ? "Start time" : "開始時間", new() { Exact = true });
+        var end = page.GetByLabel(english ? "End time" : "結束時間", new() { Exact = true });
+        var search = page.GetByRole(AriaRole.Button, new() { Name = english ? "Search" : "查詢", Exact = true });
+        var entries = page.Locator(".logs-select-button");
+        await Expect(entries).ToHaveCountAsync(50);
+
+        await start.FillAsync(localTime);
+        await end.FillAsync(localTime.Replace('/', '-').Replace(' ', 'T'));
+        await end.PressAsync("Tab");
+        await Expect(end).ToHaveValueAsync(localTime);
+        await search.PressAsync("Enter");
+        try
+        {
+            await Expect(entries).ToHaveCountAsync(1, new() { Timeout = 3_000 });
+        }
+        catch
+        {
+            await CaptureAsync("baseline-search");
+            throw;
+        }
+        await Expect(start).ToHaveAttributeAsync("aria-invalid", "false");
+        await Expect(entries).ToContainTextAsync("LOAD-LOG-500");
+        var timestamp = page.Locator(".logs-table tbody time");
+        await Expect(timestamp).ToHaveTextAsync(localTime);
+        await Expect(timestamp).ToHaveAttributeAsync("datetime", new System.Text.RegularExpressions.Regex("^0099-06-15T00:00:00"));
+        await entries.PressAsync("Enter");
+        await Expect(page.Locator(".detail-scroll-shell")).ToContainTextAsync("LOAD-DETAIL-500");
+        await CaptureAsync("last-record");
+
+        await start.FillAsync("0099/04/31 12:00:00");
+        await start.PressAsync("Tab");
+        await search.PressAsync("Enter");
+        await Expect(page.GetByRole(AriaRole.Alert).Filter(new() { HasText = english ? "Enter valid local times" : "請輸入有效的本地時間" })).ToBeVisibleAsync();
+        await Expect(entries).ToHaveCountAsync(1);
+
+        var unsupportedUtc = westernZone ? "9999/12/31 23:00:00" : "0001/01/01 00:00:00";
+        await start.FillAsync(unsupportedUtc);
+        await end.FillAsync(unsupportedUtc);
+        await end.PressAsync("Tab");
+        await Expect(start).ToHaveAttributeAsync("aria-invalid", "true");
+        await search.PressAsync("Enter");
+        await Expect(page.GetByRole(AriaRole.Alert).Filter(new() { HasText = english ? "Enter valid local times" : "請輸入有效的本地時間" })).ToBeVisibleAsync();
+        await Expect(entries).ToContainTextAsync("LOAD-LOG-500");
+        await CaptureAsync("utc-range-rejected");
+
+        await start.FillAsync(string.Empty);
+        await end.FillAsync(string.Empty);
+        var edge = westernZone ? "LOAD-LOG-499" : "LOAD-LOG-498";
+        await page.GetByLabel(english ? "Keyword" : "關鍵字", new() { Exact = true }).FillAsync(edge);
+        await search.PressAsync("Enter");
+        await Expect(entries).ToContainTextAsync(edge);
+        await Expect(timestamp).ToHaveTextAsync(westernZone ? "0001/01/01 00:00:00 UTC" : "9999/12/31 23:59:59 UTC");
+        await CaptureAsync("utc-display-fallback");
+
+        async Task CaptureAsync(string scene)
+        {
+            Directory.CreateDirectory(_fixture.ArtifactDirectory);
+            await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, $"log-four-digit-year-{width}-{(english ? "en" : "zh-Hant")}-{scene}.png") });
+            (await page.EvaluateAsync<int>("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")).Should().BeInRange(0, 1);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(LogRepeatedTimeViewports))]
     public async Task Logs_time_filter_can_search_either_occurrence_and_reject_a_nonexistent_time(int width, int height, bool english)
     {
         var lordHowe = width is 390 or 1024;

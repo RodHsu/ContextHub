@@ -1,7 +1,12 @@
 window.contextHubTime = {
     parseLocalTimestamp(localValue, allOccurrences = false) {
+        const hasSupportedUtcYear = (value) => {
+            const year = value.getUTCFullYear();
+            return year >= 1 && year <= 9999;
+        };
+
         const date = new Date(localValue);
-        if (Number.isNaN(date.getTime())) {
+        if (!hasSupportedUtcYear(date)) {
             return null;
         }
 
@@ -19,9 +24,12 @@ window.contextHubTime = {
         const nextDay = new Date(date.getTime() + 24 * 60 * 60 * 1000);
         const offsetChange = nextDay.getTimezoneOffset() - date.getTimezoneOffset();
         if (offsetChange > 0) {
-            const later = new Date(date.getTime() + offsetChange * 60 * 1000).toISOString();
-            if (window.contextHubTime.formatLocalTimestamp(later) === localText) {
-                return [earlier, later];
+            const later = new Date(date.getTime() + offsetChange * 60 * 1000);
+            if (hasSupportedUtcYear(later)) {
+                const laterIso = later.toISOString();
+                if (window.contextHubTime.formatLocalTimestamp(laterIso) === localText) {
+                    return [earlier, laterIso];
+                }
             }
         }
 
@@ -38,7 +46,15 @@ window.contextHubTime = {
             return isoValue;
         }
 
-        const year = value.getFullYear();
+        const localYear = value.getFullYear();
+        if (localYear < 1 || localYear > 9999) {
+            const utcYear = value.getUTCFullYear();
+            return utcYear >= 1 && utcYear <= 9999
+                ? `${value.toISOString().slice(0, 19).replace("T", " ").replaceAll("-", "/")} UTC`
+                : "";
+        }
+
+        const year = String(localYear).padStart(4, "0");
         const month = String(value.getMonth() + 1).padStart(2, "0");
         const day = String(value.getDate()).padStart(2, "0");
         const hour = String(value.getHours()).padStart(2, "0");

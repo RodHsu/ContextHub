@@ -49,7 +49,21 @@ internal sealed partial class BrowserTestContextHubApiClient
     });
 
     private IEnumerable<LogEntryResult> LogFixtureRows()
-        => IsFixtureEnabled("logRepeatedTime") ? LogLoadRows.Value.Concat(RepeatedTimeRows.Value) : LogLoadRows.Value;
+    {
+        if (IsFixtureEnabled("logRepeatedTime"))
+            return LogLoadRows.Value.Concat(RepeatedTimeRows.Value);
+
+        if (IsFixtureEnabled("logEarlyYear"))
+            return LogLoadRows.Value.Select(row => (row.Id - SyntheticLogIdBase) switch
+            {
+                498 => row with { CreatedAt = DateTimeOffset.MaxValue },
+                499 => row with { CreatedAt = DateTimeOffset.MinValue },
+                500 => row with { CreatedAt = new DateTimeOffset(99, 6, 15, 0, 0, 0, TimeSpan.Zero) },
+                _ => row
+            });
+
+        return LogLoadRows.Value;
+    }
 
     private bool IsLogLoadFixture()
         => _environment.IsEnvironment("Testing") &&
