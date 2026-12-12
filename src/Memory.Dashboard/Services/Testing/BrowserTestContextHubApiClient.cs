@@ -2163,7 +2163,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(RecordDomainDismissal("governance", id, new GovernanceFindingResult(id, ProjectContext.DefaultProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Dismissed, "忽略 finding", "dismissed", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow)));
 
     public Task<IReadOnlyList<EvaluationSuiteResult>> GetEvaluationSuitesAsync(string projectId, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>(
+        => EvaluationCatalogFailure() is { } failure
+            ? Task.FromException<IReadOnlyList<EvaluationSuiteResult>>(failure)
+            : Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>(
             IsDomainLoad("evaluation") ? ReadSuiteFixture(projectId) : Profile == DashboardBrowserTestProfile.Empty
                 ? []
                 :

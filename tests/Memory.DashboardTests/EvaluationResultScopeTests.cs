@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Reflection;
 using FluentAssertions;
 using Memory.Application;
@@ -15,6 +17,111 @@ namespace Memory.DashboardTests;
 
 public sealed class EvaluationResultScopeTests
 {
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task Catalog_denial_invalidates_cached_and_late_runs_even_after_access_returns(HttpStatusCode status)
+    {
+        var suite = Suite("Authorized suite");
+        var pending = new TaskCompletionSource<EvaluationRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var denied = false;
+        using var services = Services([suite], _ => ++attempts == 1 ? Task.FromResult(Result(suite)) : pending.Task,
+            _ => denied
+                ? Task.FromException<IReadOnlyList<EvaluationSuiteResult>>(new HttpRequestException("Synthetic denial", null, status))
+                : Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>([suite]));
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Evaluation>();
+        await ClickAsync(renderer, "button", "執行目前評測組");
+        DisplayedResult(renderer).Should().Be("已完成");
+
+        var lateRun = ClickAsync(renderer, "button", "執行目前評測組");
+        try
+        {
+            await renderer.FlushAsync();
+            denied = true;
+            await ClickAsync(renderer, "button", "重新整理");
+            renderer.Elements().Should().NotContain(element => element.Tag == "article" && element.Text.Contains(suite.Name));
+            DisplayedResult(renderer).Should().Be("未執行");
+
+            denied = false;
+            await ClickAsync(renderer, "button", "重新整理");
+            DisplayedResult(renderer).Should().Be("未執行");
+            renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "執行目前評測組").Disabled.Should().BeTrue();
+            pending.SetResult(Result(suite));
+            await lateRun;
+            DisplayedResult(renderer).Should().Be("未執行");
+            renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "執行目前評測組").Disabled.Should().BeFalse();
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await lateRun;
+        }
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task Catalog_transport_keeps_the_authoritative_denial_status(HttpStatusCode status)
+    {
+        using var handler = new CatalogStatusHandler(status);
+        using var http = new HttpClient(handler) { BaseAddress = new("https://evaluation.example.test") };
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            new ContextHubApiClient(http).GetEvaluationSuitesAsync("FixtureProject", CancellationToken.None));
+        Assert.Equal(status, error.StatusCode);
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
+    public async Task A_catalog_denial_discards_cached_results_from_other_projects()
+    {
+        var first = Suite("First suite");
+        var other = Suite("Restricted suite", "other");
+        using var services = Services([first], _ => Task.FromResult(Result(first)), project => project == other.ProjectId
+            ? Task.FromException<IReadOnlyList<EvaluationSuiteResult>>(new HttpRequestException(null, null, HttpStatusCode.Forbidden))
+            : Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>([first]));
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Evaluation>();
+        await ClickAsync(renderer, "button", "執行目前評測組");
+        DisplayedResult(renderer).Should().Be("已完成");
+
+        await ChangeProjectAsync(renderer, other.ProjectId);
+        await ClickAsync(renderer, "button", "重新整理");
+        await ChangeProjectAsync(renderer, first.ProjectId);
+        await ClickAsync(renderer, "button", "重新整理");
+        renderer.Elements().Should().Contain(element => element.Tag == "article" && element.Text.Contains(first.Name));
+        DisplayedResult(renderer).Should().Be("未執行");
+    }
+
+    [Fact]
+    public async Task A_catalog_failure_before_any_snapshot_does_not_report_an_empty_catalog()
+    {
+        using var services = Services([], _ => throw new InvalidOperationException("No run was requested"),
+            _ => Task.FromException<IReadOnlyList<EvaluationSuiteResult>>(new HttpRequestException(null, null, HttpStatusCode.ServiceUnavailable)));
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Evaluation>();
+        var elements = renderer.Elements();
+        elements.Should().Contain(element => Equals(element.Attribute("role"), "alert") && element.Text.Contains("503"));
+        elements.Should().NotContain(element => element.Text.Contains("尚未建立評測集"));
+        elements.Where(element => Equals(element.Attribute("class"), "metric-value-inline")).Take(2)
+            .Select(element => element.Text.Trim()).Should().Equal("—", "—");
+    }
+
+    private sealed class CatalogStatusHandler(HttpStatusCode status) : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal("/api/evaluation/suites?projectId=FixtureProject", request.RequestUri!.PathAndQuery);
+            return Task.FromResult(++Calls == 1
+                ? new HttpResponseMessage(status)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<EvaluationSuiteResult>()) });
+        }
+    }
+
     [Fact]
     public async Task Changing_the_refreshed_project_clears_the_old_snapshot_while_waiting_and_after_failure()
     {

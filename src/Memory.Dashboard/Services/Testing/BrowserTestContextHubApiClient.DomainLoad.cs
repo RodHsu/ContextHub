@@ -340,8 +340,20 @@ internal sealed partial class BrowserTestContextHubApiClient
 
     private readonly TaskCompletionSource _evaluationRunRefresh = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _evaluationRunAttempts;
+    private int _evaluationCatalogAttempts;
 
     private bool IsEvaluationRunFixture() => IsDomainLoad("evaluation") && IsFixtureEnabled("evaluationRunFixture");
+    private bool IsEvaluationCatalogFixture() => IsDomainLoad("evaluation") && IsFixtureEnabled("evaluationCatalogRecovery");
+
+    private HttpRequestException? EvaluationCatalogFailure()
+        => IsEvaluationCatalogFixture()
+            ? Interlocked.Increment(ref _evaluationCatalogAttempts) switch
+            {
+                2 => new HttpRequestException(null, null, System.Net.HttpStatusCode.ServiceUnavailable),
+                3 => new HttpRequestException("SYNTHETIC-EVALUATION-DENIAL", null, System.Net.HttpStatusCode.Forbidden),
+                _ => null
+            }
+            : null;
 
     private IReadOnlyList<EvaluationSuiteResult> ReadSuiteFixture(string projectId)
     {
@@ -366,7 +378,7 @@ internal sealed partial class BrowserTestContextHubApiClient
             throw new InvalidOperationException("The evaluation fixture only runs its final suite.");
 
         var attempt = Interlocked.Increment(ref _evaluationRunAttempts);
-        if (attempt == 1)
+        if (attempt == 1 && !IsEvaluationCatalogFixture())
             await _evaluationRunRefresh.Task.WaitAsync(TimeSpan.FromSeconds(12), cancellationToken);
         if (attempt == 2)
             throw new HttpRequestException(null, null, System.Net.HttpStatusCode.ServiceUnavailable);

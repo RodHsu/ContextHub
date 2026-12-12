@@ -1,4 +1,5 @@
 @page "/evaluation"
+@using System.Net
 @inject IContextHubApiClient ApiClient
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 
@@ -27,14 +28,14 @@
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("評測組：", "Evaluation suites")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(_suites.Count)</span>
+                        <span class="metric-value-inline">@(HasCatalogSnapshot ? DashboardFormatting.Integer(_suites.Count) : "—")</span>
                         <span class="metric-meta-inline">@T("組評測", "suites")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("案例總數：", "Total cases")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(TotalCaseCount)</span>
+                        <span class="metric-value-inline">@(HasCatalogSnapshot ? DashboardFormatting.Integer(TotalCaseCount) : "—")</span>
                         <span class="metric-meta-inline">@T("筆案例", "cases")</span>
                     </div>
                 </section>
@@ -142,7 +143,7 @@
                     <div class="panel-note">@T("查詢字串會直接送進檢索；預期外部鍵會作為命中判斷基準。若留空，這筆案例即使能建立，也無法做有效回歸驗證，因此介面會先阻擋。", "Evaluation compares the retrieved memories with the expected external keys.")</div>
                     <div class="inline-actions">
                         <button class="ghost-button" @onclick="ResetCreateDraftFromUi" disabled="@_loading">@T("清空草稿", "Clear draft")</button>
-                        <button class="primary-button" @onclick="CreateSuiteAsync" disabled="@_loading">@T("建立評測集", "Create suite")</button>
+                        <button class="primary-button" @onclick="CreateSuiteAsync" disabled="@(_loading || IsAccessBlocked(_projectId))">@T("建立評測集", "Create suite")</button>
                     </div>
                 </div>
             </section>
@@ -152,11 +153,11 @@
                     <section class="panel panel-scroll">
                         <div class="panel-heading-row">
                             <div>
-                                <div class="panel-title">@T("評測組清單", "Evaluation suites") (@DashboardFormatting.Integer(_suites.Count))</div>
+                                <div class="panel-title">@T("評測組清單", "Evaluation suites") (@(HasCatalogSnapshot ? DashboardFormatting.Integer(_suites.Count) : "—"))</div>
                                 <div class="panel-heading-meta panel-heading-meta-left">@T("評測組與結果都是真實資料；建立評測集前，這裡會維持空白。", "Select a suite to review its settings and latest results.")</div>
                             </div>
                         </div>
-                        @if (_suites.Count == 0)
+                        @if (_suites.Count == 0 && !_loadingSuites && _loadError is null)
                         {
                             <div class="empty-inline">
                                 <div class="empty-inline-title">@T("尚未建立評測集", "No evaluation suites yet")</div>
@@ -166,7 +167,7 @@
                                 </div>
                             </div>
                         }
-                        else
+                        else if (_suites.Count > 0)
                         {
                             <div class="panel-scroll-body">
                                 <div class="stack-list">
@@ -181,7 +182,7 @@
                                                     <div class="stack-item-meta">@T($"{DashboardFormatting.Integer(suite.Cases.Count)} 個案例 · 更新於", $"{DashboardFormatting.Integer(suite.Cases.Count)} cases · updated") <ClientLocalTime Value="suite.UpdatedAt" /></div>
                                                 </div>
                                                 <div class="stack-item-actions stack-item-actions-inline stack-item-actions-column">
-                                                    <button type="button" class="ghost-button" @onclick="@(() => RunAsync(suite))" @onclick:stopPropagation="true" disabled="@(_loading || IsRunning(suite))">@T("執行", "Run")</button>
+                                                    <button type="button" class="ghost-button" @onclick="@(() => RunAsync(suite))" @onclick:stopPropagation="true" disabled="@(_loading || HasPendingRun(suite))">@T("執行", "Run")</button>
                                                 </div>
                                             </div>
                                         </article>
@@ -253,7 +254,7 @@
                                     </div>
                                 </div>
                                 <div class="inline-actions">
-                                    <button class="primary-button" @onclick="@(() => RunSelectedAsync(selectedSuite))" disabled="@(_loading || IsRunning(selectedSuite))">@T("執行目前評測組", "Run selected suite")</button>
+                                    <button class="primary-button" @onclick="@(() => RunSelectedAsync(selectedSuite))" disabled="@(_loading || HasPendingRun(selectedSuite))">@T("執行目前評測組", "Run selected suite")</button>
                                 </div>
                                 @if (_runErrors.TryGetValue(SuiteKey(selectedSuite), out var runError))
                                 {
@@ -340,13 +341,16 @@
     private static string PageHeading => T("評估驗證", "Evaluations");
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
-    private readonly HashSet<(string Project, Guid Suite)> _runningSuites = [];
+    private readonly Dictionary<(string Project, Guid Suite), long> _runningSuites = [];
     private readonly Dictionary<(string Project, Guid Suite), EvaluationRunResult> _runsBySuite = [];
     private readonly Dictionary<(string Project, Guid Suite), string> _runErrors = [];
+    private readonly HashSet<string> _deniedProjects = [];
     private readonly Dictionary<string, string> _createFieldErrors = new(StringComparer.Ordinal);
     private IReadOnlyList<EvaluationSuiteResult> _suites = [];
     private EvaluationSuiteResult? _selectedSuite;
     private long _loadSequence;
+    private long _accessVersion;
+    private bool _sessionDenied;
     private string? _listProjectId;
     private string _projectId = ProjectContext.DefaultProjectId;
     private string _suiteName = string.Empty;
@@ -367,12 +371,14 @@
     private long _messageSequence;
 
     private bool _loading => _loadingSuites || _creatingSuite;
+    private bool HasCatalogSnapshot => _lastUpdatedAt.HasValue || _suites.Count > 0;
     private int TotalCaseCount => _suites.Sum(item => item.Cases.Count);
     private int ParsedExpectedExternalKeyCount => ParseExpectedExternalKeys().Count;
     private EvaluationRunResult? SelectedRun => _selectedSuite is { } selected
         ? _runsBySuite.GetValueOrDefault(SuiteKey(selected))
         : null;
-    private EvaluationRunStatus? SelectedRunStatus => _selectedSuite is { } selected && IsRunning(selected)
+    private EvaluationRunStatus? SelectedRunStatus => _selectedSuite is { } selected &&
+        _runningSuites.TryGetValue(SuiteKey(selected), out var version) && version == _accessVersion
         ? EvaluationRunStatus.Running
         : SelectedRun?.Status;
     private string LastRunStatusText => RunStatusLabel(SelectedRunStatus);
@@ -380,7 +386,10 @@
     private static (string Project, Guid Suite) SuiteKey(EvaluationSuiteResult suite)
         => (ProjectContext.IdentityKey(suite.ProjectId), suite.Id);
 
-    private bool IsRunning(EvaluationSuiteResult suite) => _runningSuites.Contains(SuiteKey(suite));
+    private bool HasPendingRun(EvaluationSuiteResult suite) => _runningSuites.ContainsKey(SuiteKey(suite));
+
+    private bool IsAccessBlocked(string? project)
+        => _sessionDenied || _deniedProjects.Contains(ProjectContext.IdentityKey(ProjectContext.Normalize(project)));
 
     private static string RunStatusLabel(EvaluationRunStatus? status) => status switch
     {
@@ -439,6 +448,8 @@
             if (suites.Any(suite => !ProjectContext.Matches(suite.ProjectId, projectId)))
                 throw new InvalidOperationException(T("評測清單回應與請求的專案不符", "Returned suites belong to a different project."));
 
+            _sessionDenied = false;
+            _deniedProjects.Remove(ProjectContext.IdentityKey(projectId));
             _suites = suites;
             SetSelectedSuite(ResolveSelectedSuite());
             _lastUpdatedAt = DateTimeOffset.UtcNow;
@@ -446,8 +457,16 @@
         }
         catch (Exception ex)
         {
-            if (loadSequence == _loadSequence)
-                _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _suites.Count > 0);
+            if (loadSequence != _loadSequence) return;
+            var failure = ContextHubApiClient.GetInventoryHttpFailure(ex) ?? ex;
+            if (failure is UnauthorizedAccessException or HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
+            {
+                ClearDeniedCatalog(projectId, sessionDenied: failure is not HttpRequestException { StatusCode: HttpStatusCode.Forbidden });
+                return;
+            }
+            _loadError = IsAccessBlocked(projectId)
+                ? CatalogDeniedText
+                : DashboardUiErrorFormatter.BuildLoadError(PageHeading, failure, _suites.Count > 0, includeExceptionMessage: false);
         }
         finally
         {
@@ -456,14 +475,40 @@
         }
     }
 
+    private static string CatalogDeniedText => T("無法存取評測組。請確認授權後重新整理。", "Evaluation suites are unavailable. Check your access and refresh.");
+
+    private void ClearDeniedCatalog(string projectId, bool sessionDenied)
+    {
+        // A catalog rejection can reflect a tenant role change as well as a project grant.
+        _accessVersion++;
+        _runsBySuite.Clear();
+        _runErrors.Clear();
+        if (sessionDenied)
+        {
+            _sessionDenied = true;
+            _deniedProjects.Clear();
+        }
+        else
+        {
+            _deniedProjects.Add(ProjectContext.IdentityKey(projectId));
+        }
+
+        _suites = [];
+        SetSelectedSuite(null);
+        _message = null;
+        _lastUpdatedAt = null;
+        _loadError = CatalogDeniedText;
+    }
+
     private async Task CreateSuiteAsync()
     {
-        if (_creatingSuite || !ValidateCreateDraft())
+        if (_creatingSuite || IsAccessBlocked(_projectId) || !ValidateCreateDraft())
         {
             return;
         }
 
         var projectId = ProjectContext.Normalize(_projectId);
+        var accessVersion = _accessVersion;
         var listProjectId = _listProjectId;
         var submittedDraft = CurrentCreateDraft();
         _creatingSuite = true;
@@ -483,6 +528,7 @@
                     projectId),
                 CancellationToken.None);
 
+            if (accessVersion != _accessVersion) return;
             if (!ProjectContext.Matches(suite.ProjectId, projectId))
                 throw new InvalidOperationException(T("新建評測組與請求的專案不符", "The returned suite belongs to a different project."));
 
@@ -500,8 +546,9 @@
         }
         catch (Exception ex)
         {
+            if (accessVersion != _accessVersion) return;
             var action = IsCreateScopeCurrent() ? T("建立評測集", "Create suite") : T($"在專案「{projectId}」建立評測集", $"Create suite in {projectId}");
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(action, ex), isError: true);
+            ShowMessage(DashboardUiErrorFormatter.BuildActionError(action, ex, includeExceptionMessage: false), isError: true);
         }
         finally
         {
@@ -521,14 +568,16 @@
 
     private async Task RunAsync(EvaluationSuiteResult requestedSuite)
     {
-        if (_loading || !ProjectContext.Matches(_listProjectId, requestedSuite.ProjectId))
+        if (_loading || IsAccessBlocked(requestedSuite.ProjectId) || !ProjectContext.Matches(_listProjectId, requestedSuite.ProjectId))
         {
             return;
         }
 
         var suite = _suites.FirstOrDefault(item => item.Id == requestedSuite.Id);
         var key = SuiteKey(requestedSuite);
-        if (suite is null || !_runningSuites.Add(key)) return;
+        if (suite is null) return;
+        var accessVersion = _accessVersion;
+        if (!_runningSuites.TryAdd(key, accessVersion)) return;
 
         SetSelectedSuite(suite);
         _message = null;
@@ -543,6 +592,7 @@
                     _useSummaryLayer,
                     _topK),
                 CancellationToken.None);
+            if (accessVersion != _accessVersion) return;
             if (result.SuiteId != suite.Id || !ProjectContext.Matches(result.ProjectId, suite.ProjectId))
             {
                 _runErrors[key] = T("評測回應與請求的評測組或專案不符。", "The run does not match the requested suite and project.");
@@ -563,7 +613,8 @@
         }
         catch (Exception ex)
         {
-            _runErrors[key] = DashboardUiErrorFormatter.BuildActionError(T("執行評測", "Run evaluation"), ex, includeExceptionMessage: false);
+            if (accessVersion == _accessVersion)
+                _runErrors[key] = DashboardUiErrorFormatter.BuildActionError(T("執行評測", "Run evaluation"), ex, includeExceptionMessage: false);
         }
         finally
         {

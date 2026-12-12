@@ -2490,7 +2490,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     public Task<IReadOnlyList<EvaluationSuiteResult>> GetEvaluationSuitesAsync(string projectId, CancellationToken cancellationToken)
-        => GetRequiredAsync<IReadOnlyList<EvaluationSuiteResult>>(QueryHelpers.AddQueryString("/api/evaluation/suites", new Dictionary<string, string?> { ["projectId"] = projectId }), cancellationToken);
+        => GetRequiredAsync<IReadOnlyList<EvaluationSuiteResult>>(QueryHelpers.AddQueryString("/api/evaluation/suites", new Dictionary<string, string?> { ["projectId"] = projectId }), cancellationToken, FailureStatus.Direct);
 
     public async Task<EvaluationSuiteResult> CreateEvaluationSuiteAsync(EvaluationSuiteCreateRequest request, CancellationToken cancellationToken)
     {
@@ -2772,7 +2772,9 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
                 return await ReadRequiredAsync<T>(response, cancellationToken, failureStatus);
             }
-            catch (Exception ex) when (!(failureStatus != FailureStatus.None && ex is HttpRequestException { StatusCode: HttpStatusCode.Forbidden }) && ShouldRetryGet(ex, cancellationToken, attempt))
+            catch (Exception ex) when (!(failureStatus != FailureStatus.None &&
+                ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden }) &&
+                ShouldRetryGet(ex, cancellationToken, attempt))
             {
                 await DelayBeforeRetryAsync(attempt, cancellationToken);
             }
