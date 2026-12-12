@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Memory.Application;
 using Memory.Domain;
 using Microsoft.AspNetCore.WebUtilities;
@@ -9,6 +11,49 @@ internal sealed partial class BrowserTestContextHubApiClient
     private static readonly DateTimeOffset DomainLoadDate = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
 
     private static string DomainLoadName(string kind, int index) => $"LOAD-{kind}-{index:000} {InventoryLongValue}";
+
+    private int _retentionPreviewAttempts;
+    private int _retentionReadFailures;
+    private MaintenanceRunResult? _retentionReadback;
+    private static readonly JsonSerializerOptions RetentionFixtureJson = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    private bool IsRetentionReadbackFixture() => IsDomainLoad("retention") && IsFixtureEnabled("retentionReadbackFixture");
+
+    private Task<IReadOnlyList<MaintenanceRunResult>> ReadRetentionFixtureHistoryAsync()
+    {
+        if (Interlocked.Exchange(ref _retentionReadFailures, 0) == 1)
+            return Task.FromException<IReadOnlyList<MaintenanceRunResult>>(RetentionFixtureUnavailable());
+
+        return Task.FromResult<IReadOnlyList<MaintenanceRunResult>>(_retentionReadback is { } readback ? [readback] : []);
+    }
+
+    private Task<MemoryDataRetentionRunResult> RunRetentionFixtureAsync(MemoryDataRetentionRunRequest request)
+    {
+        if (request.Mode is not (MemoryDataRetentionRunMode.Classify or MemoryDataRetentionRunMode.PreviewDelete))
+            return Task.FromException<MemoryDataRetentionRunResult>(new InvalidOperationException("Unexpected retention fixture mode."));
+
+        var preview = request.Mode == MemoryDataRetentionRunMode.PreviewDelete;
+        if (preview && Interlocked.Increment(ref _retentionPreviewAttempts) == 1)
+            return Task.FromException<MemoryDataRetentionRunResult>(RetentionFixtureUnavailable());
+
+        var completed = preview ? DomainLoadDate : DomainLoadDate.AddMinutes(-2);
+        var result = BuildRetentionResult(request.Mode, request.PreviewLimit) with
+        {
+            RunId = InventoryLoadId("789e1000", preview ? 2 : 1),
+            StartedAtUtc = completed.AddSeconds(-1),
+            CompletedAtUtc = completed
+        };
+        result = result with { ResultJson = JsonSerializer.Serialize(result with { ResultJson = string.Empty }, RetentionFixtureJson) };
+        _retentionReadback = new MaintenanceRunResult(result.RunId, MaintenanceRunType.MemoryDataRetention,
+            MaintenanceRunStatus.Completed, result.StartedAtUtc, result.CompletedAtUtc, "browser-test", "{}", result.ResultJson, string.Empty);
+        if (preview) Interlocked.Exchange(ref _retentionReadFailures, 1);
+        return Task.FromResult(result);
+    }
+
+    private static HttpRequestException RetentionFixtureUnavailable() => new(null, null, System.Net.HttpStatusCode.ServiceUnavailable);
 
     private int _accountTokenRecoveryReads;
     private int _skillRegistryRecoveryReads;

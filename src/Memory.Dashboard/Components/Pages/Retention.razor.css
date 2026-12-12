@@ -50,6 +50,12 @@
     text-align: center;
 }
 
+.retention-run-receipt,
+.retention-run-error,
+.retention-history-error {
+    overflow-wrap: anywhere;
+}
+
 .retention-filter-grid > :is(input, select),
 .retention-decision-grid :is(select, textarea) {
     min-inline-size: 0;

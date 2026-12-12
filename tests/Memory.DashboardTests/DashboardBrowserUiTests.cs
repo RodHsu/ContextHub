@@ -5242,6 +5242,7 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
         startInfo.Environment["Dashboard__ComposeProject"] = "contexthub";
         startInfo.Environment["Dashboard__DataProtectionPath"] = dataProtectionPath;
         startInfo.Environment["Dashboard__Polling__GraphSeconds"] = "1";
+        startInfo.Environment["Dashboard__Polling__JobsSeconds"] = "300";
         startInfo.Environment["Memory__Namespace"] = "context-hub-browser";
 
         _process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start dashboard process for browser tests.");

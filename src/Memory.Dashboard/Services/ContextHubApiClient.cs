@@ -2387,7 +2387,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public async Task<MemoryDataRetentionRunResult> RunMemoryDataRetentionAsync(MemoryDataRetentionRunRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/maintenance/memory-data-retention/run", request, cancellationToken);
-        return await ReadRequiredAsync<MemoryDataRetentionRunResult>(response, cancellationToken);
+        return await ReadRequiredAsync<MemoryDataRetentionRunResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public Task<MemoryDataRetentionRunResult> RunMemoryDataRetentionAsync(MemoryDataRetentionRunRequest request, DashboardExportAccount account, CancellationToken cancellationToken)

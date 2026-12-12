@@ -3,13 +3,15 @@ using Memory.Application;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Options;
 
 namespace Memory.Dashboard.Services.Testing;
 
 internal sealed class BrowserTestInstanceSettingsService(
     DashboardBrowserTestProfileAccessor profileAccessor,
     IPasswordHasher<object> passwordHasher,
-    NavigationManager navigation) : IInstanceSettingsService
+    NavigationManager navigation,
+    IOptions<DashboardOptions> dashboardOptions) : IInstanceSettingsService
 {
     private const string BrowserTestAdminPassword = "ContextHub!123";
     private readonly string _adminPasswordHash = passwordHasher.HashPassword(new object(), BrowserTestAdminPassword);
@@ -140,7 +142,7 @@ internal sealed class BrowserTestInstanceSettingsService(
                     MemoryGraphIndexSeconds: 15),
                 OverviewPollingSeconds: 5,
                 MetricsPollingSeconds: 5,
-                JobsPollingSeconds: 5,
+                JobsPollingSeconds: dashboardOptions.Value.Polling.JobsSeconds,
                 LogsPollingSeconds: 5,
                 PerformancePollingSeconds: 5),
             new InstanceDashboardAuthSettingsResult(
