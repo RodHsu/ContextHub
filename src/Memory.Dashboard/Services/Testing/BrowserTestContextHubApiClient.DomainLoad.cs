@@ -301,11 +301,22 @@ internal sealed partial class BrowserTestContextHubApiClient
     private readonly Dictionary<Guid, ChatGptProposalResult> _proposalRecoveryDecisions = [];
     private int _proposalReadFailures;
     private int _proposalListFailures;
+    private int _proposalLastPageAttempts;
+    private int _proposalRejectedFilterAttempts;
+    private int _proposalAppliedFilterAttempts;
 
     private bool IsProposalRecoveryFixture() => IsDomainLoad("proposals") && IsFixtureEnabled("proposalRecovery");
 
     private Task<IReadOnlyList<ChatGptProposalResult>> ReadProposalRecovery(ChatGptProposalListRequest request)
     {
+        if (IsFixtureEnabled("proposalPageRecovery") && !request.ProposalId.HasValue &&
+            (request.Offset == 400 && Interlocked.Increment(ref _proposalLastPageAttempts) == 1 ||
+             request.Offset == 0 && request.Status == ChatGptProposalStatus.Rejected &&
+                Interlocked.Increment(ref _proposalRejectedFilterAttempts) == 1 ||
+             request.Offset == 0 && request.Status == ChatGptProposalStatus.Applied &&
+                Interlocked.Increment(ref _proposalAppliedFilterAttempts) == 1))
+            return Task.FromException<IReadOnlyList<ChatGptProposalResult>>(ProposalFixtureUnavailable());
+
         var failures = request.ProposalId.HasValue
             ? Interlocked.Exchange(ref _proposalReadFailures, 0)
             : Interlocked.Exchange(ref _proposalListFailures, 0);

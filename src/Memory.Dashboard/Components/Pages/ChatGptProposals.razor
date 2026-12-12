@@ -27,11 +27,11 @@
                 <div class="filter-grid">
                     <label>
                         <span>@T("專案", "Project")</span>
-                        <input @bind="_projectId" placeholder="@T("所有可用專案", "All accessible projects")" />
+                        <input @bind="_projectId" @bind:event="oninput" @bind:after="OnFilterDraftChanged" placeholder="@T("所有可用專案", "All accessible projects")" />
                     </label>
                     <label>
                         <span id="proposal-status-filter-label">@T("狀態", "Status")</span>
-                        <select @bind="_status" aria-labelledby="proposal-status-filter-label">
+                        <select @bind="_status" @bind:after="OnFilterDraftChanged" aria-labelledby="proposal-status-filter-label">
                             <option value="">@T("全部", "All statuses")</option>
                             <option value="Pending">@T("待審核", "Pending review")</option>
                             <option value="Applied">@StatusLabel(ChatGptProposalStatus.Applied)</option>
@@ -43,6 +43,13 @@
                         <button type="button" class="ghost-button" @onclick="ApplyFiltersAsync" disabled="@IsBusy">@T("套用", "Apply filters")</button>
                     </div>
                 </div>
+                @if (_appliedRequest is { } applied && !SameFilters(applied, ReadFilters()))
+                {
+                    <p class="panel-heading-meta proposal-applied-filters">
+                        @T("目前顯示", "Showing") · @(applied.ProjectId ?? T("所有可用專案", "All accessible projects")) ·
+                        @(applied.Status is { } status ? StatusLabel(status) : T("全部狀態", "All statuses"))
+                    </p>
+                }
             </section>
 
             <div class="proposal-status-feedback" role="status">
@@ -92,35 +99,51 @@
             }
             @if (!string.IsNullOrWhiteSpace(_error))
             {
-                <div class="inline-error" role="alert">@_error</div>
+                <div class="inline-error" role="alert">
+                    @_error
+                    @if (_listFailure is { } failure)
+                    {
+                        @if (!SameFilters(failure.Request, ReadFilters()))
+                        {
+                            <div class="proposal-retry-filters">
+                                @T("重試條件", "Retry filters") · @(failure.Request.ProjectId ?? T("所有可用專案", "All accessible projects")) ·
+                                @(failure.Request.Status is { } status ? StatusLabel(status) : T("全部狀態", "All statuses"))
+                            </div>
+                        }
+                        <div class="detail-actions">
+                            <button @ref="_listRetryButton" type="button" class="ghost-button" disabled="@IsBusy"
+                                    @onclick="() => RetryListAsync(failure)">@T("重試讀取提案清單", "Retry proposal list")</button>
+                        </div>
+                    }
+                </div>
             }
 
             <div class="metric-grid chatgpt-proposals-summary">
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("本頁提案", "Proposals on this page")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(_proposals.Count)</span>
+                        <span class="metric-value-inline">@CatalogCount(_proposals.Count)</span>
                         <span class="metric-meta-inline">@T("筆提案", "proposals")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("待審核：", "Pending review")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(PendingCount)</span>
+                        <span class="metric-value-inline">@CatalogCount(PendingCount)</span>
                         <span class="metric-meta-inline">@T("筆待審核", "pending")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("已處理：", "Reviewed")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(ResolvedCount)</span>
+                        <span class="metric-value-inline">@CatalogCount(ResolvedCount)</span>
                         <span class="metric-meta-inline">@T("筆已處理", "reviewed")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("異常：", "Failed")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(FailedCount)</span>
+                        <span class="metric-value-inline">@CatalogCount(FailedCount)</span>
                         <span class="metric-meta-inline">@T("筆失敗", "failed")</span>
                     </div>
                 </section>
@@ -131,23 +154,23 @@
 
             @if (_loading && _proposals.Count == 0)
             {
-                <div class="empty-inline">@T("讀取中...", "Loading…")</div>
+                <div class="empty-inline" role="status">@T("讀取中...", "Loading…")</div>
             }
-            else if (_proposals.Count == 0)
+            else if (_proposals.Count == 0 && _lastUpdatedAt.HasValue && string.IsNullOrWhiteSpace(_error))
             {
-                <div class="empty-state">@T("目前沒有符合條件的 ChatGPT 提案。", "No ChatGPT proposals match these filters.")</div>
+                <div @ref="_emptyResult" id="proposal-empty-results" class="empty-state" role="status" tabindex="-1">@T("目前沒有符合條件的 ChatGPT 提案。", "No ChatGPT proposals match these filters.")</div>
             }
-            else
+            else if (_proposals.Count > 0)
             {
                 <section class="chatgpt-proposals-workspace">
                     <div class="split-layout chatgpt-proposals-split-layout">
                         <section class="panel panel-scroll chatgpt-proposals-list-panel">
                             <div class="panel-heading-row">
                                 <div>
-                                    <div class="panel-title">@T("提案佇列", "Proposal queue")</div>
+                                    <h2 @ref="_queueHeading" id="proposal-queue-heading" class="panel-title" tabindex="-1">@T("提案佇列", "Proposal queue")</h2>
                                     <div class="panel-heading-meta">@T("先選擇左側項目，再在右側檢查內容與寫入結果。", "Select a proposal to review its contents and write results.")</div>
                                 </div>
-                                <span class="status-badge neutral">@DashboardFormatting.Integer(_proposals.Count)</span>
+                                <span class="status-badge neutral proposal-queue-count">@DashboardFormatting.Integer(_proposals.Count)</span>
                             </div>
 
                             <div @key="_offset" class="panel-scroll-body chatgpt-proposals-queue-scroll">
@@ -246,8 +269,8 @@
                                         @if (selected.Status == ChatGptProposalStatus.Pending && !_unconfirmed.ContainsKey(selected.Id))
                                         {
                                             <div class="inline-actions">
-                                                <button type="button" class="primary-button" data-testid="proposal-approve" @onclick="() => DecideSelectedAsync(selected, approve: true)" disabled="@IsBusy">@T("批准寫入", "Approve write")</button>
-                                                <button type="button" class="ghost-button chatgpt-proposals-reject-button" data-testid="proposal-reject" @onclick="() => DecideSelectedAsync(selected, approve: false)" disabled="@IsBusy">@T("拒絕", "Reject")</button>
+                                                <button type="button" class="primary-button" data-testid="proposal-approve" @onclick="() => DecideSelectedAsync(selected, approve: true)" disabled="@IsDecisionBlocked">@T("批准寫入", "Approve write")</button>
+                                                <button type="button" class="ghost-button chatgpt-proposals-reject-button" data-testid="proposal-reject" @onclick="() => DecideSelectedAsync(selected, approve: false)" disabled="@IsDecisionBlocked">@T("拒絕", "Reject")</button>
                                             </div>
                                         }
                                     </div>
@@ -278,7 +301,13 @@
     private bool _checking;
     private readonly HashSet<Guid> _checkedPending = [];
     private bool IsBusy => _loading || _deciding || _checking;
+    private bool IsDecisionBlocked => IsBusy || _listFailure is { } failed && _appliedRequest?.Offset != failed.Request.Offset;
     private string _error = string.Empty;
+    private ProposalListFailure? _listFailure;
+    private (ProposalListFailure Failure, long FocusVersion)? _retryFocus;
+    private long? _readbackFocus;
+    private long _focusVersion;
+    private ElementReference _listRetryButton, _queueHeading, _emptyResult;
     private string? _decisionError;
     private readonly Dictionary<Guid, ProposalIdentity> _unconfirmed = [];
     private Guid? _activeRecoveryId;
@@ -292,6 +321,8 @@
     private long _authenticationVersion;
     private long _authenticationNotifications;
     private bool _disposed;
+
+    private sealed record ProposalListFailure(ChatGptProposalListRequest Request);
 
     private sealed record ProposalIdentity(Guid Id, string ProjectId, string ToolName, bool Approve)
     {
@@ -310,6 +341,7 @@
     private int ResolvedCount => _proposals.Count(item => item.Status is ChatGptProposalStatus.Applied or ChatGptProposalStatus.Rejected);
 
     private int FailedCount => _proposals.Count(item => item.Status == ChatGptProposalStatus.Failed);
+    private string CatalogCount(int count) => _lastUpdatedAt.HasValue ? DashboardFormatting.Integer(count) : "—";
 
     protected override async Task OnInitializedAsync()
     {
@@ -319,22 +351,52 @@
 
     private Task ApplyFiltersAsync() => LoadAsync(ReadFilters());
 
+    private void OnFilterDraftChanged() => _focusVersion++;
+
     private ChatGptProposalListRequest ReadFilters() => new(
         string.IsNullOrWhiteSpace(_projectId) ? null : _projectId.Trim(),
         string.IsNullOrWhiteSpace(_status) ? null : Enum.Parse<ChatGptProposalStatus>(_status), PageSize + 1);
 
-    private Task LoadAsync() => LoadAsync(_appliedRequest ?? ReadFilters());
+    private static bool SameFilters(ChatGptProposalListRequest left, ChatGptProposalListRequest right)
+        => left.Status == right.Status && (left.ProjectId == right.ProjectId || ProjectContext.Matches(left.ProjectId, right.ProjectId));
+
+    private Task LoadAsync() => _listFailure is { } failure
+        ? RetryListAsync(failure)
+        : LoadAsync(_appliedRequest ?? ReadFilters());
+
+    private Task RetryListAsync(ProposalListFailure failure) => ReferenceEquals(_listFailure, failure)
+        ? LoadAsync(failure.Request, focusReadback: true) : Task.CompletedTask;
 
     private Task LoadPageAsync(int offset) => _appliedRequest is { } request
         ? LoadAsync(request with { Offset = offset }) : Task.CompletedTask;
 
-    private async Task LoadAsync(ChatGptProposalListRequest request)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var retry = _retryFocus;
+        var readback = _readbackFocus;
+        _retryFocus = null;
+        _readbackFocus = null;
+        if (IsBusy || _disposed) return;
+
+        var target = readback == _focusVersion ? (_proposals.Count > 0 ? _queueHeading : _emptyResult)
+            : retry is { } focus && ReferenceEquals(_listFailure, focus.Failure) && focus.FocusVersion == _focusVersion
+                ? _listRetryButton
+                : default;
+        if (target.Context is null) return;
+
+        try { await target.FocusAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+
+    private async Task LoadAsync(ChatGptProposalListRequest request, bool focusReadback = false)
     {
         if (IsBusy || _disposed) return;
         var version = Volatile.Read(ref _authenticationVersion);
+        var focusVersion = _focusVersion;
         DashboardProjectAccount? account = null;
         _loading = true;
         _error = string.Empty;
+        ClearListFailure();
         try
         {
             account = await DashboardProjectAccount.TryReadAsync(Authentication, CancellationToken.None);
@@ -350,6 +412,8 @@
                 _error = T("無法確認審核帳號。請重新整理。", "Could not confirm the review account. Try refreshing.");
                 return;
             }
+            if (_appliedRequest is { } applied && !SameFilters(applied, request))
+                ClearCatalog();
             var result = await ApiClient.GetChatGptProposalsAsync(request, CancellationToken.None, account.Account);
             if (!await IsCurrentAccountAsync(account, version)) return;
             _appliedRequest = request;
@@ -362,12 +426,23 @@
             }
             _selectedProposalId = ResolveSelectedProposalId();
             _lastUpdatedAt = DateTimeOffset.UtcNow;
+            if (focusReadback && focusVersion == _focusVersion)
+                _readbackFocus = focusVersion;
         }
         catch (Exception ex)
         {
             if (account is null || !await IsCurrentAccountAsync(account, version)) return;
-            if (IsAccessDenied(ex)) ClearScope(preserveUnconfirmed: true);
-            _error = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _proposals.Count > 0, includeExceptionMessage: false);
+            var failure = ContextHubApiClient.GetInventoryHttpFailure(ex) ?? ex;
+            if (IsAccessDenied(failure)) ClearScope(preserveUnconfirmed: true);
+            else if (failure is TaskCanceledException || failure is HttpRequestException http &&
+                (http.StatusCode is null or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests ||
+                    (int)http.StatusCode.Value is >= 500 and <= 599))
+            {
+                _listFailure = new(request);
+                if (focusVersion == _focusVersion)
+                    _retryFocus = (_listFailure, focusVersion);
+            }
+            _error = DashboardUiErrorFormatter.BuildLoadError(PageHeading, failure, _lastUpdatedAt.HasValue, includeExceptionMessage: false);
             _selectedProposalId = ResolveSelectedProposalId();
         }
         finally
@@ -379,6 +454,7 @@
     private void SelectProposal(ChatGptProposalResult item)
     {
         if (!_proposals.Any(current => ReferenceEquals(current, item))) return;
+        _focusVersion++;
         _selectedProposalId = item.Id;
         if (_unconfirmed.ContainsKey(item.Id))
         {
@@ -402,7 +478,7 @@
             : _proposals.FirstOrDefault()?.Id;
 
     private Task DecideSelectedAsync(ChatGptProposalResult item, bool approve)
-        => !_unconfirmed.ContainsKey(item.Id) && ReferenceEquals(item, SelectedProposal) && item.Status == ChatGptProposalStatus.Pending
+        => !IsDecisionBlocked && !_unconfirmed.ContainsKey(item.Id) && ReferenceEquals(item, SelectedProposal) && item.Status == ChatGptProposalStatus.Pending
             ? DecideAsync(new(item.Id, item.ProjectId, item.ToolName, approve))
             : Task.CompletedTask;
 
@@ -443,7 +519,7 @@
         {
             if (IsCurrent(version)) _deciding = false;
         }
-        await LoadAsync();
+        await LoadAsync(_appliedRequest ?? ReadFilters());
     }
 
     private async Task ReadOriginalAsync(ProposalIdentity identity)
@@ -521,18 +597,31 @@
             _unconfirmed.Clear();
             _activeRecoveryId = null;
         }
+        ClearCatalog();
+        ClearListFailure();
+        _projectId = string.Empty;
+        _status = nameof(ChatGptProposalStatus.Pending);
+        _error = string.Empty;
+        _decisionError = null;
+        _decisionReceipt = null;
+        _checkedPending.Clear();
+    }
+
+    private void ClearCatalog()
+    {
         _proposals = [];
         _selectedProposalId = null;
         _appliedRequest = null;
         _offset = 0;
         _hasMore = false;
-        _projectId = string.Empty;
-        _status = nameof(ChatGptProposalStatus.Pending);
         _lastUpdatedAt = null;
-        _error = string.Empty;
-        _decisionError = null;
-        _decisionReceipt = null;
-        _checkedPending.Clear();
+    }
+
+    private void ClearListFailure()
+    {
+        _listFailure = null;
+        _retryFocus = null;
+        _readbackFocus = null;
     }
 
     private void AccountChanged(Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> authentication)

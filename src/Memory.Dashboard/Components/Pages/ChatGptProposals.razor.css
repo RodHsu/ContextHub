@@ -11,3 +11,17 @@
 .proposal-readback-actions {
     flex-wrap: wrap;
 }
+
+.proposal-applied-filters {
+    margin-block: .75rem 0;
+}
+
+.proposal-applied-filters,
+.proposal-retry-filters {
+    overflow-wrap: anywhere;
+}
+
+.proposal-queue-count {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}

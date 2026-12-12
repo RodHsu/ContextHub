@@ -6,6 +6,116 @@ namespace Memory.DashboardTests;
 
 public sealed partial class DashboardBrowserUiTests
 {
+    public static IEnumerable<object[]> ProposalPageRecoveryViewports =>
+        from viewport in DomainLoadViewportCases
+        from english in new[] { false, true }
+        select new object[] { viewport.Width, viewport.Height, english };
+
+    [Theory]
+    [MemberData(nameof(ProposalPageRecoveryViewports))]
+    public async Task Proposals_500_retries_the_requested_page_and_failed_filter(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("proposal-page-recovery", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/chatgpt-proposals?domainLoad=proposals&proposalRecovery=true&proposalPageRecovery=true", english);
+        var rows = page.Locator(".chatgpt-proposal-card");
+        var pagination = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Proposal pagination" : "提案分頁", Exact = true });
+        var pager = pagination.GetByRole(AriaRole.Status);
+        var next = pagination.GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
+        var detail = page.GetByRole(AriaRole.Region, new() { Name = english ? "Review details" : "審核細節", Exact = true });
+        var filter = page.GetByLabel(english ? "Status" : "狀態", new() { Exact = true });
+        var apply = page.GetByRole(AriaRole.Button, new() { Name = english ? "Apply filters" : "套用", Exact = true });
+        var alert = page.Locator(".chatgpt-proposals-page-stack > [role=alert]");
+        var retry = alert.GetByRole(AriaRole.Button, new() { Name = english ? "Retry proposal list" : "重試讀取提案清單", Exact = true });
+        var queue = page.Locator("#proposal-queue-heading");
+        var approve = page.GetByTestId("proposal-approve");
+        await filter.SelectOptionAsync("");
+        await apply.PressAsync("Enter");
+        await Expect(rows.First).ToContainTextAsync("LOAD-PROPOSAL-001");
+        for (var index = 1; index <= 4; index++)
+        {
+            await Expect(pager).ToHaveTextAsync(english ? $"Page {index}" : $"第 {index} 頁");
+            if (index < 4)
+            {
+                await Expect(next).ToBeEnabledAsync();
+                await next.PressAsync("Enter");
+            }
+        }
+        await SelectRowAsync(400);
+        await Expect(detail).ToContainTextAsync("LOAD-PROPOSAL-400");
+        await next.PressAsync("Enter");
+        await Expect(alert).ToContainTextAsync("503");
+        try
+        {
+            await Expect(retry).ToBeFocusedAsync(new() { Timeout = 2_500 });
+        }
+        catch
+        {
+            await CaptureAsync("baseline-missing-retry");
+            throw;
+        }
+        await Expect(detail).ToContainTextAsync("LOAD-PROPOSAL-400");
+        await Expect(pager).ToHaveTextAsync(english ? "Page 4" : "第 4 頁");
+        await Expect(approve).ToBeDisabledAsync();
+        await CaptureAsync("page-failure");
+        await page.Keyboard.PressAsync("Enter");
+        await Expect(pager).ToHaveTextAsync(english ? "Page 5" : "第 5 頁");
+        await Expect(queue).ToBeFocusedAsync();
+        await SelectRowAsync(500);
+        await Expect(detail).ToContainTextAsync("LOAD-PROPOSAL-500");
+        await Expect(approve).ToBeEnabledAsync();
+        await CaptureAsync("last-proposal-readback");
+
+        await filter.SelectOptionAsync("Rejected");
+        await apply.PressAsync("Enter");
+        await Expect(alert).ToContainTextAsync("503");
+        await Expect(retry).ToBeFocusedAsync();
+        await Expect(rows).ToHaveCountAsync(0);
+        await Expect(detail).ToHaveCountAsync(0);
+        await Expect(approve).ToHaveCountAsync(0);
+        await Expect(page.Locator(".chatgpt-proposals-summary .metric-value-inline").First).ToHaveTextAsync("—");
+        await Expect(page.GetByText(english ? "No ChatGPT proposals match these filters." : "目前沒有符合條件的 ChatGPT 提案。")).ToHaveCountAsync(0);
+        await CaptureAsync("filter-failure");
+        await filter.SelectOptionAsync("Applied");
+        await Expect(alert.Locator(".proposal-retry-filters")).ToContainTextAsync(english ? "Rejected" : "已拒絕");
+        await retry.PressAsync("Enter");
+        await Expect(queue).ToBeFocusedAsync();
+        await Expect(rows).ToHaveCountAsync(100);
+        await Expect(rows.First).ToContainTextAsync("LOAD-PROPOSAL-001");
+        await Expect(rows.First.Locator(".status-badge")).ToHaveTextAsync(english ? "Rejected" : "已拒絕");
+        await Expect(filter).ToHaveValueAsync("Applied");
+        await Expect(page.Locator(".proposal-applied-filters")).ToContainTextAsync(english ? "Rejected" : "已拒絕");
+        var count = page.Locator(".proposal-queue-count");
+        await Expect(count).ToHaveTextAsync("100");
+        var countLines = await count.EvaluateAsync<int>("node => { const range = document.createRange(); range.selectNodeContents(node); return range.getClientRects().length; }");
+        countLines.Should().Be(1);
+        await Expect(approve).ToHaveCountAsync(0);
+        await Expect(alert).ToHaveCountAsync(0);
+        var overflow = await page.Locator("html, main").EvaluateAllAsync<int[]>("elements => elements.map(node => node.scrollWidth - node.clientWidth)");
+        overflow.Should().OnlyContain(value => value >= 0 && value <= 1);
+        await CaptureAsync("filter-readback");
+
+        await apply.PressAsync("Enter");
+        await Expect(alert).ToContainTextAsync("503");
+        await Expect(retry).ToBeFocusedAsync();
+        var empty = page.Locator("#proposal-empty-results");
+        await Expect(empty).ToHaveCountAsync(0);
+        await page.Keyboard.PressAsync("Enter");
+        await Expect(empty).ToBeFocusedAsync();
+        await Expect(empty).ToHaveTextAsync(english ? "No ChatGPT proposals match these filters." : "目前沒有符合條件的 ChatGPT 提案。");
+        await Expect(page.Locator(".chatgpt-proposals-summary .metric-value-inline").First).ToHaveTextAsync("0");
+        await CaptureAsync("confirmed-empty-readback");
+
+        Task SelectRowAsync(int index) => rows.Filter(new() { HasText = $"LOAD-PROPOSAL-{index:000}" }).GetByRole(AriaRole.Button).PressAsync("Enter");
+
+        async Task CaptureAsync(string scene)
+        {
+            Directory.CreateDirectory(_fixture.ArtifactDirectory);
+            var language = english ? "en" : "zh-Hant";
+            await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, $"proposal-page-{width}-{language}-{scene}.png") });
+        }
+    }
+
     [Theory]
     [MemberData(nameof(DomainLoadViewports))]
     public async Task Proposals_500_read_back_the_original_after_an_uncertain_rejection(int width, int height, bool english)
@@ -49,6 +159,8 @@ public sealed partial class DashboardBrowserUiTests
         await refresh.PressAsync("Enter");
         await Expect(error).ToHaveCountAsync(0);
         await rows.Filter(new() { HasText = "LOAD-PROPOSAL-498" }).GetByRole(AriaRole.Button).PressAsync("Enter");
+        await Expect(detail).ToContainTextAsync("LOAD-PROPOSAL-498");
+        await Expect(approve).ToBeEnabledAsync();
         await approve.PressAsync("Enter");
         await Expect(receipt).ToContainTextAsync("78980000-0000-0000-0000-000000000498");
         await Expect(receipt).ToContainTextAsync(english ? "Written" : "已寫入");
