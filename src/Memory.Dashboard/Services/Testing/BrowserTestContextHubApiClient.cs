@@ -2239,12 +2239,27 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         var token = new ApiTokenResult(Guid.NewGuid(), request.TenantId, request.OwnerUserId, request.Name, request.Notes ?? string.Empty, "ctxh_demo", "9F0A", request.Scopes ?? ["memory:read"], request.AllowedProjectIds ?? [], request.ExpiresAt, null, null, string.Empty, string.Empty, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
         if (IsFixtureEnabled("securityTokenReadbackFailure"))
+        {
+            token = token with { ExpiresAt = token.ExpiresAt?.ToUniversalTime() };
             _createdSecurityToken = token;
+        }
         return Task.FromResult(new ApiTokenCreatedResult(token, "ctxh_demo_plain_token_9F0A"));
     }
 
     public Task<ApiTokenResult> UpdateApiTokenAsync(Guid tokenId, ApiTokenUpdateRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new ApiTokenResult(tokenId, DemoTenant().Id, DemoUser(DemoTenant().Id).Id, request.Name ?? "Updated Token", request.Notes ?? string.Empty, "ctxh_demo", "9F0A", request.Scopes ?? ["memory:read"], request.AllowedProjectIds ?? [], request.ExpiresAt, null, null, string.Empty, string.Empty, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
+    {
+        if (IsFixtureEnabled("securityTokenReadbackFailure") && _createdSecurityToken is { } created && created.Id == tokenId)
+        {
+            _createdSecurityToken = created with
+            {
+                Name = request.Name ?? created.Name,
+                ExpiresAt = request.ExpiresAt?.ToUniversalTime() ?? created.ExpiresAt
+            };
+            return Task.FromResult(_createdSecurityToken);
+        }
+
+        return Task.FromResult(new ApiTokenResult(tokenId, DemoTenant().Id, DemoUser(DemoTenant().Id).Id, request.Name ?? "Updated Token", request.Notes ?? string.Empty, "ctxh_demo", "9F0A", request.Scopes ?? ["memory:read"], request.AllowedProjectIds ?? [], request.ExpiresAt, null, null, string.Empty, string.Empty, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
+    }
 
     public Task<ApiTokenResult> RevokeApiTokenAsync(Guid tokenId, CancellationToken cancellationToken)
         => Task.FromResult(new ApiTokenResult(tokenId, DemoTenant().Id, DemoUser(DemoTenant().Id).Id, "Revoked Token", "已撤銷", "ctxh_demo", "9F0A", ["memory:read"], ["ContextHub"], null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(-12), "203.0.113.42", "codex-mcp-client/1.0", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
@@ -3259,8 +3274,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         if (Interlocked.Increment(ref _accountTokenEditAttempts) == 1)
             throw new HttpRequestException("API 回應 409 Conflict：Synthetic token edit conflict.", null, HttpStatusCode.Conflict);
 
-        var current = ReadTokenLoad(DemoTenant().Id).Single(row => row.Id == tokenId);
-        _editedAccountToken = current with { Name = request.Name ?? current.Name };
+        var current = _editedAccountToken is { } edited && edited.Id == tokenId
+            ? edited
+            : ReadTokenLoad(DemoTenant().Id).Single(row => row.Id == tokenId);
+        _editedAccountToken = current with
+        {
+            Name = request.Name ?? current.Name,
+            ExpiresAt = request.ExpiresAt?.ToUniversalTime() ?? current.ExpiresAt
+        };
         return Task.FromResult(_editedAccountToken);
     }
 

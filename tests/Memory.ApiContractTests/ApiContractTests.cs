@@ -1230,6 +1230,8 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
         grant!.ProjectId.Should().Be("ContextHub");
         grant.CanManageTokens.Should().BeTrue();
 
+        var expiresAt = new DateTimeOffset(DateTime.UtcNow.AddYears(5).Date.AddHours(23))
+            .ToOffset(TimeSpan.FromMinutes(345)).AddTicks(1_234_560);
         using var tokenResponse = await client.PostAsJsonAsync(
             $"/api/security/tenants/{tenant.Id}/tokens",
             new
@@ -1238,7 +1240,8 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
                 name = "travel laptop",
                 notes = "Used outside the intranet.",
                 scopes = new[] { "memory:read", "memory:write", "token:manage" },
-                allowedProjectIds = new[] { "ContextHub" }
+                allowedProjectIds = new[] { "ContextHub" },
+                expiresAt
             });
         tokenResponse.StatusCode.Should().Be(System.Net.HttpStatusCode.OK);
         var createdToken = await tokenResponse.Content.ReadFromJsonAsync<ApiTokenCreatedResult>();
@@ -1246,6 +1249,16 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
         createdToken!.PlainToken.Should().StartWith("chub_");
         createdToken.Token.Notes.Should().Be("Used outside the intranet.");
         createdToken.Token.LastUsedAt.Should().BeNull();
+        createdToken.Token.ExpiresAt.Should().Be(expiresAt.ToUniversalTime());
+        createdToken.Token.ExpiresAt!.Value.Offset.Should().Be(TimeSpan.Zero);
+
+        var extendedExpiration = expiresAt.AddDays(1).ToOffset(TimeSpan.FromMinutes(-570));
+        using var expirationUpdate = await client.PatchAsJsonAsync(
+            $"/api/security/tokens/{createdToken.Token.Id}", new { expiresAt = extendedExpiration });
+        expirationUpdate.StatusCode.Should().Be(System.Net.HttpStatusCode.OK);
+        var expirationMetadata = await expirationUpdate.Content.ReadFromJsonAsync<ApiTokenResult>();
+        expirationMetadata!.ExpiresAt.Should().Be(extendedExpiration.ToUniversalTime());
+        expirationMetadata.ExpiresAt!.Value.Offset.Should().Be(TimeSpan.Zero);
 
         using var allProjectsTokenResponse = await client.PostAsJsonAsync(
             $"/api/security/tenants/{tenant.Id}/tokens",
@@ -1275,12 +1288,14 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
             $"/api/security/tokens/{createdToken.Token.Id}",
             new
             {
-                allowedProjectIds = new[] { ProjectContext.AllProjectIdsSentinel }
+                allowedProjectIds = new[] { ProjectContext.AllProjectIdsSentinel },
+                expiresAt = (DateTimeOffset?)null
             });
         allProjectsUpdateResponse.StatusCode.Should().Be(System.Net.HttpStatusCode.OK);
         var updatedAllProjectsToken = await allProjectsUpdateResponse.Content.ReadFromJsonAsync<ApiTokenResult>();
         updatedAllProjectsToken.Should().NotBeNull();
         updatedAllProjectsToken!.AllowedProjectIds.Should().BeEmpty();
+        updatedAllProjectsToken.ExpiresAt.Should().Be(extendedExpiration.ToUniversalTime());
 
         using var revokedTokenResponse = await client.PostAsJsonAsync(
             $"/api/security/tenants/{tenant.Id}/tokens",
@@ -1313,6 +1328,8 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
         var tokens = await client.GetFromJsonAsync<List<ApiTokenResult>>($"/api/security/tenants/{tenant.Id}/tokens");
         tokens.Should().NotBeNull();
         var tokenMetadata = tokens!.Single(x => x.Id == createdToken.Token.Id);
+        tokenMetadata.ExpiresAt.Should().Be(extendedExpiration.ToUniversalTime());
+        tokenMetadata.ExpiresAt!.Value.Offset.Should().Be(TimeSpan.Zero);
         tokenMetadata.LastUsedAt.Should().NotBeNull();
         tokenMetadata.LastUsedIp.Should().Be("203.0.113.10");
         tokenMetadata.LastUsedUserAgent.Should().Be("api-contract-test");

@@ -88,9 +88,9 @@
                     </label>
                     <TokenScopeSelect @bind-Value="_myTokenScopes" />
                     <ProjectIdSelect @bind-Value="_myTokenAllowedProjectIds" Options="_projectOptions" Disabled="_loading" />
-                    <label>
-                        <span>@T("到期時間 (ISO / optional)", "Expiration (ISO 8601, optional)")</span>
-                        <input @bind="_myTokenExpiresAt" placeholder="2026-12-31T23:59:59+08:00" />
+                    <label class="token-expiration-field">
+                        <span>@T("到期時間（可留空）", "Expiration (optional)")</span>
+                        <input @bind="_myTokenExpiresAt" placeholder="@DashboardTokenExpiration.Example" />
                     </label>
                     <label class="settings-field-span">
                         <span>@T("備註", "Notes")</span>
@@ -349,9 +349,9 @@
                         <span>@T("備註", "Notes")</span>
                         <textarea @bind="_tokenNotes" rows="3"></textarea>
                     </label>
-                    <label>
-                        <span>@T("到期時間 (ISO / optional)", "Expiration (ISO 8601, optional)")</span>
-                        <input @bind="_tokenExpiresAt" placeholder="2026-12-31T23:59:59+08:00" />
+                    <label class="token-expiration-field">
+                        <span>@T("到期時間（可留空）", "Expiration (optional)")</span>
+                        <input @bind="_tokenExpiresAt" placeholder="@DashboardTokenExpiration.Example" />
                     </label>
                 </div>
                 <div class="settings-button-row">
@@ -440,9 +440,9 @@
                                 <span>@T("備註", "Notes")</span>
                                 <textarea @bind="_editTokenNotes" rows="3"></textarea>
                             </label>
-                            <label>
-                                <span>@T("到期時間 (ISO / optional)", "Expiration (ISO 8601, optional)")</span>
-                                <input @bind="_editTokenExpiresAt" />
+                            <label class="token-expiration-field">
+                                <span>@T("到期時間（留空保留原值）", "Expiration (leave blank to keep current value)")</span>
+                                <input @bind="_editTokenExpiresAt" placeholder="@DashboardTokenExpiration.Example" />
                             </label>
                         </div>
                         <div class="settings-button-row">
@@ -742,7 +742,7 @@
                     _myTokenNotes,
                     SplitCsv(_myTokenScopes),
                     SplitCsv(_myTokenAllowedProjectIds),
-                    ParseExpiresAt(_myTokenExpiresAt)),
+                    DashboardTokenExpiration.ParseOptional(_myTokenExpiresAt)),
                 CancellationToken.None);
             _createdPlainToken = result.PlainToken;
             _myTokenName = string.Empty;
@@ -783,7 +783,7 @@
                     _tokenNotes,
                     SplitCsv(_tokenScopes),
                     SplitCsv(_tokenAllowedProjectIds),
-                    ParseExpiresAt(_tokenExpiresAt)),
+                    DashboardTokenExpiration.ParseOptional(_tokenExpiresAt)),
                 CancellationToken.None);
             _createdPlainToken = result.PlainToken;
             _tokenName = string.Empty;
@@ -847,7 +847,7 @@
         _editTokenNotes = token.Notes;
         _editTokenScopes = string.Join(", ", token.Scopes);
         _editTokenAllowedProjectIds = ProjectAccessValue(token.AllowedProjectIds);
-        _editTokenExpiresAt = token.ExpiresAt?.ToString("O") ?? string.Empty;
+        _editTokenExpiresAt = DashboardTokenExpiration.Format(token.ExpiresAt);
     }
 
     private async Task SaveTokenAsync()
@@ -866,7 +866,7 @@
                     _editTokenNotes,
                     SplitCsv(_editTokenScopes),
                     SplitCsv(_editTokenAllowedProjectIds),
-                    ParseExpiresAt(_editTokenExpiresAt)),
+                    DashboardTokenExpiration.ParseOptional(_editTokenExpiresAt)),
                 CancellationToken.None);
             SetMessage(T($"已更新 Token {token.Name}。", $"Updated token {token.Name}."));
             CancelTokenEdit();
@@ -987,16 +987,6 @@
 
     private static string ProjectAccessValue(IReadOnlyList<string> projectIds)
         => projectIds.Count == 0 ? ProjectContext.AllProjectIdsSentinel : string.Join(", ", projectIds);
-
-    private static DateTimeOffset? ParseExpiresAt(string? value)
-        => string.IsNullOrWhiteSpace(value)
-            ? null
-            : DateTimeOffset.TryParse(value, out var parsed)
-            ? parsed
-            : throw new TokenExpirationInputException();
-
-    private sealed class TokenExpirationInputException()
-        : Exception(T("到期時間格式無法解析，請使用 ISO 8601。", "Enter an expiration date in ISO 8601 format."));
 
     private async Task<IReadOnlyList<string>> LoadProjectOptionsAsync(IReadOnlyList<TenantProjectGrantResult> grants)
     {

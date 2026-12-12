@@ -267,12 +267,12 @@ public sealed partial class DashboardBrowserUiTests
         await name.FillAsync("LOAD-TOKEN-001 renamed");
         var save = editor.GetByRole(AriaRole.Button, new() { Name = english ? "Save access token" : "儲存存取權杖", Exact = true });
         var error = page.Locator(".toast-error");
-        var expiration = editor.GetByLabel(english ? "Expiration (ISO 8601, optional)" : "到期時間（ISO，可留空）", new() { Exact = true });
+        var expiration = editor.GetByLabel(english ? "Expiration (leave blank to keep current value)" : "到期時間（留空保留原值）", new() { Exact = true });
         await expiration.FillAsync("invalid expiration");
         await save.PressAsync("Enter");
         await Expect(error).ToHaveTextAsync(english
-            ? "Enter an expiration date in ISO 8601 format."
-            : "到期時間格式無法解析，請使用 ISO 8601。");
+            ? "Enter yyyy/mm/dd HH:mm:ss and a UTC offset (for example, +08:00), or paste ISO 8601."
+            : "請輸入 yyyy/mm/dd HH:mm:ss 及時差（例如 +08:00），或貼上 ISO 8601。");
         await expiration.ClearAsync();
         await save.PressAsync("Enter");
         await Expect(error).ToHaveTextAsync(english

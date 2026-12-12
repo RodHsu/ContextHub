@@ -640,6 +640,23 @@ textarea {
     grid-column: 1 / -1;
 }
 
+.token-expiration-field {
+    grid-column: 1 / -1;
+    min-inline-size: 0;
+}
+
+.token-expiration-field > input {
+    inline-size: 100%;
+    min-inline-size: 0;
+}
+
+@media (max-width: 430px) {
+    .token-expiration-field > input {
+        padding-inline: 0.55rem;
+        font-size: 0.8125rem;
+    }
+}
+
 .settings-button-row {
     display: flex;
     align-items: center;
