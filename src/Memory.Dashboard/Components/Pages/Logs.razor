@@ -4,13 +4,14 @@
 @inject IJSRuntime JsRuntime
 @inject IOptions<DashboardOptions> DashboardOptionsAccessor
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Authentication
 @using Memory.Dashboard.Services
 
 <PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
 <PageViewport Title="@PageHeading"
               Language="@DashboardLanguage.Current"
-              Subtitle="@T("依 service、level、trace 與時間範圍查詢 runtime logs。", "Search runtime logs by service, level, trace, and time range.")"
+              Subtitle="@T("依服務、層級、追蹤 ID 與時間範圍查詢執行日誌。", "Search runtime logs by service, level, trace ID, and time range.")"
               BodyClass="page-viewport-body split-page-body logs-page-body">
     <Actions>
         <div class="page-actions-status scoped-action-status">
@@ -26,7 +27,7 @@
 
     @if (!string.IsNullOrWhiteSpace(_loadError))
     {
-        <div class="inline-error" role="alert">@_loadError</div>
+        <div class="inline-error logs-load-error" role="alert">@_loadError</div>
     }
 
     <section class="panel filter-panel">
@@ -83,34 +84,39 @@
                 <span>@T("結束時間", "End time")</span>
                 <input type="datetime-local" @bind="_to" />
             </label>
+            <small class="logs-time-zone-note">@T("時間範圍使用瀏覽器時區。", "Time filters use your browser’s time zone.")</small>
         </div>
     </section>
 
     <div class="split-layout">
         <section class="panel panel-scroll">
         <div class="panel-title panel-title-nowrap" id="logs-results-title">@T("日誌條目", "Log entries") (@DashboardFormatting.Integer(_logs.Count))</div>
+        @if (_appliedQuery?.Query is { Length: > 0 } keyword)
+        {
+            <div class="logs-applied-query" role="status">@T("已套用關鍵字", "Applied keyword") · <code>@keyword</code></div>
+        }
         <div class="table-scroll-shell table-scroll-shell-tall logs-table-shell" role="region" aria-labelledby="logs-results-title" tabindex="0">
             <table class="data-table data-table-clickable logs-table">
                 <thead>
                     <tr>
-                        <th class="logs-time-col">@T("時間", "Time")</th>
-                        <th class="logs-service-col">@T("服務 (Service)", "Service")</th>
-                        <th class="logs-level-col">@T("層級 (Level)", "Level")</th>
-                        <th class="logs-message-col">@T("訊息 (Message)", "Message")</th>
-                        <th class="logs-trace-col">@T("追蹤 (Trace)", "Trace")</th>
+                        <th scope="col" class="logs-time-col">@T("時間", "Time")</th>
+                        <th scope="col" class="logs-service-col">@T("服務 (Service)", "Service")</th>
+                        <th scope="col" class="logs-level-col">@T("層級 (Level)", "Level")</th>
+                        <th scope="col" class="logs-message-col">@T("訊息 (Message)", "Message")</th>
+                        <th scope="col" class="logs-trace-col">@T("追蹤 (Trace)", "Trace")</th>
                     </tr>
                 </thead>
                 <tbody>
                     @foreach (var log in _logs)
                     {
-                        <tr class="@SelectedClass(log.Id)" @onclick="@(() => SelectAsync(log.Id))">
+                        <tr @key="log.Id" class="@SelectedClass(log.Id)" @onclick="@(() => SelectAsync(log))">
                             <td class="logs-time-cell"><ClientLocalTime Value="log.CreatedAt" /></td>
                             <td class="logs-service-cell">@DashboardText.Service(log.ServiceName)</td>
                             <td class="logs-level-cell"><span class="status-badge @StatusClass(log.Level)">@DashboardText.LogLevel(log.Level)</span></td>
                             <td class="logs-message-cell">
                                 <button type="button" class="logs-select-button"
-                                        aria-current="@(_selected?.Id == log.Id ? "true" : null)"
-                                        @onclick="@(() => SelectAsync(log.Id))" @onclick:stopPropagation="true">@log.Message</button>
+                                        aria-current="@(_requestedEntry?.Id == log.Id ? "true" : null)"
+                                        @onclick="@(() => SelectAsync(log))" @onclick:stopPropagation="true">@log.Message</button>
                             </td>
                             <td class="logs-trace-cell">@log.TraceId</td>
                         </tr>
@@ -123,9 +129,22 @@
         <section class="panel detail-panel panel-scroll">
         <div class="panel-title" id="logs-detail-title">@T("日誌細節", "Log details")</div>
         <div class="panel-scroll-body detail-scroll-shell" role="region" aria-labelledby="logs-detail-title">
+            @if (_detailError is not null)
+            {
+                <div class="logs-detail-feedback">
+                    <div class="inline-error logs-detail-error" role="alert">@_detailError</div>
+                    @if (_requestedEntry is not null)
+                    {
+                        <button type="button" class="ghost-button" @onclick="RetryDetailAsync" disabled="@_readingDetail">@T("重試讀取日誌細節", "Retry log details")</button>
+                    }
+                </div>
+            }
             @if (_selected is null)
             {
-                <div class="empty-inline">@T("點選左側 log row 顯示詳細內容。", "Select a log entry to view its details.")</div>
+                @if (_requestedEntry is null)
+                {
+                    <div class="empty-inline">@T("選取一筆日誌以檢視詳細內容。", "Select a log entry to view its details.")</div>
+                }
             }
             else
             {
@@ -182,13 +201,21 @@
     private readonly List<string> _knownServiceNames = [];
     private readonly List<string> _knownLevels = [];
     private IReadOnlyList<LogEntryResult> _logs = [];
+    private LogQueryRequest? _appliedQuery;
+    private LogEntryResult? _requestedEntry;
     private LogEntryResult? _selected;
+    private DashboardProjectAccount? _account;
+    private long _accountVersion, _accountNotification, _listRevision;
     private long _selectionRevision;
     private bool _loading;
+    private bool _readingDetail;
     private DateTimeOffset? _lastUpdatedAt;
     private string? _message;
     private long _messageSequence;
     private string? _loadError;
+    private string? _detailError;
+    private bool _manualSearchFailed;
+    private readonly HashSet<long> _unavailableLogIds = [];
     private InstanceSettingsSnapshot? _settingsSnapshot;
     private int PollingIntervalSeconds => _settingsSnapshot?.Behavior.LogsPollingSeconds ?? DashboardOptionsAccessor.Value.Polling.LogsSeconds;
     private IReadOnlyList<string> ServiceOptions => _knownServiceNames
@@ -207,8 +234,9 @@
 
     protected override async Task OnInitializedAsync()
     {
+        Authentication.AuthenticationStateChanged += AccountChanged;
         _settingsSnapshot = await RuntimeSettingsAccessor.GetCurrentAsync(_cts.Token);
-        await LoadAsync();
+        await RefreshAsync(manual: false);
     }
 
     protected override Task OnAfterRenderAsync(bool firstRender)
@@ -221,86 +249,253 @@
         return Task.CompletedTask;
     }
 
-    private async Task LoadAsync()
+    private Task LoadAsync() => RefreshAsync(manual: true);
+
+    private async Task RefreshAsync(bool manual)
     {
         if (_loading || _cts.IsCancellationRequested) return;
-
+        var version = Volatile.Read(ref _accountVersion);
+        var listRevision = ++_listRevision;
         var selectionRevision = _selectionRevision;
+        DashboardProjectAccount? account = null;
+        bool OwnsList() => IsCurrent(version) && listRevision == _listRevision;
         _loading = true;
-        await InvokeAsync(StateHasChanged);
         try
         {
-            _logs = await ApiClient.SearchLogsAsync(
-                new LogQueryRequest(
-                    _query,
-                    BuildFilterValue(_selectedServiceNames),
-                    BuildFilterValue(_selectedLevels),
-                    _traceId,
-                    _requestId,
-                    ParseDateTime(_from),
-                    ParseDateTime(_to),
-                    50),
-                _cts.Token);
-            RememberFilterOptions(_logs);
-
-            if (selectionRevision == _selectionRevision && _selected is { } selected)
+            account = await ReadAuthorizedAccountAsync();
+            if (!OwnsList()) return;
+            if (account is null)
             {
-                var details = await ApiClient.GetLogAsync(selected.Id, _cts.Token);
-                if (selectionRevision == _selectionRevision && _selected?.Id == selected.Id)
-                    _selected = details?.Id == selected.Id ? details : null;
+                DenyView();
+                return;
+            }
+            if (account != _account)
+            {
+                ClearLogView();
+                _account = account;
+                manual = false;
             }
 
+            var request = manual ? await ReadDraftAsync() : _appliedQuery ?? new LogQueryRequest();
+            if (!OwnsList() || !await CanPublishAsync(account, version) || !OwnsList()) return;
+            if (request is null)
+            {
+                _manualSearchFailed = true;
+                _loadError = T("請輸入有效的本地時間，且結束時間不得早於開始時間。", "Enter valid local times, with an end time at or after the start time.");
+                return;
+            }
+
+            var logs = await ApiClient.SearchLogsAsync(request, _cts.Token, account.Account);
+            if (!OwnsList() || !await CanPublishAsync(account, version) || !OwnsList()) return;
+            var queryChanged = request != _appliedQuery;
+            _logs = logs.Where(log => !_unavailableLogIds.Contains(log.Id)).ToArray();
+            _appliedQuery = request;
+            RememberFilterOptions(_logs);
             _lastUpdatedAt = DateTimeOffset.UtcNow;
-            _loadError = null;
+            if (manual) _manualSearchFailed = false;
+            if (!_manualSearchFailed) _loadError = null;
+
+            if (_requestedEntry is { } requested)
+            {
+                var stillListed = _logs.Any(log => SameEntry(log, requested));
+                if (manual && queryChanged && !stillListed)
+                    ClearSelection();
+                else if ((manual || !stillListed) && !_readingDetail && _detailError is null &&
+                    _selected is not null && selectionRevision == _selectionRevision)
+                    await ReadDetailAsync(requested, account, version, preserveConfirmed: true);
+            }
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
         }
-        catch (Exception ex)
+        catch (Exception exception)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _logs.Count > 0);
+            if (!OwnsList() || account is null || !await CanPublishAsync(account, version) || !OwnsList()) return;
+            if (IsAccessDenied(exception))
+                DenyView();
+            else if (manual || !_manualSearchFailed)
+            {
+                _manualSearchFailed = manual;
+                _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, exception, _appliedQuery is not null,
+                    includeExceptionMessage: false);
+            }
         }
         finally
         {
-            _loading = false;
+            if (OwnsList()) _loading = false;
         }
     }
 
-    private async Task SelectAsync(long id)
+    private async Task<LogQueryRequest?> ReadDraftAsync()
+    {
+        var query = new LogQueryRequest(
+            _query, BuildFilterValue(_selectedServiceNames), BuildFilterValue(_selectedLevels), _traceId, _requestId);
+        var fromInput = _from;
+        var toInput = _to;
+        var from = await ToBrowserInstantAsync(fromInput);
+        var to = await ToBrowserInstantAsync(toInput);
+        return (fromInput.HasValue && from is null) || (toInput.HasValue && to is null) || from > to
+            ? null : query with { From = from, To = to };
+    }
+
+    private async Task<DateTimeOffset?> ToBrowserInstantAsync(DateTime? value)
+        => value is { } date
+            ? await JsRuntime.InvokeAsync<DateTimeOffset?>("contextHubTime.parseLocalTimestamp", _cts.Token,
+                date.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture))
+            : null;
+
+    private Task SelectAsync(LogEntryResult entry)
+        => _logs.Any(item => ReferenceEquals(item, entry)) && _account is { } account
+            ? ReadDetailAsync(entry, account, Volatile.Read(ref _accountVersion), preserveConfirmed: false)
+            : Task.CompletedTask;
+
+    private Task RetryDetailAsync()
+        => !_readingDetail && _requestedEntry is { } entry && _account is { } account
+            ? ReadDetailAsync(entry, account, Volatile.Read(ref _accountVersion), preserveConfirmed: true)
+            : Task.CompletedTask;
+
+    private async Task ReadDetailAsync(LogEntryResult entry, DashboardProjectAccount account, long version, bool preserveConfirmed)
     {
         var revision = ++_selectionRevision;
+        _requestedEntry = entry;
+        _detailError = null;
+        _message = null;
+        if (!preserveConfirmed) _selected = null;
+        _readingDetail = true;
+        bool OwnsDetail() => IsCurrent(version) && revision == _selectionRevision;
         try
         {
-            var details = await ApiClient.GetLogAsync(id, _cts.Token);
-            if (revision == _selectionRevision)
-                _selected = details?.Id == id ? details : null;
+            if (!await CanPublishAsync(account, version) || !OwnsDetail()) return;
+            var details = await ApiClient.GetLogAsync(entry.Id, _cts.Token, account.Account);
+            if (!await CanPublishAsync(account, version) || !OwnsDetail()) return;
+            if (details is null)
+            {
+                _unavailableLogIds.Add(entry.Id);
+                _logs = _logs.Where(log => log.Id != entry.Id).ToArray();
+                ClearSelection();
+                _detailError = T("這筆日誌目前無法讀取。", "This log entry is unavailable.");
+                return;
+            }
+            if (!SameEntry(details, entry))
+                throw new InvalidDataException("The returned log did not match the selection.");
+            _selected = details;
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
         }
-        catch (Exception ex)
+        catch (Exception exception)
         {
-            if (revision == _selectionRevision)
-                ShowMessage(DashboardUiErrorFormatter.BuildActionError(T("讀取日誌細節", "Loading log details"), ex));
+            if (!await CanPublishAsync(account, version)) return;
+            if (IsAccessDenied(exception))
+                DenyView();
+            else if (OwnsDetail())
+                _detailError = DashboardUiErrorFormatter.BuildActionError(T("讀取日誌細節", "Loading log details"),
+                    exception, includeExceptionMessage: false);
+        }
+        finally
+        {
+            if (OwnsDetail()) _readingDetail = false;
         }
     }
 
     private async Task CopySelectedAsJsonAsync()
     {
-        if (_selected is null)
-        {
-            return;
-        }
-
+        if (_selected is not { } selected || _account is not { } account) return;
+        var version = Volatile.Read(ref _accountVersion);
         try
         {
-            await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", LogClipboardFormatter.Format(_selected));
-            ShowMessage(T($"已複製日誌 #{_selected.Id} 的 JSON。", $"Copied the JSON for log #{_selected.Id}."));
+            if (!await CanPublishAsync(account, version) || !ReferenceEquals(_selected, selected)) return;
+            await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", LogClipboardFormatter.Format(selected));
+            if (await CanPublishAsync(account, version) && ReferenceEquals(_selected, selected))
+                ShowMessage(T($"已複製日誌 #{selected.Id} 的 JSON。", $"Copied the JSON for log #{selected.Id}."));
         }
         catch (JSException)
         {
-            ShowMessage(T("複製失敗，請改用手動複製日誌內容。", "Copy failed. Copy the log details manually."));
+            if (await CanPublishAsync(account, version) && ReferenceEquals(_selected, selected))
+                ShowMessage(T("複製失敗，請改用手動複製日誌內容。", "Copy failed. Copy the log details manually."));
         }
+    }
+
+    private static bool SameEntry(LogEntryResult left, LogEntryResult right)
+        => left.Id == right.Id && ProjectContext.Matches(left.ProjectId, right.ProjectId);
+
+    private static bool IsAccessDenied(Exception exception)
+        => exception is UnauthorizedAccessException or HttpRequestException
+            { StatusCode: System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized };
+
+    private async Task<DashboardProjectAccount?> ReadAuthorizedAccountAsync()
+    {
+        try
+        {
+            var principal = (await Authentication.GetAuthenticationStateAsync().WaitAsync(_cts.Token)).User;
+            return DashboardRouteAuthorization.IsAdmin(principal) ? DashboardProjectAccount.Read(principal) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private bool IsCurrent(long version) => !_cts.IsCancellationRequested && version == Volatile.Read(ref _accountVersion);
+
+    private async Task<bool> CanPublishAsync(DashboardProjectAccount account, long version)
+    {
+        if (!IsCurrent(version) || _account != account) return false;
+        var current = await ReadAuthorizedAccountAsync();
+        if (!IsCurrent(version) || _account != account) return false;
+        if (current == account) return true;
+        DenyView();
+        return false;
+    }
+
+    private void DenyView()
+    {
+        Interlocked.Increment(ref _accountVersion);
+        ClearLogView();
+        _loading = false;
+        _loadError = T("目前帳號無法讀取日誌。請確認登入或管理權限後再查詢。", "Logs are unavailable. Check your sign-in and administrator access before searching again.");
+    }
+
+    private void ClearLogView()
+    {
+        _account = null;
+        _appliedQuery = null;
+        _logs = [];
+        _unavailableLogIds.Clear();
+        _knownServiceNames.Clear();
+        _knownLevels.Clear();
+        _selectedServiceNames.Clear();
+        _selectedLevels.Clear();
+        _from = _to = null;
+        _query = _traceId = _requestId = null;
+        _lastUpdatedAt = null;
+        _loadError = null;
+        _manualSearchFailed = false;
+        ClearSelection();
+    }
+
+    private void ClearSelection()
+    {
+        _selectionRevision++;
+        _requestedEntry = _selected = null;
+        _detailError = _message = null;
+        _readingDetail = false;
+    }
+
+    private void AccountChanged(Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> state)
+    {
+        var notification = Interlocked.Increment(ref _accountNotification);
+        _ = InvokeAsync(async () =>
+        {
+            var account = await ReadAuthorizedAccountAsync();
+            if (_cts.IsCancellationRequested || notification != Volatile.Read(ref _accountNotification) || account == _account) return;
+            Interlocked.Increment(ref _accountVersion);
+            ClearLogView();
+            _loading = false;
+            StateHasChanged();
+            await RefreshAsync(manual: false);
+            if (!_cts.IsCancellationRequested) StateHasChanged();
+        });
     }
 
     private void ShowMessage(string message)
@@ -328,7 +523,7 @@
                 {
                     try
                     {
-                        await InvokeAsync(LoadAsync);
+                        await InvokeAsync(() => _appliedQuery is null ? Task.CompletedTask : RefreshAsync(manual: false));
                     }
                     catch (OperationCanceledException) when (_cts.IsCancellationRequested)
                     {
@@ -347,13 +542,8 @@
         });
     }
 
-    private static DateTimeOffset? ParseDateTime(DateTime? value)
-        => value.HasValue
-            ? new DateTimeOffset(DateTime.SpecifyKind(value.Value, DateTimeKind.Local))
-            : null;
-
     private string SelectedClass(long id)
-        => _selected?.Id == id ? "selected-row" : string.Empty;
+        => _requestedEntry?.Id == id ? "selected-row" : string.Empty;
 
     private static string StatusClass(string status)
         => status.ToLowerInvariant() switch
@@ -448,6 +638,7 @@
 
     public ValueTask DisposeAsync()
     {
+        Authentication.AuthenticationStateChanged -= AccountChanged;
         _cts.Cancel();
         if (_pollingTask is not null)
         {

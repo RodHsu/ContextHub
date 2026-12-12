@@ -2249,13 +2249,13 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     public Task<UserPreferenceResult> ArchivePreferenceAsync(Guid id, bool archived, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
         => Task.FromResult(_preferences[0] with { Status = archived ? MemoryStatus.Archived : MemoryStatus.Active });
 
-    public Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult<IReadOnlyList<LogEntryResult>>(
         [
             new LogEntryResult(10, "mcp-server", "Tests", "Error", "示範 log", "System.Exception: demo", "trace-1", "request-1", "{\"kind\":\"demo\"}", DateTimeOffset.UtcNow.AddMinutes(-2))
         ]);
 
-    public Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken)
+    public Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult<LogEntryResult?>(new LogEntryResult(id, "mcp-server", "Tests", "Error", "示範 log", "System.Exception: demo", "trace-1", "request-1", "{\"kind\":\"demo\"}", DateTimeOffset.UtcNow.AddMinutes(-2)));
 
     public Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, CancellationToken cancellationToken)

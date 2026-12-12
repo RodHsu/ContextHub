@@ -6,6 +6,7 @@ namespace Memory.Dashboard.Services.Testing;
 internal sealed partial class BrowserTestContextHubApiClient
 {
     private const int SyntheticLogIdBase = 7853000;
+    private int _oldestLogReadFailures;
     private static readonly Lazy<LogEntryResult[]> LogLoadRows = new(() =>
     {
         var start = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
@@ -31,11 +32,14 @@ internal sealed partial class BrowserTestContextHubApiClient
            QueryHelpers.ParseQuery(uri.Query).TryGetValue("logLoad", out var setting) &&
            setting.ToString() == "500";
 
-    private static IReadOnlyList<LogEntryResult> SearchLogLoadFixture(LogQueryRequest request)
+    private IReadOnlyList<LogEntryResult> SearchLogLoadFixture(LogQueryRequest request)
     {
         var services = (request.ServiceName ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var levels = (request.Level ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var temporarilyMissingOldest = IsFixtureEnabled("logReadback") &&
+            Volatile.Read(ref _oldestLogReadFailures) == 1 && request.Query == "LOAD-LOG-500";
         return LogLoadRows.Value
+            .Where(row => !temporarilyMissingOldest || row.Id != SyntheticLogIdBase + 500)
             .Where(row => ProjectContext.Matches(row.ProjectId, request.ProjectId))
             .Where(row => services.Length == 0 || services.Contains(row.ServiceName, StringComparer.OrdinalIgnoreCase))
             .Where(row => levels.Length == 0 || levels.Contains(row.Level, StringComparer.OrdinalIgnoreCase))
@@ -49,5 +53,15 @@ internal sealed partial class BrowserTestContextHubApiClient
             .OrderByDescending(row => row.CreatedAt)
             .Take(request.Limit)
             .ToArray();
+    }
+
+    private Task<LogEntryResult?> ReadLogLoadFixtureAsync(long id)
+    {
+        if (id == SyntheticLogIdBase + 500 && IsFixtureEnabled("logReadback") &&
+            Interlocked.Increment(ref _oldestLogReadFailures) == 1)
+            return Task.FromException<LogEntryResult?>(new HttpRequestException("Synthetic log detail failure",
+                null, System.Net.HttpStatusCode.ServiceUnavailable));
+
+        return Task.FromResult(LogLoadRows.Value.SingleOrDefault(log => log.Id == id));
     }
 }

@@ -260,8 +260,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false);
     Task<UserPreferenceResult> UpsertPreferenceAsync(UserPreferenceUpsertRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false);
     Task<UserPreferenceResult> ArchivePreferenceAsync(Guid id, bool archived, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false);
-    Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken);
-    Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken);
+    Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null);
+    Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken, DashboardExportAccount? account = null);
     Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, CancellationToken cancellationToken);
     Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => GetJobsAsync(request, cancellationToken);
@@ -2296,18 +2296,20 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<UserPreferenceResult>(response, cancellationToken, preserveFailureStatusCode ? FailureStatus.Direct : FailureStatus.None);
     }
 
-    public Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken)
-        => GetRequiredAsync<IReadOnlyList<LogEntryResult>>(BuildLogsUrl(request), cancellationToken);
+    public Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
+        => GetRequiredAsync<IReadOnlyList<LogEntryResult>>(BuildLogsUrl(request), cancellationToken, FailureStatus.Direct, account);
 
-    public async Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken)
+    public async Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
-        using var response = await httpClient.GetAsync($"/api/logs/{id}", cancellationToken);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/logs/{id}");
+        if (account is not null) request.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(request, cancellationToken);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
             return null;
         }
 
-        return await ReadRequiredAsync<LogEntryResult>(response, cancellationToken);
+        return await ReadRequiredAsync<LogEntryResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, CancellationToken cancellationToken)

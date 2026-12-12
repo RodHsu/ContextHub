@@ -1,4 +1,14 @@
 window.contextHubTime = {
+    parseLocalTimestamp(localValue) {
+        const date = new Date(localValue);
+        if (Number.isNaN(date.getTime())) {
+            return null;
+        }
+
+        const localText = localValue.replace("T", " ").replaceAll("-", "/");
+        return window.contextHubTime.formatLocalTimestamp(date.toISOString()) === localText ? date.toISOString() : null;
+    },
+
     formatLocalTimestamp(isoValue) {
         if (!isoValue) {
             return "";

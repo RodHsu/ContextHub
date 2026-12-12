@@ -1540,13 +1540,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             DateTimeOffset.UtcNow));
     }
 
-    public Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult<IReadOnlyList<LogEntryResult>>(IsLogLoadFixture() ? SearchLogLoadFixture(request) : BuildLogs(DateTimeOffset.UtcNow));
 
-    public Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken)
-        => Task.FromResult<LogEntryResult?>(IsLogLoadFixture()
-            ? LogLoadRows.Value.SingleOrDefault(log => log.Id == id)
-            : BuildLogs(DateTimeOffset.UtcNow).FirstOrDefault(log => log.Id == id) ?? BuildLogs(DateTimeOffset.UtcNow).FirstOrDefault());
+    public Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken, DashboardExportAccount? account = null)
+        => IsLogLoadFixture() ? ReadLogLoadFixtureAsync(id)
+            : Task.FromResult<LogEntryResult?>(BuildLogs(DateTimeOffset.UtcNow).FirstOrDefault(log => log.Id == id)
+                ?? BuildLogs(DateTimeOffset.UtcNow).FirstOrDefault());
 
     public Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, CancellationToken cancellationToken)
     {

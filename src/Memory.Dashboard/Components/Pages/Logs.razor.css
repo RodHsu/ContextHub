@@ -56,6 +56,34 @@
     align-self: start;
 }
 
+.logs-time-zone-note {
+    grid-column: 1 / -1;
+    color: var(--text-muted);
+}
+
+.logs-load-error,
+.logs-applied-query,
+.logs-detail-feedback {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.logs-detail-feedback {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+}
+
+.logs-detail-feedback > * {
+    flex: none;
+    max-inline-size: 100%;
+}
+
+.logs-detail-feedback > button {
+    white-space: normal;
+}
+
 .detail-actions {
     flex-wrap: wrap;
     min-inline-size: 0;
