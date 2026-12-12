@@ -696,7 +696,7 @@
         }
         catch (Exception ex)
         {
-            ShowError(ex.Message);
+            ShowError(ex is InstanceSettingsValidationException validation ? validation.LocalizedMessage : ex.Message);
         }
         finally
         {

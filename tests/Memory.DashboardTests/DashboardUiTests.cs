@@ -1090,7 +1090,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         snapshot.DashboardAuth.AdminUsername.Should().Be("admin");
         snapshot.Behavior.DefaultProjectId.Should().Be(ProjectContext.DefaultProjectId);
 
-        using var updateResponse = await client.PutAsJsonAsync("/api/settings/instance", new InstanceSettingsUpdateRequest(
+        var request = new InstanceSettingsUpdateRequest(
             new InstanceBehaviorSettingsUpdateRequest(
                 true,
                 true,
@@ -1119,7 +1119,18 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
                 "ops-admin",
                 null,
                 null,
-                600)));
+                600));
+
+        using var invalidResponse = await client.PutAsJsonAsync("/api/settings/instance", request with
+        {
+            DashboardAuth = request.DashboardAuth with { SessionTimeoutMinutes = 29 }
+        });
+        invalidResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var invalid = await invalidResponse.Content.ReadFromJsonAsync<JsonElement>();
+        invalid.GetProperty("errors").GetProperty("settings")[0].GetString()
+            .Should().Be("SessionTimeoutMinutes must be between 30 and 1440.");
+
+        using var updateResponse = await client.PutAsJsonAsync("/api/settings/instance", request);
 
         updateResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var updated = await updateResponse.Content.ReadFromJsonAsync<InstanceSettingsSnapshot>();
@@ -2812,6 +2823,7 @@ internal sealed class FakeInstanceSettingsService(IOptions<DashboardOptions> das
 
     public Task<InstanceSettingsSnapshot> UpdateAsync(InstanceSettingsUpdateRequest request, string updatedBy, CancellationToken cancellationToken)
     {
+        DashboardInstanceSettingsService.Validate(request);
         _snapshot = _snapshot with
         {
             SettingsRevision = _snapshot.SettingsRevision + 1,

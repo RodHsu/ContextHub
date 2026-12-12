@@ -14,7 +14,9 @@ internal sealed class BrowserTestInstanceSettingsService(
         => Task.FromResult(CreateSnapshot());
 
     public Task<InstanceSettingsSnapshot> UpdateAsync(InstanceSettingsUpdateRequest request, string updatedBy, CancellationToken cancellationToken)
-        => Task.FromResult(CreateSnapshot() with
+    {
+        DashboardInstanceSettingsService.Validate(request);
+        return Task.FromResult(CreateSnapshot() with
         {
             Behavior = new InstanceBehaviorSettingsResult(
                 request.Behavior.ConversationAutomationEnabled,
@@ -47,6 +49,7 @@ internal sealed class BrowserTestInstanceSettingsService(
             SettingsRevision = 3,
             SettingsUpdatedAtUtc = DateTimeOffset.UtcNow
         });
+    }
 
     public Task<InstanceSettingsSnapshot> ResetAsync(string updatedBy, CancellationToken cancellationToken)
         => Task.FromResult(CreateSnapshot() with
