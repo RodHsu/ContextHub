@@ -69,10 +69,10 @@ internal sealed class BrowserTestInstanceSettingsService(
             SettingsRevision = 3,
             SettingsUpdatedAtUtc = DateTimeOffset.UtcNow
         };
-        if (useRecovery)
+        if (useRecovery || IsFixtureEnabled("settingsReadback"))
         {
             _savedSettings = result;
-            _failNextRead = true;
+            _failNextRead = useRecovery;
         }
 
         return Task.FromResult(result);

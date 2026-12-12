@@ -648,6 +648,13 @@ textarea {
     min-height: calc(100% - 0.45rem);
 }
 
+.settings-feedback > .toast {
+    position: static;
+    width: auto;
+    margin-bottom: 0.75rem;
+    box-shadow: none;
+}
+
 .settings-field-span {
     grid-column: 1 / -1;
 }
@@ -5819,11 +5826,11 @@ textarea:focus {
     accent-color: var(--accent);
 }
 
-.settings-toggle-grid .toggle-field > input[type="checkbox"] {
+:is(.settings-toggle-grid, .settings-query-grid) .toggle-field > input[type="checkbox"] {
     flex-shrink: 0;
 }
 
-.settings-toggle-grid .toggle-field > span {
+:is(.settings-toggle-grid, .settings-query-grid) .toggle-field > span {
     min-inline-size: 0;
     overflow-wrap: anywhere;
 }

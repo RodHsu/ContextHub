@@ -733,11 +733,11 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         settingsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var settingsHtml = WebUtility.HtmlDecode(await settingsResponse.Content.ReadAsStringAsync());
         settingsHtml.Should().Contain("系統設定");
-        settingsHtml.Should().Contain("Instance 基本資訊");
+        settingsHtml.Should().Contain("執行個體基本資訊");
         settingsHtml.Should().Contain("應用行為設定");
-        settingsHtml.Should().Contain("整理與 ingestion");
+        settingsHtml.Should().Contain("整理與資料擷取");
         settingsHtml.Should().Contain("預設查詢");
-        settingsHtml.Should().Contain("Dashboard 登入設定");
+        settingsHtml.Should().Contain("主控台登入設定");
         settingsHtml.Should().Contain("維運操作");
         settingsHtml.Should().Contain("settings-layout");
         settingsHtml.Should().Contain("settings-form-grid");
@@ -752,7 +752,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         settingsHtml.Should().Contain("系統設定");
         settingsHtml.Should().Contain("記憶資料");
         settingsHtml.Should().Contain("使用者偏好");
-        settingsHtml.Should().Contain("重啟 app 容器");
+        settingsHtml.Should().Contain("重啟應用程式容器");
 
         using var agentExecutionsResponse = await client.GetAsync("/agent-executions");
         agentExecutionsResponse.StatusCode.Should().Be(HttpStatusCode.OK);

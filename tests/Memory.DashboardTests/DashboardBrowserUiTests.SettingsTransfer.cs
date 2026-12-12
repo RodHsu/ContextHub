@@ -10,6 +10,48 @@ namespace Memory.DashboardTests;
 public sealed partial class DashboardBrowserUiTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Settings_query_default_has_a_localized_accessible_name_and_reads_back_the_saved_value(bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("settings-query-locale", 320, 700));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/settings?uiProfile=dense&settingsReadback=true", english);
+        var query = page.Locator(".settings-query-grid");
+        var checkbox = query.GetByRole(AriaRole.Checkbox, new()
+        {
+            Name = english ? "Read shared summaries by default" : "預設讀取共用綜合層",
+            Exact = true
+        });
+        var project = query.GetByLabel(english ? "Default project ID" : "預設專案 ID", new() { Exact = true });
+        var originalProjectId = await project.InputValueAsync();
+        var originalValue = await checkbox.IsCheckedAsync();
+        var save = page.GetByRole(AriaRole.Button, new() { Name = english ? "Save settings" : "儲存設定", Exact = true });
+        var reload = page.GetByRole(AriaRole.Button, new() { Name = english ? "Reload" : "重新讀取", Exact = true });
+        var status = page.Locator(".settings-feedback[role=status]");
+        var checkboxBounds = await checkbox.BoundingBoxAsync();
+        Assert.NotNull(checkboxBounds);
+        Assert.True(checkboxBounds.Width >= 12);
+
+        await checkbox.FocusAsync();
+        await Expect(checkbox).ToBeFocusedAsync();
+        await checkbox.PressAsync("Space");
+        await save.PressAsync("Enter");
+        await Expect(status).ToContainTextAsync(english ? "Settings saved." : "設定已儲存。");
+        Assert.Equal("static", await status.Locator(".toast").EvaluateAsync<string>("notice => getComputedStyle(notice).position"));
+        await checkbox.PressAsync("Space");
+        await Expect(checkbox).ToBeCheckedAsync(new() { Checked = originalValue });
+        await reload.PressAsync("Enter");
+        await Expect(checkbox).ToBeCheckedAsync(new() { Checked = !originalValue });
+        await Expect(project).ToHaveValueAsync(originalProjectId);
+
+        await checkbox.PressAsync("Space");
+        await save.PressAsync("Enter");
+        await Expect(status).ToContainTextAsync(english ? "Settings saved." : "設定已儲存。");
+        await Expect(checkbox).ToBeCheckedAsync(new() { Checked = originalValue });
+    }
+
+    [Theory]
     [MemberData(nameof(DomainLoadViewports))]
     public async Task Settings_service_failure_preserves_values_and_can_be_reloaded(int width, int height, bool english)
     {
