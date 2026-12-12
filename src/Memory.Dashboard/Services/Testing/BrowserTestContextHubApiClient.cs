@@ -1557,6 +1557,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
     {
+        if (IsDomainLoad("preferences") && IsFixtureEnabled("preferenceCatalogRecovery"))
+            return ReadPreferenceCatalogAsync(kind, limit);
+
         var items = IsDomainLoad("preferences") ? PreferenceDomainLoad : BuildPreferences();
         if (IsPreferenceRecoveryFixture())
         {

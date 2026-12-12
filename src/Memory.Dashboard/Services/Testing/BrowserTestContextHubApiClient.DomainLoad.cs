@@ -471,12 +471,24 @@ internal sealed partial class BrowserTestContextHubApiClient
     private int _preferenceSaveAttempts;
     private int _preferenceArchiveAttempts;
     private int _preferenceReadFailures;
+    private int _preferenceCatalogReads;
 
     private bool IsPreferenceRecoveryFixture() =>
         IsDomainLoad("preferences") && IsFixtureEnabled("preferenceRecovery");
 
     private static HttpRequestException PreferenceUnavailable() =>
         new("Synthetic preference failure", null, System.Net.HttpStatusCode.ServiceUnavailable);
+
+    private Task<IReadOnlyList<UserPreferenceResult>> ReadPreferenceCatalogAsync(UserPreferenceKind? kind, int limit)
+        => Interlocked.Increment(ref _preferenceCatalogReads) switch
+        {
+            1 or 3 => Task.FromException<IReadOnlyList<UserPreferenceResult>>(PreferenceUnavailable()),
+            2 => Task.FromResult<IReadOnlyList<UserPreferenceResult>>([]),
+            5 => Task.FromException<IReadOnlyList<UserPreferenceResult>>(new HttpRequestException(null, null, System.Net.HttpStatusCode.Forbidden)),
+            _ => Task.FromResult<IReadOnlyList<UserPreferenceResult>>(kind is null or UserPreferenceKind.CommunicationStyle
+                ? PreferenceDomainLoad.Take(limit).Select(item => item with { Kind = UserPreferenceKind.CommunicationStyle }).ToArray()
+                : [])
+        };
 
     private static IReadOnlyList<UserPreferenceResult> PreferenceDomainLoad { get; } = DomainRows(index => new UserPreferenceResult(
         InventoryLoadId("789d0000", index), $"preference-load-{index:000}",

@@ -82,59 +82,65 @@
         </div>
     </section>
 
-    <section class="panel detail-panel preferences-list-panel">
-        <div class="panel-title">@T("已儲存偏好", "Saved preferences")</div>
+    <section class="panel detail-panel preferences-list-panel @(_preferences.Count == 0 ? "preferences-list-empty" : null)">
+        <div>
+            <div class="panel-title">@T("已儲存偏好", "Saved preferences")</div>
+            <div role="status" class="@(EmptyPreferenceMessage is null ? null : "empty-inline")">@EmptyPreferenceMessage</div>
+        </div>
         <div class="badge-strip preference-filter-strip" role="group" aria-label="@T("偏好類別篩選", "Filter preferences by category")">
             @foreach (var kind in Enum.GetValues<UserPreferenceKind>())
             {
                 <button class="ghost-button preference-filter-button @(_filterKind == kind ? "is-active" : string.Empty)"
                         aria-pressed="@(_filterKind == kind ? "true" : "false")"
-                        disabled="@_loading" @onclick="@(() => Filter(kind))">@DashboardText.Label(kind) (@DashboardFormatting.Integer(CountByKind(kind)))</button>
+                        disabled="@(_loading || !HasPreferenceCounts)" @onclick="@(() => Filter(kind))">@DashboardText.Label(kind) (@PreferenceCount(CountByKind(kind)))</button>
             }
             <button class="ghost-button preference-filter-button @(!_filterKind.HasValue ? "is-active" : string.Empty)"
                     aria-pressed="@(!_filterKind.HasValue ? "true" : "false")"
-                    disabled="@_loading" @onclick="@(() => Filter(null))">@T("全部", "All") (@DashboardFormatting.Integer(_allPreferences.Count))</button>
+                    disabled="@(_loading || !HasPreferenceCounts)" @onclick="@(() => Filter(null))">@T("全部", "All") (@PreferenceCount(_allPreferences.Count))</button>
         </div>
 
-        <nav class="preferences-pagination" aria-label="@T("偏好分頁", "Preference pagination")">
-            <span role="status">@T($"已載入 {_preferences.Count} 筆相符偏好 · 第 {_pageIndex + 1} / {PageCount} 頁", $"{_preferences.Count} loaded matches · Page {_pageIndex + 1} of {PageCount}")</span>
-            <div>
-                <button type="button" class="ghost-button" aria-label="@T("上一頁偏好", "Previous preference page")" disabled="@(_loading || _pageIndex == 0)" @onclick="() => ChangePage(-1)">@T("上一頁", "Previous")</button>
-                <button type="button" class="ghost-button" aria-label="@T("下一頁偏好", "Next preference page")" disabled="@(_loading || _pageIndex + 1 >= PageCount)" @onclick="() => ChangePage(1)">@T("下一頁", "Next")</button>
-                @if (PageCount > 2)
-                {
-                    <button type="button" class="ghost-button" disabled="@(_loading || _pageIndex + 1 == PageCount)"
-                            @onclick="() => ChangePage(PageCount - 1 - _pageIndex)">@T("最後一頁", "Last page")</button>
-                }
-            </div>
-        </nav>
-        <div class="stack-scroll-shell preferences-list-scroll-shell" data-scroll-viewport="true">
-            <div class="stack-list">
-                @foreach (var item in PagedPreferences)
-                {
-                    var selected = item.Id == _selectedPreferenceId;
-                    var editLabel = T("編輯", "Edit");
-                    var archiveLabel = item.Status == MemoryStatus.Active ? T("封存", "Archive") : T("還原", "Restore");
-                    <article @key="item.Id" class="stack-item stack-item-selectable @(selected ? "stack-item-selected" : string.Empty)"
-                             @onclick="@(() => SelectPreference(item))">
-                        <div class="stack-item-split">
-                            <div class="stack-item-content">
-                                <div class="stack-item-title">@DashboardText.Label(item.Kind) / @item.Title</div>
-                                <div class="stack-item-copy">@item.Content</div>
-                                <div class="stack-item-meta">@string.Join(", ", item.Tags)</div>
+        @if (_preferences.Count > 0)
+        {
+            <nav class="preferences-pagination" aria-label="@T("偏好分頁", "Preference pagination")">
+                <span role="status">@T($"已載入 {_preferences.Count} 筆相符偏好 · 第 {_pageIndex + 1} / {PageCount} 頁", $"{_preferences.Count} loaded matches · Page {_pageIndex + 1} of {PageCount}")</span>
+                <div>
+                    <button type="button" class="ghost-button" aria-label="@T("上一頁偏好", "Previous preference page")" disabled="@(_loading || _pageIndex == 0)" @onclick="() => ChangePage(-1)">@T("上一頁", "Previous")</button>
+                    <button type="button" class="ghost-button" aria-label="@T("下一頁偏好", "Next preference page")" disabled="@(_loading || _pageIndex + 1 >= PageCount)" @onclick="() => ChangePage(1)">@T("下一頁", "Next")</button>
+                    @if (PageCount > 2)
+                    {
+                        <button type="button" class="ghost-button" disabled="@(_loading || _pageIndex + 1 == PageCount)"
+                                @onclick="() => ChangePage(PageCount - 1 - _pageIndex)">@T("最後一頁", "Last page")</button>
+                    }
+                </div>
+            </nav>
+            <div class="stack-scroll-shell preferences-list-scroll-shell" data-scroll-viewport="true">
+                <div class="stack-list">
+                    @foreach (var item in PagedPreferences)
+                    {
+                        var selected = item.Id == _selectedPreferenceId;
+                        var editLabel = T("編輯", "Edit");
+                        var archiveLabel = item.Status == MemoryStatus.Active ? T("封存", "Archive") : T("還原", "Restore");
+                        <article @key="item.Id" class="stack-item stack-item-selectable @(selected ? "stack-item-selected" : string.Empty)"
+                                 @onclick="@(() => SelectPreference(item))">
+                            <div class="stack-item-split">
+                                <div class="stack-item-content">
+                                    <div class="stack-item-title">@DashboardText.Label(item.Kind) / @item.Title</div>
+                                    <div class="stack-item-copy">@item.Content</div>
+                                    <div class="stack-item-meta">@string.Join(", ", item.Tags)</div>
+                                </div>
+                                <div class="stack-item-actions stack-item-actions-inline">
+                                    <button class="ghost-button" disabled="@EditorDisabled" aria-label="@($"{editLabel} {item.Key}")"
+                                            aria-current="@(selected ? "true" : null)"
+                                            @onclick="@(() => SelectPreference(item))" @onclick:stopPropagation="true">@editLabel</button>
+                                    <button class="ghost-button" disabled="@MutationDisabled" aria-label="@($"{archiveLabel} {item.Key}")"
+                                            @onclick="@(() => ToggleArchiveAsync(item))" @onclick:stopPropagation="true">@archiveLabel</button>
+                                </div>
                             </div>
-                            <div class="stack-item-actions stack-item-actions-inline">
-                                <button class="ghost-button" disabled="@EditorDisabled" aria-label="@($"{editLabel} {item.Key}")"
-                                        aria-current="@(selected ? "true" : null)"
-                                        @onclick="@(() => SelectPreference(item))" @onclick:stopPropagation="true">@editLabel</button>
-                                <button class="ghost-button" disabled="@MutationDisabled" aria-label="@($"{archiveLabel} {item.Key}")"
-                                        @onclick="@(() => ToggleArchiveAsync(item))" @onclick:stopPropagation="true">@archiveLabel</button>
-                            </div>
-                        </div>
-                    </article>
-                }
+                        </article>
+                    }
+                </div>
             </div>
-        </div>
+        }
     </section>
     </div>
 
@@ -175,6 +181,14 @@
     private long? _focusEditorVersion;
     private bool EditorDisabled => _loading || !_lastUpdatedAt.HasValue || _account is null;
     private bool MutationDisabled => EditorDisabled || _requiresReadback;
+    private bool HasCurrentPreferenceSnapshot => _lastUpdatedAt.HasValue && !_loading && _loadError is null;
+    private bool HasPreferenceCounts => _allPreferences.Count > 0 || HasCurrentPreferenceSnapshot;
+    private string PreferenceCount(int count) => HasPreferenceCounts ? DashboardFormatting.Integer(count) : "—";
+    private string? EmptyPreferenceMessage => !HasCurrentPreferenceSnapshot || _preferences.Count > 0
+        ? null
+        : _allPreferences.Count == 0
+            ? T("尚未儲存偏好。", "No saved preferences yet.")
+            : T("此類別沒有符合的偏好。", "No preferences match this category.");
 
     protected override async Task OnInitializedAsync()
     {

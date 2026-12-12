@@ -13,6 +13,96 @@ public sealed partial class DashboardBrowserUiTests
 
     [Theory]
     [MemberData(nameof(PreferenceRecoveryViewports))]
+    public async Task Preferences_500_catalog_separates_unavailable_empty_and_filtered_lists(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("preferences-catalog", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/preferences?domainLoad=preferences&preferenceCatalogRecovery=true", english, member: !english);
+        var list = page.Locator(".preferences-list-panel");
+        var filters = list.GetByRole(AriaRole.Group, new() { Name = english ? "Filter preferences by category" : "偏好類別篩選", Exact = true });
+        var all = filters.GetByRole(AriaRole.Button, new() { NameRegex = new System.Text.RegularExpressions.Regex(english ? "^All " : "^全部 ") });
+        var category = filters.GetByRole(AriaRole.Button, new() { Name = english ? "Engineering principle (0)" : "工程原則 (0)", Exact = true });
+        var pager = list.GetByRole(AriaRole.Navigation, new() { Name = english ? "Preference pagination" : "偏好分頁", Exact = true });
+        var empty = list.GetByRole(AriaRole.Status).Filter(new() { HasText = english ? "No saved preferences yet" : "尚未儲存偏好" });
+        var filteredEmpty = list.GetByRole(AriaRole.Status).Filter(new() { HasText = english ? "No preferences match this category" : "此類別沒有符合的偏好" });
+        var rows = list.Locator(".preferences-list-scroll-shell article");
+        var alert = page.GetByRole(AriaRole.Alert);
+        var refresh = page.GetByRole(AriaRole.Button, new() { Name = english ? "Refresh preferences" : "重新整理偏好", Exact = true });
+        var save = page.GetByRole(AriaRole.Button, new() { Name = english ? "Save preference" : "儲存偏好", Exact = true });
+        var key = page.GetByLabel(english ? "Key" : "鍵值 (Key)", new() { Exact = true });
+
+        await Expect(alert).ToContainTextAsync(english ? "Could not load preferences" : "無法載入偏好清單");
+        try
+        {
+            await Expect(pager).ToHaveCountAsync(0, new() { Timeout = 2_500 });
+        }
+        catch
+        {
+            await CaptureAsync("baseline-false-zero");
+            throw;
+        }
+        await Expect(all).ToHaveTextAsync(english ? "All (—)" : "全部 (—)");
+        await Expect(all).ToBeDisabledAsync();
+        await Expect(empty).ToHaveCountAsync(0);
+        await Expect(save).ToBeDisabledAsync();
+        await refresh.PressAsync("Enter");
+        await Expect(alert).ToHaveCountAsync(0);
+        await Expect(empty).ToBeVisibleAsync();
+        await Expect(all).ToHaveTextAsync(english ? "All (0)" : "全部 (0)");
+        await Expect(pager).ToHaveCountAsync(0);
+        await Expect(save).ToBeEnabledAsync();
+        await CaptureAsync("confirmed-empty");
+        const string draftKey = "draft-preference-catalog";
+        await key.FillAsync(draftKey);
+
+        await refresh.PressAsync("Enter");
+        await Expect(alert).ToBeVisibleAsync();
+        await Expect(empty).ToHaveCountAsync(0);
+        await Expect(all).ToHaveTextAsync(english ? "All (—)" : "全部 (—)");
+        await Expect(key).ToHaveValueAsync(draftKey);
+        await refresh.PressAsync("Enter");
+        await Expect(all).ToHaveTextAsync(english ? "All (500)" : "全部 (500)");
+        await category.PressAsync("Enter");
+        await Expect(filteredEmpty).ToBeVisibleAsync();
+        await Expect(pager).ToHaveCountAsync(0);
+        await Expect(list.Locator(".preferences-list-scroll-shell")).ToHaveCountAsync(0);
+        await Expect(key).ToHaveValueAsync(draftKey);
+        var gap = await list.EvaluateAsync<double>("""
+            panel => panel.querySelector('.preference-filter-strip').getBoundingClientRect().top
+                - panel.querySelector('[role=status].empty-inline').getBoundingClientRect().bottom
+            """);
+        gap.Should().BeGreaterThanOrEqualTo(8);
+        await CaptureAsync("category-empty");
+        await all.PressAsync("Enter");
+        await pager.GetByRole(AriaRole.Button, new() { Name = english ? "Last page" : "最後一頁", Exact = true }).PressAsync("Enter");
+        await rows.Last.GetByRole(AriaRole.Button, new() { Name = english ? "Edit preference-load-500" : "編輯 preference-load-500", Exact = true }).PressAsync("Enter");
+        await Expect(key).ToHaveValueAsync("preference-load-500");
+
+        await refresh.PressAsync("Enter");
+        await Expect(alert).ToContainTextAsync(english ? "Preferences are unavailable" : "無法存取偏好清單");
+        await Expect(all).ToHaveTextAsync(english ? "All (—)" : "全部 (—)");
+        await Expect(pager).ToHaveCountAsync(0);
+        await Expect(rows).ToHaveCountAsync(0);
+        await Expect(key).ToHaveValueAsync(string.Empty);
+        await Expect(save).ToBeDisabledAsync();
+        await CaptureAsync("access-denied");
+        await refresh.PressAsync("Enter");
+        await Expect(all).ToHaveTextAsync(english ? "All (500)" : "全部 (500)");
+        await Expect(key).ToHaveValueAsync("preference-load-001");
+        var widths = await page.Locator("html, main").EvaluateAllAsync<int[]>("elements => elements.map(node => node.scrollWidth - node.clientWidth)");
+        widths.Should().OnlyContain(value => value >= 0 && value <= 1);
+
+        async Task CaptureAsync(string scene)
+        {
+            Directory.CreateDirectory(_fixture.ArtifactDirectory);
+            await list.Locator(".panel-title").ScrollIntoViewIfNeededAsync();
+            var filename = $"preferences-catalog-{width}-{(english ? "en" : "zh-Hant")}-{scene}.png";
+            await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, filename) });
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(PreferenceRecoveryViewports))]
     public async Task Preferences_500_keep_draft_and_confirm_mutations_during_read_failures(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("preference-recovery", width, height));
