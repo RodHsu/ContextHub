@@ -502,7 +502,7 @@
         {
             if (!token.IsCancellationRequested && generation == _registryReadGeneration &&
                 await ConfirmRegistryAccountAsync(registry, accountVersion) && generation == _registryReadGeneration)
-                _notice = T("匯入結果已確認。請重新整理 Skills 清單。", "Import verified. Refresh the skill list.");
+                _notice = T("匯入結果已確認。請重新整理技能清單。", "Import verified. Refresh the skill list.");
         }
         finally
         {
@@ -552,7 +552,7 @@
         CancelPageLoad();
         SetRegistryAccount(null);
         _loading = false;
-        _notice = T("登入帳號已變更，請重新整理 Skills 登錄簿。", "The signed-in account changed. Refresh the skill registry.");
+        _notice = T("登入帳號已變更，請重新整理技能登錄簿。", "The signed-in account changed. Refresh the skill registry.");
     }
 
     private void SetRegistryAccount(DashboardProjectAccount? account)

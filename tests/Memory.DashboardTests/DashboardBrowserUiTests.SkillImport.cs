@@ -15,9 +15,10 @@ public sealed partial class DashboardBrowserUiTests
         var page = await context.NewPageAsync();
         await LoginAndOpenAsync(page, "/skills?skillImportFixture=true");
         var panel = page.Locator("#skill-import-panel");
+        await Expect(panel.GetByRole(AriaRole.Group, new() { Name = "技能匯入資料", Exact = true })).ToBeVisibleAsync();
         await FillSkillImportFixtureAsync(panel);
         var preview = panel.GetByRole(AriaRole.Button, new() { Name = "預覽", Exact = true });
-        var confirm = panel.GetByRole(AriaRole.Button, new() { Name = "建立 Draft", Exact = true });
+        var confirm = panel.GetByRole(AriaRole.Button, new() { Name = "建立草稿", Exact = true });
         var details = panel.Locator("#skill-import-preview");
 
         await panel.Locator("textarea[name=SkillMarkdown]").EvaluateAsync("element => element.scrollIntoView({ block: 'center' })");
@@ -72,7 +73,7 @@ public sealed partial class DashboardBrowserUiTests
         await FillSkillImportFixtureAsync(import);
         await import.GetByRole(AriaRole.Button, new() { Name = "預覽", Exact = true }).PressAsync("Enter");
         await Expect(import.GetByRole(AriaRole.Status)).ToContainTextAsync("預覽已完成");
-        await import.GetByRole(AriaRole.Button, new() { Name = "建立 Draft", Exact = true }).ClickAsync();
+        await import.GetByRole(AriaRole.Button, new() { Name = "建立草稿", Exact = true }).ClickAsync();
         await Expect(import.GetByRole(AriaRole.Status)).ToContainTextAsync("尚未確認匯入結果");
         await import.GetByRole(AriaRole.Button, new() { Name = "重試同一筆匯入", Exact = true }).ClickAsync();
         await Expect(import.GetByRole(AriaRole.Status)).ToContainTextAsync("相同內容已存在於版本 1.0.0");

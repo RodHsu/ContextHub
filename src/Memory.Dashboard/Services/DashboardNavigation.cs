@@ -11,6 +11,8 @@ public sealed record DomainSurfaceLink(string Label, string Href, string Purpose
 
 public static class DashboardNavigation
 {
+    internal static string SecretsLabel => T("密鑰與 MFA", "Secrets and MFA");
+
     public static IReadOnlyList<DashboardNavigationGroup> Groups =>
     [
         new(T("總覽", "Overview"), [new("O", T("總覽", "Overview"), "/", T("健康、風險與待決事項", "Health, risks, and decisions"), NavLinkMatch.All)]),
@@ -33,7 +35,7 @@ public static class DashboardNavigation
             new("C", T("連線狀態", "Connectivity"), "/connectivity", T("Agent 連線與延遲觀測", "Agent connectivity telemetry"), ShowInPrimaryNavigation: false)
         ]),
         new(T("治理與安全", "Governance and security"), [
-            new("Z", T("Secrets 與 MFA", "Secrets and MFA"), "/secrets", T("憑證清冊、驗證強度與稽核", "Credentials, assurance, and audit")) { SearchTerms = "Credential inventory、assurance 與稽核" },
+            new("Z", SecretsLabel, "/secrets", T("憑證清冊、驗證強度與稽核", "Credentials, assurance, and audit")) { SearchTerms = "Secrets、Credential inventory、assurance 與稽核" },
             new("I", T("治理建議", "Governance recommendations"), "/inbox", T("檢視與處理系統產生的建議", "Review system recommendations")),
             new("V", T("治理檢查", "Governance checks"), "/governance", T("政策、例外與收據", "Policies, exceptions, and receipts"), ShowInPrimaryNavigation: false) { SearchTerms = "政策、例外與 receipts" },
             new("Q", T("ChatGPT 寫入審核", "ChatGPT write review"), "/chatgpt-proposals", T("審查提案並核對結果", "Review proposals and verify results")) { SearchTerms = "提案 review 與 read-back" },

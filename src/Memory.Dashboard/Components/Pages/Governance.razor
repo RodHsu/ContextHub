@@ -201,7 +201,7 @@
         new(T("治理檢查", "Governance checks"), "/governance", T("治理項目、涵蓋範圍與回執", "Findings, coverage, and receipts")),
         new(T("寫入審核", "Write review"), "/chatgpt-proposals", T("審核提案與確認寫入結果", "Proposal review and verification")),
         new(T("安全管理", "Security administration"), "/security", T("角色、授權與稽核", "Roles, grants, and audit")),
-        new(T("Secrets 與 MFA", "Secrets and MFA"), "/secrets", T("憑證安全與稽核紀錄", "Credential assurance and audit evidence"))
+        new(DashboardNavigation.SecretsLabel, "/secrets", T("憑證安全與稽核紀錄", "Credential assurance and audit evidence"))
     ];
     private const int PageSize = 100;
     private int _offset;

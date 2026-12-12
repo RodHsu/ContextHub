@@ -8,12 +8,12 @@
     <div class="panel-heading-row">
         <div>
             <h2 class="panel-title" id="skill-import-title">@T("可攜式技能匯入", "Portable import")</h2>
-            <div class="panel-heading-meta">@T("先預覽 SKILL.md 並核對內容，再建立 Draft。發布須另外確認。", "Preview and verify SKILL.md before creating a draft. Publishing requires separate confirmation.")</div>
+            <div class="panel-heading-meta">@T("先預覽 SKILL.md 並核對內容，再建立草稿。發布須另外確認。", "Preview and verify SKILL.md before creating a draft. Publishing requires separate confirmation.")</div>
         </div>
     </div>
     <form method="post" aria-labelledby="skill-import-title" @onsubmit="PreviewAsync" @onsubmit:preventDefault="true">
         <fieldset class="form-grid skill-import-fields" disabled="@(_pending is not null)">
-            <legend class="skill-import-legend">@T("Skills 匯入資料", "Skill import details")</legend>
+            <legend class="skill-import-legend">@T("技能匯入資料", "Skill import details")</legend>
             <div><label for="skill-import-stable-key">@T("固定識別鍵", "Stable key")</label><input id="skill-import-stable-key" name="StableKey" required @bind:get="_input.StableKey" @bind:set="value => Edit(_input with { StableKey = value ?? string.Empty })" @bind:event="oninput" /></div>
             <div><label for="skill-import-name">@T("名稱", "Name")</label><input id="skill-import-name" name="Name" required @bind:get="_input.Name" @bind:set="value => Edit(_input with { Name = value ?? string.Empty })" @bind:event="oninput" /></div>
             <div><label for="skill-import-version">@T("版本", "Version")</label><input id="skill-import-version" name="Version" required @bind:get="_input.Version" @bind:set="value => Edit(_input with { Version = value ?? string.Empty })" @bind:event="oninput" /></div>
@@ -32,7 +32,7 @@
             else
             {
                 var confirmation = _prepared;
-                <button type="button" class="primary-button" disabled="@(!CanConfirm)" @onclick="() => ConfirmAsync(confirmation, null)">@T("建立 Draft", "Create draft")</button>
+                <button type="button" class="primary-button" disabled="@(!CanConfirm)" @onclick="() => ConfirmAsync(confirmation, null)">@T("建立草稿", "Create draft")</button>
             }
             @if (_showDismiss)
             {
@@ -150,7 +150,7 @@
 
             _prepared = new(account, snapshot, preview, expectedHash);
             _status = preview.CanImport
-                ? T("預覽已完成。確認後可建立 Draft。", "Preview complete. Confirm to create a draft.")
+                ? T("預覽已完成。確認後可建立草稿。", "Preview complete. Confirm to create a draft.")
                 : T("預覽檢查未通過。請修正資料後再次預覽。", "The preview did not pass validation. Correct the input and preview again.");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -160,7 +160,7 @@
         }
         catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
-            if (IsCurrent(active)) _status = T("目前帳號無法匯入 Skills。", "Your account cannot import skills.");
+            if (IsCurrent(active)) _status = T("目前帳號無法匯入技能。", "Your account cannot import skills.");
         }
         catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Conflict)
         {
@@ -204,9 +204,10 @@
             _prepared = null;
             _uncertain = false;
             _showDismiss = true;
+            var statusLabel = DashboardText.Label(result.Version.Status);
             _status = result.Created
-                ? T($"已建立 Draft 版本 {result.Version.Version}。", $"Created draft version {result.Version.Version}.")
-                : T($"相同內容已存在於版本 {result.Version.Version}（{result.Version.Status}）。", $"The same content already exists in version {result.Version.Version} ({result.Version.Status}).");
+                ? T($"已建立草稿版本 {result.Version.Version}。", $"Created draft version {result.Version.Version}.")
+                : T($"相同內容已存在於版本 {result.Version.Version}（{statusLabel}）。", $"The same content already exists in version {result.Version.Version} ({statusLabel}).");
             await OnImported.InvokeAsync((prepared.Account, result));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -216,7 +217,7 @@
         }
         catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
-            if (IsCurrent(active) && _pending is not null) Reject(T("目前帳號無法匯入 Skills。", "Your account cannot import skills."));
+            if (IsCurrent(active) && _pending is not null) Reject(T("目前帳號無法匯入技能。", "Your account cannot import skills."));
         }
         catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Conflict)
         {

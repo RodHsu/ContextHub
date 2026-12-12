@@ -498,7 +498,7 @@
         new(T("治理建議", "Governance suggestions"), "/inbox", T("系統產生的同步、索引與治理建議", "System-generated sync, indexing, and governance suggestions")),
         new(T("治理檢查", "Governance review"), "/governance", T("Findings、coverage 與 receipts", "Findings, coverage, and receipts")),
         new(T("安全管理", "Security administration"), "/security", T("角色、grants 與 audit", "Roles, grants, and audit")),
-        new(T("Secrets 與 MFA", "Secrets and MFA"), "/secrets", T("Credential assurance 與 security evidence", "Credential assurance and security evidence"))
+        new(DashboardNavigation.SecretsLabel, "/secrets", T("憑證驗證強度與安全證據", "Credential assurance and security evidence"))
     ];
     [CascadingParameter]
     private Task<AuthenticationState>? AuthenticationStateTask { get; set; }

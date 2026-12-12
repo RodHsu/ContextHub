@@ -195,7 +195,7 @@
         new(T("專案待辦", "Work items"), "/project-work-items", T("執行狀態、成熟度與檢核清單", "Work status, maturity, and checklists")),
         new(T("跨專案討論", "Cross-project discussions"), "/discussions", T("供參與專案協作", "Collaboration for participating projects")),
         new(T("受管檔案", "Managed files"), "/files", T("專案範圍內的檔案與授權", "Project-scoped files and permissions")),
-        new(T("Secrets 與 MFA", "Secrets and MFA"), "/secrets", T("專案範圍內的憑證授權", "Project-scoped credential permissions"))
+        new(DashboardNavigation.SecretsLabel, "/secrets", T("專案範圍內的憑證授權", "Project-scoped credential permissions"))
     ];
     private static IReadOnlyList<DomainSurfaceLink> MemberProjectLinks =>
         ProjectLinks.Where(link => link.Href is not ("/project-tree" or "/secrets")).ToArray();
