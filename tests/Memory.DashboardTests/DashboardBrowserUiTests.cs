@@ -1743,16 +1743,18 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         await AssertOperationsDeskLayoutAsync(page, viewport.Width);
     }
 
-    [Fact]
-    public async Task Overview_Snapshot_Warning_Popover_Should_Not_Be_Clipped_By_Refresh_Status()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Overview_Snapshot_Warning_Popover_Should_Not_Be_Clipped_By_Refresh_Status(bool english)
     {
         await _fixture.EnsureDashboardRunningAsync();
         var viewport = new DashboardViewport("app-browser-999", 999, 1270);
         await using var context = await _fixture.CreateContextAsync(viewport);
         var page = await context.NewPageAsync();
 
-        await LoginAndOpenAsync(page, "/?uiProfile=empty");
-        var trigger = page.GetByLabel("顯示資料延遲說明");
+        await OpenInventoryLoadAsync(page, "/?uiProfile=empty", english);
+        var trigger = page.GetByLabel(english ? "Show data delay information" : "顯示資料延遲說明");
         await trigger.WaitForAsync(new LocatorWaitForOptions
         {
             State = WaitForSelectorState.Visible,
@@ -1798,7 +1800,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         root.GetProperty("panelOpacity").GetDouble().Should().BeGreaterThan(0.9, $"warning popover should be opaque while hovered: {layoutJson}");
         root.GetProperty("panelBottom").GetInt32().Should().BeGreaterThan(root.GetProperty("shellBottom").GetInt32(), $"test must cover overflow outside the refresh status shell: {layoutJson}");
         root.GetProperty("hitPopoverPanel").GetBoolean().Should().BeTrue($"warning popover must receive hit tests outside the refresh status shell: {layoutJson}");
-        root.GetProperty("panelText").GetString().Should().Contain("Snapshot is stale", $"warning popover should expose the stale details: {layoutJson}");
+        root.GetProperty("panelText").GetString().Should().Contain(english ? "Overview data is delayed" : "總覽資料有延遲", $"warning popover should expose the stale details: {layoutJson}");
     }
 
     [Fact]

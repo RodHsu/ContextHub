@@ -134,7 +134,7 @@ internal sealed class BrowserTestInstanceSettingsService(
                 DefaultUseSummaryLayer: dense,
                 SharedSummaryAutoRefreshEnabled: true,
                 SnapshotPolling: new DashboardSnapshotPollingSettingsResult(
-                    StatusCoreSeconds: 5,
+                    StatusCoreSeconds: IsFixtureEnabled("overviewRecovery") ? 300 : 5,
                     EmbeddingRuntimeSeconds: IsFixtureEnabled("runtimeRecovery") ? 300 : 5,
                     DependenciesHealthSeconds: 5,
                     DockerHostSeconds: 5,

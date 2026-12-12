@@ -1786,7 +1786,7 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
             now);
     }
 
-    public Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken)
+    public Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var now = DateTimeOffset.UtcNow;
         var traffic = BuildTrafficSamples();

@@ -23,6 +23,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private int _memoryInventoryPageFailureReads;
     private int _performanceFailureFixtureReads;
     private int _performanceScopeFixtureReads;
+    private int _overviewRecoveryReads;
     private int _runtimeRecoveryReads;
     private int _monitoringRecoveryReads;
     private int _operationsRecoveryReads;
@@ -434,11 +435,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             string.Empty));
     }
 
-    public Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken)
+    public Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var now = DateTimeOffset.UtcNow;
         var trafficSamples = BuildTrafficSamples();
-        return Task.FromResult(new DashboardOverviewResult(
+        var overview = new DashboardOverviewResult(
             Profile == DashboardBrowserTestProfile.Dense ? "context-hub-dense-browser-suite" : "test",
             "2026.04.12-browser-test",
             BuildTimestampUtc,
@@ -460,7 +461,19 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             BuildDependencyResources(),
             BuildResourceSamples(trafficSamples),
             BuildEvaluationSummary(),
-            BuildContextSavings(now)));
+            BuildContextSavings(now));
+        if (!IsFixtureEnabled("overviewRecovery")) return Task.FromResult(overview);
+
+        var read = Interlocked.Increment(ref _overviewRecoveryReads);
+        var status = read switch
+        {
+            2 => HttpStatusCode.ServiceUnavailable,
+            4 => HttpStatusCode.Forbidden,
+            _ => HttpStatusCode.OK
+        };
+        return status == HttpStatusCode.OK
+            ? Task.FromResult(overview with { BuildVersion = $"OVERVIEW-VERSION-{read}" })
+            : Task.FromException<DashboardOverviewResult>(new HttpRequestException("SYNTHETIC-OVERVIEW-DIAGNOSTIC", null, status));
     }
 
     public Task<DashboardRuntimeResult> GetRuntimeAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)

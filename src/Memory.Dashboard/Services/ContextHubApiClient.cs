@@ -13,7 +13,7 @@ namespace Memory.Dashboard.Services;
 public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
 {
     Task<SystemStatusResult> GetStatusAsync(CancellationToken cancellationToken);
-    Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken);
+    Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null);
     Task<ConversationAdjudicationReviewPage> GetConversationAdjudicationPageAsync(string projectId, int offset,
         string? expectedInventoryToken, DashboardExportAccount account, CancellationToken cancellationToken)
         => Task.FromException<ConversationAdjudicationReviewPage>(new NotSupportedException());
@@ -491,8 +491,8 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public Task<SystemStatusResult> GetStatusAsync(CancellationToken cancellationToken)
         => GetRequiredAsync<SystemStatusResult>("/api/status", cancellationToken);
 
-    public Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken)
-        => GetRequiredAsync<DashboardOverviewResult>("/api/dashboard/overview", cancellationToken);
+    public Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
+        => GetRequiredAsync<DashboardOverviewResult>("/api/dashboard/overview", cancellationToken, FailureStatus.Direct, account);
 
     public Task<DashboardRuntimeResult> GetRuntimeAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => GetRequiredAsync<DashboardRuntimeResult>("/api/dashboard/runtime", cancellationToken, FailureStatus.Direct, account);
