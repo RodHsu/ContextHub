@@ -788,6 +788,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public async Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, CancellationToken cancellationToken)
     {
+        if (IsPinnedFileRecovery(projectId, fileId)) return PinnedFileRecoveryVersions[0];
         if (FileNameSearchFixtureMode() is not null)
             return GetFileNameFixtureFiles(projectId).SingleOrDefault(file => file.FileId == fileId);
         return UseQuarantineReviewFixture() || UseFileDownloadFixture() || UseFileDeleteFixture()
@@ -845,6 +846,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public async Task<ManagedFileMetadataPage?> GetManagedFileVersionsAsync(string projectId, Guid fileId, int limit, int offset,
         CancellationToken cancellationToken)
     {
+        if (IsPinnedFileRecovery(projectId, fileId)) return FileNameFixturePage(PinnedFileRecoveryVersions, limit, offset);
         if ((!UseFileDownloadFixture() && !UseFileDeleteFixture()) || fileId != DownloadFixtureFileId) return null;
 
         var file = await GetManagedFileMetadataAsync(projectId, fileId, cancellationToken);
@@ -857,6 +859,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public async Task<ManagedFileInventoryResult?> GetManagedFileVersionAsync(string projectId, Guid fileId, Guid versionId,
         CancellationToken cancellationToken)
     {
+        if (IsPinnedFileRecovery(projectId, fileId))
+        {
+            if (versionId == PinnedFileRecoveryVersionId && Interlocked.Increment(ref _pinnedFileDetailReads) == 1)
+                throw new HttpRequestException("SYNTHETIC-PINNED-FILE-DIAGNOSTIC", null, HttpStatusCode.ServiceUnavailable);
+
+            return PinnedFileRecoveryVersions.SingleOrDefault(version => version.FileVersionId == versionId);
+        }
         if ((!UseFileDownloadFixture() && !UseFileDeleteFixture()) || fileId != DownloadFixtureFileId) return null;
 
         var file = await GetManagedFileMetadataAsync(projectId, fileId, cancellationToken);

@@ -1584,7 +1584,7 @@ public sealed class FileMetadataReadTests
         });
         var html = WebUtility.HtmlDecode(await RenderAsync(api, new TestFileAuthenticationState { Role = role }));
         html.Should().Contain("本頁可見檔案").And.Contain("本頁搜尋符合 1 筆");
-        html.Should().Contain("版本 metadata（唯讀）").And.Contain(file.FileVersionId.ToString());
+        html.Should().Contain("版本中繼資料（唯讀）").And.Contain(file.FileVersionId.ToString());
         html.Should().Contain("aria-label=\"版本歷史分頁\"");
         html.Should().Contain("id=\"managed-file-upload\"");
         if (role == TenantUserRole.Member)
@@ -1672,6 +1672,41 @@ public sealed class FileMetadataReadTests
         {
             await renderer.DisposeRendererAsync();
         }
+    }
+
+    [Fact]
+    public async Task File_detail_retry_scope_changes_when_a_new_query_reuses_the_same_inventory_item()
+    {
+        var file = File();
+        var authentication = new TestFileAuthenticationState();
+        var status = HttpStatusCode.ServiceUnavailable;
+        var api = Api((method, _) => method switch
+        {
+            nameof(IContextHubApiClient.SearchFileMetadataPageAsync) =>
+                Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false)),
+            nameof(IContextHubApiClient.GetManagedFileMetadataAsync) =>
+                Task.FromException<ManagedFileInventoryResult?>(new HttpRequestException("private synthetic diagnostic", null, status)),
+            _ => null
+        });
+        using var state = new FileMetadataReadState(api, authentication);
+
+        await state.SearchAsync(file.ProjectId, "first query", authentication);
+        var oldGeneration = state.SelectionGeneration;
+        state.Selected.Should().BeSameAs(file);
+        state.SelectionRetryable.Should().BeTrue();
+        state.SelectionError.Should().Contain("503").And.NotContain("private synthetic diagnostic");
+
+        await state.SearchAsync(file.ProjectId, "second query", authentication);
+        state.Selected.Should().BeSameAs(file);
+        state.SelectionGeneration.Should().BeGreaterThan(oldGeneration);
+        state.SelectionRetryable.Should().BeTrue();
+
+        status = HttpStatusCode.Forbidden;
+        await state.SelectAsync(file);
+        state.PermissionDenied.Should().BeTrue();
+        state.SelectionRetryable.Should().BeFalse();
+        state.Selected.Should().BeNull();
+        state.Files.Should().BeEmpty();
     }
 
     [Fact]

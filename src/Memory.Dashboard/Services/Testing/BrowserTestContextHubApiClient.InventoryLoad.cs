@@ -68,6 +68,25 @@ internal sealed partial class BrowserTestContextHubApiClient
             FileVersionLifecycle.Ready, FileClassification.Normal, 1, false, DateTimeOffset.UnixEpoch, 0,
             null, 0, DateTimeOffset.UnixEpoch)).ToArray();
 
+    private int _pinnedFileDetailReads;
+    private static readonly Guid PinnedFileRecoveryId = InventoryLoadId("78720000", InventoryLoadCount);
+    private static readonly Guid PinnedFileRecoveryVersionId = InventoryLoadId("78731000", 1);
+
+    private bool IsPinnedFileRecovery(string projectId, Guid fileId) => fileId == PinnedFileRecoveryId &&
+        ProjectContext.Matches(projectId, DownloadFixtureProject) && FileNameSearchFixtureMode() == "load" &&
+        IsFixtureEnabled("pinnedFileRecovery");
+
+    private static IReadOnlyList<ManagedFileInventoryResult> PinnedFileRecoveryVersions { get; } =
+        Enumerable.Range(1, FileMetadataReadState.PageSize + 1).Reverse().Select(versionNumber =>
+        {
+            var latest = FileInventoryLoad[^1];
+            return latest with
+            {
+                FileVersionId = versionNumber == FileMetadataReadState.PageSize + 1 ? latest.FileVersionId : InventoryLoadId("78731000", versionNumber),
+                VersionNumber = versionNumber
+            };
+        }).ToArray();
+
     private static readonly string[] StorageLoadColumns = ["id", "title", "content"];
     private int _storageSwitchFailures;
     private bool IsStorageRecoveryFixture() => IsFixtureEnabled("inventoryLoad") && IsFixtureEnabled("storageRecovery");

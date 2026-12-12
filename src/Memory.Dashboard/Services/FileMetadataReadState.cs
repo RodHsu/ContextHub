@@ -50,6 +50,8 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
     public bool SelectionLoading { get; private set; }
     public string? Error { get; private set; }
     public string? SelectionError { get; private set; }
+    internal bool SelectionRetryable { get; private set; }
+    internal long SelectionGeneration { get; private set; }
     public bool DetailUnavailable { get; private set; }
     public bool PinnedVersion { get; private set; }
     public Guid? RequestedVersionId { get; private set; }
@@ -600,9 +602,14 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         {
             if (await SelectionIsCurrentAsync()) DenyInventory();
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            if (await SelectionIsCurrentAsync()) SelectionError = T("無法載入檔案詳情或權限；請重新選取以重試。", "Could not load file details or rights. Select the file again to retry.");
+            if (!await SelectionIsCurrentAsync()) return;
+            var failure = ContextHubApiClient.GetInventoryHttpFailure(exception) ?? exception;
+            SelectionRetryable = IsTransientDisclosureFailure(failure);
+            SelectionError = SelectionRetryable
+                ? DashboardUiErrorFormatter.BuildLoadError(T("檔案詳情", "File details"), failure, hasCachedData: false, includeExceptionMessage: false)
+                : T("無法載入檔案詳情或權限；請重新選取以重試。", "Could not load file details or rights. Select the file again to retry.");
         }
         finally { if (ReferenceEquals(request, _selectionRequest)) SelectionLoading = false; }
 
@@ -696,6 +703,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
 
     private void ClearSelection()
     {
+        SelectionGeneration++;
         _selectionIntent = null;
         ClearParents();
         ClearCanonicalTags();
@@ -711,6 +719,7 @@ public sealed class FileMetadataReadState(IContextHubApiClient api, Authenticati
         Rights = null;
         ReleaseRequirement = null;
         SelectionError = null;
+        SelectionRetryable = false;
         SelectionLoading = DetailUnavailable = PinnedVersion = false;
         VersionsOffset = 0;
         VersionsRetryOffset = null;
