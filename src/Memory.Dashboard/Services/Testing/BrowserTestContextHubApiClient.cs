@@ -1442,9 +1442,17 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             request.ForceOverwrite ? (Profile == DashboardBrowserTestProfile.Empty ? 0 : 2) : 0,
             BuildMemories().Take(Profile == DashboardBrowserTestProfile.Empty ? 0 : 2).Select(memory => memory.Id).ToArray()));
 
-    public Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
     {
         var items = IsDomainLoad("preferences") ? PreferenceDomainLoad : BuildPreferences();
+        if (IsPreferenceRecoveryFixture())
+        {
+            if (Interlocked.Exchange(ref _preferenceReadFailures, 0) == 1)
+                return Task.FromException<IReadOnlyList<UserPreferenceResult>>(PreferenceUnavailable());
+
+            if (_preferenceReadback is { } saved)
+                items = items.Select(item => item.Id == saved.Id ? saved : item).ToArray();
+        }
         if (kind.HasValue)
         {
             items = items.Where(item => item.Kind == kind.Value).ToArray();
@@ -1456,8 +1464,19 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<UserPreferenceResult>> ExportPreferencesAsync(int limit, DashboardExportAccount account, CancellationToken cancellationToken)
         => GetPreferencesAsync(null, includeArchived: true, limit, cancellationToken);
 
-    public Task<UserPreferenceResult> UpsertPreferenceAsync(UserPreferenceUpsertRequest request, CancellationToken cancellationToken)
+    public Task<UserPreferenceResult> UpsertPreferenceAsync(UserPreferenceUpsertRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
     {
+        if (IsPreferenceRecoveryFixture())
+        {
+            if (Interlocked.Increment(ref _preferenceSaveAttempts) == 1)
+                return Task.FromException<UserPreferenceResult>(PreferenceUnavailable());
+
+            var item = _preferenceReadback ?? PreferenceDomainLoad.Single(item => item.Key == request.Key);
+            _preferenceReadback = item with { Title = request.Title, Content = request.Content };
+            Interlocked.Exchange(ref _preferenceReadFailures, 1);
+            return Task.FromResult(_preferenceReadback);
+        }
+
         if (IsFixtureEnabled("settingsRecovery") && request.Key == "settings-import-fault-500")
             throw new HttpRequestException("偏好替身原始診斷 SETTINGS_IMPORT_FIXTURE_UNAVAILABLE", null, HttpStatusCode.ServiceUnavailable);
 
@@ -1490,8 +1509,21 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             DateTimeOffset.UtcNow));
     }
 
-    public Task<UserPreferenceResult> ArchivePreferenceAsync(Guid id, bool archived, CancellationToken cancellationToken)
-        => Task.FromResult(new UserPreferenceResult(
+    public Task<UserPreferenceResult> ArchivePreferenceAsync(Guid id, bool archived, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
+    {
+        if (IsPreferenceRecoveryFixture())
+        {
+            var item = _preferenceReadback is { } saved && saved.Id == id
+                ? saved
+                : PreferenceDomainLoad.Single(item => item.Id == id);
+            _preferenceReadback = item with { Status = archived ? MemoryStatus.Archived : MemoryStatus.Active };
+            Interlocked.Exchange(ref _preferenceReadFailures, 1);
+            if (archived && Interlocked.Increment(ref _preferenceArchiveAttempts) == 1)
+                return Task.FromException<UserPreferenceResult>(PreferenceUnavailable());
+            return Task.FromResult(_preferenceReadback);
+        }
+
+        return Task.FromResult(new UserPreferenceResult(
             id,
             "archived-preference",
             UserPreferenceKind.CommunicationStyle,
@@ -1504,6 +1536,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             archived ? MemoryStatus.Archived : MemoryStatus.Active,
             DateTimeOffset.UtcNow.AddDays(-2),
             DateTimeOffset.UtcNow));
+    }
 
     public Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<LogEntryResult>>(IsLogLoadFixture() ? SearchLogLoadFixture(request) : BuildLogs(DateTimeOffset.UtcNow));

@@ -257,9 +257,9 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<IReadOnlyList<UserPreferenceResult>> ExportPreferencesAsync(int limit, DashboardExportAccount account, CancellationToken cancellationToken);
     Task<MemoryImportPreviewResult> PreviewMemoryImportAsync(MemoryImportRequest request, CancellationToken cancellationToken);
     Task<MemoryImportApplyResult> ApplyMemoryImportAsync(MemoryImportRequest request, CancellationToken cancellationToken);
-    Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken);
-    Task<UserPreferenceResult> UpsertPreferenceAsync(UserPreferenceUpsertRequest request, CancellationToken cancellationToken);
-    Task<UserPreferenceResult> ArchivePreferenceAsync(Guid id, bool archived, CancellationToken cancellationToken);
+    Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false);
+    Task<UserPreferenceResult> UpsertPreferenceAsync(UserPreferenceUpsertRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false);
+    Task<UserPreferenceResult> ArchivePreferenceAsync(Guid id, bool archived, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false);
     Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken);
     Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken);
     Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, CancellationToken cancellationToken);
@@ -2254,7 +2254,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         return await ReadRequiredAsync<MemoryImportApplyResult>(response, cancellationToken);
     }
 
-    public Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
     {
         var query = new Dictionary<string, string?>
         {
@@ -2267,19 +2267,25 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             query["kind"] = kind.Value.ToString();
         }
 
-        return GetRequiredAsync<IReadOnlyList<UserPreferenceResult>>(QueryHelpers.AddQueryString("/api/user/preferences", query), cancellationToken);
+        return GetRequiredAsync<IReadOnlyList<UserPreferenceResult>>(
+            QueryHelpers.AddQueryString("/api/user/preferences", query), cancellationToken,
+            preserveFailureStatusCode ? FailureStatus.Direct : FailureStatus.None, account);
     }
 
-    public async Task<UserPreferenceResult> UpsertPreferenceAsync(UserPreferenceUpsertRequest request, CancellationToken cancellationToken)
+    public async Task<UserPreferenceResult> UpsertPreferenceAsync(UserPreferenceUpsertRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
     {
-        using var response = await httpClient.PostAsJsonAsync("/api/user/preferences", request, cancellationToken);
-        return await ReadRequiredAsync<UserPreferenceResult>(response, cancellationToken);
+        using var message = new HttpRequestMessage(HttpMethod.Post, "/api/user/preferences") { Content = JsonContent.Create(request) };
+        if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        return await ReadRequiredAsync<UserPreferenceResult>(response, cancellationToken, preserveFailureStatusCode ? FailureStatus.Direct : FailureStatus.None);
     }
 
-    public async Task<UserPreferenceResult> ArchivePreferenceAsync(Guid id, bool archived, CancellationToken cancellationToken)
+    public async Task<UserPreferenceResult> ArchivePreferenceAsync(Guid id, bool archived, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
     {
-        using var response = await httpClient.PatchAsJsonAsync($"/api/user/preferences/{id}", new { archived }, cancellationToken);
-        return await ReadRequiredAsync<UserPreferenceResult>(response, cancellationToken);
+        using var message = new HttpRequestMessage(HttpMethod.Patch, $"/api/user/preferences/{id}") { Content = JsonContent.Create(new { archived }) };
+        if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        return await ReadRequiredAsync<UserPreferenceResult>(response, cancellationToken, preserveFailureStatusCode ? FailureStatus.Direct : FailureStatus.None);
     }
 
     public Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken)

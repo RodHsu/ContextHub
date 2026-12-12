@@ -335,6 +335,17 @@ internal sealed partial class BrowserTestContextHubApiClient
             : item;
     }).ToArray();
 
+    private UserPreferenceResult? _preferenceReadback;
+    private int _preferenceSaveAttempts;
+    private int _preferenceArchiveAttempts;
+    private int _preferenceReadFailures;
+
+    private bool IsPreferenceRecoveryFixture() =>
+        IsDomainLoad("preferences") && IsFixtureEnabled("preferenceRecovery");
+
+    private static HttpRequestException PreferenceUnavailable() =>
+        new("Synthetic preference failure", null, System.Net.HttpStatusCode.ServiceUnavailable);
+
     private static IReadOnlyList<UserPreferenceResult> PreferenceDomainLoad { get; } = DomainRows(index => new UserPreferenceResult(
         InventoryLoadId("789d0000", index), $"preference-load-{index:000}",
         Enum.GetValues<UserPreferenceKind>()[(index - 1) % Enum.GetValues<UserPreferenceKind>().Length],
