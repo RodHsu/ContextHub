@@ -9,6 +9,7 @@ internal sealed partial class BrowserTestContextHubApiClient
 {
     private int _sourceRecoveryEnqueues;
     private int _sourceRecoveryReadFailures;
+    private int _sourceCatalogFixtureReads;
     private readonly TaskCompletionSource _sourceRecoverySelection = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _sourceSaveSelection = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private SourceConnectionResult? _savedSourceFixture;
@@ -49,6 +50,15 @@ internal sealed partial class BrowserTestContextHubApiClient
 
     private bool IsSourceRecoveryFixture()
         => IsSourceLoadFixture() && QueryHelpers.ParseQuery(new Uri(_navigation.Uri).Query).ContainsKey("sourceRecovery");
+
+    private Task<IReadOnlyList<SourceConnectionResult>> ReadSourceCatalogFixtureAsync(SourceListRequest request)
+        => Interlocked.Increment(ref _sourceCatalogFixtureReads) switch
+        {
+            1 or 3 => Task.FromException<IReadOnlyList<SourceConnectionResult>>(SourceRecoveryUnavailable()),
+            2 => Task.FromResult<IReadOnlyList<SourceConnectionResult>>([]),
+            5 => Task.FromException<IReadOnlyList<SourceConnectionResult>>(new HttpRequestException(null, null, HttpStatusCode.Forbidden)),
+            _ => Task.FromResult(ListSourceLoadFixture(request))
+        };
 
     private async Task<EnqueueSourceSyncResult> EnqueueSourceRecoveryFixtureAsync(Guid id, SourceSyncRequest request, CancellationToken cancellationToken)
     {

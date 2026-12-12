@@ -2022,7 +2022,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             : Task.FromResult(BuildRetentionResult(request.Mode, request.PreviewLimit));
 
     public Task<IReadOnlyList<SourceConnectionResult>> GetSourcesAsync(SourceListRequest request, CancellationToken cancellationToken)
-        => IsSourceRecoveryFixture() && Interlocked.Exchange(ref _sourceRecoveryReadFailures, 0) == 1
+        => IsSourceLoadFixture() && IsFixtureEnabled("sourceCatalogRecovery") ? ReadSourceCatalogFixtureAsync(request)
+            : IsSourceRecoveryFixture() && Interlocked.Exchange(ref _sourceRecoveryReadFailures, 0) == 1
             ? Task.FromException<IReadOnlyList<SourceConnectionResult>>(SourceRecoveryUnavailable())
             : Task.FromResult<IReadOnlyList<SourceConnectionResult>>(
                 IsSourceLoadFixture() ? ListSourceLoadFixture(request) :

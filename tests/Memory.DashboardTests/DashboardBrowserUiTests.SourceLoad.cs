@@ -6,6 +6,106 @@ namespace Memory.DashboardTests;
 
 public sealed partial class DashboardBrowserUiTests
 {
+    public static IEnumerable<object[]> SourceCatalogViewports =>
+        from viewport in DomainLoadViewportCases
+        from english in new[] { false, true }
+        select new object[] { viewport.Width, viewport.Height, english };
+
+    [Theory]
+    [MemberData(nameof(SourceCatalogViewports))]
+    public async Task Sources_500_catalog_distinguishes_empty_missing_and_denied_reads(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("sources-catalog-status", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/sources?sourceLoad=500&sourceCatalogRecovery=true", english);
+        var alert = page.Locator(".sources-page-stack > [role=alert]");
+        var empty = page.GetByText(english ? "No sources configured" : "尚未建立來源", new() { Exact = true });
+        var title = page.Locator("#sources-list-title");
+        var metrics = page.Locator(".sources-metric-grid .metric-value-inline");
+        var guide = page.Locator(".sources-guide-strip .status-badge");
+        var refresh = page.GetByRole(AriaRole.Button, new() { Name = english ? "Refresh" : "重新整理", Exact = true });
+        var save = page.GetByRole(AriaRole.Button, new() { Name = english ? "Save source" : "儲存來源", Exact = true });
+        var rows = page.Locator(".sources-list-scroll article");
+        var detail = page.Locator(".sources-split-layout .detail-panel");
+        var name = page.Locator("#source-config-panel input").First;
+
+        await Expect(alert).ToContainTextAsync("503");
+        try
+        {
+            await Expect(empty).ToHaveCountAsync(0, new() { Timeout = 2_500 });
+        }
+        catch
+        {
+            await CaptureAsync("baseline-false-empty", title);
+            throw;
+        }
+        await Expect(title).ToContainTextAsync("(—)");
+        await Expect(page.Locator("#sources-list-title + .panel-heading-meta")).ToHaveTextAsync(english
+            ? "After a successful sync, the history shows the run, cursor, and latest sync time."
+            : "同步成功後，這裡會顯示紀錄、游標和最近同步時間。");
+        await Expect(metrics).ToHaveTextAsync(["—", "—", "—", "—"]);
+        await CheckGuideCountsAsync("—");
+        await Expect(save).ToBeDisabledAsync();
+        await CaptureAsync("initial-failure", title);
+
+        await refresh.PressAsync("Enter");
+        await Expect(alert).ToHaveCountAsync(0);
+        await Expect(empty).ToBeVisibleAsync();
+        await Expect(metrics).ToHaveTextAsync(["0", "0", "0", "0"]);
+        await CheckGuideCountsAsync("0");
+        await Expect(save).ToBeEnabledAsync();
+        await CaptureAsync("confirmed-empty", empty);
+
+        await refresh.PressAsync("Enter");
+        await Expect(alert).ToContainTextAsync("503");
+        await Expect(empty).ToHaveCountAsync(0);
+        await Expect(metrics).ToHaveTextAsync(["—", "—", "—", "—"]);
+        await CheckGuideCountsAsync("—");
+        await Expect(save).ToBeDisabledAsync();
+        await refresh.PressAsync("Enter");
+        await Expect(rows).ToHaveCountAsync(500);
+        await rows.Last.GetByRole(AriaRole.Button, new() { Name = english ? "Edit" : "編輯", Exact = true }).PressAsync("Enter");
+        await Expect(name).ToHaveValueAsync($"LOAD-SOURCE-500 合成來源 / Synthetic source {new string('W', 140)}");
+        await Expect(detail).ToContainTextAsync("LOAD-SOURCE-DETAIL-500");
+        await Expect(detail).ToContainTextAsync(english ? "Cursor: before -> after" : "游標：before -> after");
+        await CaptureAsync("last-source", detail.Locator(".code-block"));
+
+        await refresh.PressAsync("Enter");
+        await Expect(alert).ToContainTextAsync("403");
+        await Expect(rows).ToHaveCountAsync(0);
+        await Expect(empty).ToHaveCountAsync(0);
+        await Expect(metrics).ToHaveTextAsync(["—", "—", "—", "—"]);
+        await CheckGuideCountsAsync("—");
+        await Expect(detail.Locator(".code-block")).ToHaveCountAsync(0);
+        await Expect(name).ToHaveValueAsync(string.Empty);
+        await Expect(save).ToBeDisabledAsync();
+        await CaptureAsync("access-denied", title);
+
+        await refresh.PressAsync("Enter");
+        await Expect(alert).ToHaveCountAsync(0);
+        await Expect(rows).ToHaveCountAsync(500);
+        await Expect(detail).ToContainTextAsync("LOAD-SOURCE-DETAIL-001");
+        await Expect(save).ToBeEnabledAsync();
+        var widths = await page.Locator("html, main").EvaluateAllAsync<int[]>(
+            "elements => elements.map(node => node.scrollWidth - node.clientWidth)");
+        widths.Should().OnlyContain(value => value >= 0 && value <= 1);
+
+        async Task CheckGuideCountsAsync(string count)
+        {
+            await Expect(guide.Nth(0)).ToContainTextAsync(english ? "Default project" : "預設專案");
+            await Expect(guide.Nth(1)).ToHaveTextAsync($"{(english ? "Synced in 24 hours" : "24 小時內同步")} {count}");
+            await Expect(guide.Nth(2)).ToHaveTextAsync($"{(english ? "Enabled" : "啟用中")} {count}");
+        }
+
+        async Task CaptureAsync(string scene, ILocator target)
+        {
+            Directory.CreateDirectory(_fixture.ArtifactDirectory);
+            await target.ScrollIntoViewIfNeededAsync();
+            var filename = $"source-catalog-{width}-{(english ? "en" : "zh-Hant")}-{scene}.png";
+            await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, filename) });
+        }
+    }
+
     [Theory]
     [InlineData(320, 700, true)]
     [InlineData(390, 844, false)]
