@@ -1,9 +1,11 @@
 @page "/chatgpt-proposals"
+@implements IDisposable
 @using System.Net
 @using System.Text.Json
 @using Memory.Application
 @using Memory.Dashboard.Services
 @inject IContextHubApiClient ApiClient
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Authentication
 
 <PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
@@ -32,7 +34,7 @@
                         <select @bind="_status" aria-labelledby="proposal-status-filter-label">
                             <option value="">@T("全部", "All statuses")</option>
                             <option value="Pending">@T("待審核", "Pending review")</option>
-                            <option value="Applied">@T("已套用", "Applied")</option>
+                            <option value="Applied">@StatusLabel(ChatGptProposalStatus.Applied)</option>
                             <option value="Rejected">@T("已拒絕", "Rejected")</option>
                             <option value="Failed">@T("失敗", "Failed")</option>
                         </select>
@@ -43,9 +45,50 @@
                 </div>
             </section>
 
-            @if (_decisionReceipt is { } receipt)
+            <div class="proposal-status-feedback" role="status">
+                @if (_decisionReceipt is { } receipt)
+                {
+                    <div class="inline-note">@ReceiptText(receipt)</div>
+                }
+                @if (Recovery is { } pending)
+                {
+                    <div class="inline-note" data-testid="proposal-unconfirmed">
+                        @T("無法確認審核結果。請依原提案識別碼查詢。", "The review result is unconfirmed. Check the original proposal by ID.")
+                        <code>@pending.Id</code>
+                        @if (_checkedPending.Contains(pending.Id))
+                        {
+                            <div>@T("原提案仍待審核。", "The original proposal is still pending.")</div>
+                        }
+                    </div>
+                }
+            </div>
+            @if (Recovery is { } unconfirmed)
             {
-                <div class="inline-note" role="status">@receipt</div>
+                <div class="inline-actions proposal-readback-actions">
+                    @if (_unconfirmed.Count > 1)
+                    {
+                        <label>
+                            <span>@T("待確認的提案", "Proposal to check")</span>
+                            <select value="@unconfirmed.Id" @onchange="SelectRecovery" disabled="@IsBusy">
+                                @foreach (var candidate in _unconfirmed.Values)
+                                {
+                                    <option value="@candidate.Id">@candidate.Id</option>
+                                }
+                            </select>
+                        </label>
+                    }
+                    <button type="button" class="ghost-button" data-testid="proposal-readback"
+                            @onclick="() => ReadOriginalAsync(unconfirmed)" disabled="@IsBusy">@T("查詢原提案狀態", "Check original proposal status")</button>
+                    @if (_checkedPending.Contains(unconfirmed.Id) && unconfirmed.CanReplayApproval)
+                    {
+                        <button type="button" class="primary-button" data-testid="proposal-replay" disabled="@IsBusy"
+                                @onclick="() => DecideAsync(unconfirmed, replay: true)">@T("重試原批准", "Retry original approval")</button>
+                    }
+                </div>
+            }
+            @if (_decisionError is not null)
+            {
+                <div class="inline-error" role="alert">@_decisionError</div>
             }
             @if (!string.IsNullOrWhiteSpace(_error))
             {
@@ -111,14 +154,14 @@
                                 <div class="stack-list chatgpt-proposals-list">
                                     @foreach (var item in _proposals)
                                     {
-                                        <article class="@ProposalItemCss(item.Id)" @onclick="() => SelectProposal(item.Id)">
+                                        <article @key="item.Id" class="@ProposalItemCss(item.Id)" @onclick="() => SelectProposal(item)">
                                             <div class="chatgpt-proposal-card-header">
                                                 <span class="status-badge @StatusClass(item.Status)">@StatusLabel(item.Status)</span>
                                                 <code>@item.ToolName</code>
                                             </div>
                                             <button type="button" class="stack-item-title review-item-button"
                                                     aria-current="@(SelectedProposal?.Id == item.Id ? "true" : null)"
-                                                    @onclick="() => SelectProposal(item.Id)" @onclick:stopPropagation="true">@item.Title</button>
+                                                    @onclick="() => SelectProposal(item)" @onclick:stopPropagation="true">@item.Title</button>
                                             <div class="stack-item-copy">@item.Summary</div>
                                             <div class="chatgpt-proposal-card-meta">
                                                 <span>@item.ProjectId</span>
@@ -159,7 +202,7 @@
                                 {
                                     var selected = SelectedProposal;
 
-                                    @if (selected.Status == ChatGptProposalStatus.Pending)
+                                    @if (selected.Status == ChatGptProposalStatus.Pending && !_unconfirmed.ContainsKey(selected.Id))
                                     {
                                         <div class="chatgpt-proposals-safety-notice">
                                             <strong>@T("尚未寫入 ContextHub", "Awaiting a review decision")</strong>
@@ -200,19 +243,11 @@
                                             <div class="subpanel-title">@T("決策", "Decision")</div>
                                             <div class="panel-heading-meta">@DecisionStateText(selected)</div>
                                         </div>
-                                        @if (selected.Status == ChatGptProposalStatus.Pending)
+                                        @if (selected.Status == ChatGptProposalStatus.Pending && !_unconfirmed.ContainsKey(selected.Id))
                                         {
-                                            var unconfirmed = _unconfirmedProposals.Contains(selected.Id);
-                                            @if (unconfirmed)
-                                            {
-                                                <p role="status" data-testid="proposal-unconfirmed">@T("無法確認原提案是否已寫入。請用下方按鈕確認同一筆提案，避免建立新的請求。", "The write result is unconfirmed. Use the button below to check the original proposal.")</p>
-                                            }
                                             <div class="inline-actions">
-                                                <button type="button" class="primary-button" data-testid="proposal-approve" @onclick="() => DecideAsync(selected.Id, approve: true)" disabled="@IsBusy">@(unconfirmed ? T("確認原提案結果", "Check original proposal result") : T("批准寫入", "Approve write"))</button>
-                                                @if (!unconfirmed)
-                                                {
-                                                    <button type="button" class="ghost-button chatgpt-proposals-reject-button" data-testid="proposal-reject" @onclick="() => DecideAsync(selected.Id, approve: false)" disabled="@IsBusy">@T("拒絕", "Reject")</button>
-                                                }
+                                                <button type="button" class="primary-button" data-testid="proposal-approve" @onclick="() => DecideSelectedAsync(selected, approve: true)" disabled="@IsBusy">@T("批准寫入", "Approve write")</button>
+                                                <button type="button" class="ghost-button chatgpt-proposals-reject-button" data-testid="proposal-reject" @onclick="() => DecideSelectedAsync(selected, approve: false)" disabled="@IsBusy">@T("拒絕", "Reject")</button>
                                             </div>
                                         }
                                     </div>
@@ -240,11 +275,30 @@
     private string _status = nameof(ChatGptProposalStatus.Pending);
     private bool _loading;
     private bool _deciding;
-    private readonly HashSet<Guid> _unconfirmedProposals = [];
-    private bool IsBusy => _loading || _deciding;
+    private bool _checking;
+    private readonly HashSet<Guid> _checkedPending = [];
+    private bool IsBusy => _loading || _deciding || _checking;
     private string _error = string.Empty;
-    private string? _decisionReceipt;
+    private string? _decisionError;
+    private readonly Dictionary<Guid, ProposalIdentity> _unconfirmed = [];
+    private Guid? _activeRecoveryId;
+    private ProposalIdentity? Recovery
+        => !_lastUpdatedAt.HasValue ? null
+            : _activeRecoveryId is { } id && _unconfirmed.TryGetValue(id, out var pending)
+                ? pending : _unconfirmed.Values.LastOrDefault();
+    private ChatGptProposalResult? _decisionReceipt;
     private DateTimeOffset? _lastUpdatedAt;
+    private DashboardProjectAccount? _account;
+    private long _authenticationVersion;
+    private long _authenticationNotifications;
+    private bool _disposed;
+
+    private sealed record ProposalIdentity(Guid Id, string ProjectId, string ToolName, bool Approve)
+    {
+        public bool CanReplayApproval => Approve && ToolName == WorkItemProposalContract.ToolName;
+        public bool Matches(ChatGptProposalResult item) => item.Id == Id && ProjectContext.Matches(item.ProjectId, ProjectId)
+            && string.Equals(item.ToolName, ToolName, StringComparison.Ordinal);
+    }
 
     private ChatGptProposalResult? SelectedProposal
         => _selectedProposalId.HasValue
@@ -258,7 +312,10 @@
     private int FailedCount => _proposals.Count(item => item.Status == ChatGptProposalStatus.Failed);
 
     protected override async Task OnInitializedAsync()
-        => await LoadAsync();
+    {
+        Authentication.AuthenticationStateChanged += AccountChanged;
+        await LoadAsync();
+    }
 
     private Task ApplyFiltersAsync() => LoadAsync(ReadFilters());
 
@@ -273,76 +330,230 @@
 
     private async Task LoadAsync(ChatGptProposalListRequest request)
     {
-        if (IsBusy) return;
+        if (IsBusy || _disposed) return;
+        var version = Volatile.Read(ref _authenticationVersion);
+        DashboardProjectAccount? account = null;
         _loading = true;
         _error = string.Empty;
         try
         {
-            var result = await ApiClient.GetChatGptProposalsAsync(request, CancellationToken.None);
-            if (_appliedRequest != request) _decisionReceipt = null;
+            account = await DashboardProjectAccount.TryReadAsync(Authentication, CancellationToken.None);
+            if (!IsCurrent(version)) return;
+            if (account != _account)
+            {
+                if (_account is not null) request = new ChatGptProposalListRequest(Status: ChatGptProposalStatus.Pending, Limit: PageSize + 1);
+                ClearScope();
+                _account = account;
+            }
+            if (account is null)
+            {
+                _error = T("無法確認審核帳號。請重新整理。", "Could not confirm the review account. Try refreshing.");
+                return;
+            }
+            var result = await ApiClient.GetChatGptProposalsAsync(request, CancellationToken.None, account.Account);
+            if (!await IsCurrentAccountAsync(account, version)) return;
             _appliedRequest = request;
             _offset = request.Offset;
             _hasMore = result.Count > PageSize;
             _proposals = result.Take(PageSize).ToList();
-            foreach (var resolved in result.Where(item => item.Status != ChatGptProposalStatus.Pending))
-                _unconfirmedProposals.Remove(resolved.Id);
+            foreach (var item in result.Where(item => IsTerminal(item.Status)))
+            {
+                if (_unconfirmed.TryGetValue(item.Id, out var pending) && pending.Matches(item)) PublishDecision(item);
+            }
             _selectedProposalId = ResolveSelectedProposalId();
             _lastUpdatedAt = DateTimeOffset.UtcNow;
         }
         catch (Exception ex)
         {
-            _error = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _proposals.Count > 0);
+            if (account is null || !await IsCurrentAccountAsync(account, version)) return;
+            if (IsAccessDenied(ex)) ClearScope(preserveUnconfirmed: true);
+            _error = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _proposals.Count > 0, includeExceptionMessage: false);
             _selectedProposalId = ResolveSelectedProposalId();
         }
         finally
         {
-            _loading = false;
+            if (IsCurrent(version)) _loading = false;
         }
     }
 
-    private void SelectProposal(Guid id)
-        => _selectedProposalId = id;
+    private void SelectProposal(ChatGptProposalResult item)
+    {
+        if (!_proposals.Any(current => ReferenceEquals(current, item))) return;
+        _selectedProposalId = item.Id;
+        if (_unconfirmed.ContainsKey(item.Id))
+        {
+            _activeRecoveryId = item.Id;
+            _decisionError = null;
+        }
+    }
+
+    private void SelectRecovery(ChangeEventArgs args)
+    {
+        if (!IsBusy && Guid.TryParse(args.Value?.ToString(), out var id) && _unconfirmed.ContainsKey(id))
+        {
+            _activeRecoveryId = id;
+            _decisionError = null;
+        }
+    }
 
     private Guid? ResolveSelectedProposalId()
         => _selectedProposalId.HasValue && _proposals.Any(item => item.Id == _selectedProposalId.Value)
             ? _selectedProposalId
             : _proposals.FirstOrDefault()?.Id;
 
-    private async Task DecideAsync(Guid id, bool approve)
-    {
-        if (IsBusy || SelectedProposal is not { Status: ChatGptProposalStatus.Pending } proposal || proposal.Id != id ||
-            (!approve && _unconfirmedProposals.Contains(id))) return;
+    private Task DecideSelectedAsync(ChatGptProposalResult item, bool approve)
+        => !_unconfirmed.ContainsKey(item.Id) && ReferenceEquals(item, SelectedProposal) && item.Status == ChatGptProposalStatus.Pending
+            ? DecideAsync(new(item.Id, item.ProjectId, item.ToolName, approve))
+            : Task.CompletedTask;
 
+    private async Task DecideAsync(ProposalIdentity identity, bool replay = false)
+    {
+        if (IsBusy || _account is not { } account ||
+            (replay && (!ReferenceEquals(Recovery, identity) || !_checkedPending.Contains(identity.Id) || !identity.CanReplayApproval))) return;
+
+        var version = Volatile.Read(ref _authenticationVersion);
         _deciding = true;
         _decisionReceipt = null;
-        _error = string.Empty;
+        _decisionError = null;
+        _checkedPending.Remove(identity.Id);
         try
         {
-            var result = approve
-                ? await ApiClient.ApproveChatGptProposalAsync(proposal.Id, "Approved from Dashboard.", CancellationToken.None)
-                : await ApiClient.RejectChatGptProposalAsync(proposal.Id, "Rejected from Dashboard.", CancellationToken.None);
-            if (result.Id != proposal.Id || result.Status == ChatGptProposalStatus.Pending)
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            var result = identity.Approve
+                ? await ApiClient.ApproveChatGptProposalAsync(identity.Id, "Approved from Dashboard.", CancellationToken.None, account.Account)
+                : await ApiClient.RejectChatGptProposalAsync(identity.Id, "Rejected from Dashboard.", CancellationToken.None, account.Account);
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            if (!identity.Matches(result) || !IsTerminal(result.Status))
                 throw new InvalidOperationException("The proposal result is unconfirmed.");
-            _proposals = _proposals.Select(item => item.Id == proposal.Id ? result : item).ToList();
-            _unconfirmedProposals.Remove(proposal.Id);
-            var status = StatusLabel(result.Status);
-            _decisionReceipt = T($"提案 {result.Id} 的狀態為 {status}。", $"Proposal {result.Id} status is {status}.");
+            PublishDecision(result);
         }
-        catch (Exception exception) when (approve && proposal.ToolName == WorkItemProposalContract.ToolName && IsUnconfirmed(exception))
+        catch (Exception exception)
         {
-            _unconfirmedProposals.Add(proposal.Id);
-            return;
-        }
-        catch (Exception)
-        {
-            _error = T("無法完成提案決策。請重新整理並核對原提案的狀態。", "Could not complete the decision. Refresh to check the original proposal status.");
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            if (IsAccessDenied(exception)) ClearScope(preserveUnconfirmed: true);
+            if (IsUnconfirmed(exception))
+            {
+                _unconfirmed[identity.Id] = identity;
+                _activeRecoveryId = identity.Id;
+            }
+            else _decisionError = T("無法完成提案決策。請重新整理並核對原提案的狀態。", "Could not complete the decision. Refresh to check the original proposal status.");
             return;
         }
         finally
         {
-            _deciding = false;
+            if (IsCurrent(version)) _deciding = false;
         }
         await LoadAsync();
+    }
+
+    private async Task ReadOriginalAsync(ProposalIdentity identity)
+    {
+        if (IsBusy || !ReferenceEquals(Recovery, identity) || _account is not { } account) return;
+        var version = Volatile.Read(ref _authenticationVersion);
+        _checking = true;
+        _checkedPending.Remove(identity.Id);
+        _decisionError = null;
+        try
+        {
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            var rows = await ApiClient.GetChatGptProposalsAsync(new ChatGptProposalListRequest(Limit: 1) { ProposalId = identity.Id },
+                CancellationToken.None, account.Account);
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            if (rows.Count != 1 || !identity.Matches(rows[0]))
+                throw new InvalidOperationException("The returned proposal does not match the original.");
+            if (IsTerminal(rows[0].Status)) PublishDecision(rows[0]);
+            else if (rows[0].Status == ChatGptProposalStatus.Pending) _checkedPending.Add(identity.Id);
+            else throw new InvalidOperationException("The returned proposal status is unknown.");
+        }
+        catch (Exception exception)
+        {
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            if (IsAccessDenied(exception)) ClearScope(preserveUnconfirmed: true);
+            else if (exception is HttpRequestException { StatusCode: HttpStatusCode.NotFound })
+            {
+                _proposals.RemoveAll(item => item.Id == identity.Id);
+                _selectedProposalId = ResolveSelectedProposalId();
+            }
+            _decisionError = T("無法查詢原提案狀態。請重新整理或再試一次。", "Could not check the original proposal. Refresh or try again.");
+        }
+        finally
+        {
+            if (IsCurrent(version)) _checking = false;
+        }
+    }
+
+    private void PublishDecision(ChatGptProposalResult result)
+    {
+        _proposals = _proposals.Select(item => item.Id == result.Id ? result : item).ToList();
+        _decisionReceipt = result;
+        _unconfirmed.Remove(result.Id);
+        _checkedPending.Remove(result.Id);
+        _decisionError = null;
+    }
+
+    private static bool IsTerminal(ChatGptProposalStatus status)
+        => status is ChatGptProposalStatus.Applied or ChatGptProposalStatus.Rejected or ChatGptProposalStatus.Failed;
+
+    private static string ReceiptText(ChatGptProposalResult receipt)
+        => T($"提案 {receipt.Id} 的狀態為 {StatusLabel(receipt.Status)}。", $"Proposal {receipt.Id} status is {StatusLabel(receipt.Status)}.");
+
+    private static bool IsAccessDenied(Exception exception)
+        => exception is UnauthorizedAccessException or HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden };
+
+    private bool IsCurrent(long version) => !_disposed && version == Volatile.Read(ref _authenticationVersion);
+
+    private async Task<bool> IsCurrentAccountAsync(DashboardProjectAccount account, long version)
+    {
+        if (!IsCurrent(version) || account != _account) return false;
+        var current = await DashboardProjectAccount.TryReadAsync(Authentication, CancellationToken.None);
+        if (!IsCurrent(version) || account != _account) return false;
+        if (account == current) return true;
+        ClearScope();
+        _error = T("登入帳號已變更，請重新整理提案。", "The signed-in account changed. Refresh the proposals.");
+        return false;
+    }
+
+    private void ClearScope(bool preserveUnconfirmed = false)
+    {
+        if (!preserveUnconfirmed)
+        {
+            _account = null;
+            _unconfirmed.Clear();
+            _activeRecoveryId = null;
+        }
+        _proposals = [];
+        _selectedProposalId = null;
+        _appliedRequest = null;
+        _offset = 0;
+        _hasMore = false;
+        _projectId = string.Empty;
+        _status = nameof(ChatGptProposalStatus.Pending);
+        _lastUpdatedAt = null;
+        _error = string.Empty;
+        _decisionError = null;
+        _decisionReceipt = null;
+        _checkedPending.Clear();
+    }
+
+    private void AccountChanged(Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> authentication)
+    {
+        var notification = Interlocked.Increment(ref _authenticationNotifications);
+        _ = InvokeAsync(async () =>
+        {
+            var current = await DashboardProjectAccount.TryReadAsync(Authentication, CancellationToken.None);
+            if (_disposed || notification != Volatile.Read(ref _authenticationNotifications) || (current is not null && current == _account)) return;
+            var version = Interlocked.Increment(ref _authenticationVersion);
+            ClearScope();
+            _loading = _deciding = _checking = false;
+            await LoadAsync();
+            if (IsCurrent(version)) StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= AccountChanged;
     }
 
     private static bool IsUnconfirmed(Exception exception)
@@ -396,8 +607,10 @@
             _ => "neutral"
         };
 
-    private static string DecisionStateText(ChatGptProposalResult? item)
-        => item?.Status switch
+    private string DecisionStateText(ChatGptProposalResult? item)
+        => item is not null && _unconfirmed.ContainsKey(item.Id)
+            ? T("審核結果尚未確認。", "The review result is unconfirmed.")
+            : item?.Status switch
         {
             ChatGptProposalStatus.Pending => T("等待人工審核；目前不會寫入 ContextHub。", "Waiting for review before writing to ContextHub."),
             ChatGptProposalStatus.Applied => T("此提案已批准並寫入 ContextHub。", "This proposal was approved and written to ContextHub."),

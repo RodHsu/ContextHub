@@ -1909,7 +1909,10 @@ public sealed record ChatGptProposalListRequest(
     string? ProjectId = null,
     ChatGptProposalStatus? Status = null,
     int Limit = 50,
-    int Offset = 0);
+    int Offset = 0)
+{
+    public Guid? ProposalId { get; init; }
+}
 
 public sealed record ChatGptProposalDecisionRequest(
     Guid ProposalId,

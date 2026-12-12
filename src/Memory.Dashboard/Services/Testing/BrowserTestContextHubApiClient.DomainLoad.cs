@@ -231,14 +231,53 @@ internal sealed partial class BrowserTestContextHubApiClient
 
     private static HttpRequestException InboxFixtureUnavailable() => new(null, null, System.Net.HttpStatusCode.ServiceUnavailable);
 
+    private readonly Dictionary<Guid, ChatGptProposalResult> _proposalRecoveryDecisions = [];
+    private int _proposalReadFailures;
+    private int _proposalListFailures;
+
+    private bool IsProposalRecoveryFixture() => IsDomainLoad("proposals") && IsFixtureEnabled("proposalRecovery");
+
+    private Task<IReadOnlyList<ChatGptProposalResult>> ReadProposalRecovery(ChatGptProposalListRequest request)
+    {
+        var failures = request.ProposalId.HasValue
+            ? Interlocked.Exchange(ref _proposalReadFailures, 0)
+            : Interlocked.Exchange(ref _proposalListFailures, 0);
+        return failures != 0
+            ? Task.FromException<IReadOnlyList<ChatGptProposalResult>>(ProposalFixtureUnavailable())
+            : Task.FromResult(ReadProposalLoad(request));
+    }
+
+    private Task<ChatGptProposalResult> DecideProposalRecovery(Guid id, bool approve)
+    {
+        if (_proposalRecoveryDecisions.ContainsKey(id))
+            throw new InvalidOperationException("The synthetic decision was sent more than once.");
+        var original = ReadProposalLoad(new ChatGptProposalListRequest(Limit: 1) { ProposalId = id }).Single();
+        var result = original with
+        {
+            Status = approve ? ChatGptProposalStatus.Applied : ChatGptProposalStatus.Rejected,
+            AppliedResourceId = approve ? InventoryLoadId("78981000", 1) : null,
+            UpdatedAt = DomainLoadDate.AddMinutes(1)
+        };
+        _proposalRecoveryDecisions.Add(id, result);
+        Interlocked.Exchange(ref _proposalListFailures, 1);
+        if (approve) return Task.FromResult(result);
+        Interlocked.Exchange(ref _proposalReadFailures, 1);
+        return Task.FromException<ChatGptProposalResult>(ProposalFixtureUnavailable());
+    }
+
+    private static HttpRequestException ProposalFixtureUnavailable()
+        => new("Synthetic proposal readback failure", null, System.Net.HttpStatusCode.ServiceUnavailable);
+
     private IReadOnlyList<ChatGptProposalResult> ReadProposalLoad(ChatGptProposalListRequest request)
         => DomainRows(index => new ChatGptProposalResult(
             InventoryLoadId("78980000", index), "memory_upsert", index % 2 == 0 ? ChatGptProposalStatus.Pending : ChatGptProposalStatus.Rejected,
             InventoryLoadProject, InventoryLoadProject, DomainLoadName("PROPOSAL", index), InventoryLongValue, "{}",
             "load-test-user", "load@example.test", "Test User", null, string.Empty, DomainLoadDate, DomainLoadDate.AddMinutes(-index)))
-            .Select(row => row.Id == _dismissedDomainLoadId ? row with { Status = ChatGptProposalStatus.Rejected, UpdatedAt = DomainLoadDate } : row)
+            .Select(row => _proposalRecoveryDecisions.TryGetValue(row.Id, out var decided) ? decided
+                : row.Id == _dismissedDomainLoadId ? row with { Status = ChatGptProposalStatus.Rejected, UpdatedAt = DomainLoadDate } : row)
             .OrderByDescending(row => row.UpdatedAt)
-            .Where(row => (request.ProjectId is null || ProjectContext.Matches(row.ProjectId, request.ProjectId)) &&
+            .Where(row => (!request.ProposalId.HasValue || request.ProposalId == row.Id) &&
+                (request.ProjectId is null || ProjectContext.Matches(row.ProjectId, request.ProjectId)) &&
                 (request.Status is null || row.Status == request.Status))
             .Skip(request.Offset).Take(request.Limit).ToArray();
 

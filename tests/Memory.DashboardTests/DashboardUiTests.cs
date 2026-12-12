@@ -1705,7 +1705,7 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     public Task<ProjectWorkItemResult> UpdateProjectWorkItemAsync(ProjectWorkItemUpdateRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new ProjectWorkItemResult(request.Id, "ContextHub", request.Title ?? string.Empty, request.Description ?? string.Empty, request.Tags ?? [], [], request.Status ?? ProjectWorkItemStatus.Pending, request.Priority ?? 0, request.DueAt, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null));
 
-    public Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var now = DateTimeOffset.UtcNow;
         var projectId = string.IsNullOrWhiteSpace(request.ProjectId) ? "ContextHub" : request.ProjectId;
@@ -1732,10 +1732,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
         return Task.FromResult(proposals);
     }
 
-    public Task<ChatGptProposalResult> ApproveChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken)
+    public Task<ChatGptProposalResult> ApproveChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult(BuildDecidedChatGptProposal(id, ChatGptProposalStatus.Applied));
 
-    public Task<ChatGptProposalResult> RejectChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken)
+    public Task<ChatGptProposalResult> RejectChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult(BuildDecidedChatGptProposal(id, ChatGptProposalStatus.Rejected));
 
     public Task<SystemStatusResult> GetStatusAsync(CancellationToken cancellationToken)

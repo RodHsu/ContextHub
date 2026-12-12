@@ -1138,8 +1138,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>([]);
 
-    public Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<ChatGptProposalResult>>(IsDomainLoad("proposals") ? ReadProposalLoad(request) : [
+    public Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
+        => IsProposalRecoveryFixture() ? ReadProposalRecovery(request)
+            : Task.FromResult<IReadOnlyList<ChatGptProposalResult>>(IsDomainLoad("proposals") ? ReadProposalLoad(request) : [
             new ChatGptProposalResult(
                 Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
                 "memory_upsert",
@@ -1158,8 +1159,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 DateTimeOffset.UtcNow.AddMinutes(-4))
         ]);
 
-    public Task<ChatGptProposalResult> ApproveChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken)
-        => Task.FromResult(new ChatGptProposalResult(
+    public Task<ChatGptProposalResult> ApproveChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken, DashboardExportAccount? account = null)
+        => IsProposalRecoveryFixture() ? DecideProposalRecovery(id, approve: true) : Task.FromResult(new ChatGptProposalResult(
             id,
             "memory_upsert",
             ChatGptProposalStatus.Applied,
@@ -1176,13 +1177,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             DateTimeOffset.UtcNow.AddMinutes(-12),
             DateTimeOffset.UtcNow));
 
-    public Task<ChatGptProposalResult> RejectChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken)
-        => Task.FromResult(RecordDomainDismissal("proposals", id, new ChatGptProposalResult(
+    public Task<ChatGptProposalResult> RejectChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken, DashboardExportAccount? account = null)
+        => IsProposalRecoveryFixture() ? DecideProposalRecovery(id, approve: false)
+            : Task.FromResult(RecordDomainDismissal("proposals", id, new ChatGptProposalResult(
             id,
             "memory_upsert",
             ChatGptProposalStatus.Rejected,
-            ProjectContext.DefaultProjectId,
-            ProjectContext.DefaultProjectId,
+            IsDomainLoad("proposals") ? InventoryLoadProject : ProjectContext.DefaultProjectId,
+            IsDomainLoad("proposals") ? InventoryLoadProject : ProjectContext.DefaultProjectId,
             "ChatGPT proposed memory",
             note,
             """{"externalKey":"chatgpt:test"}""",

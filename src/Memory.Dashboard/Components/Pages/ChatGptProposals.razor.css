@@ -1,0 +1,13 @@
+.proposal-status-feedback,
+.proposal-readback-actions {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.proposal-status-feedback:empty {
+    display: none;
+}
+
+.proposal-readback-actions {
+    flex-wrap: wrap;
+}
