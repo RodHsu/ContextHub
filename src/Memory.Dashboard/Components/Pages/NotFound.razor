@@ -1,18 +1,30 @@
 @page "/not-found"
+@layout LoginLayout
+@attribute [ExcludeFromInteractiveRouting]
 
 <PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
 <PageViewport Title="@PageHeading"
               Language="@DashboardLanguage.Current"
-              Subtitle="@T("要求的路由不存在，請從導覽重新選擇功能。", "Choose another page from the navigation.")"
+              Subtitle="@T("這個網址沒有對應的頁面。", "This address does not match a page.")"
               BodyClass="page-viewport-body page-grid-body boundary-page-body">
     <ChildContent>
         <section class="panel boundary-panel">
             <div class="panel-title">@T("路由不存在", "Page unavailable")</div>
-            <div class="empty-inline">@T("請回到總覽或選擇可用功能。", "Open the overview or go directly to memories.")</div>
+            <div class="empty-inline">@T("請使用下方連結返回工作區。", "Use the link below to return to your workspace.")</div>
             <div class="settings-button-row">
-                <a class="primary-button" href="/">@T("回到總覽", "Back to overview")</a>
-                <a class="ghost-button" href="/memories">@T("前往記憶資料", "Open memories")</a>
+                <AuthorizeView>
+                    <Authorized Context="auth">
+                        @if (DashboardRouteAuthorization.IsAdmin(auth.User))
+                        {
+                            <a class="primary-button" href="/">@T("回到總覽", "Back to overview")</a>
+                        }
+                        <a class="ghost-button" href="/memories">@T("前往記憶資料", "Open memories")</a>
+                    </Authorized>
+                    <NotAuthorized>
+                        <a class="primary-button" href="/login">@T("前往登入", "Go to sign in")</a>
+                    </NotAuthorized>
+                </AuthorizeView>
             </div>
         </section>
     </ChildContent>
@@ -21,5 +33,4 @@
 @code {
     private static string PageHeading => T("找不到頁面", "Page not found");
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
-
 }

@@ -10,13 +10,13 @@ public sealed partial class DashboardBrowserUiTests
 {
     private static readonly HashSet<string> InventoryMemberRoutes = new(StringComparer.Ordinal)
     {
-        "/account/authentication", "/account/tokens", "/discussions", "/files", "/forbidden",
+        "/Error", "/account/authentication", "/account/tokens", "/discussions", "/files", "/forbidden",
         "/graph", "/memories", "/not-found", "/preferences", "/project-information", "/project-work-items"
     };
 
     private static readonly HashSet<string> InventoryAdminRoutes = new(StringComparer.Ordinal)
     {
-        "/", "/Error", "/agent-executions", "/chatgpt-proposals", "/connectivity", "/evaluation",
+        "/", "/agent-executions", "/chatgpt-proposals", "/connectivity", "/evaluation",
         "/governance", "/inbox", "/jobs", "/logs", "/mcp-tools", "/monitoring", "/operations",
         "/performance", "/project-tree", "/retention", "/runtime", "/secrets", "/security",
         "/service-resources", "/settings", "/skills", "/sources", "/storage"

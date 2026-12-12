@@ -10,6 +10,7 @@ using Memory.Infrastructure;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http.Json;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
@@ -210,6 +211,17 @@ if (!app.Environment.IsDevelopment())
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
 }
 
+if (useBrowserTestDoubles && app.Environment.IsEnvironment("Testing"))
+{
+    app.Use(async (context, next) =>
+    {
+        if (context.Request.Path == "/__dashboard-error-fixture")
+            throw new InvalidOperationException("SYNTHETIC-DASHBOARD-ERROR-DETAIL");
+
+        await next(context);
+    });
+}
+
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
 app.Use(CloudflareCacheHeaders.ApplyDashboardPolicyAsync);
 app.UseAuthentication();
@@ -227,7 +239,8 @@ app.Use(async (context, next) =>
         }
     }
 
-    if (isInvitationRedemption || AnonymousPaths.IsAllowed(context.Request.Path))
+    var isExceptionPage = context.Request.Path == "/Error" && context.Features.Get<IExceptionHandlerPathFeature>() is not null;
+    if (isInvitationRedemption || isExceptionPage || AnonymousPaths.IsAllowed(context.Request.Path))
     {
         await next();
         return;
@@ -848,7 +861,7 @@ internal static class DashboardRouteAuthorization
             return false;
         }
 
-        return MemberAllowedPrefixes.Any(prefix => path.StartsWithSegments(prefix));
+        return path == "/Error" || MemberAllowedPrefixes.Any(prefix => path.StartsWithSegments(prefix));
     }
 
     public static bool IsAdmin(ClaimsPrincipal user)

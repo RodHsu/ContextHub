@@ -78,8 +78,8 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         new("performance", "/performance", "效能", [".performance-form-grid", ".performance-config-footer", ".empty-inline"], [".page-header", ".performance-page-body"], [".content", ".performance-results-shell"]),
         new("settings", "/settings", "系統設定", [".settings-layout", ".settings-form-grid", ".settings-transfer-panel"], [".settings-info-panel", ".settings-auth-panel"], [".content", ".settings-layout"]),
         new("forbidden", "/forbidden", "無權限", [".panel", ".empty-inline"], [".page-header", ".panel"], [".content", ".panel"]),
-        new("not-found", "/not-found", "找不到頁面", [".boundary-panel", ".empty-inline"], [".page-header", ".boundary-panel"], [".content", ".boundary-panel"]),
-        new("error", "/Error", "主控台發生錯誤", [".boundary-panel", ".empty-inline"], [".page-header", ".boundary-panel"], [".content", ".boundary-panel"])
+        new("not-found", "/not-found", "找不到頁面", [".boundary-panel", ".empty-inline"], [".page-header", ".boundary-panel"], [".login-shell", ".boundary-panel"]),
+        new("error", "/Error", "主控台發生錯誤", [".boundary-panel", ".empty-inline"], [".page-header", ".boundary-panel"], [".login-shell", ".boundary-panel"])
     ];
 
     private static readonly DashboardPublicRouteSpec[] PublicRoutes =
