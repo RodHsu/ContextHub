@@ -2454,6 +2454,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         AgentConnectivitySummaryQuery request,
         CancellationToken cancellationToken)
     {
+        var filterFixture = IsDomainLoad("connectivity") && IsFixtureEnabled("connectivityFilterRecovery");
+        if (filterFixture && !string.IsNullOrEmpty(request.McpMethod) && Interlocked.Increment(ref _connectivityFilteredReads) == 1)
+        {
+            return Task.FromException<IReadOnlyList<AgentConnectivitySummaryResult>>(new HttpRequestException(
+                "SYNTHETIC-CONNECTIVITY-DIAGNOSTIC", null, System.Net.HttpStatusCode.ServiceUnavailable));
+        }
+
         if (Profile == DashboardBrowserTestProfile.Empty)
         {
             return Task.FromResult<IReadOnlyList<AgentConnectivitySummaryResult>>([]);
@@ -2483,7 +2490,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 index == 2 ? AgentConnectivityStatus.Degraded : AgentConnectivityStatus.Healthy))
             .ToArray();
 
-        return Task.FromResult<IReadOnlyList<AgentConnectivitySummaryResult>>(rows);
+        return Task.FromResult<IReadOnlyList<AgentConnectivitySummaryResult>>(filterFixture
+            ? rows.Where(row => (request.McpMethod is null || row.McpMethod == request.McpMethod) &&
+                (request.AgentId is null || row.AgentId == request.AgentId)).ToArray()
+            : rows);
     }
 
     public Task<IReadOnlyList<AgentConnectivityRecentObservationResult>> GetRecentAgentConnectivityObservationsAsync(
@@ -2498,13 +2508,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         }
 
         var load = IsDomainLoad("connectivity");
+        var filterFixture = load && IsFixtureEnabled("connectivityFilterRecovery");
         var now = DateTimeOffset.UtcNow.AddSeconds(load ? -1 : 0);
         var count = load ? InventoryLoadCount : Math.Min(limit, 10);
         var rows = Enumerable.Range(0, count)
             .Select(index => new AgentConnectivityRecentObservationResult(
                 Guid.Parse($"aaaaaaaa-1111-2222-3333-{index + 1:000000000000}"),
                 string.IsNullOrWhiteSpace(projectId) ? "ContextHub" : projectId,
-                string.IsNullOrWhiteSpace(agentId) ? "stdio-bridge" : agentId,
+                filterFixture || string.IsNullOrWhiteSpace(agentId) ? "stdio-bridge" : agentId,
                 "context-hub.local",
                 index % 3 == 0 ? "tools/call" : "tools/list",
                 index % 3 == 0 ? "memory_search" : string.Empty,
@@ -2515,10 +2526,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 index == 4,
                 $"browser-test-{index + 1}",
                 now.AddSeconds(-index * 30)))
-            .Take(limit)
             .ToArray();
 
-        return Task.FromResult<IReadOnlyList<AgentConnectivityRecentObservationResult>>(rows);
+        var matching = filterFixture && !string.IsNullOrWhiteSpace(agentId)
+            ? rows.Where(row => string.Equals(row.AgentId, agentId, StringComparison.OrdinalIgnoreCase))
+            : rows;
+        return Task.FromResult<IReadOnlyList<AgentConnectivityRecentObservationResult>>(matching.Take(limit).ToArray());
     }
 
     private static TenantResult DemoTenant()

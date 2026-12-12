@@ -7,45 +7,56 @@
 <PageViewport Title="@PageHeading"
               Subtitle="@T("觀察 agent 對 ContextHub MCP 的連線延遲與失敗狀況。", "Monitor latency and failed agent connections to ContextHub MCP.")"
               Language="@DashboardLanguage.Current"
-              BodyClass="page-viewport-body">
+              BodyClass="page-viewport-body connectivity-page-body">
     <Actions>
         <div class="page-actions-status">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt"
                            IsRefreshing="_loading" />
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
+            <button class="primary-button" type="submit" form="connectivity-query" disabled="@_loading">@T("重新整理", "Refresh")</button>
         </div>
     </Actions>
     <ChildContent>
-        @if (_loadError is not null)
-        {
-            <div class="inline-error" role="alert">@_loadError</div>
-        }
-        <section class="panel">
+        <form id="connectivity-query" class="panel" aria-label="@T("連線查詢條件", "Connectivity query filters")"
+              @onsubmit="LoadAsync" @onsubmit:preventDefault>
             <div class="form-grid">
                 <label>
                     <span>@T("專案 ID", "Project ID")</span>
-                    <input @bind="_projectId" />
+                    <input @bind="_projectId" @bind:event="oninput" disabled="@_loading" />
                 </label>
                 <label>
                     <span>Agent ID</span>
-                    <input @bind="_agentId" />
+                    <input @bind="_agentId" @bind:event="oninput" disabled="@_loading" />
                 </label>
                 <label>
                     <span>@T("MCP 方法", "MCP method")</span>
-                    <input @bind="_method" />
+                    <input @bind="_method" @bind:event="oninput" disabled="@_loading" />
                 </label>
                 <label>
-                    <span>@T("時間窗", "Time window")</span>
-                    <select @bind="_windowHours">
+                    <span id="connectivity-time-window-label">@T("時間窗", "Time window")</span>
+                    <select aria-labelledby="connectivity-time-window-label" @bind="_windowHours" disabled="@_loading">
                         <option value="1">@T("1 小時", "1 hour")</option>
                         <option value="6">@T("6 小時", "6 hours")</option>
                         <option value="24">@T("24 小時", "24 hours")</option>
                     </select>
                 </label>
             </div>
-        </section>
+        </form>
+
+        @if (_failure is { } failure)
+        {
+            <DashboardAsyncState State="error" Title="@T("無法載入 Agent 連線資料", "Could not load Agent connectivity data")" Message="@failure.Message">
+                <Action>
+                    <button @ref="_retryButton" class="ghost-button" type="button" @onclick="() => RetryAsync(failure)">@T("重試查詢", "Retry query")</button>
+                </Action>
+            </DashboardAsyncState>
+        }
+        else if (_loading)
+        {
+            <DashboardAsyncState Title="@T("正在讀取連線資料", "Loading connectivity data")"
+                                 Message="@T("正在套用目前的篩選條件。", "Applying the current filters.")" />
+        }
 
         @if (_settings is not null && _status is not null)
         {
@@ -75,7 +86,7 @@
             </section>
         }
 
-        <section class="panel">
+        <section class="panel" hidden="@(_lastUpdatedAt is null)">
             <h2 class="panel-title" id="connectivity-summary-title">@T("摘要趨勢", "Summary trends")</h2>
             @if (_summaries.Count == 0)
             {
@@ -119,7 +130,7 @@
             }
         </section>
 
-        <section class="panel">
+        <section class="panel" hidden="@(_lastUpdatedAt is null)">
             <h2 class="panel-title" id="connectivity-recent-title">@T("最近觀測", "Recent observations")</h2>
             <p class="panel-heading-meta">@T("從最近 100 筆觀測中顯示符合所選時段和方法的資料。", "Shows matching results from the 100 most recent observations.")</p>
             @if (_recent.Count == 0)
@@ -173,21 +184,52 @@
     private string _method = string.Empty;
     private int _windowHours = 6;
     private bool _loading;
-    private string? _loadError;
+    private QueryFailure? _failure;
+    private ElementReference _retryButton;
+    private bool _focusRetry;
     private DateTimeOffset? _lastUpdatedAt;
     private AgentConnectivitySettingsResult? _settings;
     private AgentConnectivityStatusResult? _status;
     private IReadOnlyList<AgentConnectivitySummaryResult> _summaries = [];
     private IReadOnlyList<AgentConnectivityRecentObservationResult> _recent = [];
 
-    protected override async Task OnInitializedAsync()
-        => await LoadAsync();
+    private sealed record QueryFilters(string ProjectId, string? AgentId, string? Method, int WindowHours);
+    private sealed record QueryFailure(QueryFilters Filters, string Message);
 
-    private async Task LoadAsync()
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusRetry || _failure is null) return;
+        _focusRetry = false;
+        if (_retryButton.Context is null) return;
+        try { await _retryButton.FocusAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+
+    private Task LoadAsync() => ReadAsync(new(
+        string.IsNullOrWhiteSpace(_projectId) ? "ContextHub" : _projectId.Trim(),
+        string.IsNullOrWhiteSpace(_agentId) ? null : _agentId.Trim(),
+        string.IsNullOrWhiteSpace(_method) ? null : _method.Trim(),
+        Math.Clamp(_windowHours, 1, 24)));
+
+    private Task RetryAsync(QueryFailure failure)
+    {
+        if (_loading || !ReferenceEquals(_failure, failure)) return Task.CompletedTask;
+        var filters = failure.Filters;
+        _projectId = filters.ProjectId;
+        _agentId = filters.AgentId ?? string.Empty;
+        _method = filters.Method ?? string.Empty;
+        _windowHours = filters.WindowHours;
+        return ReadAsync(filters);
+    }
+
+    private async Task ReadAsync(QueryFilters filters)
     {
         if (_loading) return;
         _loading = true;
-        _loadError = null;
+        _failure = null;
+        _focusRetry = false;
         _settings = null;
         _status = null;
         _summaries = [];
@@ -195,18 +237,15 @@
         _lastUpdatedAt = null;
         try
         {
-            var projectId = string.IsNullOrWhiteSpace(_projectId) ? "ContextHub" : _projectId.Trim();
-            var agentId = string.IsNullOrWhiteSpace(_agentId) ? null : _agentId.Trim();
-            var method = string.IsNullOrWhiteSpace(_method) ? null : _method.Trim();
             var to = DateTimeOffset.UtcNow;
-            var from = to.AddHours(-Math.Clamp(_windowHours, 1, 24));
+            var from = to.AddHours(-filters.WindowHours);
 
             var settings = ApiClient.GetAgentConnectivitySettingsAsync(CancellationToken.None);
-            var status = ApiClient.GetAgentConnectivityStatusAsync(projectId, CancellationToken.None);
+            var status = ApiClient.GetAgentConnectivityStatusAsync(filters.ProjectId, CancellationToken.None);
             var summaries = ApiClient.GetAgentConnectivitySummariesAsync(
-                new AgentConnectivitySummaryQuery(projectId, agentId, method, from, to, 200),
+                new AgentConnectivitySummaryQuery(filters.ProjectId, filters.AgentId, filters.Method, from, to, 200),
                 CancellationToken.None);
-            var recent = ApiClient.GetRecentAgentConnectivityObservationsAsync(projectId, agentId, 100, CancellationToken.None);
+            var recent = ApiClient.GetRecentAgentConnectivityObservationsAsync(filters.ProjectId, filters.AgentId, 100, CancellationToken.None);
             await Task.WhenAll(settings, status, summaries, recent);
 
             _settings = await settings;
@@ -214,13 +253,17 @@
             _summaries = await summaries;
             // The recent endpoint accepts an agent filter but neither a method nor a time window.
             _recent = (await recent).Where(row => row.ObservedAtUtc >= from && row.ObservedAtUtc <= to &&
-                (method is null || string.Equals(row.McpMethod, method, StringComparison.OrdinalIgnoreCase))).ToArray();
+                (filters.Method is null || string.Equals(row.McpMethod, filters.Method, StringComparison.OrdinalIgnoreCase))).ToArray();
             _lastUpdatedAt = to;
         }
         catch (Exception exception) when (exception is HttpRequestException or UnauthorizedAccessException
             or InvalidOperationException or System.Text.Json.JsonException or OperationCanceledException)
         {
-            _loadError = DashboardLanguage.Text("無法載入 Agent 連線資料。請重新整理。", "Agent connectivity data could not be loaded. Refresh and try again.");
+            var failure = ContextHubApiClient.GetInventoryHttpFailure(exception) ?? exception;
+            var message = DashboardUiErrorFormatter.BuildLoadError(T("連線資料", "Connectivity data"), failure,
+                hasCachedData: false, includeExceptionMessage: false);
+            _failure = new(filters, message);
+            _focusRetry = true;
         }
         finally
         {

@@ -2712,7 +2712,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     public Task<AgentConnectivitySettingsResult> GetAgentConnectivitySettingsAsync(CancellationToken cancellationToken)
-        => GetRequiredAsync<AgentConnectivitySettingsResult>("/api/agent-connectivity/settings", cancellationToken);
+        => GetRequiredAsync<AgentConnectivitySettingsResult>("/api/agent-connectivity/settings", cancellationToken, FailureStatus.LegacyInventory);
 
     public Task<AgentConnectivityStatusResult> GetAgentConnectivityStatusAsync(string? projectId, CancellationToken cancellationToken)
         => GetRequiredAsync<AgentConnectivityStatusResult>(
@@ -2720,12 +2720,13 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             {
                 ["projectId"] = projectId
             }),
-            cancellationToken);
+            cancellationToken, FailureStatus.LegacyInventory);
 
     public Task<IReadOnlyList<AgentConnectivitySummaryResult>> GetAgentConnectivitySummariesAsync(
         AgentConnectivitySummaryQuery request,
         CancellationToken cancellationToken)
-        => GetRequiredAsync<IReadOnlyList<AgentConnectivitySummaryResult>>(BuildAgentConnectivitySummariesUrl(request), cancellationToken);
+        => GetRequiredAsync<IReadOnlyList<AgentConnectivitySummaryResult>>(
+            BuildAgentConnectivitySummariesUrl(request), cancellationToken, FailureStatus.LegacyInventory);
 
     public Task<IReadOnlyList<AgentConnectivityRecentObservationResult>> GetRecentAgentConnectivityObservationsAsync(
         string? projectId,
@@ -2739,7 +2740,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
                 ["agentId"] = agentId,
                 ["limit"] = limit.ToString()
             }),
-            cancellationToken);
+            cancellationToken, FailureStatus.LegacyInventory);
 
     private enum FailureStatus { None, ForbiddenOnly, Direct, LegacyInventory }
 

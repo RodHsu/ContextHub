@@ -90,7 +90,7 @@ public sealed class DashboardOperationalReadTests
         Text(renderer).Should().Contain("無法載入 Agent 連線資料").And.NotContain("synthetic-status");
         fail = false;
         await renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" &&
-            element.Text.Trim() == "重新整理"), "onclick", new MouseEventArgs());
+            element.Text.Trim() == "重試查詢"), "onclick", new MouseEventArgs());
         Text(renderer).Should().Contain("synthetic-status").And.NotContain("無法載入 Agent 連線資料");
     }
 
