@@ -6,6 +6,7 @@
 @inject IJSRuntime JsRuntime
 @inject AuthenticationStateProvider AuthenticationState
 @inject IConfiguration Configuration
+@inject ILogger<Settings> Logger
 
 <PageTitle>ContextHub | @T("系統設定", "Instance Settings")</PageTitle>
 
@@ -24,7 +25,7 @@
                 <button class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">@T("重新讀取", "Reload")</button>
             </div>
             <div class="page-actions-primary">
-                <button class="primary-button" @onclick="SaveAsync" disabled="@(_loading || _snapshot is null)">@T("儲存設定", "Save settings")</button>
+                <button class="primary-button" @onclick="SaveAsync" disabled="@(_loading || _snapshot is null || _importReadbackPending)">@T("儲存設定", "Save settings")</button>
             </div>
         }
     </Actions>
@@ -63,14 +64,17 @@
             <DashboardToast Message="@_message" Sequence="@_messageSequence" OnDismiss="ClearMessage" />
         }
 
-        @if (!string.IsNullOrWhiteSpace(_error))
-        {
-            <DashboardToast Message="@_error" IsError="true" Sequence="@_errorSequence" OnDismiss="ClearError" />
-        }
-
         <div class="settings-layout page-scroll-host">
             <section class="panel settings-info-panel">
                 <div class="panel-title">@T("Instance 基本資訊", "Instance information")</div>
+                @if (!_errorInTransfer && _error is { } settingsError)
+                {
+                    <div class="inline-error settings-operation-error" role="alert">@settingsError</div>
+                }
+                @if (_importReadbackNotice is { } importReadbackNotice)
+                {
+                    <div class="inline-error" role="alert">@importReadbackNotice</div>
+                }
                 <dl class="definition-grid">
                     <div><dt>@T("執行個體 ID", "Instance Id")</dt><dd>@_snapshot.InstanceId</dd></div>
                     <div><dt>@T("命名空間", "Namespace")</dt><dd>@_snapshot.Namespace</dd></div>
@@ -348,12 +352,17 @@
                                 <input type="password" disabled="@_loading" @bind="_importTransferPassphrase" @bind:event="oninput" @bind:after="ClearTransferPreview"
                                        aria-label="@T("匯入密碼", "Import passphrase")" placeholder="@T("匯入密碼（加密檔必填）", "Import passphrase (required for encrypted files)")" />
                                 <div class="memory-transfer-action-row">
-                                    <button class="ghost-button" @onclick="PreviewTransferImportAsync" disabled="@(_loading || string.IsNullOrWhiteSpace(_transferPackageBase64) || !HasAnyTransferSectionSelected)">@T("預覽匯入", "Preview import")</button>
-                                    <button class="primary-button" @onclick="ApplyTransferImportAsync" disabled="@(_loading || _transferPreview is null || !HasAnyTransferSectionSelected)">@T("確認匯入", "Confirm import")</button>
+                                    <button class="ghost-button" @onclick="PreviewTransferImportAsync" disabled="@(_loading || string.IsNullOrWhiteSpace(_transferPackageBase64) || !HasAnyTransferSectionSelected || _importReadbackPending)">@T("預覽匯入", "Preview import")</button>
+                                    <button class="primary-button" @onclick="ApplyTransferImportAsync" disabled="@(_loading || _transferPreview is null || !HasAnyTransferSectionSelected || _importReadbackPending)">@T("確認匯入", "Confirm import")</button>
                                 </div>
                             </div>
                         </section>
                     </div>
+
+                    @if (_errorInTransfer && _error is { } transferError)
+                    {
+                        <div class="inline-error settings-operation-error" role="alert">@transferError</div>
+                    }
 
                     @if (_transferPreview is not null)
                     {
@@ -415,7 +424,7 @@
                     </div>
 
                     <div class="settings-operation-actions">
-                        <button class="ghost-button" @onclick="ResetAsync" disabled="@_loading">@T("還原預設", "Restore defaults")</button>
+                        <button class="ghost-button" @onclick="ResetAsync" disabled="@(_loading || _importReadbackPending)">@T("還原預設", "Restore defaults")</button>
                         <button class="ghost-button" @onclick="RestartAsync" disabled="@_loading">@T("重啟 app 容器", "Restart application containers")</button>
                     </div>
 
@@ -448,7 +457,7 @@
     private string? _message;
     private long _messageSequence;
     private string? _error;
-    private long _errorSequence;
+    private bool _errorInTransfer;
 
     private bool _conversationAutomationEnabled;
     private bool _hostEventIngestionEnabled;
@@ -485,25 +494,29 @@
     private string? _transferPackageBase64;
     private string? _transferFileName;
     private InstanceTransferPreviewResult? _transferPreview;
+    private string? _importReadbackNotice;
+    private bool _importReadbackPending => _importReadbackNotice is not null;
     private bool HasAnyTransferSectionSelected => _includeSystemSettingsTransfer || _includeMemoriesTransfer || _includePreferencesTransfer;
     private bool UsesPrivatePlatformManagement => DashboardRouteAuthorization.RequiresPrivatePlatformManagement(Configuration);
 
     protected override async Task OnInitializedAsync()
         => await ReloadAsync();
 
-    private async Task ReloadAsync()
+    private Task ReloadAsync()
+        => ExecuteAsync(ReadSettingsAsync, T("無法重新讀取設定，請再試一次。", "Could not reload settings. Try reloading again."));
+
+    private async Task ReadSettingsAsync()
     {
-        await ExecuteAsync(async () =>
-        {
-            _snapshot = await InstanceSettingsService.GetSnapshotAsync(CancellationToken.None);
-            PopulateForm(_snapshot);
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
-            _error = null;
-        });
+        _snapshot = await InstanceSettingsService.GetSnapshotAsync(CancellationToken.None);
+        PopulateForm(_snapshot);
+        _lastUpdatedAt = DateTimeOffset.UtcNow;
+        _importReadbackNotice = null;
     }
 
     private async Task SaveAsync()
     {
+        if (_snapshot is null || _importReadbackPending) return;
+
         await ExecuteAsync(async () =>
         {
             _snapshot = await InstanceSettingsService.UpdateAsync(
@@ -545,11 +558,13 @@
             ShowMessage(T("設定已儲存。輪詢設定會在新頁面生命週期套用；登入設定請重新登入後生效。", "Settings saved. Polling changes apply when a page loads. Sign-in changes apply the next time you sign in."));
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _error = null;
-        });
+        }, T("無法儲存設定，請重新讀取以確認目前的值。", "Could not save settings. Reload to verify the current values."));
     }
 
     private async Task ResetAsync()
     {
+        if (_importReadbackPending) return;
+
         await ExecuteAsync(async () =>
         {
             _snapshot = await InstanceSettingsService.ResetAsync("dashboard-ui", CancellationToken.None);
@@ -557,7 +572,7 @@
             ShowMessage(T("已還原為 env / compose 預設值。", "Restored environment and Compose defaults."));
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _error = null;
-        });
+        }, T("無法還原設定，請重新讀取以確認目前的值。", "Could not restore defaults. Reload to verify the current values."));
     }
 
     private async Task RestartAsync()
@@ -568,7 +583,7 @@
             ShowMessage(T($"已送出 app 容器重啟：{JoinOrDash(_restartResult.RestartedServices)}", $"Application container restart requested: {JoinOrDash(_restartResult.RestartedServices)}"));
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _error = null;
-        });
+        }, T("無法確認容器重啟結果，請先檢查服務資源狀態。", "Could not confirm the container restart. Check the service status before retrying."));
     }
 
     private async Task ExportTransferAsync()
@@ -587,7 +602,7 @@
             await JsRuntime.InvokeVoidAsync("contextHubTransfer.downloadBase64", result.FileName, result.ContentType, result.PayloadBase64);
             var sections = JoinOrDash(result.Sections.Select(section => SectionLabel(section.Section)).ToArray());
             ShowMessage(T($"已匯出 {sections}。", $"Exported {sections}."));
-        });
+        }, T("無法匯出套件，請再試一次。", "Could not export the package. Try again."), inTransfer: true);
     }
 
     private async Task HandleTransferFileAsync(InputFileChangeEventArgs args)
@@ -609,7 +624,7 @@
         var file = args.File;
         if (file.Size > MaxTransferBytes)
         {
-            ShowError(T("匯入套件不可超過 64 MiB。", "The import package must be 64 MiB or smaller."));
+            ShowError(T("匯入套件不可超過 64 MiB。", "The import package must be 64 MiB or smaller."), inTransfer: true);
             return;
         }
 
@@ -625,16 +640,16 @@
             }
             catch (IOException)
             {
-                ShowError(T("無法讀取匯入套件，請重新選取檔案。", "Could not read the import package. Select the file again."));
+                ShowError(T("無法讀取匯入套件，請重新選取檔案。", "Could not read the import package. Select the file again."), inTransfer: true);
             }
-        });
+        }, T("無法讀取匯入套件，請重新選取檔案。", "Could not read the import package. Select the file again."), inTransfer: true);
     }
 
     private void ClearTransferPreview() => _transferPreview = null;
 
     private async Task PreviewTransferImportAsync()
     {
-        if (_loading || string.IsNullOrWhiteSpace(_transferPackageBase64) || !HasAnyTransferSectionSelected)
+        if (_loading || string.IsNullOrWhiteSpace(_transferPackageBase64) || !HasAnyTransferSectionSelected || _importReadbackPending)
         {
             return;
         }
@@ -650,36 +665,54 @@
                 CancellationToken.None);
 
             ShowMessage(T("已完成匯入預覽，請確認衝突摘要後再套用。", "Import preview ready. Review the conflicts before applying it."));
-        });
+        }, T("無法預覽匯入套件，請再試一次。", "Could not preview the import package. Try again."), inTransfer: true);
     }
 
     private async Task ApplyTransferImportAsync()
     {
-        if (_loading || string.IsNullOrWhiteSpace(_transferPackageBase64) || _transferPreview is null || !HasAnyTransferSectionSelected)
+        if (_loading || string.IsNullOrWhiteSpace(_transferPackageBase64) || _transferPreview is null || !HasAnyTransferSectionSelected || _importReadbackPending)
         {
             return;
         }
 
         await ExecuteAsync(async () =>
         {
-            var result = await InstanceTransferService.ApplyImportAsync(
-                new InstanceTransferImportRequest(
-                    _transferPackageBase64,
-                    BuildSelectedTransferSections(),
-                    NormalizeEmpty(_importTransferPassphrase),
-                    ForceOverwrite: _transferPreview.Conflicts.Count > 0),
-                CancellationToken.None);
+            InstanceTransferApplyResult result;
+            try
+            {
+                result = await InstanceTransferService.ApplyImportAsync(
+                    new InstanceTransferImportRequest(
+                        _transferPackageBase64,
+                        BuildSelectedTransferSections(),
+                        NormalizeEmpty(_importTransferPassphrase),
+                        ForceOverwrite: _transferPreview.Conflicts.Count > 0),
+                    CancellationToken.None);
+            }
+            catch (Exception ex) when (ex is not InstanceTransferValidationException and not InstanceSettingsValidationException)
+            {
+                ClearTransferPreview();
+                _importReadbackNotice = T("無法確認匯入結果。請重新讀取設定，再重新預覽後重試。", "The import outcome is unconfirmed. Reload settings and review a new preview before retrying.");
+                Logger.LogWarning(ex, "Dashboard could not confirm the result of an instance import.");
+                return;
+            }
 
             ClearTransferPreview();
+            _importReadbackNotice = T("匯入已完成。請重新讀取以確認目前設定。", "Import completed. Reload to verify the current settings.");
+            try
+            {
+                await ReadSettingsAsync();
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex, "Dashboard could not read instance settings after the import completed.");
+                return;
+            }
             ShowMessage(T($"匯入完成：新增或套用 {DashboardFormatting.Integer(result.AppliedItems)} 筆，覆蓋 {DashboardFormatting.Integer(result.OverwrittenItems)} 筆。",
                 $"Import complete. Applied: {DashboardFormatting.Integer(result.AppliedItems)}. Overwritten: {DashboardFormatting.Integer(result.OverwrittenItems)}."));
-            _snapshot = await InstanceSettingsService.GetSnapshotAsync(CancellationToken.None);
-            PopulateForm(_snapshot);
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
-        });
+        }, T("無法確認匯入結果，請先重新讀取以核對目前資料。", "Could not confirm the import result. Reload to verify the current data."), inTransfer: true);
     }
 
-    private async Task ExecuteAsync(Func<Task> action)
+    private async Task ExecuteAsync(Func<Task> action, string failureMessage, bool inTransfer = false)
     {
         if (UsesPrivatePlatformManagement || _loading)
         {
@@ -694,9 +727,22 @@
         {
             await action();
         }
+        catch (InstanceSettingsValidationException validation)
+        {
+            ShowError(validation.LocalizedMessage, inTransfer);
+        }
+        catch (InstanceTransferValidationException validation)
+        {
+            ShowError(validation.Message, inTransfer);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            ShowError(T("請重新登入後再試一次。", "Sign in again and retry."), inTransfer);
+        }
         catch (Exception ex)
         {
-            ShowError(ex is InstanceSettingsValidationException validation ? validation.LocalizedMessage : ex.Message);
+            Logger.LogWarning(ex, "Dashboard instance settings operation failed.");
+            ShowError(failureMessage, inTransfer);
         }
         finally
         {
@@ -710,17 +756,14 @@
         _messageSequence++;
     }
 
-    private void ShowError(string message)
+    private void ShowError(string message, bool inTransfer)
     {
         _error = message;
-        _errorSequence++;
+        _errorInTransfer = inTransfer;
     }
 
     private void ClearMessage()
         => _message = null;
-
-    private void ClearError()
-        => _error = null;
 
     private void PopulateForm(InstanceSettingsSnapshot snapshot)
     {

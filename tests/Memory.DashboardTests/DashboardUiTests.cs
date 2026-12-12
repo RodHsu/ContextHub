@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using FluentAssertions;
 using Memory.Application;
@@ -1242,7 +1243,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         await using var scope = _factory.Services.CreateAsyncScope();
         var service = scope.ServiceProvider.GetRequiredService<IInstanceTransferService>();
         var account = DashboardExportAccount.Require(ExportPrincipal());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ExportAsync(
+        await Assert.ThrowsAsync<InstanceTransferValidationException>(() => service.ExportAsync(
             new InstanceTransferExportRequest([InstanceTransferSection.SystemSettings]), account, CancellationToken.None));
         var export = await service.ExportAsync(new InstanceTransferExportRequest(Passphrase: "secret-passphrase"), account, CancellationToken.None);
 
@@ -1262,6 +1263,16 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         preview.Conflicts.Should().NotContain(conflict => conflict.Section == InstanceTransferSection.SystemSettings);
         preview.Conflicts.Should().Contain(conflict => conflict.Section == InstanceTransferSection.Memories);
         preview.Conflicts.Should().Contain(conflict => conflict.Section == InstanceTransferSection.UserPreferences);
+
+        var malformedPackage = JsonNode.Parse(Convert.FromBase64String(export.PayloadBase64))!.AsObject();
+        foreach (var invalidNonce in new[] { "not-base64", "AA==" })
+        {
+            malformedPackage["nonceBase64"] = invalidNonce;
+            var invalid = new InstanceTransferImportRequest(
+                Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(malformedPackage)),
+                Passphrase: "secret-passphrase");
+            await Assert.ThrowsAsync<InstanceTransferValidationException>(() => service.PreviewImportAsync(invalid, CancellationToken.None));
+        }
     }
 
     [Fact]

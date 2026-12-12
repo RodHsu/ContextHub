@@ -1,22 +1,40 @@
+using System.Net;
 using Memory.Application;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.WebUtilities;
 
 namespace Memory.Dashboard.Services.Testing;
 
 internal sealed class BrowserTestInstanceSettingsService(
     DashboardBrowserTestProfileAccessor profileAccessor,
-    IPasswordHasher<object> passwordHasher) : IInstanceSettingsService
+    IPasswordHasher<object> passwordHasher,
+    NavigationManager navigation) : IInstanceSettingsService
 {
     private const string BrowserTestAdminPassword = "ContextHub!123";
     private readonly string _adminPasswordHash = passwordHasher.HashPassword(new object(), BrowserTestAdminPassword);
+    private InstanceSettingsSnapshot? _savedSettings;
+    private bool _failNextRead;
 
     public Task<InstanceSettingsSnapshot> GetSnapshotAsync(CancellationToken cancellationToken)
-        => Task.FromResult(CreateSnapshot());
+    {
+        if (UseRecoveryFixture() && _failNextRead)
+        {
+            _failNextRead = false;
+            throw Unavailable();
+        }
+
+        return Task.FromResult(_savedSettings ?? CreateSnapshot());
+    }
 
     public Task<InstanceSettingsSnapshot> UpdateAsync(InstanceSettingsUpdateRequest request, string updatedBy, CancellationToken cancellationToken)
     {
         DashboardInstanceSettingsService.Validate(request);
-        return Task.FromResult(CreateSnapshot() with
+        var useRecovery = UseRecoveryFixture();
+        if (useRecovery && request.DashboardAuth.SessionTimeoutMinutes == 61)
+            throw Unavailable();
+
+        var result = CreateSnapshot() with
         {
             Behavior = new InstanceBehaviorSettingsResult(
                 request.Behavior.ConversationAutomationEnabled,
@@ -48,8 +66,31 @@ internal sealed class BrowserTestInstanceSettingsService(
                 request.DashboardAuth.SessionTimeoutMinutes),
             SettingsRevision = 3,
             SettingsUpdatedAtUtc = DateTimeOffset.UtcNow
-        });
+        };
+        if (useRecovery)
+        {
+            _savedSettings = result;
+            _failNextRead = true;
+        }
+
+        return Task.FromResult(result);
     }
+
+    private bool UseRecoveryFixture()
+    {
+        try
+        {
+            return Uri.TryCreate(navigation.Uri, UriKind.Absolute, out var uri) &&
+                QueryHelpers.ParseQuery(uri.Query).TryGetValue("settingsRecovery", out var value) && value == "true";
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static HttpRequestException Unavailable()
+        => new("設定替身原始診斷 SETTINGS_FIXTURE_UNAVAILABLE", null, HttpStatusCode.ServiceUnavailable);
 
     public Task<InstanceSettingsSnapshot> ResetAsync(string updatedBy, CancellationToken cancellationToken)
         => Task.FromResult(CreateSnapshot() with

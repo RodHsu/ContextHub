@@ -1458,6 +1458,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<UserPreferenceResult> UpsertPreferenceAsync(UserPreferenceUpsertRequest request, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("settingsRecovery") && request.Key == "settings-import-fault-500")
+            throw new HttpRequestException("偏好替身原始診斷 SETTINGS_IMPORT_FIXTURE_UNAVAILABLE", null, HttpStatusCode.ServiceUnavailable);
+
         if (Profile == DashboardBrowserTestProfile.PreferenceMetadata)
         {
             var existing = MetadataPreferences.GetValueOrDefault(request.Key);
