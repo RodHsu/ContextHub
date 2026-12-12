@@ -3364,11 +3364,18 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult<IReadOnlyList<AgentExecutionResult>>([]);
 
     public Task<AgentExecutionResult?> GetAgentExecutionAsync(Guid executionId, CancellationToken cancellationToken)
-        => Task.FromResult<AgentExecutionResult?>(IsDomainLoad("executions")
+    {
+        if (IsDomainLoad("executions") && IsFixtureEnabled("executionAuditRecovery") &&
+            executionId == ExecutionAuditRecoveryId && Interlocked.Increment(ref _executionAuditReads) == 1)
+        {
+            return Task.FromException<AgentExecutionResult?>(new HttpRequestException("SYNTHETIC-EXECUTION-AUDIT-DIAGNOSTIC", null,
+                System.Net.HttpStatusCode.ServiceUnavailable));
+        }
+
+        return Task.FromResult<AgentExecutionResult?>(IsDomainLoad("executions")
             ? ReadExecutionLoad(InventoryLoadProject, includeActiveLease: IsFixtureEnabled("diagnosticLocalTime")).SingleOrDefault(item => item.Id == executionId)
-            : UseSkillsExecutionFixture() && executionId == BrowserExecution.Id
-            ? BrowserExecution
-            : null);
+            : UseSkillsExecutionFixture() && executionId == BrowserExecution.Id ? BrowserExecution : null);
+    }
 
     public Task<IReadOnlyList<SkillTelemetryAggregateResult>> GetSkillAnalyticsAsync(string? projectId, int windowDays, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<SkillTelemetryAggregateResult>>([]);

@@ -158,6 +158,8 @@
 .agent-executions-page-body { grid-template-columns: minmax(0, 1fr); }
 .agent-executions-page-body .panel > .panel-title { margin-block: 0 0.65rem; }
 .agent-executions-page-body .stack-list { margin-block: 0.65rem; }
+#execution-audit-recovery :is(.dashboard-async-state > div, .code-inline) { min-inline-size: 0; overflow-wrap: anywhere; }
+#execution-audit-recovery .code-inline { white-space: normal; }
 .monitoring-top-grid:has(> .panel:only-child) { grid-template-columns: minmax(0, 1fr); }
 .execution-table { overscroll-behavior-inline: contain; }
 :is(.execution-table, .service-resources-table, .mcp-tools-table-shell):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

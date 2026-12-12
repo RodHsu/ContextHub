@@ -386,6 +386,55 @@ public sealed class AgentExecutionsScopeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Execution_audit_retry_uses_the_same_scope_without_reloading_the_queue(bool denied)
+    {
+        var authentication = new ExecutionAuthentication();
+        var account = await DashboardExportAccount.RequireAsync(authentication);
+        var execution = CreateExecution("ContextHub", "retry-repository");
+        var dashboardReads = 0;
+        var executionReads = new List<Guid>();
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (name, args) =>
+        {
+            args[1].Should().Be(account);
+            if (name == nameof(IContextHubApiClient.GetAgentExecutionDashboardAsync))
+            {
+                dashboardReads++;
+                args[0].Should().Be(execution.ProjectId);
+                return Task.FromResult(Summary(execution));
+            }
+
+            name.Should().Be(nameof(IContextHubApiClient.GetAgentExecutionAsync));
+            executionReads.Add((Guid)args[0]!);
+            if (executionReads.Count == 1)
+                return Task.FromException<AgentExecutionResult?>(new HttpRequestException(null, null, System.Net.HttpStatusCode.ServiceUnavailable));
+            return denied
+                ? Task.FromException<AgentExecutionResult?>(new HttpRequestException(null, null, System.Net.HttpStatusCode.Forbidden))
+                : Task.FromResult<AgentExecutionResult?>(execution);
+        };
+
+        using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<AuthenticationStateProvider>(authentication)
+            .AddSingleton<NavigationManager>(new ExecutionTestNavigation()).BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<AgentExecutions>();
+        await ClickAsync(renderer, "檢視");
+        RenderedText(renderer).Should().Contain("503");
+
+        await ClickAsync(renderer, "重試稽核讀取");
+        dashboardReads.Should().Be(1);
+        executionReads.Should().Equal(execution.Id, execution.Id);
+        var rendered = RenderedText(renderer);
+        rendered.Should().NotContain("重試稽核讀取");
+        if (denied)
+            rendered.Should().Contain("目前帳號無法讀取此執行資料").And.NotContain(execution.RepositoryId).And.NotContain("執行稽核明細");
+        else
+            rendered.Should().Contain(execution.RepositoryId).And.Contain("執行稽核明細").And.Contain(execution.Id.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Project_change_discards_late_execution_summary_and_detail(bool failOldRequests)
     {
         const string nextProject = "next-project";

@@ -389,6 +389,9 @@ internal sealed partial class BrowserTestContextHubApiClient
         };
     }).ToArray();
 
+    private int _executionAuditReads;
+    private static readonly Guid ExecutionAuditRecoveryId = InventoryLoadId("789c0000", 25);
+
     private static IReadOnlyList<AgentExecutionResult> ReadExecutionLoad(string projectId, bool includeActiveLease = false) => DomainRows(index =>
     {
         var id = InventoryLoadId("789c0000", index);

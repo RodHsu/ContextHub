@@ -120,7 +120,10 @@
                                     }
                                 </td>
                                 <td><ClientLocalTime Value="item.UpdatedAt" /></td>
-                                <td><button class="secondary-button" @onclick="() => LoadDetailAsync(item.Id)" disabled="@(_loading || _loadingDetail)">@T("檢視", "View")</button></td>
+                                <td>
+                                    <button class="secondary-button" @onclick="() => LoadDetailAsync(item.Id)" disabled="@(_loading || _loadingDetail)"
+                                            aria-describedby="@(_auditReadFailure?.ExecutionId == item.Id ? "execution-audit-recovery" : null)">@T("檢視", "View")</button>
+                                </td>
                             </tr>
                         }
                         @if (_dashboard is { Recent.Count: 0 })
@@ -136,10 +139,22 @@
             </div>
         </section>
 
+        @if (_auditReadFailure is { } failure)
+        {
+            <div id="execution-audit-recovery">
+                <DashboardAsyncState State="error" Title="@T("無法讀取執行稽核", "Could not read execution audit")" Message="@failure.Message">
+                    <Action>
+                        <button @ref="_auditRetryButton" class="ghost-button" type="button" @onclick="() => RetryAuditReadAsync(failure)">@T("重試稽核讀取", "Retry audit read")</button>
+                        <code class="code-inline">@failure.ExecutionId</code>
+                    </Action>
+                </DashboardAsyncState>
+            </div>
+        }
+
         @if (_detail is not null)
         {
             <section class="panel">
-                <h2 class="panel-title" id="execution-audit-title">@T("執行稽核明細", "Execution audit details")</h2>
+                <h2 @ref="_auditHeading" class="panel-title" id="execution-audit-title" tabindex="-1">@T("執行稽核明細", "Execution audit details")</h2>
                 <div class="panel-heading-meta">
                     <code class="code-inline">@_detail.Id</code> · @T("套件雜湊", "Package hash")
                     <code class="code-inline">@_detail.PackageHash</code>
@@ -192,7 +207,7 @@
 
         <section class="panel">
             <h2 class="panel-title">@T("執行與待辦狀態", "Execution and work item status")</h2>
-            <div class="stack-item-copy">@T("執行完成後會記錄稽核證據，待辦仍維持原狀態。回報進度時會重新驗證 Skills 的指定版本。", "Completion records audit evidence and preserves the work item's status. Checkpoints and heartbeats revalidate pinned skill versions.")</div>
+            <div class="stack-item-copy">@T("執行完成後會記錄稽核證據，待辦仍維持原狀態。回報進度時會重新驗證 Agent 技能的指定版本。", "Completion records audit evidence and preserves the work item's status. Checkpoints and heartbeats revalidate pinned skill versions.")</div>
         </section>
     </ChildContent>
 </PageViewport>
@@ -216,14 +231,31 @@
     private bool _disposed;
     private AgentExecutionDashboardResult? _dashboard;
     private AgentExecutionResult? _detail;
+    private AuditReadFailure? _auditReadFailure;
+    private ElementReference _auditRetryButton;
+    private ElementReference _auditHeading;
+    private bool _focusAuditResult;
     private bool _loading;
     private bool _loadingDetail;
     private string _error = string.Empty;
+
+    private sealed record AuditReadFailure(Guid ExecutionId, string Message);
 
     protected override Task OnInitializedAsync()
     {
         Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
         return LoadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusAuditResult || _disposed) return;
+        _focusAuditResult = false;
+
+        var target = _auditReadFailure is not null ? _auditRetryButton : _auditHeading;
+        if (target.Context is null) return;
+        try { await target.FocusAsync(); }
+        catch (JSDisconnectedException) { }
     }
 
     private void OnProjectChanged()
@@ -239,6 +271,8 @@
     {
         _dashboard = null;
         _detail = null;
+        _auditReadFailure = null;
+        _focusAuditResult = false;
         _error = string.Empty;
         _loadingDetail = false;
     }
@@ -254,6 +288,8 @@
         _loading = true;
         _loadingDetail = false;
         _detail = null;
+        _auditReadFailure = null;
+        _focusAuditResult = false;
         _error = string.Empty;
         try
         {
@@ -298,6 +334,10 @@
         }
     }
 
+    private Task RetryAuditReadAsync(AuditReadFailure failure) => ReferenceEquals(failure, _auditReadFailure)
+        ? LoadDetailAsync(failure.ExecutionId)
+        : Task.CompletedTask;
+
     private async Task LoadDetailAsync(Guid executionId)
     {
         if (_disposed || _loading || _loadingDetail || _account is not { } account) return;
@@ -309,6 +349,8 @@
         var authenticationVersion = Volatile.Read(ref _authenticationVersion);
         _loadingDetail = true;
         _detail = null;
+        _auditReadFailure = null;
+        _focusAuditResult = false;
         _error = string.Empty;
         try
         {
@@ -335,11 +377,25 @@
             }
 
             _detail = detail;
+            _focusAuditResult = true;
         }
         catch (Exception exception)
         {
             if (await ConfirmAccountAsync(account, revision, authenticationVersion))
-                ApplyReadFailure(exception);
+            {
+                var httpFailure = ContextHubApiClient.GetInventoryHttpFailure(exception);
+                if (httpFailure?.StatusCode is { } status && (int)status is >= 500 and <= 599)
+                {
+                    var message = DashboardUiErrorFormatter.BuildLoadError(T("執行稽核", "Execution audit"), httpFailure,
+                        hasCachedData: false, includeExceptionMessage: false);
+                    _auditReadFailure = new(executionId, message);
+                    _focusAuditResult = true;
+                }
+                else
+                {
+                    ApplyReadFailure(exception);
+                }
+            }
         }
         finally
         {
