@@ -10,6 +10,46 @@ public sealed partial class DashboardBrowserUiTests
     private const string TopologyDisableFixtureAuditId = "43a1263e-ab3a-40fa-9b3f-48b213c0cad8";
 
     [Fact]
+    public async Task Project_topology_permissions_and_connectivity_search_should_follow_the_selected_language()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new DashboardViewport("topology-language", 390, 844));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, TopologyDisableOwnerRoute);
+
+        await FindConnectivityAsync("搜尋功能", "Agent 連線與延遲觀測");
+        await page.GotoAsync(new Uri(_fixture.BaseUri, "/preferences").ToString());
+        await page.GetByRole(AriaRole.Button, new() { Name = "English", Exact = true }).ClickAsync();
+        await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "en");
+        await FindConnectivityAsync("Search features", "Agent connectivity telemetry");
+
+        await page.GotoAsync(new Uri(_fixture.BaseUri, TopologyDisableOwnerRoute + "&currentProjectRightsFixture=missing").ToString());
+        await Expect(page.Locator(".dashboard-shell")).ToHaveAttributeAsync("data-dashboard-interactive", "true");
+        await page.GetByRole(AriaRole.Region, new() { Name = "Project tree", Exact = true }).GetByRole(AriaRole.Button)
+            .Filter(new() { Has = page.GetByText("dashboard-test", new() { Exact = true }) }).ClickAsync();
+        await page.GetByText("Inheritance impact preview", new() { Exact = true }).ClickAsync();
+        await page.GetByLabel("Permissions to check (comma-separated, up to 8)", new() { Exact = true }).FillAsync("read, write");
+        await page.GetByRole(AriaRole.Button, new() { Name = "Read current permissions", Exact = true }).ClickAsync();
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Current account project permissions", Exact = true })).ToBeVisibleAsync();
+        await Expect(page.Locator("#project-topology-rights-status")).ToHaveTextAsync("Project permissions for the current account are ready.");
+        var rights = page.GetByRole(AriaRole.Region, new() { Name = "Current account project permissions", Exact = true });
+        await Expect(rights.GetByText("Allowed", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(rights.GetByText("Denied", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(rights.GetByText("Allowed at Project tier. 2 policy-derived and 1 explicit rule(s) were evaluated.", new() { Exact = true })).ToBeVisibleAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Read inheritable relationships", Exact = true }).ClickAsync();
+        await Expect(page.GetByRole(AriaRole.Combobox, new() { Name = "Parent project and dimension", Exact = true })).ToBeVisibleAsync();
+        await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, "project-topology-permissions-en-390.png"), FullPage = true });
+
+        async Task FindConnectivityAsync(string buttonLabel, string description)
+        {
+            await page.GetByRole(AriaRole.Button, new() { Name = buttonLabel, Exact = true }).ClickAsync();
+            await page.GetByRole(AriaRole.Searchbox).FillAsync("/connectivity");
+            await Expect(page.Locator(".command-route[href='/connectivity'] .command-route-path")).ToHaveTextAsync(description);
+            await page.Keyboard.PressAsync("Escape");
+        }
+    }
+
+    [Fact]
     public async Task Project_Topology_Tree_Should_Find_And_Reveal_A_Child_On_A_Narrow_Viewport()
     {
         await _fixture.EnsureDashboardRunningAsync();

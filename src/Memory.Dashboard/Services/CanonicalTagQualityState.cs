@@ -43,7 +43,7 @@ public sealed class CanonicalTagQualityState : IDisposable
         catch (Exception)
         {
             if (!_disposed && ReferenceEquals(request, _request))
-                Error = "無法載入標籤品質；請確認存取權限或稍後重試。";
+                Error = DashboardLanguage.Text("無法載入標籤品質；請確認存取權限或稍後重試。", "Tag quality could not be loaded. Check your access or try again later.");
         }
         finally
         {
@@ -52,7 +52,7 @@ public sealed class CanonicalTagQualityState : IDisposable
     }
 
     public static string Rate(decimal value, long denominator)
-        => denominator <= 0 ? "未知（無樣本）" : DashboardFormatting.Percent((double)(value * 100m));
+        => denominator <= 0 ? DashboardLanguage.Text("未知（無樣本）", "Unknown (no samples)") : DashboardFormatting.Percent((double)(value * 100m));
 
     public void Dispose()
     {

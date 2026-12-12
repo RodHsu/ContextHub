@@ -27,7 +27,7 @@ public static class DashboardNavigation
         new(T("Agent 自動化", "Agent automation"), [
             new("A", T("Agent 執行", "Agent executions"), "/agent-executions", T("Queue、lease、retry 與 evidence", "Queues, leases, retries, and evidence")),
             new("K", T("Agent 技能", "Agent skills"), "/skills", T("Skills lifecycle 與 telemetry", "Skill lifecycle and telemetry")),
-            new("C", T("連線狀態", "Connectivity"), "/connectivity", "Agent connectivity telemetry", ShowInPrimaryNavigation: false)
+            new("C", T("連線狀態", "Connectivity"), "/connectivity", T("Agent 連線與延遲觀測", "Agent connectivity telemetry"), ShowInPrimaryNavigation: false)
         ]),
         new(T("治理與安全", "Governance and security"), [
             new("Z", T("Secrets 與 MFA", "Secrets and MFA"), "/secrets", T("Credential inventory、assurance 與稽核", "Credentials, assurance, and audit")),

@@ -427,7 +427,7 @@
                                 <div class="rights-list">
                                     @foreach (var decision in _rights.Decisions)
                                     {
-                                        <article><span class="status-badge @(decision.Allowed ? "ok" : "bad")">@(decision.Allowed ? T("允許", "Allowed") : T("拒絕", "Denied"))</span><strong>@decision.Right</strong><small>@decision.Tier · @decision.Explanation</small></article>
+                                        <article><span class="status-badge @(decision.Allowed ? "ok" : "bad")">@(decision.Allowed ? T("允許", "Allowed") : T("拒絕", "Denied"))</span><strong>@decision.Right</strong><small>@decision.Tier · @DashboardFormatting.PermissionExplanation(decision.Allowed, decision.Tier, decision.Explanation)</small></article>
                                     }
                                 </div>
                             }

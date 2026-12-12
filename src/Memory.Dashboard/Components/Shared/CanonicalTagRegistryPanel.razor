@@ -6,47 +6,47 @@
 
 @if (_project.Length > 0)
 {
-    <section class="panel" aria-label="專案標籤清單">
-        <h2 class="panel-title">專案標籤清單</h2>
+    <section class="panel" aria-label="@T("專案標籤清單", "Project tag registry")">
+        <h2 class="panel-title">@T("專案標籤清單", "Project tag registry")</h2>
         <form name="canonicalTagRegistry" class="detail-actions" @onsubmit="SearchAsync" @onsubmit:preventDefault="true">
             <label class="dashboard-scope-field">
-                <span>標籤名稱或別名開頭</span>
+                <span>@T("標籤名稱或別名開頭", "Tag name or alias prefix")</span>
                 <input type="search" name="canonicalTagSearch" maxlength="100" @bind="_searchInput" />
             </label>
             <label class="dashboard-scope-field">
-                <span>標籤狀態</span>
+                <span>@T("標籤狀態", "Tag status")</span>
                 <select @bind="_statusInput">
-                    <option value="">全部</option>
-                    <option value="@nameof(CanonicalTagStatus.Active)">使用中</option>
-                    <option value="@nameof(CanonicalTagStatus.Deprecated)">已停用</option>
-                    <option value="@nameof(CanonicalTagStatus.Superseded)">已取代</option>
+                    <option value="">@T("全部", "All")</option>
+                    <option value="@nameof(CanonicalTagStatus.Active)">@T("使用中", "Active")</option>
+                    <option value="@nameof(CanonicalTagStatus.Deprecated)">@T("已停用", "Deprecated")</option>
+                    <option value="@nameof(CanonicalTagStatus.Superseded)">@T("已取代", "Superseded")</option>
                 </select>
             </label>
-            <button type="submit" class="ghost-button" disabled="@_writing">查詢標籤</button>
+            <button type="submit" class="ghost-button" disabled="@_writing">@T("查詢標籤", "Search tags")</button>
         </form>
         <p role="status">@_message</p>
         @if (_edit is { } edit)
         {
             var rename = edit.Kind == CanonicalTagGovernanceProposalKind.Rename;
             <section class="panel" aria-labelledby="@_editHeadingId">
-                <h3 class="subpanel-title" id="@_editHeadingId">@(rename ? "重新命名標籤" : "停用標籤")</h3>
-                <p id="@_editTargetId">@edit.Entry.Name · 修訂 @edit.Entry.Revision</p>
+                <h3 class="subpanel-title" id="@_editHeadingId">@(rename ? T("重新命名標籤", "Rename tag") : T("停用標籤", "Deprecate tag"))</h3>
+                <p id="@_editTargetId">@edit.Entry.Name · @T("修訂", "Revision") @edit.Entry.Revision</p>
                 <dl class="definition-grid">
-                    <div><dt>目前有效綁定</dt><dd>@DashboardFormatting.Integer(edit.ActiveBindingCount)</dd></div>
+                    <div><dt>@T("目前有效綁定", "Current active bindings")</dt><dd>@DashboardFormatting.Integer(edit.ActiveBindingCount)</dd></div>
                 </dl>
-                <p>@(rename ? "原名稱將保留為別名。" : "停用後無法指派到新項目，既有綁定會保留。")</p>
+                <p>@(rename ? T("原名稱將保留為別名。", "The original name remains as an alias.") : T("停用後無法指派到新項目，既有綁定會保留。", "Deprecated tags keep existing bindings and cannot be assigned to new items."))</p>
                 <form name="canonicalTagLifecycle" method="post" @onsubmit="ApplyLifecycleAsync" @onsubmit:preventDefault="true">
                     @if (rename)
                     {
                         <div class="dashboard-scope-field">
-                            <label for="@_renameId">新標籤名稱</label>
+                            <label for="@_renameId">@T("新標籤名稱", "New tag name")</label>
                             <input id="@_renameId" name="canonicalTagNewName" maxlength="200" required @bind="_rename" @bind:event="oninput" />
                         </div>
                     }
                     <div class="detail-actions">
-                        <button type="button" class="ghost-button" @onclick="CancelLifecycle">取消變更</button>
+                        <button type="button" class="ghost-button" @onclick="CancelLifecycle">@T("取消變更", "Cancel change")</button>
                         <button type="submit" class="@(rename ? "primary-button" : "danger-button")" aria-describedby="@_editTargetId">
-                            @(rename ? "確認重新命名" : "確認停用")
+                            @(rename ? T("確認重新命名", "Confirm rename") : T("確認停用", "Confirm deprecation"))
                         </button>
                     </div>
                 </form>
@@ -54,10 +54,10 @@
         }
         @if (_receipt is { } receipt)
         {
-            <dl class="definition-grid" aria-label="標籤變更結果">
-                <div><dt>標籤</dt><dd>@receipt.Name</dd></div>
-                <div><dt>狀態與修訂</dt><dd>@StatusLabel(receipt.Status) · @receipt.Revision</dd></div>
-                <div><dt>稽核回執</dt><dd><code>@receipt.AuditId</code></dd></div>
+            <dl class="definition-grid" aria-label="@T("標籤變更結果", "Tag change result")">
+                <div><dt>@T("標籤", "Tag")</dt><dd>@receipt.Name</dd></div>
+                <div><dt>@T("狀態與修訂", "Status and revision")</dt><dd>@StatusLabel(receipt.Status) · @receipt.Revision</dd></div>
+                <div><dt>@T("稽核回執", "Audit receipt")</dt><dd><code>@receipt.AuditId</code></dd></div>
             </dl>
         }
         @if (_page is { } page)
@@ -70,32 +70,32 @@
                         <span>@StatusLabel(entry.Status)</span>
                         @if (entry.Aliases.Count > 0)
                         {
-                            <p>別名 @string.Join("、", entry.Aliases)@(entry.HasMoreAliases ? " 等" : "")</p>
+                            <p>@T("別名", "Aliases") @string.Join(T("、", ", "), entry.Aliases)@(entry.HasMoreAliases ? T(" 等", " and more") : "")</p>
                         }
                         @if (entry.Relations.Count > 0)
                         {
-                            <p>分類關聯 @string.Join("、", entry.Relations.Select(relation => relation.TargetName))@(entry.HasMoreRelations ? " 等" : "")</p>
+                            <p>@T("分類關聯", "Taxonomy links") @string.Join(T("、", ", "), entry.Relations.Select(relation => relation.TargetName))@(entry.HasMoreRelations ? T(" 等", " and more") : "")</p>
                         }
                         @if (entry.Status == CanonicalTagStatus.Active)
                         {
                             <div class="detail-actions">
-                                <button type="button" class="ghost-button" aria-label="@($"將 {entry.Name} 帶入合併來源")"
-                                        @onclick="() => SelectAsync(entry, true)">帶入合併來源</button>
-                                <button type="button" class="ghost-button" aria-label="@($"將 {entry.Name} 帶入合併目標")"
-                                        @onclick="() => SelectAsync(entry, false)">帶入合併目標</button>
+                                <button type="button" class="ghost-button" aria-label="@T($"將 {entry.Name} 帶入合併來源", $"Use as merge source: {entry.Name}")"
+                                        @onclick="() => SelectAsync(entry, true)">@T("帶入合併來源", "Use as merge source")</button>
+                                <button type="button" class="ghost-button" aria-label="@T($"將 {entry.Name} 帶入合併目標", $"Use as merge target: {entry.Name}")"
+                                        @onclick="() => SelectAsync(entry, false)">@T("帶入合併目標", "Use as merge target")</button>
                                 @if (_pageAccount is not null && OnSplitSelection.HasDelegate)
                                 {
-                                    <button type="button" class="ghost-button" aria-label="@($"將 {entry.Name} 帶入拆分來源")"
-                                            @onclick="() => OnSplitSelection.InvokeAsync((entry, true))">帶入拆分來源</button>
-                                    <button type="button" class="ghost-button" aria-label="@($"將 {entry.Name} 帶入拆分目標")"
-                                            @onclick="() => OnSplitSelection.InvokeAsync((entry, false))">帶入拆分目標</button>
+                                    <button type="button" class="ghost-button" aria-label="@T($"將 {entry.Name} 帶入拆分來源", $"Use as split source: {entry.Name}")"
+                                            @onclick="() => OnSplitSelection.InvokeAsync((entry, true))">@T("帶入拆分來源", "Use as split source")</button>
+                                    <button type="button" class="ghost-button" aria-label="@T($"將 {entry.Name} 帶入拆分目標", $"Use as split target: {entry.Name}")"
+                                            @onclick="() => OnSplitSelection.InvokeAsync((entry, false))">@T("帶入拆分目標", "Use as split target")</button>
                                 }
                                 @if (_pageAccount is not null)
                                 {
-                                    <button type="button" class="ghost-button" aria-label="@($"重新命名 {entry.Name}")"
-                                            @onclick="() => BeginLifecycleAsync(entry, CanonicalTagGovernanceProposalKind.Rename)">重新命名</button>
-                                    <button type="button" class="ghost-button danger-button" aria-label="@($"停用 {entry.Name}")"
-                                            @onclick="() => BeginLifecycleAsync(entry, CanonicalTagGovernanceProposalKind.Deprecate)">停用</button>
+                                    <button type="button" class="ghost-button" aria-label="@T($"重新命名 {entry.Name}", $"Rename {entry.Name}")"
+                                            @onclick="() => BeginLifecycleAsync(entry, CanonicalTagGovernanceProposalKind.Rename)">@T("重新命名", "Rename")</button>
+                                    <button type="button" class="ghost-button danger-button" aria-label="@T($"停用 {entry.Name}", $"Deprecate {entry.Name}")"
+                                            @onclick="() => BeginLifecycleAsync(entry, CanonicalTagGovernanceProposalKind.Deprecate)">@T("停用", "Deprecate")</button>
                                 }
                             </div>
                         }
@@ -104,15 +104,17 @@
             </ul>
             <div class="detail-actions">
                 <button type="button" class="ghost-button" disabled="@(page.Offset == 0)"
-                        @onclick="() => LoadAsync(Math.Max(0, page.Offset - PageSize))">上一頁</button>
+                        @onclick="() => LoadAsync(Math.Max(0, page.Offset - PageSize))">@T("上一頁", "Previous page")</button>
                 <button type="button" class="ghost-button" disabled="@(!page.HasMore)"
-                        @onclick="() => LoadAsync(page.Offset + PageSize)">下一頁</button>
+                        @onclick="() => LoadAsync(page.Offset + PageSize)">@T("下一頁", "Next page")</button>
             </div>
         }
     </section>
 }
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
     [Parameter] public EventCallback<(CanonicalTagRegistryEntry Entry, bool IsSource)> OnMergeSelection { get; set; }
     [Parameter] public EventCallback<(CanonicalTagRegistryEntry Entry, bool IsSource)> OnSplitSelection { get; set; }
@@ -173,7 +175,7 @@
         _pending = pending;
         _page = null;
         _edit = null;
-        if (!refreshAfterWrite) _message = "正在查詢專案標籤…";
+        if (!refreshAfterWrite) _message = T("正在查詢專案標籤…", "Searching project tags…");
         try
         {
             var account = ReadManager((await Authentication.GetAuthenticationStateAsync()).User);
@@ -194,8 +196,8 @@
             }
 
             _page = result;
-            _message = refreshAfterWrite ? "已取得稽核回執並更新標籤清單。"
-                : result.Items.Count == 0 ? "找不到符合條件的標籤。" : $"已顯示本頁 {result.Items.Count} 筆標籤。";
+            _message = refreshAfterWrite ? T("已取得稽核回執並更新標籤清單。", "The audit receipt was received and the tag registry was refreshed.")
+                : result.Items.Count == 0 ? T("找不到符合條件的標籤。", "No matching tags were found.") : T($"已顯示本頁 {result.Items.Count} 筆標籤。", $"Tags on this page: {result.Items.Count}.");
         }
         catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
         catch (Exception)
@@ -211,7 +213,7 @@
     }
 
     private static string RegistryUnavailable(bool refreshAfterWrite)
-        => refreshAfterWrite ? "已取得稽核回執，目前無法更新標籤清單。" : "無法取得這個專案的標籤清單。";
+        => refreshAfterWrite ? T("已取得稽核回執，目前無法更新標籤清單。", "The audit receipt was received. The tag registry could not be refreshed.") : T("無法取得這個專案的標籤清單。", "The tag registry for this project could not be loaded.");
 
     private async Task BeginLifecycleAsync(CanonicalTagRegistryEntry entry, CanonicalTagGovernanceProposalKind kind)
     {
@@ -234,18 +236,18 @@
             if (preview is not { ActiveBindingCount: >= 0 } || preview.DefinitionId != entry.DefinitionId || preview.Name != entry.Name ||
                 preview.Revision != entry.Revision || !ProjectContext.Matches(preview.ProjectId, project))
             {
-                _message = "無法確認標籤變更影響，請重新查詢清單。";
+                _message = T("無法確認標籤變更影響，請重新查詢清單。", "The impact of the tag change could not be verified. Search the registry again.");
                 return;
             }
 
             _edit = (entry, kind, preview.ActiveBindingCount);
             _rename = entry.Name;
-            _message = "已讀取標籤變更影響，請核對後確認。";
+            _message = T("已讀取標籤變更影響，請核對後確認。", "The impact of the tag change is ready. Review it before confirming.");
         }
         catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
         catch (Exception)
         {
-            if (ReferenceEquals(_pending, pending)) _message = "無法確認標籤變更影響，請重新查詢清單。";
+            if (ReferenceEquals(_pending, pending)) _message = T("無法確認標籤變更影響，請重新查詢清單。", "The impact of the tag change could not be verified. Search the registry again.");
         }
         finally
         {
@@ -256,7 +258,7 @@
     private void CancelLifecycle()
     {
         _edit = null;
-        _message = "已取消標籤變更。";
+        _message = T("已取消標籤變更。", "The tag change was cancelled.");
     }
 
     private async Task ApplyLifecycleAsync()
@@ -269,7 +271,7 @@
         if (rename && (name.Length is 0 or > 200 || name == edit.Entry.Name || name.Any(char.IsControl) ||
             CanonicalTagResolver.NormalizeTag(name).Length == 0))
         {
-            _message = "請輸入不同且有效的新標籤名稱。";
+            _message = T("請輸入不同且有效的新標籤名稱。", "Enter a different, valid tag name.");
             return;
         }
 
@@ -297,23 +299,23 @@
                 result.Revision != request.ExpectedRevision + 1 || result.Status != status ||
                 !ProjectContext.Matches(result.ProjectId, project) || result.Name != name)
             {
-                _message = "無法確認標籤變更，請重新查詢清單。";
+                _message = T("無法確認標籤變更，請重新查詢清單。", "The tag change could not be verified. Search the registry again.");
                 return;
             }
 
             _receipt = result;
-            _message = "已取得標籤變更稽核回執。";
+            _message = T("已取得標籤變更稽核回執。", "The tag change audit receipt was received.");
         }
         catch (OperationCanceledException) when (pending.IsCancellationRequested) { }
         catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Conflict)
         {
             if (ReferenceEquals(_pending, pending))
-                _message = "標籤修訂、狀態、名稱或綁定已發生衝突，請重新查詢清單。";
+                _message = T("標籤修訂、狀態、名稱或綁定已發生衝突，請重新查詢清單。", "The tag revision, status, name, or bindings conflict. Search the registry again.");
         }
         catch (Exception)
         {
             if (ReferenceEquals(_pending, pending))
-                _message = "無法確認標籤變更，請重新查詢清單。";
+                _message = T("無法確認標籤變更，請重新查詢清單。", "The tag change could not be verified. Search the registry again.");
         }
         finally
         {
@@ -350,7 +352,7 @@
             _pageAccount = null;
             _edit = null;
             _receipt = null;
-            _message = "登入身分已變更，請重新查詢標籤。";
+            _message = T("登入身分已變更，請重新查詢標籤。", "The signed-in account changed. Search for tags again.");
             StateHasChanged();
         });
 
@@ -358,7 +360,7 @@
     {
         if (_page?.Items.Contains(entry) != true || entry.Status != CanonicalTagStatus.Active) return;
 
-        _message = isSource ? $"已帶入合併來源 {entry.Name}。" : $"已帶入合併目標 {entry.Name}。";
+        _message = isSource ? T($"已帶入合併來源 {entry.Name}。", $"Selected {entry.Name} as the merge source.") : T($"已帶入合併目標 {entry.Name}。", $"Selected {entry.Name} as the merge target.");
         await OnMergeSelection.InvokeAsync((entry, isSource));
     }
 
@@ -372,10 +374,10 @@
 
     private static string StatusLabel(CanonicalTagStatus status) => status switch
     {
-        CanonicalTagStatus.Active => "使用中",
-        CanonicalTagStatus.Deprecated => "已停用",
-        CanonicalTagStatus.Superseded => "已取代",
-        _ => "未知狀態"
+        CanonicalTagStatus.Active => T("使用中", "Active"),
+        CanonicalTagStatus.Deprecated => T("已停用", "Deprecated"),
+        CanonicalTagStatus.Superseded => T("已取代", "Superseded"),
+        _ => T("未知狀態", "Unknown status")
     };
 
     public void Dispose()

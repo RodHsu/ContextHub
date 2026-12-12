@@ -1,8 +1,9 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace Memory.Dashboard.Services;
 
-public static class DashboardFormatting
+public static partial class DashboardFormatting
 {
     private static readonly CultureInfo DisplayCulture = CultureInfo.InvariantCulture;
 
@@ -65,4 +66,41 @@ public static class DashboardFormatting
 
     public static string Date(DateOnly value)
         => value.ToString("yyyy/MM/dd", DisplayCulture);
+
+    public static string PermissionExplanation(bool allowed, string tier, string explanation)
+    {
+        if (DashboardLanguage.Current == DashboardLanguage.English)
+        {
+            return explanation;
+        }
+
+        const string noRule = "No applicable rule was found.";
+        if (explanation == noRule)
+        {
+            return "找不到適用的規則。";
+        }
+
+        var prefix = allowed
+            ? $"Allowed at {tier} tier."
+            : $"Denied at {tier} tier; deny wins within the selected tier.";
+        if (!explanation.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return explanation;
+        }
+
+        var summary = explanation[prefix.Length..].TrimStart();
+        var outcome = allowed ? $"在 {tier} 層級允許。" : $"在 {tier} 層級拒絕，同層級以拒絕為優先。";
+        if (summary.Length == 0 || summary == noRule)
+        {
+            return summary.Length == 0 ? outcome : $"{outcome}找不到適用的規則。";
+        }
+
+        var counts = PermissionRuleCounts().Match(summary);
+        return counts.Success
+            ? $"{outcome}已評估 {counts.Groups[1].Value} 條政策衍生規則及 {counts.Groups[2].Value} 條明確授權規則。"
+            : explanation;
+    }
+
+    [GeneratedRegex(@"\A([0-9]+) policy-derived and ([0-9]+) explicit rule\(s\) were evaluated\.\z", RegexOptions.CultureInvariant)]
+    private static partial Regex PermissionRuleCounts();
 }

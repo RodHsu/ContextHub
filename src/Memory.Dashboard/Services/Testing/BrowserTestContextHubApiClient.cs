@@ -1048,7 +1048,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         {
             var allowed = string.Equals(right, "read", StringComparison.OrdinalIgnoreCase);
             return new EffectiveRightDecision(right, allowed, allowed ? "Project" : "DefaultDeny",
-                ["synthetic-policy-anchor-hidden"], allowed ? "Allowed at Project tier." : "No applicable rule was found.");
+                ["synthetic-policy-anchor-hidden"], allowed
+                    ? "Allowed at Project tier. 2 policy-derived and 1 explicit rule(s) were evaluated."
+                    : "Denied at DefaultDeny tier; deny wins within the selected tier. No applicable rule was found.");
         }).ToArray();
         return Task.FromResult<EffectiveRightsResult?>(new(projectId, account.UserId.ToString("D"), new(41, 57, 69, 83), decisions));
     }
