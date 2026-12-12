@@ -73,10 +73,12 @@
                     <input id="workspace-route-query" type="text" role="searchbox" enterkeyhint="search" placeholder="@T("例如：監控、待辦、/memories", "For example: monitoring, work items, /memories")" autocomplete="off" autofocus @bind="_query" @bind:event="oninput" />
                 </div>
                 <div class="command-palette-body">
-                    @if (searchGroups.Length == 0)
-                    {
-                        <div class="workspace-command-empty">@T("找不到相符功能。請換個關鍵字，或清除搜尋條件。", "No matching features. Try another query or clear the search.")</div>
-                    }
+                    <div role="status">
+                        @if (searchGroups.Length == 0)
+                        {
+                            <div class="workspace-command-empty">@T("找不到相符功能。請換個關鍵字，或清除搜尋條件。", "No matching features. Try another query or clear the search.")</div>
+                        }
+                    </div>
                     @foreach (var group in searchGroups)
                     {
                         <section class="command-group" aria-label="@group.Label">
@@ -122,7 +124,7 @@
     {
         var query = _query.Trim();
         return groups.Select(group => new DashboardNavigationGroup(group.Label, group.Items.Where(item =>
-            query.Length == 0 || $"{group.Label} {item.Label} {item.Description} {item.Href}".Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray()))
+            query.Length == 0 || $"{group.Label} {item.Label} {item.Description} {item.Href} {item.SearchTerms}".Contains(query, StringComparison.OrdinalIgnoreCase)).ToArray()))
             .Where(group => group.Items.Count > 0);
     }
 
