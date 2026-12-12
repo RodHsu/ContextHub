@@ -122,6 +122,48 @@ internal sealed partial class BrowserTestContextHubApiClient
         InventoryLoadId("78990000", index), projectId, DomainLoadName("SUITE", index), InventoryLongValue,
         DomainLoadDate, DomainLoadDate.AddMinutes(-index), [])).ToArray();
 
+    private readonly TaskCompletionSource _evaluationRunRefresh = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _evaluationRunAttempts;
+
+    private bool IsEvaluationRunFixture() => IsDomainLoad("evaluation") && IsFixtureEnabled("evaluationRunFixture");
+
+    private IReadOnlyList<EvaluationSuiteResult> ReadSuiteFixture(string projectId)
+    {
+        var suites = ReadSuiteLoad(projectId);
+        if (!IsEvaluationRunFixture()) return suites;
+
+        if (Volatile.Read(ref _evaluationRunAttempts) == 1)
+            _evaluationRunRefresh.TrySetResult();
+
+        return suites.Select(suite => suite.Id == InventoryLoadId("78990000", InventoryLoadCount)
+            ? suite with { Cases = [EvaluationFixtureCase(projectId)] }
+            : suite).ToArray();
+    }
+
+    private static EvaluationCaseResult EvaluationFixtureCase(string projectId)
+        => new(InventoryLoadId("78992000", InventoryLoadCount), InventoryLoadId("78990000", InventoryLoadCount), projectId,
+            "合成案例 / Synthetic case", "合成查詢 / Synthetic query", [], ["fixture-key"], DomainLoadDate, DomainLoadDate);
+
+    private async Task<EvaluationRunResult> RunEvaluationFixtureAsync(EvaluationRunRequest request, CancellationToken cancellationToken)
+    {
+        if (request.SuiteId != InventoryLoadId("78990000", InventoryLoadCount))
+            throw new InvalidOperationException("The evaluation fixture only runs its final suite.");
+
+        var attempt = Interlocked.Increment(ref _evaluationRunAttempts);
+        if (attempt == 1)
+            await _evaluationRunRefresh.Task.WaitAsync(TimeSpan.FromSeconds(12), cancellationToken);
+        if (attempt == 2)
+            throw new HttpRequestException(null, null, System.Net.HttpStatusCode.ServiceUnavailable);
+
+        var id = InventoryLoadId("78991000", attempt);
+        var evaluationCase = EvaluationFixtureCase(ProjectContext.DefaultProjectId);
+        var item = new EvaluationRunItemResult(Guid.NewGuid(), id, evaluationCase.Id, evaluationCase.Query,
+            $"{evaluationCase.ScenarioLabel} · EVAL-RESULT-{attempt} {InventoryLongValue}", [], evaluationCase.ExpectedExternalKeys, [], ["fixture-key"], true, 1m, 1m, 12.5d, DomainLoadDate);
+        return new EvaluationRunResult(id, request.SuiteId, ProjectContext.DefaultProjectId, EvaluationRunStatus.Completed,
+            "compact", request.QueryMode, request.UseSummaryLayer, request.TopK, 1m, 1m, 1m, 12.5d, string.Empty,
+            DomainLoadDate, DomainLoadDate, DomainLoadDate, [item]);
+    }
+
     private static readonly PortableSkillBundle SkillExportRecoveryBundle =
         new([new("SKILL.md", Convert.ToBase64String("Synthetic export recovery fixture"u8))]);
     private static readonly string SkillExportRecoveryHash = PortableSkillBundleValidator.ComputeContentHash(SkillExportRecoveryBundle);

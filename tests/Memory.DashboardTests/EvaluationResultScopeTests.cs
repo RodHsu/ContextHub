@@ -281,7 +281,7 @@ public sealed class EvaluationResultScopeTests
     }
 
     [Fact]
-    public async Task Selecting_another_suite_clears_the_previous_suites_result()
+    public async Task Selecting_another_suite_hides_the_result_until_returning_to_its_suite()
     {
         var first = Suite("First");
         var second = Suite("Second");
@@ -292,6 +292,8 @@ public sealed class EvaluationResultScopeTests
         DisplayedResult(renderer).Should().Be("已完成");
         await ClickAsync(renderer, "article", second.Name);
         DisplayedResult(renderer).Should().Be("未執行");
+        await ClickAsync(renderer, "article", first.Name);
+        DisplayedResult(renderer).Should().Be("已完成");
     }
 
     [Theory]
@@ -326,12 +328,53 @@ public sealed class EvaluationResultScopeTests
             await oldRun;
             DisplayedResult(renderer).Should().Be("失敗");
             renderer.Elements().Should().NotContain(element =>
-                element.Text.Contains("Stale evaluation failure", StringComparison.Ordinal));
+                Equals(element.Attribute("role"), "alert") && element.Text.Contains("執行評測失敗", StringComparison.Ordinal));
+
+            await ClickAsync(renderer, "article", first.Name);
+            DisplayedResult(renderer).Should().Be(fail ? "未執行" : "已完成");
+            renderer.Elements().Any(element => Equals(element.Attribute("role"), "alert") &&
+                element.Text.Contains("執行評測失敗", StringComparison.Ordinal)).Should().Be(fail);
         }
         finally
         {
             pending.TrySetCanceled();
             await oldRun;
+        }
+    }
+
+    [Fact]
+    public async Task Reused_suite_ids_do_not_share_run_state_across_project_scopes()
+    {
+        var first = Suite("First project suite");
+        var other = first with { Name = "Other project suite", ProjectId = "other" };
+        var pending = new TaskCompletionSource<EvaluationRunResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var services = Services([first], _ => pending.Task, project =>
+            Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>(project == "other" ? [other] : [first]));
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Evaluation>();
+        var run = ClickAsync(renderer, "button", "執行目前評測組");
+        try
+        {
+            await renderer.FlushAsync();
+            await ChangeProjectAsync(renderer, "other");
+            await ClickAsync(renderer, "button", "重新整理");
+            renderer.Elements().Should().ContainSingle(element => element.Tag == "button" &&
+                element.Text.Trim() == "執行目前評測組" && !element.Disabled);
+            DisplayedResult(renderer).Should().Be("未執行");
+
+            pending.SetException(new HttpRequestException("Isolated first project unavailable"));
+            await run;
+            renderer.Elements().Should().NotContain(element => Equals(element.Attribute("role"), "alert"));
+
+            await ChangeProjectAsync(renderer, first.ProjectId);
+            await ClickAsync(renderer, "button", "重新整理");
+            renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "alert") &&
+                element.Text.Contains("執行評測失敗", StringComparison.Ordinal));
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await run;
         }
     }
 
@@ -349,7 +392,7 @@ public sealed class EvaluationResultScopeTests
         returned = returned with { SuiteId = Guid.NewGuid(), Status = EvaluationRunStatus.Failed };
         await ClickAsync(renderer, "button", "執行目前評測組");
         DisplayedResult(renderer).Should().Be("已完成");
-        renderer.Elements().Should().Contain(element => (element.Attribute("class") as string ?? "").Split(" ", StringSplitOptions.RemoveEmptyEntries).Contains("toast") &&
+        renderer.Elements().Should().Contain(element => Equals(element.Attribute("role"), "alert") &&
             element.Text.Contains("評測回應與請求的評測組或專案不符", StringComparison.Ordinal));
     }
 

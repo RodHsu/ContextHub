@@ -2469,7 +2469,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public async Task<EvaluationRunResult> RunEvaluationAsync(EvaluationRunRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/evaluation/runs", request, cancellationToken);
-        return await ReadRequiredAsync<EvaluationRunResult>(response, cancellationToken);
+        return await ReadRequiredAsync<EvaluationRunResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public async Task<EvaluationRunResult?> GetEvaluationRunAsync(Guid id, CancellationToken cancellationToken)
