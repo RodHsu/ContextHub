@@ -1,4 +1,5 @@
 @page "/inbox"
+@using System.Net
 @inject IContextHubApiClient ApiClient
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 
@@ -24,35 +25,44 @@
         <div class="inbox-page-stack">
             @if (!string.IsNullOrWhiteSpace(_loadError))
             {
-                <div class="inline-error" role="alert">@_loadError</div>
+                <div class="inline-error" role="alert">
+                    @_loadError
+                    @if (_pageFailure is { } failure)
+                    {
+                        <div class="detail-actions">
+                            <button @ref="_pageRetryButton" type="button" class="ghost-button" disabled="@_loading"
+                                    @onclick="() => RetryPageAsync(failure)">@T("重試讀取這一頁", "Retry reading this page")</button>
+                        </div>
+                    }
+                </div>
             }
 
             <div class="metric-grid">
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("建議總數：", "Total recommendations")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(_actions.Count)</span>
+                        <span class="metric-value-inline">@CatalogCount(_actions.Count)</span>
                         <span class="metric-meta-inline">@T("筆建議", "recommendations")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("待處理：", "Pending")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(PendingActions)</span>
+                        <span class="metric-value-inline">@CatalogCount(PendingActions)</span>
                         <span class="metric-meta-inline">@T("筆待處理", "pending")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("重新索引：", "Reindex")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(ReindexActions)</span>
+                        <span class="metric-value-inline">@CatalogCount(ReindexActions)</span>
                         <span class="metric-meta-inline">@T("筆需重新索引", "to reindex")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("同步來源：", "Sync sources")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(SyncActions)</span>
+                        <span class="metric-value-inline">@CatalogCount(SyncActions)</span>
                         <span class="metric-meta-inline">@T("筆需同步", "to sync")</span>
                     </div>
                 </section>
@@ -63,12 +73,12 @@
                     <section class="panel panel-scroll">
                         <div class="panel-heading-row">
                             <div>
-                                <div class="panel-title">@T("建議清單", "Recommendations") (@DashboardFormatting.Integer(_actions.Count))</div>
+                                <h2 @ref="_listHeading" id="inbox-list-title" class="panel-title" tabindex="-1">@T("建議清單", "Recommendations") (@CatalogCount(_actions.Count))</h2>
                                 <div class="panel-heading-meta">@T("建議來自治理分析與評測結果；接受後由系統處理，不會取代專案工作的進度與驗收。", "Governance analysis and evaluations generate recommendations. Accepted actions run automatically.")</div>
                                 <p class="inbox-decision-receipt" role="status">@DecisionReceipt</p>
                             </div>
                         </div>
-                        @if (_actions.Count == 0)
+                        @if (_actions.Count == 0 && _lastUpdatedAt.HasValue && _loadError is null)
                         {
                             <div class="empty-inline">
                                 <div class="empty-inline-title">@T("目前沒有治理建議", "No governance recommendations")</div>
@@ -79,7 +89,7 @@
                                 </div>
                             </div>
                         }
-                        else
+                        else if (_actions.Count > 0)
                         {
                             <div @key="_offset" class="panel-scroll-body">
                                 <div class="stack-list">
@@ -160,6 +170,10 @@
                                 {
                                     <div class="inbox-decision-error inline-error" role="alert">@decisionError</div>
                                 }
+                                else if (HasOlderDecisionState(selectedAction))
+                                {
+                                    <div class="inbox-decision-error inline-error" role="alert">@T("尚未讀回這筆建議的最新狀態。請重新整理確認後再處理。", "Refresh to verify the latest recommendation status before deciding it again.")</div>
+                                }
 
                                 <div class="inline-actions">
                                     <button class="ghost-button" @onclick="@(() => DecideAsync(selectedAction.Id, accept: true))" disabled="@(!CanDecide(selectedAction, accept: true))">@T("接受並執行", "Accept and run")</button>
@@ -188,13 +202,22 @@
     private bool _loading;
     private DateTimeOffset? _lastUpdatedAt;
     private string? _loadError;
+    private bool _catalogDenied;
+    private InboxPageFailure? _pageFailure;
+    private (InboxPageFailure Failure, long SelectionVersion)? _retryFocus;
+    private long? _readbackFocus;
+    private long _selectionVersion;
+    private ElementReference _pageRetryButton, _listHeading;
+    private sealed record InboxPageFailure(int Offset);
     private readonly Dictionary<Guid, string> _decisionErrors = [];
+    private readonly Dictionary<Guid, (SuggestedActionStatus Status, DateTimeOffset UpdatedAt)> _decisionVersions = [];
     private SuggestedActionMutationResult? _confirmedDecision;
 
     private string? DecisionReceipt => _confirmedDecision is { } decision ? DecisionMessage(decision) : null;
     private int PendingActions => _actions.Count(item => item.Status == SuggestedActionStatus.Pending);
     private int ReindexActions => _actions.Count(item => item.Type == SuggestedActionType.ReindexProject);
     private int SyncActions => _actions.Count(item => item.Type == SuggestedActionType.SyncSourceNow);
+    private string CatalogCount(int count) => _lastUpdatedAt.HasValue ? DashboardFormatting.Integer(count) : "—";
 
     protected override async Task OnInitializedAsync()
     {
@@ -205,14 +228,37 @@
 
     private Task LoadAsync() => LoadPageAsync(_offset);
 
-    private async Task LoadPageAsync(int offset)
+    private Task RetryPageAsync(InboxPageFailure failure)
+        => ReferenceEquals(_pageFailure, failure) ? LoadPageAsync(failure.Offset, focusReadback: true) : Task.CompletedTask;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var retryFocus = _retryFocus;
+        var readbackFocus = _readbackFocus;
+        _retryFocus = null;
+        _readbackFocus = null;
+        if (_loading) return;
+
+        var target = readbackFocus == _selectionVersion ? _listHeading
+            : retryFocus is { } focus && ReferenceEquals(_pageFailure, focus.Failure) && focus.SelectionVersion == _selectionVersion
+                ? _pageRetryButton
+                : default;
+        if (target.Context is null) return;
+
+        try { await target.FocusAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+
+    private Task LoadPageAsync(int offset) => LoadPageAsync(offset, focusReadback: false);
+
+    private async Task LoadPageAsync(int offset, bool focusReadback)
     {
         if (_loading) return;
 
         _loading = true;
         try
         {
-            await ReadActionsAsync(offset);
+            await ReadActionsAsync(offset, focusReadback);
         }
         finally
         {
@@ -220,11 +266,15 @@
         }
     }
 
-    private async Task ReadActionsAsync(int? requestedOffset = null)
+    private async Task ReadActionsAsync(int? requestedOffset = null, bool focusReadback = false)
     {
+        var offset = requestedOffset ?? _offset;
+        var selectionVersion = _selectionVersion;
+        _pageFailure = null;
+        _retryFocus = null;
+        _readbackFocus = null;
         try
         {
-            var offset = requestedOffset ?? _offset;
             var items = await ApiClient.GetSuggestedActionsAsync(
                 new SuggestedActionListRequest(_projectId, Status: null, Limit: PageSize + 1, Offset: offset),
                 CancellationToken.None);
@@ -233,20 +283,54 @@
 
             _actions = items.Take(PageSize).Select(PreferConfirmedStatus).ToArray();
             _selectedAction = ResolveSelectedAction(items, preserveOffPage: offset == _offset);
-            foreach (var item in items) ReconcileDecisionError(PreferConfirmedStatus(item));
+            foreach (var item in items) ReconcileReadback(item);
             _offset = offset;
             _hasMore = items.Count > PageSize;
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _loadError = null;
+            _catalogDenied = false;
+            if (focusReadback && _selectionVersion == selectionVersion)
+                _readbackFocus = selectionVersion;
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _actions.Count > 0, includeExceptionMessage: false);
+            var failure = ContextHubApiClient.GetInventoryHttpFailure(ex) ?? ex;
+            if (failure is UnauthorizedAccessException or HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
+            {
+                ClearDeniedCatalog();
+                return;
+            }
+
+            if (_catalogDenied) return;
+            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, failure, _lastUpdatedAt.HasValue, includeExceptionMessage: false);
+            if (offset != _offset && (failure is HttpRequestException http &&
+                (http.StatusCode is null or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests ||
+                    (int)http.StatusCode.Value is >= 500 and <= 599) || failure is TaskCanceledException))
+            {
+                _pageFailure = new(offset);
+                if (_selectionVersion == selectionVersion)
+                    _retryFocus = (_pageFailure, selectionVersion);
+            }
         }
     }
 
+    private void ClearDeniedCatalog()
+    {
+        _catalogDenied = true;
+        _actions = [];
+        _selectedAction = null;
+        _confirmedDecision = null;
+        _offset = 0;
+        _hasMore = false;
+        _lastUpdatedAt = null;
+        _loadError = T("無法存取治理建議。請確認權限後重新整理。", "Recommendations are unavailable. Check your access and refresh.");
+    }
+
     private void SelectAction(Guid id)
-        => _selectedAction = _actions.FirstOrDefault(item => item.Id == id);
+    {
+        _selectionVersion++;
+        _selectedAction = _actions.FirstOrDefault(item => item.Id == id);
+    }
 
     private async Task DecideAsync(Guid id, bool accept)
     {
@@ -272,6 +356,7 @@
             _actions = _actions.Select(item => item.Id == id ? result.Action : item).ToArray();
             if (_selectedAction?.Id == id) _selectedAction = result.Action;
             _confirmedDecision = result;
+            _decisionVersions[id] = (result.Action.Status, result.Action.UpdatedAt);
             StateHasChanged();
             await ReadActionsAsync();
         }
@@ -292,8 +377,24 @@
 
     private bool CanDecide(SuggestedActionResult action, bool accept)
         => !_loading && _loadError is null && !_decisionErrors.ContainsKey(action.Id) &&
+           !HasOlderDecisionState(action) &&
            (action.Status is SuggestedActionStatus.Pending or SuggestedActionStatus.Failed ||
             (!accept && action.Status == SuggestedActionStatus.Accepted));
+
+    private void ReconcileReadback(SuggestedActionResult item)
+    {
+        if (HasOlderDecisionState(item)) return;
+        if (_decisionVersions.TryGetValue(item.Id, out var confirmed) && item.UpdatedAt > confirmed.UpdatedAt)
+        {
+            _decisionVersions[item.Id] = (item.Status, item.UpdatedAt);
+        }
+
+        ReconcileDecisionError(PreferConfirmedStatus(item));
+    }
+
+    private bool HasOlderDecisionState(SuggestedActionResult item)
+        => _decisionVersions.TryGetValue(item.Id, out var confirmed) &&
+           (item.UpdatedAt < confirmed.UpdatedAt || item.UpdatedAt == confirmed.UpdatedAt && item.Status != confirmed.Status);
 
     private void ReconcileDecisionError(SuggestedActionResult item)
     {

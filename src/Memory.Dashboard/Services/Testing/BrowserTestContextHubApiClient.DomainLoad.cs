@@ -234,6 +234,7 @@ internal sealed partial class BrowserTestContextHubApiClient
 
     private int _inboxReceiptReadFailures;
     private int _inboxUnconfirmedAttempts;
+    private int _inboxLastPageAttempts;
     private readonly Dictionary<Guid, SuggestedActionResult> _inboxDecisions = [];
 
     private static SuggestedActionResult ActionLoadItem(string projectId, int index)
@@ -253,6 +254,19 @@ internal sealed partial class BrowserTestContextHubApiClient
             .Skip(request.Offset).Take(request.Limit).ToArray();
 
     private bool IsInboxDecisionFixture() => IsDomainLoad("inbox") && IsFixtureEnabled("inboxDecisionFixture");
+
+    private HttpRequestException? InboxPageFixtureFailure(SuggestedActionListRequest request)
+    {
+        if (request.Offset != 400 || !IsDomainLoad("inbox") || !IsFixtureEnabled("inboxPageRecovery"))
+            return null;
+
+        return Interlocked.Increment(ref _inboxLastPageAttempts) switch
+        {
+            1 => InboxFixtureUnavailable(),
+            4 => new HttpRequestException("SYNTHETIC-INBOX-DENIAL", null, System.Net.HttpStatusCode.Forbidden),
+            _ => null
+        };
+    }
 
     private Task<SuggestedActionMutationResult> AcceptInboxDecisionFixtureAsync(Guid id)
     {

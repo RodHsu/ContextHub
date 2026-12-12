@@ -2185,7 +2185,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult<EvaluationRunResult?>(new EvaluationRunResult(id, Guid.NewGuid(), ProjectContext.DefaultProjectId, EvaluationRunStatus.Completed, "compact", MemoryQueryMode.CurrentOnly, false, 5, 1m, 1m, 1m, 10d, string.Empty, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, []));
 
     public Task<IReadOnlyList<SuggestedActionResult>> GetSuggestedActionsAsync(SuggestedActionListRequest request, CancellationToken cancellationToken)
-        => IsInboxDecisionFixture() && Interlocked.Exchange(ref _inboxReceiptReadFailures, 0) == 1
+        => InboxPageFixtureFailure(request) is { } failure
+            ? Task.FromException<IReadOnlyList<SuggestedActionResult>>(failure)
+            : IsInboxDecisionFixture() && Interlocked.Exchange(ref _inboxReceiptReadFailures, 0) == 1
             ? Task.FromException<IReadOnlyList<SuggestedActionResult>>(InboxFixtureUnavailable())
             : Task.FromResult<IReadOnlyList<SuggestedActionResult>>(
                 IsDomainLoad("inbox") ? ReadActionLoad(request) : Profile == DashboardBrowserTestProfile.Empty
