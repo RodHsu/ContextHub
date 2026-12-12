@@ -14,6 +14,66 @@ public sealed partial class DashboardBrowserUiTests
 
     [Theory]
     [MemberData(nameof(DiscussionDetailViewportCases))]
+    public async Task Discussion_500_failed_batch_preserves_page_and_selection(int width, int height, bool english, bool member)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("discussion-batch", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/discussions?domainLoad=discussions&discussionBatchRecovery=true", english, member);
+        var list = page.Locator(".discussion-list-panel");
+        var pagination = list.Locator(".discussion-pagination");
+        var more = list.GetByRole(AriaRole.Button, new() { Name = english ? "Load more discussions" : "載入更多討論", Exact = true });
+        for (var count = 100; count < 400; count += 100)
+        {
+            await Expect(pagination).ToContainTextAsync(count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            await more.PressAsync("Enter");
+        }
+        await Expect(pagination).ToContainTextAsync("400");
+        var previousLast = pagination.GetByRole(AriaRole.Button, new() { Name = english ? "Page 27" : "第 27 頁", Exact = true });
+        await previousLast.PressAsync("Enter");
+        await Expect(previousLast).ToHaveAttributeAsync("aria-current", "page");
+        await list.Locator(".discussion-list-item").Filter(new() { HasText = "LOAD-DISCUSSION-400" }).PressAsync("Enter");
+        var thread = page.Locator(".discussion-thread-panel");
+        await Expect(thread).ToContainTextAsync("DETAIL LOAD-DISCUSSION-400");
+        await more.PressAsync("Enter");
+        var alert = list.GetByRole(AriaRole.Alert);
+        try
+        {
+            await Expect(alert).ToContainTextAsync("503", new() { Timeout = 2_500 });
+        }
+        catch
+        {
+            await CaptureAsync("baseline-no-scoped-error");
+            throw;
+        }
+        var retry = list.GetByRole(AriaRole.Button, new() { Name = english ? "Retry loading more discussions" : "重試載入更多討論", Exact = true });
+        await Expect(retry).ToBeFocusedAsync();
+        await Expect(previousLast).ToHaveAttributeAsync("aria-current", "page");
+        await Expect(thread).ToContainTextAsync("DETAIL LOAD-DISCUSSION-400");
+        await CaptureAsync("batch-failure");
+        await retry.PressAsync("Enter");
+        await Expect(alert).ToHaveCountAsync(0);
+        await Expect(pagination).ToContainTextAsync("500");
+        await Expect(previousLast).ToHaveAttributeAsync("aria-current", "page");
+        await Expect(thread).ToContainTextAsync("DETAIL LOAD-DISCUSSION-400");
+        var lastPage = pagination.GetByRole(AriaRole.Button, new() { Name = english ? "Page 34" : "第 34 頁", Exact = true });
+        await lastPage.PressAsync("Enter");
+        await list.Locator(".discussion-list-item").Filter(new() { HasText = "LOAD-DISCUSSION-500" }).PressAsync("Enter");
+        await Expect(thread).ToContainTextAsync("DETAIL LOAD-DISCUSSION-500");
+        var overflow = await page.Locator("html, main").EvaluateAllAsync<int[]>("elements => elements.map(node => node.scrollWidth - node.clientWidth)");
+        overflow.Should().OnlyContain(value => value >= 0 && value <= 1);
+        await CaptureAsync("last-detail-readback");
+
+        async Task CaptureAsync(string scene)
+        {
+            Directory.CreateDirectory(_fixture.ArtifactDirectory);
+            var language = english ? "en" : "zh-Hant";
+            var role = member ? "member" : "admin";
+            await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, $"discussion-batch-{width}-{role}-{language}-{scene}.png") });
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(DiscussionDetailViewportCases))]
     public async Task Discussion_500_last_detail_recovers_on_the_same_page(int width, int height, bool english, bool member)
     {
         await using var context = await _fixture.CreateContextAsync(new("discussion-detail", width, height));

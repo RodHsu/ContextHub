@@ -97,6 +97,7 @@ internal sealed partial class BrowserTestContextHubApiClient
     private int _discussionReplyAttempts;
     private int _discussionDetailFailures;
     private int _discussionInitialDetailAttempts;
+    private int _discussionLastBatchAttempts;
     private static readonly Guid DiscussionRecoveryThread = InventoryLoadId("78920000", 500);
 
     private bool IsDiscussionRecoveryFixture() => IsDomainLoad("discussions") && IsFixtureEnabled("discussionRecovery");

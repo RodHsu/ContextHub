@@ -1834,11 +1834,16 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<DiscussionThreadResult>> GetDiscussionThreadsAsync(DiscussionThreadListRequest request, CancellationToken cancellationToken)
     {
         if (IsDomainLoad("discussions"))
+        {
+            if (request.Offset == 400 && IsFixtureEnabled("discussionBatchRecovery") &&
+                Interlocked.Increment(ref _discussionLastBatchAttempts) == 1)
+                return Task.FromException<IReadOnlyList<DiscussionThreadResult>>(DiscussionFixtureUnavailable());
             return Task.FromResult<IReadOnlyList<DiscussionThreadResult>>(DiscussionDomainLoad
                 .Where(row => (request.ProjectId is null || row.ParticipantProjectIds.Contains(request.ProjectId, ProjectContext.IdentityComparer)) &&
                     (request.HostProjectId is null || ProjectContext.Matches(row.HostProjectId, request.HostProjectId)) &&
                     (request.Status is null || row.Status == request.Status))
                 .Skip(request.Offset).Take(request.Limit).ToArray());
+        }
         return Task.FromResult<IReadOnlyList<DiscussionThreadResult>>(
             Enumerable.Range(1, 18)
                 .Select(index => new DiscussionThreadResult(

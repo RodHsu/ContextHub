@@ -194,6 +194,78 @@ public sealed class DiscussionAccountScopeTests
                 element.Attribute("aria-label")?.ToString()?.StartsWith(text, StringComparison.Ordinal) == true);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_batch_respects_a_changed_archive_filter_and_current_read_denials(bool changeArchiveFilter)
+    {
+        var auth = new TestAuthentication();
+        const string project = "BatchProject";
+        var oldRows = Enumerable.Range(1, 100).Select(index => Summary(Guid.NewGuid(), project, $"Original batch {index}")).ToArray();
+        var newRow = Summary(Guid.NewGuid(), project, "Updated archive scope");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new TestHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath.TrimEnd('/');
+            if (path == "/api/projects/information")
+                return Task.FromResult(Reply(new[] { new ProjectInformationListItem(new(Guid.NewGuid(), project, project, string.Empty, DateTimeOffset.UnixEpoch), 1) }));
+            if (path != "/api/discussions/threads")
+            {
+                var row = path.EndsWith(newRow.Id.ToString("D"), StringComparison.Ordinal) ? newRow : oldRows[0];
+                return Task.FromResult(Reply(Detail(row.Id, project, row.Title)));
+            }
+            var query = request.RequestUri.Query;
+            if (query.Contains("offset=100", StringComparison.Ordinal))
+            {
+                Assert.Contains("includeArchived=False", query, StringComparison.OrdinalIgnoreCase);
+                started.TrySetResult();
+                return pending.Task;
+            }
+            return Task.FromResult(Reply(query.Contains("includeArchived=True", StringComparison.OrdinalIgnoreCase) ? new[] { newRow } : oldRows));
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<AuthenticationStateProvider>(auth)
+            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<IJSRuntime>(new NoJavaScript(newRow.Id))
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Discussions>();
+
+        var loadMore = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "載入更多討論");
+        var reading = renderer.DispatchAsync(loadMore, "onclick", new MouseEventArgs());
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (changeArchiveFilter)
+            {
+                var archived = renderer.Elements().Single(element => element.Tag == "input" && element.Attribute("type")?.ToString() == "checkbox");
+                await renderer.DispatchAsync(archived, "onchange", new ChangeEventArgs { Value = true });
+            }
+            pending.SetResult(new HttpResponseMessage(changeArchiveFilter ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Forbidden));
+            await reading.WaitAsync(TimeSpan.FromSeconds(5));
+            var elements = renderer.Elements();
+            Assert.DoesNotContain(elements, element => element.Text.Contains("Original batch", StringComparison.Ordinal));
+            if (changeArchiveFilter)
+            {
+                Assert.Contains(elements, element => element.Tag == "h2" && element.Text.Contains(newRow.Title, StringComparison.Ordinal));
+                Assert.DoesNotContain(elements, element => element.Attribute("role")?.ToString() == "alert");
+            }
+            else
+            {
+                Assert.Contains(elements, element => element.Attribute("role")?.ToString() == "alert" &&
+                    element.Text.Contains("目前帳號無法以選取的專案讀取討論", StringComparison.Ordinal));
+            }
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await reading;
+        }
+    }
+
     private static DiscussionThreadResult Summary(Guid id, string project, string title)
         => new(id, project, title, "Open", [project], 0, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch);
 

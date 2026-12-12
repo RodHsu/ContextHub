@@ -7,7 +7,10 @@
 
 <PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-@{ var renderedScope = _checkingIdentity ? null : _scope; }
+@{
+    var renderedScope = _checkingIdentity ? null : _scope;
+    var renderedListGeneration = _listGeneration;
+}
 
 <PageViewport Title="@PageHeading" Language="@DashboardLanguage.Current"
               Subtitle="@T("討論的可見範圍由主責專案與參與專案決定。", "The host and participant projects determine who can see each discussion.")" BodyClass="page-viewport-body discussions-page-body">
@@ -77,12 +80,18 @@
                     }
                 </div>
                 <footer class="discussion-pagination">
+                    @if (_batchError is { } batchError)
+                    {
+                        <p class="inline-error discussion-batch-error" role="alert">@batchError</p>
+                    }
                     <span>@PageRangeLabel</span>
                     <div><button class="ghost-button" @onclick="PreviousPageAsync" disabled="@(_currentPage <= 1 || _loading || _replyBusy)">@T("上一頁", "Previous page")</button>@foreach (var pageNumber in VisiblePages) { <button class="page-number @(_currentPage == pageNumber ? "selected" : string.Empty)" @onclick="() => GoToPageAsync(pageNumber)" disabled="@_replyBusy" aria-label="@T($"第 {pageNumber} 頁", $"Page {pageNumber}")" aria-current="@(_currentPage == pageNumber ? "page" : null)">@pageNumber</button> }<button class="ghost-button" @onclick="NextPageAsync" disabled="@(_currentPage >= PageCount || _loading || _replyBusy)">@T("下一頁", "Next page")</button></div>
                     @if (_hasMoreThreads)
                     {
-                        <button type="button" class="ghost-button" disabled="@(_loading || _replyBusy || renderedScope is null)"
-                                @onclick="() => LoadMoreAsync(renderedScope)">@T("載入更多討論", "Load more discussions")</button>
+                        <button @ref="_loadMoreButton" type="button" class="ghost-button" disabled="@(_loading || _replyBusy || renderedScope is null)"
+                                @onclick="() => LoadMoreAsync(renderedScope, renderedListGeneration)">
+                            @(_batchError is null ? T("載入更多討論", "Load more discussions") : T("重試載入更多討論", "Retry loading more discussions"))
+                        </button>
                     }
                 </footer>
             </aside>
@@ -214,6 +223,9 @@
     private bool _disposed;
     private bool _checkingIdentity;
     private long _authenticationGeneration, _listGeneration, _selectionGeneration;
+    private string? _batchError;
+    private ElementReference _loadMoreButton;
+    private (long List, long Selection)? _batchFocus;
     private bool _detailLoading;
     private DiscussionDetailFailure? _detailFailure;
     private ElementReference _detailRetryButton, _detailHeading;
@@ -300,6 +312,16 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_batchFocus is { } batchFocus)
+        {
+            _batchFocus = null;
+            if (!_disposed && batchFocus == (_listGeneration, _selectionGeneration) && _loadMoreButton.Context is not null)
+            {
+                try { await _loadMoreButton.FocusAsync(); }
+                catch (JSDisconnectedException) { }
+                if (_disposed || batchFocus != (_listGeneration, _selectionGeneration)) return;
+            }
+        }
         if (_detailFocusGeneration is { } focusGeneration)
         {
             _detailFocusGeneration = null;
@@ -329,6 +351,7 @@
         var generation = ++_listGeneration;
         _loading = true;
         _error = null;
+        ClearBatchFailure();
         try
         {
             var request = new DiscussionThreadListRequest(ProjectId: ReaderProjectIdOrNull, Limit: ThreadBatchSize, IncludeArchived: _includeArchived);
@@ -360,13 +383,15 @@
         }
     });
 
-    private Task LoadMoreAsync(DiscussionScope? scope) => InScopeAsync(scope, async active =>
+    private Task LoadMoreAsync(DiscussionScope? scope, long renderedListGeneration) => InScopeAsync(scope, async active =>
     {
-        if (_replyBusy || _loading || !_hasMoreThreads || _threadOffset > int.MaxValue - ThreadBatchSize ||
+        if (renderedListGeneration != _listGeneration || _replyBusy || _loading || !_hasMoreThreads || _threadOffset > int.MaxValue - ThreadBatchSize ||
             (active.Identity.Account is not null && !IsKnownProject(_readerProjectId))) return;
         var generation = ++_listGeneration;
+        var selectionGeneration = _selectionGeneration;
         _loading = true;
         _error = null;
+        ClearBatchFailure();
         try
         {
             var request = new DiscussionThreadListRequest(ProjectId: ReaderProjectIdOrNull, Limit: ThreadBatchSize,
@@ -378,10 +403,20 @@
             _hasMoreThreads = threads.Count == ThreadBatchSize;
             await EnsureSelectionAsync(active);
         }
-        catch (Exception exception) when (IsDiscussionReadDenied(exception))
+        catch (Exception exception)
         {
-            if (IsCurrentList(active, generation) && await CanPublishAsync(active) && IsCurrentList(active, generation))
+            if (!IsCurrentList(active, generation) || !await CanPublishAsync(active) || !IsCurrentList(active, generation)) return;
+            if (IsDiscussionReadDenied(exception))
+            {
                 ApplyDiscussionReadDenial(exception);
+                return;
+            }
+
+            var failure = ContextHubApiClient.GetInventoryHttpFailure(exception) ?? exception;
+            _batchError = DashboardUiErrorFormatter.BuildLoadError(T("更多討論", "More discussions"), failure,
+                hasCachedData: true, includeExceptionMessage: false);
+            if (selectionGeneration == _selectionGeneration)
+                _batchFocus = (generation, selectionGeneration);
         }
         finally
         {
@@ -421,8 +456,15 @@
 
     private Task ShowArchivedAsync(DiscussionScope? scope, ChangeEventArgs args)
     {
-        if (scope is null || !IsCurrent(scope) || _replyBusy || args.Value is not bool includeArchived) return Task.CompletedTask;
+        if (scope is null || !IsCurrent(scope) || _replyBusy || args.Value is not bool includeArchived ||
+            includeArchived == _includeArchived) return Task.CompletedTask;
+        InvalidateReaderList();
         _includeArchived = includeArchived;
+        _threads = [];
+        _threadOffset = 0;
+        _hasMoreThreads = false;
+        _currentPage = 1;
+        ResetSelection();
         return LoadAsync(scope);
     }
 
@@ -769,6 +811,13 @@
     {
         _listGeneration++;
         _loading = false;
+        ClearBatchFailure();
+    }
+
+    private void ClearBatchFailure()
+    {
+        _batchError = null;
+        _batchFocus = null;
     }
 
     private Task RunMutationAsync(DiscussionScope? scope, Func<DiscussionScope, Task> operation)
@@ -814,6 +863,7 @@
         _scope = identity is null ? null : new(identity);
         previous?.Dispose();
         _loading = _advancingReadCursor = _replyBusy = false;
+        ClearBatchFailure();
         return _scope;
     }
 
