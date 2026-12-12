@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -398,6 +399,61 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         var status = await apiClient.GetStatusAsync(CancellationToken.None);
 
         status.Service.Should().Be("mcp-server");
+    }
+
+    [Theory]
+    [InlineData("create")]
+    [InlineData("edit")]
+    [InlineData("revoke")]
+    [InlineData("regenerate")]
+    public async Task Personal_token_changes_keep_http_status_without_replaying_the_request(string operation)
+    {
+        using var httpClient = new HttpClient(new SequencedHttpMessageHandler(
+            _ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)))
+        {
+            BaseAddress = new Uri("http://context-hub.test")
+        };
+        var client = new ContextHubApiClient(httpClient);
+        var tokenId = Guid.NewGuid();
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => operation switch
+        {
+            "create" => client.CreateMyApiTokenAsync(new(Guid.Empty, Guid.Empty, "Example", null, [], [], null), CancellationToken.None),
+            "edit" => client.UpdateMyApiTokenAsync(tokenId, new("Example", null, [], [], null), CancellationToken.None),
+            "revoke" => client.RevokeMyApiTokenAsync(tokenId, CancellationToken.None),
+            "regenerate" => client.RegenerateMyApiTokenAsync(tokenId, CancellationToken.None),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation))
+        });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, failure.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("zh-Hant", "At least one scope is required.", "請至少選擇一個權限範圍。")]
+    [InlineData("en", "At least one scope is required.", "Select at least one scope.")]
+    [InlineData("zh-Hant", "Cannot delegate projects not allowed for the current actor: ops.release..", "無法委派目前帳號未獲授權的專案：ops.release.。")]
+    [InlineData("en", "Cannot delegate scopes not held by the current actor: memory:write.", "You cannot grant scopes your account does not have: memory:write.")]
+    public async Task Personal_token_changes_translate_recognized_validation_errors(string language, string message, string expected)
+    {
+        using var httpClient = new HttpClient(new SequencedHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = JsonContent.Create(new { errors = new { token = new[] { message } } })
+        }))
+        {
+            BaseAddress = new Uri("http://context-hub.test")
+        };
+        var client = new ContextHubApiClient(httpClient);
+        var previous = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
+            var failure = await Assert.ThrowsAsync<PersonalTokenValidationException>(() =>
+                client.UpdateMyApiTokenAsync(Guid.NewGuid(), new(Scopes: []), CancellationToken.None));
+            Assert.Equal(HttpStatusCode.BadRequest, failure.StatusCode);
+            Assert.Equal(expected, failure.Message);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
     }
 
     [Fact]

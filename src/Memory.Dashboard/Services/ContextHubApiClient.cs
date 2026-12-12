@@ -2616,25 +2616,52 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             request.AllowedProjectIds,
             request.ExpiresAt
         }, cancellationToken);
-        return await ReadRequiredAsync<ApiTokenCreatedResult>(response, cancellationToken);
+        return await ReadPersonalTokenChangeAsync<ApiTokenCreatedResult>(response, cancellationToken);
     }
 
     public async Task<ApiTokenResult> UpdateMyApiTokenAsync(Guid tokenId, ApiTokenUpdateRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PatchAsJsonAsync($"/api/me/tokens/{tokenId}", request, cancellationToken);
-        return await ReadRequiredAsync<ApiTokenResult>(response, cancellationToken);
+        return await ReadPersonalTokenChangeAsync<ApiTokenResult>(response, cancellationToken);
     }
 
     public async Task<ApiTokenResult> RevokeMyApiTokenAsync(Guid tokenId, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsync($"/api/me/tokens/{tokenId}/revoke", null, cancellationToken);
-        return await ReadRequiredAsync<ApiTokenResult>(response, cancellationToken);
+        return await ReadPersonalTokenChangeAsync<ApiTokenResult>(response, cancellationToken);
     }
 
     public async Task<ApiTokenCreatedResult> RegenerateMyApiTokenAsync(Guid tokenId, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsync($"/api/me/tokens/{tokenId}/regenerate", null, cancellationToken);
-        return await ReadRequiredAsync<ApiTokenCreatedResult>(response, cancellationToken);
+        return await ReadPersonalTokenChangeAsync<ApiTokenCreatedResult>(response, cancellationToken);
+    }
+
+    private static async Task<T> ReadPersonalTokenChangeAsync<T>(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        if (response.StatusCode == HttpStatusCode.BadRequest)
+        {
+            HttpValidationProblemDetails? problem;
+            try
+            {
+                problem = await response.Content.ReadFromJsonAsync<HttpValidationProblemDetails>(cancellationToken);
+            }
+            catch (JsonException)
+            {
+                problem = null;
+            }
+
+            if (problem?.Errors.TryGetValue("token", out var messages) == true)
+            {
+                foreach (var message in messages ?? [])
+                {
+                    if (PersonalTokenValidationException.Translate(message) is { } localized)
+                        throw new PersonalTokenValidationException(localized);
+                }
+            }
+        }
+
+        return await ReadRequiredAsync<T>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public Task<IReadOnlyList<StorageTableSummaryResult>> GetStorageTablesAsync(CancellationToken cancellationToken)

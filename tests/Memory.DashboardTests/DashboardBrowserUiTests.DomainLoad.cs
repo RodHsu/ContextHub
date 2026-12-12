@@ -15,6 +15,48 @@ public sealed partial class DashboardBrowserUiTests
     public static IEnumerable<object[]> DomainLoadViewports =>
         DomainLoadViewportCases.Select(viewport => new object[] { viewport.Width, viewport.Height, viewport.English });
 
+    [Theory]
+    [MemberData(nameof(DomainLoadViewports))]
+    public async Task Domain_500_personal_token_edit_recovers_from_a_localized_conflict(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("personal-token-edit-recovery", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/account/tokens?domainLoad=tokens&accountTokenEditRecovery=true&accountTokenEditReadbackFailure=true", english, member: true);
+        var rows = page.Locator(".security-token-table tbody tr");
+        await Expect(rows).ToHaveCountAsync(50);
+        await rows.First.GetByRole(AriaRole.Button, new() { Name = english ? "Edit" : "編輯", Exact = true }).PressAsync("Enter");
+
+        var editor = page.Locator(".storage-info-panel");
+        var name = editor.GetByLabel(english ? "Name" : "名稱", new() { Exact = true });
+        await name.FillAsync("LOAD-TOKEN-001 renamed");
+        var save = editor.GetByRole(AriaRole.Button, new() { Name = english ? "Save access token" : "儲存存取權杖", Exact = true });
+        var error = page.Locator(".toast-error");
+        var expiration = editor.GetByLabel(english ? "Expiration (ISO 8601, optional)" : "到期時間（ISO，可留空）", new() { Exact = true });
+        await expiration.FillAsync("invalid expiration");
+        await save.PressAsync("Enter");
+        await Expect(error).ToHaveTextAsync(english
+            ? "Enter an expiration date in ISO 8601 format."
+            : "到期時間格式無法解析，請使用 ISO 8601。");
+        await expiration.ClearAsync();
+        await save.PressAsync("Enter");
+        await Expect(error).ToHaveTextAsync(english
+            ? "Confirming the access token operation failed. The API returned 409 Conflict."
+            : "確認存取權杖操作失敗：API 回應 409 Conflict。");
+        await Expect(name).ToHaveValueAsync("LOAD-TOKEN-001 renamed");
+        await Expect(rows.First).Not.ToContainTextAsync("LOAD-TOKEN-001 renamed");
+        await RecordInventoryLoadAsync(page, "account-tokens", width, english, 50, "edit-conflict");
+
+        await save.PressAsync("Enter");
+        await Expect(editor).ToHaveCountAsync(0);
+        await Expect(page.Locator(".toast:not(.toast-error)")).ToContainTextAsync("LOAD-TOKEN-001 renamed");
+        await Expect(error).ToContainTextAsync(english ? "Reload the list to confirm the change." : "請重新讀取清單以確認變更結果。");
+        await Expect(rows.First).Not.ToContainTextAsync("LOAD-TOKEN-001 renamed");
+        await page.GetByRole(AriaRole.Button, new() { Name = english ? "Reload" : "重新讀取", Exact = true }).PressAsync("Enter");
+        await Expect(rows.First).ToContainTextAsync("LOAD-TOKEN-001 renamed");
+        await Expect(rows).ToHaveCountAsync(50);
+        await Expect(error).ToHaveCountAsync(0);
+    }
+
     public static IEnumerable<object[]> DomainReadRecoveryCases =>
         from fixture in new[] { "tokens", "skills" }
         from viewport in DomainLoadViewportCases

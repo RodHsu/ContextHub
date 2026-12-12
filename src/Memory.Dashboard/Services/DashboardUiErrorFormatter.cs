@@ -40,8 +40,11 @@ internal static class DashboardUiErrorFormatter
         return $"{prefix} {Describe(exception, includeExceptionMessage)}";
     }
 
-    public static string BuildActionError(string action, Exception exception)
-        => DashboardLanguage.Text($"{action}失敗：{Describe(exception)}", $"{action} failed. {Describe(exception)}");
+    public static string BuildActionError(string action, Exception exception, bool includeExceptionMessage = true)
+    {
+        var detail = Describe(exception, includeExceptionMessage);
+        return DashboardLanguage.Text($"{action}失敗：{detail}", $"{action} failed. {detail}");
+    }
 
     private static string Describe(Exception exception, bool includeExceptionMessage = true)
         => exception switch

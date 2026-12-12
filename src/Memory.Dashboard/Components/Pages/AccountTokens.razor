@@ -216,7 +216,7 @@
             _message = T($"已建立 Token {result.Token.Name}。", $"Created token {result.Token.Name}.");
             _messageSequence++;
             _tokenOffset = 0;
-            await LoadTokensAsync();
+            await RefreshAfterTokenChangeAsync();
         }, clearToken: true);
 
     private async Task LoadTokensAsync()
@@ -252,7 +252,7 @@
             _message = T($"已更新 Token {token.Name}。", $"Updated token {token.Name}.");
             _messageSequence++;
             CancelEdit();
-            await LoadTokensAsync();
+            await RefreshAfterTokenChangeAsync();
         }, clearToken: true);
     }
 
@@ -268,7 +268,7 @@
 
             _message = T($"已撤銷 Token {token.Name}。", $"Revoked token {token.Name}.");
             _messageSequence++;
-            await LoadTokensAsync();
+            await RefreshAfterTokenChangeAsync();
         }, clearToken: true);
 
     private async Task RegenerateAsync(Guid tokenId)
@@ -284,8 +284,22 @@
             _createdPlainToken = result.PlainToken;
             _message = T($"已重新產生 Token {result.Token.Name}，完整 token 只會顯示這一次。", $"Regenerated token {result.Token.Name}. The full token appears once.");
             _messageSequence++;
-            await LoadTokensAsync();
+            await RefreshAfterTokenChangeAsync();
         }, clearToken: true);
+
+    private async Task RefreshAfterTokenChangeAsync()
+    {
+        try
+        {
+            await LoadTokensAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _tokens.Count > 0, includeExceptionMessage: false)
+                + T(" 請重新讀取清單以確認變更結果。", " Reload the list to confirm the change.");
+            _errorSequence++;
+        }
+    }
 
     private async Task CopyCreatedTokenAsync()
     {
@@ -345,13 +359,17 @@
         try
         {
             await action();
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
+            if (_error is null)
+                _lastUpdatedAt = DateTimeOffset.UtcNow;
         }
         catch (Exception ex)
         {
-            _error = reloading
-                ? DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _tokens.Count > 0, includeExceptionMessage: false)
-                : ex.Message;
+            _error = ex switch
+            {
+                TokenExpirationInputException or PersonalTokenValidationException => ex.Message,
+                _ when reloading => DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _tokens.Count > 0, includeExceptionMessage: false),
+                _ => DashboardUiErrorFormatter.BuildActionError(T("確認存取權杖操作", "Confirming the access token operation"), ex, includeExceptionMessage: false)
+            };
             _errorSequence++;
         }
         finally
@@ -376,7 +394,10 @@
             ? null
             : DateTimeOffset.TryParse(value, out var parsed)
             ? parsed
-            : throw new InvalidOperationException(T("到期時間格式無法解析，請使用 ISO 8601。", "Enter an expiration date in ISO 8601 format."));
+            : throw new TokenExpirationInputException();
+
+    private sealed class TokenExpirationInputException()
+        : Exception(T("到期時間格式無法解析，請使用 ISO 8601。", "Enter an expiration date in ISO 8601 format."));
 
     private async Task<IReadOnlyList<string>> LoadProjectOptionsAsync()
         => (await ApiClient.GetMemoryProjectsAsync(null, 100, CancellationToken.None))

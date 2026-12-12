@@ -3011,18 +3011,34 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             "admin@example.com",
             TenantUserRole.Owner));
 
-    public Task<IReadOnlyList<ApiTokenResult>> GetMyApiTokensAsync(bool includeRevoked, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<ApiTokenResult>> GetMyApiTokensAsync(bool includeRevoked, CancellationToken cancellationToken)
     {
         if (IsFixtureEnabled("dashboardReadRecovery", "tokens") && Interlocked.Increment(ref _accountTokenRecoveryReads) is 1 or 3)
             throw new InvalidOperationException("Synthetic token directory failure.");
-        return GetApiTokensAsync(Guid.Parse("72000000-0000-0000-0000-000000000001"), includeRevoked, cancellationToken);
+        if (IsFixtureEnabled("accountTokenEditReadbackFailure") && _editedAccountToken is not null &&
+            Interlocked.Increment(ref _accountTokenEditReadbackFailures) == 1)
+            throw new InvalidOperationException("Synthetic token readback failure after update.");
+        var rows = await GetApiTokensAsync(DemoTenant().Id, includeRevoked, cancellationToken);
+        return IsFixtureEnabled("accountTokenEditRecovery") && _editedAccountToken is { } edited
+            ? rows.Select(row => row.Id == edited.Id ? edited : row).ToArray()
+            : rows;
     }
 
     public Task<ApiTokenCreatedResult> CreateMyApiTokenAsync(ApiTokenCreateRequest request, CancellationToken cancellationToken)
         => CreateApiTokenAsync(request, cancellationToken);
 
     public Task<ApiTokenResult> UpdateMyApiTokenAsync(Guid tokenId, ApiTokenUpdateRequest request, CancellationToken cancellationToken)
-        => UpdateApiTokenAsync(tokenId, request, cancellationToken);
+    {
+        if (!IsFixtureEnabled("accountTokenEditRecovery"))
+            return UpdateApiTokenAsync(tokenId, request, cancellationToken);
+
+        if (Interlocked.Increment(ref _accountTokenEditAttempts) == 1)
+            throw new HttpRequestException("API 回應 409 Conflict：Synthetic token edit conflict.", null, HttpStatusCode.Conflict);
+
+        var current = ReadTokenLoad(DemoTenant().Id).Single(row => row.Id == tokenId);
+        _editedAccountToken = current with { Name = request.Name ?? current.Name };
+        return Task.FromResult(_editedAccountToken);
+    }
 
     public Task<ApiTokenCreatedResult> RegenerateMyApiTokenAsync(Guid tokenId, CancellationToken cancellationToken)
         => RegenerateApiTokenAsync(tokenId, cancellationToken);
