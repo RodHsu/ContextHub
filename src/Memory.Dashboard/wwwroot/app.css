@@ -10043,11 +10043,8 @@ a.button-like {
 .operations-projection-table > .table-scroll-shell {
     width: auto;
     max-width: 100%;
-    min-height: fit-content;
-    height: auto;
-    max-height: none;
-    overflow-x: auto;
-    overflow-y: visible;
+    min-height: 0;
+    max-height: min(34rem, 70dvh);
 }
 
 .operations-run-row {

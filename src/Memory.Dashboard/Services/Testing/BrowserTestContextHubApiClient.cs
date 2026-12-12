@@ -24,6 +24,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private int _performanceFailureFixtureReads;
     private int _runtimeRecoveryReads;
     private int _monitoringRecoveryReads;
+    private int _operationsRecoveryReads;
     private DashboardExportAccount? _personalTotpFixtureAccount;
     private Guid? _personalTotpFixtureFactorId;
     private bool _personalTotpFixtureActive;
@@ -546,7 +547,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         var now = DateTimeOffset.UtcNow;
         var scope = string.IsNullOrWhiteSpace(projectId) ? ProjectContext.AllProjectIdsSentinel : projectId;
-        return Task.FromResult(new DashboardOperationsResult(
+        var operations = new DashboardOperationsResult(
             "browser-test",
             "2026.09.26-test",
             now.AddHours(-2),
@@ -575,13 +576,34 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             new DashboardAgentExecutionQueueResult(4, 1, 2, 1, 1, 0, 32, 0),
             new DashboardLogicalStorageHealthResult(42, 8_388_608, 39, 1, 1, 1, 0, 2, 18, 1),
             now,
-            new DashboardPageSnapshotStatusResult(now, false, string.Empty, [])));
+            new DashboardPageSnapshotStatusResult(now, false, string.Empty, []));
+        if (!IsFixtureEnabled("operationsRecovery")) return Task.FromResult(operations);
+
+        var read = Interlocked.Increment(ref _operationsRecoveryReads);
+        if (read == 2)
+            return Task.FromException<DashboardOperationsResult>(new System.Text.Json.JsonException("PRIVATE-OPERATIONS-DIAGNOSTIC"));
+        if (read == 5)
+            return Task.FromException<DashboardOperationsResult>(new HttpRequestException("PRIVATE-OPERATIONS-DIAGNOSTIC", null, HttpStatusCode.Forbidden));
+        var projects = Enumerable.Range(1, 500).Select(index => $"LOAD-PROJECTION-{index:000}-跨部門-{new string('W', 64)}").ToArray();
+        var states = projects.Select((id, index) => new DashboardProjectionStateResult(id, read, index + 100, index + 99, 1,
+            BuildTimestampUtc, BuildTimestampUtc.AddMinutes(10), index % 2 == 0))
+            .Where(item => ProjectContext.Matches(scope, ProjectContext.AllProjectIdsSentinel) || ProjectContext.Matches(item.ProjectId, scope))
+            .ToArray();
+        return Task.FromResult(operations with
+        {
+            KnownProjectIds = projects,
+            Projections = states,
+            ProjectionCoverage = new(false, false),
+            Authority = operations.Authority with { LatestSequence = read * 100 }
+        });
     }
 
     public async Task<ManagedFileUsageResult?> GetManagedFileUsageAsync(string projectId, DashboardExportAccount account,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (IsFixtureEnabled("operationsRecovery"))
+            return new ManagedFileUsageResult { ReadyObjectCount = 46, LiveVersionCount = 72 };
         if (!UseFileUsageFixture()) return null;
 
         if (ProjectContext.Matches(projectId, "dashboard-test-secondary"))
@@ -624,6 +646,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         cancellationToken.ThrowIfCancellationRequested();
         var toUtc = new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero);
         var fromUtc = toUtc.AddHours(-24);
+        if (IsFixtureEnabled("operationsRecovery"))
+            return Task.FromResult(new ManagedFileAssessmentMonitorResult(fromUtc, toUtc, 37, 2, 1));
         return Task.FromResult(Profile != DashboardBrowserTestProfile.Empty && ProjectContext.Matches(projectId, "ContextHub")
             ? new ManagedFileAssessmentMonitorResult(fromUtc, toUtc, 17, 2, 1)
             : new ManagedFileAssessmentMonitorResult(fromUtc, toUtc, 0, 0, 0));

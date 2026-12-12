@@ -1151,6 +1151,10 @@ textarea:disabled {
     overscroll-behavior-y: auto;
 }
 
+.operations-projection-table > .table-scroll-shell {
+    overflow-y: auto !important;
+}
+
 .panel-scroll-body,
 .stack-scroll-shell,
 .detail-reader-body,
