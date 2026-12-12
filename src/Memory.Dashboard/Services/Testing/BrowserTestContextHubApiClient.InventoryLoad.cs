@@ -68,6 +68,8 @@ internal sealed partial class BrowserTestContextHubApiClient
             null, 0, DateTimeOffset.UnixEpoch)).ToArray();
 
     private static readonly string[] StorageLoadColumns = ["id", "title", "content"];
+    private int _storageSwitchFailures;
+    private bool IsStorageRecoveryFixture() => IsFixtureEnabled("inventoryLoad") && IsFixtureEnabled("storageRecovery");
     private static readonly StorageRowResult[] StorageInventoryLoad = Enumerable.Range(1, InventoryLoadCount)
         .Select(index => new StorageRowResult(new Dictionary<string, string?>
         {
@@ -81,7 +83,7 @@ internal sealed partial class BrowserTestContextHubApiClient
         var matches = StorageInventoryLoad.Where(row => string.IsNullOrWhiteSpace(request.Query) ||
             row.Values.Any(column => (string.IsNullOrEmpty(request.Column) || request.Column == column.Key) &&
                 ContainsLoadText(column.Value, request.Query))).ToArray();
-        return new(request.Table, "Synthetic memory data", StorageLoadColumns, StorageLoadColumns, request.Query,
+        return new(request.Table, "合成資料", StorageLoadColumns, StorageLoadColumns, request.Query,
             request.Column, InventoryPage(matches, request.Page, request.PageSize));
     }
 

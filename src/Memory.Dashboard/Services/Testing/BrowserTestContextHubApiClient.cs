@@ -2200,11 +2200,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         return Task.FromResult<IReadOnlyList<SecurityAuditEventResult>>(events.Take(limit).ToArray());
     }
 
-    public Task<IReadOnlyList<StorageTableSummaryResult>> GetStorageTablesAsync(CancellationToken cancellationToken)
+    public Task<IReadOnlyList<StorageTableSummaryResult>> GetStorageTablesAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         if (IsFixtureEnabled("inventoryLoad"))
-            return Task.FromResult<IReadOnlyList<StorageTableSummaryResult>>(
-                [new("memory_items", "Synthetic memory data", InventoryLoadCount, StorageLoadColumns)]);
+            return Task.FromResult<IReadOnlyList<StorageTableSummaryResult>>(IsStorageRecoveryFixture()
+                ? [new("memory_items", "記憶主體與 metadata", InventoryLoadCount, StorageLoadColumns),
+                   new("memory_item_chunks", "檢索 chunk 與全文索引來源", InventoryLoadCount, StorageLoadColumns)]
+                : [new("memory_items", "Synthetic memory data", InventoryLoadCount, StorageLoadColumns)]);
         IReadOnlyList<StorageTableSummaryResult> tables = Profile switch
         {
             DashboardBrowserTestProfile.Empty =>
@@ -2229,10 +2231,15 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         return Task.FromResult(tables);
     }
 
-    public Task<StorageTableRowsResult> GetStorageRowsAsync(StorageRowsRequest request, CancellationToken cancellationToken)
+    public Task<StorageTableRowsResult> GetStorageRowsAsync(StorageRowsRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         if (IsFixtureEnabled("inventoryLoad"))
+        {
+            if (IsStorageRecoveryFixture() && request.Table == "memory_item_chunks" &&
+                Interlocked.Increment(ref _storageSwitchFailures) == 1)
+                return Task.FromException<StorageTableRowsResult>(new HttpRequestException("Synthetic storage read failure", null, HttpStatusCode.ServiceUnavailable));
             return Task.FromResult(ReadStorageLoad(request));
+        }
         var rows = Profile switch
         {
             DashboardBrowserTestProfile.Empty => Array.Empty<StorageRowResult>(),
