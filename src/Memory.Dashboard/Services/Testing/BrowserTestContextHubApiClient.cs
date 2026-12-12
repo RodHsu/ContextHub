@@ -1987,16 +1987,20 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult<EvaluationRunResult?>(new EvaluationRunResult(id, Guid.NewGuid(), ProjectContext.DefaultProjectId, EvaluationRunStatus.Completed, "compact", MemoryQueryMode.CurrentOnly, false, 5, 1m, 1m, 1m, 10d, string.Empty, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, []));
 
     public Task<IReadOnlyList<SuggestedActionResult>> GetSuggestedActionsAsync(SuggestedActionListRequest request, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SuggestedActionResult>>(
-            IsDomainLoad("inbox") ? ReadActionLoad(request) : Profile == DashboardBrowserTestProfile.Empty
-                ? []
-                :
-                [
-                    new SuggestedActionResult(Guid.NewGuid(), request.ProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Pending, "重新索引專案", "評測品質回退。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, null)
-                ]);
+        => IsInboxDecisionFixture() && Interlocked.Exchange(ref _inboxReceiptReadFailures, 0) == 1
+            ? Task.FromException<IReadOnlyList<SuggestedActionResult>>(InboxFixtureUnavailable())
+            : Task.FromResult<IReadOnlyList<SuggestedActionResult>>(
+                IsDomainLoad("inbox") ? ReadActionLoad(request) : Profile == DashboardBrowserTestProfile.Empty
+                    ? []
+                    :
+                    [
+                        new SuggestedActionResult(Guid.NewGuid(), request.ProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Pending, "重新索引專案", "評測品質回退。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, null)
+                    ]);
 
     public Task<SuggestedActionMutationResult> AcceptSuggestedActionAsync(Guid id, CancellationToken cancellationToken)
-        => Task.FromResult(new SuggestedActionMutationResult(new SuggestedActionResult(id, ProjectContext.DefaultProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Executed, "重新索引專案", "已執行。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow), Guid.NewGuid()));
+        => IsInboxDecisionFixture()
+            ? AcceptInboxDecisionFixtureAsync(id)
+            : Task.FromResult(new SuggestedActionMutationResult(new SuggestedActionResult(id, ProjectContext.DefaultProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Executed, "重新索引專案", "已執行。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow), Guid.NewGuid()));
 
     public Task<SuggestedActionResult> DismissSuggestedActionAsync(Guid id, CancellationToken cancellationToken)
         => Task.FromResult(RecordDomainDismissal("inbox", id, new SuggestedActionResult(id, ProjectContext.DefaultProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Dismissed, "重新索引專案", "已忽略。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, null)));

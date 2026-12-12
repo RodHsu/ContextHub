@@ -95,17 +95,57 @@ internal sealed partial class BrowserTestContextHubApiClient
                 (request.Status is null || row.Status == request.Status))
             .Skip(request.Offset).Take(request.Limit).ToArray();
 
-    private IReadOnlyList<SuggestedActionResult> ReadActionLoad(SuggestedActionListRequest request)
-        => DomainRows(index => new SuggestedActionResult(
-            InventoryLoadId("78970000", index), request.ProjectId, SuggestedActionType.ReindexProject,
+    private int _inboxReceiptReadFailures;
+    private int _inboxUnconfirmedAttempts;
+    private readonly Dictionary<Guid, SuggestedActionResult> _inboxDecisions = [];
+
+    private static SuggestedActionResult ActionLoadItem(string projectId, int index)
+        => new(
+            InventoryLoadId("78970000", index), projectId, SuggestedActionType.ReindexProject,
             index % 2 == 0 ? SuggestedActionStatus.Pending : SuggestedActionStatus.Executed,
             DomainLoadName("SUGGESTION", index), InventoryLongValue, "{}", string.Empty, DomainLoadDate,
-            DomainLoadDate.AddMinutes(-index), null))
+            DomainLoadDate.AddMinutes(-index), null);
+
+    private IReadOnlyList<SuggestedActionResult> ReadActionLoad(SuggestedActionListRequest request)
+        => DomainRows(index => ActionLoadItem(request.ProjectId, index))
+            .Select(row => _inboxDecisions.GetValueOrDefault(row.Id, row))
             .Select(row => row.Id == _dismissedDomainLoadId ? row with { Status = SuggestedActionStatus.Dismissed, UpdatedAt = DomainLoadDate } : row)
             .OrderByDescending(row => row.UpdatedAt)
             .Where(row => (request.Type is null || row.Type == request.Type) &&
                 (request.Status is null || row.Status == request.Status))
             .Skip(request.Offset).Take(request.Limit).ToArray();
+
+    private bool IsInboxDecisionFixture() => IsDomainLoad("inbox") && IsFixtureEnabled("inboxDecisionFixture");
+
+    private Task<SuggestedActionMutationResult> AcceptInboxDecisionFixtureAsync(Guid id)
+    {
+        var final = ActionLoadItem(ProjectContext.DefaultProjectId, 500);
+        var previous = ActionLoadItem(ProjectContext.DefaultProjectId, 498);
+        var accepted = ActionLoadItem(ProjectContext.DefaultProjectId, 496);
+        if (id == accepted.Id)
+        {
+            _inboxDecisions[id] = accepted with { Status = SuggestedActionStatus.Accepted, UpdatedAt = accepted.UpdatedAt.AddSeconds(1) };
+            return Task.FromException<SuggestedActionMutationResult>(InboxFixtureUnavailable());
+        }
+
+        if (id != final.Id && id != previous.Id)
+            return Task.FromException<SuggestedActionMutationResult>(new InvalidOperationException("Unexpected recommendation fixture identifier."));
+
+        if (id == previous.Id && Interlocked.Increment(ref _inboxUnconfirmedAttempts) == 1)
+            return Task.FromException<SuggestedActionMutationResult>(InboxFixtureUnavailable());
+
+        var action = (id == final.Id ? final : previous) with
+        {
+            Status = SuggestedActionStatus.Executed,
+            UpdatedAt = DomainLoadDate.AddMinutes(1),
+            ExecutedAt = DomainLoadDate.AddMinutes(1)
+        };
+        _inboxDecisions[id] = action;
+        if (id == final.Id) Interlocked.Exchange(ref _inboxReceiptReadFailures, 1);
+        return Task.FromResult(new SuggestedActionMutationResult(action, InventoryLoadId("78971000", id == final.Id ? 500 : 498)));
+    }
+
+    private static HttpRequestException InboxFixtureUnavailable() => new(null, null, System.Net.HttpStatusCode.ServiceUnavailable);
 
     private IReadOnlyList<ChatGptProposalResult> ReadProposalLoad(ChatGptProposalListRequest request)
         => DomainRows(index => new ChatGptProposalResult(

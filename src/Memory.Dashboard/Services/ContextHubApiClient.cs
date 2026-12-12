@@ -2484,18 +2484,18 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     public Task<IReadOnlyList<SuggestedActionResult>> GetSuggestedActionsAsync(SuggestedActionListRequest request, CancellationToken cancellationToken)
-        => GetRequiredAsync<IReadOnlyList<SuggestedActionResult>>(BuildActionsUrl(request), cancellationToken);
+        => GetRequiredAsync<IReadOnlyList<SuggestedActionResult>>(BuildActionsUrl(request), cancellationToken, FailureStatus.Direct);
 
     public async Task<SuggestedActionMutationResult> AcceptSuggestedActionAsync(Guid id, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsync($"/api/actions/{id}/accept", null, cancellationToken);
-        return await ReadRequiredAsync<SuggestedActionMutationResult>(response, cancellationToken);
+        return await ReadRequiredAsync<SuggestedActionMutationResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public async Task<SuggestedActionResult> DismissSuggestedActionAsync(Guid id, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsync($"/api/actions/{id}/dismiss", null, cancellationToken);
-        return await ReadRequiredAsync<SuggestedActionResult>(response, cancellationToken);
+        return await ReadRequiredAsync<SuggestedActionResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public Task<IReadOnlyList<TenantResult>> GetTenantsAsync(bool includeArchived, int limit, CancellationToken cancellationToken)
