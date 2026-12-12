@@ -25,8 +25,8 @@
         </div>
         <div class="page-actions-secondary">
             <InfoPopover Label="@T("顯示圖譜模式說明", "Show graph mode help")" Title="@T("圖譜模式", "Graph mode")">
-                <p><code>Seeded</code> @T("以查詢結果或目前條件下的重要條目為種子，展開明確關聯與相似鄰居。", "Starts from search results or important memories matching the current filters, then includes their links and similarity neighbors.")</p>
-                <p><code>ProjectFull</code> @T("在目前篩選範圍內選出高關聯節點，形成專案全圖。", "Builds a project graph from highly connected nodes within the current filters.")</p>
+                <p><strong>@SeededModeName</strong> (<code>Seeded</code>) @T("以查詢結果或目前條件下的重要條目為種子，展開明確關聯與相似鄰居。", "Starts from search results or important memories matching the current filters, then includes their links and similarity neighbors.")</p>
+                <p><strong>@FullProjectModeName</strong> (<code>ProjectFull</code>) @T("在目前篩選範圍內選出高關聯節點，形成專案全圖。", "Builds a project graph from highly connected nodes within the current filters.")</p>
                 <p>@T("相似關聯僅供檢視，不會寫入", "Similarity links are for display only and are never written to") <code>memory_links</code>@T("。", ".")</p>
             </InfoPopover>
             <button class="ghost-button" @onclick="ExpandFocusedNeighborsAsync" disabled="@(_loading || _focusNodeId is null)">@T("展開鄰居", "Expand neighbors")</button>
@@ -63,11 +63,11 @@
                         </select>
                         <small class="graph-field-note">@T("可直接切到全部專案整合狀態，或只看單一 project 的圖譜。", "Switch between all visible projects and a single project.")</small>
                     </label>
-                    <label>
+                    <label for="graph-mode">
                         <span>@T("圖譜模式", "Graph mode")</span>
-                        <select @bind="_graphMode">
-                            <option value="@MemoryGraphMode.Seeded">Seeded</option>
-                            <option value="@MemoryGraphMode.ProjectFull">ProjectFull</option>
+                        <select id="graph-mode" @bind="_graphMode">
+                            <option value="@MemoryGraphMode.Seeded">@SeededModeName</option>
+                            <option value="@MemoryGraphMode.ProjectFull">@FullProjectModeName</option>
                         </select>
                     </label>
                     <label>
@@ -593,14 +593,18 @@
     private string CurrentProjectScopeLabel => IsAllProjectsDisplayed
         ? T("全部專案整合視圖", "Integrated view of all projects")
         : T($"專案 · {DisplayedProject}", $"Project · {DisplayedProject}");
-    private string GraphModeLabel => DisplayedMode == MemoryGraphMode.ProjectFull ? T("ProjectFull 模式", "Full project mode") : T("Seeded 模式", "Seeded mode");
+    private static string SeededModeName => T("種子展開", "Seeded expansion");
+    private static string FullProjectModeName => T("專案全圖", "Full project");
+    private string GraphModeLabel => DisplayedMode == MemoryGraphMode.ProjectFull
+        ? T($"{FullProjectModeName}模式", $"{FullProjectModeName} mode")
+        : T($"{SeededModeName}模式", $"{SeededModeName} mode");
     private int GraphPollingIntervalSeconds => DashboardOptionsAccessor.Value.Polling.GraphSeconds;
     private string AutoRefreshLabel => GraphPollingIntervalSeconds <= 0 ? T("背景刷新關閉", "Background refresh off") : T($"背景每 {GraphPollingIntervalSeconds} 秒刷新", $"Background refresh every {GraphPollingIntervalSeconds}s");
     private string ExpandedCanvasCss => _isCanvasExpanded ? "graph-canvas-panel-expanded" : string.Empty;
     private string GraphEmptyStateMessage
         => _graph?.Stats.SeedCount == 0
             ? T("目前篩選條件沒有找到可當作圖譜種子的記憶。請放寬專案、範圍、類型、狀態、標籤或搜尋條件。", "No memories match the current filters for seed nodes. Broaden the project, scope, type, status, tag, or search filters.")
-            : T("目前有候選種子，但沒有形成可顯示的關聯節點。請切到 ProjectFull、啟用相似關聯，或等待 graph index snapshot 刷新後再檢查。", "Seed candidates have no displayable relationships. Try full project mode, enable similarity links, or wait for the graph index to refresh.");
+            : T("目前有候選種子，但沒有形成可顯示的關聯節點。請切到專案全圖、啟用相似關聯，或等待圖譜索引更新後再檢查。", "Seed candidates have no displayable relationships. Try full project mode, enable similarity links, or wait for the graph index to refresh.");
 
     protected override async Task OnInitializedAsync()
     {

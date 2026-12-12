@@ -2950,8 +2950,9 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         document.RootElement.GetProperty("count").GetInt32().Should().BeGreaterThanOrEqualTo(8);
         document.RootElement.GetProperty("clippedCount").GetInt32().Should().BeLessThanOrEqualTo(2);
         document.RootElement.GetProperty("scale").GetDouble().Should().BeGreaterThan(0.48d);
-        document.RootElement.GetProperty("statusText").GetString().Should().Contain("ProjectFull 模式");
+        document.RootElement.GetProperty("statusText").GetString().Should().Contain("專案全圖模式");
         document.RootElement.GetProperty("focusText").GetString().Should().Contain("聚焦此節點");
+        await Assertions.Expect(page.Locator("select option[value=ProjectFull]")).ToHaveTextAsync("專案全圖");
     }
 
     [Fact]

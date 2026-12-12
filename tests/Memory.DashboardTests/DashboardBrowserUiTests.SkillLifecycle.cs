@@ -28,6 +28,8 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(replacement.GetByRole(AriaRole.Cell).First).Not.ToContainTextAsync("預設版本");
 
         await original.GetByRole(AriaRole.Button, new() { Name = "撤銷", Exact = true }).ClickAsync();
+        await Expect(panel.Locator("dt").Filter(new() { HasText = "Agent 技能" })).ToBeVisibleAsync();
+        await Expect(panel.Locator("dd").GetByText("Lifecycle fixture alpha", new() { Exact = true })).ToBeVisibleAsync();
         await Expect(panel).ToContainTextAsync("1.0.0");
         await Expect(reason).ToHaveAttributeAsync("maxlength", "500");
         await reason.FillAsync("Synthetic revoked-version enquiry to abandon");
