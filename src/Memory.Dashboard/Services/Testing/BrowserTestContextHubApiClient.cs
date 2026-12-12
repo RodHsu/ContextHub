@@ -1665,6 +1665,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         {
             if (IsFixtureEnabled("jobsReadbackFixture") && Interlocked.Exchange(ref _jobsReadbackListFailures, 0) == 1)
                 return Task.FromException<PagedResult<JobListItemResult>>(JobsReadbackUnavailable());
+            if (IsFixtureEnabled("jobsFilterRecovery") && request.Status == MemoryJobStatus.Failed &&
+                Interlocked.Increment(ref _jobsFilterReads) is 1 or 3)
+                return Task.FromException<PagedResult<JobListItemResult>>(JobsReadbackUnavailable());
 
             var jobsInInventory = BuildJobLoad();
             var rows = _jobsReadback is { } queued

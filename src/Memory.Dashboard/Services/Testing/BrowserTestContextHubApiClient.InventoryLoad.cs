@@ -31,6 +31,7 @@ internal sealed partial class BrowserTestContextHubApiClient
             null, null, InventoryLoadProject)).ToArray();
 
     private int _jobsReadbackListFailures;
+    private int _jobsFilterReads;
     private int _jobsReadbackAttempts;
     private JobResult? _jobsReadback;
     private static Guid JobsReadbackId => InventoryLoadId("78711000", 1);

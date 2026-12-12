@@ -153,12 +153,13 @@
     <section class="panel panel-scroll jobs-list-panel">
         <div class="panel-heading-row jobs-list-heading">
             <div>
-                <div class="panel-title">@T("背景工作", "Background jobs") (@(_jobs is null ? "-" : DashboardFormatting.Integer(_jobs.TotalCount)))</div>
+                <div class="panel-title">@T("背景工作", "Background jobs") (@JobCountText)</div>
                 <div class="panel-heading-meta panel-heading-meta-left">@T("選取工作後可查看完整內容和錯誤。", "Select a job to inspect its payload and errors.")</div>
             </div>
             <button class="ghost-button jobs-list-refresh" @onclick="LoadAsync" disabled="@_loading">@T("重新整理工作清單", "Refresh jobs")</button>
         </div>
         <div class="panel-scroll-body detail-scroll-shell">
+            <div class="@(EmptyJobsMessage is null ? null : "empty-inline")" role="status">@EmptyJobsMessage</div>
             @if (_jobs is null && _loading)
             {
                 <div class="skeleton-stack">
@@ -172,9 +173,8 @@
             {
                 <div class="empty-inline">@T("目前無法讀取背景工作。請重新整理工作清單。", "Background jobs are unavailable. Refresh the job list to try again.")</div>
             }
-            else if (_jobs is { } jobs)
+            else if (_jobs is { Items.Count: > 0 } jobs)
             {
-                var totalPages = TotalJobPages(jobs);
                 <div class="table-scroll-shell table-scroll-shell-tall jobs-table-shell" tabindex="0" role="region"
                      aria-label="@T("背景工作清單", "Background job list")">
                     <table class="data-table data-table-clickable jobs-table">
@@ -193,18 +193,16 @@
                             </tr>
                         </thead>
                         <tbody>
-                            @if (jobs.Items.Count == 0)
-                            {
-                                <tr><td colspan="4">@T("本頁沒有背景工作。", "No jobs on this page.")</td></tr>
-                            }
                             @foreach (var job in jobs.Items)
                             {
+                                var jobTypeLabel = DashboardText.Label(job.JobType);
                                 <tr @key="job.Id" class="@SelectedClass(job.Id)" @onclick="@(() => SelectJob(jobs, job))">
                                     <td class="jobs-time-cell"><ClientLocalTime Value="job.CreatedAt" /></td>
                                     <td class="jobs-job-cell">
                                         <button type="button" class="jobs-row-primary review-item-button"
+                                                aria-label="@($"{jobTypeLabel} · {job.Id:D}")"
                                                 aria-current="@(_selectedJob?.Id == job.Id ? "true" : null)"
-                                                @onclick="() => SelectJob(jobs, job)" @onclick:stopPropagation="true">@DashboardText.Label(job.JobType)</button>
+                                                @onclick="() => SelectJob(jobs, job)" @onclick:stopPropagation="true">@jobTypeLabel</button>
                                         <div class="jobs-id-cell" title="@job.Id.ToString("D")">@job.Id</div>
                                     </td>
                                     <td><span class="status-badge @StatusClass(job.Status.ToString())">@DashboardText.Label(job.Status)</span></td>
@@ -224,16 +222,20 @@
                         </tbody>
                     </table>
                 </div>
-                @if (totalPages > 1 || jobs.Page > 1)
+            }
+            @if (_jobs is { } pagedJobs)
+            {
+                var totalPages = TotalJobPages(pagedJobs);
+                @if (totalPages > 1 || pagedJobs.Page > 1)
                 {
                     <nav class="detail-actions" aria-label="@T("工作分頁", "Job pagination")">
-                        <button type="button" class="ghost-button" disabled="@(_loading || jobs.Page <= 1)"
-                                @onclick="() => ChangeJobPageAsync(jobs, Math.Min(jobs.Page - 1, totalPages))">@T("上一頁工作", "Previous jobs page")</button>
-                        <span class="stack-item-meta" role="status">@(jobs.Page > totalPages
-                            ? T($"第 {jobs.Page} 頁已無工作，共 {totalPages} 頁", $"Page {jobs.Page} has no jobs. Total pages: {totalPages}.")
-                            : T($"第 {jobs.Page} 頁，共 {totalPages} 頁", $"Page {jobs.Page} of {totalPages}"))</span>
-                        <button type="button" class="ghost-button" disabled="@(_loading || jobs.Page >= totalPages)"
-                                @onclick="() => ChangeJobPageAsync(jobs, jobs.Page + 1)">@T("下一頁工作", "Next jobs page")</button>
+                        <button type="button" class="ghost-button" disabled="@(_loading || pagedJobs.Page <= 1)"
+                                @onclick="() => ChangeJobPageAsync(pagedJobs, Math.Min(pagedJobs.Page - 1, totalPages))">@T("上一頁工作", "Previous jobs page")</button>
+                        <span class="stack-item-meta" role="status">@(pagedJobs.Page > totalPages && HasCurrentJobsSnapshot
+                            ? T($"第 {pagedJobs.Page} 頁已無工作，共 {totalPages} 頁", $"Page {pagedJobs.Page} has no jobs. Total pages: {totalPages}.")
+                            : T($"第 {pagedJobs.Page} 頁，共 {totalPages} 頁", $"Page {pagedJobs.Page} of {totalPages}"))</span>
+                        <button type="button" class="ghost-button" disabled="@(_loading || pagedJobs.Page >= totalPages)"
+                                @onclick="() => ChangeJobPageAsync(pagedJobs, pagedJobs.Page + 1)">@T("下一頁工作", "Next jobs page")</button>
                     </nav>
                 }
             }
@@ -400,6 +402,18 @@
     private bool MaintenanceActionDisabled => _loading || _maintenanceBusy || _readAccount is null;
     private bool RetentionActionDisabled => _loading || _retentionBusy || _readAccount is null;
     private bool ReindexActionDisabled => _loading || _reindexBusy || _readAccount is null;
+    private bool HasCurrentJobsSnapshot => !_loading && _loadError is null;
+    private string JobCountText => _jobs is null || (_jobs.TotalCount == 0 && !HasCurrentJobsSnapshot)
+        ? "—"
+        : DashboardFormatting.Integer(_jobs.TotalCount);
+    private string? EmptyJobsMessage => (HasCurrentJobsSnapshot ? _jobs : null) switch
+    {
+        { Items.Count: 0, TotalCount: > 0 } => T("本頁沒有背景工作。", "No jobs on this page."),
+        { Items.Count: 0 } when _jobsRequest.Status.HasValue || _jobsRequest.JobType.HasValue
+            => T("沒有符合目前篩選條件的工作。", "No jobs match the current filters."),
+        { Items.Count: 0 } => T("目前沒有背景工作。", "No background jobs."),
+        _ => null
+    };
     private string RetentionModeText => _retentionResult is null ? T("分類", "Classification") : FormatRetentionMode(_retentionResult.Mode);
     private long LastRetentionAutoDeleteCount => _retentionResult?.AutoDeleteCandidateCount ?? ReadRetentionCount(_lastRetentionRun, "autoDeleteCandidateCount");
     private long LastRetentionReviewCount => _retentionResult?.ReviewCandidateCount ?? ReadRetentionCount(_lastRetentionRun, "reviewCandidateCount");
