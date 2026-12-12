@@ -138,6 +138,62 @@ public sealed class DiscussionAccountScopeTests
         Assert.Contains("Second authorized detail", text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Late_unavailable_detail_does_not_replace_a_newer_selection()
+    {
+        var auth = new TestAuthentication();
+        var initialId = Guid.NewGuid();
+        var delayedId = Guid.NewGuid();
+        var currentId = Guid.NewGuid();
+        const string project = "SelectionProject";
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new TestHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath.TrimEnd('/');
+            if (path == "/api/projects/information")
+                return Task.FromResult(Reply(new[] { new ProjectInformationListItem(new(Guid.NewGuid(), project, project, string.Empty, DateTimeOffset.UnixEpoch), 1) }));
+            if (path == "/api/discussions/threads")
+                return Task.FromResult(Reply(new[] { Summary(initialId, project, "Initial row"), Summary(delayedId, project, "Delayed row"), Summary(currentId, project, "Current row") }));
+            if (path == $"/api/discussions/threads/{delayedId:D}")
+            {
+                started.TrySetResult();
+                return pending.Task;
+            }
+            var current = path == $"/api/discussions/threads/{currentId:D}";
+            return Task.FromResult(Reply(Detail(current ? currentId : initialId, project, current ? "Current detail" : "Initial detail")));
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<AuthenticationStateProvider>(auth)
+            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<IJSRuntime>(new NoJavaScript(currentId))
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Discussions>();
+
+        var reading = renderer.DispatchAsync(Row("Delayed row"), "onclick", new MouseEventArgs());
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await renderer.DispatchAsync(Row("Current row"), "onclick", new MouseEventArgs());
+            pending.SetResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            await reading.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Contains(renderer.Elements(), element => element.Tag == "h2" && element.Text.Contains("Current detail", StringComparison.Ordinal));
+            Assert.DoesNotContain(renderer.Elements(), element => element.Attribute("role")?.ToString() == "alert");
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await reading;
+        }
+
+        WorkItemEditorElement Row(string text)
+            => renderer.Elements().Single(element => element.Tag == "button" &&
+                element.Attribute("aria-label")?.ToString()?.StartsWith(text, StringComparison.Ordinal) == true);
+    }
+
     private static DiscussionThreadResult Summary(Guid id, string project, string title)
         => new(id, project, title, "Open", [project], 0, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch);
 

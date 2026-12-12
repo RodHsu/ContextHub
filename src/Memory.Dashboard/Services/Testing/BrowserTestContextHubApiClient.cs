@@ -1858,6 +1858,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         if (IsDomainLoad("discussions"))
         {
             var recovery = IsDiscussionRecoveryFixture() && threadId == DiscussionRecoveryThread;
+            if (threadId == DiscussionRecoveryThread && IsFixtureEnabled("discussionDetailRecovery") &&
+                Interlocked.Increment(ref _discussionInitialDetailAttempts) == 1)
+                return Task.FromException<DiscussionThreadDetailResult?>(DiscussionFixtureUnavailable());
             if (recovery && Interlocked.Exchange(ref _discussionDetailFailures, 0) == 1)
                 return Task.FromException<DiscussionThreadDetailResult?>(DiscussionFixtureUnavailable());
             var thread = DiscussionDomainLoad.SingleOrDefault(item => item.Id == threadId &&
@@ -2504,7 +2507,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             return Task.FromResult<IReadOnlyList<AgentConnectivitySummaryResult>>([]);
         }
 
-        var now = DateTimeOffset.UtcNow;
+        var now = IsDomainLoad("connectivity") && IsFixtureEnabled("diagnosticLocalTime")
+            ? DiagnosticConnectivityNow
+            : DateTimeOffset.UtcNow;
         var rows = Enumerable.Range(0, 8)
             .Select(index => new AgentConnectivitySummaryResult(
                 now.AddMinutes(-index),
@@ -2547,7 +2552,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
         var load = IsDomainLoad("connectivity");
         var filterFixture = load && IsFixtureEnabled("connectivityFilterRecovery");
-        var now = DateTimeOffset.UtcNow.AddSeconds(load ? -1 : 0);
+        var now = load && IsFixtureEnabled("diagnosticLocalTime")
+            ? DiagnosticConnectivityNow
+            : DateTimeOffset.UtcNow.AddSeconds(load ? -1 : 0);
         var count = load ? InventoryLoadCount : Math.Min(limit, 10);
         var rows = Enumerable.Range(0, count)
             .Select(index => new AgentConnectivityRecentObservationResult(

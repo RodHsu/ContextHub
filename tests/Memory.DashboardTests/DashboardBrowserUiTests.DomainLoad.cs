@@ -36,11 +36,13 @@ public sealed partial class DashboardBrowserUiTests
 
         var region = executions ? english ? "Recent executions" : "近期執行" : english ? "Recent observations" : "最近觀測";
         var rows = page.GetByRole(AriaRole.Region, new() { Name = region, Exact = true }).Locator("tbody tr");
+        DateTimeOffset expectedAfterReload;
         if (executions)
         {
             var leaseAt = await AssertTimestampAsync(rows.First.Locator("td").Nth(3).Locator("time"));
             var updated = rows.Last.Locator("td").Nth(4).Locator("time");
             var updatedAt = await AssertTimestampAsync(updated);
+            expectedAfterReload = updatedAt;
             Assert.Equal(new DateTimeOffset(2026, 12, 1, 0, 15, 0, TimeSpan.Zero), leaseAt);
             Assert.Equal(new DateTimeOffset(2026, 11, 30, 23, 35, 0, TimeSpan.Zero), updatedAt);
             var acrossMidnight = english ? leaseAt : updatedAt;
@@ -55,13 +57,13 @@ public sealed partial class DashboardBrowserUiTests
             var summary = page.GetByRole(AriaRole.Region, new() { Name = english ? "Summary trends" : "摘要趨勢", Exact = true });
             await AssertTimestampAsync(summary.Locator("time").First);
             await Expect(rows.Last).ToContainTextAsync("browser-test-100");
-            await AssertTimestampAsync(rows.Last.Locator("time"));
+            expectedAfterReload = await AssertTimestampAsync(rows.Last.Locator("time"));
             await RecordInventoryLoadAsync(page, route, width, english, 100, "browser-local-observation-time");
         }
 
         await page.ReloadAsync();
         await Expect(page.Locator("html")).ToHaveAttributeAsync("lang", english ? "en" : "zh-Hant");
-        await AssertTimestampAsync(rows.Last.Locator("time").Last);
+        Assert.Equal(expectedAfterReload, await AssertTimestampAsync(rows.Last.Locator("time").Last));
 
         async Task<DateTimeOffset> AssertTimestampAsync(ILocator timestamp)
         {

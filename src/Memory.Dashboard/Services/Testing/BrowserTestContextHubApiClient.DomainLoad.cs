@@ -9,6 +9,7 @@ namespace Memory.Dashboard.Services.Testing;
 internal sealed partial class BrowserTestContextHubApiClient
 {
     private static readonly DateTimeOffset DomainLoadDate = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset DiagnosticConnectivityNow = DateTimeOffset.UtcNow;
     private int _connectivityFilteredReads;
     private int _projectWorkspaceHierarchyReads;
     private int _topologyLastHierarchyReads;
@@ -95,6 +96,7 @@ internal sealed partial class BrowserTestContextHubApiClient
     private readonly List<DiscussionMessageResult> _discussionReplies = [];
     private int _discussionReplyAttempts;
     private int _discussionDetailFailures;
+    private int _discussionInitialDetailAttempts;
     private static readonly Guid DiscussionRecoveryThread = InventoryLoadId("78920000", 500);
 
     private bool IsDiscussionRecoveryFixture() => IsDomainLoad("discussions") && IsFixtureEnabled("discussionRecovery");

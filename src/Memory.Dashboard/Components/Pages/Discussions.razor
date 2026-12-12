@@ -1,4 +1,5 @@
 @page "/discussions"
+@using System.Net
 @implements IDisposable
 @inject IContextHubApiClient ApiClient
 @inject IJSRuntime JsRuntime
@@ -65,7 +66,7 @@
                     {
                         var unreadCount = EffectiveUnreadCount(thread);
                         <button class="discussion-list-item @(_selectedThreadId == thread.Id ? "selected" : string.Empty) @(unreadCount > 0 ? "unread" : string.Empty)"
-                                @onclick="() => SelectThreadAsync(renderedScope, thread.Id)"
+                                @onclick="() => SelectThreadAsync(renderedScope, thread.Id, focusOnFailure: true)"
                                 disabled="@_replyBusy"
                                 aria-label="@DiscussionItemLabel(thread, unreadCount)">
                             <span class="discussion-unread-dot" aria-hidden="true"></span>
@@ -86,10 +87,26 @@
                 </footer>
             </aside>
             <section class="discussion-thread-panel" aria-label="@T("討論串", "Discussion thread")">
-                @if (_selected is not { } renderedThread) { <div class="empty-state">@T("從左側選擇一個討論串。", "Select a discussion.")</div> }
+                @if (_detailFailure is { } detailFailure)
+                {
+                    <DashboardAsyncState State="error" Title="@T("無法讀取此討論", "Could not read this discussion")" Message="@detailFailure.Message">
+                        <Action>
+                            @if (detailFailure.Retryable)
+                            {
+                                <button @ref="_detailRetryButton" type="button" class="ghost-button"
+                                        @onclick="() => SelectThreadAsync(renderedScope, detailFailure.ThreadId, detailFailure.ScrollToTarget, detailFailure)">@T("重試讀取此討論", "Retry reading this discussion")</button>
+                            }
+                        </Action>
+                    </DashboardAsyncState>
+                }
+                else if (_detailLoading)
+                {
+                    <div class="empty-state" role="status">@T("正在讀取討論串。", "Reading the discussion.")</div>
+                }
+                else if (_selected is not { } renderedThread) { <div class="empty-state">@T("從左側選擇一個討論串。", "Select a discussion.")</div> }
                 else
                 {
-                    <div class="discussion-thread-heading"><div><div class="studio-eyebrow">@T("主責專案", "Host project") <code>@_selected.HostProjectId</code></div><h2>@_selected.Title</h2><div class="discussion-participant-chips">@foreach (var participant in _selected.ParticipantProjectIds) { <span class="discussion-chip @(string.Equals(participant, _selected.HostProjectId, StringComparison.OrdinalIgnoreCase) ? "host" : string.Empty)">@participant</span> }</div></div><div class="discussion-heading-side"><span class="status-badge @(IsOpenThread(_selected) ? "success" : "neutral")">@StatusLabel(_selected.Status, _selected.IsArchived)</span>@if (CanCloseSelected) { <button class="ghost-button" @onclick="() => CloseSelectedAsync(renderedScope, renderedThread)" disabled="@_loading">@T("關閉討論", "Close discussion")</button> }@if (CanArchiveSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(renderedScope, renderedThread, true)" disabled="@_loading">@T("封存", "Archive")</button> }@if (CanRestoreSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(renderedScope, renderedThread, false)" disabled="@_loading">@T("還原", "Restore")</button> } else if (ShowClosePermissionHint) { <span class="discussion-close-permission">@T("僅主責專案", "Only the host project") <code>@_selected.HostProjectId</code> @T("可關閉或封存", "can close or archive this discussion.")</span> }<span><ClientLocalTime Value="_selected.UpdatedAt" /></span></div></div>
+                    <div class="discussion-thread-heading"><div><div class="studio-eyebrow">@T("主責專案", "Host project") <code>@_selected.HostProjectId</code></div><h2 @ref="_detailHeading" tabindex="-1">@_selected.Title</h2><div class="discussion-participant-chips">@foreach (var participant in _selected.ParticipantProjectIds) { <span class="discussion-chip @(string.Equals(participant, _selected.HostProjectId, StringComparison.OrdinalIgnoreCase) ? "host" : string.Empty)">@participant</span> }</div></div><div class="discussion-heading-side"><span class="status-badge @(IsOpenThread(_selected) ? "success" : "neutral")">@StatusLabel(_selected.Status, _selected.IsArchived)</span>@if (CanCloseSelected) { <button class="ghost-button" @onclick="() => CloseSelectedAsync(renderedScope, renderedThread)" disabled="@_loading">@T("關閉討論", "Close discussion")</button> }@if (CanArchiveSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(renderedScope, renderedThread, true)" disabled="@_loading">@T("封存", "Archive")</button> }@if (CanRestoreSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(renderedScope, renderedThread, false)" disabled="@_loading">@T("還原", "Restore")</button> } else if (ShowClosePermissionHint) { <span class="discussion-close-permission">@T("僅主責專案", "Only the host project") <code>@_selected.HostProjectId</code> @T("可關閉或封存", "can close or archive this discussion.")</span> }<span><ClientLocalTime Value="_selected.UpdatedAt" /></span></div></div>
                     <div class="discussion-thread-meta"><span>@T("參與專案", "Participant projects") · @DashboardFormatting.Integer(_selected.ParticipantProjectIds.Count)</span><span>@T("讀取身分", "Reading project") · @_selected.ReaderProjectId</span><span>@T("內容僅對參與專案可見", "Visible to participant projects")</span></div>
                     <div class="discussion-message-stream" data-scroll-viewport="true" @onscroll="() => MessageStreamScrolledAsync(renderedScope, renderedThread)">
                         @foreach (var message in _selected.Messages)
@@ -197,6 +214,12 @@
     private bool _disposed;
     private bool _checkingIdentity;
     private long _authenticationGeneration, _listGeneration, _selectionGeneration;
+    private bool _detailLoading;
+    private DiscussionDetailFailure? _detailFailure;
+    private ElementReference _detailRetryButton, _detailHeading;
+    private long? _detailFocusGeneration;
+
+    private sealed record DiscussionDetailFailure(Guid ThreadId, bool ScrollToTarget, string Message, bool Retryable);
 
     private IReadOnlyList<DiscussionThreadResult> FilteredThreads => _threads
         .Where(thread => string.IsNullOrWhiteSpace(_hostProjectFilter) || string.Equals(thread.HostProjectId, _hostProjectFilter, StringComparison.OrdinalIgnoreCase))
@@ -277,6 +300,20 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_detailFocusGeneration is { } focusGeneration)
+        {
+            _detailFocusGeneration = null;
+            if (!_disposed && focusGeneration == _selectionGeneration)
+            {
+                var target = _detailFailure is { Retryable: true } ? _detailRetryButton : _detailHeading;
+                if (target.Context is not null)
+                {
+                    try { await target.FocusAsync(); }
+                    catch (JSDisconnectedException) { }
+                    if (_disposed || focusGeneration != _selectionGeneration) return;
+                }
+            }
+        }
         if (_pendingMessageScrollThreadId is not { } threadId || _selected is not { } selected || selected.Id != threadId ||
             !ProjectContext.Matches(selected.ReaderProjectId, _pendingReadProjectId))
             return;
@@ -413,32 +450,56 @@
             ResetSelection();
     }
 
-    private Task SelectThreadAsync(DiscussionScope? scope, Guid id, bool scrollToTarget = true)
+    private Task SelectThreadAsync(DiscussionScope? scope, Guid id, bool scrollToTarget = true,
+        DiscussionDetailFailure? retry = null, bool focusOnFailure = false)
         => InScopeAsync(scope, async active =>
         {
             if (_replyBusy || !PagedThreads.Any(thread => thread.Id == id)) return;
+            if (retry is not null && (!retry.Retryable || !ReferenceEquals(retry, _detailFailure))) return;
             ResetSelection();
             var generation = _selectionGeneration;
             _selectedThreadId = id;
+            _detailLoading = true;
             var reader = ReaderProjectIdOrNull ?? string.Empty;
             DiscussionThreadDetailResult? selected;
-            try { selected = await ReadThreadAsync(active, id, reader); }
-            catch (Exception exception) when (IsDiscussionReadDenied(exception) ||
-                exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound })
+            try
             {
-                if (await CanPublishAsync(active) && generation == _selectionGeneration)
+                selected = await ReadThreadAsync(active, id, reader);
+                if (generation != _selectionGeneration || !await CanPublishAsync(active) || generation != _selectionGeneration) return;
+                if (selected is not null && (selected.Id != id ||
+                    (reader.Length != 0 && !ProjectContext.Matches(reader, selected.ReaderProjectId))))
+                    throw new InvalidDataException("Discussion response does not match the selected thread and reader.");
+            }
+            catch (Exception exception)
+            {
+                if (generation != _selectionGeneration || !await CanPublishAsync(active) || generation != _selectionGeneration) return;
+                if (IsDiscussionReadDenied(exception) || exception is HttpRequestException { StatusCode: HttpStatusCode.NotFound })
+                {
                     ApplyDiscussionReadDenial(exception, id);
+                    return;
+                }
+
+                var failure = ContextHubApiClient.GetInventoryHttpFailure(exception) ?? exception;
+                var retryable = failure is HttpRequestException http && (http.StatusCode is null or HttpStatusCode.RequestTimeout
+                    or HttpStatusCode.TooManyRequests || (int)http.StatusCode.Value is >= 500 and <= 599) || failure is TaskCanceledException;
+                var message = DashboardUiErrorFormatter.BuildLoadError(T("討論串", "Discussion thread"), failure,
+                    hasCachedData: false, includeExceptionMessage: false);
+                _detailFailure = new(id, scrollToTarget, message, retryable);
+                if (retryable && (focusOnFailure || retry is not null))
+                    _detailFocusGeneration = generation;
                 return;
             }
-            if (!await CanPublishAsync(active) || generation != _selectionGeneration) return;
+            finally
+            {
+                if (generation == _selectionGeneration) _detailLoading = false;
+            }
             if (selected is null)
             {
                 ClearUnavailableDiscussion(id);
                 return;
             }
-            if (selected.Id != id || (reader.Length != 0 && !ProjectContext.Matches(reader, selected.ReaderProjectId))) return;
-
             _selected = selected;
+            if (retry is not null) _detailFocusGeneration = generation;
             if (SelectedReply is { Draft: { } draft, ReadBack: false })
             {
                 _reply = draft;
@@ -776,6 +837,9 @@
     {
         _selectionGeneration++;
         _selected = null;
+        _detailLoading = false;
+        _detailFailure = null;
+        _detailFocusGeneration = null;
         _selectedThreadId = _pendingMessageScrollThreadId = null;
         _pendingReadProjectId = _reply = _replyProjectId = string.Empty;
         _replyError = null;

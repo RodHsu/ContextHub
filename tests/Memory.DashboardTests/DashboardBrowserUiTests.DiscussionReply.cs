@@ -6,6 +6,61 @@ namespace Memory.DashboardTests;
 
 public sealed partial class DashboardBrowserUiTests
 {
+    public static IEnumerable<object[]> DiscussionDetailViewportCases =>
+        from viewport in DomainLoadViewportCases
+        from english in new[] { false, true }
+        from member in new[] { false, true }
+        select new object[] { viewport.Width, viewport.Height, english, member };
+
+    [Theory]
+    [MemberData(nameof(DiscussionDetailViewportCases))]
+    public async Task Discussion_500_last_detail_recovers_on_the_same_page(int width, int height, bool english, bool member)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("discussion-detail", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/discussions?domainLoad=discussions&discussionDetailRecovery=true", english, member);
+        var lastPage = await OpenLastDiscussionPageAsync(page, english);
+        var last = page.Locator(".discussion-list-item").Filter(new() { HasText = "LOAD-DISCUSSION-500" });
+        await last.PressAsync("Enter");
+        var thread = page.GetByRole(AriaRole.Region, new() { Name = english ? "Discussion thread" : "討論串", Exact = true });
+        var alert = thread.GetByRole(AriaRole.Alert);
+        var retry = thread.GetByRole(AriaRole.Button, new() { Name = english ? "Retry reading this discussion" : "重試讀取此討論", Exact = true });
+        try
+        {
+            await Expect(alert).ToContainTextAsync(english ? "Could not read this discussion" : "無法讀取此討論", new() { Timeout = 2_500 });
+        }
+        catch
+        {
+            await CaptureAsync("baseline-no-detail-retry");
+            throw;
+        }
+        await Expect(lastPage).ToHaveAttributeAsync("aria-current", "page");
+        await Expect(retry).ToBeFocusedAsync();
+        await AssertNoOverflowAsync();
+        await CaptureAsync("last-detail-failure");
+        await retry.PressAsync("Enter");
+        await Expect(thread).ToContainTextAsync("DETAIL LOAD-DISCUSSION-500");
+        await Expect(thread.GetByRole(AriaRole.Heading, new() { Level = 2 })).ToBeFocusedAsync();
+        await Expect(alert).ToHaveCountAsync(0);
+        await Expect(lastPage).ToHaveAttributeAsync("aria-current", "page");
+        await AssertNoOverflowAsync();
+        await CaptureAsync("last-detail-readback");
+
+        async Task AssertNoOverflowAsync()
+        {
+            var overflow = await page.Locator("html, main").EvaluateAllAsync<int[]>("elements => elements.map(node => node.scrollWidth - node.clientWidth)");
+            overflow.Should().OnlyContain(value => value >= 0 && value <= 1);
+        }
+
+        async Task CaptureAsync(string scene)
+        {
+            Directory.CreateDirectory(_fixture.ArtifactDirectory);
+            var language = english ? "en" : "zh-Hant";
+            var role = member ? "member" : "admin";
+            await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, $"discussion-detail-{width}-{role}-{language}-{scene}.png") });
+        }
+    }
+
     [Theory]
     [MemberData(nameof(DomainLoadViewports))]
     public async Task Discussion_500_replies_stay_on_the_original_thread_and_read_back_after_failure(int width, int height, bool english)
@@ -13,16 +68,7 @@ public sealed partial class DashboardBrowserUiTests
         await using var context = await _fixture.CreateContextAsync(new("discussion-reply", width, height));
         var page = await context.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/discussions?domainLoad=discussions&discussionRecovery=true", english, member: !english);
-        var pagination = page.Locator(".discussion-pagination");
-        var more = page.GetByRole(AriaRole.Button, new() { Name = english ? "Load more discussions" : "載入更多討論" });
-        for (var count = 100; count < 500; count += 100)
-        {
-            await Expect(pagination).ToContainTextAsync(count.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            await more.PressAsync("Enter");
-        }
-        await Expect(pagination).ToContainTextAsync("500");
-        var lastPage = page.GetByRole(AriaRole.Button, new() { Name = english ? "Page 34" : "第 34 頁", Exact = true });
-        await lastPage.PressAsync("Enter");
+        var lastPage = await OpenLastDiscussionPageAsync(page, english);
         var last = page.Locator(".discussion-list-item").Filter(new() { HasText = "LOAD-DISCUSSION-500" });
         await last.PressAsync("Enter");
         var thread = page.GetByRole(AriaRole.Region, new() { Name = english ? "Discussion thread" : "討論串", Exact = true });
@@ -79,5 +125,20 @@ public sealed partial class DashboardBrowserUiTests
             Directory.CreateDirectory(_fixture.ArtifactDirectory);
             await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, $"discussion-reply-{width}-{(english ? "en" : "zh-Hant")}-{scene}.png") });
         }
+    }
+
+    private static async Task<ILocator> OpenLastDiscussionPageAsync(IPage page, bool english)
+    {
+        var pagination = page.Locator(".discussion-pagination");
+        var more = page.GetByRole(AriaRole.Button, new() { Name = english ? "Load more discussions" : "載入更多討論" });
+        for (var count = 100; count < 500; count += 100)
+        {
+            await Expect(pagination).ToContainTextAsync(count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            await more.PressAsync("Enter");
+        }
+        await Expect(pagination).ToContainTextAsync("500");
+        var lastPage = page.GetByRole(AriaRole.Button, new() { Name = english ? "Page 34" : "第 34 頁", Exact = true });
+        await lastPage.PressAsync("Enter");
+        return lastPage;
     }
 }
