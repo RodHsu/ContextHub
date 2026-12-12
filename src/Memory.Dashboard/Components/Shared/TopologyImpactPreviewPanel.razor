@@ -2,6 +2,7 @@
 @inject IContextHubApiClient ApiClient
 @inject AuthenticationStateProvider Authentication
 @using System.Net
+@using System.Globalization
 
 <details>
     <summary>@T("權限繼承影響預覽", "Inheritance impact preview")</summary>
@@ -105,7 +106,7 @@
                 </div>
                 <div>
                     <dt>@T("預覽有效期限", "Preview expiration")</dt>
-                    <dd><time datetime="@review.ExpiresAt.ToString("O")">@review.ExpiresAt.ToString("yyyy/MM/dd HH:mm:ss 'UTC'")</time></dd>
+                    <dd><time datetime="@review.ExpiresAt.ToString("O")">@review.ExpiresAt.ToString("yyyy/MM/dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture)</time></dd>
                 </div>
             </dl>
             <div class="detail-actions">

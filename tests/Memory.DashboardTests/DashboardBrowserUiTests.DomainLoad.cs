@@ -537,16 +537,25 @@ public sealed partial class DashboardBrowserUiTests
     [MemberData(nameof(DomainLoadViewports))]
     public async Task Domain_500_project_information_and_tree_locate_the_last_project(int width, int height, bool english)
     {
-        await using var context = await _fixture.CreateContextAsync(new("project-domain-load", width, height));
+        var zoneId = english ? "Pacific/Honolulu" : "Pacific/Kiritimati";
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(zoneId);
+        var lastUpdatedAt = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+        await using var context = await _fixture.CreateContextAsync(new("project-domain-load", width, height), zoneId);
         var page = await context.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/project-information?domainLoad=projects", english, member: true);
         var projects = page.GetByLabel(english ? "Select project" : "選擇專案", new() { Exact = true });
         await Expect(projects.Locator("option[value^='project-load-']")).ToHaveCountAsync(500);
         await projects.SelectOptionAsync("project-load-500");
         await Expect(page.GetByLabel(english ? "Project description" : "專案描述")).ToHaveValueAsync(new Regex("^LOAD-PROJECT-DETAIL-500"));
+        var informationDate = page.Locator(".project-facts time");
+        Assert.Equal(lastUpdatedAt, await CheckProjectDateAsync(informationDate));
+        await page.ReloadAsync();
+        await Expect(page.Locator("html")).ToHaveAttributeAsync("lang", english ? "en" : "zh-Hant");
+        await Expect(projects).ToHaveValueAsync("project-load-500");
+        Assert.Equal(lastUpdatedAt, await CheckProjectDateAsync(informationDate));
         await RecordInventoryLoadAsync(page, "project-information", width, english, 500, "select-last");
 
-        await using var adminContext = await _fixture.CreateContextAsync(new("project-tree-domain-load", width, height));
+        await using var adminContext = await _fixture.CreateContextAsync(new("project-tree-domain-load", width, height), zoneId);
         page = await adminContext.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/project-tree?domainLoad=projects", english);
         var branch = page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex(english ? "^Collapse LOAD-PROJECT-001" : "^收合 LOAD-PROJECT-001") });
@@ -558,7 +567,30 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(last).ToBeVisibleAsync();
         await last.PressAsync("Enter");
         await Expect(page.Locator(".project-tree-inspector h2")).ToContainTextAsync("LOAD-PROJECT-500");
+        Assert.Equal(lastUpdatedAt, await CheckProjectDateAsync(page.Locator(".project-tree-facts time")));
         await RecordInventoryLoadAsync(page, "project-tree", width, english, 1, "locate-last-after-collapse");
+
+        await page.GotoAsync(new Uri(_fixture.BaseUri, "/project-information?projectId=project-load-500").ToString());
+        await Expect(page.Locator(".dashboard-shell")).ToHaveAttributeAsync("data-dashboard-interactive", "true");
+        var archive = page.GetByRole(AriaRole.Button, new() { Name = english ? "Archive project" : "封存專案", Exact = true });
+        await Expect(archive).ToBeEnabledAsync();
+        var beforeArchive = DateTimeOffset.UtcNow;
+        await archive.PressAsync("Enter");
+        var eligibility = await CheckProjectDateAsync(page.Locator(".lifecycle-rule time"));
+        Assert.InRange(eligibility, beforeArchive.AddDays(7), DateTimeOffset.UtcNow.AddDays(7));
+        await page.GetByRole(AriaRole.Button, new() { Name = english ? "Restore project" : "還原專案", Exact = true }).PressAsync("Enter");
+        await Expect(page.Locator(".lifecycle-rule time")).ToHaveCountAsync(0);
+        await Expect(archive).ToBeEnabledAsync();
+
+        async Task<DateTimeOffset> CheckProjectDateAsync(ILocator timestamp)
+        {
+            await Expect(timestamp).ToBeVisibleAsync();
+            var raw = await timestamp.GetAttributeAsync("datetime");
+            Assert.True(DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var instant));
+            var expected = TimeZoneInfo.ConvertTime(instant, zone).ToString("yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture);
+            await Expect(timestamp).ToHaveTextAsync(expected);
+            return instant;
+        }
     }
 
     [Theory]

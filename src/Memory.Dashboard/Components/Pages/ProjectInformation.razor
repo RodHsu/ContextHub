@@ -44,7 +44,19 @@
                 </label>
                 <dl class="project-facts">
                     <div><dt>@T("專案識別碼", "Project ID")</dt><dd>@_projectId</dd></div>
-                    <div><dt>@T("最後更新", "Last updated")</dt><dd>@(_information is { } information ? DashboardFormatting.Timestamp(information.UpdatedAt) : T("尚未建立", "Not created"))</dd></div>
+                    <div>
+                        <dt>@T("最後更新", "Last updated")</dt>
+                        <dd>
+                            @if (_information is { } information)
+                            {
+                                <ClientLocalTime Value="information.UpdatedAt" />
+                            }
+                            else
+                            {
+                                @T("尚未建立", "Not created")
+                            }
+                        </dd>
+                    </div>
                 </dl>
                 <nav class="project-workspace-links" aria-label="@T("專案工作區捷徑", "Project workspace shortcuts")">
                     <a href="/discussions">@T("跨專案討論", "Cross-project discussions")</a>
@@ -108,7 +120,20 @@
                 <div class="lifecycle-rule">
                     <span>@T("封存後規則", "Archive policy")</span>
                     <strong>@T("7 天後符合安全刪除資格", "Eligible for safe deletion after 7 days")</strong>
-                    <small>@SafeDeleteDescription</small>
+                    <small>
+                        @if (_information?.SafeDeleteEligibleAt is not { } eligibleAt)
+                        {
+                            @T("尚未封存", "Not archived")
+                        }
+                        else if (eligibleAt <= DateTimeOffset.UtcNow)
+                        {
+                            @T("已符合資格", "Eligible")
+                        }
+                        else
+                        {
+                            @T("符合資格時間", "Eligible from") <ClientLocalTime Value="eligibleAt" />
+                        }
+                    </small>
                 </div>
                 <div class="lifecycle-actions">
                     <button class="lifecycle-action" @onclick="ToggleHiddenAsync" disabled="@(!CanChangeProject)">@(_information?.IsHidden == true ? T("取消隱藏專案", "Unhide project") : T("隱藏專案", "Hide project"))</button>
@@ -242,7 +267,7 @@
             _information = result;
             _childProjectIds = hierarchy.ChildProjectIds.ToArray();
             _loadedProjectId = request.ProjectId;
-            _message = result is null ? T("尚未建立此專案的資訊。", "This project has no description yet.") : T($"最後更新 · {DashboardFormatting.Timestamp(result.UpdatedAt)}", $"Last updated · {DashboardFormatting.Timestamp(result.UpdatedAt)}");
+            _message = result is null ? T("尚未建立此專案的資訊。", "This project has no description yet.") : null;
         });
     }
 
@@ -543,12 +568,6 @@
 
     private string VisibilityDescription
         => _information?.IsHidden == true ? T("僅於進階選單顯示", "Visible in the advanced selector") : T("一般專案選單顯示", "Visible in the standard selector");
-
-    private string SafeDeleteDescription => _information?.SafeDeleteEligibleAt is not { } eligibleAt
-        ? T("尚未封存", "Not archived")
-        : eligibleAt <= DateTimeOffset.UtcNow
-            ? T("已符合資格", "Eligible")
-            : T($"{DashboardFormatting.Timestamp(eligibleAt)} 起可用", $"Eligible from {DashboardFormatting.Timestamp(eligibleAt)}");
 
     private sealed record WorkspaceRequest(
         int Generation, string ProjectId, bool IncludeInactive, DashboardProjectAccount Identity, CancellationToken Token);
