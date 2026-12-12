@@ -9872,6 +9872,17 @@ a.button-like {
     color: var(--text-muted);
 }
 
+.connectivity-retry-context {
+    display: grid;
+    justify-items: start;
+    gap: 0.5rem;
+    min-inline-size: 0;
+}
+
+.connectivity-retry-filters {
+    overflow-wrap: anywhere;
+}
+
 .dashboard-async-state-icon {
     display: grid;
     place-items: center;

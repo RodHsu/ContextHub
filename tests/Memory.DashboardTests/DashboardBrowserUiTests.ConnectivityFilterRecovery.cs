@@ -23,7 +23,7 @@ public sealed partial class DashboardBrowserUiTests
         var summaries = page.GetByRole(AriaRole.Region, new() { Name = Text("摘要趨勢", "Summary trends"), Exact = true });
         await Expect(recent.Locator("tbody tr")).ToHaveCountAsync(100);
         var project = page.GetByLabel(Text("專案 ID", "Project ID"), new() { Exact = true });
-        var agent = page.GetByLabel("Agent ID", new() { Exact = true });
+        var agent = page.GetByLabel(Text("Agent 識別碼", "Agent ID"), new() { Exact = true });
         var window = page.GetByLabel(Text("時間窗", "Time window"), new() { Exact = true });
         var method = page.GetByLabel(Text("MCP 方法", "MCP method"), new() { Exact = true });
         await project.FillAsync("connectivity-test-project");
@@ -51,12 +51,30 @@ public sealed partial class DashboardBrowserUiTests
         var emptyRecent = page.GetByText(Text("目前查詢條件沒有最近觀測資料。", "No recent observations match these filters."), new() { Exact = true });
         await Expect(emptyRecent).ToBeHiddenAsync();
         var retry = alert.GetByRole(AriaRole.Button, new() { Name = Text("重試查詢", "Retry query"), Exact = true });
+        var retryFilters = alert.Locator(".connectivity-retry-filters");
         await Expect(retry).ToBeFocusedAsync();
+        await Expect(retryFilters).ToHaveCountAsync(0);
         await CaptureAsync("query-failure");
 
         await method.FillAsync("tools/list");
-        await retry.ClickAsync();
+        try
+        {
+            await Expect(retryFilters).ToContainTextAsync("tools/call", new() { Timeout = 3_000 });
+        }
+        catch
+        {
+            await CaptureAsync("missing-original-filters");
+            throw;
+        }
+        await Expect(retryFilters).ToContainTextAsync("connectivity-test-project");
+        await Expect(retryFilters).ToContainTextAsync("stdio-bridge");
+        await Expect(retryFilters).ToContainTextAsync(Text("1 小時", "1 hour"));
+        await Expect(retryFilters).Not.ToContainTextAsync("tools/list");
+        await Expect(retry).ToHaveAttributeAsync("aria-describedby", "connectivity-retry-filters");
+        await CaptureAsync("original-filters");
+        await retry.PressAsync("Enter");
         await Expect(alert).ToHaveCountAsync(0);
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = Text("摘要趨勢", "Summary trends"), Exact = true })).ToBeFocusedAsync();
         await Expect(recent.Locator("tbody tr")).ToHaveCountAsync(34);
         await Expect(recent.Locator("tbody tr").Last).ToContainTextAsync("browser-test-100");
         await Expect(recent.Locator("tbody")).Not.ToContainTextAsync("tools/list");
@@ -84,7 +102,7 @@ public sealed partial class DashboardBrowserUiTests
             var fileName = $"connectivity-filter-{width}-{(english ? "en" : "zh-Hant")}-{scene}.png";
             await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, fileName) });
             (await page.EvaluateAsync<int>("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")).Should().BeInRange(0, 1);
-            if (scene is "query-failure" or "filtered-readback")
+            if (scene is "query-failure" or "original-filters" or "filtered-readback")
             {
                 var panelsFit = await page.Locator(".connectivity-page-body").EvaluateAsync<bool>("""
                     body => {
