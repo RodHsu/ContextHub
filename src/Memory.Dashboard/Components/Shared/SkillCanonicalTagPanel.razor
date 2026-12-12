@@ -30,7 +30,7 @@
         {
             <p role="status">@T("正在讀取標籤綁定。", "Reading tag bindings.")</p>
         }
-        else if (_page is { } page)
+        @if (_page is { } page)
         {
             @if (page.Items.Count == 0)
             {
@@ -42,7 +42,7 @@
                     @foreach (var tag in page.Items)
                     {
                         <li class="stack-item" @key="tag.BindingId">
-                            @tag.Name <span class="muted">@T("修訂", "Revision") @tag.TagRevision</span>
+                            <span class="skill-tag-name">@tag.Name</span> <span class="muted">@T("修訂", "Revision") @tag.TagRevision</span>
                             @if (_history is not null)
                             {
                                 <button type="button" class="ghost-button" aria-label="@T($"移除標籤 {tag.Name}", $"Remove tag {tag.Name}")"
@@ -57,12 +57,12 @@
             @if (page.Offset > 0 || page.HasMore)
             {
                 <nav class="file-pagination" aria-label="@T("標籤綁定分頁", "Tag binding pagination")">
-                    <button type="button" class="ghost-button" disabled="@(page.Offset == 0)" @onclick="() => ReadPageAsync(Math.Max(0, page.Offset - PageSize), _history?.Offset ?? 0, preserveOnTransient: true)">上頁標籤</button>
-                    <button type="button" class="ghost-button" disabled="@(!page.HasMore || page.Offset >= MaxOffset)" @onclick="() => ReadPageAsync(page.Offset + PageSize, _history?.Offset ?? 0, preserveOnTransient: true)">下頁標籤</button>
+                    <button type="button" class="ghost-button" aria-disabled="@(CanPage(page.Offset, page.HasMore, next: false) ? null : "true")" @onclick="() => ChangePageAsync(history: false, next: false)">@T("上頁標籤", "Previous tag page")</button>
+                    <button type="button" class="ghost-button" aria-disabled="@(CanPage(page.Offset, page.HasMore, next: true) ? null : "true")" @onclick="() => ChangePageAsync(history: false, next: true)">@T("下頁標籤", "Next tag page")</button>
                 </nav>
             }
         }
-        else if (_project.Length > 0 && _failedRead is null)
+        else if (!_loadingPage && _project.Length > 0 && _failedRead is null)
         {
             <p role="status">@T("目前無法取得此專案的標籤綁定。", "Tag bindings for this project are unavailable.")</p>
         }
@@ -73,7 +73,7 @@
                 @foreach (var tag in history.Items)
                 {
                     <li class="stack-item" @key="tag.BindingId">
-                        @tag.Name
+                        <span class="skill-tag-name">@tag.Name</span>
                         <button type="button" class="ghost-button" aria-label="@T($"恢復標籤 {tag.Name}", $"Restore tag {tag.Name}")"
                                 disabled="@(!CanChangeBinding)" @onclick="() => StartBindingOperationAsync(tag.DefinitionId, tag.BindingId, tag.DefinitionRevision, tag.RemovalReceiptId)">
                             @T("恢復", "Restore")
@@ -84,8 +84,8 @@
             @if (history.Offset > 0 || history.HasMore)
             {
                 <nav class="file-pagination" aria-label="@T("已移除標籤分頁", "Removed tag pagination")">
-                    <button type="button" class="ghost-button" disabled="@(history.Offset == 0)" @onclick="() => ReadPageAsync(_offset, Math.Max(0, history.Offset - PageSize), preserveOnTransient: true)">上頁</button>
-                    <button type="button" class="ghost-button" disabled="@(!history.HasMore || history.Offset >= MaxOffset)" @onclick="() => ReadPageAsync(_offset, history.Offset + PageSize, preserveOnTransient: true)">下頁</button>
+                    <button type="button" class="ghost-button" aria-disabled="@(CanPage(history.Offset, history.HasMore, next: false) ? null : "true")" @onclick="() => ChangePageAsync(history: true, next: false)">@T("上頁", "Previous page")</button>
+                    <button type="button" class="ghost-button" aria-disabled="@(CanPage(history.Offset, history.HasMore, next: true) ? null : "true")" @onclick="() => ChangePageAsync(history: true, next: true)">@T("下頁", "Next page")</button>
                 </nav>
             }
         }
@@ -218,18 +218,44 @@
         return ReadPageAsync(0);
     }
 
+    private bool CanPage(int offset, bool hasMore, bool next)
+        => !_loadingPage && (next ? hasMore && offset + PageSize <= MaxOffset : offset > 0);
+
+    private Task ChangePageAsync(bool history, bool next)
+    {
+        if (_page is not { } page) return Task.CompletedTask;
+
+        var historyOffset = _history?.Offset ?? 0;
+        var step = next ? PageSize : -PageSize;
+        if (history)
+        {
+            return _history is { } removed && CanPage(removed.Offset, removed.HasMore, next)
+                ? ReadPageAsync(page.Offset, Math.Max(0, historyOffset + step), preserveOnTransient: true)
+                : Task.CompletedTask;
+        }
+
+        return CanPage(page.Offset, page.HasMore, next)
+            ? ReadPageAsync(Math.Max(0, page.Offset + step), historyOffset, preserveOnTransient: true)
+            : Task.CompletedTask;
+    }
+
     private async Task ReadPageAsync(int offset, int historyOffset = 0, bool preserveOnTransient = false)
     {
         CancelRequest();
         var previousPage = preserveOnTransient ? _page : null;
         var previousHistory = preserveOnTransient ? _history : null;
         _offset = offset;
-        _page = null;
-        _history = null;
+        _page = previousPage;
+        _history = previousHistory;
         _failedRead = null;
         _loadingPage = false;
         if (_disposed || _account is not { } account || _project.Length == 0 ||
-            offset is < 0 or > MaxOffset || historyOffset is < 0 or > MaxOffset) return;
+            offset is < 0 or > MaxOffset || historyOffset is < 0 or > MaxOffset)
+        {
+            _page = null;
+            _history = null;
+            return;
+        }
 
         var project = _project;
         var skill = SkillId;
@@ -255,6 +281,10 @@
                 _history = history is { Items: not null } && history.SkillId == skill && history.Offset == historyOffset &&
                     ProjectContext.Matches(history.ProjectId, project) ? history : retryHistory ? previousHistory : null;
             }
+            else
+            {
+                _history = null;
+            }
             if (retryPage || retryHistory)
                 _failedRead = (offset, historyOffset);
         }
@@ -263,7 +293,14 @@
         {
             if (IsCurrent(request, skill, project, offset)) InvalidateAccount();
         }
-        catch (Exception) { }
+        catch (Exception)
+        {
+            if (IsCurrent(request, skill, project, offset))
+            {
+                _page = null;
+                _history = null;
+            }
+        }
         finally
         {
             if (IsCurrent(request, skill, project, offset))
