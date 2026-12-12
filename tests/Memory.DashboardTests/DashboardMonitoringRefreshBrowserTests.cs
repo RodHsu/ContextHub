@@ -220,7 +220,7 @@ public sealed class DashboardMonitoringRefreshBrowserTests
             var refreshButton = page.Locator(".page-actions-primary").GetByRole(AriaRole.Button, new() { Name = "刷新", Exact = true });
             var error = page.Locator(".monitoring-page-body > .inline-error");
 
-            await ExpectSnapshotAsync("淨節省 80 tokens", "實際呼叫次數：7 次", initial);
+            await ExpectSnapshotAsync("淨節省 80 個 token", "實際呼叫次數：7 次", initial);
             var chart = panel.GetByRole(AriaRole.Img, new() { Name = "Context 淨節省比例趨勢" });
             var segments = chart.Locator("polyline.savings");
             await Expect(segments).ToHaveCountAsync(2);
@@ -230,7 +230,7 @@ public sealed class DashboardMonitoringRefreshBrowserTests
             await Expect(chart.Locator("circle.context-savings-point[cx='234'][cy='88']")).ToBeVisibleAsync();
 
             Volatile.Write(ref respond, SnapshotResponse(polled, 100, 130, 11));
-            await ExpectSnapshotAsync("淨增加 30 tokens", "實際呼叫次數：11 次", polled);
+            await ExpectSnapshotAsync("淨增加 30 個 token", "實際呼叫次數：11 次", polled);
 
             var firstRefreshEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var overlappingRefresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -250,7 +250,7 @@ public sealed class DashboardMonitoringRefreshBrowserTests
                 await refreshButton.ClickAsync();
                 await firstRefreshEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 await Expect(refreshButton).ToBeDisabledAsync();
-                await ExpectSnapshotAsync("淨增加 30 tokens", "實際呼叫次數：11 次", polled);
+                await ExpectSnapshotAsync("淨增加 30 個 token", "實際呼叫次數：11 次", polled);
 
                 var timerTick = Task.Delay(TimeSpan.FromSeconds(DashboardSnapshotPollingDefaults.Create().DependencyResourcesSeconds + 1));
                 (await Task.WhenAny(overlappingRefresh.Task, timerTick)).Should().BeSameAs(timerTick);
@@ -259,14 +259,14 @@ public sealed class DashboardMonitoringRefreshBrowserTests
             {
                 releaseRefresh.TrySetResult();
             }
-            await ExpectSnapshotAsync("淨節省 115 tokens", "實際呼叫次數：18 次", refreshed);
+            await ExpectSnapshotAsync("淨節省 115 個 token", "實際呼叫次數：18 次", refreshed);
 
             Volatile.Write(ref respond, _ => Task.FromResult(Results.StatusCode(StatusCodes.Status503ServiceUnavailable)));
             await Expect(error).ToContainTextAsync("刷新失敗，保留最後一份可用資料", new() { Timeout = 15000 });
-            await ExpectSnapshotAsync("淨節省 115 tokens", "實際呼叫次數：18 次", refreshed);
+            await ExpectSnapshotAsync("淨節省 115 個 token", "實際呼叫次數：18 次", refreshed);
 
             Volatile.Write(ref respond, SnapshotResponse(recovered, 150, 45, 22));
-            await ExpectSnapshotAsync("淨節省 105 tokens", "實際呼叫次數：22 次", recovered);
+            await ExpectSnapshotAsync("淨節省 105 個 token", "實際呼叫次數：22 次", recovered);
             await Expect(error).ToHaveCountAsync(0);
 
             async Task ExpectSnapshotAsync(string net, string callCount, DateTimeOffset captured)

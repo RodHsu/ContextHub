@@ -352,8 +352,12 @@
                     <div class="monitoring-context-savings-grid">
                         @foreach (var window in ContextSavingsWindows(contextSavings))
                         {
-                            <article class="monitoring-context-savings-window" title="@ContextSavingsTokenModeTooltip(window)">
-                                <span>@T($"{window.Label} 節省量 / 快取命中率", $"{window.Label} savings / cache hit rate")</span>
+                            <article class="monitoring-context-savings-window">
+                                <span class="metric-label-with-info">
+                                    @T($"{window.Label} 節省量 / 快取命中率", $"{window.Label} savings / cache hit rate")
+                                    <InfoPopover Label="@T($"顯示 {window.Label} token 計數說明", $"About {window.Label} token counting")"
+                                                 Icon="i" Text="@ContextSavingsTokenModeTooltip(window)" />
+                                </span>
                                 <strong>@NetSavingsText(window)</strong>
                                 <small>
                                     <span>@T("淨額比例：", "Net savings rate: ")@NetSavingsPercentText(window)</span>
@@ -362,7 +366,9 @@
                                     <span>@T("資料：", "Data: ")@SavingsDataText(window)</span>
                                     @if (HasUsableSavings(window))
                                     {
-                                        <span>@T("同批 baseline", "Same-sample baseline") @DashboardFormatting.Integer(window.BaselineTokenEstimate) / returned @DashboardFormatting.Integer(window.ReturnedTokenEstimate)</span>
+                                        var baseline = DashboardFormatting.Integer(window.BaselineTokenEstimate);
+                                        var returned = DashboardFormatting.Integer(window.ReturnedTokenEstimate);
+                                        <span>@T($"同批基準 {baseline} / 回傳 {returned}", $"Same-sample baseline {baseline} / returned {returned}")</span>
                                         <span>@T("快取", "Cache hit rate") @DashboardFormatting.Percent(window.CacheHitPercent)</span>
                                     }
                                     <span class="context-savings-call-count">@(T("有效樣本：", "Usable samples: ") + (HasUsableSavings(window) || window.UnusableSampleCount.HasValue ? CountText(window.SampleCount) : T("未知（無可用樣本）", "Unknown (no usable samples)")))</span>
@@ -390,12 +396,13 @@
                             @if (contextSavings.HasData && ContextSavingsWindows(contextSavings).FirstOrDefault() is { } primary && HasUsableSavings(primary))
                             {
                                 <strong>@DashboardFormatting.Percent(contextSavings.SourceCoveragePercent)</strong>
-                                <small>@DashboardFormatting.Integer(contextSavings.ReturnedTokenEstimate) returned tokens</small>
+                                var returned = DashboardFormatting.Integer(contextSavings.ReturnedTokenEstimate);
+                                <small>@T($"回傳 {returned} 個 token", $"{returned} returned tokens")</small>
                             }
                             else
                             {
                                 <strong>@T("未知（沒有可用的主窗口樣本）", "Unknown (no usable samples in the primary window)")</strong>
-                                <small>@T("returned tokens 未知；不以零代替。", "Returned token count is unknown.")</small>
+                                <small>@T("回傳 token 數未知。", "Returned token count is unknown.")</small>
                             }
                         </article>
                         <article>
@@ -411,7 +418,7 @@
                             }
                             <small>@T("頁首時間是 UI 載入時間，不等於快照或最後樣本時間。", "The page header shows when the UI loaded. The snapshot and last sample have their own timestamps.")</small>
                         </article>
-                        <div class="settings-section-meta">@T("主值為同批有效樣本的 baseline − returned；正向節省減增加量等於淨額。比例以同批 baseline 為分母。只計選定回傳文字，embedding tokenizer／估算值均不是完整 JSON、目標 LLM token 或帳單。樣本與 MCP／Gateway invocation 的分母不同。樣本來源有界：最近 30 天最多 50,000 筆成功 working-context 事件，各窗口只計其中可用資料。", "Net savings subtract returned tokens from the baseline for the same eligible samples. The rate uses that same baseline. Counts cover selected response text. They exclude the rest of the JSON and use an embedding tokenizer or an estimate, so the target model and billing totals can differ. Sample counts and MCP or Gateway invocation counts measure different events. Each window uses eligible records from up to 50,000 successful working-context events in the past 30 days.")</div>
+                        <div class="settings-section-meta">@T("淨節省以同批有效樣本的基準減去回傳 token 數，亦等於正向節省減去增加量。比例以同批基準為分母。計數只涵蓋選定的回應文字，使用嵌入模型的斷詞器或估算值，可能與完整 JSON、目標模型的 token 數和帳單不同。樣本數與 MCP 或 Gateway 工具呼叫次數各自統計。各窗口從最近 30 天最多 50,000 筆成功的 working-context 事件中選取可用樣本。", "Net savings subtract returned tokens from the baseline for the same eligible samples. Subtracting increases from positive savings gives the same net total. The rate uses that same baseline. Counts cover selected response text. They exclude the rest of the JSON and use an embedding tokenizer or an estimate, so the target model and billing totals can differ. Sample counts and MCP or Gateway invocation counts measure different events. Each window uses eligible records from up to 50,000 successful working-context events in the past 30 days.")</div>
                         <div class="monitoring-context-savings-trend">
                             <div class="settings-section-meta">@T("淨額比例趨勢：依正負值自動縮放；無基準分母的區段不連線。", "The net savings chart scales for positive and negative values. Periods without a baseline appear as gaps.")</div>
                             <svg class="resource-line-chart context-savings-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("Context 淨節省比例趨勢", "Monitoring net context saving percent trend")">
@@ -461,17 +468,17 @@
                                 <span class="metric-label-with-info">@T("Redis 命中率", "Redis hit rate")
                                     <InfoPopover Label="@T("顯示 Redis 命中率說明", "About Redis hit rate")" Icon="i"
                                                  Title="@T("Redis 命中率", "Redis hit rate")"
-                                                 Text="@T("Redis server keyspace hits / (hits + misses)。這是 Redis 端實際 key lookup 的命中率，可用來判斷 Redis 內部快取是否有效服務讀取。", "Redis keyspace hits divided by hits plus misses. It measures lookups on the Redis server.")" /></span>
+                                                 Text="@T("Redis 鍵空間的命中次數除以查詢總次數，用來衡量 Redis 伺服器內部快取的讀取成效。", "Redis keyspace hits divided by hits plus misses. It measures lookups on the Redis server.")" /></span>
                                 <strong>@(_monitoring.Redis.KeyspaceLookups == 0 ? T("無樣本", "No samples") : DashboardFormatting.Percent(_monitoring.Redis.KeyspaceHitPercent))</strong>
-                                <small>@T("Redis 啟動後累積", "Since Redis started") · @DashboardFormatting.Integer(_monitoring.Redis.KeyspaceLookups) lookups</small>
+                                <small>@T("Redis 啟動後累積", "Since Redis started") · @LookupCountText(_monitoring.Redis.KeyspaceLookups)</small>
                             </article>
                             <article class="runtime-dependency-kpi">
                                 <span class="metric-label-with-info">@T("應用程序累積命中率", "Application hit rate since startup")
                                     <InfoPopover Label="@T("顯示應用快取命中率說明", "About application hit rate since startup")" Icon="i"
                                                  Title="@T("應用程序累積命中率", "Application hit rate since startup")"
-                                                 Text="@T("快照收集程序自啟動後的 hits / (hits + misses)，重啟會歸零；不是叢集或所選期間統計。期間統計請看上方分層快取觀測。", "The collector's hits divided by hits plus misses since startup. It resets on restart. See layered cache metrics for the selected window.")" /></span>
+                                                 Text="@T("快照收集程序啟動後的命中次數除以查詢總次數。收集程序重啟時計數歸零。所選期間的統計請看上方的分層快取觀測。", "The collector's hits divided by hits plus misses since startup. It resets on restart. See layered cache metrics for the selected window.")" /></span>
                                 <strong>@(_monitoring.Redis.CacheLookups == 0 ? T("無樣本", "No samples") : DashboardFormatting.Percent(_monitoring.Redis.CacheHitPercent))</strong>
-                                <small>@T("單一收集程序", "Single collector") · @DashboardFormatting.Integer(_monitoring.Redis.CacheLookups) lookups</small>
+                                <small>@T("單一收集程序", "Single collector") · @LookupCountText(_monitoring.Redis.CacheLookups)</small>
                             </article>
                             <article class="runtime-dependency-kpi">
                                 <span class="metric-label-with-info">@T("鍵數", "Keys")
@@ -926,11 +933,11 @@
         if (!HasUsableSavings(window)) return window.UnusableSampleCount > 0 ? T("未知（樣本缺值或無效）", "Unknown (missing or invalid samples)") : T("無可用樣本", "No usable samples");
         var net = window.BaselineTokenEstimate - window.ReturnedTokenEstimate;
         var label = net < 0 ? T("淨增加", "Net increase") : T("淨節省", "Net savings");
-        return $"{label} {DashboardFormatting.Integer(Math.Abs(net))} tokens";
+        return $"{label} {TokenCountText(Math.Abs(net))}";
     }
 
     private static string NetSavingsPercentText(DashboardContextSavingsWindowResult window)
-        => !HasUsableSavings(window) ? T("未知", "Unknown") : window.BaselineTokenEstimate == 0 ? T("不適用（baseline 為零）", "Unavailable (zero baseline)")
+        => !HasUsableSavings(window) ? T("未知", "Unknown") : window.BaselineTokenEstimate == 0 ? T("不適用（基準為零）", "Unavailable (zero baseline)")
             : DashboardFormatting.Percent((window.BaselineTokenEstimate - window.ReturnedTokenEstimate) / (double)window.BaselineTokenEstimate * 100d);
 
     private static string SavingsPartText(DashboardContextSavingsWindowResult window, bool positive)
@@ -939,8 +946,14 @@
             window.PositiveSavedTokens is not { } p || p < 0 || window.IncreasedTokens is not { } i || i < 0 ||
             p - i != window.BaselineTokenEstimate - window.ReturnedTokenEstimate)
             return T("未知（沒有可核分項）", "Unknown (no verifiable breakdown)");
-        return $"{DashboardFormatting.Integer(positive ? p : i)} tokens";
+        return TokenCountText(positive ? p : i);
     }
+
+    private static string TokenCountText(long count)
+        => $"{DashboardFormatting.Integer(count)} {T("個 token", "tokens")}";
+
+    private static string LookupCountText(long count)
+        => $"{DashboardFormatting.Integer(count)} {T("次查詢", "lookups")}";
 
     private static string SavingsDataText(DashboardContextSavingsWindowResult window)
         => window.UnusableSampleCount is not { } rejected ? T("舊快照：缺樣本完整性資訊", "Legacy snapshot without sample quality details")
@@ -1081,12 +1094,12 @@
     {
         var tokenMode = window.TokenCountingMode switch
         {
-            TokenCountingModes.Exact => T($"使用 tokenizer 精準 token 計算，exact coverage {DashboardFormatting.Percent(window.ExactCoveragePercent)}。", $"Uses exact tokenizer counts with {DashboardFormatting.Percent(window.ExactCoveragePercent)} coverage."),
-            TokenCountingModes.Mixed => T($"部分樣本使用 tokenizer 精準 token，exact coverage {DashboardFormatting.Percent(window.ExactCoveragePercent)}，不足部分採估算 token。", $"Uses exact tokenizer counts for {DashboardFormatting.Percent(window.ExactCoveragePercent)} of samples and estimates the remainder."),
-            _ => T("目前使用低成本估算 token；embedding tokenizer 無可用精準覆蓋。", "Uses a token estimate because exact embedding-tokenizer counts are unavailable.")
+            TokenCountingModes.Exact => T($"使用斷詞器精準計數，精準計數涵蓋率為 {DashboardFormatting.Percent(window.ExactCoveragePercent)}。", $"Uses exact tokenizer counts with {DashboardFormatting.Percent(window.ExactCoveragePercent)} coverage."),
+            TokenCountingModes.Mixed => T($"精準計數涵蓋率為 {DashboardFormatting.Percent(window.ExactCoveragePercent)}，其餘樣本採估算值。", $"Uses exact tokenizer counts for {DashboardFormatting.Percent(window.ExactCoveragePercent)} of samples and estimates the remainder."),
+            _ => T("嵌入模型的斷詞器無法提供精準計數，目前採估算值。", "Uses a token estimate because exact embedding-tokenizer counts are unavailable.")
         };
 
-        return T($"{tokenMode} 有效樣本只包含可計算節省量的成功 working-context；實際呼叫次數包含 MCP 與 ChatGPT Gateway 的成功及失敗工具 invocation。", $"{tokenMode} Usable samples come from successful working-context requests with measurable savings. Actual tool calls count successful and failed MCP and ChatGPT Gateway invocations.");
+        return T($"{tokenMode} 有效樣本來自可計算節省量的成功 working-context 請求。實際呼叫次數包含 MCP 與 ChatGPT Gateway 成功及失敗的工具呼叫。", $"{tokenMode} Usable samples come from successful working-context requests with measurable savings. Actual tool calls count successful and failed MCP and ChatGPT Gateway invocations.");
     }
 
     private static string ContextSavingsStateText(DashboardContextSavingsResult savings)
@@ -1094,9 +1107,9 @@
         var window = ContextSavingsWindows(savings).FirstOrDefault();
         if (window?.UnusableSampleCount > 0)
             return savings.HasData ? T("有可用樣本；部分事件缺值／無效", "Some samples are usable. Other events are incomplete or invalid.") : T("未知：已收到事件，但沒有可計算樣本", "Unknown. Events arrived without usable samples.");
-        return savings.HasRecentData ? T("成功的 working-context telemetry", "Successful working-context telemetry")
+        return savings.HasRecentData ? T("成功的 working-context 遙測", "Successful working-context telemetry")
             : window?.UnusableSampleCount == 0 ? T("主窗口無樣本", "No samples in the primary window")
-            : T("未知：等待可核 working-context telemetry", "Unknown. Waiting for verifiable working-context telemetry.");
+            : T("未知（等待可核對的 working-context 遙測）", "Unknown. Waiting for verifiable working-context telemetry.");
     }
 
     private static string ContextSavingsWindowText(DashboardContextSavingsResult savings)

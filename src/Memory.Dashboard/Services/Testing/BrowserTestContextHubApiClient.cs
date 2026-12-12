@@ -519,7 +519,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
-        var now = DateTimeOffset.UtcNow;
+        var localeFixture = IsFixtureEnabled("monitoringLocale");
+        var now = localeFixture ? new DateTimeOffset(2026, 12, 4, 0, 15, 0, TimeSpan.Zero) : DateTimeOffset.UtcNow;
         var trafficSamples = BuildTrafficSamples();
         var monitoring = new DashboardMonitoringResult(
             Profile == DashboardBrowserTestProfile.Dense ? "context-hub-dense-browser-suite" : "test",
@@ -534,9 +535,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             BuildDependencyResources(),
             BuildResourceSamples(trafficSamples),
             BuildContextSavings(now));
-        if (!IsFixtureEnabled("monitoringRecovery")) return Task.FromResult(monitoring);
+        var recoveryFixture = IsFixtureEnabled("monitoringRecovery");
+        if (!recoveryFixture && !localeFixture) return Task.FromResult(monitoring);
 
-        var read = Interlocked.Increment(ref _monitoringRecoveryReads);
+        var read = recoveryFixture ? Interlocked.Increment(ref _monitoringRecoveryReads) : 0;
         if (read is 2 or 3)
         {
             return Task.FromException<DashboardMonitoringResult>(new HttpRequestException("PRIVATE-MONITORING-DIAGNOSTIC", null,
@@ -544,7 +546,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         }
         return Task.FromResult(monitoring with
         {
-            Namespace = $"MONITORING-VERSION-{read}",
+            Namespace = recoveryFixture ? $"MONITORING-VERSION-{read}" : monitoring.Namespace,
             DependencyResources = new("Healthy", "", Enumerable.Range(1, 500).Select(index =>
                 new Memory.Application.DockerContainerMetricResult($"LOAD-COMPOSE-{index:000}-跨部門-{new string('W', 85)}", $"service-{index:000}",
                     "image:v1", "running", "healthy", index, 25.3, 4_194_304, 524_288_000, 20_480, 30_720, 40_960, 51_200)).ToArray(), []),

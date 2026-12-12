@@ -1,11 +1,12 @@
 <div class="info-popover @(IsWarning ? "info-popover-warning" : null)">
     <button type="button"
             class="info-popover-trigger"
-            aria-label="@Label">
+            aria-label="@Label"
+            aria-describedby="@_descriptionId">
         @Icon
     </button>
 
-    <div class="info-popover-panel" role="tooltip">
+    <div id="@_descriptionId" class="info-popover-panel" role="tooltip">
         @if (!string.IsNullOrWhiteSpace(Title))
         {
             <div class="info-popover-title">@Title</div>
@@ -23,6 +24,8 @@
 </div>
 
 @code {
+    private readonly string _descriptionId = $"info-popover-{Guid.NewGuid():N}";
+
     [Parameter]
     public string Label { get; set; } = "顯示說明";
 

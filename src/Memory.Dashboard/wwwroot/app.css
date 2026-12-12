@@ -519,10 +519,20 @@ textarea {
 
 .monitoring-telemetry-header {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: flex-start;
     gap: 0.75rem;
     margin-bottom: 0.9rem;
+}
+
+.monitoring-telemetry-header > div {
+    flex: 1 1 9rem;
+    min-inline-size: 0;
+}
+
+.monitoring-telemetry-header > .status-badge {
+    flex: 0 0 auto;
 }
 
 .monitoring-inline-warning {
@@ -1582,6 +1592,10 @@ textarea {
 
 .monitoring-context-savings-grid > :last-child {
     border-right: 0;
+}
+
+.monitoring-context-savings-grid:has(.info-popover:is(:hover, :focus-within)) {
+    overflow: visible;
 }
 
 .monitoring-context-savings-grid strong {
@@ -5478,8 +5492,7 @@ textarea:focus {
     z-index: 6001;
 }
 
-.info-popover:hover .info-popover-panel,
-.info-popover:focus-within .info-popover-panel {
+.info-popover:not(.info-popover-dismissed):is(:hover, :focus-within) .info-popover-panel {
     display: block;
     opacity: 1;
     visibility: visible;
@@ -5527,13 +5540,15 @@ textarea:focus {
 
 .panel:has(.info-popover:hover),
 .panel:has(.info-popover:focus-within),
+.monitoring-context-savings-panel:has(.info-popover:hover),
+.monitoring-context-savings-panel:has(.info-popover:focus-within),
 .monitoring-telemetry-panel:has(.info-popover:hover),
 .monitoring-telemetry-panel:has(.info-popover:focus-within) {
     overflow: visible;
     z-index: 5000;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 900px) {
     .info-popover-panel,
     .metric-label-with-info .info-popover-panel {
         position: fixed;
