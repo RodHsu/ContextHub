@@ -6,6 +6,11 @@ namespace Memory.Dashboard.Services;
 public static partial class DashboardFormatting
 {
     private static readonly CultureInfo DisplayCulture = CultureInfo.InvariantCulture;
+    private static readonly string[] DateTimeInputFormats =
+    [
+        "yyyy/MM/dd HH:mm", "yyyy/MM/dd HH:mm:ss", "yyyy/MM/dd HH:mm:ss.FFFFFFF",
+        "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF"
+    ];
 
     public static string Bytes(long value)
     {
@@ -66,6 +71,12 @@ public static partial class DashboardFormatting
 
     public static string Date(DateOnly value)
         => value.ToString("yyyy/MM/dd", DisplayCulture);
+
+    public static string DateTimeInput(DateTime value)
+        => value.ToString("yyyy/MM/dd HH:mm:ss.FFFFFFF", DisplayCulture);
+
+    public static bool TryParseDateTimeInput(string? input, out DateTime value)
+        => DateTime.TryParseExact(input?.Trim(), DateTimeInputFormats, DisplayCulture, DateTimeStyles.None, out value);
 
     public static string PermissionExplanation(bool allowed, string tier, string explanation)
     {

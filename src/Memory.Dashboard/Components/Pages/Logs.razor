@@ -277,7 +277,7 @@
             if (request is null)
             {
                 _manualSearchFailed = true;
-                _loadError = T("請輸入有效的本地時間，且結束時間不得早於開始時間。", "Enter valid local times, with an end time at or after the start time.");
+                _loadError = T("請輸入有效的本地時間（yyyy/mm/dd HH:mm:ss），且結束時間不得早於開始時間。", "Enter valid local times (yyyy/mm/dd HH:mm:ss), with an end time at or after the start time.");
                 return;
             }
 
@@ -332,7 +332,7 @@
         var toOccurrence = _to.Occurrence;
         var from = ChooseInstant(await ReadOccurrencesAsync(fromInput), fromOccurrence);
         var to = ChooseInstant(await ReadOccurrencesAsync(toInput), toOccurrence);
-        return (fromInput.HasValue && from is null) || (toInput.HasValue && to is null) || from > to
+        return (!string.IsNullOrWhiteSpace(fromInput) && from is null) || (!string.IsNullOrWhiteSpace(toInput) && to is null) || from > to
             ? null : query with { From = from, To = to };
     }
 
@@ -343,19 +343,23 @@
         _ => null
     };
 
-    private async Task SetTimeFilterAsync(LogTimeBound bound, DateTime? value)
+    private async Task SetTimeFilterAsync(LogTimeBound bound, string value)
     {
-        if (bound != _from && bound != _to) return;
+        if ((bound != _from && bound != _to) || bound.Value == value) return;
 
         bound.Value = value;
         var revision = ++bound.Revision;
         bound.Occurrence = "earlier";
         bound.HasRepeatedTime = false;
+        bound.Invalid = false;
         try
         {
             var occurrences = await ReadOccurrencesAsync(bound.Value);
             if (revision == bound.Revision)
+            {
                 bound.HasRepeatedTime = occurrences is { Length: 2 };
+                bound.Invalid = !string.IsNullOrWhiteSpace(bound.Value) && occurrences is null;
+            }
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
@@ -366,18 +370,21 @@
         }
     }
 
-    private async Task<DateTimeOffset[]?> ReadOccurrencesAsync(DateTime? value)
-        => value is { } date
-            ? await JsRuntime.InvokeAsync<DateTimeOffset[]?>("contextHubTime.parseLocalTimestamp", _cts.Token,
-                date.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), true)
-            : null;
+    private async Task<DateTimeOffset[]?> ReadOccurrencesAsync(string value)
+    {
+        if (!DashboardFormatting.TryParseDateTimeInput(value, out var date)) return null;
+
+        var occurrences = await JsRuntime.InvokeAsync<DateTimeOffset[]?>("contextHubTime.parseLocalTimestamp", _cts.Token,
+            date.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), true);
+        var fractionalTicks = date.Ticks % TimeSpan.TicksPerSecond;
+        return occurrences is null || fractionalTicks == 0
+            ? occurrences : occurrences.Select(occurrence => occurrence.AddTicks(fractionalTicks)).ToArray();
+    }
 
     private RenderFragment TimeFilter(LogTimeBound bound, string timeLabel, string occurrenceLabel) =>
         @<div class="logs-date-filter" @key="bound">
-            <label>
-                <span>@timeLabel</span>
-                <input type="datetime-local" @bind:get="bound.Value" @bind:set="(DateTime? value) => SetTimeFilterAsync(bound, value)" />
-            </label>
+            <DashboardDateTimeInput Label="@timeLabel" Value="@bound.Value" Invalid="@bound.Invalid"
+                                    ValueChanged="value => SetTimeFilterAsync(bound, value)" />
             @if (bound.HasRepeatedTime)
             {
                 <label>
@@ -392,7 +399,8 @@
 
     private sealed class LogTimeBound
     {
-        public DateTime? Value { get; set; }
+        public string Value { get; set; } = string.Empty;
+        public bool Invalid { get; set; }
         public string Occurrence { get; set; } = "earlier";
         public bool HasRepeatedTime { get; set; }
         public int Revision { get; set; }

@@ -41,10 +41,11 @@ public sealed class WorkItemEditorPanelTests
     }
 
     [Theory]
-    [InlineData(EditDueAtMode.Keep)]
-    [InlineData(EditDueAtMode.Clear)]
-    [InlineData(EditDueAtMode.Set)]
-    public async Task Real_form_save_carries_original_version_and_explicit_due_at_intent(EditDueAtMode mode)
+    [InlineData(EditDueAtMode.Keep, null)]
+    [InlineData(EditDueAtMode.Clear, null)]
+    [InlineData(EditDueAtMode.Set, "2026/12/01 13:14:15")]
+    [InlineData(EditDueAtMode.Set, "2026-12-01T13:14:15")]
+    public async Task Real_form_save_carries_original_version_and_explicit_due_at_intent(EditDueAtMode mode, string? dateInput)
     {
         await using var fixture = new Fixture(); await fixture.MountAsync();
         await fixture.Renderer.ChangeAsync("editor-title", "my title");
@@ -53,7 +54,7 @@ public sealed class WorkItemEditorPanelTests
         await fixture.Renderer.ChangeAsync("editor-priority", "42");
         await fixture.Renderer.ChangeAsync("editor-definition", ProjectWorkItemDefinitionState.Frozen.ToString());
         if (mode != EditDueAtMode.Keep) await fixture.Renderer.ChangeAsync("editor-due-mode", mode.ToString());
-        if (mode == EditDueAtMode.Set) await fixture.Renderer.ChangeAsync("editor-due-at", "2026-12-01T13:14:15");
+        if (dateInput is not null) await fixture.Renderer.ChangeAsync("editor-due-at", dateInput);
         fixture.Renderer.Find("editor-save").Disabled.Should().BeFalse();
         await fixture.Renderer.ClickAsync("editor-save");
         var command = fixture.Api.Commands.Should().ContainSingle().Which;
@@ -515,10 +516,20 @@ public sealed class WorkItemEditorPanelTests
     {
         await using var fixture = new Fixture(); await fixture.MountAsync();
         await fixture.Renderer.ChangeAsync("editor-title", "old draft");
+        await fixture.Renderer.ChangeAsync("editor-due-mode", "Set");
+        var oldDue = fixture.Renderer.Find("editor-due-at");
         var oldTitle = fixture.Renderer.Find("editor-title"); var oldSave = fixture.Renderer.Find("editor-save");
         var other = Guid.NewGuid(); fixture.Api.Rows[("Other", other)] = Row(other, "Other", "other title", 9);
         await fixture.Renderer.UpdateAsync(fixture.Parameters("Other", other, "other-subject"));
         await fixture.Renderer.ChangeAsync("editor-title", "new subject draft");
+        await fixture.Renderer.ChangeAsync("editor-due-mode", "Set");
+        await fixture.Renderer.ChangeAsync("editor-due-at", "2026/12/12 12:00:00");
+        fixture.Renderer.Find("editor-due-at").ComponentId.Should().NotBe(oldDue.ComponentId);
+        var dateError = await Record.ExceptionAsync(() => fixture.Renderer.DispatchAsync(
+            oldDue, "onchange", new ChangeEventArgs { Value = "2026/12/11 12:00:00" }));
+        if (dateError is not null) dateError.Should().BeOfType<ArgumentException>("the framework may already have retired an old date handler");
+        fixture.Renderer.Find("editor-due-at").Attribute("value").Should().Be("2026/12/12 12:00:00");
+
         var changeError = await Record.ExceptionAsync(() => fixture.Renderer.DispatchAsync(oldTitle, "onchange", new ChangeEventArgs { Value = "late old value" }));
         if (changeError is not null) changeError.Should().BeOfType<ArgumentException>("the framework may already have retired an old handler");
         fixture.Renderer.Find("editor-title").Attribute("value").Should().Be("new subject draft");

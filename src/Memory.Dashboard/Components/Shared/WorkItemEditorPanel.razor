@@ -63,11 +63,13 @@
                     @foreach (var definition in Enum.GetValues<ProjectWorkItemDefinitionState>()) { <option value="@definition">@WorkItemMaturityDisplay.DefinitionLabel(definition)</option> }
                 </select></label>
                 <label>@T("到期時間處理", "Due date change")<select data-testid="editor-due-mode" value="@DueMode" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DueModeChanged(args)))"><option value="Keep">@T("未修改（保留）", "Keep current value")</option><option value="Set">@T("設定 UTC 日期時間", "Set UTC date and time")</option><option value="Clear">@T("明確清除", "Clear")</option></select></label>
-                <label>@T("到期時間（UTC）", "Due date and time (UTC)")<input type="datetime-local" step="1" data-testid="editor-due-at" value="@DueInputValue" aria-label="@T("到期時間 UTC", "Due date and time (UTC)")" aria-invalid="@((!_dueValid).ToString().ToLowerInvariant())" disabled="@(FieldsDisabled || DueMode != EditDueAtMode.Set)" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DueValueChanged(args)))" /></label>
+                <DashboardDateTimeInput @key="renderedGeneration" Label="@T("到期時間 UTC", "Due date and time (UTC)")" TestId="editor-due-at"
+                                        Value="@DueInputValue" Disabled="@(FieldsDisabled || DueMode != EditDueAtMode.Set)" Invalid="@(!_dueValid)"
+                                        ValueChanged="value => InScope(renderedGeneration, () => DueValueChanged(value))" />
             </div>
             <p data-testid="editor-due-intent">@(DueMode == EditDueAtMode.Keep ? T("未修改到期時間。", "The due date is unchanged.") : DueMode == EditDueAtMode.Clear ? T("儲存時將明確清除到期時間。", "Saving will clear the due date.") : T("輸入值以 UTC 解讀，不套用瀏覽器本地時區。", "The input uses UTC instead of the browser time zone."))</p>
             @if (!_priorityValid) { <p class="inline-error">@T("優先級須為 0 到 100 的整數。", "Priority must be a whole number from 0 to 100.")</p> }
-            @if (!_dueValid) { <p class="inline-error">@T("請輸入有效的 UTC 日期時間，或改選保留／清除。", "Enter a valid UTC date and time, or choose to keep or clear the value.")</p> }
+            @if (!_dueValid) { <p class="inline-error">@T("請輸入有效的 UTC 日期時間（yyyy/mm/dd HH:mm:ss），或改選保留／清除。", "Enter a valid UTC date and time (yyyy/mm/dd HH:mm:ss), or choose to keep or clear the value.")</p> }
             <div class="button-row">
                 <button class="primary-button" type="button" data-testid="editor-save" disabled="@(!CanSave)" @onclick="@(() => InScopeAsync(renderedGeneration, SaveAsync))">@T("儲存草稿", "Save draft")</button>
                 <button class="ghost-button" type="button" data-testid="editor-compare" disabled="@(Busy || State.OutcomeUnknown)" @onclick="@(() => InScopeAsync(renderedGeneration, CompareAsync))">@T("重新載入比較", "Reload for comparison")</button>

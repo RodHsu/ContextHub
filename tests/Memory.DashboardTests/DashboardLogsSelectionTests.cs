@@ -227,7 +227,7 @@ public sealed class DashboardLogsSelectionTests
         Assert.DoesNotContain(renderer.Elements(), element => element.Text.Contains("開始時間出現次序", StringComparison.Ordinal));
 
         WorkItemEditorElement StartInput() => renderer.Elements().First(element =>
-            element.Tag == "input" && Equals(element.Attribute("type"), "datetime-local"));
+            element.Tag == "input" && Equals(element.Attribute("placeholder"), "yyyy/mm/dd HH:mm:ss"));
     }
 
     private sealed class DelayedClockResolution : IJSRuntime

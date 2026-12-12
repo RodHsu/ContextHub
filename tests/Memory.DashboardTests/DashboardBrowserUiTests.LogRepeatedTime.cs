@@ -39,12 +39,24 @@ public sealed partial class DashboardBrowserUiTests
         await from.FillAsync($"{date}T01:40");
         await to.FillAsync($"{date}T01:40");
         await to.PressAsync("Tab");
+        await Expect(from).ToHaveValueAsync($"{date.Replace('-', '/')} 01:40:00");
+        await Expect(to).ToHaveValueAsync($"{date.Replace('-', '/')} 01:40:00");
         await search.PressAsync("Enter");
         await Expect(entries).ToHaveCountAsync(1);
         await Expect(entries.First).ToContainTextAsync(prefix + "FIRST");
         await Expect(times).ToHaveTextAsync($"{date.Replace('-', '/')} 01:40:00");
         await Expect(times).ToHaveAttributeAsync("datetime", new System.Text.RegularExpressions.Regex($"^{firstUtc}"));
         await CaptureAsync("first-occurrence");
+
+        var fractionalTime = $"{date.Replace('-', '/')} 01:40:00.1";
+        await from.FillAsync(fractionalTime);
+        await to.FillAsync(fractionalTime);
+        await to.PressAsync("Tab");
+        await search.PressAsync("Enter");
+        await Expect(entries).ToHaveCountAsync(0);
+        await from.FillAsync($"{date}T01:40");
+        await to.FillAsync($"{date}T01:40");
+        await to.PressAsync("Tab");
 
         await Expect(firstChoice).ToBeVisibleAsync(new() { Timeout = 2_000 });
         await Expect(lastChoice).ToBeVisibleAsync(new() { Timeout = 2_000 });
@@ -66,8 +78,9 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(entries.Last).ToContainTextAsync(prefix + "FIRST");
         await CaptureAsync("both-occurrences");
 
-        await from.FillAsync(gap);
-        await to.FillAsync(gap);
+        var typedGap = gap.Replace('-', '/').Replace('T', ' ');
+        await from.FillAsync(typedGap);
+        await to.FillAsync(typedGap);
         await to.PressAsync("Tab");
         await search.PressAsync("Enter");
         await Expect(page.GetByRole(AriaRole.Alert).Filter(new() { HasText = Text("請輸入有效的本地時間", "Enter valid local times") })).ToBeVisibleAsync();

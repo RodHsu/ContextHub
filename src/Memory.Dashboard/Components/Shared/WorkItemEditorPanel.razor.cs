@@ -117,16 +117,16 @@ public partial class WorkItemEditorPanel
         }
         else Change(patch => patch with { DueAt = mode == EditDueAtMode.Keep ? null : new(EditDueAtMode.Clear) });
     }
-    private void DueValueChanged(ChangeEventArgs args)
+    private void DueValueChanged(string value)
     {
         if (FieldsDisabled || DueMode != EditDueAtMode.Set) return;
-        _dueInput = args.Value?.ToString() ?? string.Empty; SetDueValue();
+        _dueInput = value;
+        SetDueValue();
     }
     private void SetDueValue()
     {
-        _dueValid = DateTimeOffset.TryParseExact(_dueInput, ["yyyy-MM-ddTHH:mm", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-ddTHH:mm:ss.FFFFFFF"],
-            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var value);
-        Change(patch => patch with { DueAt = new(EditDueAtMode.Set, _dueValid ? value : null) });
+        _dueValid = DashboardFormatting.TryParseDateTimeInput(_dueInput, out var value);
+        Change(patch => patch with { DueAt = new(EditDueAtMode.Set, _dueValid ? new DateTimeOffset(value, TimeSpan.Zero) : null) });
     }
     private void Change(Func<WorkItemEditPatch, WorkItemEditPatch> change)
     {
@@ -235,7 +235,8 @@ public partial class WorkItemEditorPanel
     private void ResetValidation() { _priorityValid = _dueValid = true; _priorityInput = _dueInput = string.Empty; }
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
-    private static string UtcInput(DateTimeOffset? value) => value?.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture) ?? string.Empty;
+    private static string UtcInput(DateTimeOffset? value)
+        => value is { } timestamp ? DashboardFormatting.DateTimeInput(timestamp.UtcDateTime) : string.Empty;
     private static string UtcText(DateTimeOffset? value) => value?.ToUniversalTime().ToString("yyyy/MM/dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture) ?? T("未設定", "Not set");
     private string DraftMaturityLabel(ProjectWorkItemResult item) => WorkItemMaturityDisplay.Label(
         WorkItemMaturityDisplay.Effective(State.Draft.DefinitionState ?? item.DefinitionState, State.Draft.Status ?? item.Status));
