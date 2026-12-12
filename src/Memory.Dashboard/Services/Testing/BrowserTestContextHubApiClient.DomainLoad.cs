@@ -10,6 +10,9 @@ internal sealed partial class BrowserTestContextHubApiClient
 
     private static string DomainLoadName(string kind, int index) => $"LOAD-{kind}-{index:000} {InventoryLongValue}";
 
+    private int _accountTokenRecoveryReads;
+    private int _skillRegistryRecoveryReads;
+
     private bool IsDomainLoad(string domain) => IsFixtureEnabled("domainLoad", domain);
 
     private bool IsProjectDomainLoad() => IsDomainLoad("projects") ||

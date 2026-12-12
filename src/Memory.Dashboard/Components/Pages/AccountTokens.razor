@@ -195,7 +195,7 @@
             _projectOptions = await LoadProjectOptionsAsync();
             await LoadTokensAsync();
             _lastUpdatedAt = DateTimeOffset.UtcNow;
-        });
+        }, reloading: true);
 
     private async Task CreateAsync()
         => await RunAsync(async () =>
@@ -333,7 +333,7 @@
     private void ToggleTokenActions(Guid tokenId)
         => _openTokenActionsId = _openTokenActionsId == tokenId ? null : tokenId;
 
-    private async Task RunAsync(Func<Task> action, bool clearToken = false)
+    private async Task RunAsync(Func<Task> action, bool clearToken = false, bool reloading = false)
     {
         _loading = true;
         _error = null;
@@ -349,7 +349,9 @@
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            _error = reloading
+                ? DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _tokens.Count > 0, includeExceptionMessage: false)
+                : ex.Message;
             _errorSequence++;
         }
         finally

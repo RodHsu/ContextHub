@@ -15,6 +15,53 @@ public sealed partial class DashboardBrowserUiTests
     public static IEnumerable<object[]> DomainLoadViewports =>
         DomainLoadViewportCases.Select(viewport => new object[] { viewport.Width, viewport.Height, viewport.English });
 
+    public static IEnumerable<object[]> DomainReadRecoveryCases =>
+        from fixture in new[] { "tokens", "skills" }
+        from viewport in DomainLoadViewportCases
+        select new object[] { fixture, viewport.Width, viewport.Height, viewport.English };
+
+    [Theory]
+    [MemberData(nameof(DomainReadRecoveryCases))]
+    public async Task Domain_500_tokens_and_skills_recover_from_a_localized_read_failure(string fixture, int width, int height, bool english)
+    {
+        var tokens = fixture == "tokens";
+        var route = tokens ? "/account/tokens" : "/skills";
+        await using var context = await _fixture.CreateContextAsync(new($"{fixture}-read-recovery", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, $"{route}?domainLoad={fixture}&dashboardReadRecovery={fixture}", english, member: tokens);
+
+        var error = page.Locator(tokens ? ".toast-error" : ".skills-page-body > [role=alert]");
+        var title = tokens
+            ? (english ? "My access tokens" : "我的存取權杖")
+            : (english ? "Agent skills" : "Agent 技能");
+        await Expect(error).ToHaveTextAsync(english
+            ? $"{title} could not be loaded. An unexpected error occurred."
+            : $"{title} 載入失敗。 發生未預期錯誤。");
+        await RecordInventoryLoadAsync(page, fixture, width, english, 0, "first-read-failure");
+
+        var retry = page.GetByRole(AriaRole.Button, new()
+        {
+            Name = tokens ? (english ? "Reload" : "重新讀取") : (english ? "Refresh" : "重新整理"),
+            Exact = true
+        });
+        await retry.PressAsync("Enter");
+        await Expect(error).ToHaveCountAsync(0);
+        var rows = page.Locator(tokens ? ".security-token-table tbody tr" : ".credential-name-button")
+            .Filter(new() { HasTextRegex = new Regex(tokens ? "LOAD-TOKEN-" : "^LOAD-SKILL-") });
+        await Expect(rows).ToHaveCountAsync(tokens ? 50 : 500);
+        await Expect(rows.Last).ToContainTextAsync(tokens ? "LOAD-TOKEN-050" : "LOAD-SKILL-500");
+        await RecordInventoryLoadAsync(page, fixture, width, english, tokens ? 50 : 500, "retry-readback");
+
+        await retry.PressAsync("Enter");
+        await Expect(error).ToHaveTextAsync(english
+            ? $"{title} could not be refreshed. Showing the last available data. An unexpected error occurred."
+            : $"{title} 刷新失敗，保留最後一份可用資料。 發生未預期錯誤。");
+        await Expect(rows).ToHaveCountAsync(tokens ? 50 : 500);
+        await retry.PressAsync("Enter");
+        await Expect(error).ToHaveCountAsync(0);
+        await Expect(rows.Last).ToContainTextAsync(tokens ? "LOAD-TOKEN-050" : "LOAD-SKILL-500");
+    }
+
     public static IEnumerable<object[]> DomainLoadQueues =>
         from queue in new[]
         {

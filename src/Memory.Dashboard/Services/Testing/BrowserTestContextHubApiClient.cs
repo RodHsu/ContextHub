@@ -3012,7 +3012,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             TenantUserRole.Owner));
 
     public Task<IReadOnlyList<ApiTokenResult>> GetMyApiTokensAsync(bool includeRevoked, CancellationToken cancellationToken)
-        => GetApiTokensAsync(Guid.Parse("72000000-0000-0000-0000-000000000001"), includeRevoked, cancellationToken);
+    {
+        if (IsFixtureEnabled("dashboardReadRecovery", "tokens") && Interlocked.Increment(ref _accountTokenRecoveryReads) is 1 or 3)
+            throw new InvalidOperationException("Synthetic token directory failure.");
+        return GetApiTokensAsync(Guid.Parse("72000000-0000-0000-0000-000000000001"), includeRevoked, cancellationToken);
+    }
 
     public Task<ApiTokenCreatedResult> CreateMyApiTokenAsync(ApiTokenCreateRequest request, CancellationToken cancellationToken)
         => CreateApiTokenAsync(request, cancellationToken);
@@ -3032,6 +3036,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("dashboardReadRecovery", "skills") && Interlocked.Increment(ref _skillRegistryRecoveryReads) is 1 or 3)
+            throw new InvalidOperationException("Synthetic skill registry failure.");
         if (IsDomainLoad("skills")) return Task.FromResult(ReadSkillLoad());
         if (UseSkillLifecycleFixture())
             return Task.FromResult<IReadOnlyList<SkillSummaryResult>>(_lifecycleFixtureSkills.Values.ToArray());

@@ -17,7 +17,7 @@
                           Authority="@T("技能、不可變的版本、綁定與調用權限", "Skills, immutable versions, bindings, and invocation rights")"
                           CurrentHref="/skills"
                           Links="AgentLinks" />
-        @if (!string.IsNullOrWhiteSpace(PageError)) { <div class="inline-error">@PageError</div> }
+        @if (!string.IsNullOrWhiteSpace(PageError)) { <div class="inline-error" role="alert">@PageError</div> }
         <div class="@(string.IsNullOrWhiteSpace(_notice) ? null : "inline-success")" role="status">@_notice</div>
         <div class="metric-grid">
             <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T("技能", "Skills")</span><span class="metric-value-inline">@_skills.Count</span></div></section>
@@ -324,7 +324,7 @@
             if (IsCurrentPageLoad(request) &&
                 (account is null || await ConfirmRegistryAccountAsync(account, accountVersion)) &&
                 IsCurrentPageLoad(request))
-                _error = ex.Message;
+                _error = DashboardUiErrorFormatter.BuildLoadError(Title, ex, _skills.Count > 0, includeExceptionMessage: false);
         }
         finally
         {
