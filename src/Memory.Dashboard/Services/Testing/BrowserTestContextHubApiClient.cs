@@ -3054,7 +3054,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         if (IsFixtureEnabled("dashboardReadRecovery", "skills") && Interlocked.Increment(ref _skillRegistryRecoveryReads) is 1 or 3)
             throw new InvalidOperationException("Synthetic skill registry failure.");
-        if (IsDomainLoad("skills")) return Task.FromResult(ReadSkillLoad());
+        if (IsDomainLoad("skills")) return Task.FromResult(ReadSkillLoad(IsFixtureEnabled("skillExportRecovery")));
         if (UseSkillLifecycleFixture())
             return Task.FromResult<IReadOnlyList<SkillSummaryResult>>(_lifecycleFixtureSkills.Values.ToArray());
         if (UseSkillImportFixture())
@@ -3471,6 +3471,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<PortableSkillBundle> ExportSkillVersionAsync(Guid skillVersionId, DashboardExportAccount account, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("skillExportRecovery") && skillVersionId == InventoryLoadId("789b0000", InventoryLoadCount))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Interlocked.Increment(ref _skillExportRecoveryAttempts) == 1)
+                throw new InvalidOperationException("API 回應 503 ServiceUnavailable：Synthetic bundle read failure.");
+            return Task.FromResult(SkillExportRecoveryBundle);
+        }
+
         if (SkillImportFixtureMode() != "selection" || skillVersionId != BrowserSkillImportSelection.Versions[0].Id)
             throw new NotSupportedException();
 

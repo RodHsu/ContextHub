@@ -142,6 +142,10 @@
                         </tr>
                     }
                     </tbody></table></div>
+                    @if (!string.IsNullOrWhiteSpace(_exportError))
+                    {
+                        <div class="inline-error" role="alert">@_exportError</div>
+                    }
                     @if (PublishTarget is { } draft)
                     {
                         <SkillPublishPanel @key="(draft.Id, draft.ContentHash)" SkillName="@selected.Name" Version="draft"
@@ -219,6 +223,7 @@
     private int _windowDays = 30;
     private bool _loading;
     private string _error = string.Empty, _notice = string.Empty, _exportJson = string.Empty;
+    private string _exportError = string.Empty;
     private SkillBindingScope _bindingScope = SkillBindingScope.Project;
     private SkillBindingMode _bindingMode = SkillBindingMode.Recommended;
     private string _bindingScopeValue = "ContextHub", _bindingVersionConstraint = "*", _observedRevision = string.Empty, _observedHash = string.Empty;
@@ -707,7 +712,7 @@
             var receivedHash = PortableSkillBundleValidator.ComputeContentHash(bundle);
             if (!string.Equals(receivedHash, selectedVersion.ContentHash, StringComparison.OrdinalIgnoreCase))
             {
-                _error = T("無法確認匯出套件的內容雜湊。請重新匯出。", "Could not verify the exported package hash. Export again.");
+                _exportError = T("無法確認匯出套件的內容雜湊。請重新匯出。", "Could not verify the exported package hash. Export again.");
                 return;
             }
             _exportJson = JsonSerializer.Serialize(bundle, new JsonSerializerOptions { WriteIndented = true });
@@ -717,7 +722,8 @@
         {
             if (IsCurrentExport(skill.Id, versionId, request) && await ConfirmRegistryAccountAsync(identity, accountVersion) &&
                 IsCurrentExport(skill.Id, versionId, request))
-                _error = ex.Message;
+                _exportError = DashboardUiErrorFormatter.BuildActionError(T("匯出技能套件", "Exporting the skill package"), ex, includeExceptionMessage: false)
+                    + T(" 請重新匯出。", " Export again.");
         }
         finally
         {
@@ -735,6 +741,7 @@
         _exportRequest = null;
         request?.Cancel();
         _exportJson = string.Empty;
+        _exportError = string.Empty;
     }
 
     private async Task CompareWithPreviousAsync(Guid skillId, Guid previousVersionId, Guid versionId)

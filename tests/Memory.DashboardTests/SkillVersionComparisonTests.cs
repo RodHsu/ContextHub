@@ -181,7 +181,7 @@ public sealed class SkillVersionComparisonTests
 
             fixture.HasText("current-export.md").Should().BeTrue();
             fixture.HasText("older-export.md").Should().BeFalse();
-            fixture.HasText("older export failed").Should().BeFalse();
+            fixture.HasText("匯出技能套件失敗").Should().BeFalse();
             olderToken.IsCancellationRequested.Should().BeTrue();
             requests.Should().Equal((skill.Versions[0].Id, fixture.Authentication.Account),
                 (skill.Versions[1].Id, fixture.Authentication.Account));

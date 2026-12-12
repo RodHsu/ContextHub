@@ -114,7 +114,12 @@ internal sealed partial class BrowserTestContextHubApiClient
         InventoryLoadId("78990000", index), projectId, DomainLoadName("SUITE", index), InventoryLongValue,
         DomainLoadDate, DomainLoadDate.AddMinutes(-index), [])).ToArray();
 
-    private static IReadOnlyList<SkillSummaryResult> ReadSkillLoad() => DomainRows(index =>
+    private static readonly PortableSkillBundle SkillExportRecoveryBundle =
+        new([new("SKILL.md", Convert.ToBase64String("Synthetic export recovery fixture"u8))]);
+    private static readonly string SkillExportRecoveryHash = PortableSkillBundleValidator.ComputeContentHash(SkillExportRecoveryBundle);
+    private int _skillExportRecoveryAttempts;
+
+    private static IReadOnlyList<SkillSummaryResult> ReadSkillLoad(bool exportRecovery) => DomainRows(index =>
     {
         var id = InventoryLoadId("789a0000", index);
         var versionId = InventoryLoadId("789b0000", index);
@@ -124,7 +129,12 @@ internal sealed partial class BrowserTestContextHubApiClient
             StableKey = $"skill-load-{index:000}",
             Name = DomainLoadName("SKILL", index),
             DefaultVersionId = versionId,
-            Versions = [BrowserSkill.Versions[0] with { Id = versionId, SkillId = id }]
+            Versions = [BrowserSkill.Versions[0] with
+            {
+                Id = versionId,
+                SkillId = id,
+                ContentHash = exportRecovery && index == InventoryLoadCount ? SkillExportRecoveryHash : BrowserSkill.Versions[0].ContentHash
+            }]
         };
     }).ToArray();
 

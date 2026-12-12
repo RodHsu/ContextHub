@@ -17,6 +17,40 @@ public sealed partial class DashboardBrowserUiTests
 
     [Theory]
     [MemberData(nameof(DomainLoadViewports))]
+    public async Task Domain_500_skill_export_recovers_at_the_selected_version(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("skill-export-recovery", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/skills?domainLoad=skills&skillExportRecovery=true", english);
+        var skills = page.Locator(".credential-name-button");
+        await Expect(skills).ToHaveCountAsync(500);
+        await skills.Last.PressAsync("Enter");
+        await Expect(skills.Last).ToHaveAttributeAsync("aria-current", "true");
+        await Expect(skills.Last).ToContainTextAsync("LOAD-SKILL-500");
+        var export = page.GetByRole(AriaRole.Button, new() { Name = english ? "Export" : "匯出", Exact = true });
+        var error = page.GetByRole(AriaRole.Alert);
+        var bundle = page.Locator(".code-block").Filter(new() { HasText = "SKILL.md" });
+        await export.PressAsync("Enter");
+        await Expect(error).ToHaveTextAsync(english
+            ? "Exporting the skill package failed. An unexpected error occurred. Export again."
+            : "匯出技能套件失敗：發生未預期錯誤。 請重新匯出。");
+        await Expect(bundle).ToHaveCountAsync(0);
+        await error.ScrollIntoViewIfNeededAsync();
+        await RecordInventoryLoadAsync(page, "skills", width, english, 500, "export-error");
+
+        await skills.First.PressAsync("Enter");
+        await Expect(error).ToHaveCountAsync(0);
+        await skills.Last.PressAsync("Enter");
+        await export.PressAsync("Enter");
+        await Expect(error).ToHaveCountAsync(0);
+        await Expect(bundle).ToContainTextAsync(Convert.ToBase64String("Synthetic export recovery fixture"u8));
+        await Expect(skills.Last).ToHaveAttributeAsync("aria-current", "true");
+        await skills.First.PressAsync("Enter");
+        await Expect(bundle).ToHaveCountAsync(0);
+    }
+
+    [Theory]
+    [MemberData(nameof(DomainLoadViewports))]
     public async Task Domain_500_personal_token_edit_recovers_from_a_localized_conflict(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("personal-token-edit-recovery", width, height));
