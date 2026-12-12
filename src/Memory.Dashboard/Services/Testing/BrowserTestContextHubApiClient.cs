@@ -2135,7 +2135,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     }
 
     public Task<IReadOnlyList<GovernanceFindingResult>> GetGovernanceFindingsAsync(GovernanceFindingListRequest request, CancellationToken cancellationToken)
-        => IsGovernanceAnalysisFixture() && Interlocked.Exchange(ref _governanceReceiptReadFailures, 0) == 1
+        => GovernancePageFixtureFailure(request) is { } failure
+            ? Task.FromException<IReadOnlyList<GovernanceFindingResult>>(failure)
+            : IsGovernanceAnalysisFixture() && Interlocked.Exchange(ref _governanceReceiptReadFailures, 0) == 1
             ? Task.FromException<IReadOnlyList<GovernanceFindingResult>>(GovernanceFixtureUnavailable())
             : Task.FromResult<IReadOnlyList<GovernanceFindingResult>>(
                 IsDomainLoad("governance") ? ReadFindingLoad(request) : Profile == DashboardBrowserTestProfile.Empty

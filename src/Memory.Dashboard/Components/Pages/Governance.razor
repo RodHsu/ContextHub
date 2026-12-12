@@ -1,4 +1,5 @@
 @page "/governance"
+@using System.Net
 @inject IContextHubApiClient ApiClient
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 
@@ -13,7 +14,7 @@
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" />
         </div>
         <div class="page-actions-secondary">
-            <button class="ghost-button" @onclick="AnalyzeAsync" disabled="@_loading">@T("執行治理分析", "Run governance analysis")</button>
+            <button class="ghost-button" @onclick="AnalyzeAsync" disabled="@(_loading || _catalogDenied)">@T("執行治理分析", "Run governance analysis")</button>
         </div>
         <div class="page-actions-primary">
             <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
@@ -30,7 +31,20 @@
             <ConversationAdjudicationPanel />
             @if (!string.IsNullOrWhiteSpace(_loadError))
             {
-                <div class="inline-error governance-catalog-error" role="alert">@_loadError @T("請重新整理後再處理項目。", "Refresh before deciding a finding.")</div>
+                <div class="inline-error governance-catalog-error" role="alert">
+                    @_loadError
+                    @if (_pageFailure is { } pageFailure)
+                    {
+                        <div class="detail-actions">
+                            <button @ref="_pageRetryButton" type="button" class="ghost-button" disabled="@_loading"
+                                    @onclick="() => RetryPageAsync(pageFailure)">@T("重試讀取這一頁", "Retry reading this page")</button>
+                        </div>
+                    }
+                    else if (!_catalogDenied)
+                    {
+                        @T("請重新整理後再處理項目。", "Refresh before deciding a finding.")
+                    }
+                </div>
             }
             @if (_analysisError is not null)
             {
@@ -73,7 +87,7 @@
                     <section class="panel panel-scroll">
                         <div class="panel-heading-row">
                             <div>
-                                <div class="panel-title">@T("治理清單", "Findings") (@DashboardFormatting.Integer(_findings.Count))</div>
+                                <h2 @ref="_listHeading" id="governance-findings-title" class="panel-title" tabindex="-1">@T("治理清單", "Findings") (@DashboardFormatting.Integer(_findings.Count))</h2>
                                 <div class="panel-heading-meta">@T("治理分析完成後，結果會顯示在這裡。", "Findings appear here after a governance analysis.")</div>
                                 <div class="governance-analysis-status" role="status">
                                     @if (_analysis is { } analysis)
@@ -85,7 +99,7 @@
                                 <p class="governance-finding-receipt" role="status">@FindingReceipt</p>
                             </div>
                         </div>
-                        @if (_findings.Count == 0)
+                        @if (_findings.Count == 0 && _loadError is null)
                         {
                             <div class="empty-inline">
                                 <div class="empty-inline-title">@T("尚未產生治理項目", "No governance findings yet")</div>
@@ -96,7 +110,7 @@
                                 </div>
                             </div>
                         }
-                        else
+                        else if (_findings.Count > 0)
                         {
                             <div @key="_offset" class="panel-scroll-body">
                                 <div class="stack-list">
@@ -198,6 +212,13 @@
     private bool _loading;
     private DateTimeOffset? _lastUpdatedAt;
     private string? _loadError;
+    private bool _catalogDenied;
+    private GovernancePageFailure? _pageFailure;
+    private (GovernancePageFailure Failure, long SelectionVersion)? _pageRetryFocus;
+    private long? _pageResultFocus;
+    private long _selectionVersion;
+    private ElementReference _pageRetryButton, _listHeading;
+    private sealed record GovernancePageFailure(int Offset);
     private GovernanceAnalyzeResult? _analysis;
     private string? _analysisError;
     private GovernanceFindingResult? _confirmedDecision;
@@ -221,14 +242,36 @@
 
     private Task LoadAsync() => LoadPageAsync(_offset);
 
-    private async Task LoadPageAsync(int offset)
+    private Task RetryPageAsync(GovernancePageFailure failure)
+        => ReferenceEquals(_pageFailure, failure) ? LoadPageAsync(failure.Offset, focusReadback: true) : Task.CompletedTask;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var retryFocus = _pageRetryFocus;
+        var resultFocus = _pageResultFocus;
+        _pageRetryFocus = null;
+        _pageResultFocus = null;
+        if (_loading) return;
+        var target = resultFocus == _selectionVersion ? _listHeading
+            : retryFocus is { } focus && ReferenceEquals(_pageFailure, focus.Failure) && focus.SelectionVersion == _selectionVersion
+                ? _pageRetryButton
+                : default;
+        if (target.Context is null) return;
+
+        try { await target.FocusAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+
+    private Task LoadPageAsync(int offset) => LoadPageAsync(offset, focusReadback: false);
+
+    private async Task LoadPageAsync(int offset, bool focusReadback)
     {
         if (_loading) return;
 
         _loading = true;
         try
         {
-            await ReadFindingsAsync(offset);
+            await ReadFindingsAsync(offset, focusReadback);
         }
         finally
         {
@@ -236,11 +279,15 @@
         }
     }
 
-    private async Task ReadFindingsAsync(int? requestedOffset = null)
+    private async Task ReadFindingsAsync(int? requestedOffset = null, bool focusReadback = false)
     {
+        var offset = requestedOffset ?? _offset;
+        var selectionVersion = _selectionVersion;
+        _pageFailure = null;
+        _pageRetryFocus = null;
+        _pageResultFocus = null;
         try
         {
-            var offset = requestedOffset ?? _offset;
             var items = await ApiClient.GetGovernanceFindingsAsync(
                 new GovernanceFindingListRequest(_projectId, Limit: PageSize + 1) { Offset = offset },
                 CancellationToken.None);
@@ -254,16 +301,49 @@
             _hasMore = items.Count > PageSize;
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _loadError = null;
+            _catalogDenied = false;
+            if (focusReadback && _selectionVersion == selectionVersion)
+                _pageResultFocus = selectionVersion;
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _findings.Count > 0, includeExceptionMessage: false);
+            var failure = ContextHubApiClient.GetInventoryHttpFailure(ex) ?? ex;
+            if (failure is UnauthorizedAccessException or HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
+            {
+                ClearDeniedCatalog();
+                return;
+            }
+
+            if (_catalogDenied) return;
+            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, failure, _findings.Count > 0, includeExceptionMessage: false);
+            if (offset != _offset && (failure is HttpRequestException http &&
+                (http.StatusCode is null or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests ||
+                    (int)http.StatusCode.Value is >= 500 and <= 599) || failure is TaskCanceledException))
+            {
+                _pageFailure = new(offset);
+                if (_selectionVersion == selectionVersion)
+                    _pageRetryFocus = (_pageFailure, selectionVersion);
+            }
         }
+    }
+
+    private void ClearDeniedCatalog()
+    {
+        _catalogDenied = true;
+        _findings = [];
+        _selectedFinding = _confirmedDecision = null;
+        _decisionErrors.Clear();
+        _analysis = null;
+        _analysisError = null;
+        _lastUpdatedAt = null;
+        _offset = 0;
+        _hasMore = false;
+        _loadError = T("無法存取治理清單。請確認權限後重新整理。", "Findings are unavailable. Check your access and refresh.");
     }
 
     private async Task AnalyzeAsync()
     {
-        if (_loading) return;
+        if (_loading || _catalogDenied) return;
 
         _loading = true;
         _analysisError = null;
@@ -295,7 +375,10 @@
         $"Governance analysis finished with {DashboardFormatting.Integer(result.OpenFindingCount)} open findings and {DashboardFormatting.Integer(result.PendingActionCount)} pending recommendations.");
 
     private void SelectFinding(Guid id)
-        => _selectedFinding = _findings.FirstOrDefault(item => item.Id == id);
+    {
+        _selectionVersion++;
+        _selectedFinding = _findings.FirstOrDefault(item => item.Id == id);
+    }
 
     private async Task DecideAsync(Guid id, bool accept)
     {

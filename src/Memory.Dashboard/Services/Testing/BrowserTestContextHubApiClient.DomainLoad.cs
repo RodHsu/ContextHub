@@ -187,6 +187,20 @@ internal sealed partial class BrowserTestContextHubApiClient
             .Skip(request.Offset).Take(request.Limit).ToArray();
 
     private bool IsGovernanceAnalysisFixture() => IsDomainLoad("governance") && IsFixtureEnabled("governanceAnalysisFixture");
+    private int _governanceLastPageAttempts;
+
+    private HttpRequestException? GovernancePageFixtureFailure(GovernanceFindingListRequest request)
+    {
+        if (request.Offset != 400 || !IsDomainLoad("governance") || !IsFixtureEnabled("governancePageRecovery"))
+            return null;
+
+        return Interlocked.Increment(ref _governanceLastPageAttempts) switch
+        {
+            1 => GovernanceFixtureUnavailable(),
+            3 => new HttpRequestException("SYNTHETIC-GOVERNANCE-DENIAL", null, System.Net.HttpStatusCode.Forbidden),
+            _ => null
+        };
+    }
 
     private Task<GovernanceAnalyzeResult> AnalyzeGovernanceFixtureAsync(GovernanceAnalyzeRequest request)
     {
