@@ -3303,9 +3303,9 @@ internal static class ApiValidation
             errors["warmupIterations"] = ["WarmupIterations must be between 0 and 10."];
         }
 
-        if (request.MeasurementIterations is < 1 or > 20)
+        if (request.MeasurementIterations is < 1 or > PerformanceMeasureRequest.MaximumFixedIterations)
         {
-            errors["measurementIterations"] = ["MeasurementIterations must be between 1 and 20."];
+            errors["measurementIterations"] = [$"MeasurementIterations must be between 1 and {PerformanceMeasureRequest.MaximumFixedIterations}."];
         }
 
         return errors;

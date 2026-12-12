@@ -1114,6 +1114,19 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
     }
 
     [DockerRequiredFact]
+    public async Task Performance_Measure_Endpoint_Should_Reject_Fixed_Iterations_Above_The_Shared_Limit()
+    {
+        using var client = environment.GetFactory().CreateClient();
+        using var response = await client.PostAsJsonAsync("/api/performance/measure", new PerformanceMeasureRequest(
+            Query: "isolated fixed-iteration validation",
+            MeasurementIterations: PerformanceMeasureRequest.MaximumFixedIterations + 1));
+
+        response.StatusCode.Should().Be(System.Net.HttpStatusCode.BadRequest);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        problem.GetProperty("errors").GetProperty("measurementIterations").GetArrayLength().Should().Be(1);
+    }
+
+    [DockerRequiredFact]
     public async Task User_Preference_Endpoints_Should_Persist_And_Return_User_Profile_Context()
     {
         using var client = environment.GetFactory().CreateClient();

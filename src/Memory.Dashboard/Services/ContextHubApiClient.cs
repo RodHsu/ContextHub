@@ -332,7 +332,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<ApiTokenResult> RevokeMyApiTokenAsync(Guid tokenId, CancellationToken cancellationToken);
     Task<IReadOnlyList<StorageTableSummaryResult>> GetStorageTablesAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null);
     Task<StorageTableRowsResult> GetStorageRowsAsync(StorageRowsRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null);
-    Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken);
+    Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken,
+        DashboardExportAccount? account = null);
     Task<AgentConnectivitySettingsResult> GetAgentConnectivitySettingsAsync(CancellationToken cancellationToken);
     Task<AgentConnectivityStatusResult> GetAgentConnectivityStatusAsync(string? projectId, CancellationToken cancellationToken);
     Task<IReadOnlyList<AgentConnectivitySummaryResult>> GetAgentConnectivitySummariesAsync(AgentConnectivitySummaryQuery request, CancellationToken cancellationToken);
@@ -2700,10 +2701,14 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public Task<StorageTableRowsResult> GetStorageRowsAsync(StorageRowsRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => GetRequiredAsync<StorageTableRowsResult>(BuildStorageRowsUrl(request), cancellationToken, FailureStatus.Direct, account);
 
-    public async Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken)
+    public async Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken,
+        DashboardExportAccount? account = null)
     {
+        if (account is not null)
+            return await PostAccountBoundAsync<PerformanceMeasureRequest, PerformanceMeasureResult>("/api/performance/measure",
+                request, account, cancellationToken);
         using var response = await httpClient.PostAsJsonAsync("/api/performance/measure", request, cancellationToken);
-        return await ReadRequiredAsync<PerformanceMeasureResult>(response, cancellationToken);
+        return await ReadRequiredAsync<PerformanceMeasureResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public Task<AgentConnectivitySettingsResult> GetAgentConnectivitySettingsAsync(CancellationToken cancellationToken)

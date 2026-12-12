@@ -844,7 +844,10 @@ public sealed record PerformanceMeasureRequest(
     int MeasurementIterations = 3,
     PerformanceMeasurementMode MeasurementMode = PerformanceMeasurementMode.Iterations,
     int MeasurementDurationSeconds = 0,
-    int MaxMeasurementIterations = 5000);
+    int MaxMeasurementIterations = 5000)
+{
+    public const int MaximumFixedIterations = 20;
+}
 
 public sealed record PerformanceMetricResult(
     string Unit,

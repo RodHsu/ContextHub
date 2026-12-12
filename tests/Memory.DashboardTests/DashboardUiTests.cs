@@ -2789,7 +2789,8 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
                 request.PageSize,
                 1)));
 
-    public Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken)
+    public Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken,
+        DashboardExportAccount? account = null)
         => Task.FromResult(new PerformanceMeasureResult(
             "Http",
             "compact",

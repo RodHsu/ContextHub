@@ -1,5 +1,8 @@
 @page "/performance"
+@using System.Net
+@implements IDisposable
 @inject IContextHubApiClient ApiClient
+@inject AuthenticationStateProvider Authentication
 
 <PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
@@ -13,7 +16,7 @@
                            IsRefreshing="_loading" />
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="MeasureAsync" disabled="@_loading">@T("開始量測", "Start measurement")</button>
+            <button type="button" class="primary-button" @onclick="MeasureAsync" disabled="@(_loading || _account is null)">@T("開始量測", "Start measurement")</button>
         </div>
     </Actions>
     <ChildContent>
@@ -60,7 +63,7 @@
                                 <span class="field-label-primary">@T("量測次數", "Measurement iterations")</span>
 
                             </span>
-                            <input type="number" min="1" max="50" @bind="_measurementIterations" />
+                            <input type="number" min="1" max="@PerformanceMeasureRequest.MaximumFixedIterations" @bind="_measurementIterations" />
                         </label>
                     }
                     else
@@ -145,12 +148,12 @@
                         <table class="data-table">
                             <thead>
                                 <tr>
-                                    <th>@T("指標 (Metric)", "Metric")</th>
-                                    <th>@T("平均 (Avg)", "Average")</th>
-                                    <th>P95</th>
-                                    <th>@T("最小 (Min)", "Minimum")</th>
-                                    <th>@T("最大 (Max)", "Maximum")</th>
-                                    <th>@T("吞吐量 (Throughput)", "Throughput")</th>
+                                    <th scope="col">@T("指標 (Metric)", "Metric")</th>
+                                    <th scope="col">@T("平均 (Avg)", "Average")</th>
+                                    <th scope="col">P95</th>
+                                    <th scope="col">@T("最小 (Min)", "Minimum")</th>
+                                    <th scope="col">@T("最大 (Max)", "Maximum")</th>
+                                    <th scope="col">@T("吞吐量 (Throughput)", "Throughput")</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -170,7 +173,7 @@
                     </div>
                 </section>
             }
-            else
+            else if (_error is null && !_loading)
             {
                 <div class="empty-inline">@T("尚未執行量測，填好條件後點選開始量測。", "Enter the measurement settings and select Start measurement.")</div>
             }
@@ -182,49 +185,183 @@
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
     private static string PageHeading => T("效能", "Performance");
-    private string _query = "compose smoke verification";
-    private string _document = "Measure the current runtime profile and verify the compose deployment is healthy.";
-    private int _searchLimit = 5;
-    private int _warmupIterations = 1;
-    private int _measurementIterations = 5;
+    private const string DefaultQuery = "compose smoke verification";
+    private const string DefaultDocument = "Measure the current runtime profile and verify the compose deployment is healthy.";
+    private string _query = DefaultQuery;
+    private string _document = DefaultDocument;
+    private int? _searchLimit = 5;
+    private int? _warmupIterations = 1;
+    private int? _measurementIterations = 5;
     private PerformanceMeasurementMode _measurementMode = PerformanceMeasurementMode.Duration;
-    private int _measurementDurationSeconds = 10;
-    private int _maxMeasurementIterations = 5000;
+    private int? _measurementDurationSeconds = 10;
+    private int? _maxMeasurementIterations = 5000;
     private PerformanceMeasureResult? _result;
     private bool _loading;
     private string? _error;
     private DateTimeOffset? _lastUpdatedAt;
+    private DashboardProjectAccount? _account;
+    private DashboardProjectAccount? _expiredAccount;
+    private CancellationTokenSource? _activeRequest;
+    private long _authenticationVersion;
+    private bool _disposed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        var version = Volatile.Read(ref _authenticationVersion);
+        var account = await ReadAdminAsync(CancellationToken.None);
+        if (!_disposed && version == Volatile.Read(ref _authenticationVersion))
+            SetAccount(account);
+    }
 
     private async Task MeasureAsync()
     {
-        if (_loading) return;
+        if (_loading || _disposed || _account is not { } account) return;
 
+        using var pending = new CancellationTokenSource();
+        _activeRequest = pending;
         _loading = true;
         _error = null;
         await InvokeAsync(StateHasChanged);
         try
         {
-            _result = await ApiClient.MeasurePerformanceAsync(
-                new PerformanceMeasureRequest(
-                    Query: _query,
-                    Document: _document,
-                    SearchLimit: _searchLimit,
-                    WarmupIterations: _warmupIterations,
-                    MeasurementIterations: _measurementIterations,
-                    MeasurementMode: _measurementMode,
-                    MeasurementDurationSeconds: _measurementDurationSeconds,
-                    MaxMeasurementIterations: _maxMeasurementIterations),
-                CancellationToken.None);
+            if (!await ConfirmAccountAsync(account, pending)) return;
+            _error = ValidateSettings();
+            if (_error is not null) return;
+
+            var mode = _measurementMode;
+            var request = new PerformanceMeasureRequest(_query, _document,
+                SearchLimit: _searchLimit.GetValueOrDefault(), WarmupIterations: _warmupIterations.GetValueOrDefault(),
+                MeasurementIterations: mode == PerformanceMeasurementMode.Iterations ? _measurementIterations.GetValueOrDefault() : 1,
+                MeasurementMode: mode,
+                MeasurementDurationSeconds: mode == PerformanceMeasurementMode.Duration ? _measurementDurationSeconds.GetValueOrDefault() : 0,
+                MaxMeasurementIterations: mode == PerformanceMeasurementMode.Duration ? _maxMeasurementIterations.GetValueOrDefault() : 5000);
+            var result = await ApiClient.MeasurePerformanceAsync(request, pending.Token, account.Account);
+            if (!await ConfirmAccountAsync(account, pending)) return;
+            _result = result;
             _lastUpdatedAt = DateTimeOffset.UtcNow;
         }
-        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or InvalidOperationException or System.Text.Json.JsonException)
+        catch (OperationCanceledException) when (pending.IsCancellationRequested)
         {
-            _error = DashboardUiErrorFormatter.BuildActionError(T("效能量測", "Performance measurement"), error);
+        }
+        catch (Exception error) when (error is HttpRequestException or UnauthorizedAccessException or OperationCanceledException or
+            InvalidOperationException or System.Text.Json.JsonException)
+        {
+            if (!await ConfirmAccountAsync(account, pending)) return;
+            if (error is UnauthorizedAccessException or HttpRequestException { StatusCode: HttpStatusCode.Unauthorized })
+            {
+                _expiredAccount = account;
+                SetAccount(null);
+                _error = T("工作階段已失效，請重新登入後再執行量測。", "Your session expired. Sign in again to run a measurement.");
+                return;
+            }
+            if (error is HttpRequestException { StatusCode: HttpStatusCode.Forbidden })
+            {
+                _result = null;
+                _lastUpdatedAt = null;
+            }
+            _error = DashboardUiErrorFormatter.BuildActionError(T("效能量測", "Performance measurement"), error, includeExceptionMessage: false);
+            if (_result is not null)
+                _error += T(" 畫面保留上一次的量測結果。", " Showing the previous measurement.");
         }
         finally
         {
-            _loading = false;
+            if (ReferenceEquals(_activeRequest, pending))
+            {
+                _activeRequest = null;
+                _loading = false;
+            }
         }
+    }
+
+    private string? ValidateSettings()
+    {
+        if (string.IsNullOrWhiteSpace(_query)) return T("請輸入查詢文字。", "Enter a query.");
+        if (_searchLimit is null or < 1 or > 50) return T("搜尋上限必須介於 1 到 50。", "Search limit must be between 1 and 50.");
+        if (_warmupIterations is null or < 0 or > 10) return T("預熱次數必須介於 0 到 10。", "Warmup iterations must be between 0 and 10.");
+        if (_measurementMode == PerformanceMeasurementMode.Iterations)
+            return _measurementIterations is null or < 1 or > PerformanceMeasureRequest.MaximumFixedIterations
+                ? T($"量測次數必須介於 1 到 {PerformanceMeasureRequest.MaximumFixedIterations}。",
+                    $"Measurement iterations must be between 1 and {PerformanceMeasureRequest.MaximumFixedIterations}.")
+                : null;
+        if (_measurementDurationSeconds is null or < 1 or > 300)
+            return T("量測秒數必須介於 1 到 300。", "Duration must be between 1 and 300 seconds.");
+        return _maxMeasurementIterations is null or < 1 or > 20000
+            ? T("最大迭代數必須介於 1 到 20000。", "Maximum iterations must be between 1 and 20000.")
+            : null;
+    }
+
+    private async Task<DashboardProjectAccount?> ReadAdminAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var user = (await Authentication.GetAuthenticationStateAsync().WaitAsync(cancellationToken)).User;
+            return DashboardRouteAuthorization.IsAdmin(user) ? DashboardProjectAccount.Read(user) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private async Task<bool> ConfirmAccountAsync(DashboardProjectAccount account, CancellationTokenSource pending)
+    {
+        if (_disposed || !ReferenceEquals(_activeRequest, pending)) return false;
+        var current = await ReadAdminAsync(pending.Token);
+        if (_disposed || !ReferenceEquals(_activeRequest, pending)) return false;
+        if (current == account && _account == account) return true;
+        SetAccount(current);
+        return false;
+    }
+
+    private void SetAccount(DashboardProjectAccount? account)
+    {
+        if (account is not null && account == _expiredAccount) return;
+        if (_account != account)
+        {
+            CancelMeasurement();
+            _account = account;
+            _result = null;
+            _lastUpdatedAt = null;
+            _error = null;
+            _query = DefaultQuery;
+            _document = DefaultDocument;
+            _searchLimit = _measurementIterations = 5;
+            _warmupIterations = 1;
+            _measurementMode = PerformanceMeasurementMode.Duration;
+            _measurementDurationSeconds = 10;
+            _maxMeasurementIterations = 5000;
+            if (account is not null) _expiredAccount = null;
+        }
+        if (account is null && _expiredAccount is null)
+            _error = T("目前帳號沒有執行效能量測的權限。", "The current account cannot run performance measurements.");
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
+    {
+        var version = Interlocked.Increment(ref _authenticationVersion);
+        _ = InvokeAsync(async () =>
+        {
+            var account = await ReadAdminAsync(CancellationToken.None);
+            if (_disposed || version != Volatile.Read(ref _authenticationVersion)) return;
+            SetAccount(account);
+            StateHasChanged();
+        });
+    }
+
+    private void CancelMeasurement()
+    {
+        var pending = _activeRequest;
+        _activeRequest = null;
+        pending?.Cancel();
+        _loading = false;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        CancelMeasurement();
     }
 
     private string ModeGuidance()

@@ -22,6 +22,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private int _memoryDetailFailureFixtureReads;
     private int _memoryInventoryPageFailureReads;
     private int _performanceFailureFixtureReads;
+    private int _performanceScopeFixtureReads;
     private int _runtimeRecoveryReads;
     private int _monitoringRecoveryReads;
     private int _operationsRecoveryReads;
@@ -2340,12 +2341,23 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             new PagedResult<StorageRowResult>(rows, request.Page, request.PageSize, rows.Length)));
     }
 
-    public Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken)
+    public Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken,
+        DashboardExportAccount? account = null)
     {
         if (IsFixtureEnabled("performanceFailureFixture") && Interlocked.Increment(ref _performanceFailureFixtureReads) == 1)
             return Task.FromException<PerformanceMeasureResult>(
                 new HttpRequestException("Synthetic measurement failure", null, HttpStatusCode.ServiceUnavailable));
 
+        var scopeFixture = IsFixtureEnabled("performanceScopeFixture");
+        var run = scopeFixture ? Interlocked.Increment(ref _performanceScopeFixtureReads) : 0;
+        if (run is 2 or 4)
+        {
+            return Task.FromException<PerformanceMeasureResult>(new HttpRequestException("Synthetic measurement scope failure", null,
+                run == 2 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Forbidden));
+        }
+
+        var iterations = scopeFixture && request.MeasurementMode == PerformanceMeasurementMode.Duration
+            ? request.MaxMeasurementIterations : request.MeasurementIterations;
         var multiplier = Profile == DashboardBrowserTestProfile.Dense ? 4 : 1;
         return Task.FromResult(new PerformanceMeasureResult(
             "Http",
@@ -2357,7 +2369,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             request.SearchLimit,
             request.IncludeArchived,
             request.WarmupIterations,
-            request.MeasurementIterations,
+            iterations,
             2 * multiplier,
             42 * multiplier,
             1 * multiplier,
@@ -2369,12 +2381,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             request.MeasurementMode == PerformanceMeasurementMode.Duration
                 ? request.MeasurementDurationSeconds * 1000
                 : request.MeasurementIterations * 6 * multiplier,
-            new PerformanceMetricResult("ms", request.MeasurementIterations, 1 * multiplier, 1, 1, 1, 1),
-            new PerformanceMetricResult("ms", request.MeasurementIterations, 2 * multiplier, 2, 2, 2, 1),
-            new PerformanceMetricResult("ms", request.MeasurementIterations, 3 * multiplier, 3, 3, 3, 1),
-            new PerformanceMetricResult("ms", request.MeasurementIterations, 4 * multiplier, 4, 4, 4, 1),
-            new PerformanceMetricResult("ms", request.MeasurementIterations, 5 * multiplier, 5, 5, 5, 1),
-            new PerformanceMetricResult("ms", request.MeasurementIterations, 6 * multiplier, 6, 6, 6, 1),
+            new PerformanceMetricResult("ms", iterations, 1 * multiplier, 1, 1, 1, 1),
+            new PerformanceMetricResult("ms", iterations, 2 * multiplier, 2, 2, 2, 1),
+            new PerformanceMetricResult("ms", iterations, 3 * multiplier, 3, 3, 3, 1),
+            new PerformanceMetricResult("ms", iterations, 4 * multiplier, 4, 4, 4, 1),
+            new PerformanceMetricResult("ms", iterations, 5 * multiplier, 5, 5, 5, 1),
+            new PerformanceMetricResult("ms", iterations, 6 * multiplier, 6, 6, 6, 1),
             DateTimeOffset.UtcNow));
     }
 
