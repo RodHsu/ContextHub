@@ -1,4 +1,5 @@
 @page "/project-tree"
+@using System.Net
 @implements IDisposable
 @inject IContextHubApiClient ApiClient
 @inject AuthenticationStateProvider Authentication
@@ -17,22 +18,22 @@
         <section class="metric-grid project-tree-metrics" aria-label="@T("專案樹摘要", "Project tree summary")">
             <article class="metric-card">
                 <div class="metric-label">@T("總專案", "Projects")</div>
-                <div class="metric-value">@_projects.Count</div>
+                <div class="metric-value">@TreeCount(_projects.Count)</div>
                 <div class="metric-meta">@T("目前清單", "Currently listed")</div>
             </article>
             <article class="metric-card">
                 <div class="metric-label">@T("根節點", "Root projects")</div>
-                <div class="metric-value">@RootCount</div>
+                <div class="metric-value">@TreeCount(RootCount)</div>
                 <div class="metric-meta">@T("未被其他專案掛載", "No parent in the current tree")</div>
             </article>
             <article class="metric-card">
                 <div class="metric-label">@T("有下屬專案", "Projects with children")</div>
-                <div class="metric-value">@ParentCount</div>
-                <div class="metric-meta">@T("已設定 children", "Have child projects")</div>
+                <div class="metric-value">@TreeCount(ParentCount)</div>
+                <div class="metric-meta">@T("已設定下屬專案", "Have child projects")</div>
             </article>
             <article class="metric-card">
                 <div class="metric-label">@T("已封存 / 隱藏", "Archived or hidden")</div>
-                <div class="metric-value">@InactiveCount</div>
+                <div class="metric-value">@TreeCount(InactiveCount)</div>
                 <div class="metric-meta">@T("需要開啟篩選才完整", "Use the filter to include these projects")</div>
             </article>
         </section>
@@ -42,7 +43,7 @@
                 <div class="project-tree-toolbar">
                     <label class="project-tree-search">
                         <span>@T("搜尋", "Search")</span>
-                        <input @bind="_query" @bind:event="oninput" placeholder="@T("ProjectId 或顯示名稱", "Project ID or display name")" aria-label="@T("搜尋專案", "Search projects")" />
+                        <input @ref="_searchInput" @bind="_query" @bind:event="oninput" placeholder="@T("專案 ID 或顯示名稱", "Project ID or display name")" aria-label="@T("搜尋專案", "Search projects")" />
                     </label>
                     <label class="project-tree-toggle">
                         <input type="checkbox" @bind="_includeInactive" @bind:after="LoadAsync" disabled="@_loading" />
@@ -53,11 +54,19 @@
                 <div class="project-tree-list" data-scroll-viewport="true">
                     @if (_loading)
                     {
-                        <div class="project-tree-state">@T("正在載入專案樹狀圖。", "Loading the project tree.")</div>
+                        <div class="project-tree-state" role="status">@T("正在載入專案樹狀圖。", "Loading the project tree.")</div>
                     }
                     else if (!string.IsNullOrWhiteSpace(_error))
                     {
-                        <div class="project-tree-state is-error">@_error</div>
+                        <DashboardAsyncState State="error" Title="@T("無法載入專案樹", "Could not load the project tree")" Message="@_error">
+                            <Action>
+                                @if (_retryable)
+                                {
+                                    var retryGeneration = _loadGeneration;
+                                    <button @ref="_retryButton" type="button" class="ghost-button" @onclick="() => RetryAsync(retryGeneration)">@T("重試讀取專案樹", "Retry project tree")</button>
+                                }
+                            </Action>
+                        </DashboardAsyncState>
                     }
                     else if (FilteredRows.Count == 0)
                     {
@@ -73,14 +82,14 @@
                                     var expanded = !_collapsed.Contains(row.Project.ProjectId);
                                     <button type="button" class="project-tree-expander" aria-expanded="@(expanded ? "true" : "false")"
                                             aria-label="@($"{(expanded ? T("收合", "Collapse") : T("展開", "Expand"))} {ProjectDisplayName(row.Project)}")"
-                                            @onclick="() => ToggleBranch(row.Project.ProjectId)">
+                                            @onclick="() => ToggleBranch(row)">
                                         <span aria-hidden="true">@(expanded ? "▾" : "▸")</span>
                                     </button>
                                 }
                                 <button type="button" class="@TreeRowClass(row)"
                                         @ref="row.Element"
-                                        @onclick="() => SelectProject(row.Project.ProjectId)"
-                                        aria-pressed="@ProjectContext.Matches(_selectedProjectId, row.Project.ProjectId)">
+                                        @onclick="() => SelectProject(row)"
+                                        aria-pressed="@(ProjectContext.Matches(_selectedProjectId, row.Project.ProjectId) ? "true" : "false")">
                                     <span class="project-tree-node-main">
                                         <strong>@ProjectDisplayName(row.Project)</strong>
                                         <code>@row.Project.ProjectId</code>
@@ -95,7 +104,11 @@
             </section>
 
             <aside class="project-tree-inspector" aria-label="@T("專案檢視", "Project details")">
-                @if (SelectedProject is null)
+                @if (_loading || _error is not null)
+                {
+                    <div class="project-tree-empty-detail" role="status">@T("目前尚未取得專案詳情。", "Project details are not available yet.")</div>
+                }
+                else if (SelectedProject is null)
                 {
                     <div class="project-tree-empty-detail">
                         <span>@T("尚未選取專案", "No project selected")</span>
@@ -185,10 +198,15 @@
     private readonly HashSet<string> _collapsed = new(ProjectContext.IdentityComparer);
     private IReadOnlyList<ProjectTreeRow> _rows = [];
     private ProjectTreeRow? _focusRow;
+    private ElementReference _retryButton;
+    private ElementReference _searchInput;
+    private bool _focusRetry;
+    private bool _focusSearch;
     private DashboardProjectAccount? _identity;
     private string _query = string.Empty;
     private string? _selectedProjectId;
     private string? _error;
+    private bool _retryable;
     private bool _loading;
     private bool _includeInactive;
     private bool _disposed;
@@ -200,7 +218,12 @@
         await LoadAsync();
     }
 
-    private async Task LoadAsync()
+    private Task LoadAsync() => LoadAsync(focusRestored: false);
+
+    private Task RetryAsync(int generation) => _retryable && generation == _loadGeneration
+        ? LoadAsync(focusRestored: true) : Task.CompletedTask;
+
+    private async Task LoadAsync(bool focusRestored)
     {
         if (_disposed || _loading) return;
         var generation = ++_loadGeneration;
@@ -208,10 +231,19 @@
         bool IsCurrent() => !_disposed && generation == _loadGeneration;
         _loading = true;
         _error = null;
+        _retryable = _focusRetry = _focusSearch = false;
+        _focusRow = null;
+        DashboardProjectAccount? identity = null;
+        Task<ProjectHierarchyResult[]>? hierarchyRead = null;
         try
         {
-            var identity = DashboardProjectAccount.Read((await Authentication.GetAuthenticationStateAsync()).User);
+            identity = await ReadAuthorizedAccountAsync();
             if (!IsCurrent()) return;
+            if (identity is null)
+            {
+                InvalidateAccount();
+                return;
+            }
             if (_identity != identity) ClearProjects();
             _identity = identity;
 
@@ -221,9 +253,10 @@
                 : await ApiClient.GetProjectInformationProjectsAsync(_includeInactive, account, token);
             if (!await CanPublishAsync(identity)) return;
 
-            var hierarchyResults = await Task.WhenAll(projects.Select(project => account is null
+            hierarchyRead = Task.WhenAll(projects.Select(project => account is null
                 ? ApiClient.GetProjectChildrenAsync(project.Information.ProjectId, token)
                 : ApiClient.GetProjectChildrenAsync(project.Information.ProjectId, account, token)));
+            var hierarchyResults = await hierarchyRead;
             if (!await CanPublishAsync(identity)) return;
 
             var projectIds = projects.Select(project => project.Information.ProjectId).ToHashSet(ProjectContext.IdentityComparer);
@@ -240,18 +273,34 @@
             _collapsed.IntersectWith(projectIds);
             _rows = BuildRows();
             _selectedProjectId = ResolveSelectedProjectId();
+            if (focusRestored)
+            {
+                _focusRow = FilteredRows.FirstOrDefault(row => ProjectContext.Matches(row.Project.ProjectId, _selectedProjectId));
+                _focusSearch = _focusRow is null;
+            }
         }
         catch (UnauthorizedAccessException)
         {
             if (IsCurrent()) InvalidateAccount();
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            if (IsCurrent())
+            if (identity is null || !await CanPublishAsync(identity)) return;
+            // A concurrent transient failure must not hide revoked access to a branch.
+            var denied = hierarchyRead?.Exception?.Flatten().InnerExceptions.Select(UnwrapHttpFailure).FirstOrDefault(IsAccessDenied);
+            var failure = denied ?? UnwrapHttpFailure(exception);
+            if (failure is UnauthorizedAccessException)
             {
-                ClearProjects();
-                _error = T("無法載入專案樹，請重新載入。", "Could not load the project tree. Try reloading.");
+                InvalidateAccount();
+                return;
             }
+
+            _retryable = failure is HttpRequestException http && (http.StatusCode is null or HttpStatusCode.RequestTimeout
+                         or HttpStatusCode.TooManyRequests || (int)http.StatusCode.Value is >= 500 and <= 599) ||
+                         failure is TaskCanceledException;
+            ClearProjects(preserveView: _retryable);
+            _error = DashboardUiErrorFormatter.BuildLoadError(Title, failure, hasCachedData: false, includeExceptionMessage: false);
+            _focusRetry = _retryable;
         }
         finally
         {
@@ -261,7 +310,7 @@
         async Task<bool> CanPublishAsync(DashboardProjectAccount identity)
         {
             if (!IsCurrent()) return false;
-            var current = DashboardProjectAccount.Read((await Authentication.GetAuthenticationStateAsync()).User);
+            var current = await ReadAuthorizedAccountAsync();
             if (!IsCurrent()) return false;
             if (current == identity) return true;
             InvalidateAccount();
@@ -269,17 +318,32 @@
         }
     }
 
+    private static Exception UnwrapHttpFailure(Exception error) => ContextHubApiClient.GetInventoryHttpFailure(error) ?? error;
+
+    private static bool IsAccessDenied(Exception error) => error is UnauthorizedAccessException or
+        HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden };
+
+    private async Task<DashboardProjectAccount?> ReadAuthorizedAccountAsync()
+    {
+        try
+        {
+            var user = (await Authentication.GetAuthenticationStateAsync()).User;
+            return DashboardRouteAuthorization.IsAdmin(user) ? DashboardProjectAccount.Read(user) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
         => _ = InvokeAsync(async () =>
         {
             if (_disposed || _identity is not { } previous) return;
-            try
-            {
-                if (DashboardProjectAccount.Read((await state).User) == previous) return;
-            }
-            catch (Exception) { }
+            var generation = _loadGeneration;
+            if (await ReadAuthorizedAccountAsync() == previous) return;
 
-            if (!_disposed && _identity == previous)
+            if (!_disposed && _identity == previous && _loadGeneration == generation)
             {
                 InvalidateAccount();
                 StateHasChanged();
@@ -291,27 +355,33 @@
         _loadGeneration++;
         _identity = null;
         ClearProjects();
+        _retryable = _focusRetry = _focusSearch = false;
         _loading = false;
-        _error = T("登入帳號已變更或無法驗證，請重新載入專案樹。", "The signed-in account changed or could not be verified. Reload the project tree.");
+        _error = T("請確認登入帳號具有管理員權限，再重新載入專案樹。", "Check your sign-in and administrator access, then reload the project tree.");
     }
 
-    private void ClearProjects()
+    private void ClearProjects(bool preserveView = false)
     {
         _projects = [];
         _childrenByProjectId = new Dictionary<string, IReadOnlyList<string>>(ProjectContext.IdentityComparer);
-        _selectedProjectId = null;
-        _collapsed.Clear();
+        if (!preserveView)
+        {
+            _selectedProjectId = null;
+            _collapsed.Clear();
+            _query = string.Empty;
+        }
         _rows = [];
         _focusRow = null;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_focusRow is { } row)
-        {
-            _focusRow = null;
-            await row.Element.FocusAsync();
-        }
+        var target = _focusRetry ? _retryButton : _focusSearch ? _searchInput : _focusRow?.Element;
+        _focusRetry = _focusSearch = false;
+        _focusRow = null;
+        if (_disposed || target is not { Context: not null } element) return;
+        try { await element.FocusAsync(); }
+        catch (JSDisconnectedException) { }
     }
 
     public void Dispose()
@@ -370,6 +440,8 @@
     private int ParentCount => _childrenByProjectId.Values.Count(children => children.Count > 0);
 
     private int InactiveCount => _projects.Count(project => project.Information.IsArchived || project.Information.IsHidden);
+
+    private string TreeCount(int count) => _loading || _error is not null ? "—" : DashboardFormatting.Integer(count);
 
     private string ProjectInfoHref => SelectedProject is null
         ? "/project-information"
@@ -443,22 +515,28 @@
         return RootProjectIds.FirstOrDefault() ?? _projects.FirstOrDefault()?.Information.ProjectId ?? string.Empty;
     }
 
-    private void SelectProject(string projectId)
-        => _selectedProjectId = projectId;
+    private bool IsCurrentRow(ProjectTreeRow row) => !_loading && _error is null && _rows.Contains(row);
 
-    private void ToggleBranch(string projectId)
+    private void SelectProject(ProjectTreeRow row)
     {
+        if (IsCurrentRow(row)) _selectedProjectId = row.Project.ProjectId;
+    }
+
+    private void ToggleBranch(ProjectTreeRow row)
+    {
+        if (!IsCurrentRow(row)) return;
+        var projectId = row.Project.ProjectId;
         if (!_collapsed.Add(projectId)) _collapsed.Remove(projectId);
     }
 
     private void LocateProject(string projectId)
     {
         var row = _rows.FirstOrDefault(row => ProjectContext.Matches(row.Project.ProjectId, projectId));
-        if (row is null) return;
+        if (row is null || !IsCurrentRow(row)) return;
         _query = string.Empty;
         for (var parent = row.Parent; parent is not null; parent = parent.Parent)
             _collapsed.Remove(parent.Project.ProjectId);
-        SelectProject(projectId);
+        SelectProject(row);
         _focusRow = row;
     }
 

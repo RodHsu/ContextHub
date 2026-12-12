@@ -1791,6 +1791,18 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<ProjectHierarchyResult> GetProjectChildrenAsync(string parentProjectId, CancellationToken cancellationToken)
     {
+        var treeRecovery = IsProjectDomainLoad() && IsFixtureEnabled("projectTreeReadRecovery");
+        if (treeRecovery && IsFixtureEnabled("projectTreeReadMixedFailure") && parentProjectId == "project-load-001" &&
+            Interlocked.Increment(ref _topologyRootHierarchyReads) == 2)
+        {
+            return Task.FromException<ProjectHierarchyResult>(new HttpRequestException(null, null, HttpStatusCode.ServiceUnavailable));
+        }
+        if (treeRecovery && parentProjectId == "project-load-500" && Interlocked.Increment(ref _topologyLastHierarchyReads) == 2)
+        {
+            var status = IsFixtureEnabled("projectTreeReadDenied") ? HttpStatusCode.Forbidden : HttpStatusCode.ServiceUnavailable;
+            return Task.FromException<ProjectHierarchyResult>(new HttpRequestException("SYNTHETIC-TREE-HIERARCHY-DIAGNOSTIC", null, status));
+        }
+
         if (IsProjectDomainLoad() && IsFixtureEnabled("projectWorkspaceReadRecovery") && parentProjectId == "project-load-500" &&
             Interlocked.Increment(ref _projectWorkspaceHierarchyReads) == 1)
         {
@@ -1804,6 +1816,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         {
             (true, "project-load-001") => ["project-load-002", "project-load-499"],
             (true, "project-load-499") => ["project-load-500"],
+            (true, "project-load-003") when treeRecovery => ["project-load-004"],
             (_, "dashboard-test") => ["dashboard-test-secondary"],
             (_, "Vital_AirMeet") => ["Vital_AirMeet_BackEnd", "Vital_AirMeet_Document"],
             _ => []

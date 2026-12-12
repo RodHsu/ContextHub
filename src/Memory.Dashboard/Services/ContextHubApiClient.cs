@@ -1811,7 +1811,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(bool includeInactive, CancellationToken cancellationToken)
         => GetRequiredAsync<IReadOnlyList<ProjectInformationListItem>>(
             QueryHelpers.AddQueryString("/api/projects/information/", "includeInactive", includeInactive.ToString()),
-            cancellationToken);
+            cancellationToken, FailureStatus.LegacyInventory);
 
     public Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(
         bool includeInactive, DashboardExportAccount account, CancellationToken cancellationToken)
