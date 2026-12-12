@@ -71,7 +71,7 @@
                 <div class="panel-heading-row">
                     <div>
                         <div class="panel-title">@T("目前發布數量", "Published tool counts")</div>
-                        <div class="panel-heading-meta panel-heading-meta-left">@T("以下統計由 canonical catalog 產生；刪除能力包含在 寫入 數量內，需審核的工具 也包含在 寫入 數量內。", "The published catalog counts deletion-capable and approval-required tools as write tools.")</div>
+                        <div class="panel-heading-meta panel-heading-meta-left">@T("讀取、寫入、可刪除及須審核的數字依 ChatGPT 應用程式目錄統計。可刪除及須審核的工具也計入寫入。", "Read, write, deletion-capable, and approval-required counts use the ChatGPT App-facing catalog. Both deletion-capable and approval-required tools are included in the write count.")</div>
                     </div>
                     <span class="status-badge ok">@Catalog.PublishedCatalogVersion</span>
                 </div>
@@ -88,7 +88,7 @@
             <section class="panel">
                 <div class="panel-heading-row">
                     <div>
-                        <div class="panel-title" id="direct-mcp-table-title">@T("Direct MCP 工具", "Direct MCP tools")</div>
+                        <div class="panel-title" id="direct-mcp-table-title">@T("Direct MCP 工具範例", "Direct MCP tool examples")</div>
                         <div class="panel-heading-meta panel-heading-meta-left">@T("供 Codex 或內部自動化使用。寫入工具會直接改變 ContextHub 長期知識，需帶明確 ProjectId 並遵守 repo 規則。", "Trusted agents and internal automation can write to ContextHub. Supply the project ID and follow repository rules.")</div>
                     </div>
                     <span class="status-badge warn">/mcp</span>
@@ -97,9 +97,9 @@
                     <table class="data-table mcp-tools-table">
                         <thead>
                             <tr>
-                                <th>@T("API／工具", "API or tool")</th>
-                                <th>@T("功能", "Purpose")</th>
-                                <th>@T("使用方式與限制", "Usage and limits")</th>
+                                <th scope="col">@T("API／工具", "API or tool")</th>
+                                <th scope="col">@T("功能", "Purpose")</th>
+                                <th scope="col">@T("使用方式與限制", "Usage and limits")</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -119,8 +119,8 @@
             <section class="panel">
                 <div class="panel-heading-row">
                     <div>
-                        <div class="panel-title" id="chat-gateway-table-title">@T("ChatGPT Gateway 工具", "ChatGPT gateway tools")</div>
-                        <div class="panel-heading-meta panel-heading-meta-left">@T("`/mcp-chat` 會依 OAuth actor 與 Project 授權收斂可見範圍；大多數寫入只建立 提案，由 Dashboard 或 direct MCP 核准後才套用。", "/mcp-chat applies the OAuth account’s project permissions. Most writes require approval in the Dashboard or through direct MCP.")</div>
+                        <div class="panel-title" id="chat-gateway-table-title">@T("ChatGPT Gateway 工具範例", "ChatGPT gateway tool examples")</div>
+                        <div class="panel-heading-meta panel-heading-meta-left">@T("/mcp-chat 依 OAuth 帳號與專案授權限制可見範圍。需要審核的工具會先建立提案，由 Dashboard 或 Direct MCP 核准後套用。", "/mcp-chat applies the OAuth account’s project permissions. Tools that require approval create proposals for review in the Dashboard or through Direct MCP.")</div>
                     </div>
                     <span class="status-badge neutral">/mcp-chat</span>
                 </div>
@@ -128,9 +128,9 @@
                     <table class="data-table mcp-tools-table">
                         <thead>
                             <tr>
-                                <th>@T("API／工具", "API or tool")</th>
-                                <th>@T("功能", "Purpose")</th>
-                                <th>@T("寫入規則與限制", "Write rules and limits")</th>
+                                <th scope="col">@T("API／工具", "API or tool")</th>
+                                <th scope="col">@T("功能", "Purpose")</th>
+                                <th scope="col">@T("寫入規則與限制", "Write rules and limits")</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -159,9 +159,9 @@
                     <table class="data-table mcp-tools-table">
                         <thead>
                             <tr>
-                                <th>@T("功能分類", "Capability")</th>
-                                <th>REST API</th>
-                                <th>@T("功能與註解", "Purpose and notes")</th>
+                                <th scope="col">@T("功能分類", "Capability")</th>
+                                <th scope="col">REST API</th>
+                                <th scope="col">@T("功能與註解", "Purpose and notes")</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -183,7 +183,7 @@
                 <ol class="mcp-tools-flow-list">
                     <li>@T("新任務先用", "Start a new task with") <code>build_working_context(projectId, query)</code> @T("建立工作上下文，並指定專案識別碼。", "and specify the project ID.")</li>
                     <li>@T("需要整理專案殘留時，先跑", "Before cleaning up a project, use") <code>project_cleanup_preview</code> @T("確認候選內容與原因後再套用", "to review the candidates before applying") <code>project_cleanup_apply</code>@T("。", ".")</li>
-                    <li>@T("ChatGPT 閘道 的寫入應先形成 提案，透過", "ChatGPT gateway writes begin as proposals. Review them with") <code>chatgpt_proposals_list</code> @T("檢查，再由有權限的使用者核准。", "before approval.")</li>
+                    <li>@T("使用需要審核的 ChatGPT 工具時，透過", "For ChatGPT tools that require approval, use") <code>chatgpt_proposals_list</code> @T("檢查提案，再由有權限的使用者核准。", "to review proposals before an authorized user approves them.")</li>
                     <li>@T("永久刪除記憶前，先核對保留條件與核准紀錄，再使用", "Review the retention and approval records before permanently deleting a memory with") <code>memory_delete</code>@T("。", ".")</li>
                 </ol>
             </section>
@@ -248,7 +248,7 @@
         new(
             T("Agent 執行", "Agent executions"),
             T("以 immutable package、atomic claim、lease fencing 與 checkpoint evidence 協調 repository worker。", "Coordinate repository workers using immutable packages, atomic claims, leases, and checkpoints."),
-            "Agent Executions",
+            T("Agent 執行", "Agent executions"),
             "agent_execution_claim_next, agent_execution_heartbeat, agent_execution_checkpoint",
             T("已提供", "Available"),
             "ok",
@@ -400,7 +400,7 @@
             "warn",
             T("只保存明確、可重用且已確認的偏好。", "Save confirmed, reusable preferences.")),
         new(
-            "project_artifact_* / managed_file_*",
+            "project_artifact_publish / project_artifacts_list / project_artifacts_search / project_artifact_get / managed_file_register / managed_files_list / managed_files_search",
             T("發佈、搜尋或讀取 project-scoped artifact records，並以 logical Managed File contract 註冊、列出與搜尋檔案。", "Publish or find project artifacts and managed files."),
             T("混合", "Read and write"),
             "warn",
@@ -412,8 +412,8 @@
             "warn",
             T("模型、維度、profile 或 summary 資料需要重建時使用。", "Use when vector settings or summary data need rebuilding.")),
         new(
-            "maintenance_status / maintenance_lease_*",
-            T("檢查維護狀態並讓 agent 宣告工作 lease。", "Check maintenance status and manage a work lease."),
+            "maintenance_status / maintenance_lease_heartbeat / maintenance_lease_complete",
+            T("檢查維護狀態、建立或續期工作租約。完成租約時需指定租約 ID。", "Check maintenance status, create or renew a work lease, or complete a lease by ID."),
             T("維運", "Operations"),
             "neutral",
             T("排程維護前後用於降低衝突。", "Coordinate around scheduled maintenance.")),
@@ -573,7 +573,7 @@
             T("處理 conversation staging、提案 審核與 治理建議。", "Review staged conversations, proposals, and suggested actions.")),
         new(
             T("使用者與安全", "Accounts and security"),
-            "/api/user-preferences, /api/me/*, /api/security/*",
+            "/api/user/preferences, /api/me/*, /api/security/*",
             T("管理偏好、個人 token、tenant、project grant、audit events。", "Manage preferences, personal tokens, tenants, grants, and audit events.")),
         new(
             T("維運工作", "Operations"),

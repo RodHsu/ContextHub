@@ -9672,7 +9672,7 @@ a.button-like {
 }
 
 .mcp-tools-table-shell {
-    max-height: none;
+    max-block-size: min(30rem, 70dvh);
     width: 100%;
     max-width: 100%;
     overflow-x: auto;
@@ -9702,7 +9702,7 @@ a.button-like {
 
     .mcp-tools-page-body .mcp-tools-table {
         width: 100%;
-        min-width: 0;
+        min-width: 42rem;
         table-layout: fixed;
     }
 

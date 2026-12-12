@@ -862,7 +862,8 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         governanceHtml.Should().Contain("治理清單");
         governanceHtml.Should().Contain("治理細節");
         governanceHtml.Should().Contain("執行治理分析");
-        governanceHtml.Should().Contain("不會自動塞示範資料");
+        governanceHtml.Should().Contain("governance-workspace-section");
+        governanceHtml.Should().Contain("需要重新索引：示範記憶");
 
         using var skillsResponse = await client.GetAsync("/skills");
         skillsResponse.StatusCode.Should().Be(HttpStatusCode.OK);

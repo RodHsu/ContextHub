@@ -1151,7 +1151,8 @@ textarea:disabled {
     overscroll-behavior-y: auto;
 }
 
-.operations-projection-table > .table-scroll-shell {
+.operations-projection-table > .table-scroll-shell,
+.mcp-tools-table-shell {
     overflow-y: auto !important;
 }
 
