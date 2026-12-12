@@ -366,7 +366,7 @@
         {
             _error = ex switch
             {
-                TokenExpirationInputException or PersonalTokenValidationException => ex.Message,
+                TokenExpirationInputException or SecurityCommandValidationException => ex.Message,
                 _ when reloading => DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _tokens.Count > 0, includeExceptionMessage: false),
                 _ => DashboardUiErrorFormatter.BuildActionError(T("確認存取權杖操作", "Confirming the access token operation"), ex, includeExceptionMessage: false)
             };

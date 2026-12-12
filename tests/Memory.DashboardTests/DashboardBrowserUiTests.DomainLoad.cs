@@ -16,6 +16,87 @@ public sealed partial class DashboardBrowserUiTests
         DomainLoadViewportCases.Select(viewport => new object[] { viewport.Width, viewport.Height, viewport.English });
 
     [Theory]
+    [InlineData(320, 700, false)]
+    [InlineData(390, 844, true)]
+    public async Task Security_token_receipt_remains_copyable_if_the_list_refresh_fails(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("security-token-receipt", width, height));
+        await context.GrantPermissionsAsync(["clipboard-read", "clipboard-write"]);
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/security?domainLoad=security&securityTokenReadbackFailure=true", english);
+        var create = page.GetByRole(AriaRole.Button, new() { Name = english ? "Create my token" : "建立我的 Token", Exact = true });
+        await create.PressAsync("Enter");
+        var error = page.Locator(".toast-error");
+        var receipt = page.Locator(".security-token-secret-panel");
+        var plaintext = receipt.Locator("textarea");
+        await Expect(error).ToContainTextAsync(english ? "The change was saved." : "變更已儲存。");
+        await Expect(receipt).ToBeVisibleAsync();
+        var expected = await plaintext.InputValueAsync();
+        Assert.NotEmpty(expected);
+        await receipt.GetByRole(AriaRole.Button, new() { Name = english ? "Copy token" : "複製 Token", Exact = true }).PressAsync("Enter");
+        await Expect(page.Locator(".toast:not(.toast-error)")).ToHaveTextAsync(english ? "Full token copied." : "已複製完整 Token。");
+        Assert.Equal(expected, await page.EvaluateAsync<string>("navigator.clipboard.readText()"));
+
+        await page.GetByRole(AriaRole.Button, new() { Name = english ? "Reload" : "重新讀取", Exact = true }).PressAsync("Enter");
+        await Expect(create).ToBeEnabledAsync();
+        await Expect(plaintext).ToHaveValueAsync(expected);
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = english ? "My tokens" : "我的 Token", Exact = true })
+            .Locator("tbody tr").First).ToContainTextAsync("admin MCP");
+        await page.GetByRole(AriaRole.Button, new() { Name = "unavailable-security-tenant", Exact = true }).PressAsync("Enter");
+        await Expect(receipt).ToHaveCountAsync(0);
+    }
+
+    [Theory]
+    [MemberData(nameof(DomainLoadViewports))]
+    public async Task Domain_500_security_commands_keep_input_and_recover_readback(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("security-command-recovery", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/security?domainLoad=security&securityCommandRecovery=true", english);
+        var users = page.GetByRole(AriaRole.Region, new() { Name = english ? "Account management" : "帳戶管理", Exact = true });
+        var grants = page.GetByRole(AriaRole.Region, new() { Name = english ? "Project grants" : "Project 授權", Exact = true });
+        var error = page.Locator(".toast-error");
+        var project = page.GetByLabel(english ? "ProjectId" : "專案 ID", new() { Exact = true });
+        var save = page.GetByRole(AriaRole.Button, new() { Name = english ? "Save grant" : "儲存授權", Exact = true });
+        await Expect(users.Locator("tbody tr")).ToHaveCountAsync(50);
+        await project.FillAsync("phase2-grant-recovery");
+        await save.PressAsync("Enter");
+        await Expect(error).ToHaveTextAsync(english
+            ? "Confirming the security operation failed. The API returned 409 Conflict."
+            : "確認安全管理操作失敗：API 回應 409 Conflict。");
+        await Expect(project).ToHaveValueAsync("phase2-grant-recovery");
+        await Expect(grants.GetByText("phase2-grant-recovery", new() { Exact = true })).ToHaveCountAsync(0);
+        await RecordInventoryLoadAsync(page, "security", width, english, 50, "grant-conflict");
+
+        await save.PressAsync("Enter");
+        await Expect(page.Locator(".toast:not(.toast-error)")).ToContainTextAsync("phase2-grant-recovery");
+        await Expect(error).ToHaveTextAsync(english
+            ? "The change was saved. Reload security data to see the latest results."
+            : "變更已儲存。請重新讀取安全管理資料以查看最新結果。");
+        await Expect(save).ToBeDisabledAsync();
+        var tokenTable = page.GetByRole(AriaRole.Region, new() { Name = english ? "Token management" : "Token 管理", Exact = true });
+        await Expect(tokenTable.GetByRole(AriaRole.Button, new() { Name = english ? "Edit" : "編輯", Exact = true }).First).ToBeDisabledAsync();
+        await Expect(grants.GetByText("phase2-grant-recovery", new() { Exact = true })).ToHaveCountAsync(0);
+        await page.GetByRole(AriaRole.Button, new() { Name = english ? "Reload" : "重新讀取", Exact = true }).PressAsync("Enter");
+        await Expect(grants.GetByText("phase2-grant-recovery", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(page.Locator("select option[value='phase2-grant-recovery']")).ToHaveCountAsync(2);
+        await Expect(save).ToBeEnabledAsync();
+        await Expect(tokenTable.GetByRole(AriaRole.Button, new() { Name = english ? "Edit" : "編輯", Exact = true }).First).ToBeEnabledAsync();
+
+        var username = page.GetByLabel(english ? "Username" : "帳號", new() { Exact = true });
+        var add = page.GetByRole(AriaRole.Button, new() { Name = english ? "Add account" : "新增帳戶", Exact = true });
+        await username.FillAsync("admin");
+        await page.GetByLabel(english ? "Display name" : "顯示名稱", new() { Exact = true }).Last.FillAsync("Recovery member");
+        await add.PressAsync("Enter");
+        await Expect(error).ToHaveTextAsync(english ? "This username already exists in the tenant." : "此帳號已存在於租戶中。");
+        await Expect(username).ToHaveValueAsync("admin");
+        await username.FillAsync("000-recovery-user");
+        await add.PressAsync("Enter");
+        await Expect(users.Locator("tbody tr").First).ToContainTextAsync("000-recovery-user");
+        await Expect(error).ToHaveCountAsync(0);
+    }
+
+    [Theory]
     [MemberData(nameof(DomainLoadViewports))]
     public async Task Domain_500_skill_export_recovers_at_the_selected_version(int width, int height, bool english)
     {

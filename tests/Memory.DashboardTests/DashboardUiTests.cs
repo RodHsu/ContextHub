@@ -445,8 +445,43 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         try
         {
             CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
-            var failure = await Assert.ThrowsAsync<PersonalTokenValidationException>(() =>
+            var failure = await Assert.ThrowsAsync<SecurityCommandValidationException>(() =>
                 client.UpdateMyApiTokenAsync(Guid.NewGuid(), new(Scopes: []), CancellationToken.None));
+            Assert.Equal(HttpStatusCode.BadRequest, failure.StatusCode);
+            Assert.Equal(expected, failure.Message);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
+    }
+
+    [Theory]
+    [InlineData("tenant", "Tenant 'team-a' already exists.", "zh-Hant", "此租戶識別碼已存在。")]
+    [InlineData("user", "User 'admin' already exists in this tenant.", "en", "This username already exists in the tenant.")]
+    [InlineData("projectGrant", "Tenant is not active.", "zh-Hant", "此租戶未啟用。")]
+    public async Task Security_commands_preserve_structured_directory_validation(string field, string message, string language, string expected)
+    {
+        using var httpClient = new HttpClient(new SequencedHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = JsonContent.Create(new { errors = new Dictionary<string, string[]> { [field] = [message] } })
+        }))
+        {
+            BaseAddress = new Uri("http://context-hub.test")
+        };
+        var client = new ContextHubApiClient(httpClient);
+        var tenantId = Guid.NewGuid();
+        var previous = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
+            var failure = await Assert.ThrowsAsync<SecurityCommandValidationException>(() => field switch
+            {
+                "tenant" => client.CreateTenantAsync(new("team-a", "Team A"), CancellationToken.None),
+                "user" => client.CreateTenantUserAsync(new(tenantId, "admin", "Admin", string.Empty, TenantUserRole.Member, string.Empty), CancellationToken.None),
+                "projectGrant" => client.UpsertTenantProjectGrantAsync(new(tenantId, "project-a", true, false, false), CancellationToken.None),
+                _ => throw new ArgumentOutOfRangeException(nameof(field))
+            });
             Assert.Equal(HttpStatusCode.BadRequest, failure.StatusCode);
             Assert.Equal(expected, failure.Message);
         }

@@ -386,7 +386,7 @@
                                     <td>@LastUsedText(token)</td>
                                     <td>@token.Notes</td>
                                     <td class="security-token-actions-cell">
-                                        <button type="button" class="ghost-button" @onclick="@(() => EditToken(token))" @onclick:stopPropagation="true" disabled="@(_loading || token.RevokedAt.HasValue)">@T("編輯", "Edit")</button>
+                                        <button type="button" class="ghost-button" @onclick="@(() => EditToken(token))" @onclick:stopPropagation="true" disabled="@(TenantActionsDisabled || token.RevokedAt.HasValue)">@T("編輯", "Edit")</button>
                                         <button type="button"
                                                 class="ghost-button security-token-more-button"
                                                 aria-expanded="@(_openTokenActionsId == token.Id ? "true" : "false")"
@@ -408,8 +408,8 @@
                                                 }
                                                 else
                                                 {
-                                                    <button type="button" class="ghost-button" @onclick="@(() => RegenerateTokenAsync(token.Id))" disabled="@_loading">@T("重新產生 Token", "Regenerate token")</button>
-                                                    <button type="button" class="ghost-button danger-button" @onclick="@(() => RevokeTokenAsync(token.Id))" disabled="@_loading">@T("撤銷 Token", "Revoke token")</button>
+                                                    <button type="button" class="ghost-button" @onclick="@(() => RegenerateTokenAsync(token.Id))" disabled="@TenantActionsDisabled">@T("重新產生 Token", "Regenerate token")</button>
+                                                    <button type="button" class="ghost-button danger-button" @onclick="@(() => RevokeTokenAsync(token.Id))" disabled="@TenantActionsDisabled">@T("撤銷 Token", "Revoke token")</button>
                                                     <span class="table-subtitle">@T("完整 token 只會在重新產生後顯示一次。", "The full token appears once after regeneration.")</span>
                                                 }
                                             </div>
@@ -647,7 +647,7 @@
         var grants = await ApiClient.GetTenantProjectGrantsAsync(tenantId, CancellationToken.None);
         var tokens = await ApiClient.GetApiTokensAsync(tenantId, _includeRevokedTokens, CancellationToken.None);
         var audit = await ApiClient.GetSecurityAuditEventsAsync(tenantId, 100, CancellationToken.None);
-        var projects = await LoadProjectOptionsAsync();
+        var projects = await LoadProjectOptionsAsync(grants);
 
         _users = users;
         _grants = grants;
@@ -679,7 +679,6 @@
             _tenantDisplayName = string.Empty;
             SetSelectedTenant(tenant.Id);
             SetMessage(T($"已新增租戶 {tenant.Slug}。", $"Added tenant {tenant.Slug}."));
-            await ReloadTenantsAsync();
         }, requiresTenant: false);
     }
 
@@ -699,7 +698,6 @@
             _userPassword = string.Empty;
             _tokenOwnerUserId = user.Id.ToString();
             SetMessage(T($"已新增帳戶 {user.Username}。", $"Added account {user.Username}."));
-            await LoadSelectedTenantAsync();
         });
     }
 
@@ -723,7 +721,6 @@
                 CancellationToken.None);
             _tokenOwnerUserId = user.Id.ToString();
             SetMessage(T($"已建立目前登入帳號 {user.Username}。", $"Created an account for {user.Username}."));
-            await LoadSelectedTenantAsync();
         });
     }
 
@@ -751,7 +748,6 @@
             _myTokenName = string.Empty;
             _myTokenNotes = string.Empty;
             SetMessage(T($"已建立我的 Token {result.Token.Name}。", $"Created my token {result.Token.Name}."));
-            await LoadSelectedTenantAsync();
         });
     }
 
@@ -766,7 +762,6 @@
         {
             var grant = await ApiClient.UpsertTenantProjectGrantAsync(new TenantProjectGrantUpsertRequest(tenantId, _grantProjectId, _grantCanRead, _grantCanWrite, _grantCanManageTokens), CancellationToken.None);
             SetMessage(T($"已儲存 {grant.ProjectId} 授權。", $"Saved the grant for {grant.ProjectId}."));
-            await LoadSelectedTenantAsync();
         });
     }
 
@@ -794,7 +789,6 @@
             _tokenName = string.Empty;
             _tokenNotes = string.Empty;
             SetMessage(T($"已建立 Token {result.Token.Name}。", $"Created token {result.Token.Name}."));
-            await LoadSelectedTenantAsync();
         });
     }
 
@@ -809,7 +803,6 @@
             }
 
             SetMessage(T($"已撤銷 Token {token.Name}。", $"Revoked token {token.Name}."));
-            await LoadSelectedTenantAsync();
         });
 
     private async Task RegenerateTokenAsync(Guid tokenId)
@@ -824,7 +817,6 @@
 
             _createdPlainToken = result.PlainToken;
             SetMessage(T($"已重新產生 Token {result.Token.Name}，完整 token 只會顯示這一次。", $"Regenerated token {result.Token.Name}. The full token appears once."));
-            await LoadSelectedTenantAsync();
         });
 
     private async Task CopyCreatedTokenAsync()
@@ -878,7 +870,6 @@
                 CancellationToken.None);
             SetMessage(T($"已更新 Token {token.Name}。", $"Updated token {token.Name}."));
             CancelTokenEdit();
-            await LoadSelectedTenantAsync();
         });
     }
 
@@ -901,7 +892,21 @@
             if (requiresTenant && !_tenantLoaded) return;
 
             _createdPlainToken = null;
+            ClearMessage();
             await action();
+
+            try
+            {
+                if (requiresTenant)
+                    await LoadSelectedTenantAsync();
+                else
+                    await ReloadTenantsAsync();
+            }
+            catch (Exception)
+            {
+                _tenantLoaded = false;
+                SetError(T("變更已儲存。請重新讀取安全管理資料以查看最新結果。", "The change was saved. Reload security data to see the latest results."));
+            }
         });
 
     private async Task RunLoadingAsync(Func<Task> action, bool readsTenantDirectory = false)
@@ -914,13 +919,17 @@
         try
         {
             await action();
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
+            if (_error is null)
+                _lastUpdatedAt = DateTimeOffset.UtcNow;
         }
         catch (Exception ex)
         {
-            SetError(readsTenantDirectory
-                ? T("無法讀取安全管理資料，請重試。", "Could not load security data. Try again.")
-                : ex.Message);
+            SetError(ex switch
+            {
+                _ when readsTenantDirectory => T("無法讀取安全管理資料，請重試。", "Could not load security data. Try again."),
+                TokenExpirationInputException or SecurityCommandValidationException => ex.Message,
+                _ => DashboardUiErrorFormatter.BuildActionError(T("確認安全管理操作", "Confirming the security operation"), ex, includeExceptionMessage: false)
+            });
         }
         finally
         {
@@ -989,14 +998,17 @@
             ? null
             : DateTimeOffset.TryParse(value, out var parsed)
             ? parsed
-            : throw new InvalidOperationException(T("到期時間格式無法解析，請使用 ISO 8601。", "Enter an expiration date in ISO 8601 format."));
+            : throw new TokenExpirationInputException();
 
-    private async Task<IReadOnlyList<string>> LoadProjectOptionsAsync()
+    private sealed class TokenExpirationInputException()
+        : Exception(T("到期時間格式無法解析，請使用 ISO 8601。", "Enter an expiration date in ISO 8601 format."));
+
+    private async Task<IReadOnlyList<string>> LoadProjectOptionsAsync(IReadOnlyList<TenantProjectGrantResult> grants)
     {
         var suggestions = await ApiClient.GetMemoryProjectsAsync(null, 100, CancellationToken.None);
         return suggestions
             .Select(project => project.ProjectId)
-            .Concat(_grants.Select(grant => grant.ProjectId))
+            .Concat(grants.Select(grant => grant.ProjectId))
             .Append(ProjectContext.DefaultProjectId)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(projectId => projectId, StringComparer.OrdinalIgnoreCase)

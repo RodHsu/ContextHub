@@ -15,6 +15,12 @@ internal sealed partial class BrowserTestContextHubApiClient
     private int _accountTokenEditAttempts;
     private int _accountTokenEditReadbackFailures;
     private ApiTokenResult? _editedAccountToken;
+    private int _securityGrantAttempts;
+    private int _securityGrantReadbackFailures;
+    private TenantProjectGrantResult? _savedSecurityGrant;
+    private TenantUserResult? _createdSecurityUser;
+    private ApiTokenResult? _createdSecurityToken;
+    private int _securityTokenReadbackFailures;
 
     private bool IsDomainLoad(string domain) => IsFixtureEnabled("domainLoad", domain);
 

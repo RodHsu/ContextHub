@@ -2508,7 +2508,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public async Task<TenantResult> CreateTenantAsync(TenantCreateRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/security/tenants", request, cancellationToken);
-        return await ReadRequiredAsync<TenantResult>(response, cancellationToken);
+        return await ReadSecurityCommandAsync<TenantResult>(response, "tenant", cancellationToken);
     }
 
     public Task<IReadOnlyList<TenantUserResult>> GetTenantUsersAsync(Guid tenantId, bool includeArchived, CancellationToken cancellationToken)
@@ -2527,7 +2527,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             request.Role,
             Password = request.PasswordHash
         }, cancellationToken);
-        return await ReadRequiredAsync<TenantUserResult>(response, cancellationToken);
+        return await ReadSecurityCommandAsync<TenantUserResult>(response, "user", cancellationToken);
     }
 
     public Task<IReadOnlyList<TenantProjectGrantResult>> GetTenantProjectGrantsAsync(Guid tenantId, CancellationToken cancellationToken)
@@ -2541,7 +2541,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             request.CanWrite,
             request.CanManageTokens
         }, cancellationToken);
-        return await ReadRequiredAsync<TenantProjectGrantResult>(response, cancellationToken);
+        return await ReadSecurityCommandAsync<TenantProjectGrantResult>(response, "projectGrant", cancellationToken);
     }
 
     public Task<IReadOnlyList<ApiTokenResult>> GetApiTokensAsync(Guid tenantId, bool includeRevoked, CancellationToken cancellationToken)
@@ -2561,25 +2561,25 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             request.AllowedProjectIds,
             request.ExpiresAt
         }, cancellationToken);
-        return await ReadRequiredAsync<ApiTokenCreatedResult>(response, cancellationToken);
+        return await ReadSecurityCommandAsync<ApiTokenCreatedResult>(response, "token", cancellationToken);
     }
 
     public async Task<ApiTokenResult> UpdateApiTokenAsync(Guid tokenId, ApiTokenUpdateRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PatchAsJsonAsync($"/api/security/tokens/{tokenId}", request, cancellationToken);
-        return await ReadRequiredAsync<ApiTokenResult>(response, cancellationToken);
+        return await ReadSecurityCommandAsync<ApiTokenResult>(response, "token", cancellationToken);
     }
 
     public async Task<ApiTokenResult> RevokeApiTokenAsync(Guid tokenId, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsync($"/api/security/tokens/{tokenId}/revoke", null, cancellationToken);
-        return await ReadRequiredAsync<ApiTokenResult>(response, cancellationToken);
+        return await ReadSecurityCommandAsync<ApiTokenResult>(response, "token", cancellationToken);
     }
 
     public async Task<ApiTokenCreatedResult> RegenerateApiTokenAsync(Guid tokenId, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsync($"/api/security/tokens/{tokenId}/regenerate", null, cancellationToken);
-        return await ReadRequiredAsync<ApiTokenCreatedResult>(response, cancellationToken);
+        return await ReadSecurityCommandAsync<ApiTokenCreatedResult>(response, "token", cancellationToken);
     }
 
     public Task<IReadOnlyList<SecurityAuditEventResult>> GetSecurityAuditEventsAsync(Guid? tenantId, int limit, CancellationToken cancellationToken)
@@ -2616,28 +2616,28 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             request.AllowedProjectIds,
             request.ExpiresAt
         }, cancellationToken);
-        return await ReadPersonalTokenChangeAsync<ApiTokenCreatedResult>(response, cancellationToken);
+        return await ReadSecurityCommandAsync<ApiTokenCreatedResult>(response, "token", cancellationToken);
     }
 
     public async Task<ApiTokenResult> UpdateMyApiTokenAsync(Guid tokenId, ApiTokenUpdateRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PatchAsJsonAsync($"/api/me/tokens/{tokenId}", request, cancellationToken);
-        return await ReadPersonalTokenChangeAsync<ApiTokenResult>(response, cancellationToken);
+        return await ReadSecurityCommandAsync<ApiTokenResult>(response, "token", cancellationToken);
     }
 
     public async Task<ApiTokenResult> RevokeMyApiTokenAsync(Guid tokenId, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsync($"/api/me/tokens/{tokenId}/revoke", null, cancellationToken);
-        return await ReadPersonalTokenChangeAsync<ApiTokenResult>(response, cancellationToken);
+        return await ReadSecurityCommandAsync<ApiTokenResult>(response, "token", cancellationToken);
     }
 
     public async Task<ApiTokenCreatedResult> RegenerateMyApiTokenAsync(Guid tokenId, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsync($"/api/me/tokens/{tokenId}/regenerate", null, cancellationToken);
-        return await ReadPersonalTokenChangeAsync<ApiTokenCreatedResult>(response, cancellationToken);
+        return await ReadSecurityCommandAsync<ApiTokenCreatedResult>(response, "token", cancellationToken);
     }
 
-    private static async Task<T> ReadPersonalTokenChangeAsync<T>(HttpResponseMessage response, CancellationToken cancellationToken)
+    private static async Task<T> ReadSecurityCommandAsync<T>(HttpResponseMessage response, string field, CancellationToken cancellationToken)
     {
         if (response.StatusCode == HttpStatusCode.BadRequest)
         {
@@ -2651,12 +2651,12 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
                 problem = null;
             }
 
-            if (problem?.Errors.TryGetValue("token", out var messages) == true)
+            if (problem?.Errors.TryGetValue(field, out var messages) == true)
             {
                 foreach (var message in messages ?? [])
                 {
-                    if (PersonalTokenValidationException.Translate(message) is { } localized)
-                        throw new PersonalTokenValidationException(localized);
+                    if (SecurityCommandValidationException.Translate(field, message) is { } localized)
+                        throw new SecurityCommandValidationException(localized);
                 }
             }
         }

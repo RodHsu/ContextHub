@@ -2001,7 +2001,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             IsDomainLoad("security")
                 ? tenantId == UnavailableSecurityTenant.Id
                     ? throw new InvalidOperationException("Synthetic tenant directory unavailable.")
-                    : ReadUserLoad(tenantId)
+                    : _createdSecurityUser is { } created && IsFixtureEnabled("securityCommandRecovery")
+                        ? ReadUserLoad(tenantId).Prepend(created).ToArray()
+                        : ReadUserLoad(tenantId)
                 : Profile == DashboardBrowserTestProfile.Empty
                 ? []
                 :
@@ -2011,29 +2013,70 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 ]);
 
     public Task<TenantUserResult> CreateTenantUserAsync(TenantUserCreateRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new TenantUserResult(Guid.NewGuid(), request.TenantId, request.Username, request.DisplayName, request.Email, request.Role, TenantUserStatus.Active, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+    {
+        var user = new TenantUserResult(Guid.NewGuid(), request.TenantId, request.Username, request.DisplayName, request.Email,
+            request.Role, TenantUserStatus.Active, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        if (IsFixtureEnabled("securityCommandRecovery"))
+        {
+            if (request.Username == "admin")
+                throw new SecurityCommandValidationException(SecurityCommandValidationException.Translate("user", "User 'admin' already exists in this tenant.")!);
+            _createdSecurityUser = user;
+        }
+
+        return Task.FromResult(user);
+    }
 
     public Task<IReadOnlyList<TenantProjectGrantResult>> GetTenantProjectGrantsAsync(Guid tenantId, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<TenantProjectGrantResult>>(
-        [
-            new TenantProjectGrantResult(Guid.Parse("74000000-0000-0000-0000-000000000001"), tenantId, "ContextHub", true, true, true, DateTimeOffset.UtcNow.AddDays(-8), DateTimeOffset.UtcNow.AddHours(-1))
-        ]);
+    {
+        var existing = new TenantProjectGrantResult(Guid.Parse("74000000-0000-0000-0000-000000000001"), tenantId, "ContextHub",
+            true, true, true, DateTimeOffset.UtcNow.AddDays(-8), DateTimeOffset.UtcNow.AddHours(-1));
+        if (IsFixtureEnabled("securityCommandRecovery") && _savedSecurityGrant is { } saved)
+        {
+            if (Interlocked.Increment(ref _securityGrantReadbackFailures) == 1)
+                throw new InvalidOperationException("Synthetic grant readback failure.");
+            return Task.FromResult<IReadOnlyList<TenantProjectGrantResult>>([existing, saved]);
+        }
+
+        return Task.FromResult<IReadOnlyList<TenantProjectGrantResult>>([existing]);
+    }
 
     public Task<TenantProjectGrantResult> UpsertTenantProjectGrantAsync(TenantProjectGrantUpsertRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new TenantProjectGrantResult(Guid.NewGuid(), request.TenantId, request.ProjectId, request.CanRead, request.CanWrite, request.CanManageTokens, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+    {
+        var grant = new TenantProjectGrantResult(Guid.NewGuid(), request.TenantId, request.ProjectId, request.CanRead, request.CanWrite,
+            request.CanManageTokens, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        if (IsFixtureEnabled("securityCommandRecovery"))
+        {
+            if (Interlocked.Increment(ref _securityGrantAttempts) == 1)
+                throw new HttpRequestException("API 回應 409 Conflict：Synthetic grant conflict.", null, HttpStatusCode.Conflict);
+            _savedSecurityGrant = grant;
+        }
+
+        return Task.FromResult(grant);
+    }
 
     public Task<IReadOnlyList<ApiTokenResult>> GetApiTokensAsync(Guid tenantId, bool includeRevoked, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<ApiTokenResult>>(
+    {
+        if (IsFixtureEnabled("securityTokenReadbackFailure") && _createdSecurityToken is { } created && created.TenantId == tenantId)
+        {
+            if (Interlocked.Increment(ref _securityTokenReadbackFailures) == 1)
+                throw new InvalidOperationException("Synthetic token readback failure after creation.");
+            return Task.FromResult<IReadOnlyList<ApiTokenResult>>(ReadTokenLoad(tenantId).Prepend(created).ToArray());
+        }
+
+        return Task.FromResult<IReadOnlyList<ApiTokenResult>>(
             IsDomainLoad("security") || IsDomainLoad("tokens") ? ReadTokenLoad(tenantId) : Profile == DashboardBrowserTestProfile.Empty
                 ? []
                 :
                 [
                     new ApiTokenResult(Guid.Parse("75000000-0000-0000-0000-000000000001"), tenantId, DemoUser(tenantId).Id, "Codex MCP", "外部 Codex 連線使用", "ctxh_9f7a1c", "4A2F", ["memory:read", "memory:write"], ["ContextHub"], null, null, DateTimeOffset.UtcNow.AddMinutes(-12), "203.0.113.42", "codex-mcp-client/1.0", DateTimeOffset.UtcNow.AddDays(-7), DateTimeOffset.UtcNow.AddMinutes(-12))
                 ]);
+    }
 
     public Task<ApiTokenCreatedResult> CreateApiTokenAsync(ApiTokenCreateRequest request, CancellationToken cancellationToken)
     {
         var token = new ApiTokenResult(Guid.NewGuid(), request.TenantId, request.OwnerUserId, request.Name, request.Notes ?? string.Empty, "ctxh_demo", "9F0A", request.Scopes ?? ["memory:read"], request.AllowedProjectIds ?? [], request.ExpiresAt, null, null, string.Empty, string.Empty, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        if (IsFixtureEnabled("securityTokenReadbackFailure"))
+            _createdSecurityToken = token;
         return Task.FromResult(new ApiTokenCreatedResult(token, "ctxh_demo_plain_token_9F0A"));
     }
 
