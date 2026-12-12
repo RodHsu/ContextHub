@@ -324,6 +324,62 @@ public sealed partial class DashboardBrowserUiTests
 
     [Theory]
     [MemberData(nameof(DomainLoadViewports))]
+    public async Task Graph_Refresh_Failure_Preserves_The_Localized_Graph_And_Can_Be_Retried(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("graph-refresh-failure", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/graph?domainLoad=graph&graphRefreshFailure=true", english, member: !english);
+        var nodes = page.Locator("[data-graph-node-id]");
+        var limit = page.GetByLabel(english ? "Node limit" : "節點上限");
+        var project = page.GetByLabel(english ? "Project view" : "專案檢視", new() { Exact = true });
+        var status = page.Locator(".graph-status-strip");
+        var timestamp = page.Locator(".refresh-status-time .client-local-time");
+        var refresh = page.GetByRole(AriaRole.Button, new() { Name = english ? "Refresh graph" : "更新圖譜", Exact = true });
+        var banner = page.GetByRole(AriaRole.Alert).Filter(new() { HasText = english ? "Could not refresh the memory graph" : "無法更新記憶圖譜" });
+        await Expect(nodes.First).ToBeVisibleAsync();
+        var originalNode = await nodes.First.GetAttributeAsync("data-graph-node-id");
+
+        await project.SelectOptionAsync("ContextHub");
+        await Expect(timestamp).ToBeVisibleAsync();
+        var previousRefresh = await timestamp.GetAttributeAsync("data-local-iso");
+        await Expect(timestamp).Not.ToHaveAttributeAsync("data-local-iso", previousRefresh!);
+        await Expect(status).ToContainTextAsync(english ? "Integrated view of all projects" : "全部專案整合視圖");
+        await limit.FillAsync("119");
+        await refresh.PressAsync("Enter");
+        await Expect(banner).ToHaveTextAsync(english ? "Could not refresh the memory graph. Try refreshing again." : "無法更新記憶圖譜，請再試一次。");
+        var fitsInBanner = await banner.EvaluateAsync<bool>("""
+            element => {
+                const content = document.createRange();
+                content.selectNodeContents(element);
+                const text = content.getBoundingClientRect();
+                const frame = element.getBoundingClientRect();
+                const workspace = element.nextElementSibling.getBoundingClientRect();
+                return text.bottom <= frame.bottom + 1 && text.right <= frame.right + 1 && frame.bottom <= workspace.top;
+            }
+            """);
+        fitsInBanner.Should().BeTrue("the localized message and its alert should fit above the graph workspace");
+        await Expect(nodes.First).ToHaveAttributeAsync("data-graph-node-id", originalNode!);
+        await Expect(status).ToContainTextAsync(english ? "Integrated view of all projects" : "全部專案整合視圖");
+        await Expect(project).ToHaveValueAsync("ContextHub");
+        await Expect(limit).ToHaveValueAsync("119");
+        await Expect(page.GetByText("GRAPH_FIXTURE_UNAVAILABLE", new() { Exact = false })).ToHaveCountAsync(0);
+        var failedRefresh = await timestamp.GetAttributeAsync("data-local-iso");
+        await Expect(timestamp).Not.ToHaveAttributeAsync("data-local-iso", failedRefresh!);
+        await Expect(banner).ToBeVisibleAsync();
+        await RecordInventoryLoadAsync(page, "graph", width, english, await nodes.CountAsync(), "refresh-failure");
+
+        await limit.FillAsync("120");
+        await refresh.PressAsync("Enter");
+        await Expect(banner).ToHaveCountAsync(0);
+        await Expect(status).ToContainTextAsync(english ? "Project · ContextHub" : "專案 · ContextHub");
+        await Expect(page.Locator(".graph-alert")).ToHaveTextAsync(english
+            ? "Loaded 120 nodes. Refine the filters to see more relevant relationships."
+            : "已載入 120 個節點。請調整篩選條件，查看更相關的關係。");
+        await RecordInventoryLoadAsync(page, "graph", width, english, await nodes.CountAsync(), "refresh-recovered");
+    }
+
+    [Theory]
+    [MemberData(nameof(DomainLoadViewports))]
     public async Task Domain_500_diagnostics_respect_graph_observation_and_execution_windows(int width, int height, bool english)
     {
         await using var memberContext = await _fixture.CreateContextAsync(new("graph-domain-load", width, height));

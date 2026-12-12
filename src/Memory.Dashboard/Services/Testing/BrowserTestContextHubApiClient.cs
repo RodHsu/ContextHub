@@ -1199,6 +1199,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("graphRefreshFailure") && request.MaxNodes == 119)
+            throw new HttpRequestException("圖譜替身原始診斷 GRAPH_FIXTURE_UNAVAILABLE", null, HttpStatusCode.ServiceUnavailable);
+
         var candidates = FilterGraphMemories(request, BuildMemories()).ToArray();
         if (candidates.Length == 0)
         {

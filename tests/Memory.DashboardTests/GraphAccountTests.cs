@@ -186,6 +186,41 @@ public sealed class GraphAccountTests
         html.Should().Contain("current-private").And.NotContain("previous-private");
     }
 
+    [Fact]
+    public async Task Failed_refresh_rechecks_the_account_even_without_a_notification()
+    {
+        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdRefresh = false;
+        var transport = new GraphTransport((uri, _) =>
+        {
+            if (holdRefresh && uri.AbsolutePath.EndsWith("/graph", StringComparison.Ordinal))
+            {
+                started.TrySetResult();
+                return pending.Task;
+            }
+
+            return Task.FromResult(Reply(uri, "previous"));
+        });
+        using var http = CreateClient(transport);
+        using var services = CreateServices(http, authentication);
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var rendered = await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<Graph>(ParameterView.Empty));
+        var graph = services.GetRequiredService<CaptureGraphActivator>().Current!;
+        var load = typeof(Graph).GetMethod("LoadAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        (await renderer.Dispatcher.InvokeAsync(rendered.ToHtmlString)).Should().Contain("previous-private");
+
+        holdRefresh = true;
+        var refreshing = renderer.Dispatcher.InvokeAsync(() => (Task)load.Invoke(graph, null)!);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await renderer.Dispatcher.InvokeAsync(() => authentication.ChangeAccount(notify: false));
+        pending.SetResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        await refreshing.WaitAsync(TimeSpan.FromSeconds(5));
+
+        (await renderer.Dispatcher.InvokeAsync(rendered.ToHtmlString)).Should().NotContain("previous-private");
+    }
+
     private static Task ApplyAuthenticationChangeAsync(HtmlRenderer renderer, Graph graph, Task<AuthenticationState> state)
     {
         var apply = typeof(Graph).GetMethod("ApplyAuthenticationChangeAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
