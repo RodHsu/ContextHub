@@ -123,7 +123,7 @@ public sealed partial class DashboardBrowserUiTests
     }
 
     [Theory]
-    [InlineData("memories", "複製內容", "已複製 memory 內容")]
+    [InlineData("memories", "複製內容", "已複製記憶內容。")]
     [InlineData("account/tokens", "複製存取權杖", "已複製完整 Token。")]
     [InlineData("security", "複製 Token", "已複製完整 Token。")]
     public async Task Clipboard_Failure_Should_Show_Safe_Feedback_And_Keep_Circuit_Interactive(

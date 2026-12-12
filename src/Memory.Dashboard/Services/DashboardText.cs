@@ -7,6 +7,9 @@ public static class DashboardText
 {
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
+    public static string ValueOrNotAvailable(string? value)
+        => string.IsNullOrWhiteSpace(value) ? T("未提供", "Not available") : value;
+
     public static string Label(SecretKind value) => value switch
     {
         SecretKind.Opaque => T("不透明憑證", "Opaque credential"),

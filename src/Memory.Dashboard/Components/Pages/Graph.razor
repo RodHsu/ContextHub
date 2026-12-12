@@ -434,19 +434,19 @@
                                 }
                             </section>
 
-                            @if (_selectedDetails?.SourceContext is not null)
+                            @if (_selectedDetails?.SourceContext is { } source)
                             {
                                 <section class="memory-detail-section">
-                                    <div class="subpanel-title">@T("來源脈絡", "Source Context")</div>
+                                    <div class="subpanel-title">@T("來源脈絡", "Source context")</div>
                                     <dl class="definition-grid">
-                                        <div><dt>@T("連接器", "Connector")</dt><dd>@(_selectedDetails.SourceContext.ConnectorName ?? "n/a")</dd></div>
-                                        <div><dt>@T("連接器 ID", "Connector Id")</dt><dd>@(_selectedDetails.SourceContext.SourceConnectionId?.ToString() ?? "n/a")</dd></div>
-                                        <div><dt>@T("來源版本", "Source Version")</dt><dd>@(_selectedDetails.SourceContext.SourceVersion ?? "n/a")</dd></div>
-                                        <div><dt>@T("原始位置", "Origin")</dt><dd>@(_selectedDetails.SourceContext.OriginPathOrUrl ?? "n/a")</dd></div>
+                                        <div><dt>@T("連接器", "Connector")</dt><dd>@DashboardText.ValueOrNotAvailable(source.ConnectorName)</dd></div>
+                                        <div><dt>@T("連接器 ID", "Connector ID")</dt><dd>@DashboardText.ValueOrNotAvailable(source.SourceConnectionId?.ToString())</dd></div>
+                                        <div><dt>@T("來源版本", "Source revision")</dt><dd>@DashboardText.ValueOrNotAvailable(source.SourceVersion)</dd></div>
+                                        <div><dt>@T("原始位置", "Origin")</dt><dd>@DashboardText.ValueOrNotAvailable(source.OriginPathOrUrl)</dd></div>
                                     </dl>
-                                    @if (_selectedDetails.SourceContext.Lineage.Count > 0)
+                                    @if (source.Lineage.Count > 0)
                                     {
-                                        <div class="stack-item-meta">@string.Join(" -> ", _selectedDetails.SourceContext.Lineage)</div>
+                                        <div class="stack-item-meta">@string.Join(" -> ", source.Lineage)</div>
                                     }
                                 </section>
                             }

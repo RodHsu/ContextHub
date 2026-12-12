@@ -332,31 +332,31 @@
                             <div><dt>@T("更新時間 (Updated)", "Updated")</dt><dd><ClientLocalTime Value="_selected.Document.UpdatedAt" /></dd></div>
                         </dl>
 
-                        @if (_selected.SourceContext is not null)
+                        @if (_selected.SourceContext is { } source)
                         {
                             <section class="memory-detail-section">
                                 <div class="subpanel-title">@T("來源脈絡", "Source context")</div>
                                 <dl class="definition-grid">
-                                    <div><dt>@T("連接器", "Connector")</dt><dd>@(_selected.SourceContext.ConnectorName ?? "n/a")</dd></div>
-                                    <div><dt>@T("連接器 ID", "Connector ID")</dt><dd>@(_selected.SourceContext.SourceConnectionId?.ToString() ?? "n/a")</dd></div>
-                                    <div><dt>@T("來源版本", "Source revision")</dt><dd>@(_selected.SourceContext.SourceVersion ?? "n/a")</dd></div>
+                                    <div><dt>@T("連接器", "Connector")</dt><dd>@DashboardText.ValueOrNotAvailable(source.ConnectorName)</dd></div>
+                                    <div><dt>@T("連接器 ID", "Connector ID")</dt><dd>@DashboardText.ValueOrNotAvailable(source.SourceConnectionId?.ToString())</dd></div>
+                                    <div><dt>@T("來源版本", "Source revision")</dt><dd>@DashboardText.ValueOrNotAvailable(source.SourceVersion)</dd></div>
                                     <div>
                                         <dt>@T("最近同步", "Last sync")</dt>
                                         <dd>
-                                            @if (_selected.SourceContext.LastSuccessfulSyncAt.HasValue)
+                                            @if (source.LastSuccessfulSyncAt is { } lastSync)
                                             {
-                                                <ClientLocalTime Value="_selected.SourceContext.LastSuccessfulSyncAt.Value" />
+                                                <ClientLocalTime Value="lastSync" />
                                             }
                                             else
                                             {
-                                                <span>n/a</span>
+                                                <span>@T("無同步紀錄", "No sync recorded")</span>
                                             }
                                         </dd>
                                     </div>
                                 </dl>
-                                @if (_selected.SourceContext.Lineage.Count > 0)
+                                @if (source.Lineage.Count > 0)
                                 {
-                                    <div class="stack-item-meta">@string.Join(" -> ", _selected.SourceContext.Lineage)</div>
+                                    <div class="stack-item-meta">@string.Join(" -> ", source.Lineage)</div>
                                 }
                             </section>
                         }

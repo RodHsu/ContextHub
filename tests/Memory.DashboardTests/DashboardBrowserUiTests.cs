@@ -2565,7 +2565,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
                 State = WaitForSelectorState.Visible,
                 Timeout = 15000
             });
-            (await toast.InnerTextAsync()).Should().Contain("已複製 memory 內容");
+            (await toast.InnerTextAsync()).Should().Be("已複製記憶內容。");
         }
         catch
         {

@@ -1436,6 +1436,28 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             ? string.Join(Environment.NewLine, Enumerable.Range(1, 8).Select(index => $"Dense chunk line {index}: shared summary, project isolation, and runtime layout verification payload {index}."))
             : "這是一個示範 chunk。";
 
+        var sourceContext = new MemorySourceContextResult(
+            Guid.Parse("a1000000-0000-0000-0000-000000000001"),
+            "Browser Test Source",
+            "cursor-demo",
+            "v1",
+            "https://example.com/docs/context-hub",
+            DateTimeOffset.UtcNow.AddMinutes(-45),
+            DateTimeOffset.UtcNow.AddMinutes(-30),
+            ["browser-tests", "graph-page"]);
+        if (IsFixtureEnabled("sourceContextLocale"))
+        {
+            sourceContext = document.ExternalKey is "load-memory-001" or "load-memory-500"
+                ? new(null, " ", null, null, string.Empty, null, null, [])
+                : sourceContext with
+                {
+                    ConnectorName = "來源 Connector " + new string('W', 144),
+                    SourceVersion = "release-" + new string('v', 144),
+                    OriginPathOrUrl = "https://example.com/source/" + new string('a', 144),
+                    LastSuccessfulSyncAt = DomainLoadDate
+                };
+        }
+
         return Task.FromResult<MemoryDetailsResult?>(new MemoryDetailsResult(
             document,
             BuildMemoryRevisions(document),
@@ -1467,15 +1489,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                     DateTimeOffset.UtcNow.AddHours(-6))
             ],
             null,
-            new MemorySourceContextResult(
-                Guid.Parse("a1000000-0000-0000-0000-000000000001"),
-                "Browser Test Source",
-                "cursor-demo",
-                "v1",
-                "https://example.com/docs/context-hub",
-                DateTimeOffset.UtcNow.AddMinutes(-45),
-                DateTimeOffset.UtcNow.AddMinutes(-30),
-                ["browser-tests", "graph-page"])));
+            sourceContext));
     }
 
     private int _memoryEditVersionOffset;
