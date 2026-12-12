@@ -1,0 +1,27 @@
+@if (Offset > 0 || HasMore)
+{
+    <nav class="detail-actions" aria-label="@Label">
+        <button type="button" class="ghost-button" disabled="@(Busy || Offset == 0)" @onclick="PreviousAsync">
+            @DashboardLanguage.Text("上一頁", "Previous page")
+        </button>
+        <span role="status">@DashboardLanguage.Text($"第 {Offset / PageSize + 1} 頁", $"Page {Offset / PageSize + 1}")</span>
+        <button type="button" class="ghost-button" disabled="@(Busy || !HasMore)" @onclick="NextAsync">
+            @DashboardLanguage.Text("下一頁", "Next page")
+        </button>
+    </nav>
+}
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public int PageSize { get; set; } = 100;
+    [Parameter] public int Offset { get; set; }
+    [Parameter] public bool HasMore { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter, EditorRequired] public EventCallback<int> OffsetChanged { get; set; }
+
+    private Task PreviousAsync() => !Busy && Offset > 0
+        ? OffsetChanged.InvokeAsync(Math.Max(0, Offset - PageSize)) : Task.CompletedTask;
+
+    private Task NextAsync() => !Busy && HasMore && Offset <= int.MaxValue - PageSize
+        ? OffsetChanged.InvokeAsync(Offset + PageSize) : Task.CompletedTask;
+}

@@ -844,7 +844,10 @@ public sealed record PerformanceMeasureRequest(
     int MeasurementIterations = 3,
     PerformanceMeasurementMode MeasurementMode = PerformanceMeasurementMode.Iterations,
     int MeasurementDurationSeconds = 0,
-    int MaxMeasurementIterations = 5000);
+    int MaxMeasurementIterations = 5000)
+{
+    public const int MaximumFixedIterations = 20;
+}
 
 public sealed record PerformanceMetricResult(
     string Unit,
@@ -1909,7 +1912,10 @@ public sealed record ChatGptProposalListRequest(
     string? ProjectId = null,
     ChatGptProposalStatus? Status = null,
     int Limit = 50,
-    int Offset = 0);
+    int Offset = 0)
+{
+    public Guid? ProposalId { get; init; }
+}
 
 public sealed record ChatGptProposalDecisionRequest(
     Guid ProposalId,
@@ -2506,6 +2512,9 @@ public sealed record ProjectWorkItemListRequest(string ProjectId, ProjectWorkIte
 
     [JsonIgnore]
     public string? Query { get; init; }
+
+    [JsonIgnore]
+    public ProjectWorkItemStatus? ExcludeStatus { get; init; }
 }
 public sealed record ProjectWorkItemArchiveRequest(Guid WorkItemId, bool Archived = true, long? ExpectedRevision = null, string? RequestId = null);
 public sealed record ProjectWorkItemChecklistUpdateRequest(Guid WorkItemId, Guid ChecklistItemId, bool IsCompleted, long? ExpectedRevision = null, string? RequestId = null);

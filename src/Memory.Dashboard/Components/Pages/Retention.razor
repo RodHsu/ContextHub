@@ -15,21 +15,23 @@
               Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body retention-page-body">
     <Actions>
-        <div class="page-actions-status">
+        <div class="page-actions-status scoped-action-status">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt"
                            IsRefreshing="_loading"
                            PollingIntervalSeconds="@PollingIntervalSeconds" />
         </div>
-        <div class="page-actions-primary">
+        <div class="page-actions-primary scoped-action-primary">
+            <select @bind="_previewLimit" aria-label="@T("每類候選上限", "Candidate limit per group")" disabled="@RetentionActionDisabled">
+                <option value="">@T("依保留政策", "Use retention policy")</option>
+                @foreach (var limit in new[] { 50, 100, 250, 500 })
+                {
+                    <option value="@limit">@T($"每類最多 {limit} 筆", $"Up to {limit} per group")</option>
+                }
+            </select>
             <button class="primary-button" @onclick="ClassifyRetentionAsync" disabled="@RetentionActionDisabled">@T("產生整理清單", "Generate retention list")</button>
         </div>
     </Actions>
     <ChildContent>
-        @if (!string.IsNullOrWhiteSpace(_loadError))
-        {
-            <div class="inline-error" role="alert">@_loadError</div>
-        }
-
         @if (!string.IsNullOrWhiteSpace(_message))
         {
             <DashboardToast Message="@_message" IsError="_messageIsError" Sequence="@_messageSequence" OnDismiss="ClearMessage" />
@@ -44,17 +46,35 @@
                 <span class="status-badge neutral">@RetentionModeText</span>
             </div>
 
+            <div class="retention-run-receipt" role="status">
+                @if (_retentionResult is { } receipt)
+                {
+                    <div>@T("最近確認的整理作業", "Last confirmed retention run") · @FormatRetentionMode(receipt.Mode) · <ClientLocalTime Value="receipt.CompletedAtUtc" /></div>
+                    <div><code>@receipt.RunId</code></div>
+                }
+            </div>
+            @if (_runError is not null)
+            {
+                <div class="inline-error retention-run-error" role="alert">@_runError</div>
+            }
+            @if (_loadError is not null)
+            {
+                <div class="inline-error retention-history-error" role="alert">@_loadError</div>
+            }
+
             <dl class="definition-grid retention-summary-grid">
-                <div><dt>@T("最近執行", "Last run")</dt><dd>@if (_lastRetentionRun?.CompletedAt.HasValue == true) { <ClientLocalTime Value="_lastRetentionRun.CompletedAt.Value" /> } else { <span>-</span> }</dd></div>
+                <div><dt>@T("候選結果完成時間", "Candidate result completed")</dt><dd>@if (CurrentResult is { } result) { <ClientLocalTime Value="result.CompletedAtUtc" /> } else { <span>—</span> }</dd></div>
                 <div><dt>@T("刪除候選", "Deletion candidates")</dt><dd>@DashboardFormatting.Integer(LastRetentionAutoDeleteCount)</dd></div>
                 <div><dt>@T("人工審核", "Manual review")</dt><dd>@DashboardFormatting.Integer(LastRetentionReviewCount)</dd></div>
                 <div><dt>@T("阻擋項目", "Blockers")</dt><dd>@DashboardFormatting.Integer(CurrentBlockedReasons.Count)</dd></div>
-                <div><dt>@T("狀態", "Status")</dt><dd>@(_lastRetentionRun is { } run ? DashboardText.Label(run.Status) : "—")</dd></div>
+                <div><dt>@T("最新歷史狀態", "Latest history status")</dt><dd>@(_lastRetentionRun is { } run ? DashboardText.Label(run.Status) : "—")</dd></div>
+                <div><dt>@T("最新歷史完成時間", "Latest history completion")</dt><dd>@if (_lastRetentionRun?.CompletedAt is { } completed) { <ClientLocalTime Value="completed" /> } else { <span>—</span> }</dd></div>
             </dl>
 
             <div class="retention-command-grid">
                 <button class="ghost-button" @onclick="ClassifyRetentionAsync" disabled="@RetentionActionDisabled">@T("重新分類", "Reclassify")</button>
                 <button class="ghost-button" @onclick="PreviewRetentionDeleteAsync" disabled="@RetentionActionDisabled">@T("預覽刪除", "Preview deletion")</button>
+                <button class="ghost-button" @onclick="RefreshHistoryAsync" disabled="@RetentionActionDisabled">@T("重新讀取歷史", "Refresh history")</button>
                 <button class="ghost-button" @onclick="CopyReviewPlanAsync" disabled="@(!VisibleDecisions.Any())">@T("複製整理計畫", "Copy retention plan")</button>
                 <button class="ghost-button" @onclick="CopyRetentionResultAsync" disabled="@(CurrentResult is null)">@T("複製原始結果", "Copy raw result")</button>
                 <a class="ghost-button button-link" href="/governance">@T("查看治理檢查", "Open governance checks")</a>
@@ -100,7 +120,7 @@
                 <div class="panel-heading-row">
                     <div>
                         <div class="panel-title" id="retention-candidates-title">@T("整理候選", "Retention candidates") (@DashboardFormatting.Integer(VisibleDecisions.Count))</div>
-                        <div class="panel-heading-meta panel-heading-meta-left">@T("點選候選項目後在右側調整 action 與 note。", "Select a candidate to review its action and note.")</div>
+                        <div class="panel-heading-meta panel-heading-meta-left">@T("選取候選項目後可調整處理動作與備註。", "Select a candidate to edit its action and review note.")</div>
                     </div>
                 </div>
 
@@ -252,7 +272,9 @@
     private MemoryDataRetentionRunResult? _retentionResult;
     private MemoryDataRetentionRunResult? _latestRunResult;
     private readonly Dictionary<Guid, RetentionDecisionDraft> _decisionDrafts = [];
+    private readonly Dictionary<Guid, (string? Note, MemoryRetentionRecommendedAction? Action)> _stagedDecisions = [];
     private string? _candidateQuery;
+    private int? _previewLimit;
     private string? _candidateKind;
     private string? _actionFilter;
     private string? _decisionFilter;
@@ -260,6 +282,7 @@
     private bool _loading;
     private bool _retentionBusy;
     private string? _loadError;
+    private string? _runError;
     private string? _message;
     private bool _messageIsError;
     private long _messageSequence;
@@ -303,10 +326,12 @@
         if (_loading) return;
 
         _loading = true;
+        var cancellationToken = _cts.Token;
         await InvokeAsync(StateHasChanged);
+        DashboardProjectAccount? account = null;
         try
         {
-            var account = await ReadAccountAsync();
+            account = await ReadAccountAsync();
             var maintenanceRuns = account.Account is { } owner
                 ? await ApiClient.GetMaintenanceRunsAsync(50, owner, _cts.Token)
                 : await ApiClient.GetMaintenanceRunsAsync(50, _cts.Token);
@@ -332,7 +357,9 @@
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, CurrentResult is not null);
+            if (await CanPublishFailureAsync(account, cancellationToken))
+                _loadError = DashboardUiErrorFormatter.BuildLoadError(T("整理歷史", "Retention history"), ex,
+                    CurrentResult is not null || _lastRetentionRun is not null, includeExceptionMessage: false);
         }
         finally
         {
@@ -340,12 +367,15 @@
         }
     }
 
+    private Task RefreshHistoryAsync() => RetentionActionDisabled ? Task.CompletedTask : LoadAsync();
+
     private async Task ClassifyRetentionAsync()
         => await RunRetentionAsync(
             T("產生整理清單", "Generate retention list"),
             new MemoryDataRetentionRunRequest(
                 TriggeredBy: "dashboard-retention",
                 Mode: MemoryDataRetentionRunMode.Classify,
+                PreviewLimit: _previewLimit,
                 IncludeCandidateDetails: true));
 
     private async Task PreviewRetentionDeleteAsync()
@@ -354,6 +384,7 @@
             new MemoryDataRetentionRunRequest(
                 TriggeredBy: "dashboard-retention",
                 Mode: MemoryDataRetentionRunMode.PreviewDelete,
+                PreviewLimit: _previewLimit,
                 IncludeCandidateDetails: true));
 
     private async Task RunRetentionAsync(string actionName, MemoryDataRetentionRunRequest request)
@@ -361,19 +392,24 @@
         if (RetentionActionDisabled) return;
 
         _retentionBusy = true;
+        _runError = null;
+        var cancellationToken = _cts.Token;
+        DashboardProjectAccount? account = null;
         try
         {
-            var account = await ReadAccountAsync();
+            account = await ReadAccountAsync();
             var result = account.Account is { } owner
                 ? await ApiClient.RunMemoryDataRetentionAsync(request, owner, _cts.Token)
                 : await ApiClient.RunMemoryDataRetentionAsync(request, _cts.Token);
             if (await ReadAccountAsync() != account) return;
+            if (result.Mode != request.Mode)
+            {
+                _runError = T("回傳的整理模式與送出的操作不符。", "The returned retention mode does not match the requested operation.");
+                return;
+            }
 
             _retentionResult = result;
             SyncDecisionDrafts();
-            ShowMessage(T(
-                $"{actionName} 已完成：刪除候選 {_retentionResult.AutoDeleteCandidateCount}，人工審核 {_retentionResult.ReviewCandidateCount}。",
-                $"{actionName} finished with {_retentionResult.AutoDeleteCandidateCount} deletion candidates and {_retentionResult.ReviewCandidateCount} items for manual review."));
             await LoadAsync();
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -381,7 +417,8 @@
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(actionName, ex), isError: true);
+            if (await CanPublishFailureAsync(account, cancellationToken))
+                _runError = DashboardUiErrorFormatter.BuildActionError(actionName, ex, includeExceptionMessage: false);
         }
         finally
         {
@@ -397,6 +434,15 @@
         return account ?? throw new UnauthorizedAccessException(T("無法確認記憶整理的登入帳號。", "Could not confirm the signed-in account for retention review."));
     }
 
+    private async Task<bool> CanPublishFailureAsync(DashboardProjectAccount? requestAccount, CancellationToken cancellationToken)
+    {
+        var account = await DashboardProjectAccount.TryReadAsync(Authentication, cancellationToken);
+        if (cancellationToken.IsCancellationRequested) return false;
+
+        SetAccount(account);
+        return account == requestAccount;
+    }
+
     private void SetAccount(DashboardProjectAccount? account)
     {
         if (account == _account) return;
@@ -406,9 +452,11 @@
         _latestRunResult = null;
         _retentionResult = null;
         _decisionDrafts.Clear();
+        _stagedDecisions.Clear();
         _selectedCandidateId = null;
         _lastUpdatedAt = null;
         _loadError = null;
+        _runError = null;
         _message = null;
     }
 
@@ -426,23 +474,30 @@
             return;
         }
 
-        var candidates = EnumerateCandidateDrafts(CurrentResult).ToArray();
-        foreach (var candidate in candidates)
+        foreach (var previous in _decisionDrafts.Values)
         {
-            if (_decisionDrafts.TryGetValue(candidate.Candidate.MemoryId, out var previous))
+            MemoryRetentionRecommendedAction? action = previous.SelectedAction != previous.Candidate.RecommendedAction
+                ? previous.SelectedAction : null;
+            if (!string.IsNullOrWhiteSpace(previous.Note) || action.HasValue)
             {
-                candidate.Note = previous.Note;
-                if (previous.SelectedAction != previous.Candidate.RecommendedAction)
-                    candidate.SelectedAction = previous.SelectedAction;
+                _stagedDecisions[previous.Candidate.MemoryId] = (previous.Note, action);
+            }
+            else
+            {
+                _stagedDecisions.Remove(previous.Candidate.MemoryId);
+            }
+        }
+
+        _decisionDrafts.Clear();
+        foreach (var candidate in EnumerateCandidateDrafts(CurrentResult))
+        {
+            if (_stagedDecisions.TryGetValue(candidate.Candidate.MemoryId, out var previous))
+            {
+                candidate.Note = previous.Note ?? string.Empty;
+                if (previous.Action.HasValue) candidate.SelectedAction = previous.Action.Value;
             }
 
             _decisionDrafts[candidate.Candidate.MemoryId] = candidate;
-        }
-
-        var candidateIds = candidates.Select(x => x.Candidate.MemoryId).ToHashSet();
-        foreach (var staleId in _decisionDrafts.Keys.Where(id => !candidateIds.Contains(id)).ToArray())
-        {
-            _decisionDrafts.Remove(staleId);
         }
 
         if (_selectedCandidateId is null || !_decisionDrafts.ContainsKey(_selectedCandidateId.Value))
@@ -624,7 +679,7 @@
 
     private static MemoryDataRetentionRunResult? TryReadRetentionResult(MaintenanceRunResult? run)
     {
-        if (run is null || string.IsNullOrWhiteSpace(run.ResultJson))
+        if (run is not { Status: MaintenanceRunStatus.Completed } || string.IsNullOrWhiteSpace(run.ResultJson))
         {
             return null;
         }
@@ -788,7 +843,7 @@
 
     private static long ReadRetentionCount(MaintenanceRunResult? run, string propertyName)
     {
-        if (run is null || string.IsNullOrWhiteSpace(run.ResultJson))
+        if (run is not { Status: MaintenanceRunStatus.Completed } || string.IsNullOrWhiteSpace(run.ResultJson))
         {
             return 0;
         }
@@ -807,7 +862,14 @@
     }
 
     private static string CandidateSignalText(MemoryDataRetentionCandidateResult candidate)
-        => $"hit {DashboardFormatting.Integer(candidate.RecentHitCount)} / link {DashboardFormatting.Integer(candidate.LinkDegree)} / I {candidate.Importance:0.##} / C {candidate.Confidence:0.##}";
+    {
+        var hits = DashboardFormatting.Integer(candidate.RecentHitCount);
+        var links = DashboardFormatting.Integer(candidate.LinkDegree);
+        var importance = DashboardFormatting.Decimal(candidate.Importance);
+        var confidence = DashboardFormatting.Decimal(candidate.Confidence);
+        return T($"命中 {hits}／關聯 {links}／重要性 {importance}／可信度 {confidence}",
+            $"Hits {hits} / Links {links} / Importance {importance} / Confidence {confidence}");
+    }
 
     private static string CandidateKindText(string kind)
         => kind == "auto" ? T("刪除候選", "Deletion candidates") : T("人工審核", "Manual review");

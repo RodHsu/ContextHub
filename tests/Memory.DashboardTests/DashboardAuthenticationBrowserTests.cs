@@ -65,14 +65,17 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
     public Task Brief_Blazor_Transport_Interruption_Should_Resume_The_Same_Authenticated_Graph()
         => AssertGraphRecoversFromTransportInterruptionAsync(waitForApplicationRetry: false);
 
-    [Fact]
-    public Task Extended_Blazor_Transport_Interruption_Should_Retry_Without_Replacing_The_Page()
-        => AssertGraphRecoversFromTransportInterruptionAsync(waitForApplicationRetry: true);
+    [Theory]
+    [InlineData(false, 1366, 768)]
+    [InlineData(false, 320, 384)]
+    [InlineData(true, 390, 844)]
+    public Task Extended_Blazor_Transport_Interruption_Should_Retry_Without_Replacing_The_Page(bool english, int width, int height)
+        => AssertGraphRecoversFromTransportInterruptionAsync(waitForApplicationRetry: true, english, width, height);
 
-    private async Task AssertGraphRecoversFromTransportInterruptionAsync(bool waitForApplicationRetry)
+    private async Task AssertGraphRecoversFromTransportInterruptionAsync(bool waitForApplicationRetry, bool english = false, int width = 1366, int height = 768)
     {
         await fixture.EnsureDashboardRunningAsync();
-        await using var context = await fixture.CreateContextAsync(new("graph-transport-reconnect", 1366, 768));
+        await using var context = await fixture.CreateContextAsync(new("graph-transport-reconnect", width, height));
         var initialSocket = new TaskCompletionSource<IWebSocketRoute>(TaskCreationOptions.RunContinuationsAsynchronously);
         var replacementSocket = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var rejectedAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -131,6 +134,12 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
                 Interlocked.Increment(ref loginPosts);
         };
         await OpenGraphThroughLoginAsync(page);
+        if (english)
+        {
+            await page.GotoAsync(new Uri(fixture.BaseUri, "/preferences").ToString());
+            await page.GetByRole(AriaRole.Button, new() { Name = "English", Exact = true }).ClickAsync();
+            await Expect(page.Locator(".page-viewport")).ToHaveAttributeAsync("lang", "en");
+        }
         if (waitForApplicationRetry)
         {
             Volatile.Write(ref captureGraphSocket, true);
@@ -142,8 +151,9 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
         }
 
         var socket = await initialSocket.Task.WaitAsync(TimeSpan.FromSeconds(15));
-        await page.GetByRole(AriaRole.Button, new() { Name = "全螢幕", Exact = true }).ClickAsync();
-        var collapse = page.GetByRole(AriaRole.Button, new() { Name = "收合圖表", Exact = true });
+        var expand = page.GetByRole(AriaRole.Button, new() { Name = english ? "Full screen" : "全螢幕", Exact = true });
+        await expand.ClickAsync();
+        var collapse = page.GetByRole(AriaRole.Button, new() { Name = english ? "Collapse graph" : "收合圖表", Exact = true });
         await Expect(collapse).ToBeVisibleAsync();
         var timeOrigin = await page.EvaluateAsync<double>("performance.timeOrigin");
 
@@ -154,10 +164,23 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
             // Let the real open socket close so the framework enters its own reconnection flow.
             await socket.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
             await Expect(reconnectDialog).ToBeVisibleAsync(new() { Timeout = 15_000 });
+            await Expect(reconnectDialog.GetByRole(AriaRole.Heading)).ToHaveTextAsync(english ? "Dashboard connection interrupted" : "Dashboard 連線中斷");
             await rejectedAttempt.Task.WaitAsync(TimeSpan.FromSeconds(15));
             if (waitForApplicationRetry)
             {
                 await Expect(reconnectDialog).ToHaveClassAsync(new Regex("components-reconnect-failed"), new() { Timeout = 15_000 });
+                var retry = reconnectDialog.GetByRole(AriaRole.Button, new() { Name = english ? "Retry" : "重試", Exact = true });
+                await Expect(retry).ToBeEnabledAsync();
+                await Expect(reconnectDialog).ToHaveAccessibleNameAsync(english ? "Dashboard connection interrupted" : "Dashboard 連線中斷");
+                Assert.True(await reconnectDialog.EvaluateAsync<bool>("element => element.scrollWidth <= element.clientWidth + 1"));
+                await retry.FocusAsync();
+                await Expect(retry).ToBeFocusedAsync();
+                await Expect(retry).ToBeInViewportAsync();
+                Directory.CreateDirectory(fixture.ArtifactDirectory);
+                await page.ScreenshotAsync(new()
+                {
+                    Path = Path.Combine(fixture.ArtifactDirectory, $"reconnect-{width}-{(english ? "en" : "zh-Hant")}.png")
+                });
                 // The real framework attempt, the immediate application attempt, and the application timer all hit the gated transport.
                 await applicationRetry.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 (await page.EvaluateAsync<double>("performance.timeOrigin")).Should().Be(timeOrigin);
@@ -174,9 +197,10 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
         await Expect(reconnectDialog).ToBeHiddenAsync(new() { Timeout = 20_000 });
         (await page.EvaluateAsync<double>("performance.timeOrigin")).Should().Be(timeOrigin);
         new Uri(page.Url).AbsolutePath.Should().Be("/graph");
+        await Expect(page.Locator("html")).ToHaveAttributeAsync("lang", english ? "en" : "zh-Hant");
         await Expect(page.Locator(".graph-canvas-panel-expanded")).ToBeVisibleAsync();
         await collapse.ClickAsync();
-        await Expect(page.GetByRole(AriaRole.Button, new() { Name = "全螢幕", Exact = true })).ToBeVisibleAsync();
+        await Expect(expand).ToBeVisibleAsync();
         Volatile.Read(ref loginPosts).Should().Be(1);
     }
 

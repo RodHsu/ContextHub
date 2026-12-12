@@ -1,0 +1,135 @@
+.scoped-action-status,
+.scoped-action-primary {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+}
+
+.scoped-action-status ::deep .refresh-status-group,
+.scoped-action-status ::deep .refresh-status-shell,
+.scoped-action-status ::deep .refresh-status-primary-copy {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+}
+
+.scoped-action-status ::deep .refresh-status-primary {
+    flex-wrap: wrap;
+}
+
+.scoped-action-status ::deep .refresh-status-time {
+    overflow-wrap: anywhere;
+}
+
+.scoped-action-primary > :is(.primary-button, .ghost-button) {
+    min-inline-size: min(24px, 100%);
+    max-inline-size: 100%;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    text-align: center;
+}
+
+@media (pointer: coarse) {
+    .scoped-action-primary > :is(.primary-button, .ghost-button) {
+        min-block-size: 44px;
+    }
+}
+
+.sources-setup-grid > .panel,
+.sources-split-layout > .panel,
+.sources-filter-grid > *,
+.sources-textarea-grid > * {
+    min-inline-size: 0;
+}
+
+.sources-filter-grid :is(input, select),
+.sources-textarea-grid textarea {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+}
+
+.sources-list-scroll {
+    min-block-size: min(12rem, 45dvh);
+    max-block-size: min(36rem, 70dvh);
+    overflow: auto;
+    scrollbar-gutter: stable;
+}
+
+.source-sync-feedback {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.sources-page-stack :is(.inline-actions, .empty-inline-actions, .stack-item-actions-inline) {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    flex-wrap: wrap;
+}
+
+.sources-page-stack :is(.inline-actions, .empty-inline-actions, .stack-item-actions-inline) > :is(button, a) {
+    max-inline-size: 100%;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    text-align: center;
+}
+
+.sources-page-stack :is(.stack-item-title, .stack-item-copy, .status-badge, dd) {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+
+@media (pointer: coarse) {
+    .sources-page-stack :is(.inline-actions, .empty-inline-actions, .stack-item-actions-inline) > :is(button, a) {
+        min-block-size: 44px;
+    }
+}
+
+.sources-list-scroll .stack-item-split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: .45rem;
+}
+
+.sources-list-scroll .stack-item-actions-inline {
+    display: flex;
+    flex-flow: row wrap;
+    justify-content: flex-start;
+    align-items: center;
+    inline-size: 100%;
+}
+
+.sources-list-scroll .stack-item-actions-inline > button {
+    inline-size: auto;
+    flex: 0 1 auto;
+}
+
+.sources-toggle-shell {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.sources-toggle-shell > .toggle-field {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    inline-size: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.sources-toggle-shell .toggle-field > input {
+    flex: 0 0 auto;
+}
+
+.sources-toggle-shell .toggle-field > span {
+    min-inline-size: 0;
+    white-space: normal;
+}
+
+.sources-toggle-shell,
+.sources-toggle-shell > *,
+.sources-toggle-shell .field-label > * {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    box-sizing: border-box;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}

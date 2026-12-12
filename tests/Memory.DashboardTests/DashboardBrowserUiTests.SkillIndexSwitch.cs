@@ -25,7 +25,7 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(preview).ToContainTextAsync("active-profile");
         await Expect(preview).ToContainTextAsync("skill-search-v1");
         await Expect(preview).ToContainTextAsync("skills:reindex");
-        await Expect(current).ToContainTextAsync("Active");
+        await Expect(current).ToContainTextAsync("使用中");
         await Expect(rebuilt).ToHaveCountAsync(0);
         await preview.GetByRole(AriaRole.Button, new() { Name = "取消", Exact = true }).ClickAsync();
         await Expect(preview).ToHaveCountAsync(0);
@@ -35,8 +35,8 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(preview).ToContainTextAsync("active-profile");
         await confirm.ClickAsync();
         await Expect(status).ToContainTextAsync("已讀回啟用索引");
-        await Expect(current).ToContainTextAsync("Retired");
-        await Expect(rebuilt).ToContainTextAsync("Active");
+        await Expect(current).ToContainTextAsync("已停用");
+        await Expect(rebuilt).ToContainTextAsync("使用中");
         await page.GetByRole(AriaRole.Button, new() { Name = "關閉", Exact = true }).ClickAsync();
 
         await previous.GetByRole(AriaRole.Button, new() { Name = "回復此索引", Exact = true }).ClickAsync();
@@ -48,8 +48,8 @@ public sealed partial class DashboardBrowserUiTests
         await reason.FillAsync("Synthetic rollback reason");
         await confirm.ClickAsync();
         await Expect(status).ToContainTextAsync("已讀回啟用索引");
-        await Expect(previous).ToContainTextAsync("Active");
-        await Expect(rebuilt).ToContainTextAsync("Retired");
+        await Expect(previous).ToContainTextAsync("使用中");
+        await Expect(rebuilt).ToContainTextAsync("已停用");
     }
 
     [Theory]
@@ -77,7 +77,7 @@ public sealed partial class DashboardBrowserUiTests
         if (mode == "unknown")
         {
             await page.GetByRole(AriaRole.Button, new() { Name = "重新整理", Exact = true }).ClickAsync();
-            await Expect(rebuilt).ToContainTextAsync("Active");
+            await Expect(rebuilt).ToContainTextAsync("使用中");
         }
     }
 

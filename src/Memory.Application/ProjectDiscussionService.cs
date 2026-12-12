@@ -82,7 +82,8 @@ public sealed class ProjectDiscussionService(
         else if (actor.AllowedProjectIds.Count > 0) query = query.Where(x => x.Participants.Any(p => Memory.Application.ProjectContext.IdentityKeys(actor.AllowedProjectIds).Contains(Memory.Application.ProjectContext.IdentityKey(p.ProjectId))));
         if (!string.IsNullOrWhiteSpace(request.HostProjectId)) { var host = ProjectContext.Normalize(request.HostProjectId); ActorAuthorization.EnsureProjectAllowed(actor, host, false); query = query.Where(x => Memory.Application.ProjectContext.Matches(x.HostProjectId, host)); }
         if (!string.IsNullOrWhiteSpace(request.Status)) query = query.Where(x => x.Status == request.Status.Trim());
-        var threads = await query.OrderByDescending(x => x.UpdatedAt).Skip(Math.Max(0, request.Offset)).Take(Math.Clamp(request.Limit, 1, 100)).ToListAsync(cancellationToken);
+        var threads = await query.OrderByDescending(x => x.UpdatedAt).ThenBy(x => x.Id)
+            .Skip(Math.Max(0, request.Offset)).Take(Math.Clamp(request.Limit, 1, 100)).ToListAsync(cancellationToken);
         return threads.Select(x => MapSummary(x, project)).ToArray();
     }
 

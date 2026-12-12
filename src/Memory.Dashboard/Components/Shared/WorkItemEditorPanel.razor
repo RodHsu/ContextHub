@@ -1,11 +1,11 @@
 @implements IDisposable
 @inject IContextHubApiClient ApiClient
 
-<section class="panel project-work-item-editor" aria-label="專案待辦安全編輯" aria-busy="@Busy.ToString().ToLowerInvariant()">
-    <p class="panel-heading-meta">切換專案、待辦、身分或離開頁面時會清除未儲存的草稿。同一分頁會保留加密的原請求核對資料，供重新整理後繼續核對。</p>
+<section class="panel project-work-item-editor" aria-label="@T("專案待辦安全編輯", "Secure work item editor")" aria-busy="@Busy.ToString().ToLowerInvariant()">
+    <p class="panel-heading-meta">@T("切換專案、待辦、身分或離開頁面時會清除未儲存的草稿。同一分頁會保留加密的原請求核對資料，供重新整理後繼續核對。", "Switching projects, items or accounts, or leaving this page clears unsaved drafts. This tab keeps encrypted recovery information so you can check the original request after reloading.")</p>
     @if (!ValidSelection)
     {
-        <div data-testid="editor-empty" class="empty-state">從左側選擇一筆專案代辦</div>
+        <div data-testid="editor-empty" class="empty-state">@T("從左側選擇一筆專案代辦", "Select a project work item from the list")</div>
     }
     else
     {
@@ -13,11 +13,11 @@
         <div role="status" data-testid="editor-status">@StatusText</div>
         @if (!State.RecoveryStorageReady)
         {
-            <p role="status" data-testid="editor-recovery-storage-status">須確認此分頁的原請求核對資料後才能編輯。</p>
+            <p role="status" data-testid="editor-recovery-storage-status">@T("須確認此分頁的原請求核對資料後才能編輯。", "Confirm this tab’s recovery information before editing.")</p>
             @if (State.RecoveryStorageUnavailable)
             {
                 <button type="button" class="ghost-button" data-testid="editor-recovery-storage-retry"
-                        @onclick="@(() => InScopeAsync(renderedGeneration, () => State.InitializeRecoveryStorageAsync(retry: true)))">重試讀取核對資料</button>
+                        @onclick="@(() => InScopeAsync(renderedGeneration, () => State.InitializeRecoveryStorageAsync(retry: true)))">@T("重試讀取核對資料", "Retry loading recovery information")</button>
             }
         }
         @if (State.Error is { } error)
@@ -27,19 +27,19 @@
         @if (State.OutcomeUnknown)
         {
             <aside class="authority-callout" data-testid="editor-unknown">
-                <strong>儲存結果未知，禁止新的送出。</strong>
-                <p>只能核對原請求回執。尚未找到回執時，原操作結果仍未知。</p>
+                <strong>@T("儲存結果未知，禁止新的送出。", "The save outcome is unknown. Submitting new edits is disabled.")</strong>
+                <p>@T("只能核對原請求回執。尚未找到回執時，原操作結果仍未知。", "Check the receipt for the original request. Until a receipt is found, the outcome remains unknown.")</p>
                 @if (State.CaptureCheckpoint() is { } checkpoint)
                 {
-                    <details><summary>查看核對資訊</summary><dl class="definition-grid"><div><dt>原請求</dt><dd>@checkpoint.RequestId</dd></div><div><dt>Intent fingerprint</dt><dd>@checkpoint.ExpectedRequestHash</dd></div><div><dt>Fingerprint version</dt><dd>@checkpoint.HashVersion</dd></div></dl></details>
+                    <details><summary>@T("查看核對資訊", "View recovery information")</summary><dl class="definition-grid"><div><dt>@T("原請求", "Original request")</dt><dd>@checkpoint.RequestId</dd></div><div><dt>@T("請求指紋", "Intent fingerprint")</dt><dd>@checkpoint.ExpectedRequestHash</dd></div><div><dt>@T("指紋版本", "Fingerprint version")</dt><dd>@checkpoint.HashVersion</dd></div></dl></details>
                 }
-                <button class="primary-button" type="button" data-testid="editor-recover" disabled="@(Busy || !State.RecoveryStorageReady)" @onclick="@(() => InScopeAsync(renderedGeneration, RecoverAsync))">核對原請求回執</button>
+                <button class="primary-button" type="button" data-testid="editor-recover" disabled="@(Busy || !State.RecoveryStorageReady)" @onclick="@(() => InScopeAsync(renderedGeneration, RecoverAsync))">@T("核對原請求回執", "Check original request receipt")</button>
             </aside>
         }
         @if (State.Base is not { } item)
         {
-            <p>目前沒有可編輯的授權讀取資料；請確認範圍或重新讀取。</p>
-            <button class="ghost-button" type="button" data-testid="editor-load" disabled="@(Busy || State.OutcomeUnknown)" @onclick="@(() => InScopeAsync(renderedGeneration, LoadAsync))">重新讀取</button>
+            <p>@T("目前沒有可編輯的授權讀取資料；請確認範圍或重新讀取。", "An authorized editable version is unavailable. Check the scope or reload.")</p>
+            <button class="ghost-button" type="button" data-testid="editor-load" disabled="@(Busy || State.OutcomeUnknown)" @onclick="@(() => InScopeAsync(renderedGeneration, LoadAsync))">@T("重新讀取", "Reload")</button>
         }
         else
         {
@@ -47,87 +47,89 @@
             var checklist = item.ChecklistItems.OrderBy(row => row.SortOrder).ToArray();
             <header class="panel-heading-row">
                 <div><h2 class="panel-title">@item.Title</h2><div class="panel-heading-meta">@item.ProjectId · @StatusLabel(item.Status)</div></div>
-                <span data-testid="editor-original-revision">原讀取版本：@(item.Revision?.ToString() ?? "未知")</span>
+                <span data-testid="editor-original-revision">@T("原讀取版本：", "Original revision: ")@(item.Revision?.ToString() ?? T("未知", "Unknown"))</span>
             </header>
             @if (item.Revision is not > 0)
             {
-                <p class="authority-callout">唯讀：伺服器未提供有效的原讀取版本，不會以預設版本代填。</p>
+                <p class="authority-callout">@T("唯讀：伺服器未提供有效的原讀取版本，不會以預設版本代填。", "Read only. The server did not return a valid original revision.")</p>
             }
-            @if (item.IsArchived) { <p class="authority-callout">已封存；先還原，再修改內容。還原只改封存狀態，保留草稿。</p> }
+            @if (item.IsArchived) { <p class="authority-callout">@T("已封存；先還原，再修改內容。還原只改封存狀態，保留草稿。", "Restore the archived item before editing. Restoring it preserves the draft.")</p> }
             <div class="form-grid">
                 <label>@T("標題", "Title")<input data-testid="editor-title" value="@TitleValue" maxlength="200" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => TitleChanged(args)))" /></label>
-                <label>說明<textarea data-testid="editor-description" value="@DescriptionValue" maxlength="12000" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DescriptionChanged(args)))"></textarea></label>
-                <label>標籤（逗號分隔）<input data-testid="editor-tags" value="@TagsValue" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => TagsChanged(args)))" /></label>
-                <label>優先級<input type="number" data-testid="editor-priority" min="0" max="100" value="@PriorityValue" aria-invalid="@((!_priorityValid).ToString().ToLowerInvariant())" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => PriorityChanged(args)))" /></label>
-                <label>@T("成熟度", "Maturity") <strong>@WorkItemMaturityDisplay.Label(WorkItemMaturityDisplay.Effective(State.Draft.DefinitionState ?? item.DefinitionState, State.Draft.Status ?? item.Status))</strong><select data-testid="editor-definition" value="@DefinitionValue" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DefinitionChanged(args)))">
+                <label>@T("說明", "Description")<textarea data-testid="editor-description" value="@DescriptionValue" maxlength="12000" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DescriptionChanged(args)))"></textarea></label>
+                <label>@T("標籤（逗號分隔）", "Tags (comma-separated)")<input data-testid="editor-tags" value="@TagsValue" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => TagsChanged(args)))" /></label>
+                <label>@T("優先級", "Priority")<input type="number" data-testid="editor-priority" min="0" max="100" value="@PriorityValue" aria-invalid="@((!_priorityValid).ToString().ToLowerInvariant())" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => PriorityChanged(args)))" /></label>
+                <label>@T("成熟度", "Maturity") <strong>@DraftMaturityLabel(item)</strong><select data-testid="editor-definition" value="@DefinitionValue" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DefinitionChanged(args)))">
                     @foreach (var definition in Enum.GetValues<ProjectWorkItemDefinitionState>()) { <option value="@definition">@WorkItemMaturityDisplay.DefinitionLabel(definition)</option> }
                 </select></label>
-                <label>到期時間處理<select data-testid="editor-due-mode" value="@DueMode" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DueModeChanged(args)))"><option value="Keep">未修改（保留）</option><option value="Set">設定 UTC 日期時間</option><option value="Clear">明確清除</option></select></label>
-                <label>到期時間（UTC）<input type="datetime-local" step="1" data-testid="editor-due-at" value="@DueInputValue" aria-label="到期時間 UTC" aria-invalid="@((!_dueValid).ToString().ToLowerInvariant())" disabled="@(FieldsDisabled || DueMode != EditDueAtMode.Set)" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DueValueChanged(args)))" /></label>
+                <label>@T("到期時間處理", "Due date change")<select data-testid="editor-due-mode" value="@DueMode" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DueModeChanged(args)))"><option value="Keep">@T("未修改（保留）", "Keep current value")</option><option value="Set">@T("設定 UTC 日期時間", "Set UTC date and time")</option><option value="Clear">@T("明確清除", "Clear")</option></select></label>
+                <label>@T("到期時間（UTC）", "Due date and time (UTC)")<input type="datetime-local" step="1" data-testid="editor-due-at" value="@DueInputValue" aria-label="@T("到期時間 UTC", "Due date and time (UTC)")" aria-invalid="@((!_dueValid).ToString().ToLowerInvariant())" disabled="@(FieldsDisabled || DueMode != EditDueAtMode.Set)" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DueValueChanged(args)))" /></label>
             </div>
-            <p data-testid="editor-due-intent">@(DueMode == EditDueAtMode.Keep ? "未修改到期時間。" : DueMode == EditDueAtMode.Clear ? "儲存時將明確清除到期時間。" : "輸入值以 UTC 解讀，不套用瀏覽器本地時區。")</p>
-            @if (!_priorityValid) { <p class="inline-error">優先級須為 0 到 100 的整數。</p> }
-            @if (!_dueValid) { <p class="inline-error">請輸入有效的 UTC 日期時間，或改選保留／清除。</p> }
+            <p data-testid="editor-due-intent">@(DueMode == EditDueAtMode.Keep ? T("未修改到期時間。", "The due date is unchanged.") : DueMode == EditDueAtMode.Clear ? T("儲存時將明確清除到期時間。", "Saving will clear the due date.") : T("輸入值以 UTC 解讀，不套用瀏覽器本地時區。", "The input uses UTC instead of the browser time zone."))</p>
+            @if (!_priorityValid) { <p class="inline-error">@T("優先級須為 0 到 100 的整數。", "Priority must be a whole number from 0 to 100.")</p> }
+            @if (!_dueValid) { <p class="inline-error">@T("請輸入有效的 UTC 日期時間，或改選保留／清除。", "Enter a valid UTC date and time, or choose to keep or clear the value.")</p> }
             <div class="button-row">
-                <button class="primary-button" type="button" data-testid="editor-save" disabled="@(!CanSave)" @onclick="@(() => InScopeAsync(renderedGeneration, SaveAsync))">儲存草稿</button>
-                <button class="ghost-button" type="button" data-testid="editor-compare" disabled="@(Busy || State.OutcomeUnknown)" @onclick="@(() => InScopeAsync(renderedGeneration, CompareAsync))">重新載入比較</button>
+                <button class="primary-button" type="button" data-testid="editor-save" disabled="@(!CanSave)" @onclick="@(() => InScopeAsync(renderedGeneration, SaveAsync))">@T("儲存草稿", "Save draft")</button>
+                <button class="ghost-button" type="button" data-testid="editor-compare" disabled="@(Busy || State.OutcomeUnknown)" @onclick="@(() => InScopeAsync(renderedGeneration, CompareAsync))">@T("重新載入比較", "Reload for comparison")</button>
             </div>
-            @if (State.HasDraft) { <p>草稿尚未儲存；先儲存，再變更完成狀態、檢核清單或封存狀態。已封存時可先明確還原，草稿會保留。</p> }
+            @if (State.HasDraft) { <p>@T("草稿尚未儲存；先儲存，再變更完成狀態、檢核清單或封存狀態。已封存時可先明確還原，草稿會保留。", "Save the draft before changing completion, checklist or archive status. If the item is archived, you can restore it and keep the draft.")</p> }
             @if (State.Comparison is { } current)
             {
-                <section class="authority-callout" data-testid="editor-comparison" aria-label="原版本與新讀取對照">
-                    <h3>比較後明確採用讀取版本</h3>
-                    <p>不會因伺服器回報較新版本而自動代填。</p>
-                    <table class="data-table"><thead><tr><th>欄位</th><th>原讀取</th><th>新讀取</th><th>目前草稿</th></tr></thead><tbody>
-                        <tr><th>版本</th><td data-testid="comparison-base-revision">@item.Revision</td><td>@current.Revision</td><td>保留原草稿，尚未送出</td></tr>
+                <section class="authority-callout" data-testid="editor-comparison" aria-label="@T("原版本與新讀取對照", "Original and newly read revisions")">
+                    <h3>@T("比較後明確採用讀取版本", "Compare and adopt the new revision")</h3>
+                    <p>@T("不會因伺服器回報較新版本而自動代填。", "Review the newer server revision before adopting it.")</p>
+                    <div class="work-item-comparison-scroll" tabindex="0" role="region" aria-label="@T("待辦版本比較", "Work item revision comparison")">
+                    <table class="data-table"><thead><tr><th>@T("欄位", "Field")</th><th>@T("原讀取", "Original")</th><th>@T("新讀取", "Latest")</th><th>@T("目前草稿", "Current draft")</th></tr></thead><tbody>
+                        <tr><th>@T("版本", "Revision")</th><td data-testid="comparison-base-revision">@item.Revision</td><td>@current.Revision</td><td>@T("保留原草稿，尚未送出", "Original draft retained and not submitted")</td></tr>
                         <tr><th>@T("標題", "Title")</th><td>@item.Title</td><td data-testid="comparison-current-title">@current.Title</td><td>@TitleValue</td></tr>
-                        <tr><th>說明</th><td>@item.Description</td><td>@current.Description</td><td>@DescriptionValue</td></tr>
+                        <tr><th>@T("說明", "Description")</th><td>@item.Description</td><td>@current.Description</td><td>@DescriptionValue</td></tr>
                         <tr><th>@T("標籤", "Tags")</th><td>@string.Join(", ", item.Tags)</td><td>@string.Join(", ", current.Tags)</td><td>@TagsValue</td></tr>
-                        <tr><th>優先級</th><td>@item.Priority</td><td>@current.Priority</td><td>@PriorityValue</td></tr>
-                        <tr><th>@T("成熟度", "Maturity")</th><td>@WorkItemMaturityDisplay.Label(WorkItemMaturityDisplay.Effective(item.DefinitionState, item.Status))</td><td>@WorkItemMaturityDisplay.Label(WorkItemMaturityDisplay.Effective(current.DefinitionState, current.Status))</td><td>@DefinitionValue</td></tr>
-                        <tr><th>到期時間 UTC</th><td>@UtcText(item.DueAt)</td><td>@UtcText(current.DueAt)</td><td>@DueMode · @DueInputValue</td></tr>
+                        <tr><th>@T("優先級", "Priority")</th><td>@item.Priority</td><td>@current.Priority</td><td>@PriorityValue</td></tr>
+                        <tr><th>@T("成熟度", "Maturity")</th><td>@WorkItemMaturityDisplay.Label(WorkItemMaturityDisplay.Effective(item.DefinitionState, item.Status))</td><td>@WorkItemMaturityDisplay.Label(WorkItemMaturityDisplay.Effective(current.DefinitionState, current.Status))</td><td>@DraftMaturityLabel(item)</td></tr>
+                        <tr><th>@T("到期時間 UTC", "Due date and time (UTC)")</th><td>@UtcText(item.DueAt)</td><td>@UtcText(current.DueAt)</td><td>@DraftDueLabel(item)</td></tr>
                     </tbody></table>
-                    <p>檢核項目數：@item.ChecklistItems.Count → @current.ChecklistItems.Count；採用後按新讀取的穩定 ID 操作。</p>
+                    </div>
+                    <p>@T("檢核項目數：", "Checklist items: ")@item.ChecklistItems.Count → @current.ChecklistItems.Count @T("；採用後按新讀取的穩定 ID 操作。", "The latest item IDs apply after adopting the revision.")</p>
                     <button class="primary-button" type="button" data-testid="editor-adopt" disabled="@(Busy || State.OutcomeUnknown || current.Revision is not > 0)"
-                            @onclick="@(() => InScope(renderedGeneration, () => AdoptComparison(current)))">採用新讀取版本並保留草稿</button>
+                            @onclick="@(() => InScope(renderedGeneration, () => AdoptComparison(current)))">@T("採用新讀取版本並保留草稿", "Adopt new revision and keep draft")</button>
                 </section>
             }
-            <section class="project-work-item-checklist-panel" aria-label="檢核清單執行面板">
-                <h3>檢核清單執行面板</h3>
-                <div>完成進度：@item.ChecklistItems.Count(row => row.IsCompleted) / @item.ChecklistItems.Count</div>
-                @if (item.Status == ProjectWorkItemStatus.Completed) { <p>重新開啟後可新增項目或取消完成勾選。</p> }
+            <section class="project-work-item-checklist-panel" aria-label="@T("檢核清單執行面板", "Checklist")">
+                <h3>@T("檢核清單執行面板", "Checklist")</h3>
+                <div>@T("完成進度：", "Completed: ")@item.ChecklistItems.Count(row => row.IsCompleted) / @item.ChecklistItems.Count</div>
+                @if (item.Status == ProjectWorkItemStatus.Completed) { <p>@T("重新開啟後可新增項目或取消完成勾選。", "Reopen this work item to add or uncheck checklist items.")</p> }
                 <button class="ghost-button" type="button" data-testid="editor-checklist-add" disabled="@(!CanAddChecklistItem)"
-                        @onclick="@(() => InScope(renderedGeneration, () => StartChecklistAdd(renderedRevision)))">新增檢核項目</button>
+                        @onclick="@(() => InScope(renderedGeneration, () => StartChecklistAdd(renderedRevision)))">@T("新增檢核項目", "Add checklist item")</button>
                 @if (_checklistDraft is { } pending)
                 {
                     var target = CurrentChecklistItem(pending.Id);
                     var removing = pending.Operation == WorkItemEditOperation.ChecklistRemove;
                     var adding = pending.Operation == WorkItemEditOperation.ChecklistAdd;
-                    <section class="authority-callout checklist-draft" aria-label="檢核項目草稿" data-testid="editor-checklist-draft">
+                    <section class="authority-callout checklist-draft" aria-label="@T("檢核項目草稿", "Checklist item draft")" data-testid="editor-checklist-draft">
                         @if (!adding && target is null)
                         {
-                            <p role="status">目前版本已找不到這個項目。請取消草稿後選取其他項目。</p>
+                            <p role="status">@T("目前版本已找不到這個項目。請取消草稿後選取其他項目。", "This checklist item is missing from the current revision. Cancel the draft and select another item.")</p>
                         }
                         @if (target is not null && target.Content != pending.OriginalText)
                         {
-                            <p>原項目：@pending.OriginalText</p>
-                            <p>目前項目：@target.Content</p>
+                            <p>@T("原項目：", "Original item: ")@pending.OriginalText</p>
+                            <p>@T("目前項目：", "Current item: ")@target.Content</p>
                         }
                         @if (removing)
                         {
-                            <p>移除檢核項目「@(target?.Content ?? pending.OriginalText)」？</p>
+                            <p>@T($"移除檢核項目「{target?.Content ?? pending.OriginalText}」？", $"Remove checklist item “{target?.Content ?? pending.OriginalText}”?")</p>
                         }
                         else
                         {
                             <label>
-                                @(adding ? "新增項目內容" : "修改項目內容")
+                                @(adding ? T("新增項目內容", "New item text") : T("修改項目內容", "Edit item text"))
                                 <textarea data-testid="editor-checklist-input" rows="3" maxlength="500" value="@pending.Text" disabled="@ChecklistDraftReadOnly"
                                           @oninput="@((ChangeEventArgs args) => InScope(renderedGeneration, () => ChecklistTextChanged(pending, args)))"></textarea>
                             </label>
                         }
                         <div class="button-row">
                             <button class="primary-button" type="button" data-testid="editor-checklist-submit" disabled="@(!CanSubmitChecklistDraft)"
-                                    @onclick="@(() => InScopeAsync(renderedGeneration, () => SubmitChecklistDraftAsync(renderedRevision, pending)))">@(removing ? "確認移除" : "儲存檢核項目")</button>
+                                    @onclick="@(() => InScopeAsync(renderedGeneration, () => SubmitChecklistDraftAsync(renderedRevision, pending)))">@(removing ? T("確認移除", "Confirm removal") : T("儲存檢核項目", "Save checklist item"))</button>
                             <button class="ghost-button" type="button" data-testid="editor-checklist-cancel" disabled="@ChecklistDraftReadOnly"
                                     @onclick="@(() => InScope(renderedGeneration, () => CancelChecklistDraft(pending)))">@T("取消", "Cancel")</button>
                         </div>
@@ -142,11 +144,11 @@
                             <label class="project-work-item-checklist-row @(leaf.IsCompleted ? "completed" : string.Empty)">
                                 <input type="checkbox" data-testid="@($"editor-leaf-{leaf.Id:N}")" checked="@leaf.IsCompleted" disabled="@(StructuralDisabled || item.Status == ProjectWorkItemStatus.Completed && leaf.IsCompleted)"
                                        @onchange="@((ChangeEventArgs args) => InScopeAsync(renderedGeneration, () => ChecklistChangedAsync(renderedRevision, leaf, args)))" />
-                                <span id="@labelId" class="project-work-item-checklist-copy"><strong>@leaf.Content</strong><small>@(leaf.IsCompleted ? "已完成" : "待完成")</small></span>
+                                <span id="@labelId" class="project-work-item-checklist-copy"><strong>@leaf.Content</strong><small>@(leaf.IsCompleted ? T("已完成", "Completed") : T("待完成", "Incomplete"))</small></span>
                             </label>
                             <div class="button-row checklist-actions">
                                 <button class="ghost-button" type="button" data-testid="@($"editor-checklist-edit-{leaf.Id:N}")" aria-describedby="@labelId" disabled="@StructuralDisabled"
-                                        @onclick="@(() => InScope(renderedGeneration, () => StartChecklistChange(renderedRevision, leaf.Id, WorkItemEditOperation.ChecklistText)))">修改</button>
+                                        @onclick="@(() => InScope(renderedGeneration, () => StartChecklistChange(renderedRevision, leaf.Id, WorkItemEditOperation.ChecklistText)))">@T("修改", "Edit")</button>
                                 <button class="ghost-button" type="button" data-testid="@($"editor-checklist-up-{leaf.Id:N}")" aria-describedby="@labelId" disabled="@(StructuralDisabled || index == 0)"
                                         @onclick="@(() => InScopeAsync(renderedGeneration, () => MoveChecklistItemAsync(renderedRevision, leaf.Id, -1)))">@T("上移", "Move up")</button>
                                 <button class="ghost-button" type="button" data-testid="@($"editor-checklist-down-{leaf.Id:N}")" aria-describedby="@labelId" disabled="@(StructuralDisabled || index == checklist.Length - 1)"
@@ -160,19 +162,19 @@
                 <div class="button-row">
                     @if (item.Status == ProjectWorkItemStatus.Completed)
                     {
-                        <button class="primary-button" type="button" data-testid="editor-reopen" disabled="@StructuralDisabled" @onclick="@(() => InScopeAsync(renderedGeneration, ReopenAsync))">重新開啟為進行中</button>
+                        <button class="primary-button" type="button" data-testid="editor-reopen" disabled="@StructuralDisabled" @onclick="@(() => InScopeAsync(renderedGeneration, ReopenAsync))">@T("重新開啟為進行中", "Reopen as in progress")</button>
                     }
                     else
                     {
-                        <button class="primary-button" type="button" data-testid="editor-complete" disabled="@(StructuralDisabled || item.ChecklistItems.Any(row => !row.IsCompleted))" @onclick="@(() => InScopeAsync(renderedGeneration, CompleteAsync))">完成待辦</button>
+                        <button class="primary-button" type="button" data-testid="editor-complete" disabled="@(StructuralDisabled || item.ChecklistItems.Any(row => !row.IsCompleted))" @onclick="@(() => InScopeAsync(renderedGeneration, CompleteAsync))">@T("完成待辦", "Complete work item")</button>
                     }
-                    @if (item.IsArchived) { <button class="ghost-button" type="button" data-testid="editor-restore" disabled="@RestoreDisabled" @onclick="@(() => InScopeAsync(renderedGeneration, RestoreAsync))">還原</button> }
-                    else { <button class="ghost-button" type="button" data-testid="editor-archive" disabled="@LifecycleDisabled" @onclick="@(() => InScopeAsync(renderedGeneration, ArchiveAsync))">封存</button> }
+                    @if (item.IsArchived) { <button class="ghost-button" type="button" data-testid="editor-restore" disabled="@RestoreDisabled" @onclick="@(() => InScopeAsync(renderedGeneration, RestoreAsync))">@T("還原", "Restore")</button> }
+                    else { <button class="ghost-button" type="button" data-testid="editor-archive" disabled="@LifecycleDisabled" @onclick="@(() => InScopeAsync(renderedGeneration, ArchiveAsync))">@T("封存", "Archive")</button> }
                 </div>
             </section>
             @if (State.LastReceipt is { } receipt)
             {
-                <p data-testid="editor-receipt">原編輯回執：@receipt.ReceiptId · 版本 @receipt.Revision；這是原執行結果，不保證為目前資料快照。</p>
+                <p data-testid="editor-receipt">@T($"原編輯回執：{receipt.ReceiptId} · 版本 {receipt.Revision}；這是原執行結果，不保證為目前資料快照。", $"Original edit receipt: {receipt.ReceiptId} · revision {receipt.Revision}. This shows the original outcome and may differ from current data.")</p>
             }
         }
     }

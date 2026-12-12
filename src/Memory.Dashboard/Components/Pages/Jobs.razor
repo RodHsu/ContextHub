@@ -20,7 +20,7 @@
                            PollingIntervalSeconds="@PollingIntervalSeconds" />
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="RunReindexAsync" disabled="@_loading">@T("執行 Reindex", "Queue reindex")</button>
+            <button class="primary-button" @onclick="RunReindexAsync" disabled="@ReindexActionDisabled">@T("執行重新索引", "Queue reindex")</button>
         </div>
     </Actions>
     <ChildContent>
@@ -43,14 +43,14 @@
         <div class="jobs-operation-title">@T("知識庫維護", "Knowledge base maintenance")</div>
         @if (_maintenance is null)
         {
-            <div class="empty-inline">@T("維護狀態載入中。", "Loading maintenance status\u2026")</div>
+            <div class="empty-inline">@(_loading ? T("維護狀態載入中。", "Loading maintenance status…") : T("目前無法讀取維護狀態。", "Maintenance status is unavailable."))</div>
         }
         else
         {
             <dl class="definition-grid">
                 <div><dt>@T("階段", "Phase")</dt><dd><span class="status-badge @MaintenanceStatusClass(_maintenance.Phase)">@PhaseLabel(_maintenance.Phase)</span></dd></div>
-                <div><dt>@T("Run Id", "Run ID")</dt><dd>@(_maintenance.RunId?.ToString("D") ?? "-")</dd></div>
-                <div><dt>@T("Active Leases", "Active leases")</dt><dd>@DashboardFormatting.Integer(_maintenance.ActiveLeaseCount)</dd></div>
+                <div><dt>@T("執行識別碼", "Run ID")</dt><dd>@(_maintenance.RunId?.ToString("D") ?? "-")</dd></div>
+                <div><dt>@T("有效租約數", "Active leases")</dt><dd>@DashboardFormatting.Integer(_maintenance.ActiveLeaseCount)</dd></div>
                 <div><dt>@T("預估結束", "Estimated end")</dt><dd>@if (_maintenance.EstimatedEndsAtUtc.HasValue) { <ClientLocalTime Value="_maintenance.EstimatedEndsAtUtc.Value" /> } else { <span>-</span> }</dd></div>
             </dl>
         }
@@ -81,9 +81,9 @@
         <div class="panel-heading-row jobs-operation-card-heading">
             <div>
                 <div class="jobs-operation-title">@T("重新索引", "Reindex")</div>
-                <div class="panel-heading-meta panel-heading-meta-left">@T("留空時使用目前模型處理全部記憶。可輸入識別碼指定單筆記憶。", "Leave the fields blank to reindex all memories with the active model. Enter an ID to reindex one memory.")</div>
+                <div class="panel-heading-meta panel-heading-meta-left">@T($"留空時以目前模型重新索引 {ProjectContext.DefaultProjectId} 專案的記憶。也可輸入識別碼指定單筆。", $"Leave both fields blank to reindex the {ProjectContext.DefaultProjectId} project with the active model. Enter an ID to reindex one memory.")</div>
             </div>
-            <button class="primary-button jobs-reindex-inline-button" @onclick="RunReindexAsync" disabled="@_loading">@T("排入佇列", "Queue")</button>
+            <button class="primary-button jobs-reindex-inline-button" @onclick="RunReindexAsync" disabled="@ReindexActionDisabled">@T("排入佇列", "Queue")</button>
         </div>
         <div class="form-grid jobs-reindex-grid">
             <label>
@@ -92,9 +92,33 @@
             </label>
             <label>
                 <span>@T("記憶項目識別碼", "Memory item ID")</span>
-                <input @bind="_memoryItemId" placeholder="@T("留空處理所有記憶", "Include all memories")" />
+                <input @bind="_memoryItemId" placeholder="@T($"留空處理 {ProjectContext.DefaultProjectId} 專案", $"Leave blank for the {ProjectContext.DefaultProjectId} project")" />
             </label>
         </div>
+
+        <div class="jobs-reindex-receipt" role="status">
+            @if (_reindexReceipt is { } receipt)
+            {
+                <div>@T("已排程的重新索引工作", "Queued reindex job") · <code>@receipt.JobId</code></div>
+                <div>@T("狀態", "Status") · @DashboardText.Label(_queuedJob?.Status ?? receipt.Status)</div>
+                @if (_queuedJob is { } job)
+                {
+                    <div>@T("建立時間", "Created") · <ClientLocalTime Value="job.CreatedAt" /></div>
+                }
+            }
+        </div>
+        @if (_reindexReceipt is not null)
+        {
+            <button class="ghost-button" @onclick="ReadQueuedJobAsync" disabled="@(_readingQueuedJob || _reindexBusy)">@T("查詢已排程工作", "Check queued job")</button>
+        }
+        @if (_reindexError is not null)
+        {
+            <div class="inline-error jobs-reindex-error" role="alert">@_reindexError</div>
+        }
+        @if (_reindexReadError is not null)
+        {
+            <div class="inline-error jobs-reindex-read-error" role="alert">@_reindexReadError</div>
+        }
 
         @if (!string.IsNullOrWhiteSpace(_message))
         {
@@ -132,9 +156,10 @@
                 <div class="panel-title">@T("背景工作", "Background jobs") (@(_jobs is null ? "-" : DashboardFormatting.Integer(_jobs.TotalCount)))</div>
                 <div class="panel-heading-meta panel-heading-meta-left">@T("選取工作後可查看完整內容和錯誤。", "Select a job to inspect its payload and errors.")</div>
             </div>
+            <button class="ghost-button jobs-list-refresh" @onclick="LoadAsync" disabled="@_loading">@T("重新整理工作清單", "Refresh jobs")</button>
         </div>
         <div class="panel-scroll-body detail-scroll-shell">
-            @if (_jobs is null)
+            @if (_jobs is null && _loading)
             {
                 <div class="skeleton-stack">
                     @for (var i = 0; i < 5; i++)
@@ -143,10 +168,15 @@
                     }
                 </div>
             }
+            else if (_jobs is null)
+            {
+                <div class="empty-inline">@T("目前無法讀取背景工作。請重新整理工作清單。", "Background jobs are unavailable. Refresh the job list to try again.")</div>
+            }
             else if (_jobs is { } jobs)
             {
                 var totalPages = TotalJobPages(jobs);
-                <div class="table-scroll-shell table-scroll-shell-tall jobs-table-shell">
+                <div class="table-scroll-shell table-scroll-shell-tall jobs-table-shell" tabindex="0" role="region"
+                     aria-label="@T("背景工作清單", "Background job list")">
                     <table class="data-table data-table-clickable jobs-table">
                         <colgroup>
                             <col class="jobs-table-col-time" />
@@ -275,7 +305,7 @@
                 <div><dt>@T("模式", "Mode")</dt><dd>@FormatRetentionMode(_retentionResult.Mode)</dd></div>
                 <div><dt>@T("刪除候選", "Deletion candidates")</dt><dd>@DashboardFormatting.Integer(_retentionResult.AutoDeleteCandidateCount)</dd></div>
                 <div><dt>@T("需審核", "Needs review")</dt><dd>@DashboardFormatting.Integer(_retentionResult.ReviewCandidateCount)</dd></div>
-                <div><dt>@T("已刪除 items", "Deleted items")</dt><dd>@DashboardFormatting.Integer(_retentionResult.DeletedMemoryItems)</dd></div>
+                <div><dt>@T("已刪除項目", "Deleted items")</dt><dd>@DashboardFormatting.Integer(_retentionResult.DeletedMemoryItems)</dd></div>
             </dl>
 
             @if (_retentionResult.BlockedReasons.Count > 0)
@@ -355,6 +385,11 @@
     private bool _maintenanceBusy;
     private bool _retentionBusy;
     private bool _reindexBusy;
+    private bool _readingQueuedJob;
+    private EnqueueReindexResult? _reindexReceipt;
+    private JobResult? _queuedJob;
+    private string? _reindexError;
+    private string? _reindexReadError;
     private DateTimeOffset? _lastUpdatedAt;
     private string? _loadError;
     private long _loadVersion;
@@ -362,8 +397,9 @@
     private DashboardProjectAccount? _readAccount;
     private InstanceSettingsSnapshot? _settingsSnapshot;
     private int PollingIntervalSeconds => _settingsSnapshot?.Behavior.JobsPollingSeconds ?? DashboardOptionsAccessor.Value.Polling.JobsSeconds;
-    private bool MaintenanceActionDisabled => _loading || _maintenanceBusy;
-    private bool RetentionActionDisabled => _loading || _retentionBusy;
+    private bool MaintenanceActionDisabled => _loading || _maintenanceBusy || _readAccount is null;
+    private bool RetentionActionDisabled => _loading || _retentionBusy || _readAccount is null;
+    private bool ReindexActionDisabled => _loading || _reindexBusy || _readAccount is null;
     private string RetentionModeText => _retentionResult is null ? T("分類", "Classification") : FormatRetentionMode(_retentionResult.Mode);
     private long LastRetentionAutoDeleteCount => _retentionResult?.AutoDeleteCandidateCount ?? ReadRetentionCount(_lastRetentionRun, "autoDeleteCandidateCount");
     private long LastRetentionReviewCount => _retentionResult?.ReviewCandidateCount ?? ReadRetentionCount(_lastRetentionRun, "reviewCandidateCount");
@@ -541,6 +577,10 @@
         _maintenance = null;
         _lastRetentionRun = null;
         _retentionResult = null;
+        _reindexReceipt = null;
+        _queuedJob = null;
+        _reindexError = null;
+        _reindexReadError = null;
         _lastUpdatedAt = null;
         _loadError = null;
         _message = null;
@@ -549,13 +589,14 @@
 
     private async Task RunReindexAsync()
     {
-        if (_reindexBusy) return;
+        if (ReindexActionDisabled) return;
+        _reindexError = null;
         Guid? memoryItemId = null;
         if (!string.IsNullOrWhiteSpace(_memoryItemId))
         {
             if (!Guid.TryParse(_memoryItemId, out var parsed) || parsed == Guid.Empty)
             {
-                ShowMessage(T("請輸入有效的記憶項目 Id，或留空以重建全量記憶。", "Enter a valid memory ID or leave the field blank to reindex all memories."));
+                _reindexError = T($"請輸入有效的記憶項目識別碼，或留空以處理 {ProjectContext.DefaultProjectId} 專案。", $"Enter a valid memory ID or leave the field blank to reindex the {ProjectContext.DefaultProjectId} project.");
                 return;
             }
 
@@ -566,12 +607,61 @@
         _reindexBusy = true;
         try
         {
-            await RunAccountActionAsync(T("建立 Reindex 工作", "Queue reindex job"),
+            await RunAccountActionAsync(T("建立重新索引工作", "Queue reindex job"),
                 account => account is null ? ApiClient.EnqueueReindexAsync(request, _cts.Token)
                     : ApiClient.EnqueueReindexAsync(request, account, _cts.Token),
-                result => ShowMessage(T($"已建立重新索引工作 · {result.JobId}", $"Reindex job queued · {result.JobId}")));
+                result =>
+                {
+                    if (result.JobId == Guid.Empty) throw new InvalidDataException("The reindex response did not contain a job ID.");
+                    _reindexReceipt = result;
+                    _queuedJob = null;
+                    _reindexReadError = null;
+                },
+                error => _reindexError = $"{error} {T("若無法確認已排程，請先查閱工作清單再試一次。", "If the submission outcome is unclear, check the job list before retrying.")}");
         }
         finally { _reindexBusy = false; }
+    }
+
+    private async Task ReadQueuedJobAsync()
+    {
+        if (_readingQueuedJob || _reindexBusy || _reindexReceipt is not { } receipt || _readAccount is not { } account) return;
+
+        var version = Volatile.Read(ref _authenticationVersion);
+        _readingQueuedJob = true;
+        _reindexReadError = null;
+        try
+        {
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            var job = await ApiClient.GetJobAsync(receipt.JobId, account.Account, _cts.Token);
+            if (!await IsCurrentAccountAsync(account, version) || !ReferenceEquals(receipt, _reindexReceipt)) return;
+            if (job.Id != receipt.JobId || job.JobType != MemoryJobType.Reindex)
+            {
+                _reindexReadError = T("查詢結果與已排程的重新索引工作不符。", "The result does not match the queued reindex job.");
+                return;
+            }
+
+            _queuedJob = job;
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (await IsCurrentAccountAsync(account, version) && ReferenceEquals(receipt, _reindexReceipt))
+            {
+                if (ex is UnauthorizedAccessException or HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.Unauthorized })
+                {
+                    ++_loadVersion;
+                    _loading = false;
+                    ClearAccountScope();
+                }
+                _reindexReadError = DashboardUiErrorFormatter.BuildActionError(T("查詢已排程工作", "Check queued job"), ex, includeExceptionMessage: false);
+            }
+        }
+        finally
+        {
+            _readingQueuedJob = false;
+        }
     }
 
     private Task ScheduleMaintenanceAsync()
@@ -584,7 +674,7 @@
     }
 
     private Task StartDrainAsync()
-        => RunMaintenanceTransitionAsync(T("開始 Drain", "Start draining"), ApiClient.StartMaintenanceDrainAsync, ApiClient.StartMaintenanceDrainAsync);
+        => RunMaintenanceTransitionAsync(T("暫停接收新工作", "Start draining"), ApiClient.StartMaintenanceDrainAsync, ApiClient.StartMaintenanceDrainAsync);
 
     private Task StartMaintenanceAsync()
         => RunMaintenanceTransitionAsync(T("開始維護", "Start maintenance"), ApiClient.StartMaintenanceAsync, ApiClient.StartMaintenanceAsync);
@@ -622,7 +712,7 @@
 
     private async Task ClassifyRetentionAsync()
         => await RunRetentionAsync(
-            T("產生 retention 清單", "Generate retention list"),
+            T("產生整理清單", "Generate retention list"),
             new MemoryDataRetentionRunRequest(
                 TriggeredBy: "dashboard",
                 Mode: MemoryDataRetentionRunMode.Classify,
@@ -630,7 +720,7 @@
 
     private async Task PreviewRetentionDeleteAsync()
         => await RunRetentionAsync(
-            T("預覽 auto-delete", "Preview deletion"),
+            T("預覽刪除", "Preview deletion"),
             new MemoryDataRetentionRunRequest(
                 TriggeredBy: "dashboard",
                 Mode: MemoryDataRetentionRunMode.PreviewDelete,
@@ -655,7 +745,7 @@
     }
 
     private async Task RunAccountActionAsync<TResult>(string actionName,
-        Func<DashboardExportAccount?, Task<TResult>> send, Action<TResult> publish)
+        Func<DashboardExportAccount?, Task<TResult>> send, Action<TResult> publish, Action<string>? publishError = null)
     {
         var account = _readAccount;
         var version = Volatile.Read(ref _authenticationVersion);
@@ -674,7 +764,7 @@
         catch (Exception ex)
         {
             if (await IsCurrentAccountAsync(account, version))
-                ShowMessage(DashboardUiErrorFormatter.BuildActionError(actionName, ex));
+                (publishError ?? ShowMessage)(DashboardUiErrorFormatter.BuildActionError(actionName, ex, includeExceptionMessage: publishError is null));
         }
     }
 
@@ -731,11 +821,11 @@
                 WriteIndented = true
             });
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", json);
-            ShowMessage(T("已複製 retention 結果，可交給 agent 進一步判斷。", "Retention results copied."));
+            ShowMessage(T("已複製記憶整理結果。", "Retention results copied."));
         }
         catch (JSException)
         {
-            ShowMessage(T("複製失敗，請改用手動複製 retention 結果。", "Copy failed. Copy the retention results manually."));
+            ShowMessage(T("複製失敗，請手動複製記憶整理結果。", "Copy failed. Copy the retention results manually."));
         }
     }
 

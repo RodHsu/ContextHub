@@ -20,10 +20,10 @@ namespace Memory.DashboardTests;
 public sealed class JobsReindexScopeTests
 {
     [Theory]
-    [InlineData("執行 Reindex", "/api/jobs/reindex", false)]
+    [InlineData("執行重新索引", "/api/jobs/reindex", false)]
     [InlineData("排程", "/api/maintenance/windows", false)]
     [InlineData("快速產生清單", "/api/maintenance/memory-data-retention/run", false)]
-    [InlineData("執行 Reindex", "/api/jobs/reindex", true)]
+    [InlineData("執行重新索引", "/api/jobs/reindex", true)]
     public async Task Jobs_binds_mutations_and_does_not_publish_an_old_account_receipt(string button, string path, bool fails)
     {
         var authentication = new JobsAuthentication();
@@ -72,7 +72,7 @@ public sealed class JobsReindexScopeTests
             transport.ReadAccounts.Should().HaveCount(readsBeforeReceipt);
             renderer.Elements().Should().NotContain(item => item.Text.Contains(receiptId.ToString("D")) ||
                 item.Text.Contains("old-maintenance-receipt") || item.Text.Contains("9137") ||
-                item.Text.Contains("建立 Reindex 工作失敗") || item.Text.Contains("排程維護 已送出"));
+                item.Text.Contains("建立重新索引工作失敗") || item.Text.Contains("排程維護 已送出"));
         }
         finally
         {
@@ -92,7 +92,7 @@ public sealed class JobsReindexScopeTests
         await renderer.MountAsync<Jobs>();
 
         authentication.SwitchAccount();
-        await ClickAsync(renderer, "執行 Reindex");
+        await ClickAsync(renderer, "執行重新索引");
 
         transport.ReindexRequests.Should().BeEmpty();
     }
@@ -168,9 +168,9 @@ public sealed class JobsReindexScopeTests
     }
 
     [Theory]
-    [InlineData("invalid-id", "執行 Reindex", false, null)]
+    [InlineData("invalid-id", "執行重新索引", false, null)]
     [InlineData("00000000-0000-0000-0000-000000000000", "排入佇列", false, null)]
-    [InlineData("", "執行 Reindex", true, null)]
+    [InlineData("", "執行重新索引", true, null)]
     [InlineData("   ", "排入佇列", true, null)]
     [InlineData("b1132cfa-1013-4962-9cf9-3d6477e54846", "排入佇列", true, "b1132cfa-1013-4962-9cf9-3d6477e54846")]
     public async Task Jobs_reindex_preserves_explicit_scope(string input, string action, bool enqueued, string? expectedId)
@@ -181,7 +181,7 @@ public sealed class JobsReindexScopeTests
         await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.MountAsync<Jobs>();
 
-        var field = renderer.Elements().Single(item => Equals(item.Attribute("placeholder"), "留空處理所有記憶"));
+        var field = renderer.Elements().Single(item => Equals(item.Attribute("placeholder"), $"留空處理 {ProjectContext.DefaultProjectId} 專案"));
         await renderer.DispatchAsync(field, "onchange", new ChangeEventArgs { Value = input });
         var button = renderer.Elements().Single(item => item.Tag == "button" && item.Text.Trim() == action);
         await renderer.DispatchAsync(button, "onclick", new MouseEventArgs());
@@ -191,11 +191,111 @@ public sealed class JobsReindexScopeTests
             var request = transport.ReindexRequests.Should().ContainSingle().Which;
             Guid? expectedMemoryItemId = expectedId is null ? null : Guid.Parse(expectedId);
             request.MemoryItemId.Should().Be(expectedMemoryItemId);
+            request.ProjectId.Should().Be(ProjectContext.DefaultProjectId);
         }
         else
         {
             transport.ReindexRequests.Should().BeEmpty();
-            renderer.Elements().Should().Contain(item => item.Text.Contains("請輸入有效的記憶項目 Id", StringComparison.Ordinal));
+            renderer.Elements().Should().Contain(item => item.Text.Contains("請輸入有效的記憶項目識別碼", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task Jobs_exact_readback_binds_the_account_and_rejects_a_different_job_id()
+    {
+        var authentication = new JobsAuthentication();
+        var original = await DashboardExportAccount.RequireAsync(authentication);
+        var queued = Guid.NewGuid();
+        using var transport = new JobsTransport
+        {
+            ReindexResponse = Task.FromResult(new EnqueueReindexResult(queued, MemoryJobStatus.Pending)),
+            ReadExactJob = (path, account) =>
+            {
+                path.Should().Be($"/api/jobs/{queued:D}");
+                account.Should().Be(original);
+                return Task.FromResult(JobsTransport.Json(new JobResult(Guid.NewGuid(), MemoryJobType.Reindex,
+                    MemoryJobStatus.Completed, "{}", string.Empty, DateTimeOffset.UnixEpoch, null, null)));
+            }
+        };
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = CreateServices(http, authentication: authentication);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Jobs>();
+        await ClickAsync(renderer, "執行重新索引");
+        await ClickAsync(renderer, "查詢已排程工作");
+
+        renderer.Elements().Single(item => Equals(item.Attribute("class"), "jobs-reindex-receipt")).Text.Should().Contain(queued.ToString("D"));
+        renderer.Elements().Should().Contain(item => Equals(item.Attribute("role"), "alert") && item.Text.Contains("查詢結果與已排程的重新索引工作不符"));
+        transport.ReindexRequests.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Jobs_exact_readback_discards_a_late_result_or_clears_a_refused_receipt(bool accountChanged)
+    {
+        var authentication = new JobsAuthentication();
+        var queued = Guid.NewGuid();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listPending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateJob = Job(MemoryJobStatus.Completed, MemoryJobType.Reindex);
+        using var transport = new JobsTransport
+        {
+            ReindexResponse = Task.FromResult(new EnqueueReindexResult(queued, MemoryJobStatus.Pending)),
+            ReadExactJob = (_, _) =>
+            {
+                started.TrySetResult();
+                return pending.Task;
+            }
+        };
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = CreateServices(http, authentication: authentication);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Jobs>();
+        await ClickAsync(renderer, "執行重新索引");
+
+        var read = ClickAsync(renderer, "查詢已排程工作");
+        Task listRead = Task.CompletedTask;
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (accountChanged)
+            {
+                authentication.SwitchAccount();
+            }
+            else
+            {
+                transport.ReadJobs = _ =>
+                {
+                    listStarted.TrySetResult();
+                    return listPending.Task;
+                };
+                listRead = RefreshAsync(renderer);
+                await listStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            pending.SetResult(accountChanged
+                ? JobsTransport.Json(new JobResult(queued, MemoryJobType.Reindex, MemoryJobStatus.Completed, "{}", string.Empty,
+                    DateTimeOffset.UnixEpoch, null, null))
+                : new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden));
+            await read;
+            if (!accountChanged)
+                listPending.SetResult(JobsTransport.Json(new PagedResult<JobListItemResult>([lateJob], 1, 25, 1)));
+            await listRead;
+
+            renderer.Elements().Should().NotContain(item => item.Text.Contains(queued.ToString("D")));
+            renderer.Elements().Should().NotContain(item => item.Text.Contains(lateJob.Id.ToString("D")));
+            Button(renderer, "重新整理工作清單").Disabled.Should().BeFalse();
+            Button(renderer, "排程").Disabled.Should().BeTrue();
+            renderer.Elements().Should().Contain(item => item.Text.Contains("目前無法讀取背景工作", StringComparison.Ordinal));
+            renderer.Elements().Any(item => Equals(item.Attribute("role"), "alert") && item.Text.Contains("403")).Should().Be(!accountChanged);
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            listPending.TrySetCanceled();
+            await Task.WhenAll(read, listRead);
         }
     }
 
@@ -347,7 +447,7 @@ public sealed class JobsReindexScopeTests
             {
                 CompleteOlder();
                 await olderRead.WaitAsync(timeout.Token);
-                renderer.Elements().Single(item => item.Tag == "button" && item.Text.Trim() == "執行 Reindex")
+                renderer.Elements().Single(item => item.Tag == "button" && item.Text.Trim() == "執行重新索引")
                     .Disabled.Should().BeTrue("the current query has not completed");
                 AssertNotShown(olderJob);
             }
@@ -365,7 +465,7 @@ public sealed class JobsReindexScopeTests
             elements.Should().Contain(item => Equals(item.Attribute("class"), "jobs-id-cell") && item.Text == newerJob.Id.ToString("D"));
             elements.Should().Contain(item => Equals(item.Attribute("class"), "job-detail-id") && item.Text == newerJob.Id.ToString("D"));
             elements.Should().NotContain(item => Equals(item.Attribute("class"), "inline-error"));
-            elements.Single(item => item.Tag == "button" && item.Text.Trim() == "執行 Reindex").Disabled.Should().BeFalse();
+            elements.Single(item => item.Tag == "button" && item.Text.Trim() == "執行重新索引").Disabled.Should().BeFalse();
             transport.ReindexRequests.Should().BeEmpty();
         }
         finally
@@ -489,7 +589,7 @@ public sealed class JobsReindexScopeTests
             return Task.FromResult(JobsTransport.Json(new PagedResult<JobListItemResult>([queuedJob], 1, 25, 1)));
         };
 
-        var button = renderer.Elements().Single(item => item.Tag == "button" && item.Text.Trim() == "執行 Reindex");
+        var button = renderer.Elements().Single(item => item.Tag == "button" && item.Text.Trim() == "執行重新索引");
         var reindex = renderer.DispatchAsync(button, "onclick", new MouseEventArgs());
         Task olderRead = Task.CompletedTask;
         try
@@ -599,6 +699,7 @@ public sealed class JobsReindexScopeTests
         public TaskCompletionSource ReindexStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<EnqueueReindexResult>? ReindexResponse { get; set; }
         public Func<Uri, Task<HttpResponseMessage>>? ReadJobs { get; set; }
+        public Func<string, DashboardExportAccount?, Task<HttpResponseMessage>>? ReadExactJob { get; set; }
         public Func<string, DashboardExportAccount?, Task<HttpResponseMessage>>? MutationResponse { get; set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -618,6 +719,10 @@ public sealed class JobsReindexScopeTests
             }
 
             ReadAccounts.Add(account);
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.StartsWith("/api/jobs/", StringComparison.Ordinal) &&
+                ReadExactJob is { } readExactJob)
+                return await readExactJob(request.RequestUri.AbsolutePath, account).WaitAsync(cancellationToken);
+
             return request.RequestUri!.AbsolutePath switch
             {
                 "/api/maintenance/status" => Json(new MaintenanceStatusResult(

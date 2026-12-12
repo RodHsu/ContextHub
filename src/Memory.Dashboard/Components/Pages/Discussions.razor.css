@@ -237,6 +237,7 @@
 
 .discussion-pagination > div {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.25rem;
 }
@@ -401,6 +402,22 @@
 .discussion-reply textarea {
     min-height: 2.7rem;
     resize: vertical;
+}
+
+.discussion-reply-receipt,
+.discussion-reply-feedback,
+.discussion-reply-actions {
+    grid-column: 1 / -1;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.discussion-reply-receipt:empty {
+    display: none;
+}
+
+.discussion-reply-actions {
+    flex-wrap: wrap;
 }
 
 .empty-inline {

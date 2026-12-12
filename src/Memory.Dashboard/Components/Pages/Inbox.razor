@@ -14,6 +14,8 @@
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" />
         </div>
         <div class="page-actions-primary">
+            <a class="ghost-button button-link" href="/governance">@T("治理檢查", "Governance checks")</a>
+            <a class="ghost-button button-link" href="/evaluation">@T("評估驗證", "Evaluation")</a>
             <a class="ghost-button button-link" href="/project-work-items">@T("開啟專案待辦", "Open project work items")</a>
             <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
         </div>
@@ -63,6 +65,7 @@
                             <div>
                                 <div class="panel-title">@T("建議清單", "Recommendations") (@DashboardFormatting.Integer(_actions.Count))</div>
                                 <div class="panel-heading-meta">@T("建議來自治理分析與評測結果；接受後由系統處理，不會取代專案工作的進度與驗收。", "Governance analysis and evaluations generate recommendations. Accepted actions run automatically.")</div>
+                                <p class="inbox-decision-receipt" role="status">@DecisionReceipt</p>
                             </div>
                         </div>
                         @if (_actions.Count == 0)
@@ -78,7 +81,7 @@
                         }
                         else
                         {
-                            <div class="panel-scroll-body">
+                            <div @key="_offset" class="panel-scroll-body">
                                 <div class="stack-list">
                                     @foreach (var action in _actions)
                                     {
@@ -100,12 +103,14 @@
                                 </div>
                             </div>
                         }
+                        <OffsetListPager Label="@T("清單分頁", "List pagination")" PageSize="PageSize" Offset="_offset"
+                                         HasMore="_hasMore" Busy="_loading" OffsetChanged="LoadPageAsync" />
                     </section>
 
                     <section class="panel detail-panel panel-scroll" aria-labelledby="inbox-action-detail-title">
                         <div class="panel-title" id="inbox-action-detail-title">@T("建議細節", "Recommendation details")</div>
                         <div class="panel-scroll-body detail-scroll-shell">
-                            @if (_selectedAction is null)
+                            @if (_selectedAction is not { } selectedAction)
                             {
                                 <div class="empty-inline">
                                     <div class="empty-inline-title">@T("尚未選擇建議", "No recommendation selected")</div>
@@ -115,20 +120,21 @@
                             else
                             {
                                 <div class="badge-strip">
-                                    <span class="status-badge @StatusClass(_selectedAction.Status)">@DashboardText.Label(_selectedAction.Status)</span>
-                                    <span class="status-badge neutral">@DashboardText.Label(_selectedAction.Type)</span>
+                                    <span class="status-badge @StatusClass(selectedAction.Status)">@DashboardText.Label(selectedAction.Status)</span>
+                                    <span class="status-badge neutral">@DashboardText.Label(selectedAction.Type)</span>
                                 </div>
 
                                 <dl class="definition-grid">
-                                    <div><dt>@T("專案", "Project")</dt><dd>@_selectedAction.ProjectId</dd></div>
-                                    <div><dt>@T("建立時間", "Created")</dt><dd><ClientLocalTime Value="_selectedAction.CreatedAt" /></dd></div>
-                                    <div><dt>@T("最近更新", "Last updated")</dt><dd><ClientLocalTime Value="_selectedAction.UpdatedAt" /></dd></div>
+                                    <div><dt>@T("建議", "Recommendation")</dt><dd>@selectedAction.Title</dd></div>
+                                    <div><dt>@T("專案", "Project")</dt><dd>@selectedAction.ProjectId</dd></div>
+                                    <div><dt>@T("建立時間", "Created")</dt><dd><ClientLocalTime Value="selectedAction.CreatedAt" /></dd></div>
+                                    <div><dt>@T("最近更新", "Last updated")</dt><dd><ClientLocalTime Value="selectedAction.UpdatedAt" /></dd></div>
                                     <div>
                                         <dt>@T("執行時間", "Execution time")</dt>
                                         <dd>
-                                            @if (_selectedAction.ExecutedAt.HasValue)
+                                            @if (selectedAction.ExecutedAt.HasValue)
                                             {
-                                                <ClientLocalTime Value="_selectedAction.ExecutedAt.Value" />
+                                                <ClientLocalTime Value="selectedAction.ExecutedAt.Value" />
                                             }
                                             else
                                             {
@@ -139,20 +145,25 @@
                                 </dl>
 
                                 <div class="subpanel-title">@T("摘要", "Summary")</div>
-                                <div class="code-block">@_selectedAction.Summary</div>
+                                <div class="code-block">@selectedAction.Summary</div>
 
                                 <div class="subpanel-title">@T("內容 JSON", "Payload JSON")</div>
-                                <div class="code-block">@_selectedAction.PayloadJson</div>
+                                <div class="code-block">@selectedAction.PayloadJson</div>
 
-                                @if (!string.IsNullOrWhiteSpace(_selectedAction.Error))
+                                @if (!string.IsNullOrWhiteSpace(selectedAction.Error))
                                 {
                                     <div class="subpanel-title">@T("錯誤訊息", "Error details")</div>
-                                    <div class="code-block">@_selectedAction.Error</div>
+                                    <div class="code-block">@selectedAction.Error</div>
+                                }
+
+                                @if (_decisionErrors.TryGetValue(selectedAction.Id, out var decisionError))
+                                {
+                                    <div class="inbox-decision-error inline-error" role="alert">@decisionError</div>
                                 }
 
                                 <div class="inline-actions">
-                                    <button class="ghost-button" @onclick="@(() => DecideAsync(_selectedAction.Id, accept: true))" disabled="@(_loading || !CanDecide(_selectedAction.Status))">@T("接受並執行", "Accept and run")</button>
-                                    <button class="ghost-button" @onclick="@(() => DecideAsync(_selectedAction.Id, accept: false))" disabled="@(_loading || !CanDecide(_selectedAction.Status))">@T("忽略", "Dismiss")</button>
+                                    <button class="ghost-button" @onclick="@(() => DecideAsync(selectedAction.Id, accept: true))" disabled="@(!CanDecide(selectedAction, accept: true))">@T("接受並執行", "Accept and run")</button>
+                                    <button class="ghost-button" @onclick="@(() => DecideAsync(selectedAction.Id, accept: false))" disabled="@(!CanDecide(selectedAction, accept: false))">@T("忽略", "Dismiss")</button>
                                 </div>
                             }
                         </div>
@@ -160,10 +171,6 @@
                 </div>
             </div>
 
-            @if (!string.IsNullOrWhiteSpace(_message))
-            {
-                <DashboardToast Message="@_message" IsError="_messageIsError" Sequence="@_messageSequence" OnDismiss="@(() => _message = null)" />
-            }
         </div>
     </ChildContent>
 </PageViewport>
@@ -172,16 +179,19 @@
     private static string PageHeading => T("治理建議", "Governance recommendations");
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
+    private const int PageSize = 100;
+    private int _offset;
+    private bool _hasMore;
     private IReadOnlyList<SuggestedActionResult> _actions = [];
     private SuggestedActionResult? _selectedAction;
     private string _projectId = ProjectContext.DefaultProjectId;
     private bool _loading;
     private DateTimeOffset? _lastUpdatedAt;
     private string? _loadError;
-    private string? _message;
-    private bool _messageIsError;
-    private long _messageSequence;
+    private readonly Dictionary<Guid, string> _decisionErrors = [];
+    private SuggestedActionMutationResult? _confirmedDecision;
 
+    private string? DecisionReceipt => _confirmedDecision is { } decision ? DecisionMessage(decision) : null;
     private int PendingActions => _actions.Count(item => item.Status == SuggestedActionStatus.Pending);
     private int ReindexActions => _actions.Count(item => item.Type == SuggestedActionType.ReindexProject);
     private int SyncActions => _actions.Count(item => item.Type == SuggestedActionType.SyncSourceNow);
@@ -193,14 +203,16 @@
         await LoadAsync();
     }
 
-    private async Task LoadAsync()
+    private Task LoadAsync() => LoadPageAsync(_offset);
+
+    private async Task LoadPageAsync(int offset)
     {
         if (_loading) return;
 
         _loading = true;
         try
         {
-            await ReadActionsAsync();
+            await ReadActionsAsync(offset);
         }
         finally
         {
@@ -208,20 +220,28 @@
         }
     }
 
-    private async Task ReadActionsAsync()
+    private async Task ReadActionsAsync(int? requestedOffset = null)
     {
         try
         {
-            _actions = await ApiClient.GetSuggestedActionsAsync(
-                new SuggestedActionListRequest(_projectId, Status: null),
+            var offset = requestedOffset ?? _offset;
+            var items = await ApiClient.GetSuggestedActionsAsync(
+                new SuggestedActionListRequest(_projectId, Status: null, Limit: PageSize + 1, Offset: offset),
                 CancellationToken.None);
-            _selectedAction = ResolveSelectedAction();
+            if (items.Any(item => !ProjectContext.Matches(item.ProjectId, _projectId)))
+                throw new InvalidOperationException(T("建議清單與所選專案不符。", "Recommendations do not match the selected project."));
+
+            _actions = items.Take(PageSize).Select(PreferConfirmedStatus).ToArray();
+            _selectedAction = ResolveSelectedAction(items, preserveOffPage: offset == _offset);
+            foreach (var item in items) ReconcileDecisionError(PreferConfirmedStatus(item));
+            _offset = offset;
+            _hasMore = items.Count > PageSize;
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _loadError = null;
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _actions.Count > 0);
+            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _actions.Count > 0, includeExceptionMessage: false);
         }
     }
 
@@ -230,11 +250,10 @@
 
     private async Task DecideAsync(Guid id, bool accept)
     {
-        if (_loading || _selectedAction is not { } selected || selected.Id != id || !CanDecide(selected.Status))
+        if (_selectedAction is not { } selected || selected.Id != id || !CanDecide(selected, accept))
             return;
 
         _loading = true;
-        _message = null;
         var operation = accept ? T("執行建議", "Run recommendation") : T("忽略建議", "Dismiss recommendation");
         try
         {
@@ -244,17 +263,22 @@
             var confirmed = accept
                 ? result.Action.Status is SuggestedActionStatus.Accepted or SuggestedActionStatus.Executed
                 : result.Action.Status == SuggestedActionStatus.Dismissed;
-            if (result.Action.Id != id || !confirmed)
-                throw new InvalidOperationException(T("目前無法確認建議狀態。請重新整理。", "The recommendation status is unconfirmed. Refresh to check it."));
+            if (result.Action.Id != id || !confirmed || !ProjectContext.Matches(result.Action.ProjectId, selected.ProjectId))
+            {
+                _decisionErrors[id] = UnconfirmedDecisionText;
+                return;
+            }
 
             _actions = _actions.Select(item => item.Id == id ? result.Action : item).ToArray();
             if (_selectedAction?.Id == id) _selectedAction = result.Action;
-            ShowMessage(DecisionMessage(result, accept));
+            _confirmedDecision = result;
+            StateHasChanged();
             await ReadActionsAsync();
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(operation, ex), isError: true);
+            var error = DashboardUiErrorFormatter.BuildActionError(operation, ex, includeExceptionMessage: false);
+            _decisionErrors[id] = $"{error} {UnconfirmedDecisionText}";
         }
         finally
         {
@@ -262,26 +286,59 @@
         }
     }
 
-    private static bool CanDecide(SuggestedActionStatus status)
-        => status is SuggestedActionStatus.Pending or SuggestedActionStatus.Accepted or SuggestedActionStatus.Failed;
+    private static string UnconfirmedDecisionText => T(
+        "送出結果尚未確認。請先重新整理確認建議狀態，再試一次。",
+        "The outcome is unconfirmed. Refresh to check the recommendation before trying again.");
 
-    private static string DecisionMessage(SuggestedActionMutationResult result, bool accept)
+    private bool CanDecide(SuggestedActionResult action, bool accept)
+        => !_loading && _loadError is null && !_decisionErrors.ContainsKey(action.Id) &&
+           (action.Status is SuggestedActionStatus.Pending or SuggestedActionStatus.Failed ||
+            (!accept && action.Status == SuggestedActionStatus.Accepted));
+
+    private void ReconcileDecisionError(SuggestedActionResult item)
     {
-        if (!accept) return T("建議已忽略。", "Recommendation dismissed.");
-        return result.JobId is { } jobId
-            ? T($"建議已接受，工作 {jobId} 已排入執行。", $"Recommendation accepted. Job {jobId} queued.")
-            : T("建議已接受。", "Recommendation accepted.");
+        if (!_decisionErrors.ContainsKey(item.Id)) return;
+
+        switch (item.Status)
+        {
+            case SuggestedActionStatus.Accepted:
+                _decisionErrors[item.Id] = T("建議已接受，執行結果尚未確認。請查看背景工作。", "The recommendation was accepted. Check background jobs for the outcome.");
+                break;
+            case SuggestedActionStatus.Failed:
+                _decisionErrors[item.Id] = T("建議標示為失敗。請先查看背景工作或服務紀錄。", "The recommendation shows a failure. Check background jobs or service logs first.");
+                break;
+            default:
+                _decisionErrors.Remove(item.Id);
+                break;
+        }
     }
 
-    private SuggestedActionResult? ResolveSelectedAction()
+    private static string DecisionMessage(SuggestedActionMutationResult result)
+    {
+        var title = result.Action.Title;
+        if (result.Action.Status == SuggestedActionStatus.Dismissed)
+            return T($"已忽略建議「{title}」。", $"Dismissed recommendation “{title}”.");
+
+        return result.JobId is { } jobId
+            ? T($"已接受「{title}」。工作 {jobId} 已排入執行。", $"Accepted “{title}”. Job {jobId} queued.")
+            : T($"已接受建議「{title}」。", $"Accepted recommendation “{title}”.");
+    }
+
+    private SuggestedActionResult PreferConfirmedStatus(SuggestedActionResult item)
+        => _confirmedDecision is { Action: var confirmed } && item.Id == confirmed.Id && item.UpdatedAt <= confirmed.UpdatedAt
+            ? confirmed
+            : item;
+
+    private SuggestedActionResult? ResolveSelectedAction(IReadOnlyList<SuggestedActionResult> items, bool preserveOffPage)
     {
         if (_selectedAction is not null)
         {
             var current = _actions.FirstOrDefault(item => item.Id == _selectedAction.Id);
-            if (current is not null)
-            {
-                return current;
-            }
+            if (current is not null) return current;
+            if (preserveOffPage && (_selectedAction.Id == _confirmedDecision?.Action.Id || _decisionErrors.ContainsKey(_selectedAction.Id)))
+                return items.FirstOrDefault(item => item.Id == _selectedAction.Id) is { } offPage
+                    ? PreferConfirmedStatus(offPage)
+                    : _selectedAction;
         }
 
         return _actions.FirstOrDefault();
@@ -301,11 +358,4 @@
             SuggestedActionStatus.Dismissed => "neutral",
             _ => "neutral"
         };
-
-    private void ShowMessage(string message, bool isError = false)
-    {
-        _message = message;
-        _messageIsError = isError;
-        _messageSequence++;
-    }
 }

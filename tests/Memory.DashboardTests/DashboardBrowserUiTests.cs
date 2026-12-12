@@ -1370,7 +1370,16 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
             layout[4].Should().BeLessThanOrEqualTo(layout[5] + 1);
             if (viewport.Width <= 960)
             {
-                layout[2].Should().BeLessThanOrEqualTo(layout[3] + 1, "list and detail must flow vertically on narrow screens");
+                var detail = page.GetByTestId("work-items-detail-scroll");
+                var items = page.GetByTestId("work-items-list-scroll");
+                await Assertions.Expect(detail).ToBeHiddenAsync();
+                await page.Locator(".project-work-item-list-item").First.ClickAsync();
+                await Assertions.Expect(detail).ToBeVisibleAsync();
+                await Assertions.Expect(items).ToBeHiddenAsync();
+                await Assertions.Expect(page.Locator("#work-items-detail-heading")).ToBeFocusedAsync();
+                await page.GetByTestId("work-items-back").ClickAsync();
+                await Assertions.Expect(items).ToBeVisibleAsync();
+                await Assertions.Expect(page.Locator(".project-work-item-list-item").First).ToBeFocusedAsync();
             }
             var search = page.GetByRole(AriaRole.Searchbox, new() { Name = "搜尋待辦" });
             await search.FillAsync("no-matching-work-item");
@@ -3933,6 +3942,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         var page = await context.NewPageAsync();
 
         await LoginAndOpenAsync(page, "/security?uiProfile=normal");
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = "重新讀取", Exact = true })).ToBeVisibleAsync();
 
         var layoutJson = await page.EvaluateAsync<string>(
             @"() => {
@@ -3958,7 +3968,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
                     myTokenTable: rectOf('.security-my-token-table-shell'),
                     tenantPanel: rectOf('.security-layout > .panel:nth-of-type(2)'),
                     refreshStatus: rectOf('.security-header-actions .refresh-status-shell'),
-                    reloadButton: rectOf('.security-header-actions .ghost-button')
+                    reloadButton: rectOf('.page-actions .scoped-action-primary .ghost-button')
                 });
             }");
 
@@ -5117,7 +5127,7 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
         }
     }
 
-    internal async Task<IBrowserContext> CreateContextAsync(DashboardViewport viewport)
+    internal async Task<IBrowserContext> CreateContextAsync(DashboardViewport viewport, string timezoneId = "Asia/Taipei")
     {
         if (_browser is null)
         {
@@ -5131,7 +5141,7 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
                 Width = viewport.Width,
                 Height = viewport.Height
             },
-            TimezoneId = "Asia/Taipei"
+            TimezoneId = timezoneId
         });
     }
 
@@ -5232,6 +5242,7 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
         startInfo.Environment["Dashboard__ComposeProject"] = "contexthub";
         startInfo.Environment["Dashboard__DataProtectionPath"] = dataProtectionPath;
         startInfo.Environment["Dashboard__Polling__GraphSeconds"] = "1";
+        startInfo.Environment["Dashboard__Polling__JobsSeconds"] = "300";
         startInfo.Environment["Memory__Namespace"] = "context-hub-browser";
 
         _process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start dashboard process for browser tests.");

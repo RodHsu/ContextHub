@@ -1,6 +1,7 @@
 @page "/project-work-items"
 @implements IDisposable
 @inject IContextHubApiClient ApiClient
+@inject IJSRuntime JsRuntime
 
 <PageTitle>@($"ContextHub | {Title}")</PageTitle>
 
@@ -18,9 +19,9 @@
                 <button class="primary-button" data-testid="work-items-create-submit" @onclick="@(() => InIdentityAsync(renderedAuthGeneration, CreateAsync))" disabled="@_loading">@T("建立", "Create")</button>
             </section>
         }
-        <section class="project-work-items-workspace">
-            <aside class="project-work-items-list-panel">
-                <div class="panel-heading-row"><div><div class="panel-title">@T("相關待辦", "Work items")</div><div class="panel-heading-meta">@T("依專案、狀態或內容篩選，再選擇待辦檢視詳情。", "Filter by project, status, or content, then select an item to review its details.")</div></div><button class="ghost-button" data-testid="work-items-refresh" @onclick="@(() => InIdentityAsync(renderedAuthGeneration, LoadAsync))" disabled="@_loading">@T("重新整理", "Refresh")</button></div>
+        <section class="project-work-items-workspace @(_showDetails ? "is-viewing-detail" : string.Empty)" data-testid="work-items-workspace">
+            <aside id="work-items-list" class="project-work-items-list-panel" aria-labelledby="work-items-list-heading">
+                <div class="panel-heading-row"><div><h2 class="panel-title" id="work-items-list-heading" tabindex="-1" @ref="_listHeading">@T("相關待辦", "Work items")</h2><div class="panel-heading-meta">@T("依專案、狀態或內容篩選，再選擇待辦檢視詳情。", "Filter by project, status, or content, then select an item to review its details.")</div></div><button class="ghost-button" data-testid="work-items-refresh" @onclick="@(() => InIdentityAsync(renderedAuthGeneration, LoadAsync))" disabled="@_loading">@T("重新整理", "Refresh")</button></div>
                 <div class="project-work-items-filter-toolbar" aria-label="@T("待辦篩選", "Work item filters")">
                     <form class="project-work-items-search" role="search" aria-label="@Title"
                           @onsubmit="@(() => InIdentityAsync(renderedAuthGeneration, SearchAsync))" @onsubmit:preventDefault>
@@ -30,6 +31,12 @@
                                placeholder="@T("標題、內容或標籤", "Title, description, or tags")" />
                         <button type="submit" class="ghost-button">@T("搜尋", "Search")</button>
                     </form>
+                    <button type="button" class="ghost-button work-items-filter-toggle" data-testid="work-items-filter-toggle"
+                            aria-expanded="@(_showFilters ? "true" : "false")" aria-controls="work-items-extra-filters"
+                            @onclick="@(() => InIdentity(renderedAuthGeneration, () => _showFilters = !_showFilters))">
+                        @(_showFilters ? T("收合篩選", "Hide filters") : T("更多篩選", "More filters"))
+                    </button>
+                    <div id="work-items-extra-filters" class="work-items-extra-filters @(_showFilters ? "is-expanded" : string.Empty)">
                     <select data-testid="work-items-project" value="@_projectId"
                             @onchange="@((ChangeEventArgs args) => InIdentityAsync(renderedAuthGeneration, () => ChangeProjectFilterAsync(args)))"
                             aria-label="@T("選擇待辦專案", "Filter by project")">
@@ -62,6 +69,7 @@
                                @onchange="@((ChangeEventArgs args) => InIdentityAsync(renderedAuthGeneration, () => ChangeArchivedFilterAsync(args)))" />
                         @T("顯示已封存", "Show archived")
                     </label>
+                    </div>
                 </div>
                 @if (_appliedQuery is { } keyword)
                 {
@@ -85,12 +93,12 @@
                     }
                 </div>
                 <div class="project-work-items-list-column-labels" aria-hidden="true"><span>@T("專案", "Project")</span><span>@T("工作內容", "Work item")</span><span>@T("進度", "Progress")</span></div>
-                <div class="project-work-items-list-scroll" aria-busy="@(_loading ? "true" : "false")">
+                <div class="project-work-items-list-scroll" tabindex="0" role="region" aria-labelledby="work-items-list-heading" @ref="_listScroll" data-testid="work-items-list-scroll" aria-busy="@(_loading ? "true" : "false")">
                     @if (FilteredItems.Count == 0 && !_loading) { <div class="empty-inline">@T("本頁沒有符合條件的待辦。", "No matching work items on this page.")</div> }
                     @foreach (var item in FilteredItems)
                     {
                         var completedCount = item.ChecklistItems.Count(check => check.IsCompleted);
-                        <button data-testid="@($"work-item-select-{item.Id:N}")" class="project-work-item-list-item @(_selectedId == item.Id ? "selected" : string.Empty)" @onclick="@(() => InIdentity(renderedAuthGeneration, () => Select(item.Id)))">
+                        <button type="button" data-testid="@($"work-item-select-{item.Id:N}")" aria-controls="work-items-detail" aria-current="@(_selectedId == item.Id ? "true" : null)" class="project-work-item-list-item @(_selectedId == item.Id ? "selected" : string.Empty)" @onclick="@(() => InIdentity(renderedAuthGeneration, () => Select(item.Id)))">
                             <span class="project-work-item-list-project"><code>@item.ProjectId</code><span class="project-work-item-list-tags">@string.Join(" · ", item.Tags.Take(2))</span></span>
                             <span class="project-work-item-list-summary"><strong>@item.Title</strong><span class="status-badge @StatusClass(item.Status)">@(item.IsArchived ? T("已封存", "Archived") : StatusLabel(item.Status))</span><span class="status-badge neutral">@WorkItemMaturityDisplay.Label(WorkItemMaturityDisplay.Effective(item.DefinitionState, item.Status))</span></span>
                             <span class="project-work-item-list-progress"><strong>@completedCount/@item.ChecklistItems.Count</strong><span><ClientLocalTime Value="item.UpdatedAt" /></span></span>
@@ -108,7 +116,13 @@
                     </nav>
                 }
             </aside>
-            <section class="project-work-item-detail-panel" aria-label="@T("待辦詳情", "Work item details")">
+            <section id="work-items-detail" class="project-work-item-detail-panel" aria-labelledby="work-items-detail-heading">
+                <header class="work-items-detail-header">
+                    <button type="button" class="ghost-button work-items-back" data-testid="work-items-back" aria-controls="work-items-list"
+                            @onclick="@(() => InIdentity(renderedAuthGeneration, ReturnToList))">@T("返回清單", "Back to list")</button>
+                    <h2 id="work-items-detail-heading" tabindex="-1" @ref="_detailHeading">@T("待辦詳情", "Work item details")</h2>
+                </header>
+                <div @key="Selected?.Id" class="project-work-item-detail-scroll" tabindex="0" role="region" aria-labelledby="work-items-detail-heading" data-testid="work-items-detail-scroll">
                 @if (Selected is { } retained && !FilteredItems.Any(item => item.Id == retained.Id && ProjectContext.Matches(item.ProjectId, retained.ProjectId)))
                 {
                     <p role="status" data-testid="work-item-retained-selection">@T("目前選取未出現在本頁清單；這不代表已失去存取權。草稿與原請求仍保留，可重新讀取比較或選擇其他待辦。", "The selected item is outside the current results. Your draft and original request are still available.")</p>
@@ -117,6 +131,7 @@
                                      WorkItemId="@(Selected?.Id ?? Guid.Empty)"
                                      IdentityKey="@_subjectKey"
                                      Committed="OnCommitted" />
+                </div>
             </section>
         </section>
     </ChildContent>
@@ -143,6 +158,8 @@
     private Guid? _selectedId;
     private ProjectWorkItemResult? _selectedItem;
     private bool _creating, _loading, _includeArchived, _disposed;
+    private bool _showDetails, _showFilters, _focusPanel;
+    private ElementReference _listHeading, _detailHeading, _listScroll;
     private int _offset;
     private bool _hasNextPage;
     private string? _error;
@@ -181,6 +198,7 @@
         _statusFilter = null; _maturityFilter = null; _createDefinitionState = ProjectWorkItemDefinitionState.Draft; _includeArchived = false;
         _offset = 0;
         _hasNextPage = false;
+        _showDetails = _showFilters = _focusPanel = false;
         AuthenticationState? state;
         try { state = AuthenticationState is null ? null : await AuthenticationState; }
         catch (Exception) { if (!_disposed && generation == _authGeneration) { _loading = false; _error = T("無法確認目前身份，請重新登入。", "Your identity could not be verified. Sign in again."); } return; }
@@ -226,6 +244,7 @@
         var filterProjectId = _projectId;
         var maturity = _maturityFilter;
         var status = _statusFilter ?? (maturity == WorkItemMaturity.InDevelopment ? ProjectWorkItemStatus.InProgress : null);
+        var excludedStatus = maturity == WorkItemMaturity.ReadyForDevelopment ? ProjectWorkItemStatus.InProgress : (ProjectWorkItemStatus?)null;
         var definitionState = maturity is { } value ? WorkItemMaturityDisplay.DefinitionFilter(value) : (ProjectWorkItemDefinitionState?)null;
         var includeArchived = _includeArchived;
         var query = _appliedQuery;
@@ -233,7 +252,7 @@
         _loading = true; _error = null;
         // Clear when changing project scope, but a same-scope refresh must not discard
         // a selected draft or substitute its original read revision from a new list.
-        if (scopeChanged) { _items = []; SelectItem(null); }
+        if (scopeChanged) { _items = []; SelectItem(null); _showDetails = false; }
         _loadedProjectFilter = filterProjectId;
         var countsTask = refreshCounts || _workItemCountsLoading
             ? LoadWorkItemCountsAsync(filterProjectId, generation, subject, account, request)
@@ -244,7 +263,7 @@
             var resultSets = await Task.WhenAll(projectIds.Select(projectId =>
             {
                 var filter = new ProjectWorkItemListRequest(projectId, Status: status, Limit: PageSize + 1, IncludeArchived: includeArchived,
-                    Offset: offset, DefinitionState: definitionState) { Query = query };
+                    Offset: offset, DefinitionState: definitionState) { Query = query, ExcludeStatus = excludedStatus };
                 return account is null
                     ? ApiClient.GetProjectWorkItemsAsync(filter, request.Token)
                     : ApiClient.GetProjectWorkItemsAsync(filter, account, request.Token);
@@ -311,7 +330,31 @@
             StateHasChanged();
         }
     }
-    private void Select(Guid id) => SelectItem(FilteredItems.FirstOrDefault(item => item.Id == id));
+    private void Select(Guid id)
+    {
+        var item = FilteredItems.FirstOrDefault(item => item.Id == id);
+        if (item is null) return;
+        SelectItem(item);
+        _showDetails = true;
+        _focusPanel = true;
+    }
+
+    private void ReturnToList()
+    {
+        _showDetails = false;
+        _focusPanel = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusPanel) return;
+        _focusPanel = false;
+        if (!_showDetails && _listScroll.Context is not null &&
+            await JsRuntime.InvokeAsync<bool>("contextHubShell.focusCurrentItem", _listScroll)) return;
+        var heading = _showDetails ? _detailHeading : _listHeading;
+        if (heading.Context is not null)
+            await heading.FocusAsync();
+    }
     private Task SearchAsync()
     {
         var query = _searchInput.Trim();

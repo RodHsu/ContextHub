@@ -66,6 +66,11 @@ public sealed class DashboardRuntimeSettingsAccessor(
             new ConversationAutomationStatusResult(0, 0, 0, string.Empty));
 }
 
+internal sealed class InstanceSettingsValidationException(string message, string traditionalChinese) : InvalidOperationException(message)
+{
+    public string LocalizedMessage => DashboardLanguage.Text(traditionalChinese, Message);
+}
+
 public sealed class DashboardInstanceSettingsService(
     MemoryDbContext dbContext,
     IOptions<DashboardOptions> dashboardOptionsAccessor,
@@ -184,36 +189,36 @@ public sealed class DashboardInstanceSettingsService(
             LogsPollingSeconds: dashboardOptions.Polling.LogsSeconds,
             PerformancePollingSeconds: dashboardOptions.Polling.PerformanceSeconds);
 
-    private static void Validate(InstanceSettingsUpdateRequest request)
+    internal static void Validate(InstanceSettingsUpdateRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.DashboardAuth.AdminUsername))
         {
-            throw new InvalidOperationException("AdminUsername is required.");
+            throw new InstanceSettingsValidationException("AdminUsername is required.", "請輸入管理員帳號。");
         }
 
         if (request.DashboardAuth.SessionTimeoutMinutes is < 30 or > 1440)
         {
-            throw new InvalidOperationException("SessionTimeoutMinutes must be between 30 and 1440.");
+            throw new InstanceSettingsValidationException("SessionTimeoutMinutes must be between 30 and 1440.", "工作階段時限必須介於 30 至 1440 分鐘。");
         }
 
         if (request.Behavior.IdleThresholdMinutes is < 1 or > 1440)
         {
-            throw new InvalidOperationException("IdleThresholdMinutes must be between 1 and 1440.");
+            throw new InstanceSettingsValidationException("IdleThresholdMinutes must be between 1 and 1440.", "閒置門檻必須介於 1 至 1440 分鐘。");
         }
 
         if (request.Behavior.ExcerptMaxLength is < 32 or > 4000)
         {
-            throw new InvalidOperationException("ExcerptMaxLength must be between 32 and 4000.");
+            throw new InstanceSettingsValidationException("ExcerptMaxLength must be between 32 and 4000.", "摘要節錄長度必須介於 32 至 4000 個字元。");
         }
 
         if (string.IsNullOrWhiteSpace(request.Behavior.PromotionMode))
         {
-            throw new InvalidOperationException("PromotionMode is required.");
+            throw new InstanceSettingsValidationException("PromotionMode is required.", "請選擇提升模式。");
         }
 
         if (string.IsNullOrWhiteSpace(request.Behavior.DefaultProjectId))
         {
-            throw new InvalidOperationException("DefaultProjectId is required.");
+            throw new InstanceSettingsValidationException("DefaultProjectId is required.", "請輸入預設專案 ID。");
         }
 
         var pollingValues = new[]
@@ -227,7 +232,7 @@ public sealed class DashboardInstanceSettingsService(
 
         if (pollingValues.Any(value => value is < 1 or > 3600))
         {
-            throw new InvalidOperationException("Polling seconds must be between 1 and 3600.");
+            throw new InstanceSettingsValidationException("Polling seconds must be between 1 and 3600.", "頁面輪詢間隔必須介於 1 至 3600 秒。");
         }
 
         var snapshotPollingValues = new[]
@@ -244,7 +249,7 @@ public sealed class DashboardInstanceSettingsService(
 
         if (snapshotPollingValues.Any(value => value is < 1 or > 3600))
         {
-            throw new InvalidOperationException("Snapshot polling seconds must be between 1 and 3600.");
+            throw new InstanceSettingsValidationException("Snapshot polling seconds must be between 1 and 3600.", "快照輪詢間隔必須介於 1 至 3600 秒。");
         }
 
         if (string.IsNullOrWhiteSpace(request.DashboardAuth.NewPassword) &&
@@ -255,17 +260,17 @@ public sealed class DashboardInstanceSettingsService(
 
         if (string.IsNullOrWhiteSpace(request.DashboardAuth.NewPassword))
         {
-            throw new InvalidOperationException("NewPassword is required when ConfirmPassword is provided.");
+            throw new InstanceSettingsValidationException("NewPassword is required when ConfirmPassword is provided.", "填寫確認密碼時，也請輸入新密碼。");
         }
 
         if (request.DashboardAuth.NewPassword.Length < 8)
         {
-            throw new InvalidOperationException("NewPassword must be at least 8 characters.");
+            throw new InstanceSettingsValidationException("NewPassword must be at least 8 characters.", "新密碼至少需要 8 個字元。");
         }
 
         if (!string.Equals(request.DashboardAuth.NewPassword, request.DashboardAuth.ConfirmPassword, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException("NewPassword and ConfirmPassword do not match.");
+            throw new InstanceSettingsValidationException("NewPassword and ConfirmPassword do not match.", "新密碼與確認密碼不一致。");
         }
     }
 

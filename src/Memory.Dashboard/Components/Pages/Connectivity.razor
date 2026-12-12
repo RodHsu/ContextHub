@@ -102,7 +102,7 @@
                             @foreach (var row in _summaries)
                             {
                                 <tr>
-                                    <td>@FormatTime(row.BucketStartUtc)</td>
+                                    <td><ClientLocalTime Value="row.BucketStartUtc" /></td>
                                     <td>@row.AgentId</td>
                                     <td>@row.McpMethod</td>
                                     <td>@EmptyDash(row.ToolName)</td>
@@ -146,7 +146,7 @@
                             @foreach (var row in _recent)
                             {
                                 <tr>
-                                    <td>@FormatTime(row.ObservedAtUtc)</td>
+                                    <td><ClientLocalTime Value="row.ObservedAtUtc" /></td>
                                     <td>@row.AgentId</td>
                                     <td>@row.EndpointHost</td>
                                     <td>@row.McpMethod</td>
@@ -262,9 +262,6 @@
 
     private static string FormatMs(double? value)
         => value.HasValue ? $"{DashboardFormatting.Decimal(value.Value)} ms" : "-";
-
-    private static string FormatTime(DateTimeOffset value)
-        => DashboardFormatting.Timestamp(value);
 
     private static string EmptyDash(string? value)
         => string.IsNullOrWhiteSpace(value) ? "-" : value;

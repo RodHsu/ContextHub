@@ -37,7 +37,6 @@
     [Parameter] public int RefreshVersion { get; set; }
 
     private (string ProjectId, int RefreshVersion)? _requestedScope;
-    private Task<AuthenticationState>? _latestAuthentication;
     private CancellationTokenSource? _activeRequest;
     private ManagedFileUsageResult? _result;
     private string? _status;
@@ -66,15 +65,17 @@
         _activeRequest = request;
         try
         {
-            var account = _latestAuthentication is { } authentication
-                ? DashboardExportAccount.Require((await authentication.WaitAsync(token)).User)
-                : await DashboardExportAccount.RequireAsync(Authentication);
+            var authentication = await Authentication.GetAuthenticationStateAsync().WaitAsync(token);
+            if (!DashboardRouteAuthorization.IsAdmin(authentication.User)) throw new UnauthorizedAccessException();
+            var account = DashboardExportAccount.Require(authentication.User);
             if (!IsCurrent(request)) return;
 
             var result = await ApiClient.GetManagedFileUsageAsync(projectId, account, token);
             if (!IsCurrent(request)) return;
 
-            await account.EnsureCurrentAsync(Authentication);
+            var current = (await Authentication.GetAuthenticationStateAsync().WaitAsync(token)).User;
+            if (!DashboardRouteAuthorization.IsAdmin(current) || DashboardExportAccount.Require(current) != account)
+                throw new UnauthorizedAccessException();
             if (!IsCurrent(request)) return;
 
             _result = result;
@@ -105,7 +106,6 @@
         => _ = InvokeAsync(async () =>
         {
             if (_disposed) return;
-            _latestAuthentication = authentication;
             if (_requestedScope is not { } scope) return;
 
             var read = ReadUsageAsync(scope.ProjectId);

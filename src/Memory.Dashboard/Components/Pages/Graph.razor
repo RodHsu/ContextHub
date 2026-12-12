@@ -8,6 +8,7 @@
 @inject NavigationManager NavigationManager
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 @inject IOptions<DashboardOptions> DashboardOptionsAccessor
+@inject ILogger<Graph> Logger
 @implements IAsyncDisposable
 
 <PageTitle>ContextHub | @T("記憶圖譜", "Memory Graph")</PageTitle>
@@ -26,7 +27,7 @@
             <InfoPopover Label="@T("顯示圖譜模式說明", "Show graph mode help")" Title="@T("圖譜模式", "Graph mode")">
                 <p><code>Seeded</code> @T("以查詢結果或目前條件下的重要條目為種子，展開明確關聯與相似鄰居。", "Starts from search results or important memories matching the current filters, then includes their links and similarity neighbors.")</p>
                 <p><code>ProjectFull</code> @T("在目前篩選範圍內選出高關聯節點，形成專案全圖。", "Builds a project graph from highly connected nodes within the current filters.")</p>
-                <p>@T("相似關聯僅供檢視，不會寫入", "Similarity links are for display only and are never written to") <code>memory_links</code>。</p>
+                <p>@T("相似關聯僅供檢視，不會寫入", "Similarity links are for display only and are never written to") <code>memory_links</code>@T("。", ".")</p>
             </InfoPopover>
             <button class="ghost-button" @onclick="ExpandFocusedNeighborsAsync" disabled="@(_loading || _focusNodeId is null)">@T("展開鄰居", "Expand neighbors")</button>
             <button class="ghost-button" @onclick="ReturnToSeedsAsync" disabled="@(_loading || _graph is null)">@T("回到種子", "Return to seed nodes")</button>
@@ -36,6 +37,10 @@
         </div>
     </Actions>
     <ChildContent>
+        @if (_graphLoadError is { } graphLoadError)
+        {
+            <div class="inline-error graph-load-error" role="alert">@graphLoadError</div>
+        }
         <div class="graph-workspace">
             <section class="panel graph-filter-panel">
                 <div class="filter-panel-heading">
@@ -156,8 +161,8 @@
                         <span class="graph-toolbar-chip">@DashboardFormatting.Integer(VisibleEdges.Count) @T("邊", "edges")</span>
                         <span class="graph-toolbar-chip">@DashboardFormatting.Integer(SelectedNeighborRelations.Count) @T("相鄰", "neighbors")</span>
                         <span class="graph-toolbar-chip graph-toolbar-chip-live" data-graph-zoom-chip data-zoom-label="@T("縮放", "Zoom")">@T("縮放 1.00x", "Zoom 1.00x")</span>
-                        <button type="button" class="ghost-button" @onclick="ZoomOutAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">-</button>
-                        <button type="button" class="ghost-button" @onclick="ZoomInAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">+</button>
+                        <button type="button" class="ghost-button" aria-label="@T("縮小圖譜", "Zoom out")" @onclick="ZoomOutAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">-</button>
+                        <button type="button" class="ghost-button" aria-label="@T("放大圖譜", "Zoom in")" @onclick="ZoomInAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">+</button>
                         <button type="button" class="ghost-button" @onclick="FitGraphAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">@T("符合畫布", "Fit")</button>
                         <button type="button" class="ghost-button" @onclick="ResetGraphAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">@T("重設", "Reset")</button>
                         <button type="button" class="ghost-button" @onclick="ToggleCanvasExpandedAsync" disabled="@(_graph?.Nodes.Count == 0)">
@@ -166,10 +171,11 @@
                     </div>
                 </div>
 
-                @if (_graph?.Stats.Truncated == true)
+                @if (_graph?.Stats is { Truncated: true } stats)
                 {
-                    <div class="inline-alert inline-alert-warning graph-alert">
-                        @_graph.Stats.TruncationReason
+                    var nodeCount = DashboardFormatting.Integer(stats.NodeCount);
+                    <div class="inline-alert inline-alert-warning graph-alert" role="status">
+                        @T($"已載入 {nodeCount} 個節點。請調整篩選條件，查看更相關的關係。", $"Loaded {nodeCount} nodes. Refine the filters to see more relevant relationships.")
                     </div>
                 }
 
@@ -535,11 +541,14 @@
     private bool _loading;
     private DateTimeOffset? _lastUpdatedAt;
     private MemoryGraphResult? _graph;
+    private MemoryGraphRequest? _displayedGraphRequest;
     private MemoryDetailsResult? _selectedDetails;
     private Guid? _selectedNodeId;
     private Guid? _focusNodeId;
     private readonly HashSet<Guid> _expandedNodeIds = [];
     private string? _message;
+    private string? _graphLoadError;
+    private bool _manualGraphLoadFailed;
     private long _messageSequence;
     private bool _fitGraphPending = true;
     private bool _revealGraphPending;
@@ -578,11 +587,13 @@
         => string.IsNullOrWhiteSpace(_viewQuery) && string.Equals(_viewCategory, AllGraphCategoryValue, StringComparison.Ordinal)
             ? T("關聯探索", "Explore relationships")
             : T("篩選後視圖", "Filtered view");
-    private bool IsAllProjectsSelected => string.Equals(_selectedProjectFilter, AllProjectsSelectionValue, StringComparison.Ordinal);
-    private string CurrentProjectScopeLabel => _selectedProjectFilter == AllProjectsSelectionValue
+    private string DisplayedProject => _displayedGraphRequest is { } request ? request.ProjectId ?? AllProjectsSelectionValue : _selectedProjectFilter;
+    private MemoryGraphMode DisplayedMode => _displayedGraphRequest?.GraphMode ?? _graphMode;
+    private bool IsAllProjectsDisplayed => DisplayedProject == AllProjectsSelectionValue;
+    private string CurrentProjectScopeLabel => IsAllProjectsDisplayed
         ? T("全部專案整合視圖", "Integrated view of all projects")
-        : T($"專案 · {_selectedProjectFilter}", $"Project · {_selectedProjectFilter}");
-    private string GraphModeLabel => _graphMode == MemoryGraphMode.ProjectFull ? T("ProjectFull 模式", "Full project mode") : T("Seeded 模式", "Seeded mode");
+        : T($"專案 · {DisplayedProject}", $"Project · {DisplayedProject}");
+    private string GraphModeLabel => DisplayedMode == MemoryGraphMode.ProjectFull ? T("ProjectFull 模式", "Full project mode") : T("Seeded 模式", "Seeded mode");
     private int GraphPollingIntervalSeconds => DashboardOptionsAccessor.Value.Polling.GraphSeconds;
     private string AutoRefreshLabel => GraphPollingIntervalSeconds <= 0 ? T("背景刷新關閉", "Background refresh off") : T($"背景每 {GraphPollingIntervalSeconds} 秒刷新", $"Background refresh every {GraphPollingIntervalSeconds}s");
     private string ExpandedCanvasCss => _isCanvasExpanded ? "graph-canvas-panel-expanded" : string.Empty;
@@ -609,7 +620,8 @@
         }
         catch (Exception ex)
         {
-            ShowMessage(T($"無法載入記憶圖譜：{ex.Message}", $"Could not load the memory graph: {ex.Message}"));
+            Logger.LogWarning(ex, "Dashboard memory graph initialization failed.");
+            _graphLoadError = T("無法載入記憶圖譜，請重新載入此頁。", "Could not load the memory graph. Reload this page to try again.");
         }
     }
 
@@ -675,6 +687,8 @@
             return;
         }
 
+        var accountVersion = _accountVersion;
+        DashboardProjectAccount? requestAccount = null;
         try
         {
             _loading = true;
@@ -690,10 +704,12 @@
             }
 
             _account = account;
-            var accountVersion = _accountVersion;
+            requestAccount = account;
+            accountVersion = _accountVersion;
+            if (preserveInteraction && _displayedGraphRequest is null) return;
             if (!_projectOptionsLoaded && !await LoadProjectOptionsAsync(account, accountVersion)) return;
 
-            var request = new MemoryGraphRequest(
+            var request = (preserveInteraction ? _displayedGraphRequest : null) ?? new MemoryGraphRequest(
                 null,
                 NormalizeEmpty(_tag),
                 NormalizeEmpty(_projectIdInput),
@@ -714,6 +730,7 @@
             if (!await CanApplyAsync(account, accountVersion)) return;
 
             _graph = graph;
+            _displayedGraphRequest = request;
             var previousSelectedId = _selectedNodeId;
             var previousFocusNodeId = _focusNodeId;
             var previousExpandedNodeIds = _expandedNodeIds.ToArray();
@@ -755,6 +772,8 @@
             if (await CanApplyAsync(account, accountVersion))
             {
                 _lastUpdatedAt = DateTimeOffset.UtcNow;
+                if (!preserveInteraction) _manualGraphLoadFailed = false;
+                if (!_manualGraphLoadFailed) _graphLoadError = null;
             }
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -766,7 +785,12 @@
         }
         catch (Exception ex)
         {
-            ShowMessage(T($"無法更新記憶圖譜：{ex.Message}", $"Could not refresh the memory graph: {ex.Message}"));
+            Logger.LogWarning(ex, "Dashboard memory graph refresh failed.");
+            if (requestAccount is { } account && await CanApplyAsync(account, accountVersion))
+            {
+                if (!preserveInteraction) _manualGraphLoadFailed = true;
+                _graphLoadError = T("無法更新記憶圖譜，請再試一次。", "Could not refresh the memory graph. Try refreshing again.");
+            }
         }
         finally
         {
@@ -812,7 +836,18 @@
     }
 
     private async Task<DashboardProjectAccount?> ReadCurrentAccountAsync()
-        => ReadAccount(await Authentication.GetAuthenticationStateAsync());
+    {
+        try
+        {
+            return ReadAccount(await Authentication.GetAuthenticationStateAsync());
+        }
+        catch (Exception ex)
+        {
+            if (!_cts.IsCancellationRequested)
+                Logger.LogWarning(ex, "Dashboard memory graph could not verify the active account.");
+            return null;
+        }
+    }
 
     private static DashboardProjectAccount? ReadAccount(AuthenticationState state)
     {
@@ -875,11 +910,14 @@
         ApplyProjectSelection(enforceIntegratedViewDefaults: true);
         _viewCategory = AllGraphCategoryValue;
         _graph = null;
+        _displayedGraphRequest = null;
         _selectedDetails = null;
         _selectedNodeId = null;
         _focusNodeId = null;
         _expandedNodeIds.Clear();
         _lastUpdatedAt = null;
+        _graphLoadError = null;
+        _manualGraphLoadFailed = false;
         _fitGraphPending = true;
         _revealGraphPending = false;
         ShowMessage(T("登入帳號已變更，請重新載入記憶圖譜。", "The signed-in account changed. Reload the memory graph."));
@@ -1205,7 +1243,7 @@
             return new GraphCanvasLayout([], [], 1280, 720, "0 0 1280 720");
         }
 
-        return _graphMode == MemoryGraphMode.ProjectFull
+        return DisplayedMode == MemoryGraphMode.ProjectFull
             ? BuildProjectFullLayout(nodes, edges)
             : BuildSeededLayout(nodes, edges);
     }
@@ -1296,7 +1334,7 @@
         const double nodeHeight = 34;
 
         var groups = nodes
-            .GroupBy(node => IsAllProjectsSelected ? node.ProjectId : node.Tags.FirstOrDefault() ?? node.ProjectId)
+            .GroupBy(node => IsAllProjectsDisplayed ? node.ProjectId : node.Tags.FirstOrDefault() ?? node.ProjectId)
             .OrderByDescending(group => group.Count())
             .ThenBy(group => group.Key, StringComparer.OrdinalIgnoreCase)
             .ToArray();

@@ -2,34 +2,35 @@
 @inject IContextHubApiClient ApiClient
 @inject AuthenticationStateProvider Authentication
 @using System.Net
+@using System.Globalization
 
 <details>
-    <summary>權限繼承影響預覽</summary>
-    <form method="get" aria-label="查核目前專案權限" @onsubmit="ReadCurrentRightsAsync" @onsubmit:preventDefault="true">
+    <summary>@T("權限繼承影響預覽", "Inheritance impact preview")</summary>
+    <form method="get" aria-label="@T("查核目前專案權限", "Check current project permissions")" @onsubmit="ReadCurrentRightsAsync" @onsubmit:preventDefault="true">
         <div class="dashboard-scope-field">
-            <label for="project-topology-rights">要查核的權限（逗號分隔，最多 8 個）</label>
+            <label for="project-topology-rights">@T("要查核的權限（逗號分隔，最多 8 個）", "Permissions to check (comma-separated, up to 8)")</label>
             <input id="project-topology-rights" name="rights" value="@_rightsInput" @oninput="ChangeRights"
                    maxlength="1607" disabled="@(_busy || _accountInvalidated)" required spellcheck="false"
                    aria-invalid="@(_rightsInvalid ? "true" : null)" aria-describedby="project-topology-rights-status" />
         </div>
-        <button class="ghost-button" type="submit" disabled="@(_busy || _accountInvalidated)">讀取目前權限</button>
+        <button class="ghost-button" type="submit" disabled="@(_busy || _accountInvalidated)">@T("讀取目前權限", "Read current permissions")</button>
     </form>
     <button class="ghost-button" type="button" disabled="@(_busy || _accountInvalidated)" @onclick="() => LoadAsync(0)">
-        讀取可繼承關係
+        @T("讀取可繼承關係", "Read inheritable relationships")
     </button>
     <p id="project-topology-rights-status" role="status">@_notice</p>
     @if (_currentRights is { } current)
     {
-        <section aria-label="目前帳號的專案權限">
-            <h3 class="subpanel-title">目前帳號的專案權限</h3>
-            <p>拓樸修訂 @current.Revisions.Topology · 政策修訂 @current.Revisions.Policy · 授權修訂 @current.Revisions.Grant · 標籤修訂 @current.Revisions.Tag</p>
+        <section aria-label="@T("目前帳號的專案權限", "Current account project permissions")">
+            <h3 class="subpanel-title">@T("目前帳號的專案權限", "Current account project permissions")</h3>
+            <p>@T($"拓樸修訂 {current.Revisions.Topology} · 政策修訂 {current.Revisions.Policy} · 授權修訂 {current.Revisions.Grant} · 標籤修訂 {current.Revisions.Tag}", $"Topology revision {current.Revisions.Topology} · Policy revision {current.Revisions.Policy} · Grant revision {current.Revisions.Grant} · Tag revision {current.Revisions.Tag}")</p>
             <dl class="definition-grid">
                 @foreach (var decision in current.Decisions)
                 {
                     <div @key="decision.Right">
                         <dt>@decision.Right</dt>
-                        <dd><strong>@(decision.Allowed ? "允許" : "拒絕")</strong> · @decision.Tier</dd>
-                        <dd>@decision.Explanation</dd>
+                        <dd><strong>@PermissionResult(decision.Allowed)</strong> · @decision.Tier</dd>
+                        <dd>@DashboardFormatting.PermissionExplanation(decision.Allowed, decision.Tier, decision.Explanation)</dd>
                     </div>
                 }
             </dl>
@@ -40,9 +41,9 @@
         @if (page.Items.Count > 0)
         {
             <label class="dashboard-scope-field">
-                <span>父專案與維度</span>
+                <span>@T("父專案與維度", "Parent project and dimension")</span>
                 <select value="@_edgeIndex" @onchange="SelectEdge" disabled="@_busy">
-                    <option value="-1">選擇繼承關係</option>
+                    <option value="-1">@T("選擇繼承關係", "Select an inheritance relationship")</option>
                     @for (var index = 0; index < page.Items.Count; index++)
                     {
                         var edge = page.Items[index];
@@ -51,26 +52,26 @@
                 </select>
             </label>
             <button class="ghost-button" type="button" disabled="@(_busy || SelectedEdge is null)" @onclick="PreviewAsync">
-                預覽停用影響
+                @T("預覽停用影響", "Preview disable impact")
             </button>
             @if (_canReviewDisable)
             {
                 <button class="ghost-button" type="button" disabled="@(_busy || SelectedEdge is null)" @onclick="ReviewDisableAsync">
-                    檢視完整停用影響
+                    @T("檢視完整停用影響", "Review full disable impact")
                 </button>
             }
             else if (_needsDisableSession)
             {
-                <p>重新登入後即可檢視完整停用影響並確認套用。</p>
+                <p>@T("重新登入後即可檢視完整停用影響並確認套用。", "Sign in again to review the full impact and confirm the change.")</p>
             }
         }
         @if (page.Offset > 0 || page.HasMore)
         {
-            <nav class="file-pagination" aria-label="可繼承關係分頁">
+            <nav class="file-pagination" aria-label="@T("可繼承關係分頁", "Inheritable relationship pagination")">
                 <button class="ghost-button" type="button" disabled="@(_busy || page.Offset == 0)"
-                        @onclick="() => LoadAsync(Math.Max(0, page.Offset - PageSize))">上一頁</button>
+                        @onclick="() => LoadAsync(Math.Max(0, page.Offset - PageSize))">@T("上一頁", "Previous page")</button>
                 <button class="ghost-button" type="button" disabled="@(_busy || !page.HasMore || page.Offset + PageSize > MaxOffset)"
-                        @onclick="() => LoadAsync(page.Offset + PageSize)">下一頁</button>
+                        @onclick="() => LoadAsync(page.Offset + PageSize)">@T("下一頁", "Next page")</button>
             </nav>
         }
     }
@@ -81,7 +82,7 @@
             {
                 <div @key="decision.Right">
                     <dt>@decision.Right</dt>
-                    <dd>目前：@(decision.BeforeAllowed ? "允許" : "拒絕")，停用後：@(decision.AfterAllowed ? "允許" : "拒絕")</dd>
+                    <dd>@T($"目前：{PermissionResult(decision.BeforeAllowed)}，停用後：{PermissionResult(decision.AfterAllowed)}", $"Current: {PermissionResult(decision.BeforeAllowed)}, after disabling: {PermissionResult(decision.AfterAllowed)}")</dd>
                 </div>
             }
         </dl>
@@ -89,46 +90,50 @@
     @if (_disableReview is { } review)
     {
         <section class="panel" aria-labelledby="topology-disable-impact-heading">
-            <h3 class="subpanel-title" id="topology-disable-impact-heading">停用影響範圍</h3>
+            <h3 class="subpanel-title" id="topology-disable-impact-heading">@T("停用影響範圍", "Disable impact scope")</h3>
             <p id="topology-disable-target">
-                @review.Edge.ParentProjectId → @review.Edge.ChildProjectId · @review.Edge.Dimension · 修訂 @review.Edge.Revision
+                @review.Edge.ParentProjectId → @review.Edge.ChildProjectId · @review.Edge.Dimension · @T("修訂", "Revision") @review.Edge.Revision
             </p>
-            <p>統計涵蓋專案層的權限判定。資源層的明確規則維持原有優先序。</p>
+            <p>@T("統計涵蓋專案層的權限判定。資源層的明確規則維持原有優先序。", "Counts cover project-level permission decisions. Explicit resource-level rules keep their precedence.")</p>
             <dl class="definition-grid">
                 <div>
-                    <dt>擁有者範圍</dt>
+                    <dt>@T("擁有者範圍", "Owner scope")</dt>
                     <dd>@CoverageSummary(review.Coverage.Owner)</dd>
                 </div>
                 <div>
-                    <dt>租戶合併範圍</dt>
+                    <dt>@T("租戶合併範圍", "Combined tenant scope")</dt>
                     <dd>@CoverageSummary(review.Coverage.Tenant)</dd>
                 </div>
                 <div>
-                    <dt>預覽有效期限</dt>
-                    <dd><time datetime="@review.ExpiresAt.ToString("O")">@review.ExpiresAt.ToString("yyyy/MM/dd HH:mm:ss 'UTC'")</time></dd>
+                    <dt>@T("預覽有效期限", "Preview expiration")</dt>
+                    <dd><time datetime="@review.ExpiresAt.ToString("O")">@review.ExpiresAt.ToString("yyyy/MM/dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture)</time></dd>
                 </div>
             </dl>
             <div class="detail-actions">
-                <button class="ghost-button" type="button" disabled="@_busy" @onclick="() => CancelDisableReview(review)">取消停用</button>
+                <button class="ghost-button" type="button" disabled="@_busy" @onclick="() => CancelDisableReview(review)">@T("取消停用", "Cancel disable")</button>
                 <button class="danger-button" type="button" aria-describedby="topology-disable-target" disabled="@_busy"
-                        @onclick="() => ApplyDisableAsync(review)">確認停用繼承</button>
+                        @onclick="() => ApplyDisableAsync(review)">@T("確認停用繼承", "Confirm disabling inheritance")</button>
             </div>
         </section>
     }
     @if (_disableReceipt is { } receipt)
     {
-        <section aria-label="停用結果">
-            <h3 class="subpanel-title">已停用權限繼承</h3>
+        <section aria-label="@T("停用結果", "Disable result")">
+            <h3 class="subpanel-title">@T("已停用權限繼承", "Permission inheritance disabled")</h3>
             <p>@receipt.Edge.ParentProjectId → @receipt.Edge.ChildProjectId · @receipt.Edge.Dimension</p>
             <dl class="definition-grid">
-                <div><dt>新修訂</dt><dd>@receipt.Result.Revision</dd></div>
-                <div><dt>稽核回執</dt><dd><code>@receipt.Result.AuditId</code></dd></div>
+                <div><dt>@T("新修訂", "New revision")</dt><dd>@receipt.Result.Revision</dd></div>
+                <div><dt>@T("稽核回執", "Audit receipt")</dt><dd><code>@receipt.Result.AuditId</code></dd></div>
             </dl>
         </section>
     }
 </details>
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    private static string PermissionResult(bool allowed) => allowed ? T("允許", "Allowed") : T("拒絕", "Denied");
+
     [Parameter, EditorRequired] public string ChildProjectId { get; set; } = string.Empty;
 
     private const int PageSize = 25;
@@ -161,7 +166,7 @@
         UpdateDisableEligibility((await Authentication.GetAuthenticationStateAsync()).User);
     }
 
-    private Task LoadAsync(int offset, bool refreshAfterDisable = false) => RunAsync(refreshAfterDisable ? null : "正在讀取可繼承關係。", async (account, child, token) =>
+    private Task LoadAsync(int offset, bool refreshAfterDisable = false) => RunAsync(refreshAfterDisable ? null : T("正在讀取可繼承關係。", "Reading inheritable relationships."), async (account, child, token) =>
     {
         ClearPage();
         var page = await ApiClient.GetTopologyPreviewEdgesAsync(new(child, PageSize, offset), account, token);
@@ -173,14 +178,14 @@
                 !string.IsNullOrWhiteSpace(edge.ParentProjectId) && !string.IsNullOrWhiteSpace(edge.Dimension)))
         {
             _page = page;
-            _notice = refreshAfterDisable ? "已停用權限繼承並取得稽核回執。繼承關係清單已更新。"
-                : page.Items.Count == 0 ? "此頁沒有目前可預覽的可繼承關係。" : "請選擇要預覽的父關係。";
+            _notice = refreshAfterDisable ? T("已停用權限繼承並取得稽核回執。繼承關係清單已更新。", "Permission inheritance was disabled, the audit receipt was received, and the relationship list was refreshed.")
+                : page.Items.Count == 0 ? T("此頁沒有目前可預覽的可繼承關係。", "There are no inheritable relationships to preview on this page.") : T("請選擇要預覽的父關係。", "Select a parent relationship to preview.");
         }
         else
         {
-            _notice = refreshAfterDisable ? "已取得稽核回執。目前無法更新繼承關係清單。" : "目前無法讀取此專案的可繼承關係。";
+            _notice = refreshAfterDisable ? T("已取得稽核回執。目前無法更新繼承關係清單。", "The audit receipt was received. The relationship list could not be refreshed.") : T("目前無法讀取此專案的可繼承關係。", "Inheritable relationships for this project could not be read.");
         }
-    }, refreshAfterDisable ? "已取得稽核回執。目前無法更新繼承關係清單。" : null);
+    }, refreshAfterDisable ? T("已取得稽核回執。目前無法更新繼承關係清單。", "The audit receipt was received. The relationship list could not be refreshed.") : null);
 
     private Task PreviewAsync()
     {
@@ -189,7 +194,7 @@
         _disableReview = null;
         if (ReadRequestedRights() is not { } rights) return Task.CompletedTask;
 
-        return RunAsync("正在預覽停用影響。", async (account, child, token) =>
+        return RunAsync(T("正在預覽停用影響。", "Previewing the impact of disabling inheritance."), async (account, child, token) =>
         {
             var current = await ApiClient.PreviewTopologyImpactAsync(
                 new(edge.ParentProjectId, child, edge.Dimension, edge.Revision, rights), account, token);
@@ -201,11 +206,11 @@
                 current.Decisions.Select(decision => decision.Right).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(rights))
             {
                 _preview = current;
-                _notice = "已預覽此關係對目前帳號的權限影響。";
+                _notice = T("已預覽此關係對目前帳號的權限影響。", "The permission impact for the current account is ready.");
             }
             else
             {
-                _notice = "目前無法確認這筆預覽。";
+                _notice = T("目前無法確認這筆預覽。", "This preview could not be verified.");
             }
         });
     }
@@ -228,20 +233,20 @@
                 coverage.PreviewToken is not { Length: > 0 and <= 4096 } proof || string.IsNullOrWhiteSpace(proof) ||
                 !ValidCoverageScope(coverage.Owner) || !ValidCoverageScope(coverage.Tenant))
             {
-                _notice = "目前無法確認此關係的完整停用影響。";
+                _notice = T("目前無法確認此關係的完整停用影響。", "The full impact of disabling this relationship could not be verified.");
                 return;
             }
 
             _disableReview = new(edge, coverage, expiresAt.ToUniversalTime());
-            _notice = "已讀取完整停用影響，請核對範圍後確認。";
-        }, "目前無法確認此關係的完整停用影響。", "關係修訂已變更，請重新讀取並預覽。");
+            _notice = T("已讀取完整停用影響，請核對範圍後確認。", "The full impact is ready. Review the scope before confirming.");
+        }, T("目前無法確認此關係的完整停用影響。", "The full impact of disabling this relationship could not be verified."), T("關係修訂已變更，請重新讀取並預覽。", "The relationship revision changed. Reload and preview again."));
     }
 
     private void CancelDisableReview(DisableReview review)
     {
         if (_busy || !ReferenceEquals(_disableReview, review)) return;
         _disableReview = null;
-        _notice = "已取消此次停用確認。";
+        _notice = T("已取消此次停用確認。", "The confirmation was cancelled.");
     }
 
     private async Task ApplyDisableAsync(DisableReview review)
@@ -252,7 +257,7 @@
         _disableReview = null;
         if (SelectedEdge != review.Edge || review.ExpiresAt <= DateTimeOffset.UtcNow)
         {
-            _notice = "停用預覽已過期或選取已變更，請重新預覽。";
+            _notice = T("停用預覽已過期或選取已變更，請重新預覽。", "The preview expired or the selection changed. Preview again.");
             return;
         }
 
@@ -269,14 +274,14 @@
 
             if (result.AuthorizationInheritable || result.Revision != review.Edge.Revision + 1 || result.AuditId == Guid.Empty)
             {
-                _notice = "無法確認停用結果，請重新讀取繼承關係。";
+                _notice = T("無法確認停用結果，請重新讀取繼承關係。", "The result could not be verified. Reload the inheritance relationships.");
                 return;
             }
 
             _disableReceipt = (review.Edge, result);
-            _notice = "已停用權限繼承並取得稽核回執。";
-        }, "無法確認停用結果，請重新讀取繼承關係。",
-            "權威資料已變更或預覽已失效，請重新讀取並預覽。");
+            _notice = T("已停用權限繼承並取得稽核回執。", "Permission inheritance was disabled and the audit receipt was received.");
+        }, T("無法確認停用結果，請重新讀取繼承關係。", "The result could not be verified. Reload the inheritance relationships."),
+            T("權威資料已變更或預覽已失效，請重新讀取並預覽。", "The source data changed or the preview expired. Reload and preview again."));
 
         if (_disableReceipt is not null)
             await LoadAsync(0, refreshAfterDisable: true);
@@ -287,7 +292,8 @@
             (long)scope.Granted + scope.Revoked <= scope.EvaluatedDecisions;
 
     private static string CoverageSummary(TopologyImpactCoverageScope scope)
-        => $"{scope.InspectedProjects} 個專案，{scope.EvaluatedDecisions} 項判定，新增允許 {scope.Granted} 項、撤銷允許 {scope.Revoked} 項";
+        => T($"{scope.InspectedProjects} 個專案，{scope.EvaluatedDecisions} 項判定，新增允許 {scope.Granted} 項、撤銷允許 {scope.Revoked} 項",
+            $"Projects: {scope.InspectedProjects}, decisions: {scope.EvaluatedDecisions}, grants added: {scope.Granted}, grants removed: {scope.Revoked}");
 
     private void UpdateDisableEligibility(System.Security.Claims.ClaimsPrincipal user)
     {
@@ -310,8 +316,8 @@
         if (_busy || _disposed || _accountInvalidated) return Task.CompletedTask;
         _currentRights = null;
         if (ReadRequestedRights() is not { } rights) return Task.CompletedTask;
-        const string unavailable = "目前無法讀取專案權限。";
-        return RunAsync("正在讀取目前權限。", async (account, child, token) =>
+        var unavailable = T("目前無法讀取專案權限。", "Project permissions could not be read.");
+        return RunAsync(T("正在讀取目前權限。", "Reading current permissions."), async (account, child, token) =>
         {
             var current = await ApiClient.GetCurrentProjectRightsAsync(child, rights, account, token);
             if (!await IsCurrentAsync(account, child)) return;
@@ -321,7 +327,7 @@
                 decisions.Select(decision => decision.Right).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(rights))
             {
                 _currentRights = current;
-                _notice = "已讀取目前帳號的專案權限。";
+                _notice = T("已讀取目前帳號的專案權限。", "Project permissions for the current account are ready.");
             }
             else
             {
@@ -337,7 +343,7 @@
             rights.All(right => right.Length is > 0 and <= 200 && right != "*" && !right.Any(char.IsControl)) &&
             rights.Distinct(StringComparer.OrdinalIgnoreCase).Count() == rights.Length);
         if (!_rightsInvalid) return rights;
-        _notice = "請輸入 1 至 8 個不同的明確權限。";
+        _notice = T("請輸入 1 至 8 個不同的明確權限。", "Enter 1 to 8 distinct explicit permissions.");
         return null;
     }
 
@@ -371,14 +377,14 @@
                 _notice = error.StatusCode == HttpStatusCode.Conflict && conflict is not null
                     ? conflict
                     : unavailable ?? (error.StatusCode == HttpStatusCode.Conflict
-                        ? "關係修訂已變更，請重新讀取並選擇。"
-                        : "目前無法預覽此關係，請重新讀取並選擇。");
+                        ? T("關係修訂已變更，請重新讀取並選擇。", "The relationship revision changed. Reload and select a relationship again.")
+                        : T("目前無法預覽此關係，請重新讀取並選擇。", "This relationship could not be previewed. Reload and select a relationship again."));
             }
         }
         catch (Exception)
         {
             if (!_disposed && !_accountInvalidated)
-                _notice = unavailable ?? "目前無法完成這筆查詢。";
+                _notice = unavailable ?? T("目前無法完成這筆查詢。", "This query could not be completed.");
         }
         finally { _busy = false; }
     }
@@ -394,7 +400,7 @@
         if (_busy || _accountInvalidated) return;
         _edgeIndex = int.TryParse(args.Value?.ToString(), out var index) ? index : -1;
         _preview = null;
-        if (_disableReview is not null) _notice = "已變更選取，請重新預覽停用影響。";
+        if (_disableReview is not null) _notice = T("已變更選取，請重新預覽停用影響。", "The selection changed. Preview the impact again.");
         _disableReview = null;
     }
 
@@ -447,7 +453,7 @@
         _disableReceipt = null;
         _currentRights = null;
         ClearPage();
-        _notice = "登入身分已變更，請重新開啟專案檢視。";
+        _notice = T("登入身分已變更，請重新開啟專案檢視。", "The signed-in account changed. Reopen the project view.");
         _lifetime.Cancel();
     }
 

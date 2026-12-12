@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
 
 namespace Memory.DashboardTests;
 
@@ -670,7 +671,19 @@ public sealed class ProjectWorkItemEditorPageTests
         .AddScoped<WorkItemEditRecoveryJournal>()
         .AddScoped<IWorkItemEditBrowserRecoveryStore, TestWorkItemEditBrowserRecoveryStore>()
         .AddSingleton<NavigationManager>(new TestNavigationManager())
+        .AddSingleton<IJSRuntime, WorkItemFocusJavaScript>()
         .BuildServiceProvider();
+
+    private sealed class WorkItemFocusJavaScript : IJSRuntime
+    {
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args)
+            => InvokeAsync<TValue>(identifier, CancellationToken.None, args);
+
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args)
+            => identifier is "contextHubShell.focusCurrentItem" or "Blazor._internal.domWrapper.focus"
+                ? ValueTask.FromResult(default(TValue)!)
+                : ValueTask.FromException<TValue>(new InvalidOperationException($"Unexpected JavaScript call: {identifier}"));
+    }
 
     private sealed class TestNavigationManager : NavigationManager
     {

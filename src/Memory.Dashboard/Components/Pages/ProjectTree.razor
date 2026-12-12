@@ -121,7 +121,7 @@
                         </div>
                         <div>
                             <dt>@T("最後更新", "Last updated")</dt>
-                            <dd>@SelectedProject.UpdatedAt.LocalDateTime.ToString("yyyy/MM/dd HH:mm")</dd>
+                            <dd><ClientLocalTime Value="SelectedProject.UpdatedAt" /></dd>
                         </div>
                     </dl>
 

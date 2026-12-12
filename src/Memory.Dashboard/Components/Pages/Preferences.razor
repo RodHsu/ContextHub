@@ -1,5 +1,7 @@
 @page "/preferences"
+@implements IDisposable
 @inject IContextHubApiClient ApiClient
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Authentication
 
 <PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
@@ -14,10 +16,11 @@
                            IsRefreshing="_loading" />
         </div>
         <div class="page-actions-secondary">
-            <button class="ghost-button" @onclick="StartNewPreference" disabled="@_loading">@T("建立新偏好", "New preference")</button>
+            <button class="ghost-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理偏好", "Refresh preferences")</button>
+            <button class="ghost-button" @onclick="StartNewPreference" disabled="@EditorDisabled">@T("建立新偏好", "New preference")</button>
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="SaveAsync" disabled="@_loading">@T("儲存偏好", "Save preference")</button>
+            <button class="primary-button" @onclick="SaveAsync" disabled="@MutationDisabled">@T("儲存偏好", "Save preference")</button>
         </div>
     </Actions>
     <ChildContent>
@@ -26,6 +29,15 @@
     <section class="panel panel-scroll preferences-editor-panel">
         <div class="panel-title">@T("偏好編輯", "Edit preference")</div>
         <div class="panel-scroll-body detail-scroll-shell">
+            <div class="preferences-receipt" role="status">@_receipt</div>
+            @if (_writeError is not null)
+            {
+                <div class="inline-error preferences-feedback" role="alert">@_writeError</div>
+            }
+            @if (_loadError is not null)
+            {
+                <div class="inline-error preferences-feedback" role="alert">@_loadError</div>
+            }
             <div class="stack-item-meta preference-editor-meta">
                 @if (_selectedPreferenceId.HasValue)
                 {
@@ -36,7 +48,7 @@
                     <span>@T("建立新的使用者偏好項目。", "Create a new preference.")</span>
                 }
             </div>
-            <div class="form-grid">
+            <fieldset class="form-grid preferences-fields" disabled="@EditorDisabled">
                 <label>
                     <span>@T("鍵值 (Key)", "Key")</span>
                     <input @bind="_key" placeholder="preferred-language" />
@@ -66,7 +78,7 @@
                     <span>@T("標籤 (Tags)", "Tags")</span>
                     <input @bind="_tags" placeholder="language, style" />
                 </label>
-            </div>
+            </fieldset>
         </div>
     </section>
 
@@ -76,19 +88,24 @@
             @foreach (var kind in Enum.GetValues<UserPreferenceKind>())
             {
                 <button class="ghost-button preference-filter-button @(_filterKind == kind ? "is-active" : string.Empty)"
-                        aria-pressed="@(_filterKind == kind)"
-                        @onclick="@(() => FilterAsync(kind))">@DashboardText.Label(kind) (@DashboardFormatting.Integer(CountByKind(kind)))</button>
+                        aria-pressed="@(_filterKind == kind ? "true" : "false")"
+                        disabled="@_loading" @onclick="@(() => Filter(kind))">@DashboardText.Label(kind) (@DashboardFormatting.Integer(CountByKind(kind)))</button>
             }
             <button class="ghost-button preference-filter-button @(!_filterKind.HasValue ? "is-active" : string.Empty)"
-                    aria-pressed="@(!_filterKind.HasValue)"
-                    @onclick="@(() => FilterAsync(null))">@T("全部", "All") (@DashboardFormatting.Integer(_allPreferences.Count))</button>
+                    aria-pressed="@(!_filterKind.HasValue ? "true" : "false")"
+                    disabled="@_loading" @onclick="@(() => Filter(null))">@T("全部", "All") (@DashboardFormatting.Integer(_allPreferences.Count))</button>
         </div>
 
         <nav class="preferences-pagination" aria-label="@T("偏好分頁", "Preference pagination")">
-            <span title="@T("本次查詢最多載入 50 筆；分頁僅涵蓋已載入資料", "This query loads up to 50 results. Pagination covers the loaded results.")">@T($"符合 {_preferences.Count} 筆 · 第 {_pageIndex + 1} / {PageCount} 頁（載入上限 50 筆）", $"{_preferences.Count} matches · Page {_pageIndex + 1} of {PageCount} (up to 50 results loaded)")</span>
+            <span role="status">@T($"已載入 {_preferences.Count} 筆相符偏好 · 第 {_pageIndex + 1} / {PageCount} 頁", $"{_preferences.Count} loaded matches · Page {_pageIndex + 1} of {PageCount}")</span>
             <div>
-                <button type="button" class="ghost-button" aria-label="@T("上一頁偏好", "Previous preference page")" disabled="@(_pageIndex == 0)" @onclick="() => ChangePage(-1)">@T("上一頁", "Previous")</button>
-                <button type="button" class="ghost-button" aria-label="@T("下一頁偏好", "Next preference page")" disabled="@(_pageIndex + 1 >= PageCount)" @onclick="() => ChangePage(1)">@T("下一頁", "Next")</button>
+                <button type="button" class="ghost-button" aria-label="@T("上一頁偏好", "Previous preference page")" disabled="@(_loading || _pageIndex == 0)" @onclick="() => ChangePage(-1)">@T("上一頁", "Previous")</button>
+                <button type="button" class="ghost-button" aria-label="@T("下一頁偏好", "Next preference page")" disabled="@(_loading || _pageIndex + 1 >= PageCount)" @onclick="() => ChangePage(1)">@T("下一頁", "Next")</button>
+                @if (PageCount > 2)
+                {
+                    <button type="button" class="ghost-button" disabled="@(_loading || _pageIndex + 1 == PageCount)"
+                            @onclick="() => ChangePage(PageCount - 1 - _pageIndex)">@T("最後一頁", "Last page")</button>
+                }
             </div>
         </nav>
         <div class="stack-scroll-shell preferences-list-scroll-shell" data-scroll-viewport="true">
@@ -96,17 +113,17 @@
                 @foreach (var item in PagedPreferences)
                 {
                     var selected = item.Id == _selectedPreferenceId;
-                    <article class="stack-item stack-item-selectable @(selected ? "stack-item-selected" : string.Empty)"
+                    <article @key="item.Id" class="stack-item stack-item-selectable @(selected ? "stack-item-selected" : string.Empty)"
                              @onclick="@(() => SelectPreference(item))">
                         <div class="stack-item-split">
                             <div class="stack-item-content">
                                 <div class="stack-item-title">@DashboardText.Label(item.Kind) / @item.Title</div>
                                 <div class="stack-item-copy">@item.Content</div>
-                                <div class="stack-item-meta">@string.Join(", ", item.Tags.Select(DashboardText.PreferenceTag))</div>
+                                <div class="stack-item-meta">@string.Join(", ", item.Tags)</div>
                             </div>
                             <div class="stack-item-actions stack-item-actions-inline">
-                                <button class="ghost-button" @onclick="@(() => SelectPreference(item))" @onclick:stopPropagation="true">@T("編輯", "Edit")</button>
-                                <button class="ghost-button" @onclick="@(() => ToggleArchiveAsync(item))" @onclick:stopPropagation="true">
+                                <button class="ghost-button" disabled="@EditorDisabled" @onclick="@(() => SelectPreference(item))" @onclick:stopPropagation="true">@T("編輯", "Edit")</button>
+                                <button class="ghost-button" disabled="@MutationDisabled" @onclick="@(() => ToggleArchiveAsync(item))" @onclick:stopPropagation="true">
                                 @(item.Status == MemoryStatus.Active ? T("封存", "Archive") : T("還原", "Restore"))
                                 </button>
                             </div>
@@ -144,67 +161,204 @@
     private IReadOnlyList<UserPreferenceResult> _allPreferences = [];
     private IReadOnlyList<UserPreferenceResult> _preferences = [];
     private const int PageSize = 10;
+    private const int PreferenceLoadLimit = 500;
     private int _pageIndex;
     private int PageCount => Math.Max(1, (_preferences.Count + PageSize - 1) / PageSize);
     private IEnumerable<UserPreferenceResult> PagedPreferences => _preferences.Skip(_pageIndex * PageSize).Take(PageSize);
     private bool _loading;
     private DateTimeOffset? _lastUpdatedAt;
+    private string? _receipt;
+    private string? _loadError;
+    private string? _writeError;
+    private bool _requiresReadback;
+    private bool _disposed;
+    private long _authenticationVersion;
+    private DashboardProjectAccount? _account;
+    private bool EditorDisabled => _loading || !_lastUpdatedAt.HasValue || _account is null;
+    private bool MutationDisabled => EditorDisabled || _requiresReadback;
 
     protected override async Task OnInitializedAsync()
-        => await LoadAsync();
+    {
+        Authentication.AuthenticationStateChanged += AccountChanged;
+        await LoadAsync();
+    }
 
     private async Task LoadAsync()
     {
+        if (_loading || _disposed) return;
+        var version = Volatile.Read(ref _authenticationVersion);
         _loading = true;
-        await InvokeAsync(StateHasChanged);
         try
         {
-            _allPreferences = await ApiClient.GetPreferencesAsync(null, includeArchived: true, limit: 50, CancellationToken.None);
-            _preferences = _filterKind.HasValue
-                ? _allPreferences.Where(x => x.Kind == _filterKind.Value).ToArray()
-                : _allPreferences;
-            SyncEditorFromStoredPreferences();
-            var selectedIndex = _preferences.ToList().FindIndex(item => item.Id == _selectedPreferenceId);
-            _pageIndex = Math.Max(0, selectedIndex / PageSize);
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
+            var account = await DashboardProjectAccount.TryReadAsync(Authentication, CancellationToken.None);
+            if (!IsCurrent(version)) return;
+            if (account != _account) ClearPreferences();
+            _account = account;
+            if (account is null)
+            {
+                _loadError = T("無法確認偏好的登入帳號，請重新整理。", "Could not confirm the signed-in account for preferences. Try refreshing.");
+                return;
+            }
+            await ReadPreferencesAsync(account, version);
         }
         finally
         {
-            _loading = false;
+            if (IsCurrent(version)) _loading = false;
         }
     }
 
-    private async Task SaveAsync()
+    private async Task ReadPreferencesAsync(DashboardProjectAccount account, long version, Guid? revealPreferenceId = null)
     {
-        var saved = await ApiClient.UpsertPreferenceAsync(
-            new UserPreferenceUpsertRequest(
-                _key,
-                _kind,
-                _title,
-                _content,
-                _rationale,
-                ParseTags(_tags),
-                Importance: _importance,
-                Confidence: _confidence),
-            CancellationToken.None);
+        _loadError = null;
+        try
+        {
+            var firstRead = !_lastUpdatedAt.HasValue;
+            var items = await ApiClient.GetPreferencesAsync(null, includeArchived: true, limit: PreferenceLoadLimit,
+                CancellationToken.None, account.Account, preserveFailureStatusCode: true);
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            SetPreferences(items);
+            if (firstRead && (_preferences.FirstOrDefault(item => item.Status == MemoryStatus.Active) ?? _preferences.FirstOrDefault()) is { } initial)
+                PopulateEditor(initial);
 
-        _selectedPreferenceId = saved.Id;
-        PopulateEditor(saved);
-        ShowMessage(T("偏好已儲存。", "Preference saved."));
-        await LoadAsync();
+            if (revealPreferenceId.HasValue)
+            {
+                var index = _preferences.ToList().FindIndex(item => item.Id == revealPreferenceId);
+                if (index >= 0) _pageIndex = index / PageSize;
+            }
+
+            _lastUpdatedAt = DateTimeOffset.UtcNow;
+            _requiresReadback = false;
+        }
+        catch (Exception exception) when (IsAccessDenied(exception))
+        {
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            ClearPreferences();
+            _loadError = T("無法存取偏好清單。請確認目前的登入工作階段，再重新整理。", "Preferences are unavailable. Check your sign-in session and refresh.");
+        }
+        catch (Exception)
+        {
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            _loadError = _lastUpdatedAt.HasValue
+                ? T("無法更新偏好清單，仍顯示最後可用的資料。", "Could not refresh preferences. Showing the last available values.")
+                : T("無法載入偏好清單，請重新整理。", "Could not load preferences. Try refreshing.");
+        }
     }
 
-    private async Task ToggleArchiveAsync(UserPreferenceResult item)
+    private Task SaveAsync() => ChangePreferenceAsync(
+        account => ApiClient.UpsertPreferenceAsync(new UserPreferenceUpsertRequest(
+            _key, _kind, _title, _content, _rationale, ParseTags(_tags), Importance: _importance, Confidence: _confidence),
+            CancellationToken.None, account, preserveFailureStatusCode: true),
+        T("偏好已儲存。", "Preference saved."),
+        T("無法確認偏好是否已儲存。請先重新整理清單並核對內容，再決定是否重試。", "Could not confirm that the preference was saved. Refresh the list and check the values before retrying."),
+        updateEditor: true);
+
+    private Task ToggleArchiveAsync(UserPreferenceResult item)
     {
-        await ApiClient.ArchivePreferenceAsync(item.Id, item.Status == MemoryStatus.Active, CancellationToken.None);
-        await LoadAsync();
+        if (!IsCurrentItem(item)) return Task.CompletedTask;
+        var archive = item.Status == MemoryStatus.Active;
+        return ChangePreferenceAsync(
+            account => ApiClient.ArchivePreferenceAsync(item.Id, archive, CancellationToken.None, account, preserveFailureStatusCode: true),
+            archive ? T("偏好已封存。", "Preference archived.") : T("偏好已還原。", "Preference restored."),
+            T("無法確認偏好狀態是否已更新。請先重新整理清單再試。", "Could not confirm the preference status change. Refresh the list before retrying."),
+            updateEditor: false);
     }
 
-    private async Task FilterAsync(UserPreferenceKind? kind)
+    private async Task ChangePreferenceAsync(Func<DashboardExportAccount?, Task<UserPreferenceResult>> send, string receipt, string failure, bool updateEditor)
+    {
+        if (MutationDisabled || _account is not { } account) return;
+        var version = Volatile.Read(ref _authenticationVersion);
+        _loading = true;
+        _writeError = null;
+        _receipt = null;
+        try
+        {
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            var changed = await send(account.Account);
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            if (updateEditor) PopulateEditor(changed);
+            SetPreferences(_allPreferences.Any(item => item.Id == changed.Id)
+                ? _allPreferences.Select(item => item.Id == changed.Id ? changed : item).ToArray()
+                : _allPreferences.Prepend(changed).Take(PreferenceLoadLimit).ToArray());
+            _receipt = receipt;
+            await ReadPreferencesAsync(account, version, updateEditor ? changed.Id : null);
+        }
+        catch (Exception exception) when (IsAccessDenied(exception))
+        {
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            ClearPreferences();
+            _loadError = T("無法變更偏好，請確認目前的登入工作階段。", "Preferences could not be changed. Check your sign-in session.");
+        }
+        catch (Exception)
+        {
+            if (!await IsCurrentAccountAsync(account, version)) return;
+            _requiresReadback = true;
+            _writeError = failure;
+        }
+        finally
+        {
+            if (IsCurrent(version)) _loading = false;
+        }
+    }
+
+    private static bool IsAccessDenied(Exception exception)
+        => exception is UnauthorizedAccessException ||
+           exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden };
+
+    private void ClearPreferences()
+    {
+        _account = null;
+        _lastUpdatedAt = null;
+        SetPreferences([]);
+        _receipt = _loadError = _writeError = null;
+        _filterKind = null;
+        _requiresReadback = false;
+        StartNewPreference(setMessage: false);
+    }
+
+    private bool IsCurrent(long version) => !_disposed && version == Volatile.Read(ref _authenticationVersion);
+
+    private async Task<bool> IsCurrentAccountAsync(DashboardProjectAccount account, long version)
+    {
+        if (!IsCurrent(version) || account != _account) return false;
+        var current = await DashboardProjectAccount.TryReadAsync(Authentication, CancellationToken.None);
+        if (!IsCurrent(version) || account != _account) return false;
+        if (account == current) return true;
+        ClearPreferences();
+        _loadError = T("登入帳號已變更，請重新整理偏好。", "The signed-in account changed. Refresh preferences.");
+        return false;
+    }
+
+    private void AccountChanged(Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> authentication)
+    {
+        var version = Interlocked.Increment(ref _authenticationVersion);
+        _ = InvokeAsync(async () =>
+        {
+            if (!IsCurrent(version)) return;
+            ClearPreferences();
+            _loading = false;
+            await LoadAsync();
+            if (IsCurrent(version)) StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Authentication.AuthenticationStateChanged -= AccountChanged;
+    }
+
+    private void Filter(UserPreferenceKind? kind)
     {
         _filterKind = kind;
-        await LoadAsync();
         _pageIndex = 0;
+        SetPreferences(_allPreferences);
+    }
+
+    private void SetPreferences(IReadOnlyList<UserPreferenceResult> items)
+    {
+        _allPreferences = items;
+        _preferences = _filterKind.HasValue ? items.Where(item => item.Kind == _filterKind.Value).ToArray() : items;
+        _pageIndex = Math.Min(_pageIndex, PageCount - 1);
     }
 
     private void ChangePage(int delta)
@@ -212,9 +366,14 @@
 
     private void SelectPreference(UserPreferenceResult item)
     {
+        if (EditorDisabled || !IsCurrentItem(item)) return;
+        _writeError = null;
         PopulateEditor(item);
         ShowMessage(T($"已載入偏好：{item.Key}", $"Loaded preference {item.Key}."));
     }
+
+    private bool IsCurrentItem(UserPreferenceResult candidate)
+        => _allPreferences.Any(item => ReferenceEquals(item, candidate));
 
     private void StartNewPreference()
         => StartNewPreference(setMessage: true);
@@ -232,6 +391,7 @@
         _confidence = 0.95m;
         if (setMessage)
         {
+            _writeError = null;
             ShowMessage(T("已切換為建立新偏好。", "Ready to create a new preference."));
         }
         else
@@ -248,25 +408,6 @@
 
     private void ClearMessage()
         => _message = null;
-
-    private void SyncEditorFromStoredPreferences()
-    {
-        if (_preferences.Count == 0)
-        {
-            StartNewPreference(setMessage: false);
-            return;
-        }
-
-        var selected = _selectedPreferenceId.HasValue
-            ? _preferences.FirstOrDefault(x => x.Id == _selectedPreferenceId.Value)
-            : null;
-
-        selected ??= _preferences.FirstOrDefault(x => string.Equals(x.Key, _key, StringComparison.OrdinalIgnoreCase));
-        selected ??= _preferences.FirstOrDefault(x => x.Status == MemoryStatus.Active);
-        selected ??= _preferences[0];
-
-        PopulateEditor(selected);
-    }
 
     private void PopulateEditor(UserPreferenceResult item)
     {

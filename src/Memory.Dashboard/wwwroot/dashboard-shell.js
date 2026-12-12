@@ -15,6 +15,12 @@
     }
 
     window.contextHubShell = {
+        focusCurrentItem(list) {
+            const item = list.querySelector('button[aria-current="true"]');
+            if (!item) return false;
+            item.focus();
+            return document.activeElement === item;
+        },
         initialize() {
             if (initialized) return;
             initialized = true;

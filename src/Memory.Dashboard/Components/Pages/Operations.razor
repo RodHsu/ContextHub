@@ -19,6 +19,10 @@
                            WarningText="@(_confirmingAccount ? null : _operations?.SnapshotStatus?.Warning)" />
         </div>
         <div class="page-actions-primary">
+            @if (_account is not null && !_confirmingAccount)
+            {
+                <a class="ghost-button button-link" href="/sources">@T("管理資料來源", "Manage data sources")</a>
+            }
             <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("刷新", "Refresh")</button>
         </div>
     </Actions>
@@ -28,7 +32,7 @@
                            ProjectIds="@(_confirmingAccount ? Array.Empty<string>() : _knownProjectIds)"
                            SearchText="@(_confirmingAccount ? string.Empty : _searchText)"
                            SearchTextChanged="ChangeSearch"
-                           Disabled="@_loading" />
+                           Disabled="@(_loading || _account is null)" />
 
         @if ((_operations is null || _confirmingAccount) && _loading)
         {
@@ -120,7 +124,19 @@
                 </div>
                 <div class="table-scroll-shell" role="region" aria-labelledby="operations-projection-title" tabindex="0">
                     <table class="data-table">
-                        <thead><tr><th>@T("專案", "Project")</th><th>@T("正式事件序號", "Committed event sequence")</th><th>@T("監控游標", "Monitoring cursor")</th><th>@T("落後事件", "Pending events")</th><th>@T("重建版本", "Rebuild generation")</th><th>@T("狀態", "Status")</th><th>@T("最後成功", "Last success")</th><th>@T("下次執行", "Next run")</th><th>@T("詳細資訊", "Details")</th></tr></thead>
+                        <thead>
+                            <tr>
+                                <th scope="col">@T("專案", "Project")</th>
+                                <th scope="col">@T("正式事件序號", "Committed event sequence")</th>
+                                <th scope="col">@T("監控游標", "Monitoring cursor")</th>
+                                <th scope="col">@T("落後事件", "Pending events")</th>
+                                <th scope="col">@T("重建版本", "Rebuild generation")</th>
+                                <th scope="col">@T("狀態", "Status")</th>
+                                <th scope="col">@T("最後成功", "Last success")</th>
+                                <th scope="col">@T("下次執行", "Next run")</th>
+                                <th scope="col">@T("詳細資訊", "Details")</th>
+                            </tr>
+                        </thead>
                         <tbody>
                             @foreach (var state in FilteredProjections())
                             {
@@ -181,11 +197,14 @@
 
         }
 
-        <ManagedFileUsagePanel ProjectId="@DisplayedProjectId" RefreshVersion="_refreshVersion" />
+        @if (_account is not null && !_confirmingAccount)
+        {
+            <ManagedFileUsagePanel @key="(_account, nameof(ManagedFileUsagePanel))" ProjectId="@DisplayedProjectId" RefreshVersion="_refreshVersion" />
+        }
 
         @if (_operations is not null && !_confirmingAccount)
         {
-            <ManagedFileAssessmentPanel ProjectId="@DisplayedProjectId" RefreshVersion="_refreshVersion" />
+            <ManagedFileAssessmentPanel @key="(_account, nameof(ManagedFileAssessmentPanel))" ProjectId="@DisplayedProjectId" RefreshVersion="_refreshVersion" />
 
             <section class="panel operations-services-panel">
                 <div class="panel-title">@T("服務與執行環境", "Services and runtime")</div>
@@ -323,7 +342,7 @@
 
             if (failure is not null)
             {
-                _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, failure, _operations is not null);
+                _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, failure, _operations is not null, includeExceptionMessage: false);
                 return;
             }
 
@@ -367,7 +386,7 @@
         try
         {
             var authentication = await Authentication.GetAuthenticationStateAsync().WaitAsync(cancellationToken);
-            return DashboardProjectAccount.Read(authentication.User);
+            return DashboardRouteAuthorization.IsAdmin(authentication.User) ? DashboardProjectAccount.Read(authentication.User) : null;
         }
         catch (Exception)
         {

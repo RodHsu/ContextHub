@@ -5,6 +5,50 @@ namespace Memory.DashboardTests;
 
 public sealed partial class DashboardBrowserUiTests
 {
+    [Theory]
+    [MemberData(nameof(DomainLoadViewports))]
+    public async Task Skill_Canonical_Tag_Pagers_Use_The_Selected_Language_And_Reach_Record_500(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("skill-tag-pagination", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/skills?skillCanonicalTagFixture=true&skillTagPageLoad=true", english);
+        await page.GetByRole(AriaRole.Button, new() { Name = "Execution audit fixture skill", Exact = true }).PressAsync("Enter");
+        var panel = page.GetByRole(AriaRole.Region, new() { Name = english ? "Canonical tag bindings" : "Canonical tag 綁定", Exact = true });
+        await panel.Locator(":scope > label > select").SelectOptionAsync("dashboard-test");
+
+        await AssertPaginationAsync(english ? "Tag binding pagination" : "標籤綁定分頁", "LOAD-TAG",
+            english ? "Next tag page" : "下頁標籤", english ? "Previous tag page" : "上頁標籤");
+        await AssertPaginationAsync(english ? "Removed tag pagination" : "已移除標籤分頁", "LOAD-REMOVED-TAG",
+            english ? "Next page" : "下頁", english ? "Previous page" : "上頁");
+        await RecordInventoryLoadAsync(page, "skills", width, english, 50, "tag-pagination-last");
+
+        async Task AssertPaginationAsync(string region, string prefix, string nextName, string previousName)
+        {
+            var navigation = panel.GetByRole(AriaRole.Navigation, new() { Name = region, Exact = true });
+            var next = navigation.GetByRole(AriaRole.Button, new() { Name = nextName, Exact = true });
+            var previous = navigation.GetByRole(AriaRole.Button, new() { Name = previousName, Exact = true });
+            var rows = panel.GetByRole(AriaRole.Listitem).Filter(new() { HasText = prefix });
+            await Expect(previous).ToBeDisabledAsync();
+            await next.FocusAsync();
+            await page.Keyboard.PressAsync("Enter");
+            await Expect(next).ToHaveAttributeAsync("aria-disabled", "true");
+            await Expect(next).ToBeFocusedAsync();
+            await page.Keyboard.PressAsync("Enter");
+            await Expect(rows.First).ToContainTextAsync($"{prefix}-026");
+            await Expect(next).ToBeFocusedAsync();
+            await previous.PressAsync("Enter");
+            await Expect(rows.First).ToContainTextAsync($"{prefix}-001");
+            await Expect(previous).ToBeFocusedAsync();
+            await ReadInventoryPagesAsync(rows, next, prefix, 25);
+            await Expect(next).ToBeDisabledAsync();
+            await Expect(next).ToBeFocusedAsync();
+            await page.Keyboard.PressAsync("Enter");
+            await Expect(rows.Last).ToContainTextAsync($"{prefix}-500");
+            await page.Keyboard.PressAsync("Shift+Tab");
+            await Expect(previous).ToBeFocusedAsync();
+        }
+    }
+
     [Fact]
     public async Task Skill_Canonical_Tag_Should_Assign_Remove_And_Restore_Within_The_Selected_Project()
     {

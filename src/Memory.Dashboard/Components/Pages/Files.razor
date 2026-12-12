@@ -163,7 +163,7 @@
                         <div class="panel-heading-row">
                             <div><div class="panel-title">@T("檔案清單", "File inventory")</div><div class="panel-heading-meta">@T("邏輯檔案識別、DLP 與生命週期。", "Logical file identity, DLP, and lifecycle.")</div></div>
                         </div>
-                        <div class="table-scroll-shell" tabindex="0" aria-label="@T("受管檔案清單", "Managed file list")">
+                        <div class="table-scroll-shell" tabindex="0" role="region" aria-label="@T("受管檔案清單", "Managed file list")">
                             <table class="data-table">
                                 <thead><tr><th>@T("檔案", "File")</th><th>@T("版本", "Version")</th><th>@T("分類", "Classification")</th><th>@T("生命週期", "Lifecycle")</th><th>@T("發現事項", "Findings")</th><th>@T("更新時間", "Updated")</th></tr></thead>
                                 <tbody>
@@ -190,7 +190,7 @@
                         }
                         else
                         {
-                            <div class="panel-title">@_selected.FileName</div>
+                            <h2 class="panel-title">@_selected.FileName</h2>
                             <dl class="definition-grid">
                                 <div><dt>@T("專案", "Project")</dt><dd>@_selected.ProjectId</dd></div>
                                 <div><dt>@T("狀態", "State")</dt><dd>@AssetStateLabel(_selected.State)</dd></div>
@@ -427,7 +427,7 @@
                                 <div class="rights-list">
                                     @foreach (var decision in _rights.Decisions)
                                     {
-                                        <article><span class="status-badge @(decision.Allowed ? "ok" : "bad")">@(decision.Allowed ? T("允許", "Allowed") : T("拒絕", "Denied"))</span><strong>@decision.Right</strong><small>@decision.Tier · @decision.Explanation</small></article>
+                                        <article><span class="status-badge @(decision.Allowed ? "ok" : "bad")">@(decision.Allowed ? T("允許", "Allowed") : T("拒絕", "Denied"))</span><strong>@decision.Right</strong><small>@decision.Tier · @DashboardFormatting.PermissionExplanation(decision.Allowed, decision.Tier, decision.Explanation)</small></article>
                                     }
                                 </div>
                             }
@@ -511,8 +511,6 @@
         new(T("受管檔案", "Managed Files"), "/files", T("FileAsset、DLP、quarantine 與 effective rights", "File assets, DLP, quarantine, and effective rights")),
         new(T("記憶資料", "Memories"), "/memories", T("知識內容與 revisions", "Knowledge content and revisions")),
         new(T("記憶圖譜", "Memory Graph"), "/graph", T("關係 projection", "Relationship projection")),
-        new(T("記憶整理", "Memory Retention"), "/retention", T("Retention 與 archive governance", "Retention and archive governance")),
-        new(T("營運健康", "Operations Health"), "/operations#logical-storage", T("Logical storage 與 transfer health", "Logical storage and transfer health"))
     ];
 
     private readonly CancellationTokenSource _cts = new();

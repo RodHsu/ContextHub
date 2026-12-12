@@ -629,6 +629,7 @@ public sealed class DashboardQueryService(
         var totalCount = await query.CountAsync(cancellationToken);
         var items = await query
             .OrderByDescending(x => x.UpdatedAt)
+            .ThenBy(x => x.Id)
             .Skip((normalized.Page - 1) * normalized.PageSize)
             .Take(normalized.PageSize)
             .Select(x => new MemoryListItemResult(

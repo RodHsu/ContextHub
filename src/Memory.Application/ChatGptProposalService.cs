@@ -198,9 +198,12 @@ public sealed class ChatGptProposalService(
 
         var query = ApplyActorScope(
             dbContext.ConversationInsights.AsNoTracking(), actor, projectIds, request.Status);
+        if (request.ProposalId is { } proposalId)
+            query = query.Where(row => row.Id == proposalId);
 
         var rows = await query
             .OrderByDescending(x => x.UpdatedAt)
+            .ThenBy(x => x.Id)
             .Skip(Math.Max(0, request.Offset))
             .Take(Math.Clamp(request.Limit, 1, 200))
             .ToListAsync(cancellationToken);
