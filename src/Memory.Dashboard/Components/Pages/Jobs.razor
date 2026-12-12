@@ -49,8 +49,8 @@
         {
             <dl class="definition-grid">
                 <div><dt>@T("階段", "Phase")</dt><dd><span class="status-badge @MaintenanceStatusClass(_maintenance.Phase)">@PhaseLabel(_maintenance.Phase)</span></dd></div>
-                <div><dt>@T("Run Id", "Run ID")</dt><dd>@(_maintenance.RunId?.ToString("D") ?? "-")</dd></div>
-                <div><dt>@T("Active Leases", "Active leases")</dt><dd>@DashboardFormatting.Integer(_maintenance.ActiveLeaseCount)</dd></div>
+                <div><dt>@T("執行識別碼", "Run ID")</dt><dd>@(_maintenance.RunId?.ToString("D") ?? "-")</dd></div>
+                <div><dt>@T("有效租約數", "Active leases")</dt><dd>@DashboardFormatting.Integer(_maintenance.ActiveLeaseCount)</dd></div>
                 <div><dt>@T("預估結束", "Estimated end")</dt><dd>@if (_maintenance.EstimatedEndsAtUtc.HasValue) { <ClientLocalTime Value="_maintenance.EstimatedEndsAtUtc.Value" /> } else { <span>-</span> }</dd></div>
             </dl>
         }

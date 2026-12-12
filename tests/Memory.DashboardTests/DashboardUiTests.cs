@@ -647,7 +647,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         var toolCatalog = McpPublishedToolCatalog.Describe();
         mcpToolsHtml.Should().Contain("Direct MCP");
         mcpToolsHtml.Should().Contain($"{toolCatalog.BackendToolCount}</strong> 支工具");
-        mcpToolsHtml.Should().Contain("ChatGPT App-facing");
+        mcpToolsHtml.Should().Contain("供 ChatGPT 應用程式使用");
         mcpToolsHtml.Should().Contain($"{toolCatalog.AppFacingToolCount}</strong> 支工具");
         mcpToolsHtml.Should().Contain("可能刪除");
         mcpToolsHtml.Should().Contain("3</strong> 支工具");

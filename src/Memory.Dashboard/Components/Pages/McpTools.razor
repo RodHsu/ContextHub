@@ -77,11 +77,11 @@
                 </div>
                 <div class="mcp-capability-grid">
                     <article class="mcp-capability-card"><div class="stack-item-title">Direct MCP</div><p><strong>@Catalog.BackendToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("可信 agent 的完整 `/mcp` 工具面。", "Full /mcp catalog for trusted agents.")</div></article>
-                    <article class="mcp-capability-card"><div class="stack-item-title">ChatGPT App-facing</div><p><strong>@Catalog.AppFacingToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("OAuth `/mcp-chat` 最終 restricted catalog。", "Restricted OAuth catalog for /mcp-chat.")</div></article>
+                    <article class="mcp-capability-card"><div class="stack-item-title">@T("供 ChatGPT 應用程式使用", "ChatGPT App-facing")</div><p><strong>@Catalog.AppFacingToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("OAuth `/mcp-chat` 最終 restricted catalog。", "Restricted OAuth catalog for /mcp-chat.")</div></article>
                     <article class="mcp-capability-card"><div class="stack-item-title">@T("查詢／讀取", "Read tools")</div><p><strong>@Catalog.QueryToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("取得、搜尋、列出、說明或預覽資料。", "Read, search, list, describe, and preview data.")</div></article>
                     <article class="mcp-capability-card"><div class="stack-item-title">@T("寫入／治理", "Write and governance tools")</div><p><strong>@Catalog.MutationToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("直接 寫入 或建立待核准 提案。", "Write directly or create proposals for approval.")</div></article>
                     <article class="mcp-capability-card"><div class="stack-item-title">@T("可能刪除", "Deletion-capable tools")</div><p><strong>@Catalog.DeleteCapableToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("受安全閘門、提案 或 已達期限的保留政策 約束。", "Subject to authorization, approvals, or retention checks.")</div></article>
-                    <article class="mcp-capability-card"><div class="stack-item-title">Proposal-gated</div><p><strong>@Catalog.ProposalGatedToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("ChatGPT 不直接套用 durable 寫入。", "ChatGPT submits proposals for changes to persistent data.")</div></article>
+                    <article class="mcp-capability-card"><div class="stack-item-title">@T("須經提案審核", "Proposal-gated")</div><p><strong>@Catalog.ProposalGatedToolCount</strong> @T("支工具", "tools")</p><div class="panel-heading-meta">@T("ChatGPT 不直接套用 durable 寫入。", "ChatGPT submits proposals for changes to persistent data.")</div></article>
                 </div>
             </section>
 
@@ -265,7 +265,7 @@
             T("提供讀取、寫入、AgentExecution dispatch、Skills runtime、維運 lease、reindex、artifact exchange、log promotion 與 提案 審核工具。", "Read or write data, coordinate execution, manage skills, and review proposals.")),
         new(
             "/mcp-chat",
-            T("ChatGPT / custom assistant", "ChatGPT and custom assistants"),
+            T("ChatGPT 與自訂助理", "ChatGPT and custom assistants"),
             T("受控 閘道", "Restricted gateway"),
             "neutral",
             T("透過 OAuth/OIDC 驗證 actor，依 Project 授權限制讀取範圍；長期記憶 寫入以 待審提案 為主，但討論串與專案階層可在授權範圍內直接協作。", "OAuth account and project permissions govern access. Persistent writes usually use proposals. Discussions and project hierarchy support direct collaboration.")),
