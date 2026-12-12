@@ -1196,17 +1196,17 @@ governance.MapPost("/analyze", async (
     var projectId = ProjectContext.Normalize(request.ProjectId);
     await governanceService.AnalyzeAsync(projectId, cancellationToken);
 
-    var findings = await governanceService.ListAsync(
+    var openFindingCount = await governanceService.CountAsync(
         new GovernanceFindingListRequest(projectId, Status: GovernanceFindingStatus.Open),
         cancellationToken);
-    var actions = await actionService.ListAsync(
+    var pendingActionCount = await actionService.CountAsync(
         new SuggestedActionListRequest(projectId),
         cancellationToken);
 
     return Results.Ok(new GovernanceAnalyzeResult(
         projectId,
-        findings.Count,
-        actions.Count,
+        openFindingCount,
+        pendingActionCount,
         DateTimeOffset.UtcNow));
 });
 

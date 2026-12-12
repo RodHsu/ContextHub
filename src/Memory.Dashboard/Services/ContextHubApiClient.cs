@@ -2437,24 +2437,24 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     }
 
     public Task<IReadOnlyList<GovernanceFindingResult>> GetGovernanceFindingsAsync(GovernanceFindingListRequest request, CancellationToken cancellationToken)
-        => GetRequiredAsync<IReadOnlyList<GovernanceFindingResult>>(BuildGovernanceUrl(request), cancellationToken);
+        => GetRequiredAsync<IReadOnlyList<GovernanceFindingResult>>(BuildGovernanceUrl(request), cancellationToken, FailureStatus.Direct);
 
     public async Task<GovernanceAnalyzeResult> AnalyzeGovernanceAsync(GovernanceAnalyzeRequest request, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsJsonAsync("/api/governance/analyze", request, cancellationToken);
-        return await ReadRequiredAsync<GovernanceAnalyzeResult>(response, cancellationToken);
+        return await ReadRequiredAsync<GovernanceAnalyzeResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public async Task<GovernanceFindingResult> AcceptGovernanceFindingAsync(Guid id, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsync($"/api/governance/findings/{id}/accept", null, cancellationToken);
-        return await ReadRequiredAsync<GovernanceFindingResult>(response, cancellationToken);
+        return await ReadRequiredAsync<GovernanceFindingResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public async Task<GovernanceFindingResult> DismissGovernanceFindingAsync(Guid id, CancellationToken cancellationToken)
     {
         using var response = await httpClient.PostAsync($"/api/governance/findings/{id}/dismiss", null, cancellationToken);
-        return await ReadRequiredAsync<GovernanceFindingResult>(response, cancellationToken);
+        return await ReadRequiredAsync<GovernanceFindingResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public Task<IReadOnlyList<EvaluationSuiteResult>> GetEvaluationSuitesAsync(string projectId, CancellationToken cancellationToken)

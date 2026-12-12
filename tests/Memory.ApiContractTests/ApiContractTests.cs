@@ -966,6 +966,68 @@ public sealed class ApiContractTests(ContainerTestEnvironment environment) : ICl
     }
 
     [DockerRequiredFact]
+    public async Task Governance_Analyze_Endpoint_Should_Count_All_Open_Findings_And_Pending_Recommendations()
+    {
+        const int sourceCount = 500;
+        var projectId = $"governance-counts-{Guid.NewGuid():N}";
+        using (var scope = environment.GetFactory().Services.CreateScope())
+        {
+            UseBootstrapActor(scope.ServiceProvider);
+            var dbContext = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var actor = scope.ServiceProvider.GetRequiredService<IRequestActorAccessor>().Current;
+            var now = DateTimeOffset.UtcNow;
+            dbContext.SourceConnections.AddRange(Enumerable.Range(1, sourceCount).Select(index => new SourceConnection
+            {
+                TenantId = actor.TenantId,
+                OwnerUserId = actor.UserId,
+                ProjectId = projectId,
+                Name = $"Stale source {index}",
+                SourceKind = SourceKind.LocalRepo,
+                Enabled = true,
+                ConfigJson = "{}",
+                CreatedAt = now,
+                UpdatedAt = now
+            }));
+            dbContext.GovernanceFindings.Add(new GovernanceFinding
+            {
+                TenantId = actor.TenantId,
+                OwnerUserId = actor.UserId,
+                ProjectId = $"{projectId}-other",
+                DedupKey = $"foreign:{projectId}",
+                Type = GovernanceFindingType.StaleSource,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+            dbContext.SuggestedActions.Add(new SuggestedAction
+            {
+                TenantId = actor.TenantId,
+                OwnerUserId = actor.UserId,
+                ProjectId = $"{projectId}-other",
+                DedupKey = $"foreign:{projectId}",
+                Type = SuggestedActionType.SyncSourceNow,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+            await dbContext.SaveChangesAsync(CancellationToken.None);
+        }
+
+        using var client = environment.GetFactory().CreateClient();
+        using var response = await client.PostAsJsonAsync("/api/governance/analyze", new GovernanceAnalyzeRequest(projectId));
+
+        response.StatusCode.Should().Be(System.Net.HttpStatusCode.OK);
+        var result = await response.Content.ReadFromJsonAsync<GovernanceAnalyzeResult>();
+        result.Should().NotBeNull();
+        result!.ProjectId.Should().Be(projectId);
+        result.OpenFindingCount.Should().Be(sourceCount);
+        result.PendingActionCount.Should().Be(sourceCount);
+
+        var findings = await client.GetFromJsonAsync<List<GovernanceFindingResult>>($"/api/governance/findings?projectId={projectId}&status=Open");
+        var actions = await client.GetFromJsonAsync<List<SuggestedActionResult>>($"/api/actions?projectId={projectId}&status=Pending");
+        findings.Should().HaveCount(100);
+        actions.Should().HaveCount(100);
+    }
+
+    [DockerRequiredFact]
     public async Task Performance_Measure_Endpoint_Should_Report_Current_Runtime_Characteristics()
     {
         using (var scope = environment.GetFactory().Services.CreateScope())

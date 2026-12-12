@@ -30,7 +30,11 @@
             <ConversationAdjudicationPanel />
             @if (!string.IsNullOrWhiteSpace(_loadError))
             {
-                <div class="inline-error" role="alert">@_loadError</div>
+                <div class="inline-error governance-catalog-error" role="alert">@_loadError @T("請重新整理後再處理項目。", "Refresh before deciding a finding.")</div>
+            }
+            @if (_analysisError is not null)
+            {
+                <div class="inline-error governance-analysis-error" role="alert">@_analysisError</div>
             }
 
             <div class="metric-grid">
@@ -70,7 +74,15 @@
                         <div class="panel-heading-row">
                             <div>
                                 <div class="panel-title">@T("治理清單", "Findings") (@DashboardFormatting.Integer(_findings.Count))</div>
-                                <div class="panel-heading-meta">@T("這裡只顯示真實治理項目，來源來自治理分析結果，不會自動塞示範資料。", "Findings appear here after a governance analysis.")</div>
+                                <div class="panel-heading-meta">@T("治理分析完成後，結果會顯示在這裡。", "Findings appear here after a governance analysis.")</div>
+                                <div class="governance-analysis-status" role="status">
+                                    @if (_analysis is { } analysis)
+                                    {
+                                        <span>@AnalysisMessage(analysis)</span>
+                                        <ClientLocalTime Value="analysis.AnalyzedAtUtc" />
+                                    }
+                                </div>
+                                <p class="governance-finding-receipt" role="status">@FindingReceipt</p>
                             </div>
                         </div>
                         @if (_findings.Count == 0)
@@ -90,7 +102,7 @@
                                 <div class="stack-list">
                                     @foreach (var finding in _findings)
                                     {
-                                        <article class="@FindingItemCss(finding.Id)" @onclick="@(() => SelectFinding(finding.Id))">
+                                        <article @key="finding.Id" class="@FindingItemCss(finding.Id)" @onclick="@(() => SelectFinding(finding.Id))">
                                             <div class="stack-item-split">
                                                 <div class="stack-item-content">
                                                     <button type="button" class="stack-item-title review-item-button"
@@ -115,7 +127,7 @@
                     <section class="panel detail-panel panel-scroll" aria-labelledby="governance-finding-detail-title">
                         <div class="panel-title" id="governance-finding-detail-title">@T("治理細節", "Finding details")</div>
                         <div class="panel-scroll-body detail-scroll-shell">
-                            @if (_selectedFinding is null)
+                            @if (_selectedFinding is not { } selectedFinding)
                             {
                                 <div class="empty-inline">
                                     <div class="empty-inline-title">@T("尚未選擇治理項目", "No finding selected")</div>
@@ -125,29 +137,35 @@
                             else
                             {
                                 <div class="badge-strip">
-                                    <span class="status-badge @StatusClass(_selectedFinding.Status)">@DashboardText.Label(_selectedFinding.Status)</span>
-                                    <span class="status-badge neutral">@DashboardText.Label(_selectedFinding.Type)</span>
+                                    <span class="status-badge @StatusClass(selectedFinding.Status)">@DashboardText.Label(selectedFinding.Status)</span>
+                                    <span class="status-badge neutral">@DashboardText.Label(selectedFinding.Type)</span>
                                 </div>
 
                                 <dl class="definition-grid">
-                                    <div><dt>@T("專案", "Project")</dt><dd>@_selectedFinding.ProjectId</dd></div>
-                                    <div><dt>@T("去重鍵", "Deduplication key")</dt><dd>@_selectedFinding.DedupKey</dd></div>
-                                    <div><dt>@T("來源連線", "Source connection")</dt><dd>@(_selectedFinding.SourceConnectionId?.ToString() ?? T("未提供", "Not available"))</dd></div>
-                                    <div><dt>@T("主要記憶", "Primary memory")</dt><dd>@(_selectedFinding.PrimaryMemoryId?.ToString() ?? T("未提供", "Not available"))</dd></div>
-                                    <div><dt>@T("次要記憶", "Secondary memory")</dt><dd>@(_selectedFinding.SecondaryMemoryId?.ToString() ?? T("未提供", "Not available"))</dd></div>
-                                    <div><dt>@T("建立時間", "Created")</dt><dd><ClientLocalTime Value="_selectedFinding.CreatedAt" /></dd></div>
-                                    <div><dt>@T("最近更新", "Last updated")</dt><dd><ClientLocalTime Value="_selectedFinding.UpdatedAt" /></dd></div>
+                                    <div><dt>@T("項目", "Finding")</dt><dd>@selectedFinding.Title</dd></div>
+                                    <div><dt>@T("專案", "Project")</dt><dd>@selectedFinding.ProjectId</dd></div>
+                                    <div><dt>@T("去重鍵", "Deduplication key")</dt><dd>@selectedFinding.DedupKey</dd></div>
+                                    <div><dt>@T("來源連線", "Source connection")</dt><dd>@(selectedFinding.SourceConnectionId?.ToString() ?? T("未提供", "Not available"))</dd></div>
+                                    <div><dt>@T("主要記憶", "Primary memory")</dt><dd>@(selectedFinding.PrimaryMemoryId?.ToString() ?? T("未提供", "Not available"))</dd></div>
+                                    <div><dt>@T("次要記憶", "Secondary memory")</dt><dd>@(selectedFinding.SecondaryMemoryId?.ToString() ?? T("未提供", "Not available"))</dd></div>
+                                    <div><dt>@T("建立時間", "Created")</dt><dd><ClientLocalTime Value="selectedFinding.CreatedAt" /></dd></div>
+                                    <div><dt>@T("最近更新", "Last updated")</dt><dd><ClientLocalTime Value="selectedFinding.UpdatedAt" /></dd></div>
                                 </dl>
 
                                 <div class="subpanel-title">@T("摘要", "Summary")</div>
-                                <div class="code-block">@_selectedFinding.Summary</div>
+                                <div class="code-block">@selectedFinding.Summary</div>
 
                                 <div class="subpanel-title">@T("詳細資料 JSON", "Details JSON")</div>
-                                <div class="code-block">@_selectedFinding.DetailsJson</div>
+                                <div class="code-block">@selectedFinding.DetailsJson</div>
+
+                                @if (_decisionErrors.TryGetValue(selectedFinding.Id, out var decisionError))
+                                {
+                                    <div class="inline-error governance-decision-error" role="alert">@decisionError</div>
+                                }
 
                                 <div class="inline-actions">
-                                    <button class="ghost-button" @onclick="@(() => DecideAsync(_selectedFinding.Id, accept: true))" disabled="@(_loading || !CanDecide(_selectedFinding.Status))">@T("接受", "Accept")</button>
-                                    <button class="ghost-button" @onclick="@(() => DecideAsync(_selectedFinding.Id, accept: false))" disabled="@(_loading || !CanDecide(_selectedFinding.Status))">@T("忽略", "Dismiss")</button>
+                                    <button class="ghost-button" @onclick="@(() => DecideAsync(selectedFinding.Id, accept: true))" disabled="@(!CanDecide(selectedFinding))">@T("接受", "Accept")</button>
+                                    <button class="ghost-button" @onclick="@(() => DecideAsync(selectedFinding.Id, accept: false))" disabled="@(!CanDecide(selectedFinding))">@T("忽略", "Dismiss")</button>
                                 </div>
                             }
                         </div>
@@ -155,10 +173,6 @@
                 </div>
             </div>
 
-            @if (!string.IsNullOrWhiteSpace(_message))
-            {
-                <DashboardToast Message="@_message" IsError="_messageIsError" Sequence="@_messageSequence" OnDismiss="@(() => _message = null)" />
-            }
         </div>
     </ChildContent>
 </PageViewport>
@@ -184,9 +198,15 @@
     private bool _loading;
     private DateTimeOffset? _lastUpdatedAt;
     private string? _loadError;
-    private string? _message;
-    private bool _messageIsError;
-    private long _messageSequence;
+    private GovernanceAnalyzeResult? _analysis;
+    private string? _analysisError;
+    private GovernanceFindingResult? _confirmedDecision;
+    private readonly Dictionary<Guid, string> _decisionErrors = [];
+
+    private string? FindingReceipt => _confirmedDecision is { } finding
+        ? T($"已確認「{finding.Title}」的狀態為{DashboardText.Label(finding.Status)}。",
+            $"Confirmed “{finding.Title}” as {DashboardText.Label(finding.Status)}.")
+        : null;
 
     private int OpenFindings => _findings.Count(item => item.Status == GovernanceFindingStatus.Open);
     private int ReindexFindings => _findings.Count(item => item.Type == GovernanceFindingType.ReindexRequired);
@@ -216,7 +236,7 @@
         }
     }
 
-    private async Task ReadFindingsAsync(int? requestedOffset = null, Guid? confirmedSelectionId = null)
+    private async Task ReadFindingsAsync(int? requestedOffset = null)
     {
         try
         {
@@ -224,16 +244,20 @@
             var items = await ApiClient.GetGovernanceFindingsAsync(
                 new GovernanceFindingListRequest(_projectId, Limit: PageSize + 1) { Offset = offset },
                 CancellationToken.None);
-            _findings = items.Take(PageSize).ToArray();
+            if (items.Any(item => !ProjectContext.Matches(item.ProjectId, _projectId)))
+                throw new InvalidOperationException(T("治理清單與所選專案不符。", "Findings do not match the selected project."));
+
+            _findings = items.Take(PageSize).Select(PreferConfirmedStatus).ToArray();
+            _selectedFinding = ResolveSelectedFinding(items, preserveOffPage: offset == _offset);
+            foreach (var item in items) _decisionErrors.Remove(item.Id);
             _offset = offset;
             _hasMore = items.Count > PageSize;
-            _selectedFinding = ResolveSelectedFinding(confirmedSelectionId);
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             _loadError = null;
         }
         catch (Exception ex)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _findings.Count > 0);
+            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _findings.Count > 0, includeExceptionMessage: false);
         }
     }
 
@@ -242,18 +266,23 @@
         if (_loading) return;
 
         _loading = true;
-        _message = null;
+        _analysisError = null;
         try
         {
             var result = await ApiClient.AnalyzeGovernanceAsync(new GovernanceAnalyzeRequest(_projectId), CancellationToken.None);
-            ShowMessage(T(
-                $"治理分析完成：目前 {DashboardFormatting.Integer(result.OpenFindingCount)} 筆待處理項目、{DashboardFormatting.Integer(result.PendingActionCount)} 筆待處理建議。",
-                $"Governance analysis finished with {DashboardFormatting.Integer(result.OpenFindingCount)} open findings and {DashboardFormatting.Integer(result.PendingActionCount)} pending recommendations."));
+            if (!ProjectContext.Matches(result.ProjectId, _projectId))
+            {
+                _analysisError = T("治理分析結果與所選專案不符。", "Analysis results do not match the selected project.");
+                return;
+            }
+
+            _analysis = result;
+            StateHasChanged();
             await ReadFindingsAsync();
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(T("執行治理分析", "Run governance analysis"), ex), isError: true);
+            _analysisError = DashboardUiErrorFormatter.BuildActionError(T("執行治理分析", "Run governance analysis"), ex, includeExceptionMessage: false);
         }
         finally
         {
@@ -261,16 +290,19 @@
         }
     }
 
+    private static string AnalysisMessage(GovernanceAnalyzeResult result) => T(
+        $"治理分析完成，共 {DashboardFormatting.Integer(result.OpenFindingCount)} 筆待處理項目和 {DashboardFormatting.Integer(result.PendingActionCount)} 筆待處理建議。",
+        $"Governance analysis finished with {DashboardFormatting.Integer(result.OpenFindingCount)} open findings and {DashboardFormatting.Integer(result.PendingActionCount)} pending recommendations.");
+
     private void SelectFinding(Guid id)
         => _selectedFinding = _findings.FirstOrDefault(item => item.Id == id);
 
     private async Task DecideAsync(Guid id, bool accept)
     {
-        if (_loading || _selectedFinding is not { } selected || selected.Id != id || !CanDecide(selected.Status))
+        if (_selectedFinding is not { } selected || selected.Id != id || !CanDecide(selected))
             return;
 
         _loading = true;
-        _message = null;
         var expectedStatus = accept ? GovernanceFindingStatus.Accepted : GovernanceFindingStatus.Dismissed;
         var operation = accept ? T("接受治理項目", "Accept finding") : T("忽略治理項目", "Dismiss finding");
         try
@@ -278,17 +310,22 @@
             var result = accept
                 ? await ApiClient.AcceptGovernanceFindingAsync(id, CancellationToken.None)
                 : await ApiClient.DismissGovernanceFindingAsync(id, CancellationToken.None);
-            if (result.Id != id || result.Status != expectedStatus)
-                throw new InvalidOperationException(T("目前無法確認治理項目狀態。請重新整理。", "The finding status is unconfirmed. Refresh to check it."));
+            if (result.Id != id || result.Status != expectedStatus || !ProjectContext.Matches(result.ProjectId, selected.ProjectId))
+            {
+                _decisionErrors[id] = UnconfirmedFindingText;
+                return;
+            }
 
             _findings = _findings.Select(item => item.Id == id ? result : item).ToArray();
             if (_selectedFinding?.Id == id) _selectedFinding = result;
-            ShowMessage(accept ? T("治理項目已接受。", "Finding accepted.") : T("治理項目已忽略。", "Finding dismissed."));
-            await ReadFindingsAsync(confirmedSelectionId: id);
+            _confirmedDecision = result;
+            StateHasChanged();
+            await ReadFindingsAsync();
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(operation, ex), isError: true);
+            var error = DashboardUiErrorFormatter.BuildActionError(operation, ex, includeExceptionMessage: false);
+            _decisionErrors[id] = $"{error} {UnconfirmedFindingText}";
         }
         finally
         {
@@ -296,17 +333,28 @@
         }
     }
 
-    private static bool CanDecide(GovernanceFindingStatus status) => status == GovernanceFindingStatus.Open;
+    private static string UnconfirmedFindingText => T(
+        "處理結果尚未確認。請先重新整理確認狀態。",
+        "The outcome is unconfirmed. Refresh to check the finding before deciding it again.");
 
-    private GovernanceFindingResult? ResolveSelectedFinding(Guid? confirmedSelectionId)
+    private bool CanDecide(GovernanceFindingResult finding)
+        => !_loading && _loadError is null && !_decisionErrors.ContainsKey(finding.Id) && finding.Status == GovernanceFindingStatus.Open;
+
+    private GovernanceFindingResult PreferConfirmedStatus(GovernanceFindingResult item)
+        => _confirmedDecision is { } confirmed && item.Id == confirmed.Id && item.UpdatedAt <= confirmed.UpdatedAt
+            ? confirmed
+            : item;
+
+    private GovernanceFindingResult? ResolveSelectedFinding(IReadOnlyList<GovernanceFindingResult> items, bool preserveOffPage)
     {
         if (_selectedFinding is not null)
         {
             var current = _findings.FirstOrDefault(item => item.Id == _selectedFinding.Id);
-            if (current is not null || _selectedFinding.Id == confirmedSelectionId)
-            {
-                return current ?? _selectedFinding;
-            }
+            if (current is not null) return current;
+            if (preserveOffPage && (_selectedFinding.Id == _confirmedDecision?.Id || _decisionErrors.ContainsKey(_selectedFinding.Id)))
+                return items.FirstOrDefault(item => item.Id == _selectedFinding.Id) is { } offPage
+                    ? PreferConfirmedStatus(offPage)
+                    : _selectedFinding;
         }
 
         return _findings.FirstOrDefault();
@@ -326,10 +374,4 @@
             _ => "neutral"
         };
 
-    private void ShowMessage(string message, bool isError = false)
-    {
-        _message = message;
-        _messageIsError = isError;
-        _messageSequence++;
-    }
 }

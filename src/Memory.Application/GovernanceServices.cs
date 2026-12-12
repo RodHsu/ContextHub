@@ -18,6 +18,20 @@ public sealed class GovernanceService(
 
     public async Task<IReadOnlyList<GovernanceFindingResult>> ListAsync(GovernanceFindingListRequest request, CancellationToken cancellationToken)
     {
+        var entities = await FindByScope(request)
+            .OrderByDescending(x => x.UpdatedAt)
+            .ThenBy(x => x.Id)
+            .Skip(Math.Max(0, request.Offset))
+            .Take(Math.Clamp(request.Limit, 1, 200))
+            .ToListAsync(cancellationToken);
+        return entities.Select(Map).ToArray();
+    }
+
+    public Task<int> CountAsync(GovernanceFindingListRequest request, CancellationToken cancellationToken)
+        => FindByScope(request).CountAsync(cancellationToken);
+
+    private IQueryable<GovernanceFinding> FindByScope(GovernanceFindingListRequest request)
+    {
         var projectId = ProjectContext.Normalize(request.ProjectId);
         var actor = actorAccessor.Current;
         ActorAuthorization.EnsureProjectAllowed(actor, projectId, write: false);
@@ -33,13 +47,7 @@ public sealed class GovernanceService(
             query = query.Where(x => x.Status == request.Status.Value);
         }
 
-        var entities = await query
-            .OrderByDescending(x => x.UpdatedAt)
-            .ThenBy(x => x.Id)
-            .Skip(Math.Max(0, request.Offset))
-            .Take(Math.Clamp(request.Limit, 1, 200))
-            .ToListAsync(cancellationToken);
-        return entities.Select(Map).ToArray();
+        return query;
     }
 
     public async Task<GovernanceFindingResult> AcceptAsync(Guid id, CancellationToken cancellationToken)

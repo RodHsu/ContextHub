@@ -1946,22 +1946,27 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     }
 
     public Task<IReadOnlyList<GovernanceFindingResult>> GetGovernanceFindingsAsync(GovernanceFindingListRequest request, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<GovernanceFindingResult>>(
-            IsDomainLoad("governance") ? ReadFindingLoad(request) : Profile == DashboardBrowserTestProfile.Empty
-                ? []
-                :
-                [
-                    new GovernanceFindingResult(Guid.NewGuid(), request.ProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Open, "需要重新索引：示範記憶", "目前向量資料未對齊。", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow)
-                ]);
+        => IsGovernanceAnalysisFixture() && Interlocked.Exchange(ref _governanceReceiptReadFailures, 0) == 1
+            ? Task.FromException<IReadOnlyList<GovernanceFindingResult>>(GovernanceFixtureUnavailable())
+            : Task.FromResult<IReadOnlyList<GovernanceFindingResult>>(
+                IsDomainLoad("governance") ? ReadFindingLoad(request) : Profile == DashboardBrowserTestProfile.Empty
+                    ? []
+                    :
+                    [
+                        new GovernanceFindingResult(Guid.NewGuid(), request.ProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Open, "需要重新索引：示範記憶", "目前向量資料未對齊。", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow)
+                    ]);
 
     public Task<GovernanceAnalyzeResult> AnalyzeGovernanceAsync(GovernanceAnalyzeRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(
-            Profile == DashboardBrowserTestProfile.Empty
+        => IsGovernanceAnalysisFixture()
+            ? AnalyzeGovernanceFixtureAsync(request)
+            : Task.FromResult(Profile == DashboardBrowserTestProfile.Empty
                 ? new GovernanceAnalyzeResult(request.ProjectId, 0, 0, DateTimeOffset.UtcNow)
                 : new GovernanceAnalyzeResult(request.ProjectId, 1, 1, DateTimeOffset.UtcNow));
 
     public Task<GovernanceFindingResult> AcceptGovernanceFindingAsync(Guid id, CancellationToken cancellationToken)
-        => Task.FromResult(new GovernanceFindingResult(id, ProjectContext.DefaultProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Accepted, "接受 finding", "accepted", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
+        => IsGovernanceAnalysisFixture()
+            ? AcceptGovernanceFixtureAsync(id)
+            : Task.FromResult(new GovernanceFindingResult(id, ProjectContext.DefaultProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Accepted, "接受 finding", "accepted", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
 
     public Task<GovernanceFindingResult> DismissGovernanceFindingAsync(Guid id, CancellationToken cancellationToken)
         => Task.FromResult(RecordDomainDismissal("governance", id, new GovernanceFindingResult(id, ProjectContext.DefaultProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Dismissed, "忽略 finding", "dismissed", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow)));

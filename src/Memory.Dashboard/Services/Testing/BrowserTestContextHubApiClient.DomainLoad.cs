@@ -84,16 +84,55 @@ internal sealed partial class BrowserTestContextHubApiClient
         return result;
     }
 
-    private IReadOnlyList<GovernanceFindingResult> ReadFindingLoad(GovernanceFindingListRequest request)
-        => DomainRows(index => new GovernanceFindingResult(
-            InventoryLoadId("78960000", index), request.ProjectId, null, null, null, GovernanceFindingType.ReindexRequired,
+    private int _governanceAnalysisAttempts;
+    private int _governanceReceiptReadFailures;
+    private readonly Dictionary<Guid, GovernanceFindingResult> _governanceDecisions = [];
+
+    private static GovernanceFindingResult FindingLoadItem(string projectId, int index)
+        => new(InventoryLoadId("78960000", index), projectId, null, null, null, GovernanceFindingType.ReindexRequired,
             index % 2 == 0 ? GovernanceFindingStatus.Open : GovernanceFindingStatus.Dismissed,
-            DomainLoadName("FINDING", index), InventoryLongValue, "{}", "test", DomainLoadDate, DomainLoadDate.AddMinutes(-index)))
+            DomainLoadName("FINDING", index), InventoryLongValue, "{}", "test", DomainLoadDate, DomainLoadDate.AddMinutes(-index));
+
+    private IReadOnlyList<GovernanceFindingResult> ReadFindingLoad(GovernanceFindingListRequest request)
+        => DomainRows(index => FindingLoadItem(request.ProjectId, index))
+            .Select(row => _governanceDecisions.GetValueOrDefault(row.Id, row))
             .Select(row => row.Id == _dismissedDomainLoadId ? row with { Status = GovernanceFindingStatus.Dismissed, UpdatedAt = DomainLoadDate } : row)
             .OrderByDescending(row => row.UpdatedAt)
             .Where(row => (request.Type is null || row.Type == request.Type) &&
                 (request.Status is null || row.Status == request.Status))
             .Skip(request.Offset).Take(request.Limit).ToArray();
+
+    private bool IsGovernanceAnalysisFixture() => IsDomainLoad("governance") && IsFixtureEnabled("governanceAnalysisFixture");
+
+    private Task<GovernanceAnalyzeResult> AnalyzeGovernanceFixtureAsync(GovernanceAnalyzeRequest request)
+    {
+        if (Interlocked.Increment(ref _governanceAnalysisAttempts) == 1)
+            return Task.FromException<GovernanceAnalyzeResult>(GovernanceFixtureUnavailable());
+
+        Interlocked.Exchange(ref _governanceReceiptReadFailures, 1);
+        return Task.FromResult(new GovernanceAnalyzeResult(request.ProjectId, 250, 7, DomainLoadDate));
+    }
+
+    private Task<GovernanceFindingResult> AcceptGovernanceFixtureAsync(Guid id)
+    {
+        var last = FindingLoadItem(ProjectContext.DefaultProjectId, 500);
+        var previous = FindingLoadItem(ProjectContext.DefaultProjectId, 498);
+        if (id == previous.Id)
+        {
+            _governanceDecisions[id] = previous with { Status = GovernanceFindingStatus.Accepted, UpdatedAt = previous.UpdatedAt.AddSeconds(1) };
+            return Task.FromException<GovernanceFindingResult>(GovernanceFixtureUnavailable());
+        }
+
+        if (id != last.Id)
+            return Task.FromException<GovernanceFindingResult>(new InvalidOperationException("Unexpected governance fixture identifier."));
+
+        var accepted = last with { Status = GovernanceFindingStatus.Accepted, UpdatedAt = DomainLoadDate.AddMinutes(1) };
+        _governanceDecisions[id] = accepted;
+        Interlocked.Exchange(ref _governanceReceiptReadFailures, 1);
+        return Task.FromResult(accepted);
+    }
+
+    private static HttpRequestException GovernanceFixtureUnavailable() => new(null, null, System.Net.HttpStatusCode.ServiceUnavailable);
 
     private int _inboxReceiptReadFailures;
     private int _inboxUnconfirmedAttempts;
