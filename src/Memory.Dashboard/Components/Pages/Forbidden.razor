@@ -4,6 +4,7 @@
 
 <PageViewport Title="@PageHeading"
               Language="@DashboardLanguage.Current"
+              BodyClass="page-viewport-body forbidden-page-body"
               Subtitle="@T("目前的帳號角色沒有存取此頁面的權限。", "Your account role does not have access to this page.")">
     <ChildContent>
         <section class="panel">
@@ -12,6 +13,7 @@
             <div class="settings-button-row">
                 <a class="primary-button" href="/memories">@T("前往記憶資料", "Open memories")</a>
                 <a class="ghost-button" href="/account/tokens">@T("管理我的 Token", "Manage my tokens")</a>
+                <DashboardLanguageSwitcher />
             </div>
         </section>
     </ChildContent>

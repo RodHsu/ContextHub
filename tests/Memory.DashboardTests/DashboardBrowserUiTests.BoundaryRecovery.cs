@@ -12,6 +12,77 @@ public sealed partial class DashboardBrowserUiTests
         select new object[] { viewport.Width, viewport.Height, english };
 
     [Theory]
+    [MemberData(nameof(LoginLocaleViewports))]
+    public async Task Not_found_and_denied_pages_can_switch_language_without_changing_access(int width, int height)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("boundary-locale", width, height));
+        var member = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(member, "/preferences", english: false, member: true);
+        const string missing = "/memories/phase2-absent?view=details";
+        var missingUrl = new Uri(_fixture.BaseUri, missing).ToString();
+        Assert.Equal(404, (await member.GotoAsync(missingUrl))?.Status);
+        try
+        {
+            await SwitchAsync(member, "English", "en", missing, 404);
+        }
+        catch
+        {
+            await CaptureAsync(member, "missing-switch-baseline");
+            throw;
+        }
+        await Expect(member.GetByRole(AriaRole.Heading, new() { Name = "Page not found", Exact = true })).ToBeVisibleAsync();
+        await CaptureAsync(member, "member-missing-en");
+        Assert.Equal(404, (await member.ReloadAsync())?.Status);
+        await Expect(member.Locator("html")).ToHaveAttributeAsync("lang", "en");
+
+        var denied = await member.GotoAsync(new Uri(_fixture.BaseUri, "/monitoring").ToString());
+        Assert.Equal(302, (await denied!.Request.RedirectedFrom!.ResponseAsync())?.Status);
+        await Expect(member.GetByRole(AriaRole.Heading, new() { Name = "Access denied", Exact = true })).ToBeVisibleAsync();
+        await SwitchAsync(member, "中文（繁體）", "zh-Hant", "/forbidden", 200);
+        await Expect(member.GetByRole(AriaRole.Heading, new() { Name = "無權限", Exact = true })).ToBeVisibleAsync();
+        (await member.Locator(".forbidden-page-body .panel").EvaluateAsync<bool>(
+            "panel => panel.getBoundingClientRect().bottom >= panel.querySelector('.settings-button-row').getBoundingClientRect().bottom"))
+            .Should().BeTrue();
+        await CaptureAsync(member, "member-denied-zh");
+
+        await context.ClearCookiesAsync(new() { Name = "contexthub.dashboard" });
+        var anonymous = await context.NewPageAsync();
+        const string disabled = "/account/invitations/redeem";
+        Assert.Equal(404, (await anonymous.GotoAsync(new Uri(_fixture.BaseUri, disabled).ToString()))?.Status);
+        await SwitchAsync(anonymous, "English", "en", disabled, 404);
+        var signIn = anonymous.GetByRole(AriaRole.Link, new() { Name = "Go to sign in", Exact = true });
+        await Expect(signIn).ToBeVisibleAsync();
+        await Expect(anonymous.GetByRole(AriaRole.Link, new() { Name = "Open memories", Exact = true })).ToHaveCountAsync(0);
+        await CaptureAsync(anonymous, "anonymous-missing-en");
+        await signIn.PressAsync("Enter");
+        await Expect(anonymous.Locator("html")).ToHaveAttributeAsync("lang", "en");
+        await Expect(anonymous.Locator(".login-scene")).ToBeVisibleAsync();
+
+        async Task SwitchAsync(IPage page, string name, string lang, string route, int status)
+        {
+            var button = page.Locator("main").GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
+            await Expect(button).ToBeVisibleAsync(new() { Timeout = 3_000 });
+            await Expect(button).ToHaveAttributeAsync("lang", lang);
+            await button.FocusAsync();
+            await Expect(button).ToBeFocusedAsync();
+            await Expect(button).ToBeInViewportAsync(new() { Ratio = 1 });
+            (await button.EvaluateAsync<bool>("button => { const box = button.getBoundingClientRect(); return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); }"))
+                .Should().BeTrue();
+            var response = await page.RunAndWaitForResponseAsync(() => button.PressAsync("Enter"),
+                response => response.Request.Method == "GET" && response.Url == new Uri(_fixture.BaseUri, route).ToString());
+            response.Status.Should().Be(status);
+            await Expect(page.Locator("html")).ToHaveAttributeAsync("lang", lang);
+            (await page.EvaluateAsync<int>("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")).Should().BeInRange(0, 1);
+        }
+
+        async Task CaptureAsync(IPage page, string scene)
+        {
+            Directory.CreateDirectory(_fixture.ArtifactDirectory);
+            await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, $"boundary-locale-{width}-{scene}.png") });
+        }
+    }
+
+    [Theory]
     [MemberData(nameof(BoundaryRecoveryViewports))]
     public async Task Dashboard_error_routes_preserve_status_and_return_users_to_an_accessible_page(int width, int height, bool english)
     {
@@ -29,7 +100,7 @@ public sealed partial class DashboardBrowserUiTests
         var missing = await member.GotoAsync(new Uri(_fixture.BaseUri, "/memories/phase2-absent").ToString());
         Assert.Equal(404, missing?.Status);
         await Expect(member.GetByRole(AriaRole.Heading, new() { Name = Label("找不到頁面", "Page not found"), Exact = true })).ToBeVisibleAsync();
-        await Expect(member.Locator("main").GetByRole(AriaRole.Button)).ToHaveCountAsync(0);
+        await Expect(member.Locator("main .dashboard-language-switcher").GetByRole(AriaRole.Button)).ToHaveCountAsync(1);
         await Expect(member.Locator(".dashboard-shell")).ToHaveCountAsync(0);
         await CaptureAsync(member, "member-missing");
         await FollowAsync(member.GetByRole(AriaRole.Link, new() { Name = Label("前往記憶資料", "Open memories"), Exact = true }), member, "/memories");

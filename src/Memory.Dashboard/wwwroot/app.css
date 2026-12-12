@@ -403,6 +403,7 @@ textarea {
 
 .agent-executions-page-body,
 .connectivity-page-body,
+.forbidden-page-body,
 .skills-page-body,
 .tenant-invitations-page-body {
     grid-auto-rows: max-content;

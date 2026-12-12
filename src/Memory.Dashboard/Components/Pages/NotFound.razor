@@ -1,6 +1,7 @@
 @page "/not-found"
 @layout LoginLayout
 @attribute [ExcludeFromInteractiveRouting]
+@using Microsoft.AspNetCore.Diagnostics
 
 <PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
@@ -11,7 +12,7 @@
     <ChildContent>
         <section class="panel boundary-panel">
             <div class="panel-title">@T("路由不存在", "Page unavailable")</div>
-            <div class="empty-inline">@T("請使用下方連結返回工作區。", "Use the link below to return to your workspace.")</div>
+            <div class="empty-inline">@T("請使用下方連結繼續。", "Use the links below to continue.")</div>
             <div class="settings-button-row">
                 <AuthorizeView>
                     <Authorized Context="auth">
@@ -25,6 +26,7 @@
                         <a class="primary-button" href="/login">@T("前往登入", "Go to sign in")</a>
                     </NotAuthorized>
                 </AuthorizeView>
+                <DashboardLanguageSwitcher ReturnUrl="@LanguageReturnUrl" />
             </div>
         </section>
     </ChildContent>
@@ -33,4 +35,26 @@
 @code {
     private static string PageHeading => T("找不到頁面", "Page not found");
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    private string? LanguageReturnUrl
+    {
+        get
+        {
+            if (HttpContext is not { } context || context.Features.Get<IStatusCodeReExecuteFeature>() is not { } original)
+            {
+                return null;
+            }
+
+            if (!HttpMethods.IsGet(context.Request.Method))
+            {
+                return context.Request.PathBase.Add(new PathString("/not-found")).ToUriComponent();
+            }
+
+            return new PathString(original.OriginalPathBase).Add(new PathString(original.OriginalPath)).ToUriComponent()
+                + original.OriginalQueryString;
+        }
+    }
 }
