@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Memory.Application;
@@ -159,6 +160,21 @@ internal sealed partial class BrowserTestContextHubApiClient
         index >= 499 ? DomainLoadDate : null,
         index == 500 ? "2001:0db8:0123:4567:89ab:cdef:1234:5678" : string.Empty,
         string.Empty, DomainLoadDate.AddMinutes(-index), DomainLoadDate.AddMinutes(-index))).ToArray();
+
+    private int _revokedTokenFilterReads;
+
+    private IReadOnlyList<ApiTokenResult> ReadRevokedTokenFilter(Guid tenantId, bool includeRevoked, bool deny)
+    {
+        var tokens = ReadTokenLoad(tenantId);
+        if (!includeRevoked)
+            return tokens.Skip(1).Where((_, index) => _revokedTokenFilterReads < 2 || index != 50).ToArray();
+
+        if (Interlocked.Increment(ref _revokedTokenFilterReads) == 1)
+            throw new HttpRequestException("Synthetic token filter failure.", null,
+                deny ? HttpStatusCode.Forbidden : HttpStatusCode.ServiceUnavailable);
+
+        return tokens.Select((token, index) => index is 0 or 51 ? token with { RevokedAt = DomainLoadDate } : token).ToArray();
+    }
 
     private Guid? _dismissedDomainLoadId;
 

@@ -2300,6 +2300,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<ApiTokenResult>> GetApiTokensAsync(Guid tenantId, bool includeRevoked, CancellationToken cancellationToken)
     {
+        var denyRevokedFilter = IsFixtureEnabled("revokedTokenFilter", "forbidden");
+        if (denyRevokedFilter || IsFixtureEnabled("revokedTokenFilter"))
+            return Task.FromResult(ReadRevokedTokenFilter(tenantId, includeRevoked, denyRevokedFilter));
+
         if (IsFixtureEnabled("securityTokenReadbackFailure") && _createdSecurityToken is { } created && created.TenantId == tenantId)
         {
             if (Interlocked.Increment(ref _securityTokenReadbackFailures) == 1)

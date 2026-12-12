@@ -2580,7 +2580,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         => GetRequiredAsync<IReadOnlyList<ApiTokenResult>>(QueryHelpers.AddQueryString($"/api/security/tenants/{tenantId}/tokens", new Dictionary<string, string?>
         {
             ["includeRevoked"] = includeRevoked.ToString()
-        }), cancellationToken);
+        }), cancellationToken, FailureStatus.Direct);
 
     public async Task<ApiTokenCreatedResult> CreateApiTokenAsync(ApiTokenCreateRequest request, CancellationToken cancellationToken)
     {
@@ -2636,7 +2636,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         => GetRequiredAsync<IReadOnlyList<ApiTokenResult>>(QueryHelpers.AddQueryString("/api/me/tokens", new Dictionary<string, string?>
         {
             ["includeRevoked"] = includeRevoked.ToString()
-        }), cancellationToken);
+        }), cancellationToken, FailureStatus.Direct);
 
     public async Task<ApiTokenCreatedResult> CreateMyApiTokenAsync(ApiTokenCreateRequest request, CancellationToken cancellationToken)
     {

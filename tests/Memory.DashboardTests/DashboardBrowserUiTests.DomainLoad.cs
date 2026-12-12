@@ -295,6 +295,112 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(error).ToHaveCountAsync(0);
     }
 
+    public static IEnumerable<object[]> RevokedTokenFilterCases =>
+        from member in new[] { true, false }
+        from viewport in DomainLoadViewportCases
+        from english in new[] { false, true }
+        select new object[] { member, viewport.Width, viewport.Height, english };
+
+    [Theory]
+    [MemberData(nameof(RevokedTokenFilterCases))]
+    public async Task Domain_500_revoked_token_filter_updates_and_recovers(bool member, int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("revoked-token-filter", width, height));
+        var page = await context.NewPageAsync();
+        var route = member ? "account/tokens" : "security";
+        var artifactRoute = member ? "account-tokens" : "security";
+        await OpenInventoryLoadAsync(page, $"/{route}?revokedTokenFilter=true", english, member);
+        var rows = member
+            ? page.Locator(".security-token-table tbody tr")
+            : page.GetByRole(AriaRole.Region, new() { Name = english ? "Token management" : "Token 管理" }).Locator("tbody tr");
+        var next = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Token pagination" : "權杖分頁", Exact = true })
+            .GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
+        var filter = page.GetByRole(AriaRole.Checkbox, new() { Name = english ? "Include revoked tokens" : "顯示已撤銷", Exact = true });
+        var error = page.Locator(".toast-error");
+        var editor = page.GetByRole(AriaRole.Button, new()
+        {
+            Name = member ? (english ? "Save access token" : "儲存存取權杖") : (english ? "Save token" : "儲存 Token"),
+            Exact = true
+        });
+
+        await Expect(rows.First).ToContainTextAsync("LOAD-TOKEN-002");
+        await next.PressAsync("Enter");
+        await Expect(rows.First).ToContainTextAsync("LOAD-TOKEN-052");
+        await rows.First.GetByRole(AriaRole.Button, new() { Name = english ? "Edit" : "編輯", Exact = true }).PressAsync("Enter");
+        await Expect(editor).ToBeVisibleAsync();
+        await filter.PressAsync("Space");
+        await RecordInventoryLoadAsync(page, artifactRoute, width, english, 50, "after-first-filter-activation");
+        await Expect(error).ToContainTextAsync("503");
+        await Expect(filter).Not.ToBeCheckedAsync();
+        await Expect(filter).ToBeFocusedAsync();
+        await Expect(rows.First).ToContainTextAsync("LOAD-TOKEN-052");
+        await Expect(editor).ToBeVisibleAsync();
+        await RecordInventoryLoadAsync(page, artifactRoute, width, english, 50, "filter-retry-ready");
+
+        await page.Keyboard.PressAsync("Space");
+        await Expect(rows.First).ToContainTextAsync("LOAD-TOKEN-001");
+        await Expect(filter).ToBeCheckedAsync();
+        await Expect(error).ToHaveCountAsync(0);
+        await Expect(editor).ToHaveCountAsync(0);
+        await Expect(rows.First.GetByRole(AriaRole.Button, new() { Name = english ? "Edit" : "編輯", Exact = true })).ToBeDisabledAsync();
+        await RecordInventoryLoadAsync(page, artifactRoute, width, english, 50, "revoked-row-readback");
+        await ReadInventoryPagesAsync(rows, next, "LOAD-TOKEN", 50);
+        await Expect(rows.Last).ToContainTextAsync("LOAD-TOKEN-500");
+
+        await filter.ClickAsync();
+        await Expect(filter).Not.ToBeCheckedAsync();
+        await Expect(rows.First).ToContainTextAsync("LOAD-TOKEN-002");
+        await RecordInventoryLoadAsync(page, artifactRoute, width, english, 50, "active-filter-restored");
+    }
+
+    [Theory]
+    [InlineData(true, 320, 700, false)]
+    [InlineData(true, 390, 844, true)]
+    [InlineData(false, 320, 700, false)]
+    [InlineData(false, 390, 844, true)]
+    public async Task Domain_500_revoked_token_filter_denial_clears_the_previous_snapshot(bool member, int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("revoked-token-filter-denial", width, height));
+        var page = await context.NewPageAsync();
+        var route = member ? "account/tokens" : "security";
+        var artifactRoute = member ? "account-tokens" : "security";
+        await OpenInventoryLoadAsync(page, $"/{route}?revokedTokenFilter=forbidden", english, member);
+        var rows = member
+            ? page.Locator(".security-token-table tbody tr")
+            : page.GetByRole(AriaRole.Region, new() { Name = english ? "Token management" : "Token 管理" }).Locator("tbody tr");
+        var filter = page.GetByRole(AriaRole.Checkbox, new() { Name = english ? "Include revoked tokens" : "顯示已撤銷", Exact = true });
+        var create = page.GetByRole(AriaRole.Button, new()
+        {
+            Name = member ? (english ? "Create access token" : "建立存取權杖") : (english ? "Create my token" : "建立我的 Token"),
+            Exact = true
+        });
+        var receipt = page.Locator(".security-token-secret-panel");
+        await create.PressAsync("Enter");
+        await Expect(receipt).ToBeVisibleAsync();
+        await Expect(rows.First).ToContainTextAsync("LOAD-TOKEN-002");
+
+        await filter.PressAsync("Space");
+        await Expect(page.Locator(".toast-error")).ToContainTextAsync("403");
+        await Expect(rows).ToHaveCountAsync(0);
+        await Expect(receipt).ToHaveCountAsync(0);
+        if (member)
+            await Expect(create).ToBeDisabledAsync();
+        else
+        {
+            await Expect(create).ToHaveCountAsync(0);
+            await Expect(page.GetByRole(AriaRole.Button, new() { Name = english ? "Create token" : "建立 Token", Exact = true })).ToBeDisabledAsync();
+        }
+        await Expect(filter).ToBeDisabledAsync();
+        await Expect(filter).Not.ToBeCheckedAsync();
+        await RecordInventoryLoadAsync(page, artifactRoute, width, english, 0, "filter-denied-cleared");
+
+        await page.GetByRole(AriaRole.Button, new() { Name = english ? "Reload" : "重新讀取", Exact = true }).PressAsync("Enter");
+        await Expect(rows.First).ToContainTextAsync("LOAD-TOKEN-002");
+        await Expect(receipt).ToHaveCountAsync(0);
+        await Expect(create).ToBeEnabledAsync();
+        await RecordInventoryLoadAsync(page, artifactRoute, width, english, 50, "filter-authorized-reload");
+    }
+
     public static IEnumerable<object[]> DomainReadRecoveryCases =>
         from fixture in new[] { "tokens", "skills" }
         from viewport in DomainLoadViewportCases

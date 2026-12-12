@@ -1,4 +1,5 @@
 @page "/security"
+@using System.Net
 @using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.Extensions.Configuration
 @using Microsoft.JSInterop
@@ -356,8 +357,9 @@
                 </div>
                 <div class="settings-button-row">
                     <button type="button" class="primary-button" @onclick="CreateTokenAsync" disabled="@TenantActionsDisabled">@T("建立 Token", "Create token")</button>
-                    <label class="toggle-field settings-inline-toggle-field">
-                        <input type="checkbox" @bind="_includeRevokedTokens" />
+                    <label class="toggle-field settings-inline-toggle-field" for="security-include-revoked-tokens">
+                        <input type="checkbox" id="security-include-revoked-tokens" aria-disabled="@(TenantActionsDisabled ? "true" : "false")"
+                               @bind:get="_includeRevokedTokens" @bind:set="ApplyTokenFilterAsync" />
                         <span>@T("顯示已撤銷", "Include revoked tokens")</span>
                     </label>
                 </div>
@@ -599,6 +601,11 @@
         if (_selectedTenantId == tenantId) return;
 
         _selectedTenantId = tenantId;
+        ClearTenantSnapshot();
+    }
+
+    private void ClearTenantSnapshot()
+    {
         _tenantLoaded = false;
         _lastUpdatedAt = null;
         ClearMessage();
@@ -645,19 +652,17 @@
 
         var users = await ApiClient.GetTenantUsersAsync(tenantId, includeArchived: false, CancellationToken.None);
         var grants = await ApiClient.GetTenantProjectGrantsAsync(tenantId, CancellationToken.None);
-        var tokens = await ApiClient.GetApiTokensAsync(tenantId, _includeRevokedTokens, CancellationToken.None);
+        var tokens = await ReadTenantTokensAsync(tenantId, _includeRevokedTokens);
         var audit = await ApiClient.GetSecurityAuditEventsAsync(tenantId, 100, CancellationToken.None);
         var projects = await LoadProjectOptionsAsync(grants);
 
         _users = users;
         _grants = grants;
-        _tokens = tokens;
+        SetTenantTokens(tokens);
         _auditEvents = audit;
         _projectOptions = projects;
         _tenantLoaded = true;
-        _myTokenOffset = Math.Min(_myTokenOffset, Math.Max(0, (MyTokens.Count - 1) / SecurityPageSize * SecurityPageSize));
         _userOffset = Math.Min(_userOffset, Math.Max(0, (users.Count - 1) / SecurityPageSize * SecurityPageSize));
-        _tokenOffset = Math.Min(_tokenOffset, Math.Max(0, (tokens.Count - 1) / SecurityPageSize * SecurityPageSize));
         if (!Guid.TryParse(_tokenOwnerUserId, out var tokenOwnerId) || !_users.Any(user => user.Id == tokenOwnerId))
         {
             _tokenOwnerUserId = (CurrentTenantUser ?? _users.FirstOrDefault())?.Id.ToString();
@@ -668,6 +673,44 @@
     {
         _tokenOffset = offset;
         _openTokenActionsId = null;
+    }
+
+    private Task ApplyTokenFilterAsync(bool includeRevoked)
+    {
+        if (TenantActionsDisabled || _selectedTenantId is not Guid tenantId || includeRevoked == _includeRevokedTokens)
+            return Task.CompletedTask;
+
+        return RunLoadingAsync(async () =>
+        {
+            var tokens = await ReadTenantTokensAsync(tenantId, includeRevoked);
+            _includeRevokedTokens = includeRevoked;
+            _myTokenOffset = 0;
+            SelectTokenPage(0);
+            SetTenantTokens(tokens);
+        });
+    }
+
+    private async Task<IReadOnlyList<ApiTokenResult>> ReadTenantTokensAsync(Guid tenantId, bool includeRevoked)
+    {
+        try
+        {
+            return await ApiClient.GetApiTokensAsync(tenantId, includeRevoked, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or
+            HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
+        {
+            ClearTenantSnapshot();
+            throw;
+        }
+    }
+
+    private void SetTenantTokens(IReadOnlyList<ApiTokenResult> tokens)
+    {
+        _tokens = tokens;
+        _myTokenOffset = Math.Min(_myTokenOffset, Math.Max(0, (MyTokens.Count - 1) / SecurityPageSize * SecurityPageSize));
+        _tokenOffset = Math.Min(_tokenOffset, Math.Max(0, (tokens.Count - 1) / SecurityPageSize * SecurityPageSize));
+        if (_editTokenId is Guid id && !IsActiveToken(id))
+            CancelTokenEdit();
     }
 
     private async Task CreateTenantAsync()
@@ -792,8 +835,8 @@
         });
     }
 
-    private async Task RevokeTokenAsync(Guid tokenId)
-        => await RunCommandAsync(async () =>
+    private Task RevokeTokenAsync(Guid tokenId)
+        => !IsActiveToken(tokenId) ? Task.CompletedTask : RunCommandAsync(async () =>
         {
             var token = await ApiClient.RevokeApiTokenAsync(tokenId, CancellationToken.None);
             _openTokenActionsId = null;
@@ -805,8 +848,8 @@
             SetMessage(T($"已撤銷 Token {token.Name}。", $"Revoked token {token.Name}."));
         });
 
-    private async Task RegenerateTokenAsync(Guid tokenId)
-        => await RunCommandAsync(async () =>
+    private Task RegenerateTokenAsync(Guid tokenId)
+        => !IsActiveToken(tokenId) ? Task.CompletedTask : RunCommandAsync(async () =>
         {
             var result = await ApiClient.RegenerateApiTokenAsync(tokenId, CancellationToken.None);
             _openTokenActionsId = null;
@@ -841,6 +884,8 @@
 
     private void EditToken(ApiTokenResult token)
     {
+        if (TenantActionsDisabled || !IsActiveToken(token.Id)) return;
+
         _openTokenActionsId = null;
         _editTokenId = token.Id;
         _editTokenName = token.Name;
@@ -852,7 +897,7 @@
 
     private async Task SaveTokenAsync()
     {
-        if (_editTokenId is not Guid tokenId)
+        if (_editTokenId is not Guid tokenId || !IsActiveToken(tokenId))
         {
             return;
         }
@@ -885,6 +930,8 @@
 
     private void ToggleTokenActions(Guid tokenId)
         => _openTokenActionsId = _openTokenActionsId == tokenId ? null : tokenId;
+
+    private bool IsActiveToken(Guid id) => _tokens.Any(token => token.Id == id && !token.RevokedAt.HasValue);
 
     private Task RunCommandAsync(Func<Task> action, bool requiresTenant = true)
         => RunLoadingAsync(async () =>

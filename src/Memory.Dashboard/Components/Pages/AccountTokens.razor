@@ -1,4 +1,5 @@
 @page "/account/tokens"
+@using System.Net
 @using Memory.Application
 @using Microsoft.JSInterop
 @inject IContextHubApiClient ApiClient
@@ -56,9 +57,10 @@
                 </label>
             </div>
             <div class="settings-button-row">
-                <button type="button" class="primary-button" @onclick="CreateAsync" disabled="@_loading">@T("建立存取權杖", "Create access token")</button>
-                <label class="toggle-field settings-inline-toggle-field">
-                    <input type="checkbox" @bind="_includeRevoked" />
+                <button type="button" class="primary-button" @onclick="CreateAsync" disabled="@TokenActionsDisabled">@T("建立存取權杖", "Create access token")</button>
+                <label class="toggle-field settings-inline-toggle-field" for="account-include-revoked-tokens">
+                    <input type="checkbox" id="account-include-revoked-tokens" aria-disabled="@(TokenActionsDisabled ? "true" : "false")"
+                           @bind:get="_includeRevoked" @bind:set="ApplyTokenFilterAsync" />
                     <span>@T("顯示已撤銷", "Include revoked tokens")</span>
                 </label>
             </div>
@@ -166,6 +168,8 @@
     private IReadOnlyList<string> _projectOptions = [ProjectContext.DefaultProjectId];
     private bool _includeRevoked;
     private bool _loading;
+    private bool _tokenAccessDenied;
+    private bool TokenActionsDisabled => _loading || _tokenAccessDenied;
     private string _name = string.Empty;
     private string _notes = string.Empty;
     private string _scopes = CodexScopes;
@@ -198,7 +202,10 @@
         }, reloading: true);
 
     private async Task CreateAsync()
-        => await RunAsync(async () =>
+    {
+        if (TokenActionsDisabled) return;
+
+        await RunAsync(async () =>
         {
             var result = await ApiClient.CreateMyApiTokenAsync(
                 new ApiTokenCreateRequest(
@@ -218,12 +225,44 @@
             _tokenOffset = 0;
             await RefreshAfterTokenChangeAsync();
         }, clearToken: true);
-
-    private async Task LoadTokensAsync()
-    {
-        _tokens = await ApiClient.GetMyApiTokensAsync(_includeRevoked, CancellationToken.None);
-        _tokenOffset = Math.Min(_tokenOffset, Math.Max(0, (_tokens.Count - 1) / TokenPageSize * TokenPageSize));
     }
+
+    private Task LoadTokensAsync() => LoadTokensAsync(_includeRevoked);
+
+    private async Task LoadTokensAsync(bool includeRevoked)
+    {
+        try
+        {
+            _tokens = await ApiClient.GetMyApiTokensAsync(includeRevoked, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or
+            HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
+        {
+            _tokenAccessDenied = true;
+            _tokens = [];
+            SelectTokenPage(0);
+            CancelEdit();
+            _createdPlainToken = null;
+            _message = null;
+            _lastUpdatedAt = null;
+            throw;
+        }
+
+        _tokenAccessDenied = false;
+        if (_includeRevoked != includeRevoked)
+        {
+            _includeRevoked = includeRevoked;
+            SelectTokenPage(0);
+        }
+        _tokenOffset = Math.Min(_tokenOffset, Math.Max(0, (_tokens.Count - 1) / TokenPageSize * TokenPageSize));
+        if (_editTokenId is Guid id && !IsActiveToken(id))
+            CancelEdit();
+    }
+
+    private Task ApplyTokenFilterAsync(bool includeRevoked)
+        => TokenActionsDisabled || includeRevoked == _includeRevoked
+            ? Task.CompletedTask
+            : RunAsync(() => LoadTokensAsync(includeRevoked), reloading: true);
 
     private void SelectTokenPage(int offset)
     {
@@ -233,7 +272,7 @@
 
     private async Task SaveEditAsync()
     {
-        if (_editTokenId is not Guid tokenId)
+        if (_editTokenId is not Guid tokenId || !IsActiveToken(tokenId))
         {
             return;
         }
@@ -256,8 +295,8 @@
         }, clearToken: true);
     }
 
-    private async Task RevokeAsync(Guid tokenId)
-        => await RunAsync(async () =>
+    private Task RevokeAsync(Guid tokenId)
+        => !IsActiveToken(tokenId) ? Task.CompletedTask : RunAsync(async () =>
         {
             var token = await ApiClient.RevokeMyApiTokenAsync(tokenId, CancellationToken.None);
             _openTokenActionsId = null;
@@ -271,8 +310,8 @@
             await RefreshAfterTokenChangeAsync();
         }, clearToken: true);
 
-    private async Task RegenerateAsync(Guid tokenId)
-        => await RunAsync(async () =>
+    private Task RegenerateAsync(Guid tokenId)
+        => !IsActiveToken(tokenId) ? Task.CompletedTask : RunAsync(async () =>
         {
             var result = await ApiClient.RegenerateMyApiTokenAsync(tokenId, CancellationToken.None);
             _openTokenActionsId = null;
@@ -325,6 +364,8 @@
 
     private void EditToken(ApiTokenResult token)
     {
+        if (TokenActionsDisabled || !IsActiveToken(token.Id)) return;
+
         _openTokenActionsId = null;
         _editTokenId = token.Id;
         _editName = token.Name;
@@ -349,6 +390,8 @@
 
     private async Task RunAsync(Func<Task> action, bool clearToken = false, bool reloading = false)
     {
+        if (_loading || (!reloading && _tokenAccessDenied)) return;
+
         _loading = true;
         _error = null;
         if (clearToken)
@@ -377,6 +420,8 @@
             _loading = false;
         }
     }
+
+    private bool IsActiveToken(Guid id) => _tokens.Any(token => token.Id == id && !token.RevokedAt.HasValue);
 
     private static IReadOnlyList<string> SplitCsv(string? value)
         => string.IsNullOrWhiteSpace(value)
