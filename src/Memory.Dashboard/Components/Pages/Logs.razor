@@ -20,7 +20,7 @@
                            PollingIntervalSeconds="@PollingIntervalSeconds" />
         </div>
         <div class="page-actions-primary scoped-action-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("查詢", "Search")</button>
+            <button class="primary-button" type="submit" form="logs-query" disabled="@_loading">@T("查詢", "Search")</button>
         </div>
     </Actions>
     <ChildContent>
@@ -30,12 +30,13 @@
         <div class="inline-error logs-load-error" role="alert">@_loadError</div>
     }
 
-    <section class="panel filter-panel">
+    <form id="logs-query" class="panel filter-panel" aria-label="@T("日誌查詢條件", "Log search filters")"
+          @onsubmit="LoadAsync" @onsubmit:preventDefault>
         <div class="filter-grid logs-filter-grid">
-            <input @bind="_query" aria-label="@T("關鍵字", "Keyword")" placeholder="@T("關鍵字", "Keyword")" />
+            <input @bind="_query" @bind:event="oninput" aria-label="@T("關鍵字", "Keyword")" placeholder="@T("關鍵字", "Keyword")" />
             <details class="filter-multiselect">
                 <summary>
-                    <span class="filter-multiselect-label">@T("服務名稱 (Service)", "Service")</span>
+                    <span class="filter-multiselect-label">@T("服務名稱", "Service")</span>
                     <span class="filter-multiselect-value">@FormatMultiSelectSummary(_selectedServiceNames, T("全部服務", "All services"), DashboardText.Service)</span>
                 </summary>
                 <div class="filter-multiselect-menu">
@@ -59,7 +60,7 @@
             </details>
             <details class="filter-multiselect">
                 <summary>
-                    <span class="filter-multiselect-label">@T("層級 (Level)", "Level")</span>
+                    <span class="filter-multiselect-label">@T("層級", "Level")</span>
                     <span class="filter-multiselect-value">@FormatMultiSelectSummary(_selectedLevels, T("全部層級", "All levels"), DashboardText.LogLevel)</span>
                 </summary>
                 <div class="filter-multiselect-menu">
@@ -74,15 +75,15 @@
                     }
                 </div>
             </details>
-            <input @bind="_traceId" aria-label="@T("追蹤 Id (Trace Id)", "Trace ID")" placeholder="@T("追蹤 Id (Trace Id)", "Trace ID")" />
-            <input @bind="_requestId" aria-label="@T("請求 Id (Request Id)", "Request ID")" placeholder="@T("請求 Id (Request Id)", "Request ID")" />
+            <input @bind="_traceId" @bind:event="oninput" aria-label="@T("追蹤 ID", "Trace ID")" placeholder="@T("追蹤 ID", "Trace ID")" />
+            <input @bind="_requestId" @bind:event="oninput" aria-label="@T("請求 ID", "Request ID")" placeholder="@T("請求 ID", "Request ID")" />
             <div class="logs-time-fields">
                 @TimeFilter(_from, T("開始時間", "Start time"), T("開始時間出現次序", "Start time occurrence"))
                 @TimeFilter(_to, T("結束時間", "End time"), T("結束時間出現次序", "End time occurrence"))
                 <small class="logs-time-zone-note">@T("時間範圍使用瀏覽器時區。同一時間出現兩次時，可選擇其中一次。", "Time filters use your browser’s time zone. If a time occurs twice, choose which occurrence to search.")</small>
             </div>
         </div>
-    </section>
+    </form>
 
     <div class="split-layout">
         <section class="panel panel-scroll">
@@ -91,15 +92,21 @@
         {
             <div class="logs-applied-query" role="status">@T("已套用關鍵字", "Applied keyword") · <code>@keyword</code></div>
         }
-        <div class="table-scroll-shell table-scroll-shell-tall logs-table-shell" role="region" aria-labelledby="logs-results-title" tabindex="0">
+        <div class="logs-search-status" role="status">
+            @if (ShowNoMatches)
+            {
+                <div class="empty-inline logs-empty-result">@T("沒有符合目前篩選條件的日誌。", "No logs match the current filters.")</div>
+            }
+        </div>
+        <div class="table-scroll-shell table-scroll-shell-tall logs-table-shell" role="region" aria-labelledby="logs-results-title" tabindex="0" hidden="@ShowNoMatches">
             <table class="data-table data-table-clickable logs-table">
                 <thead>
                     <tr>
                         <th scope="col" class="logs-time-col">@T("時間", "Time")</th>
-                        <th scope="col" class="logs-service-col">@T("服務 (Service)", "Service")</th>
-                        <th scope="col" class="logs-level-col">@T("層級 (Level)", "Level")</th>
-                        <th scope="col" class="logs-message-col">@T("訊息 (Message)", "Message")</th>
-                        <th scope="col" class="logs-trace-col">@T("追蹤 (Trace)", "Trace")</th>
+                        <th scope="col" class="logs-service-col">@T("服務", "Service")</th>
+                        <th scope="col" class="logs-level-col">@T("層級", "Level")</th>
+                        <th scope="col" class="logs-message-col">@T("訊息", "Message")</th>
+                        <th scope="col" class="logs-trace-col">@T("追蹤", "Trace")</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -146,15 +153,15 @@
             {
                 <div class="detail-actions">
                     <button class="ghost-button" @onclick="CopySelectedAsJsonAsync">@T("複製 JSON", "Copy JSON")</button>
-                    <span class="detail-actions-copy">@T("包含 service、trace、message、exception 與 payload，適合直接貼給 agent 分析。", "The JSON includes the service, trace, message, exception, and payload.")</span>
+                    <span class="detail-actions-copy">@T("JSON 包含服務、追蹤資訊、訊息、例外和承載資料。", "The JSON includes the service, trace, message, exception, and payload.")</span>
                 </div>
 
                 <dl class="definition-grid">
-                    <div><dt>@T("服務 (Service)", "Service")</dt><dd>@DashboardText.Service(_selected.ServiceName)</dd></div>
-                    <div><dt>@T("層級 (Level)", "Level")</dt><dd>@DashboardText.LogLevel(_selected.Level)</dd></div>
+                    <div><dt>@T("服務", "Service")</dt><dd>@DashboardText.Service(_selected.ServiceName)</dd></div>
+                    <div><dt>@T("層級", "Level")</dt><dd>@DashboardText.LogLevel(_selected.Level)</dd></div>
                     <div><dt>@T("追蹤 ID", "Trace ID")</dt><dd>@_selected.TraceId</dd></div>
                     <div><dt>@T("請求 ID", "Request ID")</dt><dd>@_selected.RequestId</dd></div>
-                    <div><dt>@T("分類 (Category)", "Category")</dt><dd>@_selected.Category</dd></div>
+                    <div><dt>@T("分類", "Category")</dt><dd>@_selected.Category</dd></div>
                     <div><dt>@T("時間", "Time")</dt><dd><ClientLocalTime Value="_selected.CreatedAt" /></dd></div>
                 </dl>
 
@@ -162,11 +169,11 @@
 
                 @if (!string.IsNullOrWhiteSpace(_selected.Exception))
                 {
-                    <div class="subpanel-title">@T("例外 (Exception)", "Exception")</div>
+                    <div class="subpanel-title">@T("例外", "Exception")</div>
                     <div class="code-block">@_selected.Exception</div>
                 }
 
-                <div class="subpanel-title">@T("內容 (Payload)", "Payload")</div>
+                <div class="subpanel-title">@T("承載資料", "Payload")</div>
                 <div class="code-block">@_selected.PayloadJson</div>
             }
         </div>
@@ -211,6 +218,8 @@
     private string? _loadError;
     private string? _detailError;
     private bool _manualSearchFailed;
+    private bool _noSearchMatches;
+    private bool ShowNoMatches => !_loading && _noSearchMatches && _loadError is null && _detailError is null && _requestedEntry is null;
     private readonly HashSet<long> _unavailableLogIds = [];
     private InstanceSettingsSnapshot? _settingsSnapshot;
     private int PollingIntervalSeconds => _settingsSnapshot?.Behavior.LogsPollingSeconds ?? DashboardOptionsAccessor.Value.Polling.LogsSeconds;
@@ -285,11 +294,15 @@
             if (!OwnsList() || !await CanPublishAsync(account, version) || !OwnsList()) return;
             var queryChanged = request != _appliedQuery;
             _logs = logs.Where(log => !_unavailableLogIds.Contains(log.Id)).ToArray();
+            _noSearchMatches = logs.Count == 0;
             _appliedQuery = request;
             RememberFilterOptions(_logs);
             _lastUpdatedAt = DateTimeOffset.UtcNow;
             if (manual) _manualSearchFailed = false;
             if (!_manualSearchFailed) _loadError = null;
+
+            if (manual && queryChanged && _requestedEntry is null)
+                _detailError = null;
 
             if (_requestedEntry is { } requested)
             {
@@ -523,6 +536,7 @@
         _account = null;
         _appliedQuery = null;
         _logs = [];
+        _noSearchMatches = false;
         _unavailableLogIds.Clear();
         _knownServiceNames.Clear();
         _knownLevels.Clear();

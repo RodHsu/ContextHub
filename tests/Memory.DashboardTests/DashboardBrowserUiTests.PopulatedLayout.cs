@@ -32,8 +32,8 @@ public sealed partial class DashboardBrowserUiTests
         await LoginAndOpenAsync(page, "/logs?uiProfile=dense");
 
         await page.GetByLabel("關鍵字", new() { Exact = true }).FillAsync("cross-service incident review");
-        await page.GetByLabel("追蹤 Id (Trace Id)", new() { Exact = true }).FillAsync("synthetic-trace-long-identifier");
-        await page.GetByLabel("請求 Id (Request Id)", new() { Exact = true }).FillAsync("synthetic-request-long-identifier");
+        await page.GetByLabel("追蹤 ID", new() { Exact = true }).FillAsync("synthetic-trace-long-identifier");
+        await page.GetByLabel("請求 ID", new() { Exact = true }).FillAsync("synthetic-request-long-identifier");
         await page.GetByLabel("開始時間", new() { Exact = true }).FillAsync("2026-12-01T08:00");
         await page.GetByLabel("結束時間", new() { Exact = true }).FillAsync("2026-12-09T18:00");
         var level = page.Locator(".logs-filter-grid details").Nth(1);

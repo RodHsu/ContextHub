@@ -717,7 +717,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         logsHtml.Should().Contain("filter-multiselect");
         logsHtml.Should().Contain("全部服務");
         logsHtml.Should().Contain("全部層級");
-        logsHtml.Should().Contain("追蹤 Id");
+        logsHtml.Should().Contain("追蹤 ID");
         logsHtml.Should().Contain("日誌細節");
 
         using var performanceResponse = await client.GetAsync("/performance");

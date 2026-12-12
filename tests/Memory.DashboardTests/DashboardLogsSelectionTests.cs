@@ -50,7 +50,7 @@ public sealed class DashboardLogsSelectionTests
         {
             if (refreshExisting)
             {
-                outstanding = ClickAsync("查詢");
+                outstanding = SubmitSearchAsync(renderer);
             }
             else
             {
@@ -138,6 +138,8 @@ public sealed class DashboardLogsSelectionTests
             account.Should().Be(original);
             if (request.RequestUri?.AbsolutePath == "/api/logs/search")
             {
+                if (request.RequestUri.Query.Contains("no-match", StringComparison.Ordinal))
+                    return Task.FromResult(Json(Array.Empty<LogEntryResult>()));
                 if (!searched)
                 {
                     searched = true;
@@ -163,7 +165,7 @@ public sealed class DashboardLogsSelectionTests
         await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
         await renderer.MountAsync<Logs>();
 
-        var list = ClickAsync("查詢");
+        var list = SubmitSearchAsync(renderer);
         try
         {
             await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -172,7 +174,16 @@ public sealed class DashboardLogsSelectionTests
             pending.SetResult(Json(new[] { privateEntry }));
             await list.WaitAsync(TimeSpan.FromSeconds(10));
             renderer.Elements().Should().NotContain(item => item.Text.Contains(privateEntry.Message));
+            renderer.Elements().Should().NotContain(item => Equals(item.Attribute("class"), "empty-inline logs-empty-result"));
             renderer.Elements().Should().Contain(item => item.Tag == "button" && item.Text.Trim() == "查詢" && !item.Disabled);
+            if (outcome == "missing")
+            {
+                var keyword = renderer.Elements().Single(item => Equals(item.Attribute("aria-label"), "關鍵字"));
+                await renderer.DispatchAsync(keyword, "oninput", new ChangeEventArgs { Value = "no-match" });
+                await SubmitSearchAsync(renderer);
+                renderer.Elements().Should().Contain(item => Equals(item.Attribute("class"), "empty-inline logs-empty-result"));
+                renderer.Elements().Should().NotContain(item => Equals(item.Attribute("class"), "inline-error logs-detail-error"));
+            }
         }
         finally
         {
@@ -256,6 +267,10 @@ public sealed class DashboardLogsSelectionTests
 
     private static HttpResponseMessage Json<T>(T value)
         => new(HttpStatusCode.OK) { Content = JsonContent.Create(value) };
+
+    private static Task SubmitSearchAsync(WorkItemEditorTestRenderer renderer) => renderer.DispatchAsync(
+        renderer.Elements().Single(element => element.Tag == "form" && Equals(element.Attribute("id"), "logs-query")),
+        "onsubmit", EventArgs.Empty);
 
     private sealed class LogsNavigation : NavigationManager
     {

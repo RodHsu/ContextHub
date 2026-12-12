@@ -46,6 +46,7 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(retry).ToBeEnabledAsync();
         await CaptureAsync("detail-failure");
         await Expect(entries).ToHaveCountAsync(0, new() { Timeout = 15_000 });
+        await Expect(page.Locator(".logs-empty-result")).ToHaveCountAsync(0);
         await Expect(detailError).ToContainTextAsync("503");
         await Expect(retry).ToBeEnabledAsync();
         await retry.PressAsync("Enter");
@@ -85,16 +86,14 @@ public sealed partial class DashboardBrowserUiTests
         await keyword.FillAsync("");
         await from.FillAsync($"{expectedDay}T05:40");
         await to.FillAsync($"{expectedDay}T05:40");
-        await to.PressAsync("Tab");
-        await search.PressAsync("Enter");
+        await to.PressAsync("Enter");
         await Expect(entries).ToHaveCountAsync(1);
         await Expect(entries.First).ToContainTextAsync("LOAD-LOG-500");
         await entries.First.PressAsync("Enter");
         await Expect(detail.Locator("time")).ToHaveTextAsync($"{expectedDay.Replace('-', '/')} 05:40:00");
         await CaptureAsync("browser-time-filter");
         await to.FillAsync($"{expectedDay}T05:39");
-        await to.PressAsync("Tab");
-        await search.PressAsync("Enter");
+        await to.PressAsync("Enter");
         await Expect(page.Locator(".logs-load-error")).ToContainTextAsync(english ? "end time at or after" : "結束時間不得早於");
         await Expect(entries.First).ToContainTextAsync("LOAD-LOG-500");
 

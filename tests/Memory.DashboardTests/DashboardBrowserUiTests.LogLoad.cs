@@ -43,8 +43,16 @@ public sealed partial class DashboardBrowserUiTests
             var input = page.GetByLabel(keywordLabel, new() { Exact = true });
             var search = page.GetByRole(AriaRole.Button, new() { Name = searchLabel, Exact = true });
             await input.FillAsync("LOAD-LOG-500");
-            await input.PressAsync("Tab");
-            await search.ClickAsync();
+            await input.PressAsync("Enter");
+            try
+            {
+                await Expect(results).ToHaveCountAsync(1, new() { Timeout = 3_000 });
+            }
+            catch
+            {
+                await SaveLogLoadScreenshotAsync(page, $"log-load-{width}-{language}-enter-baseline");
+                throw;
+            }
             await Expect(results).ToHaveCountAsync(1);
             await Expect(results.First).ToContainTextAsync("LOAD-LOG-500");
             await results.First.ClickAsync();
@@ -57,13 +65,19 @@ public sealed partial class DashboardBrowserUiTests
             // The search API returns only the latest 50. Search and detail readback cover
             // the oldest backing record without changing the cap or claiming pagination.
             await input.FillAsync("DO-NOT-MATCH-SYNTHETIC-LOGS");
-            await input.PressAsync("Tab");
-            await search.ClickAsync();
+            await input.PressAsync("Enter");
             await Expect(results).ToHaveCountAsync(0);
+            var empty = page.Locator(".logs-search-status[role=status] .logs-empty-result");
+            await Expect(empty).ToHaveTextAsync(language == "en" ? "No logs match the current filters." : "沒有符合目前篩選條件的日誌。");
+            await Expect(page.Locator(".logs-table-shell")).ToBeHiddenAsync();
+            await Expect(detail.GetByRole(AriaRole.Button, new() { Name = copyLabel, Exact = true })).ToHaveCountAsync(0);
+            await AssertLogLoadPageFitsAsync(page, width);
+            await SaveLogLoadScreenshotAsync(page, $"log-load-{width}-{language}-empty");
             await input.FillAsync(string.Empty);
             await input.PressAsync("Tab");
             await search.ClickAsync();
             await Expect(results).ToHaveCountAsync(50);
+            await Expect(empty).ToHaveCountAsync(0);
         }
     }
 
