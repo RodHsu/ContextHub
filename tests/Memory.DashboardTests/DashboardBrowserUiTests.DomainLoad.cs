@@ -644,7 +644,11 @@ public sealed partial class DashboardBrowserUiTests
     [MemberData(nameof(DomainLoadViewports))]
     public async Task Domain_500_security_users_and_personal_token_actions_are_reachable(int width, int height, bool english)
     {
-        await using var context = await _fixture.CreateContextAsync(new("security-domain-load", width, height));
+        var zoneId = english ? "Pacific/Honolulu" : "Pacific/Kiritimati";
+        var instant = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+        var browserDate = TimeZoneInfo.ConvertTime(instant, TimeZoneInfo.FindSystemTimeZoneById(zoneId))
+            .ToString("yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture);
+        await using var context = await _fixture.CreateContextAsync(new("security-domain-load", width, height), zoneId);
         var page = await context.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/security?domainLoad=security", english);
         var users = page.GetByRole(AriaRole.Region, new() { Name = english ? "Account management" : "帳戶管理" });
@@ -672,11 +676,13 @@ public sealed partial class DashboardBrowserUiTests
         var nextManagedTokenPage = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Token pagination" : "權杖分頁", Exact = true })
             .GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
         await ReadInventoryPagesAsync(managedTokenRows, nextManagedTokenPage, "LOAD-TOKEN", 50);
+        await CheckLastTokenUsesAsync(managedTokenRows);
 
         var summaryRows = page.GetByRole(AriaRole.Region, new() { Name = english ? "My tokens" : "我的 Token" }).Locator("tbody tr");
         var nextSummaryPage = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "My token pagination" : "我的權杖分頁" })
             .GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
         await ReadInventoryPagesAsync(summaryRows, nextSummaryPage, "LOAD-TOKEN", 50);
+        await CheckLastTokenUsesAsync(summaryRows);
 
         await page.GetByRole(AriaRole.Button, new() { Name = "unavailable-security-tenant", Exact = true }).PressAsync("Enter");
         await Expect(page.GetByText(english ? "Tenant data is unavailable. Reload to try again." : "無法載入租戶資料。請重新讀取。",
@@ -695,16 +701,43 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(summaryRows.First).ToContainTextAsync("LOAD-TOKEN-001");
         await RecordInventoryLoadAsync(page, "security", width, english, 50, "tenant-failure-then-reset");
 
-        await using var memberContext = await _fixture.CreateContextAsync(new("token-domain-load", width, height));
+        await using var memberContext = await _fixture.CreateContextAsync(new("token-domain-load", width, height), zoneId);
         page = await memberContext.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/account/tokens?domainLoad=tokens", english, member: true);
         var nextTokenPage = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Token pagination" : "權杖分頁", Exact = true })
             .GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
-        await ReadInventoryPagesAsync(page.Locator(".security-token-table tbody tr"), nextTokenPage, "LOAD-TOKEN", 50);
+        var personalRows = page.Locator(".security-token-table tbody tr");
+        await ReadInventoryPagesAsync(personalRows, nextTokenPage, "LOAD-TOKEN", 50);
+        await CheckLastTokenUsesAsync(personalRows);
         var more = page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("LOAD-TOKEN-500") });
         await more.PressAsync("Enter");
         await Expect(more).ToHaveAttributeAsync("aria-expanded", "true");
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = english ? "Regenerate access token" : "重新產生存取權杖", Exact = true })).ToBeVisibleAsync();
         await RecordInventoryLoadAsync(page, "account-tokens", width, english, 50, "open-last-action-menu");
+
+        async Task CheckLastTokenUsesAsync(ILocator rows)
+        {
+            var lastUse = rows.Last.Locator("td").Nth(4);
+            var date = lastUse.Locator("time");
+            await Expect(date).ToHaveAttributeAsync("datetime", instant.ToString("O", CultureInfo.InvariantCulture));
+            await Expect(date).ToHaveTextAsync(browserDate);
+            await Expect(lastUse.GetByText("2001:0db8:0123:4567:89ab:cdef:1234:5678", new() { Exact = true })).ToBeVisibleAsync();
+            await Expect(rows.Last.Locator("td").Nth(1)).ToHaveTextAsync("test-500...FA00");
+            await Expect(rows.Last.Locator("td").Nth(2)).ToHaveTextAsync("memory:read");
+            await Expect(rows.Nth(48).Locator("td").Nth(4)).ToHaveTextAsync(browserDate);
+            await Expect(rows.Nth(47).Locator("td").Nth(4)).ToHaveTextAsync(english ? "Never used" : "尚未使用");
+            var contentFits = await lastUse.EvaluateAsync<bool>("""
+                element => {
+                    const range = document.createRange();
+                    range.selectNodeContents(element);
+                    const text = range.getBoundingClientRect();
+                    const cell = element.getBoundingClientRect();
+                    const style = getComputedStyle(element);
+                    return style.whiteSpace === 'normal' && style.overflowWrap === 'anywhere' &&
+                        text.left >= cell.left - 1 && text.right <= cell.right + 1 && text.bottom <= cell.bottom + 1;
+                }
+                """);
+            Assert.True(contentFits, "the complete date and long IP address should fit within the last-use cell");
+        }
     }
 }

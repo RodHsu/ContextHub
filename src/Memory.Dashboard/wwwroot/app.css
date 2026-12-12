@@ -710,6 +710,11 @@ textarea {
     width: 23%;
 }
 
+.data-table .token-last-use-cell {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
 .security-token-table .security-token-actions-cell {
     overflow: visible;
     text-overflow: clip;

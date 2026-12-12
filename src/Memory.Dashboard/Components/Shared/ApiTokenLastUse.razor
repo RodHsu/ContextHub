@@ -1,0 +1,17 @@
+@if (UsedAt is { } instant)
+{
+    <ClientLocalTime Value="instant" />
+    @if (!string.IsNullOrWhiteSpace(IpAddress))
+    {
+        <div><bdi>@IpAddress</bdi></div>
+    }
+}
+else
+{
+    @DashboardLanguage.Text("尚未使用", "Never used")
+}
+
+@code {
+    [Parameter] public DateTimeOffset? UsedAt { get; set; }
+    [Parameter] public string? IpAddress { get; set; }
+}

@@ -71,8 +71,10 @@ internal sealed partial class BrowserTestContextHubApiClient
 
     private static IReadOnlyList<ApiTokenResult> ReadTokenLoad(Guid tenantId) => DomainRows(index => new ApiTokenResult(
         InventoryLoadId("78950000", index), tenantId, DemoUser(tenantId).Id, DomainLoadName("TOKEN", index),
-        InventoryLongValue, $"test-{index:000}", "FA00", ["memory:read"], [InventoryLoadProject], null, null, null,
-        string.Empty, string.Empty, DomainLoadDate.AddMinutes(-index), DomainLoadDate.AddMinutes(-index))).ToArray();
+        InventoryLongValue, $"test-{index:000}", "FA00", ["memory:read"], [InventoryLoadProject], null, null,
+        index >= 499 ? DomainLoadDate : null,
+        index == 500 ? "2001:0db8:0123:4567:89ab:cdef:1234:5678" : string.Empty,
+        string.Empty, DomainLoadDate.AddMinutes(-index), DomainLoadDate.AddMinutes(-index))).ToArray();
 
     private Guid? _dismissedDomainLoadId;
 

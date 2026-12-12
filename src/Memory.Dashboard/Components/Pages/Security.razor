@@ -121,7 +121,7 @@
                                     <td>@token.TokenPrefix...@token.TokenLastFour</td>
                                     <td>@string.Join(", ", token.Scopes)</td>
                                     <td>@ProjectAccessText(token.AllowedProjectIds)</td>
-                                    <td>@LastUsedText(token)</td>
+                                    <td class="token-last-use-cell"><ApiTokenLastUse UsedAt="token.LastUsedAt" IpAddress="@token.LastUsedIp" /></td>
                                     <td>@token.Notes</td>
                                 </tr>
                             }
@@ -383,7 +383,7 @@
                                     <td>@token.TokenPrefix...@token.TokenLastFour</td>
                                     <td>@string.Join(", ", token.Scopes)</td>
                                     <td>@ProjectAccessText(token.AllowedProjectIds)</td>
-                                    <td>@LastUsedText(token)</td>
+                                    <td class="token-last-use-cell"><ApiTokenLastUse UsedAt="token.LastUsedAt" IpAddress="@token.LastUsedIp" /></td>
                                     <td>@token.Notes</td>
                                     <td class="security-token-actions-cell">
                                         <button type="button" class="ghost-button" @onclick="@(() => EditToken(token))" @onclick:stopPropagation="true" disabled="@(TenantActionsDisabled || token.RevokedAt.HasValue)">@T("編輯", "Edit")</button>
@@ -976,11 +976,6 @@
 
     private static string YesNo(bool value)
         => value ? T("是", "Yes") : T("否", "No");
-
-    private static string LastUsedText(ApiTokenResult token)
-        => token.LastUsedAt.HasValue
-            ? $"{token.LastUsedAt.Value.ToLocalTime():yyyy/MM/dd HH:mm} / {token.LastUsedIp}"
-            : T("尚未使用", "Never used");
 
     private static IReadOnlyList<string> SplitCsv(string? value)
         => string.IsNullOrWhiteSpace(value)
