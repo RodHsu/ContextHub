@@ -10,7 +10,7 @@
 <PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
 <PageViewport Title="@PageHeading"
-              Subtitle="@T("管理租戶、帳戶、Project 授權、API Token 與稽核事件。", "Manage tenants, accounts, project grants, API tokens, and audit events.")"
+              Subtitle="@T("管理租戶、帳戶、專案授權、API 權杖與稽核事件。", "Manage tenants, accounts, project grants, API tokens, and audit events.")"
               Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body page-grid-body">
     <Actions>
@@ -21,7 +21,7 @@
                                WarningText="@_error" />
             </div>
             <div class="scoped-action-primary">
-                <button type="button" class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">@T("重新讀取", "Reload")</button>
+                <button @ref="_reloadButton" type="button" class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">@T("重新讀取", "Reload")</button>
             </div>
         </div>
     </Actions>
@@ -32,34 +32,27 @@
                       CurrentHref="/security"
                       Links="GovernanceLinks" />
 
-    @if (!string.IsNullOrWhiteSpace(_message))
-    {
-        <DashboardToast Message="@_message" Sequence="@_messageSequence" OnDismiss="ClearMessage" />
-    }
-
-    @if (!string.IsNullOrWhiteSpace(_error))
-    {
-        <DashboardToast Message="@_error" IsError="true" Sequence="@_errorSequence" OnDismiss="ClearError" />
-    }
+    <DashboardToastStack Message="@_message" Error="@_error" OnDismiss="ClearNotifications"
+                         ReturnFocus="_reloadButton" ReturnFocusDisabled="_loading" />
 
     @if (!string.IsNullOrWhiteSpace(_createdPlainToken))
     {
         <section class="panel security-token-secret-panel">
-            <div class="panel-title">@T("完整 Token", "Full token")</div>
+            <div class="panel-title">@T("完整權杖", "Full token")</div>
             <div class="table-subtitle">@T("只會顯示這一次；離開後無法取回，只能重新產生。", "Copy the token now. After leaving this page, regenerate the token to get a new value.")</div>
             <textarea readonly rows="2">@_createdPlainToken</textarea>
             <div class="settings-button-row">
-                <button type="button" class="ghost-button" @onclick="CopyCreatedTokenAsync" disabled="@_loading">@T("複製 Token", "Copy token")</button>
+                <button type="button" class="ghost-button" @onclick="CopyCreatedTokenAsync" disabled="@_loading">@T("複製權杖", "Copy token")</button>
             </div>
         </section>
     }
 
     <div class="settings-layout page-scroll-host security-layout">
         <section class="panel security-my-token-panel">
-            <div class="panel-title">@T("我的 Token", "My tokens")</div>
+            <div class="panel-title">@T("我的權杖", "My tokens")</div>
             @if (_selectedTenant is null)
             {
-                <div class="empty-inline">@T("先選取租戶後即可管理自己的 Token。", "Select a tenant to manage your tokens.")</div>
+                <div class="empty-inline">@T("先選取租戶後即可管理自己的權杖。", "Select a tenant to manage your tokens.")</div>
             }
             else if (!_tenantLoaded)
             {
@@ -84,7 +77,7 @@
                 var myTokens = MyTokens;
                 <div class="settings-form-grid settings-query-grid">
                     <label>
-                        <span>@T("Token 名稱", "Token name")</span>
+                        <span>@T("權杖名稱", "Token name")</span>
                         <input @bind="_myTokenName" placeholder="@($"{_currentUsername} MCP")" />
                     </label>
                     <TokenScopeSelect @bind-Value="_myTokenScopes" />
@@ -99,10 +92,10 @@
                     </label>
                 </div>
                 <div class="settings-button-row">
-                    <button type="button" class="primary-button" @onclick="CreateMyTokenAsync" disabled="@TenantActionsDisabled">@T("建立我的 Token", "Create my token")</button>
+                    <button type="button" class="primary-button" @onclick="CreateMyTokenAsync" disabled="@TenantActionsDisabled">@T("建立我的權杖", "Create my token")</button>
                 </div>
 
-                <div class="table-scroll-shell security-my-token-table-shell" role="region" aria-label="@T("我的 Token", "My tokens")" tabindex="0">
+                <div class="table-scroll-shell security-my-token-table-shell" role="region" aria-label="@T("我的權杖", "My tokens")" tabindex="0">
                     <table class="data-table security-token-table">
                         <thead>
                             <tr>
@@ -266,10 +259,10 @@
         </section>
 
         <section class="panel">
-            <div class="panel-title">@T("Project 授權", "Project grants")</div>
+            <div class="panel-title">@T("專案授權", "Project grants")</div>
             @if (_selectedTenant is null)
             {
-                <div class="empty-inline">@T("先選取租戶後即可管理 project grants。", "Select a tenant to manage project grants.")</div>
+                <div class="empty-inline">@T("先選取租戶後即可管理專案授權。", "Select a tenant to manage project grants.")</div>
             }
             else
             {
@@ -295,7 +288,7 @@
                     <button type="button" class="primary-button" @onclick="SaveGrantAsync" disabled="@TenantActionsDisabled">@T("儲存授權", "Save grant")</button>
                 </div>
 
-                <div class="table-scroll-shell" role="region" aria-label="@T("Project 授權", "Project grants")" tabindex="0">
+                <div class="table-scroll-shell" role="region" aria-label="@T("專案授權", "Project grants")" tabindex="0">
                     <table class="data-table">
                         <thead>
                             <tr>
@@ -322,10 +315,10 @@
         </section>
 
         <section class="panel">
-            <div class="panel-title">@T("Token 管理", "Token management")</div>
+            <div class="panel-title">@T("權杖管理", "Token management")</div>
             @if (_selectedTenant is null)
             {
-                <div class="empty-inline">@T("先選取租戶後即可建立與管理 Token。", "Select a tenant to create and manage tokens.")</div>
+                <div class="empty-inline">@T("先選取租戶後即可建立與管理權杖。", "Select a tenant to create and manage tokens.")</div>
             }
             else
             {
@@ -341,7 +334,7 @@
                         </select>
                     </label>
                     <label>
-                        <span>@T("Token 名稱", "Token name")</span>
+                        <span>@T("權杖名稱", "Token name")</span>
                         <input @bind="_tokenName" />
                     </label>
                     <TokenScopeSelect @bind-Value="_tokenScopes" />
@@ -356,7 +349,7 @@
                     </label>
                 </div>
                 <div class="settings-button-row">
-                    <button type="button" class="primary-button" @onclick="CreateTokenAsync" disabled="@TenantActionsDisabled">@T("建立 Token", "Create token")</button>
+                    <button type="button" class="primary-button" @onclick="CreateTokenAsync" disabled="@TenantActionsDisabled">@T("建立權杖", "Create token")</button>
                     <label class="toggle-field settings-inline-toggle-field" for="security-include-revoked-tokens">
                         <input type="checkbox" id="security-include-revoked-tokens" aria-disabled="@(TenantActionsDisabled ? "true" : "false")"
                                @bind:get="_includeRevokedTokens" @bind:set="ApplyTokenFilterAsync" />
@@ -364,7 +357,7 @@
                     </label>
                 </div>
 
-                <div class="table-scroll-shell" role="region" aria-label="@T("Token 管理", "Token management")" tabindex="0">
+                <div class="table-scroll-shell" role="region" aria-label="@T("權杖管理", "Token management")" tabindex="0">
                     <table class="data-table">
                         <thead>
                             <tr>
@@ -392,8 +385,8 @@
                                         <button type="button"
                                                 class="ghost-button security-token-more-button"
                                                 aria-expanded="@(_openTokenActionsId == token.Id ? "true" : "false")"
-                                                aria-label="@T($"更多 Token 操作，包含重新產生 Token：{token.Name}", $"More token actions, including regenerate: {token.Name}")"
-                                                title="@T("更多 Token 操作", "More token actions")"
+                                                aria-label="@T($"更多權杖操作，包含重新產生：{token.Name}", $"More token actions, including regenerate: {token.Name}")"
+                                                title="@T("更多權杖操作", "More token actions")"
                                                 @onclick="@(() => ToggleTokenActions(token.Id))"
                                                 @onclick:stopPropagation="true"
                                                 disabled="@_loading">...</button>
@@ -406,13 +399,13 @@
                                             <div class="security-token-action-menu">
                                                 @if (token.RevokedAt.HasValue)
                                                 {
-                                                    <span class="table-subtitle">@T("這個 Token 已撤銷，沒有可用操作。", "This token was revoked.")</span>
+                                                    <span class="table-subtitle">@T("這個權杖已撤銷，沒有可用操作。", "This token was revoked.")</span>
                                                 }
                                                 else
                                                 {
-                                                    <button type="button" class="ghost-button" @onclick="@(() => RegenerateTokenAsync(token.Id))" disabled="@TenantActionsDisabled">@T("重新產生 Token", "Regenerate token")</button>
-                                                    <button type="button" class="ghost-button danger-button" @onclick="@(() => RevokeTokenAsync(token.Id))" disabled="@TenantActionsDisabled">@T("撤銷 Token", "Revoke token")</button>
-                                                    <span class="table-subtitle">@T("完整 token 只會在重新產生後顯示一次。", "The full token appears once after regeneration.")</span>
+                                                    <button type="button" class="ghost-button" @onclick="@(() => RegenerateTokenAsync(token.Id))" disabled="@TenantActionsDisabled">@T("重新產生權杖", "Regenerate token")</button>
+                                                    <button type="button" class="ghost-button danger-button" @onclick="@(() => RevokeTokenAsync(token.Id))" disabled="@TenantActionsDisabled">@T("撤銷權杖", "Revoke token")</button>
+                                                    <span class="table-subtitle">@T("完整權杖只會在重新產生後顯示一次。", "The full token appears once after regeneration.")</span>
                                                 }
                                             </div>
                                         </td>
@@ -430,7 +423,7 @@
                 @if (_editTokenId.HasValue)
                 {
                     <section class="storage-info-panel">
-                        <div class="storage-info-title">@T("編輯 Token metadata", "Edit token details")</div>
+                        <div class="storage-info-title">@T("編輯權杖詳細資料", "Edit token details")</div>
                         <div class="settings-form-grid settings-query-grid">
                             <label>
                                 <span>@T("名稱", "Name")</span>
@@ -448,7 +441,7 @@
                             </label>
                         </div>
                         <div class="settings-button-row">
-                            <button type="button" class="primary-button" @onclick="SaveTokenAsync" disabled="@TenantActionsDisabled">@T("儲存 Token", "Save token")</button>
+                            <button type="button" class="primary-button" @onclick="SaveTokenAsync" disabled="@TenantActionsDisabled">@T("儲存權杖", "Save token")</button>
                             <button type="button" class="ghost-button" @onclick="CancelTokenEdit" disabled="@_loading">@T("取消", "Cancel")</button>
                         </div>
                     </section>
@@ -520,11 +513,10 @@
     private bool _includeArchivedTenants;
     private bool _includeRevokedTokens;
     private DateTimeOffset? _lastUpdatedAt;
+    private ElementReference _reloadButton;
     private string? _message;
     private string? _error;
     private string? _createdPlainToken;
-    private int _messageSequence;
-    private int _errorSequence;
 
     private string _currentUsername = DashboardOptions.DefaultAdminUsername;
     private string _tenantSlug = string.Empty;
@@ -790,7 +782,7 @@
             _createdPlainToken = result.PlainToken;
             _myTokenName = string.Empty;
             _myTokenNotes = string.Empty;
-            SetMessage(T($"已建立我的 Token {result.Token.Name}。", $"Created my token {result.Token.Name}."));
+            SetMessage(T($"已建立我的權杖 {result.Token.Name}。", $"Created my token {result.Token.Name}."));
         });
     }
 
@@ -812,7 +804,7 @@
     {
         if (_selectedTenantId is not Guid tenantId || !Guid.TryParse(_tokenOwnerUserId, out var ownerUserId))
         {
-            SetError(T("請先選擇有效的 Token owner。", "Select a valid token owner first."));
+            SetError(T("請先選擇有效的權杖擁有者。", "Select a valid token owner first."));
             return;
         }
 
@@ -831,7 +823,7 @@
             _createdPlainToken = result.PlainToken;
             _tokenName = string.Empty;
             _tokenNotes = string.Empty;
-            SetMessage(T($"已建立 Token {result.Token.Name}。", $"Created token {result.Token.Name}."));
+            SetMessage(T($"已建立權杖 {result.Token.Name}。", $"Created token {result.Token.Name}."));
         });
     }
 
@@ -845,7 +837,7 @@
                 CancelTokenEdit();
             }
 
-            SetMessage(T($"已撤銷 Token {token.Name}。", $"Revoked token {token.Name}."));
+            SetMessage(T($"已撤銷權杖 {token.Name}。", $"Revoked token {token.Name}."));
         });
 
     private Task RegenerateTokenAsync(Guid tokenId)
@@ -859,7 +851,7 @@
             }
 
             _createdPlainToken = result.PlainToken;
-            SetMessage(T($"已重新產生 Token {result.Token.Name}，完整 token 只會顯示這一次。", $"Regenerated token {result.Token.Name}. The full token appears once."));
+            SetMessage(T($"已重新產生權杖 {result.Token.Name}，完整權杖只會顯示這一次。", $"Regenerated token {result.Token.Name}. The full token appears once."));
         });
 
     private async Task CopyCreatedTokenAsync()
@@ -874,11 +866,11 @@
         try
         {
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", _createdPlainToken);
-            SetMessage(T("已複製完整 Token。", "Full token copied."));
+            SetMessage(T("已複製完整權杖。", "Full token copied."));
         }
         catch (JSException)
         {
-            SetError(T("複製失敗，請改用手動複製 Token。", "Copy failed. Copy the token manually."));
+            SetError(T("複製失敗，請改用手動複製權杖。", "Copy failed. Copy the token manually."));
         }
     }
 
@@ -913,7 +905,7 @@
                     SplitCsv(_editTokenAllowedProjectIds),
                     DashboardTokenExpiration.ParseOptional(_editTokenExpiresAt)),
                 CancellationToken.None);
-            SetMessage(T($"已更新 Token {token.Name}。", $"Updated token {token.Name}."));
+            SetMessage(T($"已更新權杖 {token.Name}。", $"Updated token {token.Name}."));
             CancelTokenEdit();
         });
     }
@@ -987,13 +979,17 @@
     private void SetMessage(string message)
     {
         _message = message;
-        _messageSequence++;
     }
 
     private void SetError(string message)
     {
         _error = message;
-        _errorSequence++;
+    }
+
+    private void ClearNotifications()
+    {
+        ClearMessage();
+        ClearError();
     }
 
     private void ClearMessage()

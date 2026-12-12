@@ -147,7 +147,8 @@ public sealed partial class DashboardBrowserUiTests
         await context.GrantPermissionsAsync(["clipboard-read", "clipboard-write"]);
         var page = await context.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/security?domainLoad=security&securityTokenReadbackFailure=true", english);
-        var create = page.GetByRole(AriaRole.Button, new() { Name = english ? "Create my token" : "建立我的 Token", Exact = true });
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = english ? "My tokens" : "我的權杖", Exact = true })).ToBeVisibleAsync();
+        var create = page.GetByRole(AriaRole.Button, new() { Name = english ? "Create my token" : "建立我的權杖", Exact = true });
         await create.PressAsync("Enter");
         var error = page.Locator(".toast-error");
         var receipt = page.Locator(".security-token-secret-panel");
@@ -156,28 +157,28 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(receipt).ToBeVisibleAsync();
         var expected = await plaintext.InputValueAsync();
         Assert.NotEmpty(expected);
-        await receipt.GetByRole(AriaRole.Button, new() { Name = english ? "Copy token" : "複製 Token", Exact = true }).PressAsync("Enter");
-        await Expect(page.Locator(".toast:not(.toast-error)")).ToHaveTextAsync(english ? "Full token copied." : "已複製完整 Token。");
+        await receipt.GetByRole(AriaRole.Button, new() { Name = english ? "Copy token" : "複製權杖", Exact = true }).PressAsync("Enter");
+        await Expect(page.Locator(".toast:not(.toast-error)")).ToHaveTextAsync(english ? "Full token copied." : "已複製完整權杖。");
         Assert.Equal(expected, await page.EvaluateAsync<string>("navigator.clipboard.readText()"));
 
         await page.GetByRole(AriaRole.Button, new() { Name = english ? "Reload" : "重新讀取", Exact = true }).PressAsync("Enter");
         await Expect(create).ToBeEnabledAsync();
         await Expect(plaintext).ToHaveValueAsync(expected);
-        await Expect(page.GetByRole(AriaRole.Region, new() { Name = english ? "My tokens" : "我的 Token", Exact = true })
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = english ? "My tokens" : "我的權杖", Exact = true })
             .Locator("tbody tr").First).ToContainTextAsync("admin MCP");
         await page.GetByRole(AriaRole.Button, new() { Name = "unavailable-security-tenant", Exact = true }).PressAsync("Enter");
         await Expect(receipt).ToHaveCountAsync(0);
     }
 
     [Theory]
-    [MemberData(nameof(DomainLoadViewports))]
+    [MemberData(nameof(ConfirmationLanguageViewports))]
     public async Task Domain_500_security_commands_keep_input_and_recover_readback(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("security-command-recovery", width, height));
         var page = await context.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/security?domainLoad=security&securityCommandRecovery=true", english);
         var users = page.GetByRole(AriaRole.Region, new() { Name = english ? "Account management" : "帳戶管理", Exact = true });
-        var grants = page.GetByRole(AriaRole.Region, new() { Name = english ? "Project grants" : "Project 授權", Exact = true });
+        var grants = page.GetByRole(AriaRole.Region, new() { Name = english ? "Project grants" : "專案授權", Exact = true });
         var error = page.Locator(".toast-error");
         var project = page.GetByLabel(english ? "ProjectId" : "專案 ID", new() { Exact = true });
         var save = page.GetByRole(AriaRole.Button, new() { Name = english ? "Save grant" : "儲存授權", Exact = true });
@@ -196,8 +197,10 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(error).ToHaveTextAsync(english
             ? "The change was saved. Reload security data to see the latest results."
             : "變更已儲存。請重新讀取安全管理資料以查看最新結果。");
+        await AssertTokenFeedbackIsStackedAsync(page, english);
+        await RecordInventoryLoadAsync(page, "security", width, english, 50, "grant-feedback-stacked");
         await Expect(save).ToBeDisabledAsync();
-        var tokenTable = page.GetByRole(AriaRole.Region, new() { Name = english ? "Token management" : "Token 管理", Exact = true });
+        var tokenTable = page.GetByRole(AriaRole.Region, new() { Name = english ? "Token management" : "權杖管理", Exact = true });
         await Expect(tokenTable.GetByRole(AriaRole.Button, new() { Name = english ? "Edit" : "編輯", Exact = true }).First).ToBeDisabledAsync();
         await Expect(grants.GetByText("phase2-grant-recovery", new() { Exact = true })).ToHaveCountAsync(0);
         await page.GetByRole(AriaRole.Button, new() { Name = english ? "Reload" : "重新讀取", Exact = true }).PressAsync("Enter");
@@ -254,7 +257,7 @@ public sealed partial class DashboardBrowserUiTests
     }
 
     [Theory]
-    [MemberData(nameof(DomainLoadViewports))]
+    [MemberData(nameof(ConfirmationLanguageViewports))]
     public async Task Domain_500_personal_token_edit_recovers_from_a_localized_conflict(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("personal-token-edit-recovery", width, height));
@@ -286,13 +289,83 @@ public sealed partial class DashboardBrowserUiTests
 
         await save.PressAsync("Enter");
         await Expect(editor).ToHaveCountAsync(0);
-        await Expect(page.Locator(".toast:not(.toast-error)")).ToContainTextAsync("LOAD-TOKEN-001 renamed");
+        await Expect(page.Locator(".toast:not(.toast-error)")).ToHaveTextAsync(english
+            ? "Updated token LOAD-TOKEN-001 renamed."
+            : "已更新權杖 LOAD-TOKEN-001 renamed。");
         await Expect(error).ToContainTextAsync(english ? "Reload the list to confirm the change." : "請重新讀取清單以確認變更結果。");
+        await AssertTokenFeedbackIsStackedAsync(page, english);
+        await RecordInventoryLoadAsync(page, "account-tokens", width, english, 50, "edit-feedback-stacked");
         await Expect(rows.First).Not.ToContainTextAsync("LOAD-TOKEN-001 renamed");
         await page.GetByRole(AriaRole.Button, new() { Name = english ? "Reload" : "重新讀取", Exact = true }).PressAsync("Enter");
         await Expect(rows.First).ToContainTextAsync("LOAD-TOKEN-001 renamed");
         await Expect(rows).ToHaveCountAsync(50);
         await Expect(error).ToHaveCountAsync(0);
+    }
+
+    private static async Task AssertTokenFeedbackIsStackedAsync(IPage page, bool english)
+    {
+        var notifications = page.GetByRole(AriaRole.Region, new() { Name = english ? "Operation notifications" : "操作通知", Exact = true });
+        await Expect(notifications.Locator(".dashboard-toast-messages")).ToHaveAttributeAsync("aria-live", "polite");
+        await notifications.ScrollIntoViewIfNeededAsync();
+        Assert.True(await notifications.EvaluateAsync<bool>("""
+            region => region.getBoundingClientRect().bottom <= region.nextElementSibling.getBoundingClientRect().top
+            """), "Operation notifications must leave room for the page controls.");
+        var visibleWithoutOverlap = await notifications.Locator(".toast").EvaluateAllAsync<bool>("""
+            elements => {
+                if (elements.length !== 2) return false;
+                const [message, warning] = elements.map(element => element.getBoundingClientRect());
+                return message.bottom <= warning.top && message.top >= 0 && warning.bottom <= innerHeight &&
+                    message.left >= 0 && warning.left >= 0 && message.right <= innerWidth && warning.right <= innerWidth;
+            }
+            """);
+        Assert.True(visibleWithoutOverlap, "Both operation notifications must fit and appear without overlap.");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_long_token_confirmation_can_be_scrolled_in_a_short_viewport(bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("short-token-feedback", 320, 256));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/account/tokens?domainLoad=tokens&accountTokenEditRecovery=true&accountTokenEditReadbackFailure=true", english, member: true);
+        var rows = page.Locator(".security-token-table tbody tr");
+        await Expect(rows).ToHaveCountAsync(50);
+        await rows.First.GetByRole(AriaRole.Button, new() { Name = english ? "Edit" : "編輯", Exact = true }).PressAsync("Enter");
+        var editor = page.Locator(".account-tokens-panel .storage-info-panel");
+        var longName = "LOAD-TOKEN-001 長名稱 " + new string('W', 800);
+        await editor.GetByLabel(english ? "Name" : "名稱", new() { Exact = true }).FillAsync(longName);
+        var save = editor.GetByRole(AriaRole.Button, new() { Name = english ? "Save access token" : "儲存存取權杖", Exact = true });
+        await save.PressAsync("Enter");
+        await Expect(page.Locator(".toast-error")).ToContainTextAsync("409");
+        await save.PressAsync("Enter");
+
+        var notifications = page.GetByRole(AriaRole.Region, new() { Name = english ? "Operation notifications" : "操作通知", Exact = true });
+        await Expect(notifications.Locator(".toast:not(.toast-error)")).ToContainTextAsync(longName);
+        await Expect(notifications.Locator(".toast-error")).ToContainTextAsync(english ? "Reload the list" : "請重新讀取清單");
+        var reload = page.GetByRole(AriaRole.Button, new() { Name = english ? "Reload" : "重新讀取", Exact = true });
+        await reload.FocusAsync();
+        await page.Keyboard.PressAsync("Tab");
+        await Expect(notifications).ToBeFocusedAsync();
+        var geometry = await notifications.EvaluateAsync<double[]>("""
+            region => {
+                const bounds = region.getBoundingClientRect();
+                return [bounds.top, innerHeight - bounds.bottom, region.scrollHeight - region.clientHeight,
+                    region.scrollWidth - region.clientWidth, document.documentElement.scrollWidth - innerWidth];
+            }
+            """);
+        Assert.True(geometry[0] >= 0 && geometry[1] >= 0 && geometry[2] > 0 && geometry[3] <= 1 && geometry[4] <= 1,
+            $"Expected a bounded, vertically scrollable region. Geometry: {string.Join(", ", geometry)}");
+        // Keep focus beyond the previous notification dismissal delay.
+        await Task.Delay(TimeSpan.FromSeconds(3.2));
+        await page.Keyboard.PressAsync("End");
+        await Expect(notifications.Locator(".toast-error")).ToBeInViewportAsync(new() { Ratio = 0.99f });
+        await RecordInventoryLoadAsync(page, "account-tokens", 320, english, 50, "long-feedback-keyboard-scrolled");
+        await page.Keyboard.PressAsync("Tab");
+        await Expect(notifications.GetByRole(AriaRole.Button, new() { Name = english ? "Dismiss notifications" : "關閉通知", Exact = true })).ToBeFocusedAsync();
+        await page.Keyboard.PressAsync("Enter");
+        await Expect(notifications.Locator(".toast")).ToHaveCountAsync(0);
+        await Expect(reload).ToBeFocusedAsync();
     }
 
     public static IEnumerable<object[]> RevokedTokenFilterCases =>
@@ -312,14 +385,14 @@ public sealed partial class DashboardBrowserUiTests
         await OpenInventoryLoadAsync(page, $"/{route}?revokedTokenFilter=true", english, member);
         var rows = member
             ? page.Locator(".security-token-table tbody tr")
-            : page.GetByRole(AriaRole.Region, new() { Name = english ? "Token management" : "Token 管理" }).Locator("tbody tr");
+            : page.GetByRole(AriaRole.Region, new() { Name = english ? "Token management" : "權杖管理" }).Locator("tbody tr");
         var next = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Token pagination" : "權杖分頁", Exact = true })
             .GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
         var filter = page.GetByRole(AriaRole.Checkbox, new() { Name = english ? "Include revoked tokens" : "顯示已撤銷", Exact = true });
         var error = page.Locator(".toast-error");
         var editor = page.GetByRole(AriaRole.Button, new()
         {
-            Name = member ? (english ? "Save access token" : "儲存存取權杖") : (english ? "Save token" : "儲存 Token"),
+            Name = member ? (english ? "Save access token" : "儲存存取權杖") : (english ? "Save token" : "儲存權杖"),
             Exact = true
         });
 
@@ -367,11 +440,11 @@ public sealed partial class DashboardBrowserUiTests
         await OpenInventoryLoadAsync(page, $"/{route}?revokedTokenFilter=forbidden", english, member);
         var rows = member
             ? page.Locator(".security-token-table tbody tr")
-            : page.GetByRole(AriaRole.Region, new() { Name = english ? "Token management" : "Token 管理" }).Locator("tbody tr");
+            : page.GetByRole(AriaRole.Region, new() { Name = english ? "Token management" : "權杖管理" }).Locator("tbody tr");
         var filter = page.GetByRole(AriaRole.Checkbox, new() { Name = english ? "Include revoked tokens" : "顯示已撤銷", Exact = true });
         var create = page.GetByRole(AriaRole.Button, new()
         {
-            Name = member ? (english ? "Create access token" : "建立存取權杖") : (english ? "Create my token" : "建立我的 Token"),
+            Name = member ? (english ? "Create access token" : "建立存取權杖") : (english ? "Create my token" : "建立我的權杖"),
             Exact = true
         });
         var receipt = page.Locator(".security-token-secret-panel");
@@ -388,7 +461,7 @@ public sealed partial class DashboardBrowserUiTests
         else
         {
             await Expect(create).ToHaveCountAsync(0);
-            await Expect(page.GetByRole(AriaRole.Button, new() { Name = english ? "Create token" : "建立 Token", Exact = true })).ToBeDisabledAsync();
+            await Expect(page.GetByRole(AriaRole.Button, new() { Name = english ? "Create token" : "建立權杖", Exact = true })).ToBeDisabledAsync();
         }
         await Expect(filter).ToBeDisabledAsync();
         await Expect(filter).Not.ToBeCheckedAsync();
@@ -779,14 +852,14 @@ public sealed partial class DashboardBrowserUiTests
         await audit.PressAsync("End");
         await RecordInventoryLoadAsync(page, "security-audit", width, english, 100, "latest-audit-window");
 
-        var managedTokenRows = page.GetByRole(AriaRole.Region, new() { Name = english ? "Token management" : "Token 管理" })
+        var managedTokenRows = page.GetByRole(AriaRole.Region, new() { Name = english ? "Token management" : "權杖管理" })
             .Locator("tbody tr");
         var nextManagedTokenPage = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Token pagination" : "權杖分頁", Exact = true })
             .GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
         await ReadInventoryPagesAsync(managedTokenRows, nextManagedTokenPage, "LOAD-TOKEN", 50);
         await CheckLastTokenUsesAsync(managedTokenRows);
 
-        var summaryRows = page.GetByRole(AriaRole.Region, new() { Name = english ? "My tokens" : "我的 Token" }).Locator("tbody tr");
+        var summaryRows = page.GetByRole(AriaRole.Region, new() { Name = english ? "My tokens" : "我的權杖" }).Locator("tbody tr");
         var nextSummaryPage = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "My token pagination" : "我的權杖分頁" })
             .GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
         await ReadInventoryPagesAsync(summaryRows, nextSummaryPage, "LOAD-TOKEN", 50);

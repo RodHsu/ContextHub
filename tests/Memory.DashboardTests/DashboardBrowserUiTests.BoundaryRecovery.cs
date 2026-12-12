@@ -95,7 +95,7 @@ public sealed partial class DashboardBrowserUiTests
         Assert.Equal(302, (await denied!.Request.RedirectedFrom!.ResponseAsync())?.Status);
         await Expect(member.GetByRole(AriaRole.Heading, new() { Name = Label("無權限", "Access denied"), Exact = true })).ToBeVisibleAsync();
         await CaptureAsync(member, "member-denied");
-        await FollowAsync(member.GetByRole(AriaRole.Link, new() { Name = Label("管理我的 Token", "Manage my tokens"), Exact = true }), member, "/account/tokens");
+        await FollowAsync(member.GetByRole(AriaRole.Link, new() { Name = Label("管理我的權杖", "Manage my tokens"), Exact = true }), member, "/account/tokens");
 
         var missing = await member.GotoAsync(new Uri(_fixture.BaseUri, "/memories/phase2-absent").ToString());
         Assert.Equal(404, missing?.Status);

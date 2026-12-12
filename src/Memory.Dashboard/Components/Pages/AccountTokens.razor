@@ -14,18 +14,12 @@
     <Actions>
         <div class="page-actions-status security-header-actions">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" WarningText="@_error" />
-            <button type="button" class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">@T("重新讀取", "Reload")</button>
+            <button @ref="_reloadButton" type="button" class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">@T("重新讀取", "Reload")</button>
         </div>
     </Actions>
     <ChildContent>
-        @if (!string.IsNullOrWhiteSpace(_message))
-        {
-            <DashboardToast Message="@_message" Sequence="@_messageSequence" OnDismiss="@(() => _message = null)" />
-        }
-        @if (!string.IsNullOrWhiteSpace(_error))
-        {
-            <DashboardToast Message="@_error" IsError="true" Sequence="@_errorSequence" OnDismiss="@(() => _error = null)" />
-        }
+        <DashboardToastStack Message="@_message" Error="@_error" OnDismiss="ClearNotifications"
+                             ReturnFocus="_reloadButton" ReturnFocusDisabled="_loading" />
         @if (!string.IsNullOrWhiteSpace(_createdPlainToken))
         {
             <section class="panel security-token-secret-panel">
@@ -160,6 +154,12 @@
 
 @code {
     private static string PageHeading => T("我的存取權杖", "My access tokens");
+    private void ClearNotifications()
+    {
+        _message = null;
+        _error = null;
+    }
+
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
     private const int TokenPageSize = 50;
@@ -183,10 +183,10 @@
     private string _editExpiresAt = string.Empty;
     private Guid? _openTokenActionsId;
     private string? _createdPlainToken;
+    private ElementReference _reloadButton;
     private string? _message;
     private string? _error;
-    private int _messageSequence;
-    private int _errorSequence;
+
     private DateTimeOffset? _lastUpdatedAt;
     private const string CodexScopes = $"{SecurityScopes.MemoryRead}, {SecurityScopes.MemoryWrite}, {SecurityScopes.PreferencesRead}, {SecurityScopes.PreferencesWrite}";
 
@@ -220,8 +220,7 @@
             _createdPlainToken = result.PlainToken;
             _name = string.Empty;
             _notes = string.Empty;
-            _message = T($"已建立 Token {result.Token.Name}。", $"Created token {result.Token.Name}.");
-            _messageSequence++;
+            _message = T($"已建立權杖 {result.Token.Name}。", $"Created token {result.Token.Name}.");
             _tokenOffset = 0;
             await RefreshAfterTokenChangeAsync();
         }, clearToken: true);
@@ -288,8 +287,7 @@
                     SplitCsv(_editProjectIds),
                     DashboardTokenExpiration.ParseOptional(_editExpiresAt)),
                 CancellationToken.None);
-            _message = T($"已更新 Token {token.Name}。", $"Updated token {token.Name}.");
-            _messageSequence++;
+            _message = T($"已更新權杖 {token.Name}。", $"Updated token {token.Name}.");
             CancelEdit();
             await RefreshAfterTokenChangeAsync();
         }, clearToken: true);
@@ -305,8 +303,7 @@
                 CancelEdit();
             }
 
-            _message = T($"已撤銷 Token {token.Name}。", $"Revoked token {token.Name}.");
-            _messageSequence++;
+            _message = T($"已撤銷權杖 {token.Name}。", $"Revoked token {token.Name}.");
             await RefreshAfterTokenChangeAsync();
         }, clearToken: true);
 
@@ -321,8 +318,7 @@
             }
 
             _createdPlainToken = result.PlainToken;
-            _message = T($"已重新產生 Token {result.Token.Name}，完整 token 只會顯示這一次。", $"Regenerated token {result.Token.Name}. The full token appears once.");
-            _messageSequence++;
+            _message = T($"已重新產生權杖 {result.Token.Name}，完整權杖只會顯示這一次。", $"Regenerated token {result.Token.Name}. The full token appears once.");
             await RefreshAfterTokenChangeAsync();
         }, clearToken: true);
 
@@ -336,7 +332,6 @@
         {
             _error = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _tokens.Count > 0, includeExceptionMessage: false)
                 + T(" 請重新讀取清單以確認變更結果。", " Reload the list to confirm the change.");
-            _errorSequence++;
         }
     }
 
@@ -352,13 +347,11 @@
         try
         {
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", _createdPlainToken);
-            _message = T("已複製完整 Token。", "Full token copied.");
-            _messageSequence++;
+            _message = T("已複製完整權杖。", "Full token copied.");
         }
         catch (JSException)
         {
-            _error = T("複製失敗，請改用手動複製 Token。", "Copy failed. Copy the token manually.");
-            _errorSequence++;
+            _error = T("複製失敗，請改用手動複製權杖。", "Copy failed. Copy the token manually.");
         }
     }
 
@@ -413,7 +406,6 @@
                 _ when reloading => DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _tokens.Count > 0, includeExceptionMessage: false),
                 _ => DashboardUiErrorFormatter.BuildActionError(T("確認存取權杖操作", "Confirming the access token operation"), ex, includeExceptionMessage: false)
             };
-            _errorSequence++;
         }
         finally
         {

@@ -26,19 +26,19 @@ public sealed partial class DashboardBrowserUiTests
             : "/security?domainLoad=security&securityTokenReadbackFailure=true";
         await OpenInventoryLoadAsync(page, route, english, member: personal);
 
-        var editorTitle = personal ? Text("編輯存取權杖權限", "Edit access token permissions") : Text("編輯 Token metadata", "Edit token details");
+        var editorTitle = personal ? Text("編輯存取權杖權限", "Edit access token permissions") : Text("編輯權杖詳細資料", "Edit token details");
         var editor = page.Locator(personal ? ".account-tokens-panel .storage-info-panel" : "section.storage-info-panel")
             .Filter(new() { HasText = editorTitle });
         var save = editor.GetByRole(AriaRole.Button, new()
         {
-            Name = Text(personal ? "儲存存取權杖" : "儲存 Token", personal ? "Save access token" : "Save token"),
+            Name = Text(personal ? "儲存存取權杖" : "儲存權杖", personal ? "Save access token" : "Save token"),
             Exact = true
         });
         var edit = Text("編輯", "Edit");
         var error = page.Locator(".toast-error");
         var createPanel = page.Locator(".security-my-token-panel");
         var rows = personal ? page.Locator(".account-tokens-panel .security-token-table tbody tr")
-            : page.GetByRole(AriaRole.Region, new() { Name = Text("Token 管理", "Token management"), Exact = true }).Locator("tbody tr");
+            : page.GetByRole(AriaRole.Region, new() { Name = Text("權杖管理", "Token management"), Exact = true }).Locator("tbody tr");
         var expiration = editor.GetByLabel(Text("到期時間（留空保留原值）", "Expiration (leave blank to keep current value)"), new() { Exact = true });
 
         await Expect(rows).ToHaveCountAsync(50);
@@ -53,9 +53,9 @@ public sealed partial class DashboardBrowserUiTests
         }
         else
         {
-            await createPanel.GetByLabel(Text("Token 名稱", "Token name"), new() { Exact = true }).FillAsync("EXPIRATION-FIXTURE");
+            await createPanel.GetByLabel(Text("權杖名稱", "Token name"), new() { Exact = true }).FillAsync("EXPIRATION-FIXTURE");
             await createPanel.GetByLabel(Text("到期時間（可留空）", "Expiration (optional)"), new() { Exact = true }).FillAsync(iso);
-            await createPanel.GetByRole(AriaRole.Button, new() { Name = Text("建立我的 Token", "Create my token"), Exact = true }).PressAsync("Enter");
+            await createPanel.GetByRole(AriaRole.Button, new() { Name = Text("建立我的權杖", "Create my token"), Exact = true }).PressAsync("Enter");
             await Expect(error).ToContainTextAsync(Text("變更已儲存", "The change was saved"));
             await page.GetByRole(AriaRole.Button, new() { Name = Text("重新讀取", "Reload"), Exact = true }).PressAsync("Enter");
             await Expect(rows.First).ToContainTextAsync("EXPIRATION-FIXTURE");

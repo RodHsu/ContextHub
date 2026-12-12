@@ -4507,6 +4507,46 @@ textarea {
     color: #ffd1d1;
 }
 
+.dashboard-toast-stack {
+    display: flex;
+    flex-direction: column;
+    align-self: start;
+    justify-self: end;
+    gap: 0.5rem;
+    inline-size: min(420px, 100%);
+    block-size: max-content;
+    max-block-size: 75vh;
+    max-block-size: 75dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+
+.dashboard-toast-stack-empty {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+}
+
+.dashboard-toast-messages {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.dashboard-toast-messages > .toast {
+    position: static;
+    flex: none;
+    inline-size: auto;
+    overflow-wrap: anywhere;
+}
+
+.dashboard-toast-stack > button {
+    align-self: flex-end;
+    background: var(--surface);
+}
+
 @media (min-width: 1680px) {
     .runtime-top-grid {
         grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
