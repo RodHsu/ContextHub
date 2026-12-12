@@ -510,7 +510,7 @@ public sealed class SkillRegistryWriteAccountTests
         {
             WriteOperation.Binding => "儲存綁定",
             WriteOperation.ObserveSource => "記錄來源觀測",
-            WriteOperation.Reconcile => "彙總 Telemetry",
+            WriteOperation.Reconcile => "彙總遙測",
             _ => throw new ArgumentOutOfRangeException(nameof(operation))
         });
 

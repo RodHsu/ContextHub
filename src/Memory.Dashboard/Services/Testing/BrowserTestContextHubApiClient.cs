@@ -3399,6 +3399,15 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             throw new InvalidOperationException("Synthetic skill registry failure.");
         if (IsDomainLoad("skills"))
         {
+            if (IsFixtureEnabled("skillCatalogState"))
+            {
+                var read = Interlocked.Increment(ref _skillCatalogStateReads);
+                if (read is 1 or 3 or 5)
+                    return Task.FromException<IReadOnlyList<SkillSummaryResult>>(new HttpRequestException(null, null, HttpStatusCode.ServiceUnavailable));
+                if (read == 2)
+                    return Task.FromResult<IReadOnlyList<SkillSummaryResult>>([]);
+            }
+
             var skills = ReadSkillLoad(IsFixtureEnabled("skillExportRecovery"));
             return Task.FromResult<IReadOnlyList<SkillSummaryResult>>(IsFixtureEnabled("skillCommandRecovery") && _savedSkillBinding is { } saved
                 ? skills.Select(item => item.Id == saved.SkillId ? item with { Bindings = [saved] } : item).ToArray()
@@ -3493,14 +3502,16 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new SkillReindexResult(Guid.NewGuid(), SkillSearchGenerationStatus.Active, 0, "{}", true, false));
 
     public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>(IndexFixtureMode() is { } mode ? ReadIndexFixtureGenerations(mode) : []);
+        => IsDomainLoad("skills") && IsFixtureEnabled("skillCatalogState") && Interlocked.Increment(ref _skillCatalogIndexReads) == 2
+            ? Task.FromException<IReadOnlyList<SkillSearchGenerationResult>>(new HttpRequestException(null, null, HttpStatusCode.ServiceUnavailable))
+            : Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>(IndexFixtureMode() is { } mode ? ReadIndexFixtureGenerations(mode) : []);
 
     public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(DashboardExportAccount account,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IndexFixtureMode() is null)
-            return Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>([]);
+            return GetSkillSearchGenerationsAsync(cancellationToken);
 
         var mode = RequireIndexFixtureAccount(account, cancellationToken);
         _indexFixtureReads++;
@@ -3937,7 +3948,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     }
 
     public Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SkillResolutionDetailResult>>(UseSkillsExecutionFixture(projectId) && limit > 0
+        => IsDomainLoad("skills") && IsFixtureEnabled("skillCatalogState") && Interlocked.Increment(ref _skillCatalogAuditReads) == 3
+            ? Task.FromException<IReadOnlyList<SkillResolutionDetailResult>>(new HttpRequestException(null, null, HttpStatusCode.BadGateway))
+            : Task.FromResult<IReadOnlyList<SkillResolutionDetailResult>>(UseSkillsExecutionFixture(projectId) && limit > 0
             ? [BrowserSkillResolution]
             : []);
 

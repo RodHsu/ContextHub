@@ -890,8 +890,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         sourcesHtml.Should().Contain("來源設定");
         sourcesHtml.Should().Contain("來源清單");
         sourcesHtml.Should().Contain("來源細節");
-        sourcesHtml.Should().Contain("SourceConnections");
-        sourcesHtml.Should().Contain("建立來源後請執行一次同步");
+        sourcesHtml.Should().Contain("建立來源後，手動同步即可查看紀錄與細節。");
 
         using var governanceResponse = await client.GetAsync("/governance");
         governanceResponse.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -909,7 +908,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         skillsHtml.Should().Contain("Agent 技能");
         skillsHtml.Should().Contain("登錄簿、版本與綁定");
         skillsHtml.Should().Contain("重建並啟用索引");
-        skillsHtml.Should().Contain("7／30／90 日 Funnel");
+        skillsHtml.Should().Contain("7／30／90 日遙測與拒絕統計");
         skillsHtml.Should().Contain("可攜式技能匯入");
         skillsHtml.Should().Contain("搜尋索引版本");
         skillsHtml.Should().Contain("執行選用稽核");

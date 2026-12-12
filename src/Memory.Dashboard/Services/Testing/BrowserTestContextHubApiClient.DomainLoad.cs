@@ -421,6 +421,9 @@ internal sealed partial class BrowserTestContextHubApiClient
         new([new("SKILL.md", Convert.ToBase64String("Synthetic export recovery fixture"u8))]);
     private static readonly string SkillExportRecoveryHash = PortableSkillBundleValidator.ComputeContentHash(SkillExportRecoveryBundle);
     private int _skillExportRecoveryAttempts;
+    private int _skillCatalogStateReads;
+    private int _skillCatalogIndexReads;
+    private int _skillCatalogAuditReads;
     private int _skillBindingRecoveryAttempts;
     private int _skillObservationReadbackFailures;
     private SkillBindingResult? _savedSkillBinding;

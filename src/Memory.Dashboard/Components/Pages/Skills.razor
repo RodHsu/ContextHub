@@ -7,9 +7,9 @@
 
 <PageTitle>@($"ContextHub | {Title}")</PageTitle>
 
-<PageViewport Title="@Title" Language="@DashboardLanguage.Current" Subtitle="@T("可攜式 Registry、不可變版本、搜尋 generation、執行品質與 metadata governance。", "Review the skill registry, immutable versions, search indexes, execution quality, and metadata governance.")" BodyClass="page-viewport-body skills-page-body">
+<PageViewport Title="@Title" Language="@DashboardLanguage.Current" Subtitle="@T("檢視技能登錄簿、不可變版本、搜尋索引、執行品質與中繼資料治理。", "Review the skill registry, immutable versions, search indexes, execution quality, and metadata governance.")" BodyClass="page-viewport-body skills-page-body">
     <Actions>
-        <div class="page-actions-secondary"><button class="ghost-button" @onclick="ReconcileAsync" disabled="@_loading">@T("彙總 Telemetry", "Reconcile telemetry")</button><button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(null)" disabled="@IndexSwitchBusy">@T("重建並啟用索引", "Rebuild and activate index")</button></div>
+        <div class="page-actions-secondary"><button class="ghost-button" @onclick="ReconcileAsync" disabled="@_loading">@T("彙總遙測", "Reconcile telemetry")</button><button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(null)" disabled="@IndexSwitchBusy">@T("重建並啟用索引", "Rebuild and activate index")</button></div>
         <div class="page-actions-primary"><button class="primary-button" @onclick="LoadAsync" disabled="@IndexSwitchBusy">@T("重新整理", "Refresh")</button></div>
     </Actions>
     <ChildContent>
@@ -20,20 +20,27 @@
         @if (!string.IsNullOrWhiteSpace(_error)) { <div class="inline-error" role="alert">@_error</div> }
         <div class="@(string.IsNullOrWhiteSpace(_notice) ? null : "inline-success")" role="status">@_notice</div>
         <div class="metric-grid">
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T("技能", "Skills")</span><span class="metric-value-inline">@_skills.Count</span></div></section>
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T("已發布", "Published")</span><span class="metric-value-inline">@PublishedCount</span></div></section>
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T("治理候選：", "Governance candidates")</span><span class="metric-value-inline">@(_governance?.CandidateCount ?? 0)</span></div></section>
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T($"{_windowDays} 日成功率", $"{_windowDays}-day success rate")</span><span class="metric-value-inline">@SuccessRate.ToString("P1")</span></div></section>
+            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T("技能", "Skills")</span><span class="metric-value-inline">@RegistryCount(_skills.Count)</span></div></section>
+            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T("已發布", "Published")</span><span class="metric-value-inline">@RegistryCount(PublishedCount)</span></div></section>
+            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T("治理候選", "Governance candidates")</span><span class="metric-value-inline">@GovernanceCount</span></div></section>
+            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T($"{_windowDays} 日成功率", $"{_windowDays}-day success rate")</span><span class="metric-value-inline">@(SuccessRate?.ToString("P1") ?? "—")</span></div></section>
         </div>
 
         <section class="panel">
-            <div class="panel-heading-row"><div><div class="panel-title">@T("7／30／90 日 Funnel 與 rejection matrix", "7-, 30-, and 90-day funnel and rejection counts")</div><div class="panel-heading-meta">@T("Raw event 與 reconciliation aggregate 以 ledger 去重；Project／Repo／AgentType ACL 在 server 端套用。", "The ledger deduplicates raw and reconciled telemetry. The server applies project, repository, and agent-type access controls.")</div></div><div class="segmented-control">@foreach (var window in new[] { 7, 30, 90 }) { <button class="@(window == _windowDays ? "active" : null)" @onclick="() => _windowDays = window">@T($"{window} 日", $"{window} days")</button> }</div></div>
+            <div class="panel-heading-row"><div><div class="panel-title">@T("7／30／90 日遙測與拒絕統計", "7-, 30-, and 90-day funnel and rejection counts")</div><div class="panel-heading-meta">@T("遙測帳冊將原始事件與彙總資料去重。伺服器依專案、儲存庫及 Agent 類型套用存取權限。", "The ledger deduplicates raw and reconciled telemetry. The server applies project, repository, and agent-type access controls.")</div></div><div class="segmented-control">@foreach (var window in new[] { 7, 30, 90 }) { <button class="@(window == _windowDays ? "active" : null)" @onclick="() => _windowDays = window">@T($"{window} 日", $"{window} days")</button> }</div></div>
             <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("期間", "Window")</th><th>@T("曝光", "Impressions")</th><th>@T("已選取", "Selected")</th><th>@T("已拒絕", "Rejected")</th><th>@T("已調用", "Invoked")</th><th>@T("成功", "Success")</th><th>@T("失敗", "Failure")</th></tr></thead><tbody>
-                @foreach (var window in new[] { 7, 30, 90 }) { var rows = Analytics(window); <tr><td>@T($"{window} 日", $"{window} days")</td><td>@rows.Sum(x => x.SearchImpressionCount)</td><td>@rows.Sum(x => x.SelectedCount)</td><td>@rows.Sum(x => x.RejectedCount)</td><td>@rows.Sum(x => x.InvocationCount)</td><td>@rows.Sum(x => x.SuccessCount)</td><td>@rows.Sum(x => x.FailureCount)</td></tr> }
+                @if (CanDescribeEmptyData || _analytics.Values.Any(rows => rows.Count > 0))
+                {
+                    @foreach (var window in _analytics.Keys.Order())
+                    {
+                        var rows = Analytics(window);
+                        <tr><td>@T($"{window} 日", $"{window} days")</td><td>@rows.Sum(x => x.SearchImpressionCount)</td><td>@rows.Sum(x => x.SelectedCount)</td><td>@rows.Sum(x => x.RejectedCount)</td><td>@rows.Sum(x => x.InvocationCount)</td><td>@rows.Sum(x => x.SuccessCount)</td><td>@rows.Sum(x => x.FailureCount)</td></tr>
+                    }
+                }
             </tbody></table></div>
             <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("階段與原因", "Stage : Reason")</th><th>@T("數量", "Count")</th></tr></thead><tbody>
                 @foreach (var item in StageReasonMatrix) { <tr><td>@item.Key</td><td>@item.Value</td></tr> }
-                @if (StageReasonMatrix.Count == 0) { <tr><td colspan="2">@T("目前窗口沒有 rejection/cancellation。", "No rejections or cancellations in this period.")</td></tr> }
+                @if (CanDescribeDiagnosticEmpty && StageReasonMatrix.Count == 0) { <tr><td colspan="2">@T("這段期間沒有拒絕或取消紀錄。", "No rejections or cancellations in this period.")</td></tr> }
             </tbody></table></div>
             <div class="panel-title">@T("每日遙測趨勢", "Daily telemetry trend")</div>
             <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("日期", "Date")</th><th>@T("曝光", "Impressions")</th><th>@T("已選取", "Selected")</th><th>@T("已拒絕", "Rejected")</th><th>@T("已調用", "Invoked")</th><th>@T("成功", "Success")</th><th>@T("失敗", "Failure")</th></tr></thead><tbody>
@@ -42,10 +49,10 @@
         </section>
 
         <section class="panel">
-            <div class="panel-heading-row"><div><div class="panel-title">@T("搜尋索引版本", "Search index generations")</div><div class="panel-heading-meta">@T("Shadow build 通過 count/benchmark 後才 atomic switch；Retired/RolledBack generation 可人工回復。", "A rebuilt index activates after count and benchmark checks pass. Retired or rolled-back indexes can be restored.")</div></div></div>
+            <div class="panel-heading-row"><div><div class="panel-title">@T("搜尋索引版本", "Search index generations")</div><div class="panel-heading-meta">@T("重建索引會在筆數與基準測試通過後啟用。已停用或已回復的索引可以重新啟用。", "A rebuilt index activates after count and benchmark checks pass. Retired or rolled-back indexes can be restored.")</div></div></div>
             <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("設定檔與模型", "Profile / Model")</th><th>@T("狀態", "Status")</th><th>@T("文件", "Documents")</th><th>@T("門檻", "Threshold")</th><th>@T("啟用時間", "Activated")</th><th></th></tr></thead><tbody>
                 @foreach (var generation in _generations) { <tr><td>@generation.SearchProfileVersion<br/><span class="muted">@generation.EmbeddingModelId / @generation.EmbeddingModelVersion</span></td><td><span class="status-badge @StatusClass(generation.Status)">@DashboardText.Label(generation.Status)</span></td><td>@generation.IndexedVersionCount</td><td>@generation.Threshold</td><td>@if (generation.ActivatedAt is { } activatedAt) { <ClientLocalTime Value="activatedAt" /> }</td><td>@if (CanRestoreGeneration(generation)) { <button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(generation)" disabled="@IndexSwitchBusy">@T("回復此索引", "Restore this index")</button> }</td></tr> }
-                @if (_generations.Count == 0) { <tr><td colspan="6">@T("尚無 index generation。", "No search index generations yet.")</td></tr> }
+                @if (_indexSnapshotRead && _generations.Count == 0) { <tr><td colspan="6">@T("尚無搜尋索引版本。", "No search index generations yet.")</td></tr> }
             </tbody></table></div>
             @if (_indexSwitch is { } indexPreview)
             {
@@ -55,7 +62,7 @@
                         <div><dt>@T("目前啟用的索引", "Current active index")</dt><dd>@IndexDescription(indexPreview.Current)</dd></div>
                         <div><dt>@T("目標索引", "Target index")</dt><dd>@(indexPreview.Rebuild is { } rebuild ? T($"新索引 · {rebuild.SearchProfileVersion} · {rebuild.EmbeddingModelId}/{rebuild.EmbeddingModelVersion} · 門檻 {rebuild.Threshold}", $"New index · {rebuild.SearchProfileVersion} · {rebuild.EmbeddingModelId}/{rebuild.EmbeddingModelVersion} · Threshold {rebuild.Threshold}") : IndexDescription(indexPreview.Target))</dd></div>
                     </dl>
-                    <p>@T("伺服器驗證通過後，目標索引會取代目前登入租戶用於 Skills 搜尋的啟用索引。此操作需要伺服器確認 Admin 角色或", "The target replaces the active skill search index for this tenant after server validation. An Admin role or") <code>skills:reindex</code> @T("權限須經伺服器驗證。", "permission is required.")</p>
+                    <p>@T("伺服器驗證後，目標索引會取代目前租戶使用的技能搜尋索引。此操作需要 Admin 角色或", "The target replaces the active skill search index for this tenant after server validation. An Admin role or") <code>skills:reindex</code> @T("權限。", "permission is required.")</p>
                     @if (_indexCanConfirm)
                     {
                         <form method="post" @onsubmit="ConfirmIndexSwitchAsync" @onsubmit:preventDefault="true">
@@ -80,14 +87,14 @@
         </section>
 
         <section class="panel">
-            <div class="panel-heading-row"><div><div class="panel-title">@T("執行選用稽核", "Execution resolution audit")</div><div class="panel-heading-meta">@T("顯示候選 ranking、exact-version/contentHash pin 與 rejection/cancellation evidence；內容已由 server 端套用 tenant、owner、project ACL。", "Shows ranked candidates, pinned versions and hashes, and rejection or cancellation evidence. The server applies tenant, owner, and project access rules.")</div></div></div>
+            <div class="panel-heading-row"><div><div class="panel-title">@T("執行選用稽核", "Execution resolution audit")</div><div class="panel-heading-meta">@T("顯示候選排序、已固定的版本及內容雜湊，以及拒絕或取消紀錄。伺服器依租戶、擁有者與專案套用存取權限。", "Shows ranked candidates, pinned versions and hashes, and rejection or cancellation evidence. The server applies tenant, owner, and project access rules.")</div></div></div>
             @foreach (var resolution in _resolutions) {
                 <article class="stack-item"><div class="stack-item-title">@DashboardText.Label(resolution.Status) · @T("輪次", "round") @resolution.Round/@resolution.MaxSearchRounds <span class="status-badge neutral">@resolution.ProjectId</span></div><div class="stack-item-meta">@T("執行", "Execution") @resolution.ExecutionId · @T("索引", "Generation") @resolution.SearchGenerationId · @T("查詢", "Query") @ShortHash(resolution.QueryHash)</div>
                     @foreach (var candidate in resolution.Candidates) { <div class="stack-item-copy">#@candidate.Rank @candidate.SkillName @candidate.Version · @T("分數", "score") @candidate.Score / @candidate.Threshold · @ShortHash(candidate.ContentHash) @if (candidate.Pinned) { <span class="status-badge ok">@(candidate.Released ? T("已解除固定", "Released") : T("已固定", "Pinned"))</span> } · @string.Join(", ", candidate.MatchReasons)</div> }
                     @foreach (var item in resolution.Events.Where(x => x.EventType is SkillTelemetryEventType.Rejected or SkillTelemetryEventType.SelectedThenReleased or SkillTelemetryEventType.Cancellation or SkillTelemetryEventType.InvocationFailed)) { <div class="code-block"><ClientLocalTime Value="item.OccurredAt" /> · @item.EventType · @item.RejectionStage:@item.ReasonClass · @item.ReasonText<br/>@item.EvidenceJson</div> }
                 </article>
             }
-            @if (_resolutions.Count == 0) { <div class="empty-inline"><div class="empty-inline-title">@T("尚無 execution resolution。", "No execution resolutions yet.")</div></div> }
+            @if (CanDescribeDiagnosticEmpty && _resolutions.Count == 0) { <div class="empty-inline"><div class="empty-inline-title">@T("尚無執行選用紀錄。", "No execution resolutions yet.")</div></div> }
         </section>
 
         @if (_registryAccount is not null)
@@ -96,9 +103,9 @@
         }
 
         <section class="panel">
-            <div class="panel-heading-row"><div><div class="panel-title">@T("登錄簿、版本與綁定", "Registry / versions / bindings")</div><div class="panel-heading-meta">@T("Default version＋contentHash 是 execution pin；bundle export 不含 ACL 或 secret sidecar。", "Executions pin the default version and content hash. Package export omits access rules and separate secrets.")</div></div></div>
-            @if (_skills.Count == 0) { <div class="empty-inline"><div class="empty-inline-title">@T("尚無 Skills", "No skills yet")</div></div> }
-            else { <div class="stack-list">@foreach (var skill in _skills) { <article class="stack-item @(skill.Id == _selectedSkillId ? "selected" : null)" @onclick="() => SelectSkill(skill.Id)"><div class="stack-item-title"><button type="button" class="credential-name-button" aria-current="@(skill.Id == _selectedSkillId ? "true" : null)" @onclick="() => SelectSkill(skill.Id)" @onclick:stopPropagation="true">@skill.Name</button> <span class="status-badge neutral">@skill.StableKey</span></div><div class="stack-item-copy">@skill.Description</div><div class="stack-item-meta">@T("中繼資料", "Metadata") v@(skill.MetadataVersion) · @ShortHash(skill.MetadataHash) · @T("預設版本", "Default version") @(skill.DefaultVersionId?.ToString("D") ?? T("未設定", "Not set")) · @T("綁定", "Bindings") @skill.Bindings.Count</div></article> }</div> }
+            <div class="panel-heading-row"><div><div class="panel-title">@T("登錄簿、版本與綁定", "Registry / versions / bindings")</div><div class="panel-heading-meta">@T("執行時會固定預設版本及內容雜湊。匯出的套件不含存取規則或分開保存的機密。", "Executions pin the default version and content hash. Package export omits access rules and separate secrets.")</div></div></div>
+            <div role="status" class="@(EmptyRegistryMessage is null ? null : "empty-inline")">@EmptyRegistryMessage</div>
+            @if (_skills.Count > 0) { <div class="stack-list">@foreach (var skill in _skills) { <article class="stack-item @(skill.Id == _selectedSkillId ? "selected" : null)" @onclick="() => SelectSkill(skill.Id)"><div class="stack-item-title"><button type="button" class="credential-name-button" aria-current="@(skill.Id == _selectedSkillId ? "true" : null)" @onclick="() => SelectSkill(skill.Id)" @onclick:stopPropagation="true">@skill.Name</button> <span class="status-badge neutral">@skill.StableKey</span></div><div class="stack-item-copy">@skill.Description</div><div class="stack-item-meta">@T("中繼資料", "Metadata") v@(skill.MetadataVersion) · @ShortHash(skill.MetadataHash) · @T("預設版本", "Default version") @(skill.DefaultVersionId?.ToString("D") ?? T("未設定", "Not set")) · @T("綁定", "Bindings") @skill.Bindings.Count</div></article> }</div> }
             @if (SelectedSkill is { } selected) {
                 <div class="subpanel"><div class="subpanel-title">@T($"{selected.Name} 明細", $"{selected.Name} details")</div><div class="stack-item-copy">@T("擁有者", "Owner") · @(selected.OwnerUserId?.ToString("D") ?? T("系統", "System"))<br/>@T("維護者", "Maintainers") · @string.Join(", ", selected.Maintainers)<br/>@T("風險", "Risk") · @DashboardText.Label(selected.RiskLevel)<br/>@T("使用時機", "When to use") · @selected.WhenToUse</div>
                     <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("版本", "Version")</th><th>@T("狀態", "Status")</th><th>@T("雜湊與來源", "Hash / provenance")</th><th>@T("信任等級", "Trust")</th><th>@T("操作", "Actions")</th></tr></thead><tbody>
@@ -192,9 +199,11 @@
         new(T("營運健康", "Operations Health"), "/operations#agent-executions", T("佇列與工作程序健康狀態", "Queue and worker health"))
     ];
     private IReadOnlyList<SkillSummaryResult> _skills = [];
+    private bool _registryReadSucceeded;
     private readonly Dictionary<int, IReadOnlyList<SkillTelemetryAggregateResult>> _analytics = [];
     private IReadOnlyList<SkillTelemetryTrendPointResult> _trend = [];
     private IReadOnlyList<SkillSearchGenerationResult> _generations = [];
+    private bool _indexSnapshotRead;
     private IReadOnlyList<SkillResolutionDetailResult> _resolutions = [];
     private IReadOnlyList<SkillSourceObservationResult> _sourceObservations = [];
     private SkillMetadataGovernanceReviewResult? _governance;
@@ -237,7 +246,25 @@
         version.Id == _publishVersionId && version.Status == SkillLifecycleStatus.Draft);
     private int PublishedCount => _skills.Sum(x => x.Versions.Count(v => v.Status == SkillLifecycleStatus.Published));
     private IReadOnlyList<SkillTelemetryAggregateResult> CurrentAnalytics => Analytics(_windowDays);
-    private decimal SuccessRate => CurrentAnalytics.Sum(x => x.InvocationCount) == 0 ? 0 : decimal.Divide(CurrentAnalytics.Sum(x => x.SuccessCount), CurrentAnalytics.Sum(x => x.InvocationCount));
+    private bool CanDescribeEmptyData => !_loading && string.IsNullOrWhiteSpace(_error);
+    private bool CanDescribeDiagnosticEmpty => CanDescribeEmptyData && _analytics.Count > 0;
+    private string RegistryCount(int count) => _skills.Count > 0 || (_registryReadSucceeded && CanDescribeEmptyData)
+        ? DashboardFormatting.Integer(count)
+        : "—";
+    private string? EmptyRegistryMessage => _skills.Count == 0 && _registryReadSucceeded && CanDescribeEmptyData
+        ? T("尚無登錄技能。", "No skills yet.")
+        : null;
+    private string GovernanceCount => _governance is { } governance && (governance.CandidateCount > 0 || CanDescribeDiagnosticEmpty)
+        ? DashboardFormatting.Integer(governance.CandidateCount)
+        : "—";
+    private decimal? SuccessRate
+    {
+        get
+        {
+            var invocations = CurrentAnalytics.Sum(x => x.InvocationCount);
+            return invocations == 0 ? null : decimal.Divide(CurrentAnalytics.Sum(x => x.SuccessCount), invocations);
+        }
+    }
     private IReadOnlyDictionary<string, int> StageReasonMatrix => CurrentAnalytics.SelectMany(x => x.StageReasonCounts).GroupBy(x => x.Key).OrderByDescending(x => x.Sum(v => v.Value)).ToDictionary(x => x.Key, x => x.Sum(v => v.Value), StringComparer.Ordinal);
     protected override Task OnInitializedAsync()
     {
@@ -272,7 +299,7 @@
             if (_registryAccount != account) SetRegistryAccount(account);
             if (account is null)
             {
-                _error = T("請重新登入以讀取 Skills 登錄簿。", "Sign in again to read the skill registry.");
+                _error = T("請重新登入以讀取技能登錄簿。", "Sign in again to read the skill registry.");
                 return;
             }
 
@@ -282,7 +309,11 @@
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
             var skills = await ReadRegistryAsync(account, token);
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
-            if (generation == _registryReadGeneration) _skills = skills;
+            if (generation == _registryReadGeneration)
+            {
+                _skills = skills;
+                _registryReadSucceeded = true;
+            }
 
             var owner = account.Account;
             var analytics = new Dictionary<int, IReadOnlyList<SkillTelemetryAggregateResult>>();
@@ -302,10 +333,12 @@
                 ? await ApiClient.GetSkillGovernanceAsync(token)
                 : await ApiClient.GetSkillGovernanceAsync(owner, token);
             token.ThrowIfCancellationRequested();
+            if (indexReadGeneration == _indexReadGeneration) _indexSnapshotRead = false;
             var generations = owner is null
                 ? await ApiClient.GetSkillSearchGenerationsAsync(token)
                 : await ApiClient.GetSkillSearchGenerationsAsync(owner, token);
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
+            if (indexReadGeneration == _indexReadGeneration) SetIndexSnapshot(generations);
             var resolutions = owner is null
                 ? await ApiClient.GetSkillResolutionsAsync(null, 50, token)
                 : await ApiClient.GetSkillResolutionsAsync(null, 50, owner, token);
@@ -314,7 +347,6 @@
             foreach (var entry in analytics) _analytics[entry.Key] = entry.Value;
             _trend = trend;
             _governance = governance;
-            if (indexReadGeneration == _indexReadGeneration) _generations = generations;
             _resolutions = resolutions;
             if (SelectedSkill is { } selected)
             {
@@ -460,6 +492,7 @@
                 string.Equals(version.ContentHash, imported.Version.ContentHash, StringComparison.OrdinalIgnoreCase))) return;
 
             _skills = skills;
+            _registryReadSucceeded = true;
             if (selectionIntentGeneration == _selectionIntentGeneration)
                 await SelectSkill(skill.Id);
         }
@@ -537,10 +570,12 @@
         ClearExport();
         ClearSourceObservations();
         _skills = [];
+        _registryReadSucceeded = false;
         _selectedSkillId = null;
         _analytics.Clear();
         _trend = [];
         _generations = [];
+        _indexSnapshotRead = false;
         _resolutions = [];
         _governance = null;
         _error = _notice = _bindingError = string.Empty;
@@ -877,7 +912,7 @@
             var account = await DashboardExportAccount.RequireAsync(AuthenticationState);
             var generations = await ReadIndexGenerationsAsync(account, request.Token);
             if (!IsCurrentIndexRequest(request)) return;
-            _generations = generations;
+            SetIndexSnapshot(generations);
             if (target is not null && (!CanRestoreGeneration(target) || !generations.Contains(target)))
             {
                 _indexStatus = T("目標索引已變更。請重新選取。", "The target index changed. Select it again.");
@@ -918,7 +953,7 @@
             var token = request.Token;
             var before = await ReadIndexGenerationsAsync(account, token);
             if (!IsCurrentIndexRequest(request)) return;
-            _generations = before;
+            SetIndexSnapshot(before);
             if (change.Current != ActiveGeneration(before) || (change.Target is { } target && !before.Contains(target)))
             {
                 _indexStatus = T("啟用狀態或目標索引已變更。請重新準備操作。", "The activation state or target changed. Prepare the operation again.");
@@ -949,7 +984,7 @@
 
             var observed = await ReadIndexGenerationsAsync(account, token);
             if (!IsCurrentIndexRequest(request)) return;
-            _generations = observed;
+            SetIndexSnapshot(observed);
             var active = ActiveGeneration(observed);
             _indexStatus = targetId is { } id && active is { } generation && generation.GenerationId == id &&
                 (change.Rebuild is not { } expected ||
@@ -964,10 +999,17 @@
     private static SkillSearchGenerationResult? ActiveGeneration(IReadOnlyList<SkillSearchGenerationResult> generations)
         => generations.SingleOrDefault(item => item.Status == SkillSearchGenerationStatus.Active);
 
+    private void SetIndexSnapshot(IReadOnlyList<SkillSearchGenerationResult> generations)
+    {
+        _generations = generations;
+        _indexSnapshotRead = true;
+    }
+
     private async Task<IReadOnlyList<SkillSearchGenerationResult>> ReadIndexGenerationsAsync(DashboardExportAccount account, CancellationToken token)
     {
         await account.EnsureCurrentAsync(AuthenticationState);
         token.ThrowIfCancellationRequested();
+        _indexSnapshotRead = false;
         var generations = await ApiClient.GetSkillSearchGenerationsAsync(account, token);
         await account.EnsureCurrentAsync(AuthenticationState);
         return generations;
