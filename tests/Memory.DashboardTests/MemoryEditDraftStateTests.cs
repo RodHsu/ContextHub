@@ -378,13 +378,17 @@ public sealed class MemoryEditDraftStateTests
     {
         Completed,
         Failed,
-        Pending
+        Pending,
+        Forbidden,
+        Missing
     }
 
     [Theory]
     [InlineData(NewerReadback.Completed)]
     [InlineData(NewerReadback.Failed)]
     [InlineData(NewerReadback.Pending)]
+    [InlineData(NewerReadback.Forbidden)]
+    [InlineData(NewerReadback.Missing)]
     public async Task A_newer_confirmed_memory_edit_prevents_an_older_details_reply_from_replacing_the_view(NewerReadback newer)
     {
         var original = Document();
@@ -406,7 +410,7 @@ public sealed class MemoryEditDraftStateTests
                 [new(original.Id, original.ProjectId, original.ExternalKey, original.Scope, original.MemoryType, original.Title,
                     original.Summary, original.SourceType, original.SourceRef, original.Tags, original.Importance, original.Confidence,
                     original.Version, original.Status, original.UpdatedAt)], 1, 25, 1)),
-            nameof(IContextHubApiClient.GetMemoryDetailsAsync) when args.Length == 2 =>
+            nameof(IContextHubApiClient.GetMemoryDetailsAsync) when commands.Count == 0 =>
                 Task.FromResult<MemoryDetailsResult?>(new(original, [], [])),
             nameof(IContextHubApiClient.GetMemoryDetailsAsync) => ReadCommittedDetails((Guid)args[0]!, (DashboardExportAccount)args[1]!),
             nameof(IContextHubApiClient.GetMemoryForEditAsync) => Task.FromResult<MemoryDocument?>(currentDocument),
@@ -452,8 +456,21 @@ public sealed class MemoryEditDraftStateTests
                 second.SetResult(committedDetails[1]);
             else if (newer == NewerReadback.Failed)
                 second.SetException(new HttpRequestException("Synthetic details unavailable", null, HttpStatusCode.ServiceUnavailable));
+            else if (newer == NewerReadback.Forbidden)
+                second.SetException(new HttpRequestException("Synthetic details denied", null, HttpStatusCode.Forbidden));
+            else if (newer == NewerReadback.Missing)
+                second.SetResult(null);
             if (newer != NewerReadback.Pending)
                 await secondSave;
+
+            if (newer is NewerReadback.Forbidden or NewerReadback.Missing)
+            {
+                first.SetResult(committedDetails[0]);
+                await firstSave;
+                renderer.Elements().Should().NotContain(element => element.Tag == "pre" ||
+                    element.Tag == "button" && element.Text.Trim() == original.Title);
+                return;
+            }
 
             var expected = newer == NewerReadback.Completed ? committedDetails[1].Document.Content : original.Content;
             DisplayedContent().Should().Be(expected);

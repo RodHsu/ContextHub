@@ -1074,7 +1074,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         DashboardExportAccount account, CancellationToken cancellationToken)
         => GetStepUpRequirementAsync(operation, purpose, resourceType, resourceId, cancellationToken);
 
-    public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken)
+    public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         if (IsFixtureEnabled("inventoryRetryFixture") && request.Page == 2 &&
             Interlocked.Increment(ref _memoryInventoryPageFailureReads) == 1)
@@ -1135,7 +1135,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             items.Length));
     }
 
-    public Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>([]);
 
     public Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
@@ -1334,6 +1334,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         {
             return Task.FromResult<MemoryDetailsResult?>(null);
         }
+
+        if (IsFixtureEnabled("memoryExactReadback") && document.ExternalKey == "load-memory-500" &&
+            Interlocked.Increment(ref _lastMemoryReadFailures) == 1)
+            return Task.FromException<MemoryDetailsResult?>(
+                new HttpRequestException("Synthetic memory readback error", null, HttpStatusCode.ServiceUnavailable));
 
         var chunkText = Profile == DashboardBrowserTestProfile.Dense
             ? string.Join(Environment.NewLine, Enumerable.Range(1, 8).Select(index => $"Dense chunk line {index}: shared summary, project isolation, and runtime layout verification payload {index}."))
@@ -1576,7 +1581,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<JobResult> GetJobAsync(Guid id, DashboardExportAccount? account, CancellationToken cancellationToken)
         => ReadJobsReadbackFixtureAsync(id);
 
-    public Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken)
+    public Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult(new EnqueueSummaryRefreshResult(Guid.NewGuid(), MemoryJobStatus.Pending));
 
     public Task<MaintenanceStatusResult> GetMaintenanceStatusAsync(CancellationToken cancellationToken)

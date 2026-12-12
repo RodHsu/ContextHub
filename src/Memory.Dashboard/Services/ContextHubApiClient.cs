@@ -182,8 +182,8 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(StepUpOperationClass operation, string purpose, string? resourceType, string? resourceId, CancellationToken cancellationToken);
     Task<StepUpAuthorizationResult> GetStepUpRequirementAsync(StepUpOperationClass operation, string purpose, string? resourceType, string? resourceId,
         DashboardExportAccount account, CancellationToken cancellationToken);
-    Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken);
-    Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken);
+    Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null);
+    Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null);
     Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null);
     Task<ChatGptProposalResult> ApproveChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken, DashboardExportAccount? account = null);
     Task<ChatGptProposalResult> RejectChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken, DashboardExportAccount? account = null);
@@ -269,7 +269,7 @@ public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
     Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, CancellationToken cancellationToken);
     Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => EnqueueReindexAsync(request, cancellationToken);
-    Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken);
+    Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null);
     Task<MaintenanceStatusResult> GetMaintenanceStatusAsync(CancellationToken cancellationToken);
     Task<MaintenanceStatusResult> GetMaintenanceStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
         => GetMaintenanceStatusAsync(cancellationToken);
@@ -1653,10 +1653,10 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ["limit"] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture)
         });
 
-    public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken)
-        => GetRequiredAsync<PagedResult<MemoryListItemResult>>(BuildMemoriesUrl(request), cancellationToken);
+    public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
+        => GetRequiredAsync<PagedResult<MemoryListItemResult>>(BuildMemoriesUrl(request), cancellationToken, FailureStatus.Direct, account);
 
-    public Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var query = new Dictionary<string, string?>
         {
@@ -1668,7 +1668,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
         return GetRequiredAsync<IReadOnlyList<ConversationCheckpointSearchResult>>(
             QueryHelpers.AddQueryString("/api/conversations/checkpoints/search", query),
-            cancellationToken);
+            cancellationToken, FailureStatus.Direct, account);
     }
 
     public async Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
@@ -2134,8 +2134,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             return null;
         }
 
-        return await ReadRequiredAsync<MemoryDetailsResult>(response, cancellationToken,
-            account is null ? FailureStatus.None : FailureStatus.Direct);
+        return await ReadRequiredAsync<MemoryDetailsResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public async Task<MemoryDocument?> GetMemoryForEditAsync(string projectId, Guid memoryId, CancellationToken cancellationToken,
@@ -2330,8 +2329,12 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
     public Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => PostAccountBoundAsync<EnqueueReindexRequest, EnqueueReindexResult>("/api/jobs/reindex", request, account, cancellationToken);
 
-    public async Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken)
+    public async Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
+        if (account is not null)
+            return await PostAccountBoundAsync<EnqueueSummaryRefreshRequest, EnqueueSummaryRefreshResult>(
+                "/api/jobs/summary-refresh", request, account, cancellationToken);
+
         using var response = await httpClient.PostAsJsonAsync("/api/jobs/summary-refresh", request, cancellationToken);
         return await ReadRequiredAsync<EnqueueSummaryRefreshResult>(response, cancellationToken);
     }

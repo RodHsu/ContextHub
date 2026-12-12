@@ -6,6 +6,7 @@ namespace Memory.Dashboard.Services.Testing;
 internal sealed partial class BrowserTestContextHubApiClient
 {
     private const int InventoryLoadCount = 500;
+    private int _lastMemoryReadFailures;
     private const string InventoryLoadProject = "ContextHub";
     private const string InventoryLongValue = "跨部門資料匯入與版本一致性 " +
         "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" +

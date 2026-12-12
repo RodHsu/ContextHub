@@ -147,3 +147,18 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
 }
+
+.memory-detail-feedback {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.memory-detail-feedback > * {
+    flex: none;
+    max-inline-size: 100%;
+    white-space: normal;
+}

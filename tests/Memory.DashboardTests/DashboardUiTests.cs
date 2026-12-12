@@ -2122,7 +2122,7 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
             444_000,
             94.59);
 
-    public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken)
+    public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         LastMemoryListRequest = request;
         return Task.FromResult(new PagedResult<MemoryListItemResult>(
@@ -2134,7 +2134,7 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
         1));
     }
 
-    public Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>([]);
 
     public Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
@@ -2274,7 +2274,7 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
         => Task.FromResult(new JobResult(id, MemoryJobType.Reindex, MemoryJobStatus.Pending, "{}", string.Empty,
             DateTimeOffset.UtcNow, null, null));
 
-    public Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken)
+    public Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult(new EnqueueSummaryRefreshResult(Guid.NewGuid(), MemoryJobStatus.Pending));
 
     public Task<MaintenanceStatusResult> GetMaintenanceStatusAsync(CancellationToken cancellationToken)

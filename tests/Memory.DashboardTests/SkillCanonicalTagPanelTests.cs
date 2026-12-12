@@ -832,6 +832,8 @@ public sealed class SkillCanonicalTagPanelTests
         public void NotifyPreviousAccount()
             => NotifyAuthenticationStateChanged(Task.FromResult(new AuthenticationState(Principal(Guid.NewGuid()))));
 
+        public void NotifyCurrentAccount() => NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+
         private ClaimsPrincipal Principal(Guid? userId = null) => new(new ClaimsIdentity(
             [new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", (userId ?? _userId).ToString("D"))], "Test"));
     }
