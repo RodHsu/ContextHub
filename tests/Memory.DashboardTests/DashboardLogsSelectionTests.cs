@@ -185,6 +185,66 @@ public sealed class DashboardLogsSelectionTests
             "onclick", new MouseEventArgs());
     }
 
+    [Fact]
+    public async Task Delayed_browser_time_resolution_does_not_restore_filters_after_switching_accounts()
+    {
+        var authentication = new LogsAuthentication();
+        var clock = new DelayedClockResolution();
+        using var transport = new RecordedLogsTransport((_, _) => Task.FromResult(Json(Array.Empty<LogEntryResult>())));
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .AddSingleton<IJSRuntime>(clock)
+            .AddSingleton<AuthenticationStateProvider>(authentication)
+            .AddSingleton<NavigationManager, LogsNavigation>()
+            .AddSingleton(Options.Create(new DashboardOptions { Polling = new() { LogsSeconds = 0 } }))
+            .AddSingleton(Options.Create(new MemoryOptions()))
+            .AddSingleton<IInstanceSettingsService, LocalOnlyInstanceSettingsService>()
+            .AddSingleton<IDashboardRuntimeSettingsAccessor, DashboardRuntimeSettingsAccessor>()
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Logs>();
+
+        var originalStart = StartInput();
+        var originalHandler = originalStart.Events["onchange"];
+        var change = renderer.DispatchAsync(originalStart, "onchange", new ChangeEventArgs { Value = "2026-11-01T01:40:00" });
+        try
+        {
+            await clock.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await renderer.Dispatcher.InvokeAsync(authentication.SwitchAdmin);
+            await renderer.FlushAsync();
+            Assert.NotEqual(originalHandler, StartInput().Events["onchange"]);
+            Assert.Empty(StartInput().Attribute("value")?.ToString() ?? string.Empty);
+        }
+        finally
+        {
+            var earlier = new DateTimeOffset(2026, 11, 1, 5, 40, 0, TimeSpan.Zero);
+            clock.Release.TrySetResult([earlier, earlier.AddHours(1)]);
+            await change.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.Empty(StartInput().Attribute("value")?.ToString() ?? string.Empty);
+        Assert.DoesNotContain(renderer.Elements(), element => element.Text.Contains("開始時間出現次序", StringComparison.Ordinal));
+
+        WorkItemEditorElement StartInput() => renderer.Elements().First(element =>
+            element.Tag == "input" && Equals(element.Attribute("type"), "datetime-local"));
+    }
+
+    private sealed class DelayedClockResolution : IJSRuntime
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<DateTimeOffset[]> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => InvokeAsync<T>(identifier, CancellationToken.None, args);
+
+        public async ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken cancellationToken, object?[]? args)
+        {
+            Assert.Equal("contextHubTime.parseLocalTimestamp", identifier);
+            Started.TrySetResult();
+            return (T)(object)await Release.Task.WaitAsync(cancellationToken);
+        }
+    }
+
     private sealed class RecordedLogsTransport(Func<HttpRequestMessage, DashboardExportAccount?, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -213,6 +273,13 @@ public sealed class DashboardLogsSelectionTests
 
         public void RemoveAdminRole()
             => _user = new ClaimsPrincipal(new ClaimsIdentity(_user.Claims.Where(claim => claim.Type != ClaimTypes.Role), "test"));
+
+        public void SwitchAdmin()
+        {
+            _user = new ClaimsPrincipal(new ClaimsIdentity(_user.Claims.Where(claim => claim.Type != "contexthub:user_id")
+                .Append(new Claim("contexthub:user_id", Guid.NewGuid().ToString("D"))), "test"));
+            NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+        }
     }
 
     private sealed class NoJavaScript : IJSRuntime

@@ -26,6 +26,31 @@ internal sealed partial class BrowserTestContextHubApiClient
             .ToArray();
     });
 
+    private static readonly Lazy<LogEntryResult[]> RepeatedTimeRows = new(() =>
+    {
+        var zones = new[]
+        {
+            (Name: "NY", First: new DateTimeOffset(2026, 11, 1, 5, 40, 0, TimeSpan.Zero), Repeat: TimeSpan.FromHours(1)),
+            (Name: "LH", First: new DateTimeOffset(2026, 4, 4, 14, 40, 0, TimeSpan.Zero), Repeat: TimeSpan.FromMinutes(30))
+        };
+        return zones.SelectMany(zone => new[]
+        {
+            (Name: "BEFORE", Time: zone.First.AddMinutes(-1)),
+            (Name: "FIRST", Time: zone.First),
+            (Name: "SECOND", Time: zone.First.Add(zone.Repeat)),
+            (Name: "AFTER", Time: zone.First.Add(zone.Repeat).AddMinutes(1))
+        }.Select(item => (Label: $"DST-{zone.Name}-{item.Name}", item.Time)))
+            .Select((item, index) => LogLoadRows.Value[index] with
+            {
+                Id = SyntheticLogIdBase + 501 + index,
+                Message = item.Label,
+                CreatedAt = item.Time
+            }).ToArray();
+    });
+
+    private IEnumerable<LogEntryResult> LogFixtureRows()
+        => IsFixtureEnabled("logRepeatedTime") ? LogLoadRows.Value.Concat(RepeatedTimeRows.Value) : LogLoadRows.Value;
+
     private bool IsLogLoadFixture()
         => _environment.IsEnvironment("Testing") &&
            Uri.TryCreate(_navigation.Uri, UriKind.Absolute, out var uri) &&
@@ -38,7 +63,7 @@ internal sealed partial class BrowserTestContextHubApiClient
         var levels = (request.Level ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var temporarilyMissingOldest = IsFixtureEnabled("logReadback") &&
             Volatile.Read(ref _oldestLogReadFailures) == 1 && request.Query == "LOAD-LOG-500";
-        return LogLoadRows.Value
+        return LogFixtureRows()
             .Where(row => !temporarilyMissingOldest || row.Id != SyntheticLogIdBase + 500)
             .Where(row => ProjectContext.Matches(row.ProjectId, request.ProjectId))
             .Where(row => services.Length == 0 || services.Contains(row.ServiceName, StringComparer.OrdinalIgnoreCase))
@@ -62,6 +87,6 @@ internal sealed partial class BrowserTestContextHubApiClient
             return Task.FromException<LogEntryResult?>(new HttpRequestException("Synthetic log detail failure",
                 null, System.Net.HttpStatusCode.ServiceUnavailable));
 
-        return Task.FromResult(LogLoadRows.Value.SingleOrDefault(log => log.Id == id));
+        return Task.FromResult(LogFixtureRows().SingleOrDefault(log => log.Id == id));
     }
 }

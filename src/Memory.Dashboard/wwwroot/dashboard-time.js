@@ -1,12 +1,31 @@
 window.contextHubTime = {
-    parseLocalTimestamp(localValue) {
+    parseLocalTimestamp(localValue, allOccurrences = false) {
         const date = new Date(localValue);
         if (Number.isNaN(date.getTime())) {
             return null;
         }
 
         const localText = localValue.replace("T", " ").replaceAll("-", "/");
-        return window.contextHubTime.formatLocalTimestamp(date.toISOString()) === localText ? date.toISOString() : null;
+        const earlier = date.toISOString();
+        if (window.contextHubTime.formatLocalTimestamp(earlier) !== localText) {
+            return null;
+        }
+        if (!allOccurrences) {
+            return earlier;
+        }
+
+        // Date resolves a repeated local time to its first occurrence. A larger
+        // offset by the following day identifies a possible second occurrence.
+        const nextDay = new Date(date.getTime() + 24 * 60 * 60 * 1000);
+        const offsetChange = nextDay.getTimezoneOffset() - date.getTimezoneOffset();
+        if (offsetChange > 0) {
+            const later = new Date(date.getTime() + offsetChange * 60 * 1000).toISOString();
+            if (window.contextHubTime.formatLocalTimestamp(later) === localText) {
+                return [earlier, later];
+            }
+        }
+
+        return [earlier];
     },
 
     formatLocalTimestamp(isoValue) {

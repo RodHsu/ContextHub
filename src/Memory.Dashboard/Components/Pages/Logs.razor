@@ -76,15 +76,11 @@
             </details>
             <input @bind="_traceId" aria-label="@T("追蹤 Id (Trace Id)", "Trace ID")" placeholder="@T("追蹤 Id (Trace Id)", "Trace ID")" />
             <input @bind="_requestId" aria-label="@T("請求 Id (Request Id)", "Request ID")" placeholder="@T("請求 Id (Request Id)", "Request ID")" />
-            <label class="logs-date-filter">
-                <span>@T("開始時間", "Start time")</span>
-                <input type="datetime-local" @bind="_from" />
-            </label>
-            <label class="logs-date-filter">
-                <span>@T("結束時間", "End time")</span>
-                <input type="datetime-local" @bind="_to" />
-            </label>
-            <small class="logs-time-zone-note">@T("時間範圍使用瀏覽器時區。", "Time filters use your browser’s time zone.")</small>
+            <div class="logs-time-fields">
+                @TimeFilter(_from, T("開始時間", "Start time"), T("開始時間出現次序", "Start time occurrence"))
+                @TimeFilter(_to, T("結束時間", "End time"), T("結束時間出現次序", "End time occurrence"))
+                <small class="logs-time-zone-note">@T("時間範圍使用瀏覽器時區。同一時間出現兩次時，可選擇其中一次。", "Time filters use your browser’s time zone. If a time occurs twice, choose which occurrence to search.")</small>
+            </div>
         </div>
     </section>
 
@@ -194,8 +190,8 @@
     private string? _query;
     private string? _traceId;
     private string? _requestId;
-    private DateTime? _from;
-    private DateTime? _to;
+    private LogTimeBound _from = new();
+    private LogTimeBound _to = new();
     private readonly List<string> _selectedServiceNames = [];
     private readonly List<string> _selectedLevels = [];
     private readonly List<string> _knownServiceNames = [];
@@ -330,19 +326,77 @@
     {
         var query = new LogQueryRequest(
             _query, BuildFilterValue(_selectedServiceNames), BuildFilterValue(_selectedLevels), _traceId, _requestId);
-        var fromInput = _from;
-        var toInput = _to;
-        var from = await ToBrowserInstantAsync(fromInput);
-        var to = await ToBrowserInstantAsync(toInput);
+        var fromInput = _from.Value;
+        var toInput = _to.Value;
+        var fromOccurrence = _from.Occurrence;
+        var toOccurrence = _to.Occurrence;
+        var from = ChooseInstant(await ReadOccurrencesAsync(fromInput), fromOccurrence);
+        var to = ChooseInstant(await ReadOccurrencesAsync(toInput), toOccurrence);
         return (fromInput.HasValue && from is null) || (toInput.HasValue && to is null) || from > to
             ? null : query with { From = from, To = to };
     }
 
-    private async Task<DateTimeOffset?> ToBrowserInstantAsync(DateTime? value)
+    private static DateTimeOffset? ChooseInstant(DateTimeOffset[]? occurrences, string selection) => occurrences switch
+    {
+        [_, var later] when selection == "later" => later,
+        [var earlier, ..] => earlier,
+        _ => null
+    };
+
+    private async Task SetTimeFilterAsync(LogTimeBound bound, DateTime? value)
+    {
+        if (bound != _from && bound != _to) return;
+
+        bound.Value = value;
+        var revision = ++bound.Revision;
+        bound.Occurrence = "earlier";
+        bound.HasRepeatedTime = false;
+        try
+        {
+            var occurrences = await ReadOccurrencesAsync(bound.Value);
+            if (revision == bound.Revision)
+                bound.HasRepeatedTime = occurrences is { Length: 2 };
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+        }
+        catch (JSException)
+        {
+            // Submitting still reports an error through the normal search feedback.
+        }
+    }
+
+    private async Task<DateTimeOffset[]?> ReadOccurrencesAsync(DateTime? value)
         => value is { } date
-            ? await JsRuntime.InvokeAsync<DateTimeOffset?>("contextHubTime.parseLocalTimestamp", _cts.Token,
-                date.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture))
+            ? await JsRuntime.InvokeAsync<DateTimeOffset[]?>("contextHubTime.parseLocalTimestamp", _cts.Token,
+                date.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), true)
             : null;
+
+    private RenderFragment TimeFilter(LogTimeBound bound, string timeLabel, string occurrenceLabel) =>
+        @<div class="logs-date-filter" @key="bound">
+            <label>
+                <span>@timeLabel</span>
+                <input type="datetime-local" @bind:get="bound.Value" @bind:set="(DateTime? value) => SetTimeFilterAsync(bound, value)" />
+            </label>
+            @if (bound.HasRepeatedTime)
+            {
+                <label>
+                    <span>@occurrenceLabel</span>
+                    <select @bind="bound.Occurrence">
+                        <option value="earlier">@T("第一次（較早）", "First occurrence (earlier)")</option>
+                        <option value="later">@T("第二次（較晚）", "Second occurrence (later)")</option>
+                    </select>
+                </label>
+            }
+        </div>;
+
+    private sealed class LogTimeBound
+    {
+        public DateTime? Value { get; set; }
+        public string Occurrence { get; set; } = "earlier";
+        public bool HasRepeatedTime { get; set; }
+        public int Revision { get; set; }
+    }
 
     private Task SelectAsync(LogEntryResult entry)
         => _logs.Any(item => ReferenceEquals(item, entry)) && _account is { } account
@@ -466,7 +520,8 @@
         _knownLevels.Clear();
         _selectedServiceNames.Clear();
         _selectedLevels.Clear();
-        _from = _to = null;
+        _from = new();
+        _to = new();
         _query = _traceId = _requestId = null;
         _lastUpdatedAt = null;
         _loadError = null;

@@ -35,7 +35,9 @@
 }
 
 .logs-filter-grid > :is(input, label, details),
-.logs-date-filter input {
+.logs-time-fields,
+.logs-date-filter > label,
+.logs-date-filter :is(input, select) {
     min-inline-size: 0;
     max-inline-size: 100%;
 }
@@ -52,8 +54,17 @@
     white-space: normal;
 }
 
+.logs-time-fields {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
+    gap: 0.55rem 0.75rem;
+    align-items: start;
+}
+
 .logs-date-filter {
-    align-self: start;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.45rem;
 }
 
 .logs-time-zone-note {
