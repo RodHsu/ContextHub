@@ -116,10 +116,10 @@
                                     <span>v@(item.LeaseVersion)</span>
                                     @if (item.LeaseExpiresAt is { } expiresAt)
                                     {
-                                        <br /><time datetime="@expiresAt.ToString("O")">@DashboardFormatting.Timestamp(expiresAt)</time>
+                                        <br /><ClientLocalTime Value="expiresAt" />
                                     }
                                 </td>
-                                <td><time datetime="@item.UpdatedAt.ToString("O")">@DashboardFormatting.Timestamp(item.UpdatedAt)</time></td>
+                                <td><ClientLocalTime Value="item.UpdatedAt" /></td>
                                 <td><button class="secondary-button" @onclick="() => LoadDetailAsync(item.Id)" disabled="@(_loading || _loadingDetail)">@T("檢視", "View")</button></td>
                             </tr>
                         }
@@ -176,7 +176,7 @@
                                     <th scope="row">@auditEvent.Sequence</th>
                                     <td>@EventLabel(auditEvent.EventType)</td>
                                     <td>@auditEvent.AgentId</td>
-                                    <td><time datetime="@auditEvent.CreatedAt.ToString("O")">@DashboardFormatting.Timestamp(auditEvent.CreatedAt)</time></td>
+                                    <td><ClientLocalTime Value="auditEvent.CreatedAt" /></td>
                                     <td><code class="code-inline selectable-text">@auditEvent.PayloadJson</code></td>
                                 </tr>
                             }

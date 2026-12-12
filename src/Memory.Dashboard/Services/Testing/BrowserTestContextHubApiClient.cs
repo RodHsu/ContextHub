@@ -3144,10 +3144,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         if (IsDomainLoad("executions"))
         {
-            var items = ReadExecutionLoad(projectId);
+            var items = ReadExecutionLoad(projectId, includeActiveLease: IsFixtureEnabled("diagnosticLocalTime"));
             return Task.FromResult(new AgentExecutionDashboardResult(projectId,
-                new Dictionary<AgentExecutionStatus, int> { [AgentExecutionStatus.Completed] = items.Count },
-                0, 0, 0, items.Take(25).ToArray()));
+                items.GroupBy(item => item.Status).ToDictionary(group => group.Key, group => group.Count()),
+                items.Count(item => item.LeaseExpiresAt.HasValue), 0, 0, items.Take(25).ToArray()));
         }
         var useFixture = UseSkillsExecutionFixture(projectId);
         var counts = Enum.GetValues<AgentExecutionStatus>().ToDictionary(status => status, _ => 0);
@@ -3163,7 +3163,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<AgentExecutionResult?> GetAgentExecutionAsync(Guid executionId, CancellationToken cancellationToken)
         => Task.FromResult<AgentExecutionResult?>(IsDomainLoad("executions")
-            ? ReadExecutionLoad(InventoryLoadProject).SingleOrDefault(item => item.Id == executionId)
+            ? ReadExecutionLoad(InventoryLoadProject, includeActiveLease: IsFixtureEnabled("diagnosticLocalTime")).SingleOrDefault(item => item.Id == executionId)
             : UseSkillsExecutionFixture() && executionId == BrowserExecution.Id
             ? BrowserExecution
             : null);

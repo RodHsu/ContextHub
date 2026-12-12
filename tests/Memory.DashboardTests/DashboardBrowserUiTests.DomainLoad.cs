@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using FluentAssertions;
 using Microsoft.Playwright;
@@ -14,6 +15,65 @@ public sealed partial class DashboardBrowserUiTests
 
     public static IEnumerable<object[]> DomainLoadViewports =>
         DomainLoadViewportCases.Select(viewport => new object[] { viewport.Width, viewport.Height, viewport.English });
+
+    public static IEnumerable<object[]> DiagnosticLocalTimestampCases =>
+        from viewport in DomainLoadViewportCases
+        from executions in new[] { false, true }
+        select new object[] { viewport.Width, viewport.Height, viewport.English, executions };
+
+    [Theory]
+    [MemberData(nameof(DiagnosticLocalTimestampCases))]
+    public async Task Diagnostic_Timestamps_Use_Browser_Date_And_Keep_The_Original_Instant(int width, int height, bool english, bool executions)
+    {
+        var zoneId = english ? "Pacific/Honolulu" : "Pacific/Kiritimati";
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(zoneId);
+        var route = executions ? "agent-executions" : "connectivity";
+        var fixture = executions ? "executions" : "connectivity";
+        await using var context = await _fixture.CreateContextAsync(new("diagnostic-local-time", width, height), zoneId);
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, $"/{route}?domainLoad={fixture}&diagnosticLocalTime=true", english);
+        Assert.Equal(zoneId, await page.EvaluateAsync<string>("Intl.DateTimeFormat().resolvedOptions().timeZone"));
+
+        var region = executions ? english ? "Recent executions" : "近期執行" : english ? "Recent observations" : "最近觀測";
+        var rows = page.GetByRole(AriaRole.Region, new() { Name = region, Exact = true }).Locator("tbody tr");
+        if (executions)
+        {
+            var leaseAt = await AssertTimestampAsync(rows.First.Locator("td").Nth(3).Locator("time"));
+            var updated = rows.Last.Locator("td").Nth(4).Locator("time");
+            var updatedAt = await AssertTimestampAsync(updated);
+            Assert.Equal(new DateTimeOffset(2026, 12, 1, 0, 15, 0, TimeSpan.Zero), leaseAt);
+            Assert.Equal(new DateTimeOffset(2026, 11, 30, 23, 35, 0, TimeSpan.Zero), updatedAt);
+            var acrossMidnight = english ? leaseAt : updatedAt;
+            Assert.NotEqual(acrossMidnight.UtcDateTime.Date, TimeZoneInfo.ConvertTime(acrossMidnight, zone).Date);
+            await rows.Last.GetByRole(AriaRole.Button).PressAsync("Enter");
+            var audit = page.GetByRole(AriaRole.Region, new() { Name = english ? "Execution audit details" : "執行稽核明細", Exact = true });
+            Assert.Equal(DateTimeOffset.UnixEpoch.AddDays(20_000), await AssertTimestampAsync(audit.Locator("time").First));
+            await RecordInventoryLoadAsync(page, route, width, english, 25, "browser-local-audit-time");
+        }
+        else
+        {
+            var summary = page.GetByRole(AriaRole.Region, new() { Name = english ? "Summary trends" : "摘要趨勢", Exact = true });
+            await AssertTimestampAsync(summary.Locator("time").First);
+            await Expect(rows.Last).ToContainTextAsync("browser-test-100");
+            await AssertTimestampAsync(rows.Last.Locator("time"));
+            await RecordInventoryLoadAsync(page, route, width, english, 100, "browser-local-observation-time");
+        }
+
+        await page.ReloadAsync();
+        await Expect(page.Locator("html")).ToHaveAttributeAsync("lang", english ? "en" : "zh-Hant");
+        await AssertTimestampAsync(rows.Last.Locator("time").Last);
+
+        async Task<DateTimeOffset> AssertTimestampAsync(ILocator timestamp)
+        {
+            await Expect(timestamp).ToBeVisibleAsync();
+            var raw = await timestamp.GetAttributeAsync("datetime");
+            Assert.True(DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var instant));
+            Assert.Equal(TimeSpan.Zero, instant.Offset);
+            var expected = TimeZoneInfo.ConvertTime(instant, zone).ToString("yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture);
+            await Expect(timestamp).ToHaveTextAsync(expected);
+            return instant;
+        }
+    }
 
     [Theory]
     [MemberData(nameof(DomainLoadViewports))]

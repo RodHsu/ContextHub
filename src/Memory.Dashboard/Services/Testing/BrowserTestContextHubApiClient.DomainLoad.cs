@@ -150,11 +150,11 @@ internal sealed partial class BrowserTestContextHubApiClient
         };
     }).ToArray();
 
-    private static IReadOnlyList<AgentExecutionResult> ReadExecutionLoad(string projectId) => DomainRows(index =>
+    private static IReadOnlyList<AgentExecutionResult> ReadExecutionLoad(string projectId, bool includeActiveLease = false) => DomainRows(index =>
     {
         var id = InventoryLoadId("789c0000", index);
         var repository = DomainLoadName("EXECUTION", index);
-        return BrowserExecution with
+        var item = BrowserExecution with
         {
             Id = id,
             ProjectId = projectId,
@@ -162,6 +162,9 @@ internal sealed partial class BrowserTestContextHubApiClient
             Package = BrowserExecution.Package with { ExecutionId = id, ProjectId = projectId, RepositoryId = repository },
             UpdatedAt = DomainLoadDate.AddMinutes(-index)
         };
+        return includeActiveLease && index == 1
+            ? item with { Status = AgentExecutionStatus.Running, LeaseExpiresAt = DomainLoadDate.AddMinutes(15), CompletedAt = null, Events = [] }
+            : item;
     }).ToArray();
 
     private static IReadOnlyList<UserPreferenceResult> PreferenceDomainLoad { get; } = DomainRows(index => new UserPreferenceResult(

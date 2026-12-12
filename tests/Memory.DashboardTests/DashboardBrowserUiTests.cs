@@ -5127,7 +5127,7 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
         }
     }
 
-    internal async Task<IBrowserContext> CreateContextAsync(DashboardViewport viewport)
+    internal async Task<IBrowserContext> CreateContextAsync(DashboardViewport viewport, string timezoneId = "Asia/Taipei")
     {
         if (_browser is null)
         {
@@ -5141,7 +5141,7 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
                 Width = viewport.Width,
                 Height = viewport.Height
             },
-            TimezoneId = "Asia/Taipei"
+            TimezoneId = timezoneId
         });
     }
 
