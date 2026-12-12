@@ -611,6 +611,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         {
             KnownProjectIds = projects,
             Projections = states,
+            IncrementalRuns = [.. operations.IncrementalRuns, operations.IncrementalRuns[0] with
+            {
+                RunId = Guid.NewGuid(), JobType = "projection-retry", Status = PlatformBackgroundRunStatus.RetryScheduled
+            }],
             ProjectionCoverage = new(false, false),
             Authority = operations.Authority with { LatestSequence = read * 100 }
         });

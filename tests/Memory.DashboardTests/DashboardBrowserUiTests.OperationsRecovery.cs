@@ -8,6 +8,67 @@ namespace Memory.DashboardTests;
 
 public sealed partial class DashboardBrowserUiTests
 {
+    public static IEnumerable<object[]> OperationsStatusSearchViewports =>
+        from viewport in DomainLoadViewportCases
+        from english in new[] { false, true }
+        select new object[] { viewport.Width, viewport.Height, english };
+
+    [Theory]
+    [MemberData(nameof(OperationsStatusSearchViewports))]
+    public async Task Operations_search_matches_rendered_status_and_keeps_raw_codes(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("operations-status-search", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/operations?operationsRecovery=true", english);
+        var search = page.GetByRole(AriaRole.Searchbox, new() { Name = english ? "Search this page" : "搜尋目前畫面" });
+        var projections = page.Locator(".operations-projection-table");
+        var rows = projections.Locator("tbody tr");
+        var incremental = page.Locator(".operations-path-card").First;
+        var service = page.Locator(".operations-service-list > article");
+        var staleLabel = english ? "Stale / degraded" : "過期／降級";
+        var retryLabel = english ? "Retry scheduled" : "已排程重試";
+
+        await Expect(rows).ToHaveCountAsync(500);
+        await search.FillAsync(staleLabel);
+        await Expect(rows).Not.ToHaveCountAsync(500);
+        await RecordInventoryLoadAsync(page, "operations-status", width, english, await rows.CountAsync(), "localized-projection-search");
+        await Expect(rows).ToHaveCountAsync(250);
+        await Expect(rows.Last).ToContainTextAsync("LOAD-PROJECTION-499");
+        await search.FillAsync("stale degraded");
+        await Expect(rows).ToHaveCountAsync(250);
+
+        await search.FillAsync(retryLabel);
+        await Expect(incremental.Locator(".operations-run-row")).ToHaveCountAsync(1);
+        await Expect(incremental.Locator(".operations-run-row")).ToContainTextAsync("projection-retry");
+        await search.FillAsync("RetryScheduled");
+        await Expect(incremental.Locator(".operations-run-row")).ToHaveCountAsync(1);
+
+        await search.FillAsync(english ? "Degraded" : "降級");
+        await Expect(service).ToHaveCountAsync(1);
+        await Expect(service).ToContainTextAsync(english ? "Degraded" : "降級");
+        await search.FillAsync(english ? "Worker" : "背景工作器");
+        await Expect(service).ToHaveCountAsync(1);
+
+        await search.FillAsync("NO-MATCH-OPERATIONS-123");
+        await Expect(projections.GetByRole(AriaRole.Status)).ToHaveTextAsync(english ? "No loaded projections match this search." : "已載入的投影中沒有符合搜尋條件的項目。");
+        await Expect(projections.GetByRole(AriaRole.Table)).ToHaveCountAsync(0);
+        await Expect(incremental.Locator(".panel-heading-row .status-badge")).ToHaveTextAsync(retryLabel);
+        await Expect(search).ToBeFocusedAsync();
+        await RecordInventoryLoadAsync(page, "operations-status", width, english, 0, "confirmed-no-match");
+
+        await search.ClearAsync();
+        await Expect(rows).ToHaveCountAsync(500);
+        await Expect(rows.Last).ToContainTextAsync("LOAD-PROJECTION-500");
+        await Expect(rows.Last.Locator("time").First).ToHaveTextAsync(new Regex(@"^\d{4}/\d{2}/\d{2}"));
+        await page.ReloadAsync();
+        await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", english ? "en" : "zh-Hant");
+        await Expect(page.Locator(".dashboard-shell[data-dashboard-interactive=true]")).ToBeVisibleAsync(new() { Timeout = 15_000 });
+        await Expect(rows).ToHaveCountAsync(500);
+        await search.FillAsync(staleLabel);
+        await Expect(rows).ToHaveCountAsync(250);
+        await RecordInventoryLoadAsync(page, "operations-status", width, english, 250, "localized-search-after-reload");
+    }
+
     [Theory]
     [MemberData(nameof(DomainLoadViewports))]
     public async Task Operations_can_filter_500_projections_and_recover_the_verified_scope(int width, int height, bool english)
