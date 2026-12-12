@@ -379,7 +379,7 @@ public sealed partial class DashboardBrowserUiTests
         var rows = page.Locator(".preferences-list-scroll-shell article.stack-item");
         await Expect(rows).ToHaveCountAsync(10);
         await Expect(rows.Last).ToContainTextAsync("LOAD-PREFERENCE-500");
-        await rows.Last.GetByRole(AriaRole.Button, new() { Name = english ? "Edit" : "編輯", Exact = true }).PressAsync("Enter");
+        await rows.Last.GetByRole(AriaRole.Button, new() { Name = english ? "Edit preference-load-500" : "編輯 preference-load-500", Exact = true }).PressAsync("Enter");
         await Expect(page.GetByLabel(english ? "Key" : "鍵值 (Key)", new() { Exact = true })).ToHaveValueAsync("preference-load-500");
         await RecordInventoryLoadAsync(page, "preferences", width, english, 10, "edit-last");
     }
