@@ -54,6 +54,11 @@
     scrollbar-gutter: stable;
 }
 
+.source-sync-feedback {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
 .sources-page-stack :is(.inline-actions, .empty-inline-actions, .stack-item-actions-inline) {
     min-inline-size: 0;
     max-inline-size: 100%;

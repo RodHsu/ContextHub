@@ -13,14 +13,14 @@
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" />
         </div>
         <div class="page-actions-primary scoped-action-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
+            <button class="primary-button" @onclick="RefreshAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
         </div>
     </Actions>
     <ChildContent>
         <div class="sources-page-stack">
             @if (!string.IsNullOrWhiteSpace(_loadError))
             {
-                <div class="inline-error">@_loadError</div>
+                <div class="inline-error" role="alert">@_loadError @T("請重新整理後再儲存或同步。", "Refresh before saving or syncing.")</div>
             }
 
             <div class="metric-grid sources-metric-grid">
@@ -122,7 +122,7 @@
                         <div class="panel-note">@T("建立來源後請執行一次同步，才會開始看到 cursor、成功同步時間與來源細節。", "Run a sync to see the cursor, latest successful sync, and source details.")</div>
                         <div class="inline-actions">
                             <button class="ghost-button" @onclick="ResetForm" disabled="@_loading">@T("清空", "Clear")</button>
-                            <button class="primary-button" @onclick="SaveAsync" disabled="@_loading">@T("儲存來源", "Save source")</button>
+                            <button class="primary-button" @onclick="SaveAsync" disabled="@MutationsUnavailable">@T("儲存來源", "Save source")</button>
                         </div>
                     </div>
                 </section>
@@ -166,6 +166,11 @@
                             <div>
                                 <div id="sources-list-title" class="panel-title">@T("來源清單", "Sources") (@DashboardFormatting.Integer(_sources.Count))</div>
                                 <div class="panel-heading-meta panel-heading-meta-left">@T("來源建立後就會出現在這裡；同步成功後才會逐步填滿 run、cursor 與最近同步時間。", "After a successful sync, the history shows the run, cursor, and latest sync time.")</div>
+                                <p class="source-sync-feedback" role="status">@SyncReceipt</p>
+                                @if (_syncError is not null)
+                                {
+                                    <p class="source-sync-feedback inline-error" role="alert">@_syncError</p>
+                                }
                             </div>
                         </div>
                         @if (_sources.Count == 0)
@@ -187,7 +192,8 @@
                                         <article class="@SourceItemCss(item.Id)" @onclick="@(() => SelectSourceAsync(item.Id))">
                                             <div class="stack-item-split">
                                                 <div class="stack-item-content">
-                                                    <div class="stack-item-title">@item.Name</div>
+                                                    <button type="button" class="stack-item-title review-item-button" aria-pressed="@(item.Id == _selectedSource?.Id ? "true" : "false")"
+                                                            @onclick="@(() => SelectSourceAsync(item.Id))" @onclick:stopPropagation="true">@item.Name</button>
                                                     <div class="stack-item-copy">@DashboardText.Label(item.SourceKind) / @item.ProjectId</div>
                                                     <div class="stack-item-meta">
                                                         @if (item.LastSuccessfulSyncAt.HasValue)
@@ -202,8 +208,8 @@
                                                 </div>
                                                 <div class="stack-item-actions stack-item-actions-inline stack-item-actions-column">
                                                     <span class="status-badge @(item.Enabled ? "ok" : "neutral")">@(item.Enabled ? T("啟用", "Enabled") : T("停用", "Disabled"))</span>
-                                                    <button type="button" class="ghost-button" @onclick="@(() => EditAsync(item.Id))">@T("編輯", "Edit")</button>
-                                                    <button type="button" class="ghost-button" @onclick="@(() => SyncAsync(item.Id))">@T("立即同步", "Sync now")</button>
+                                                    <button type="button" class="ghost-button" @onclick="@(() => EditAsync(item.Id))" @onclick:stopPropagation="true" disabled="@_loading">@T("編輯", "Edit")</button>
+                                                    <button type="button" class="ghost-button" @onclick="@(() => SyncAsync(item.Id))" @onclick:stopPropagation="true" disabled="@MutationsUnavailable">@T("立即同步", "Sync now")</button>
                                                 </div>
                                             </div>
                                         </article>
@@ -330,7 +336,13 @@
     private long _selectionVersion;
     private bool _loadingRuns;
     private string? _runLoadError;
+    private Guid? _syncJobId;
+    private string? _syncError;
 
+    private bool MutationsUnavailable => _loading || _loadError is not null;
+    private string? SyncReceipt => _syncJobId is { } jobId
+        ? T($"已排入同步工作：{jobId}", $"Sync job {jobId} queued.")
+        : null;
     private int EnabledSources => _sources.Count(item => item.Enabled);
     private int RecentlySyncedSources => _sources.Count(item => item.LastSuccessfulSyncAt >= DateTimeOffset.UtcNow.AddHours(-24));
     private int SourceKindCount => _sources.Select(item => item.SourceKind).Distinct().Count();
@@ -339,25 +351,17 @@
     {
         var snapshot = await RuntimeSettingsAccessor.GetCurrentAsync(CancellationToken.None);
         _projectId = snapshot.Behavior.DefaultProjectId;
-        await LoadAsync();
+        await RefreshAsync();
     }
 
-    private async Task LoadAsync()
+    private async Task RefreshAsync()
     {
+        if (_loading) return;
+
         _loading = true;
         try
         {
-            _sources = await ApiClient.GetSourcesAsync(
-                new SourceListRequest(_projectId ?? ProjectContext.DefaultProjectId),
-                CancellationToken.None);
-            var selected = ResolveSelectedSource();
-            _loadError = null;
-            await SelectSourceAsync(selected?.Id);
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
-        }
-        catch (Exception ex)
-        {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _sources.Count > 0);
+            await LoadAsync();
         }
         finally
         {
@@ -365,14 +369,39 @@
         }
     }
 
+    private async Task LoadAsync(Guid? preferredSourceId = null, long? preferredSelectionVersion = null)
+    {
+        try
+        {
+            _sources = await ApiClient.GetSourcesAsync(
+                new SourceListRequest(_projectId ?? ProjectContext.DefaultProjectId),
+                CancellationToken.None);
+            _loadError = null;
+            _lastUpdatedAt = DateTimeOffset.UtcNow;
+        }
+        catch (Exception ex)
+        {
+            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _sources.Count > 0, includeExceptionMessage: false);
+            if (!preferredSourceId.HasValue) return;
+        }
+
+        var selectedId = preferredSelectionVersion == _selectionVersion ? preferredSourceId : _selectedSource?.Id;
+        var selected = ResolveSelectedSource(selectedId);
+        await SelectSourceAsync(selected?.Id);
+    }
+
     private async Task SaveAsync()
     {
+        if (MutationsUnavailable) return;
+
+        var selectionVersion = _selectionVersion;
         _loading = true;
         try
         {
+            SourceConnectionResult saved;
             if (_editingId.HasValue)
             {
-                _selectedSource = await ApiClient.UpdateSourceAsync(
+                saved = await ApiClient.UpdateSourceAsync(
                     new SourceConnectionUpdateRequest(
                         _editingId.Value,
                         _formName,
@@ -384,7 +413,7 @@
             }
             else
             {
-                _selectedSource = await ApiClient.CreateSourceAsync(
+                saved = await ApiClient.CreateSourceAsync(
                     new SourceConnectionCreateRequest(
                         _formName,
                         _formKind,
@@ -397,7 +426,7 @@
 
             ShowMessage(T("來源設定已儲存。", "Source configuration saved."));
             ResetForm();
-            await LoadAsync();
+            await LoadAsync(saved.Id, selectionVersion);
         }
         catch (Exception ex)
         {
@@ -409,63 +438,79 @@
         }
     }
 
-    private async Task<bool> SelectSourceAsync(Guid? id)
+    private async Task SelectSourceAsync(Guid? id)
     {
         var version = ++_selectionVersion;
         var selected = _selectedSource = _sources.FirstOrDefault(item => item.Id == id);
         _runs = [];
         _runLoadError = null;
         _loadingRuns = selected is not null;
-        if (selected is null) return false;
+        if (selected is null) return;
 
         try
         {
             var runs = await ApiClient.GetSourceRunsAsync(selected.Id, selected.ProjectId, CancellationToken.None);
-            if (version != _selectionVersion) return false;
+            if (version != _selectionVersion) return;
             _runs = runs;
-            _loadError = null;
         }
         catch (Exception ex)
         {
-            if (version != _selectionVersion) return false;
+            if (version != _selectionVersion) return;
             _runLoadError = DashboardUiErrorFormatter.BuildActionError(T("讀取同步紀錄", "Read sync history"), ex);
         }
         finally
         {
             if (version == _selectionVersion) _loadingRuns = false;
         }
-
-        return true;
     }
 
     private async Task EditAsync(Guid id)
     {
-        if (!await SelectSourceAsync(id) || _selectedSource is null) return;
+        if (_loading) return;
+        var source = _sources.FirstOrDefault(item => item.Id == id);
+        if (source is null) return;
 
-        _editingId = _selectedSource.Id;
-        _formName = _selectedSource.Name;
-        _formKind = _selectedSource.SourceKind;
-        _formEnabled = _selectedSource.Enabled;
-        _formConfigJson = _selectedSource.ConfigJson;
+        _editingId = source.Id;
+        _formName = source.Name;
+        _formKind = source.SourceKind;
+        _formEnabled = source.Enabled;
+        _formConfigJson = source.ConfigJson;
         _formSecretJson = string.Empty;
-        _projectId = _selectedSource.ProjectId;
+        _projectId = source.ProjectId;
+        await SelectSourceAsync(id);
     }
 
     private async Task SyncAsync(Guid id)
     {
+        if (MutationsUnavailable) return;
+        var selected = _sources.FirstOrDefault(item => item.Id == id);
+        if (selected is null) return;
+
+        var selectionVersion = _selectionVersion;
+        _loading = true;
+        _syncError = null;
         try
         {
-            var selected = _sources.FirstOrDefault(item => item.Id == id);
             var result = await ApiClient.SyncSourceAsync(
                 id,
-                new SourceSyncRequest(id, SourceSyncTrigger.Manual, true, selected?.ProjectId ?? _projectId),
+                new SourceSyncRequest(id, SourceSyncTrigger.Manual, true, selected.ProjectId),
                 CancellationToken.None);
-            ShowMessage(T($"已排入同步工作：{result.JobId}", $"Sync job {result.JobId} queued."));
-            await LoadAsync();
+            _syncJobId = result.JobId;
+            StateHasChanged();
+            await LoadAsync(id, selectionVersion);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is { } status && (int)status is >= 400 and < 500 and not 408)
+        {
+            _syncError = DashboardUiErrorFormatter.BuildActionError(T("排入來源同步", "Queue source sync"), ex, includeExceptionMessage: false);
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(T("排入來源同步", "Queue source sync"), ex));
+            var error = DashboardUiErrorFormatter.BuildActionError(T("確認來源同步回執", "Confirm source sync receipt"), ex, includeExceptionMessage: false);
+            _syncError = $"{error} {T("送出狀態不明，請先查看背景工作或同步紀錄再重試。", "The request may have been accepted. Check background jobs or sync history before retrying.")}";
+        }
+        finally
+        {
+            _loading = false;
         }
     }
 
@@ -479,19 +524,8 @@
         _formSecretJson = string.Empty;
     }
 
-    private SourceConnectionResult? ResolveSelectedSource()
-    {
-        if (_selectedSource is not null)
-        {
-            var current = _sources.FirstOrDefault(item => item.Id == _selectedSource.Id);
-            if (current is not null)
-            {
-                return current;
-            }
-        }
-
-        return _sources.FirstOrDefault();
-    }
+    private SourceConnectionResult? ResolveSelectedSource(Guid? id)
+        => _sources.FirstOrDefault(item => item.Id == id) ?? _sources.FirstOrDefault();
 
     private string SourceItemCss(Guid id)
         => id == _selectedSource?.Id

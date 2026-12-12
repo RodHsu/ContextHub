@@ -2394,7 +2394,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         => PostAccountBoundAsync<MemoryDataRetentionRunRequest, MemoryDataRetentionRunResult>("/api/maintenance/memory-data-retention/run", request, account, cancellationToken);
 
     public Task<IReadOnlyList<SourceConnectionResult>> GetSourcesAsync(SourceListRequest request, CancellationToken cancellationToken)
-        => GetRequiredAsync<IReadOnlyList<SourceConnectionResult>>(BuildSourcesUrl(request), cancellationToken);
+        => GetRequiredAsync<IReadOnlyList<SourceConnectionResult>>(BuildSourcesUrl(request), cancellationToken, FailureStatus.Direct);
 
     public async Task<SourceConnectionResult> CreateSourceAsync(SourceConnectionCreateRequest request, CancellationToken cancellationToken)
     {
@@ -2423,7 +2423,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             request.Force,
             request.ProjectId
         }, cancellationToken);
-        return await ReadRequiredAsync<EnqueueSourceSyncResult>(response, cancellationToken);
+        return await ReadRequiredAsync<EnqueueSourceSyncResult>(response, cancellationToken, FailureStatus.Direct);
     }
 
     public Task<IReadOnlyList<SourceSyncRunResult>> GetSourceRunsAsync(Guid id, string? projectId, CancellationToken cancellationToken)
