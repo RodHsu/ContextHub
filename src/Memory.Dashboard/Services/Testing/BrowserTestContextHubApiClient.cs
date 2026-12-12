@@ -953,7 +953,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken)
     {
         CheckInventoryPermission(projectId);
-        if (IsDomainLoad("secrets")) return Task.FromResult(ReadSecretLoad(projectId));
+        if (IsDomainLoad("secrets")) return Task.FromResult(ReadSecretLoad(projectId, IsFixtureEnabled("secretRightsRecovery")));
         IReadOnlyList<SecretSummary> inventory = Profile == DashboardBrowserTestProfile.Empty
             ? []
             : [
@@ -1090,7 +1090,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         string? resourceType,
         string? resourceId,
         CancellationToken cancellationToken)
-        => Task.FromResult(new EffectiveRightsResult(
+    {
+        if (IsFixtureEnabled("secretRightsRecovery") && resourceType == "Secret" &&
+            resourceId == InventoryLoadId("78930000", 500).ToString("D") && Interlocked.Increment(ref _secretRightsRecoveryReads) == 1)
+            return Task.FromException<EffectiveRightsResult>(new HttpRequestException("SYNTHETIC-RIGHTS-DIAGNOSTIC", null, HttpStatusCode.ServiceUnavailable));
+
+        return Task.FromResult(new EffectiveRightsResult(
             projectId,
             "browser-test-user",
             new SecurityRevisionVector(4, 7, 9, 3),
@@ -1103,6 +1108,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 string.Equals(right, "secret.reveal", StringComparison.OrdinalIgnoreCase)
                     ? "Explicit deny keeps secret material non-observable."
                     : "The current project policy grants this right.")).ToArray()));
+    }
 
     public Task<EffectiveRightsResult?> GetCurrentProjectRightsAsync(string projectId, IReadOnlyList<string> rights,
         DashboardExportAccount account, CancellationToken cancellationToken)

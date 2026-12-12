@@ -125,9 +125,12 @@ internal sealed partial class BrowserTestContextHubApiClient
         DashboardExportAccount account, CancellationToken cancellationToken)
         => IsDomainLoad("discussions") ? GetDiscussionThreadAsync(threadId, readerProjectId, cancellationToken) : throw new NotSupportedException();
 
-    private static IReadOnlyList<SecretSummary> ReadSecretLoad(string projectId) => DomainRows(index => new SecretSummary(
+    private int _secretRightsRecoveryReads;
+
+    private static IReadOnlyList<SecretSummary> ReadSecretLoad(string projectId, bool hasRevokedFixture = false) => DomainRows(index => new SecretSummary(
         InventoryLoadId("78930000", index), projectId, DomainLoadName("SECRET", index),
-        SecretKind.ApiToken, SecretState.Active, 1, 1, DomainLoadDate.AddMinutes(-index))).ToArray();
+        SecretKind.ApiToken, hasRevokedFixture && index == 500 ? SecretState.Revoked : SecretState.Active, 1, 1,
+        DomainLoadDate.AddMinutes(-index))).ToArray();
 
     private static TenantResult UnavailableSecurityTenant => DemoTenant() with
     {
