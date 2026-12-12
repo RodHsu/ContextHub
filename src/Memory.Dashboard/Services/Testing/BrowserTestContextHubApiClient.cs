@@ -1740,11 +1740,15 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         if (IsDomainLoad("discussions"))
         {
+            var recovery = IsDiscussionRecoveryFixture() && threadId == DiscussionRecoveryThread;
+            if (recovery && Interlocked.Exchange(ref _discussionDetailFailures, 0) == 1)
+                return Task.FromException<DiscussionThreadDetailResult?>(DiscussionFixtureUnavailable());
             var thread = DiscussionDomainLoad.SingleOrDefault(item => item.Id == threadId &&
                 item.ParticipantProjectIds.Contains(readerProjectId, ProjectContext.IdentityComparer));
             return Task.FromResult<DiscussionThreadDetailResult?>(thread is null ? null : new(
                 thread.Id, thread.HostProjectId, thread.Title, thread.Status, thread.ParticipantProjectIds,
-                [new(thread.Id, thread.HostProjectId, $"DETAIL {thread.Title}", thread.CreatedAt)], thread.CreatedAt, thread.UpdatedAt, readerProjectId));
+                [new(thread.Id, thread.HostProjectId, $"DETAIL {thread.Title}", thread.CreatedAt), .. (recovery ? _discussionReplies : [])],
+                thread.CreatedAt, recovery && _discussionReplies.Count != 0 ? _discussionReplies[^1].CreatedAt : thread.UpdatedAt, readerProjectId));
         }
         var reader = string.IsNullOrWhiteSpace(readerProjectId) ? "Vital_AirMeet" : readerProjectId;
         var isAllReadThread = threadId == Guid.Parse("77000000-0000-0000-0000-000000000004");
@@ -1814,7 +1818,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new DiscussionThreadDetailResult(Guid.NewGuid(), request.HostProjectId, request.Title, "Open", request.ParticipantProjectIds, [new DiscussionMessageResult(Guid.NewGuid(), request.SenderProjectId, request.InitialMessage, DateTimeOffset.UtcNow)], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
 
     public Task<DiscussionMessageResult> CreateDiscussionMessageAsync(DiscussionMessageCreateRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new DiscussionMessageResult(Guid.NewGuid(), request.SenderProjectId, request.Content, DateTimeOffset.UtcNow));
+        => IsDiscussionRecoveryFixture() ? WriteDiscussionRecoveryAsync(request)
+            : Task.FromResult(new DiscussionMessageResult(Guid.NewGuid(), request.SenderProjectId, request.Content, DateTimeOffset.UtcNow));
 
     public Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(ProjectWorkItemListRequest request, CancellationToken cancellationToken)
     {

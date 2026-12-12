@@ -88,6 +88,35 @@ internal sealed partial class BrowserTestContextHubApiClient
         index % 2 == 0 ? "Open" : "Closed", ["dashboard-test", "Vital_AirMeet", "Vital_AirMeet_BackEnd"], 0,
         DomainLoadDate.AddMinutes(-index), DomainLoadDate.AddMinutes(-index))).ToArray();
 
+    private readonly List<DiscussionMessageResult> _discussionReplies = [];
+    private int _discussionReplyAttempts;
+    private int _discussionDetailFailures;
+    private static readonly Guid DiscussionRecoveryThread = InventoryLoadId("78920000", 500);
+
+    private bool IsDiscussionRecoveryFixture() => IsDomainLoad("discussions") && IsFixtureEnabled("discussionRecovery");
+
+    public Task<DiscussionMessageResult> CreateDiscussionMessageAsync(DiscussionMessageCreateRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+        => IsDiscussionRecoveryFixture() ? CreateDiscussionMessageAsync(request, cancellationToken) : throw new NotSupportedException();
+
+    private Task<DiscussionMessageResult> WriteDiscussionRecoveryAsync(DiscussionMessageCreateRequest request)
+    {
+        if (request.ThreadId != DiscussionRecoveryThread)
+            throw new InvalidOperationException("Unexpected discussion recovery thread.");
+
+        var attempt = Interlocked.Increment(ref _discussionReplyAttempts);
+        var message = new DiscussionMessageResult(InventoryLoadId("78921000", attempt), request.SenderProjectId,
+            request.Content.Trim(), DomainLoadDate.AddMinutes(attempt));
+        _discussionReplies.Add(message);
+        Interlocked.Exchange(ref _discussionDetailFailures, 1);
+        return attempt == 2
+            ? Task.FromException<DiscussionMessageResult>(DiscussionFixtureUnavailable())
+            : Task.FromResult(message);
+    }
+
+    private static HttpRequestException DiscussionFixtureUnavailable()
+        => new("Synthetic discussion read unavailable", null, System.Net.HttpStatusCode.ServiceUnavailable);
+
     public Task<IReadOnlyList<DiscussionThreadResult>> GetDiscussionThreadsAsync(DiscussionThreadListRequest request,
         DashboardExportAccount account, CancellationToken cancellationToken)
         => IsDomainLoad("discussions") ? GetDiscussionThreadsAsync(request, cancellationToken) : throw new NotSupportedException();

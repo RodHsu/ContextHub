@@ -404,6 +404,22 @@
     resize: vertical;
 }
 
+.discussion-reply-receipt,
+.discussion-reply-feedback,
+.discussion-reply-actions {
+    grid-column: 1 / -1;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.discussion-reply-receipt:empty {
+    display: none;
+}
+
+.discussion-reply-actions {
+    flex-wrap: wrap;
+}
+
 .empty-inline {
     padding: 1rem;
     color: var(--text-muted);

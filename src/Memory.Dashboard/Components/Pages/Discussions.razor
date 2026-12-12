@@ -6,14 +6,27 @@
 
 <PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
-@{ var renderedScope = _scope; }
+@{ var renderedScope = _checkingIdentity ? null : _scope; }
 
 <PageViewport Title="@PageHeading" Language="@DashboardLanguage.Current"
               Subtitle="@T("討論的可見範圍由主責專案與參與專案決定。", "The host and participant projects determine who can see each discussion.")" BodyClass="page-viewport-body discussions-page-body">
     <Actions>
-        <div class="page-actions-primary"><button class="primary-button" @onclick="() => ToggleComposer(renderedScope)" disabled="@(_loading || renderedScope is null || _projects.Count == 0)">@T("建立跨專案討論", "New cross-project discussion")</button></div>
+        <div class="page-actions-primary">
+            @if (renderedScope is null && !_checkingIdentity)
+            {
+                <button type="button" class="ghost-button" @onclick="BindAccountAsync">@T("重新確認帳號", "Check account again")</button>
+            }
+            <button class="primary-button" @onclick="() => ToggleComposer(renderedScope)"
+                    disabled="@(_loading || _replyBusy || renderedScope is null || _projects.Count == 0)">@T("建立跨專案討論", "New cross-project discussion")</button>
+        </div>
     </Actions>
     <ChildContent>
+        @if (_checkingIdentity)
+        {
+            <div class="empty-state" role="status">@T("正在確認討論的登入帳號。", "Checking the signed-in account for discussions.")</div>
+        }
+        else
+        {
         @if (!string.IsNullOrWhiteSpace(_error)) { <div class="inline-error" role="alert">@_error</div> }
         @if (_creating)
         {
@@ -26,24 +39,24 @@
                     <label class="discussion-compose-wide"><span>@T("參與專案", "Participant projects")</span><input value="@_newParticipants" @onchange="args => UpdateDraft(renderedScope, args, value => _newParticipants = value)" placeholder="Vital_AirMeet, Vital_AirMeet_BackEnd" /><small>@T("以逗號分隔；建立者與主責專案會自動加入。", "Separate project IDs with commas. The sender and host join automatically.")</small></label>
                     <label class="discussion-compose-wide"><span>@T("第一則訊息", "First message")</span><textarea value="@_newMessage" @onchange="args => UpdateDraft(renderedScope, args, value => _newMessage = value)" placeholder="@T("說明要討論的決策、問題或交接事項。", "Describe the decision, question, or handoff.")"></textarea></label>
                 </div>
-                <div class="discussion-compose-actions"><button class="primary-button" @onclick="() => CreateAsync(renderedScope)" disabled="@_loading">@T("建立並送出", "Create and send")</button></div>
+                <div class="discussion-compose-actions"><button class="primary-button" @onclick="() => CreateAsync(renderedScope)" disabled="@(_loading || _replyBusy)">@T("建立並送出", "Create and send")</button></div>
             </section>
         }
         <section class="discussions-workspace">
             <aside class="discussion-list-panel">
-                <div class="panel-heading-row discussion-list-heading"><div><div class="panel-title">@T("相關討論", "Related discussions")</div><div class="panel-heading-meta">@T("依標題、專案、參與者或狀態篩選", "Filter by title, project, participant, or status.")</div></div><button class="ghost-button" @onclick="() => LoadAsync(renderedScope)" disabled="@(_loading || renderedScope is null)">@T("重新整理", "Refresh")</button></div>
+                <div class="panel-heading-row discussion-list-heading"><div><div class="panel-title">@T("相關討論", "Related discussions")</div><div class="panel-heading-meta">@T("依標題、專案、參與者或狀態篩選", "Filter by title, project, participant, or status.")</div></div><button class="ghost-button" @onclick="() => LoadAsync(renderedScope)" disabled="@(_loading || _replyBusy || renderedScope is null)">@T("重新整理", "Refresh")</button></div>
                 <div class="discussion-filter-toolbar" aria-label="@T("討論篩選", "Discussion filters")">
-                    <select value="@_readerProjectId" @onchange="args => ReaderProjectChangedAsync(renderedScope, args)" aria-label="@T("讀取身分", "Reading project")">
+                    <select value="@_readerProjectId" @onchange="args => ReaderProjectChangedAsync(renderedScope, args)" aria-label="@T("讀取身分", "Reading project")" disabled="@_replyBusy">
                         @foreach (var project in _projects)
                         {
                             <option value="@project.Information.ProjectId">@T($"以 {project.Information.DisplayName} 讀取", $"Read as {project.Information.DisplayName}")</option>
                         }
                     </select>
-                    <input @bind="_search" @bind:event="oninput" @bind:after="ApplyFiltersAsync" placeholder="@T("依標題或專案搜尋", "Search by title or project")" aria-label="@T("搜尋討論", "Search discussions")" />
-                    <select @bind="_hostProjectFilter" @bind:after="ApplyFiltersAsync" aria-label="@T("篩選主責專案", "Filter host project")"><option value="">@T("所有主責專案", "All host projects")</option>@foreach (var project in HostProjects) { <option value="@project">@project</option> }</select>
-                    <select @bind="_participantProjectFilter" @bind:after="ApplyFiltersAsync" aria-label="@T("篩選參與專案", "Filter participant project")"><option value="">@T("所有參與專案", "All participant projects")</option>@foreach (var project in ParticipantProjects) { <option value="@project">@project</option> }</select>
-                    <select @bind="_statusFilter" @bind:after="ApplyFiltersAsync" aria-label="@T("篩選狀態", "Filter status")"><option value="">@T("所有狀態", "All statuses")</option>@foreach (var status in Statuses) { <option value="@status">@StatusLabel(status)</option> }</select>
-                    <label><input type="checkbox" @bind="_includeArchived" @bind:after="() => LoadAsync(renderedScope)" /> @T("顯示已封存", "Show archived")</label>
+                    <input value="@_search" @oninput="args => ApplyFiltersAsync(args, value => _search = value)" disabled="@_replyBusy" placeholder="@T("依標題或專案搜尋", "Search by title or project")" aria-label="@T("搜尋討論", "Search discussions")" />
+                    <select value="@_hostProjectFilter" @onchange="args => ApplyFiltersAsync(args, value => _hostProjectFilter = value)" disabled="@_replyBusy" aria-label="@T("篩選主責專案", "Filter host project")"><option value="">@T("所有主責專案", "All host projects")</option>@foreach (var project in HostProjects) { <option value="@project">@project</option> }</select>
+                    <select value="@_participantProjectFilter" @onchange="args => ApplyFiltersAsync(args, value => _participantProjectFilter = value)" disabled="@_replyBusy" aria-label="@T("篩選參與專案", "Filter participant project")"><option value="">@T("所有參與專案", "All participant projects")</option>@foreach (var project in ParticipantProjects) { <option value="@project">@project</option> }</select>
+                    <select value="@_statusFilter" @onchange="args => ApplyFiltersAsync(args, value => _statusFilter = value)" disabled="@_replyBusy" aria-label="@T("篩選狀態", "Filter status")"><option value="">@T("所有狀態", "All statuses")</option>@foreach (var status in Statuses) { <option value="@status">@StatusLabel(status)</option> }</select>
+                    <label><input type="checkbox" checked="@_includeArchived" @onchange="args => ShowArchivedAsync(renderedScope, args)" disabled="@_replyBusy" /> @T("顯示已封存", "Show archived")</label>
                 </div>
                 <div class="discussion-list-column-labels" aria-hidden="true"><span></span><span>@T("專案與參與者", "Projects and participants")</span><span>@T("討論內容", "Discussion")</span><span>@T("最後活動", "Last activity")</span></div>
                 <div class="discussion-list-scroll" data-scroll-viewport="true">
@@ -53,6 +66,7 @@
                         var unreadCount = EffectiveUnreadCount(thread);
                         <button class="discussion-list-item @(_selectedThreadId == thread.Id ? "selected" : string.Empty) @(unreadCount > 0 ? "unread" : string.Empty)"
                                 @onclick="() => SelectThreadAsync(renderedScope, thread.Id)"
+                                disabled="@_replyBusy"
                                 aria-label="@DiscussionItemLabel(thread, unreadCount)">
                             <span class="discussion-unread-dot" aria-hidden="true"></span>
                             <span class="discussion-list-project"><code>@thread.HostProjectId</code><span class="discussion-list-participants">@string.Join(" · ", thread.ParticipantProjectIds)</span></span>
@@ -63,10 +77,10 @@
                 </div>
                 <footer class="discussion-pagination">
                     <span>@PageRangeLabel</span>
-                    <div><button class="ghost-button" @onclick="PreviousPageAsync" disabled="@(_currentPage <= 1 || _loading)">@T("上一頁", "Previous page")</button>@foreach (var pageNumber in VisiblePages) { <button class="page-number @(_currentPage == pageNumber ? "selected" : string.Empty)" @onclick="() => GoToPageAsync(pageNumber)" aria-label="@T($"第 {pageNumber} 頁", $"Page {pageNumber}")" aria-current="@(_currentPage == pageNumber ? "page" : null)">@pageNumber</button> }<button class="ghost-button" @onclick="NextPageAsync" disabled="@(_currentPage >= PageCount || _loading)">@T("下一頁", "Next page")</button></div>
+                    <div><button class="ghost-button" @onclick="PreviousPageAsync" disabled="@(_currentPage <= 1 || _loading || _replyBusy)">@T("上一頁", "Previous page")</button>@foreach (var pageNumber in VisiblePages) { <button class="page-number @(_currentPage == pageNumber ? "selected" : string.Empty)" @onclick="() => GoToPageAsync(pageNumber)" disabled="@_replyBusy" aria-label="@T($"第 {pageNumber} 頁", $"Page {pageNumber}")" aria-current="@(_currentPage == pageNumber ? "page" : null)">@pageNumber</button> }<button class="ghost-button" @onclick="NextPageAsync" disabled="@(_currentPage >= PageCount || _loading || _replyBusy)">@T("下一頁", "Next page")</button></div>
                     @if (_hasMoreThreads)
                     {
-                        <button type="button" class="ghost-button" disabled="@(_loading || renderedScope is null)"
+                        <button type="button" class="ghost-button" disabled="@(_loading || _replyBusy || renderedScope is null)"
                                 @onclick="() => LoadMoreAsync(renderedScope)">@T("載入更多討論", "Load more discussions")</button>
                     }
                 </footer>
@@ -99,10 +113,52 @@
                             </article>
                         }
                     </div>
-                    <div class="discussion-reply"><select value="@_replyProjectId" @onchange="args => UpdateDraft(renderedScope, args, value => _replyProjectId = value, renderedThread)" aria-label="@T("回覆專案", "Replying project")" disabled="@(!CanReplySelected)">@foreach (var participant in _selected.ParticipantProjectIds.Where(IsKnownReplyProject)) { <option value="@participant">@T($"以 {participant} 回覆", $"Reply as {participant}")</option> }</select><textarea value="@_reply" @onchange="args => UpdateDraft(renderedScope, args, value => _reply = value, renderedThread)" aria-label="@T("回覆內容", "Reply message")" placeholder="@(CanReplySelected ? T("回覆討論…", "Write a reply…") : T("此討論串已關閉或封存，無法回覆。", "This discussion is closed or archived."))" disabled="@(!CanReplySelected)"></textarea><button class="primary-button" @onclick="() => ReplyAsync(renderedScope, renderedThread)" disabled="@(_loading || !CanReplySelected || string.IsNullOrWhiteSpace(_reply))">@T("送出", "Send")</button></div>
+                    <div class="discussion-reply">
+                        <div class="discussion-reply-receipt" role="status">
+                            @if (SelectedReply?.MessageId is { } messageId)
+                            {
+                                <span>@T("回覆已送出", "Reply sent") · <code>@messageId</code></span>
+                            }
+                            @if (SelectedReply is { Draft: not null, ReadBack: true })
+                            {
+                                <span>@T("已重新讀取。請核對原回覆是否出現在訊息中。", "Discussion refreshed. Check whether the original reply appears in the messages.")</span>
+                            }
+                        </div>
+                        @if (_replyError is not null)
+                        {
+                            <div class="inline-error discussion-reply-feedback" role="alert">@_replyError</div>
+                        }
+                        @if (SelectedReply is not null)
+                        {
+                            <div class="inline-actions discussion-reply-actions">
+                                <button type="button" class="ghost-button" @onclick="() => RefreshReplyAsync(renderedScope, renderedThread)"
+                                        disabled="@(_loading || _replyBusy)">@T("重新讀取此討論", "Refresh this discussion")</button>
+                                @if (SelectedReply is { Draft: not null, ReadBack: true })
+                                {
+                                    <button type="button" class="ghost-button" @onclick="() => StartNewReply(renderedScope, renderedThread)"
+                                            disabled="@(_loading || _replyBusy || !CanReplySelected)">@T("開始撰寫新回覆", "Start a new reply")</button>
+                                }
+                            </div>
+                        }
+                        <select value="@_replyProjectId" @onchange="args => UpdateDraft(renderedScope, args, value => _replyProjectId = value, renderedThread)"
+                                aria-label="@T("回覆專案", "Replying project")" disabled="@ReplyEditorDisabled">
+                            @foreach (var participant in renderedThread.ParticipantProjectIds.Where(IsKnownReplyProject))
+                            {
+                                <option value="@participant">@T($"以 {participant} 回覆", $"Reply as {participant}")</option>
+                            }
+                        </select>
+                        <textarea value="@_reply" @oninput="args => UpdateDraft(renderedScope, args, value => _reply = value, renderedThread)"
+                                  aria-label="@T("回覆內容", "Reply message")"
+                                  maxlength="@MaxReplyLength"
+                                  placeholder="@(CanReplySelected ? T("回覆討論…", "Write a reply…") : T("此討論串已關閉或封存，無法回覆。", "This discussion is closed or archived."))"
+                                  disabled="@(!CanReplySelected || _replyBusy)" readonly="@(SelectedReply?.Draft is not null)"></textarea>
+                        <button type="button" class="primary-button" @onclick="() => ReplyAsync(renderedScope, renderedThread)"
+                                disabled="@(ReplyEditorDisabled || string.IsNullOrWhiteSpace(_reply))">@T("送出", "Send")</button>
+                    </div>
                 }
             </section>
         </section>
+        }
     </ChildContent>
 </PageViewport>
 
@@ -112,6 +168,7 @@
 
     private const int PageSize = 15;
     private const int ThreadBatchSize = 100;
+    private const int MaxReplyLength = 12000;
     private IReadOnlyList<ProjectInformationListItem> _projects = [];
     private IReadOnlyList<DiscussionThreadResult> _threads = [];
     private DiscussionThreadDetailResult? _selected;
@@ -121,6 +178,13 @@
     private string? _error;
     private bool _loading, _creating, _includeArchived;
     private bool _advancingReadCursor;
+    private bool _replyBusy;
+    private string? _replyError;
+    private readonly Dictionary<Guid, ReplyReceipt> _replyReceipts = [];
+    private ReplyReceipt? SelectedReply => _selected is { } selected ? _replyReceipts.GetValueOrDefault(selected.Id) : null;
+    private bool ReplyEditorDisabled => _loading || _replyBusy || !CanReplySelected || SelectedReply?.Draft is not null;
+
+    private sealed record ReplyReceipt(Guid? MessageId, string? Draft = null, bool ReadBack = false);
     private int _currentPage = 1;
     private int _threadOffset;
     private bool _hasMoreThreads;
@@ -131,6 +195,7 @@
     private readonly CancellationTokenSource _lifetime = new();
     private DiscussionScope? _scope;
     private bool _disposed;
+    private bool _checkingIdentity;
     private long _authenticationGeneration, _listGeneration, _selectionGeneration;
 
     private IReadOnlyList<DiscussionThreadResult> FilteredThreads => _threads
@@ -182,12 +247,13 @@
         var pending = DashboardProjectAccount.TryReadAsync(Authentication, _lifetime.Token);
         if (!pending.IsCompletedSuccessfully)
         {
-            ReplaceScope(null);
-            ClearAccountState();
+            _checkingIdentity = true;
             StateHasChanged();
         }
         var identity = await pending;
-        if (_disposed || generation != _authenticationGeneration || (identity is not null && _scope?.Identity == identity)) return;
+        if (_disposed || generation != _authenticationGeneration) return;
+        _checkingIdentity = false;
+        if (identity is not null && _scope?.Identity == identity) return;
 
         var scope = ReplaceScope(identity);
         ClearAccountState();
@@ -221,6 +287,7 @@
 
     private Task LoadAsync(DiscussionScope? scope) => InScopeAsync(scope, async active =>
     {
+        if (_replyBusy) return;
         if (active.Identity.Account is not null && !IsKnownProject(_readerProjectId)) return;
         var generation = ++_listGeneration;
         _loading = true;
@@ -245,6 +312,11 @@
             _hasMoreThreads = threads.Count == ThreadBatchSize;
             await EnsureSelectionAsync(active, refreshSelectedDetail: true);
         }
+        catch (Exception exception) when (IsDiscussionReadDenied(exception))
+        {
+            if (IsCurrentList(active, generation) && await CanPublishAsync(active) && IsCurrentList(active, generation))
+                ApplyDiscussionReadDenial(exception);
+        }
         finally
         {
             if (IsCurrentList(active, generation)) _loading = false;
@@ -253,7 +325,7 @@
 
     private Task LoadMoreAsync(DiscussionScope? scope) => InScopeAsync(scope, async active =>
     {
-        if (_loading || !_hasMoreThreads || _threadOffset > int.MaxValue - ThreadBatchSize ||
+        if (_replyBusy || _loading || !_hasMoreThreads || _threadOffset > int.MaxValue - ThreadBatchSize ||
             (active.Identity.Account is not null && !IsKnownProject(_readerProjectId))) return;
         var generation = ++_listGeneration;
         _loading = true;
@@ -269,6 +341,11 @@
             _hasMoreThreads = threads.Count == ThreadBatchSize;
             await EnsureSelectionAsync(active);
         }
+        catch (Exception exception) when (IsDiscussionReadDenied(exception))
+        {
+            if (IsCurrentList(active, generation) && await CanPublishAsync(active) && IsCurrentList(active, generation))
+                ApplyDiscussionReadDenial(exception);
+        }
         finally
         {
             if (IsCurrentList(active, generation)) _loading = false;
@@ -283,7 +360,7 @@
     private Task ReaderProjectChangedAsync(DiscussionScope? scope, ChangeEventArgs args)
     {
         var selectedProject = args.Value?.ToString() ?? string.Empty;
-        if (scope is null || !IsCurrent(scope) || !IsKnownProject(selectedProject) ||
+        if (_replyBusy || scope is null || !IsCurrent(scope) || !IsKnownProject(selectedProject) ||
             ProjectContext.Matches(selectedProject, _readerProjectId))
             return Task.CompletedTask;
 
@@ -297,10 +374,19 @@
         return LoadAsync(next);
     }
 
-    private Task ApplyFiltersAsync()
+    private Task ApplyFiltersAsync(ChangeEventArgs args, Action<string> update)
     {
+        if (_replyBusy) return Task.CompletedTask;
+        update(args.Value?.ToString() ?? string.Empty);
         _currentPage = 1;
         return EnsureSelectionAsync(_scope);
+    }
+
+    private Task ShowArchivedAsync(DiscussionScope? scope, ChangeEventArgs args)
+    {
+        if (scope is null || !IsCurrent(scope) || _replyBusy || args.Value is not bool includeArchived) return Task.CompletedTask;
+        _includeArchived = includeArchived;
+        return LoadAsync(scope);
     }
 
     private Task PreviousPageAsync() => GoToPageAsync(_currentPage - 1);
@@ -308,6 +394,7 @@
 
     private Task GoToPageAsync(int page)
     {
+        if (_replyBusy) return Task.CompletedTask;
         _currentPage = Math.Clamp(page, 1, PageCount);
         return EnsureSelectionAsync(_scope);
     }
@@ -329,19 +416,38 @@
     private Task SelectThreadAsync(DiscussionScope? scope, Guid id, bool scrollToTarget = true)
         => InScopeAsync(scope, async active =>
         {
-            if (!PagedThreads.Any(thread => thread.Id == id)) return;
+            if (_replyBusy || !PagedThreads.Any(thread => thread.Id == id)) return;
             ResetSelection();
             var generation = _selectionGeneration;
             _selectedThreadId = id;
             var reader = ReaderProjectIdOrNull ?? string.Empty;
-            var selected = await active.SendAsync(
-                ct => ApiClient.GetDiscussionThreadAsync(id, reader, ct),
-                (account, ct) => ApiClient.GetDiscussionThreadAsync(id, reader, account, ct));
-            if (!await CanPublishAsync(active) || generation != _selectionGeneration || selected?.Id != id ||
-                (reader.Length != 0 && !ProjectContext.Matches(reader, selected.ReaderProjectId)))
+            DiscussionThreadDetailResult? selected;
+            try { selected = await ReadThreadAsync(active, id, reader); }
+            catch (Exception exception) when (IsDiscussionReadDenied(exception) ||
+                exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound })
+            {
+                if (await CanPublishAsync(active) && generation == _selectionGeneration)
+                    ApplyDiscussionReadDenial(exception, id);
                 return;
+            }
+            if (!await CanPublishAsync(active) || generation != _selectionGeneration) return;
+            if (selected is null)
+            {
+                ClearUnavailableDiscussion(id);
+                return;
+            }
+            if (selected.Id != id || (reader.Length != 0 && !ProjectContext.Matches(reader, selected.ReaderProjectId))) return;
 
             _selected = selected;
+            if (SelectedReply is { Draft: { } draft, ReadBack: false })
+            {
+                _reply = draft;
+                _replyError = UnconfirmedReplyText;
+            }
+            else if (SelectedReply?.Draft is { } checkedDraft)
+            {
+                _reply = checkedDraft;
+            }
             _replyProjectId = selected.ParticipantProjectIds.FirstOrDefault(project =>
                 ProjectContext.Matches(project, _readerProjectId) && IsKnownReplyProject(project))
                 ?? selected.ParticipantProjectIds.FirstOrDefault(IsKnownReplyProject) ?? string.Empty;
@@ -354,6 +460,11 @@
                 _pendingReadProjectId = selected.ReaderProjectId;
             }
         });
+
+    private Task<DiscussionThreadDetailResult?> ReadThreadAsync(DiscussionScope scope, Guid id, string reader)
+        => scope.SendAsync(
+            ct => ApiClient.GetDiscussionThreadAsync(id, reader, ct),
+            (account, ct) => ApiClient.GetDiscussionThreadAsync(id, reader, account, ct));
 
     private Task MessageStreamScrolledAsync(DiscussionScope? scope, DiscussionThreadDetailResult selected)
         => InScopeAsync(scope, async active =>
@@ -409,7 +520,7 @@
 
     private void ToggleComposer(DiscussionScope? scope)
     {
-        if (scope is null || !IsCurrent(scope) || _loading || _projects.Count == 0) return;
+        if (scope is null || !IsCurrent(scope) || _loading || _replyBusy || _projects.Count == 0) return;
         _creating = !_creating;
         _newHostProjectId = string.IsNullOrWhiteSpace(_newHostProjectId) ? _projects[0].Information.ProjectId : _newHostProjectId;
         _newSenderProjectId = string.IsNullOrWhiteSpace(_newSenderProjectId) ? _newHostProjectId : _newSenderProjectId;
@@ -417,7 +528,8 @@
 
     private void UpdateDraft(DiscussionScope? scope, ChangeEventArgs args, Action<string> update, DiscussionThreadDetailResult? selected = null)
     {
-        if (scope is not null && IsCurrent(scope) && (selected is null || ReferenceEquals(selected, _selected)))
+        if (scope is not null && IsCurrent(scope) &&
+            (selected is null || (!_replyBusy && SelectedReply?.Draft is null && ReferenceEquals(selected, _selected))))
             update(args.Value?.ToString() ?? string.Empty);
     }
 
@@ -443,23 +555,165 @@
         await LoadAsync(active);
     });
 
-    private Task ReplyAsync(DiscussionScope? scope, DiscussionThreadDetailResult selected) => RunMutationAsync(scope, async active =>
+    private static string UnconfirmedReplyText => T(
+        "無法確認回覆是否已送出。請先重新讀取同一個討論串。",
+        "Could not confirm whether the reply was sent. Refresh this discussion first.");
+
+    private Task ReplyAsync(DiscussionScope? scope, DiscussionThreadDetailResult selected) => InScopeAsync(scope, async active =>
     {
-        if (!ReferenceEquals(_selected, selected) || !CanReplySelected || string.IsNullOrWhiteSpace(_reply) ||
+        if (!ReferenceEquals(_selected, selected) || ReplyEditorDisabled || string.IsNullOrWhiteSpace(_reply) ||
             !IsKnownReplyProject(_replyProjectId) || !selected.ParticipantProjectIds.Any(id => ProjectContext.Matches(id, _replyProjectId)))
             return;
 
         var request = new DiscussionMessageCreateRequest(selected.Id, _replyProjectId, _reply);
-        await active.SendAsync(
-            ct => ApiClient.CreateDiscussionMessageAsync(request, ct),
-            (account, ct) => ApiClient.CreateDiscussionMessageAsync(request, account, ct));
-        if (await CanPublishAsync(active)) await LoadAsync(active);
+        if (request.Content.Trim().Length > MaxReplyLength)
+        {
+            _replyError = T("回覆最多 12,000 個字元。", "Replies can contain up to 12,000 characters.");
+            return;
+        }
+        _replyBusy = true;
+        _replyError = null;
+        try
+        {
+            var message = await active.SendAsync(
+                ct => ApiClient.CreateDiscussionMessageAsync(request, ct),
+                (account, ct) => ApiClient.CreateDiscussionMessageAsync(request, account, ct));
+            if (!await CanPublishAsync(active) || !ReferenceEquals(_selected, selected)) return;
+            if (message.Id == Guid.Empty || selected.Messages.Any(item => item.Id == message.Id) ||
+                !ProjectContext.Matches(message.SenderProjectId, request.SenderProjectId) || message.Content != request.Content.Trim())
+                throw new InvalidOperationException("Invalid discussion reply receipt.");
+
+            _reply = string.Empty;
+            _replyReceipts[selected.Id] = new(message.Id);
+            _selected = selected with { Messages = [.. selected.Messages, message], UpdatedAt = message.CreatedAt };
+            await ReadReplyBackAsync(active, _selected);
+        }
+        catch (Exception exception)
+        {
+            if (!await CanPublishAsync(active) || !ReferenceEquals(_selected, selected)) return;
+            if (IsSignInFailure(exception))
+            {
+                ClearSignedInView();
+                return;
+            }
+            if (exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden })
+            {
+                _replyError = T("目前帳號無法以選取的專案送出回覆。", "This account cannot reply as the selected project.");
+                return;
+            }
+            _replyReceipts[selected.Id] = new(null, request.Content);
+            _replyError = UnconfirmedReplyText;
+        }
+        finally
+        {
+            if (IsCurrent(active)) _replyBusy = false;
+        }
     });
+
+    private Task RefreshReplyAsync(DiscussionScope? scope, DiscussionThreadDetailResult selected) => InScopeAsync(scope, async active =>
+    {
+        if (_loading || _replyBusy || !ReferenceEquals(_selected, selected) || SelectedReply is null) return;
+        _replyBusy = true;
+        try { await ReadReplyBackAsync(active, selected); }
+        finally { if (IsCurrent(active)) _replyBusy = false; }
+    });
+
+    private async Task ReadReplyBackAsync(DiscussionScope scope, DiscussionThreadDetailResult selected)
+    {
+        _replyError = null;
+        try
+        {
+            var updated = await ReadThreadAsync(scope, selected.Id, selected.ReaderProjectId);
+            if (!await CanPublishAsync(scope) || !ReferenceEquals(_selected, selected)) return;
+            if (updated is null)
+            {
+                ClearUnavailableDiscussion(selected.Id);
+                return;
+            }
+            if (updated.Id != selected.Id || !ProjectContext.Matches(updated.ReaderProjectId, selected.ReaderProjectId) ||
+                (SelectedReply?.MessageId is { } id && updated.Messages.All(message => message.Id != id)))
+                throw new InvalidOperationException("Could not verify the discussion readback.");
+
+            _selected = updated;
+            _selectedUnreadMessageIds.Clear();
+            _selectedUnreadMessageIds.UnionWith(updated.UnreadMessageIds ?? []);
+            if (SelectedReply is { Draft: not null } receipt)
+                _replyReceipts[selected.Id] = receipt with { ReadBack = true };
+        }
+        catch (Exception exception)
+        {
+            if (!await CanPublishAsync(scope) || !ReferenceEquals(_selected, selected)) return;
+            if (IsDiscussionReadDenied(exception) || exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound })
+                ApplyDiscussionReadDenial(exception, selected.Id);
+            else
+                _replyError = T("無法重新讀取此討論。請再試一次。", "Could not refresh this discussion. Try again.");
+        }
+    }
+
+    private void StartNewReply(DiscussionScope? scope, DiscussionThreadDetailResult selected)
+    {
+        if (scope is null || !IsCurrent(scope) || _replyBusy || _loading || !ReferenceEquals(_selected, selected) ||
+            SelectedReply is not { Draft: not null, ReadBack: true }) return;
+        _replyReceipts.Remove(selected.Id);
+        _reply = string.Empty;
+        _replyError = null;
+    }
+
+    private static bool IsSignInFailure(Exception exception)
+        => exception is UnauthorizedAccessException or HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized };
+
+    private static bool IsDiscussionReadDenied(Exception exception)
+        => IsSignInFailure(exception) || exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden };
+
+    private void ApplyDiscussionReadDenial(Exception exception, Guid? threadId = null)
+    {
+        if (IsSignInFailure(exception))
+            ClearSignedInView();
+        else if (exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden })
+            ClearReaderView();
+        else if (threadId.HasValue)
+            ClearUnavailableDiscussion(threadId.Value);
+    }
+
+    private void ClearSignedInView()
+    {
+        ReplaceScope(null);
+        ClearAccountState();
+        _error = T("無法確認討論的登入帳號，請重新確認。", "Could not confirm the signed-in account for discussions. Check the account again.");
+        StateHasChanged();
+    }
+
+    private void ClearReaderView()
+    {
+        InvalidateReaderList();
+        _threads = [];
+        _threadOffset = 0;
+        _hasMoreThreads = false;
+        _currentPage = 1;
+        _uiReadAt.Clear();
+        ResetSelection();
+        _error = T("目前帳號無法以選取的專案讀取討論。", "This account cannot read discussions as the selected project.");
+    }
+
+    private void ClearUnavailableDiscussion(Guid threadId)
+    {
+        InvalidateReaderList();
+        _threads = _threads.Where(thread => thread.Id != threadId).ToArray();
+        _currentPage = Math.Min(_currentPage, PageCount);
+        ResetSelection();
+        _error = T("目前無法存取這個討論串。", "This discussion is unavailable.");
+    }
+
+    private void InvalidateReaderList()
+    {
+        _listGeneration++;
+        _loading = false;
+    }
 
     private Task RunMutationAsync(DiscussionScope? scope, Func<DiscussionScope, Task> operation)
         => InScopeAsync(scope, async active =>
         {
-            if (_loading) return;
+            if (_loading || _replyBusy) return;
             _loading = true;
             _error = null;
             try { await operation(active); }
@@ -479,7 +733,14 @@
     }
 
     private async Task<bool> CanPublishAsync(DiscussionScope scope)
-        => IsCurrent(scope) && await DashboardProjectAccount.TryReadAsync(Authentication, scope.Token) == scope.Identity && IsCurrent(scope);
+    {
+        if (!IsCurrent(scope)) return false;
+        var current = await DashboardProjectAccount.TryReadAsync(Authentication, scope.Token);
+        if (!IsCurrent(scope)) return false;
+        if (current == scope.Identity) return true;
+        ClearSignedInView();
+        return false;
+    }
 
     private bool IsCurrent(DiscussionScope scope) => !_disposed && ReferenceEquals(_scope, scope);
     private bool IsCurrentList(DiscussionScope scope, long generation) => IsCurrent(scope) && generation == _listGeneration;
@@ -491,7 +752,7 @@
         var previous = _scope;
         _scope = identity is null ? null : new(identity);
         previous?.Dispose();
-        _loading = _advancingReadCursor = false;
+        _loading = _advancingReadCursor = _replyBusy = false;
         return _scope;
     }
 
@@ -507,6 +768,7 @@
         _currentPage = 1;
         _error = null;
         _uiReadAt.Clear();
+        _replyReceipts.Clear();
         ResetSelection();
     }
 
@@ -516,6 +778,7 @@
         _selected = null;
         _selectedThreadId = _pendingMessageScrollThreadId = null;
         _pendingReadProjectId = _reply = _replyProjectId = string.Empty;
+        _replyError = null;
         _selectedUnreadMessageIds.Clear();
     }
 

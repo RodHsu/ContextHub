@@ -1911,7 +1911,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
             ["offset"] = request.Offset == 0 ? null : request.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture)
         };
         return GetRequiredAsync<IReadOnlyList<DiscussionThreadResult>>(QueryHelpers.AddQueryString("/api/discussions/threads", query), cancellationToken,
-            account is null ? FailureStatus.None : FailureStatus.Direct, account);
+            FailureStatus.Direct, account);
     }
 
     public Task<DiscussionThreadDetailResult?> GetDiscussionThreadAsync(Guid threadId, string readerProjectId, CancellationToken cancellationToken)
@@ -1922,7 +1922,7 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
 
     private Task<DiscussionThreadDetailResult?> GetDiscussionThreadCoreAsync(Guid threadId, string readerProjectId, DashboardExportAccount? account, CancellationToken cancellationToken)
         => GetRequiredAsync<DiscussionThreadDetailResult?>($"/api/discussions/threads/{threadId:D}?readerProjectId={Uri.EscapeDataString(readerProjectId)}",
-            cancellationToken, account is null ? FailureStatus.None : FailureStatus.Direct, account);
+            cancellationToken, FailureStatus.Direct, account);
 
     public Task<DiscussionThreadResult?> CloseDiscussionThreadAsync(Guid threadId, CancellationToken cancellationToken)
         => SendDiscussionAsync<DiscussionThreadResult?>($"/api/discussions/threads/{threadId:D}/close", null, null, cancellationToken);
@@ -1961,14 +1961,16 @@ public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiC
         => CreateDiscussionMessageCoreAsync(request, account ?? throw new ArgumentNullException(nameof(account)), cancellationToken);
 
     private Task<DiscussionMessageResult> CreateDiscussionMessageCoreAsync(DiscussionMessageCreateRequest request, DashboardExportAccount? account, CancellationToken cancellationToken)
-        => SendDiscussionAsync<DiscussionMessageResult>($"/api/discussions/threads/{request.ThreadId:D}/messages", JsonContent.Create(new { request.SenderProjectId, request.Content }), account, cancellationToken);
+        => SendDiscussionAsync<DiscussionMessageResult>($"/api/discussions/threads/{request.ThreadId:D}/messages",
+            JsonContent.Create(new { request.SenderProjectId, request.Content }), account, cancellationToken, FailureStatus.Direct);
 
-    private async Task<TResult> SendDiscussionAsync<TResult>(string path, HttpContent? content, DashboardExportAccount? account, CancellationToken cancellationToken)
+    private async Task<TResult> SendDiscussionAsync<TResult>(string path, HttpContent? content, DashboardExportAccount? account,
+        CancellationToken cancellationToken, FailureStatus failureStatus = FailureStatus.None)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, path) { Content = content };
         if (account is not null) message.Options.Set(DashboardExportAccount.RequestOption, account);
         using var response = await httpClient.SendAsync(message, cancellationToken);
-        return await ReadRequiredAsync<TResult>(response, cancellationToken, account is null ? FailureStatus.None : FailureStatus.Direct);
+        return await ReadRequiredAsync<TResult>(response, cancellationToken, account is null ? failureStatus : FailureStatus.Direct);
     }
 
     public Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(ProjectWorkItemListRequest request, CancellationToken cancellationToken)
