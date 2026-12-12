@@ -10,7 +10,8 @@ internal sealed partial class BrowserTestContextHubApiClient
     {
         None,
         SingleProject,
-        MultipleProjects
+        MultipleProjects,
+        UnevenProjects
     }
 
     private static readonly string[] LoadProjectIds =
@@ -26,6 +27,8 @@ internal sealed partial class BrowserTestContextHubApiClient
         new(() => BuildWorkItemLoad(WorkItemLoadMode.SingleProject));
     private static readonly Lazy<ProjectWorkItemResult[]> MultipleProjectLoad =
         new(() => BuildWorkItemLoad(WorkItemLoadMode.MultipleProjects));
+    private static readonly Lazy<ProjectWorkItemResult[]> UnevenProjectLoad =
+        new(() => BuildWorkItemLoad(WorkItemLoadMode.UnevenProjects));
     private int _workItemLastPageReads;
 
     private WorkItemLoadMode GetWorkItemLoadMode()
@@ -39,6 +42,7 @@ internal sealed partial class BrowserTestContextHubApiClient
         {
             "single" => WorkItemLoadMode.SingleProject,
             "multi" => WorkItemLoadMode.MultipleProjects,
+            "uneven" => WorkItemLoadMode.UnevenProjects,
             _ => WorkItemLoadMode.None
         };
     }
@@ -48,6 +52,7 @@ internal sealed partial class BrowserTestContextHubApiClient
         {
             WorkItemLoadMode.SingleProject => SingleProjectLoad.Value.Where(row => ProjectContext.Matches(row.ProjectId, projectId)),
             WorkItemLoadMode.MultipleProjects => MultipleProjectLoad.Value.Where(row => ProjectContext.Matches(row.ProjectId, projectId)),
+            WorkItemLoadMode.UnevenProjects => UnevenProjectLoad.Value.Where(row => ProjectContext.Matches(row.ProjectId, projectId)),
             _ => null
         };
 
@@ -59,7 +64,23 @@ internal sealed partial class BrowserTestContextHubApiClient
             .Select(index => $"第 {index:00} 段｜多語系長內容、清單與行動按鈕不能因超長的識別字而跑版。 {longToken}"));
         return Enumerable.Range(1, 500).Select(index =>
         {
-            var projectId = LoadProjectIds[mode == WorkItemLoadMode.SingleProject ? 0 : (index - 1) / 100];
+            var projectIndex = mode switch
+            {
+                WorkItemLoadMode.SingleProject => 0,
+                WorkItemLoadMode.UnevenProjects => index switch
+                {
+                    <= 150 => 0,
+                    <= 250 => 1,
+                    <= 335 => 2,
+                    <= 380 => 3,
+                    _ => 4
+                },
+                _ => (index - 1) / 100
+            };
+            var projectId = LoadProjectIds[projectIndex];
+            var tags = mode == WorkItemLoadMode.UnevenProjects && index is 150 or 500
+                ? new[] { longToken, "500-row-synthetic-fixture", "跨專案末筆 end-of-project" }
+                : [longToken, "500-row-synthetic-fixture"];
             var itemId = Guid.Parse($"78500000-0000-0000-0000-{index:000000000000}");
             var timestamp = date.AddMinutes(-index);
             var status = index % 2 == 0 ? ProjectWorkItemStatus.Pending : ProjectWorkItemStatus.InProgress;
@@ -68,7 +89,7 @@ internal sealed partial class BrowserTestContextHubApiClient
                 projectId,
                 $"LOAD-{index:000} 工作項目 / Work item {longToken}",
                 $"LOAD-DETAIL-{index:000}\n{summary}",
-                [longToken, "500-row-synthetic-fixture"],
+                tags,
                 [new(Guid.Parse($"78510000-0000-0000-0000-{index:000000000000}"), $"檢核步驟 / Check {longToken}", false, 0)],
                 status,
                 50,

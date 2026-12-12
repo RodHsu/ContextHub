@@ -1978,7 +1978,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         if (GetWorkItemLoadRows(request.ProjectId) is { } loadRows)
         {
-            if (IsFixtureEnabled("workItemPageRecovery") && request.ProjectId == "dashboard-test" && request.Offset == 400 &&
+            var recoveryOffset = GetWorkItemLoadMode() == WorkItemLoadMode.UnevenProjects ? 100 : 400;
+            if (IsFixtureEnabled("workItemPageRecovery") && request.ProjectId == "dashboard-test" && request.Offset == recoveryOffset &&
                 Interlocked.Increment(ref _workItemLastPageReads) == 1)
             {
                 var status = IsFixtureEnabled("workItemPageDenied") ? HttpStatusCode.Forbidden : HttpStatusCode.ServiceUnavailable;
