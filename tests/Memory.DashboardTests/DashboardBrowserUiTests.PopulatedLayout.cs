@@ -84,7 +84,7 @@ public sealed partial class DashboardBrowserUiTests
         await LoginAndOpenAsync(page, BuildRouteUrl(path, DashboardUiProfile.Dense));
         if (path.StartsWith("/agent-executions", StringComparison.Ordinal))
         {
-            await page.GetByRole(AriaRole.Button, new() { Name = "檢視", Exact = true }).First.ClickAsync();
+            await page.GetByRole(AriaRole.Button, new() { NameRegex = new("^檢視執行稽核 ") }).First.ClickAsync();
         }
 
         var value = page.Locator(valueSelector).Last;

@@ -23,7 +23,21 @@ public sealed partial class DashboardBrowserUiTests
         var rows = recent.Locator("tbody tr");
         await Expect(rows).ToHaveCountAsync(25);
         await Expect(rows.Last).ToContainTextAsync("LOAD-EXECUTION-025");
-        await rows.Last.GetByRole(AriaRole.Button, new() { Name = Text("檢視", "View"), Exact = true }).PressAsync("Enter");
+        const string lastExecutionId = "789c0000-0000-0000-0000-000000000025";
+        var view = rows.Last.GetByRole(AriaRole.Button, new() { Name = Text($"檢視執行稽核 {lastExecutionId}", $"View execution audit {lastExecutionId}"), Exact = true });
+        try
+        {
+            await Expect(view).ToBeVisibleAsync(new() { Timeout = 3_000 });
+        }
+        catch
+        {
+            await CaptureAsync("unnamed-audits-baseline");
+            throw;
+        }
+        var auditNames = await recent.GetByRole(AriaRole.Button).EvaluateAllAsync<string[]>(
+            "buttons => buttons.map(button => button.getAttribute('aria-label'))");
+        auditNames.Should().HaveCount(25).And.OnlyHaveUniqueItems();
+        await view.PressAsync("Enter");
 
         var error = page.GetByRole(AriaRole.Alert).Filter(new() { HasText = Text("執行", "execution") });
         await Expect(error).ToBeVisibleAsync();
@@ -37,7 +51,8 @@ public sealed partial class DashboardBrowserUiTests
 
         var audit = page.GetByRole(AriaRole.Heading, new() { Name = Text("執行稽核明細", "Execution audit details"), Exact = true });
         await Expect(audit).ToBeFocusedAsync();
-        await Expect(page.GetByText("789c0000-0000-0000-0000-000000000025", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(page.GetByText(lastExecutionId, new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(view).ToHaveAttributeAsync("aria-current", "true");
         await Expect(error).ToHaveCountAsync(0);
         await Expect(rows).ToHaveCountAsync(25);
         await audit.ScrollIntoViewIfNeededAsync();
@@ -45,8 +60,14 @@ public sealed partial class DashboardBrowserUiTests
 
         var project = page.GetByLabel(Text("專案 ID", "Project ID"), new() { Exact = true });
         await project.FillAsync("next-execution-project");
-        await project.PressAsync("Tab");
         await Expect(audit).ToHaveCountAsync(0);
+        await Expect(rows).ToHaveCountAsync(1);
+        await Expect(rows.First).ToContainTextAsync(Text("請重新整理", "Refresh to load"));
+        await project.PressAsync("Enter");
+        await Expect(rows).ToHaveCountAsync(25);
+        await Expect(project).ToHaveValueAsync("next-execution-project");
+        await Expect(audit).ToHaveCountAsync(0);
+        await CaptureAsync("keyboard-project");
 
         string Text(string zh, string en) => english ? en : zh;
 

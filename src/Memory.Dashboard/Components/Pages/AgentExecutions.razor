@@ -10,11 +10,13 @@
               Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body agent-executions-page-body">
     <Actions>
-        <label class="dashboard-scope-field execution-project-field">
-            <span>@T("專案 ID", "Project ID")</span>
-            <input @bind="_projectId" @bind:after="OnProjectChanged" />
-        </label>
-        <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
+        <form id="execution-project-query" class="execution-project-query" @onsubmit="RefreshAsync" @onsubmit:preventDefault>
+            <label class="dashboard-scope-field">
+                <span>@T("專案 ID", "Project ID")</span>
+                <input @bind="_projectId" @bind:event="oninput" @bind:after="OnProjectChanged" />
+            </label>
+        </form>
+        <button class="primary-button" type="submit" form="execution-project-query" disabled="@_loading">@T("重新整理", "Refresh")</button>
         <DashboardLanguageSwitcher />
     </Actions>
     <ChildContent>
@@ -122,6 +124,8 @@
                                 <td><ClientLocalTime Value="item.UpdatedAt" /></td>
                                 <td>
                                     <button class="secondary-button" @onclick="() => LoadDetailAsync(item.Id)" disabled="@(_loading || _loadingDetail)"
+                                            aria-label="@T($"檢視執行稽核 {item.Id}", $"View execution audit {item.Id}")"
+                                            aria-current="@(_detail?.Id == item.Id ? "true" : null)"
                                             aria-describedby="@(_auditReadFailure?.ExecutionId == item.Id ? "execution-audit-recovery" : null)">@T("檢視", "View")</button>
                                 </td>
                             </tr>
@@ -179,7 +183,7 @@
                             <tr>
                                 <th scope="col">@T("序號", "Sequence")</th>
                                 <th scope="col">@T("事件", "Event")</th>
-                                <th scope="col">Agent</th>
+                                <th scope="col">@T("Agent 識別碼", "Agent ID")</th>
                                 <th scope="col">@T("時間", "Timestamp")</th>
                                 <th scope="col">@T("事件資料", "Payload")</th>
                             </tr>
@@ -276,6 +280,8 @@
         _error = string.Empty;
         _loadingDetail = false;
     }
+
+    private Task RefreshAsync() => _loading ? Task.CompletedTask : LoadAsync();
 
     private async Task LoadAsync()
     {

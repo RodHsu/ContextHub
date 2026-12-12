@@ -152,7 +152,7 @@
 .workspace-shell .page-viewport:has(> .overview-page-body) { flex: 1 0 auto; }
 .workspace-shell .page-viewport:has(> .agent-executions-page-body) { flex: 1 0 auto; }
 .workspace-shell .page-viewport:has(> .agent-executions-page-body) .page-actions { align-items: end; }
-.execution-project-field { flex: 1 1 11rem; max-inline-size: 16rem; }
+.execution-project-query { flex: 1 1 11rem; max-inline-size: 16rem; min-inline-size: 0; }
 .dashboard-language-switcher { margin: 0; }
 :is([aria-labelledby="personal-totp-heading"], [aria-labelledby="recovery-rotation-heading"]) code { overflow-wrap: anywhere; }
 .agent-executions-page-body { grid-template-columns: minmax(0, 1fr); }
@@ -310,7 +310,7 @@
     .workspace-shell .topbar .topbar-actions { justify-content: flex-end; }
     .workspace-shell .topbar .theme-switcher-toggle { min-inline-size: 0; }
     .workspace-shell .page-viewport:has(> .agent-executions-page-body) .page-actions > .primary-button { width: auto; }
-    .execution-project-field { flex-basis: 100%; max-inline-size: 100%; }
+    .execution-project-query { flex-basis: 100%; max-inline-size: 100%; }
     .workspace-shell .topbar .theme-switcher-toggle-label { display: none; }
 }
 @media (pointer: coarse) {
