@@ -166,11 +166,49 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         var sessionIssued = response.Headers.TryGetValues("Set-Cookie", out var cookies) &&
                             cookies.Any(value => value.StartsWith("contexthub.dashboard=", StringComparison.Ordinal));
         sessionIssued.Should().BeFalse("an invalid antiforgery request must never establish a dashboard session");
-        response.StatusCode.Should().Be(HttpStatusCode.Redirect);
-        response.Headers.Location!.ToString().Should().StartWith("/login?returnUrl=");
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         using var graphResponse = await client.GetAsync("/graph");
         graphResponse.StatusCode.Should().Be(HttpStatusCode.Redirect);
         graphResponse.Headers.Location!.ToString().Should().StartWith("/login?returnUrl=");
+    }
+
+    [Fact]
+    public async Task Anonymous_language_preference_changes_only_the_locale_cookie_with_a_valid_form_token()
+    {
+        using var client = _factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+        var path = DashboardLanguage.PreferencePath;
+        using var loginPage = await client.GetAsync("/login");
+        var token = ExtractAntiforgeryToken(await loginPage.Content.ReadAsStringAsync());
+        var values = new Dictionary<string, string>
+        {
+            ["language"] = "en",
+            ["returnUrl"] = "/login?returnUrl=%2Fmemories"
+        };
+
+        using var missingToken = await client.PostAsync(path, new FormUrlEncodedContent(values));
+        missingToken.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        missingToken.Headers.Contains("Set-Cookie").Should().BeFalse();
+
+        values["__RequestVerificationToken"] = token;
+        using var valid = await client.PostAsync(path, new FormUrlEncodedContent(values));
+        valid.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        valid.Headers.Location!.OriginalString.Should().Be(values["returnUrl"]);
+        valid.Headers.GetValues("Set-Cookie").Should().ContainSingle()
+            .Which.Should().StartWith(".AspNetCore.Culture=");
+
+        using var protectedPage = await client.GetAsync("/memories");
+        protectedPage.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        protectedPage.Headers.Location!.OriginalString.Should().StartWith("/login?returnUrl=");
+        using var preferenceGet = await client.GetAsync(path);
+        preferenceGet.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        preferenceGet.Headers.Location!.OriginalString.Should().StartWith("/login?returnUrl=");
+        using var childPost = await client.PostAsync(path + "/child", new FormUrlEncodedContent(values));
+        childPost.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        childPost.Headers.Location!.OriginalString.Should().StartWith("/login?returnUrl=");
     }
 
     [Fact]
@@ -601,7 +639,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         monitoringHtml.Should().Contain("實際呼叫次數：280 次");
         monitoringHtml.Should().Contain("實際呼叫次數：640 次");
         monitoringHtml.Should().Contain("實際呼叫次數：2,500 次");
-        monitoringHtml.Should().Contain("精準 token");
+        monitoringHtml.Should().Contain("精準計數涵蓋率");
         monitoringHtml.Should().NotContain("24H 樣本");
         monitoringHtml.Should().Contain("來源覆蓋率");
         monitoringHtml.Should().Contain("Redis 命中率");

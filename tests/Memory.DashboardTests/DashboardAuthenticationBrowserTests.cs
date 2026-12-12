@@ -44,7 +44,7 @@ public sealed class DashboardAuthenticationBrowserTests : IClassFixture<Dashboar
         await page.WaitForTimeoutAsync(500);
         negotiations.Should().Be(0, "the cookie login page must not create an interactive circuit");
         sockets.Should().Be(0);
-        (await page.Locator("input[name='__RequestVerificationToken']").GetAttributeAsync("value"))
+        (await page.Locator(".login-form input[name='__RequestVerificationToken']").GetAttributeAsync("value"))
             .Should().NotBeNullOrWhiteSpace();
 
         await SignInFromGraphLoginAsync(page);

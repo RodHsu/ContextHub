@@ -7,6 +7,7 @@ using Memory.Dashboard.Services;
 using Memory.Dashboard.Services.Testing;
 using Memory.Domain;
 using Memory.Infrastructure;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
@@ -240,7 +241,8 @@ app.Use(async (context, next) =>
     }
 
     var isExceptionPage = context.Request.Path == "/Error" && context.Features.Get<IExceptionHandlerPathFeature>() is not null;
-    if (isInvitationRedemption || isExceptionPage || AnonymousPaths.IsAllowed(context.Request.Path))
+    var isLanguagePreferencePost = HttpMethods.IsPost(context.Request.Method) && context.Request.Path == DashboardLanguage.PreferencePath;
+    if (isInvitationRedemption || isExceptionPage || isLanguagePreferencePost || AnonymousPaths.IsAllowed(context.Request.Path))
     {
         await next();
         return;
@@ -269,6 +271,18 @@ app.Use(async (context, next) =>
 });
 app.UseAuthorization();
 app.UseAntiforgery();
+app.Use(async (context, next) =>
+{
+    if ((context.Request.Path == "/account/login" || context.Request.Path == DashboardLanguage.PreferencePath) &&
+        context.Features.Get<IAntiforgeryValidationFeature>() is { IsValid: false } &&
+        context.Features.Get<IStatusCodePagesFeature>() is { } statusCodePages)
+    {
+        // Keep the 400 response from form binding and avoid validating the same rejected POST again.
+        statusCodePages.Enabled = false;
+    }
+
+    await next();
+});
 
 app.MapStaticAssets();
 app.MapDashboardFileDownload();
@@ -426,7 +440,7 @@ app.MapPost("/account/logout", async (HttpContext context) =>
 
 app.MapGet("/account/session/refresh", () => Results.NoContent());
 
-app.MapPost("/account/language", (HttpContext context, [FromForm] string language, [FromForm] string? returnUrl) =>
+app.MapPost(DashboardLanguage.PreferencePath, (HttpContext context, [FromForm] string language, [FromForm] string? returnUrl) =>
 {
     if (language is not (DashboardLanguage.TraditionalChinese or DashboardLanguage.English))
     {
@@ -839,7 +853,7 @@ internal static class DashboardRouteAuthorization
         "/account/tokens",
         "/account/authentication",
         "/account/session/refresh",
-        "/account/language",
+        DashboardLanguage.PreferencePath,
         "/forbidden",
         "/account/logout"
     ];

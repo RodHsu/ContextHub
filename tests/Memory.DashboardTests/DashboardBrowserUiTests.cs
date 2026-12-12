@@ -2035,7 +2035,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
                 chip: getComputedStyle(document.querySelector('.login-chip') ?? document.body).userSelect,
                 footer: getComputedStyle(document.querySelector('.login-footer') ?? document.body).userSelect,
                 usernameInput: getComputedStyle(document.querySelector('input[name=""Username""]') ?? document.body).userSelect,
-                error: getComputedStyle(document.querySelector('.toast-error') ?? document.body).userSelect
+                error: getComputedStyle(document.querySelector('#login-error') ?? document.body).userSelect
             })");
 
         using var document = JsonDocument.Parse(stylesJson);
@@ -4385,7 +4385,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
             await page.WaitForTimeoutAsync(350);
             await page.Locator("input[name='Username']").FillAsync("admin");
             await page.Locator("input[name='Password']").FillAsync("ContextHub!123");
-            await page.Locator("form").EvaluateAsync("form => form.requestSubmit()");
+            await page.Locator(".login-form").EvaluateAsync("form => form.requestSubmit()");
 
             try
             {
