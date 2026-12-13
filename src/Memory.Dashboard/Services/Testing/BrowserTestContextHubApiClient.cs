@@ -569,7 +569,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, CancellationToken cancellationToken)
     {
-        var now = DateTimeOffset.UtcNow;
+        var namedDates = IsFixtureEnabled("operationsNamedDates");
+        var now = namedDates ? DomainLoadDate : DateTimeOffset.UtcNow;
         var scope = string.IsNullOrWhiteSpace(projectId) ? ProjectContext.AllProjectIdsSentinel : projectId;
         var operations = new DashboardOperationsResult(
             "browser-test",
@@ -587,7 +588,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             new DashboardAuthorityStateResult(128, 128, 7, now.AddMinutes(-1)),
             [
                 new DashboardProjectionStateResult("ContextHub", 12, 128, 126, 2, now.AddMinutes(-2), now.AddMinutes(13), true),
-                new DashboardProjectionStateResult("dashboard-test-secondary", 4, 18, 18, 0, now.AddMinutes(-1), now.AddMinutes(14), false)
+                new DashboardProjectionStateResult("dashboard-test-secondary", 4, 18, 18, 0,
+                    namedDates ? null : now.AddMinutes(-1), namedDates ? null : now.AddMinutes(14), false)
             ],
             [
                 new DashboardBackgroundRunResult(Guid.NewGuid(), "ContextHub", "activity-v1", PlatformBackgroundMode.Incremental,
@@ -693,7 +695,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         {
             return Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>([]);
         }
-        var now = DateTimeOffset.UtcNow;
+        var now = UseFileDownloadFixture() && IsFixtureEnabled("fileNamedDates")
+            ? DomainLoadDate.AddMinutes(20)
+            : DateTimeOffset.UtcNow;
         ManagedFileInventoryResult[] files = [
             new(Guid.Parse("aaaaaaaa-1000-0000-0000-000000000001"), Guid.Parse("aaaaaaaa-2000-0000-0000-000000000001"),
                 "release-evidence.pdf", projectId, FileAssetState.Active, 3, FileVersionLifecycle.Ready, FileClassification.Sensitive,
@@ -1456,7 +1460,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                     $"{document.Title} v{index}",
                     $"{document.Summary} / revision {index}",
                     index == 1 ? "update" : "refresh-shared-summary-layer",
-                    DateTimeOffset.UnixEpoch.AddHours(-index));
+                    IsFixtureEnabled("graphNamedDates")
+                        ? DomainLoadDate.AddMinutes(-index)
+                        : DateTimeOffset.UnixEpoch.AddHours(-index));
             })
             .ToArray();
 

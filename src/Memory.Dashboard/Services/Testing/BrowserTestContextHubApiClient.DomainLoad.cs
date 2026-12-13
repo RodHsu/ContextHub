@@ -262,13 +262,23 @@ internal sealed partial class BrowserTestContextHubApiClient
             DomainLoadDate.AddMinutes(-index), null);
 
     private IReadOnlyList<SuggestedActionResult> ReadActionLoad(SuggestedActionListRequest request)
-        => DomainRows(index => ActionLoadItem(request.ProjectId, index))
+    {
+        var namedDates = IsFixtureEnabled("inboxNamedDates");
+        return DomainRows(index => namedDates && index == 1
+                ? ActionLoadItem(request.ProjectId, index) with
+                {
+                    CreatedAt = DomainLoadDate.AddMinutes(-5),
+                    UpdatedAt = DomainLoadDate.AddMinutes(4),
+                    ExecutedAt = DomainLoadDate.AddMinutes(3)
+                }
+                : ActionLoadItem(request.ProjectId, index))
             .Select(row => _inboxDecisions.GetValueOrDefault(row.Id, row))
             .Select(row => row.Id == _dismissedDomainLoadId ? row with { Status = SuggestedActionStatus.Dismissed, UpdatedAt = DomainLoadDate } : row)
             .OrderByDescending(row => row.UpdatedAt)
             .Where(row => (request.Type is null || row.Type == request.Type) &&
                 (request.Status is null || row.Status == request.Status))
             .Skip(request.Offset).Take(request.Limit).ToArray();
+    }
 
     private bool IsInboxDecisionFixture() => IsDomainLoad("inbox") && IsFixtureEnabled("inboxDecisionFixture");
 

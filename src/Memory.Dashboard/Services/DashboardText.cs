@@ -297,10 +297,10 @@ public static class DashboardText
     public static string Label(SourceKind value)
         => value switch
         {
-            SourceKind.LocalRepo => T("本機 Repo", "Local repository"),
+            SourceKind.LocalRepo => T("本機儲存庫", "Local repository"),
             SourceKind.LocalDocs => T("本機文件", "Local documents"),
-            SourceKind.RuntimeLogRule => T("Runtime Log Rule", "Runtime log rule"),
-            SourceKind.GitHubPull => T("GitHub Pull", "GitHub pull request"),
+            SourceKind.RuntimeLogRule => T("執行日誌規則", "Runtime log rule"),
+            SourceKind.GitHubPull => T("GitHub 合併請求（PR）", "GitHub pull request"),
             _ => value.ToString()
         };
 

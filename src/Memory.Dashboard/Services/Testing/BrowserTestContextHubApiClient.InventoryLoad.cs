@@ -13,13 +13,20 @@ internal sealed partial class BrowserTestContextHubApiClient
         "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
 
     private IReadOnlyList<MemoryDocument> BuildMemoryLoad()
-        => Enumerable.Range(1, InventoryLoadCount).Select(index => CreateMemory(
-            index, $"load-memory-{index:000}", $"LOAD-MEMORY-{index:000} {InventoryLongValue}",
-            $"合成摘要 / Synthetic summary {index:000} {InventoryLongValue}", false) with
+    {
+        var namedDates = IsFixtureEnabled("graphNamedDates");
+        return Enumerable.Range(1, InventoryLoadCount).Select(index =>
         {
-            ProjectId = InventoryLoadProject,
-            Content = $"LOAD-MEMORY-BODY-{index:000}\n" + string.Join('\n', Enumerable.Repeat(InventoryLongValue, 16))
+            var memory = CreateMemory(index, $"load-memory-{index:000}", $"LOAD-MEMORY-{index:000} {InventoryLongValue}",
+                $"合成摘要 / Synthetic summary {index:000} {InventoryLongValue}", false);
+            return memory with
+            {
+                ProjectId = InventoryLoadProject,
+                Content = $"LOAD-MEMORY-BODY-{index:000}\n" + string.Join('\n', Enumerable.Repeat(InventoryLongValue, 16)),
+                UpdatedAt = namedDates ? DomainLoadDate.AddMinutes(1 - index) : memory.UpdatedAt
+            };
         }).ToArray();
+    }
 
     private static IReadOnlyList<JobListItemResult> BuildJobLoad(DateTimeOffset? baseTime = null)
         => Enumerable.Range(1, InventoryLoadCount).Select(index => new JobListItemResult(
@@ -81,6 +88,19 @@ internal sealed partial class BrowserTestContextHubApiClient
             ? Task.FromException<ManagedFileContentMetadata?>(new HttpRequestException(
                 "SYNTHETIC-CONTENT-METADATA-UNAVAILABLE", null, System.Net.HttpStatusCode.ServiceUnavailable))
             : Task.FromResult<ManagedFileContentMetadata?>(new(fileId, versionId, 4096, new string('a', 64)));
+    }
+
+    public Task<ManagedFileAuditPage?> ReadFileAuditAsync(string projectId, Guid fileId, Guid versionId, int limit, int offset,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(account);
+        if (!UseFileDownloadFixture() || !IsFixtureEnabled("fileNamedDates") || !ProjectContext.Matches(projectId, DownloadFixtureProject) ||
+            fileId != DownloadFixtureFileId || versionId != DownloadFixtureLatestVersionId || limit != FileMetadataReadState.PageSize || offset != 0)
+            return Task.FromResult<ManagedFileAuditPage?>(null);
+
+        return Task.FromResult<ManagedFileAuditPage?>(new(fileId, versionId,
+            [new(InventoryLoadId("7873d000", 1), FileOperation.Metadata, DomainLoadDate.AddMinutes(5))], limit, offset, false));
     }
 
     private static readonly IReadOnlyList<ManagedFileInventoryResult> FileInventoryLoad =
