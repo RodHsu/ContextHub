@@ -422,7 +422,9 @@
                                         <p>@T($"本頁可顯示成功事件 {audit.Items.Count} 筆，範圍限於本頁且拒絕詳細資訊已遮罩。", $"Successful events shown on this page: {audit.Items.Count}. Denial details are redacted.")</p>
                                         @foreach (var entry in audit.Items)
                                         {
-                                            <p @key="entry.AuditId"><ClientLocalTime Value="entry.CreatedAt" /> · @T($"{entry.Operation} · 操作者：已遮罩 · 用途：已遮罩", $"{entry.Operation} · Actor: redacted · Purpose: redacted")</p>
+                                            <p @key="entry.AuditId" data-audit-operation="@entry.Operation">
+                                                <ClientLocalTime Value="entry.CreatedAt" /> · @DashboardText.Label(entry.Operation) · @T("操作者：已遮罩 · 用途：已遮罩", "Actor: redacted · Purpose: redacted")
+                                            </p>
                                         }
                                         <nav class="file-pagination" aria-label="@T("已遮罩稽核分頁", "Redacted audit pagination")">
                                             <button class="ghost-button" @onclick="@(() => _state.ReadAuditAsync(Authentication, Math.Max(0, audit.Offset - FileMetadataReadState.PageSize)))" disabled="@(audit.Offset == 0)">@T("上一頁稽核", "Previous audit page")</button>

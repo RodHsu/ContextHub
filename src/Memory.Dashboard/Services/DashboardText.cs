@@ -21,6 +21,23 @@ public static class DashboardText
         _ => value.ToString()
     };
 
+    public static string Label(FileOperation value) => value switch
+    {
+        FileOperation.Metadata => T("讀取中繼資料", "Read metadata"),
+        FileOperation.Read => T("讀取檔案", "Read file"),
+        FileOperation.Download => T("下載檔案", "Download file"),
+        FileOperation.Extract => T("擷取內容", "Extract content"),
+        FileOperation.Ocr => T("光學文字辨識", "Optical character recognition"),
+        FileOperation.Embed => T("建立向量嵌入", "Create embedding"),
+        FileOperation.SearchIndex => T("建立搜尋索引", "Build search index"),
+        FileOperation.AutoShare => T("自動共用", "Automatically share"),
+        FileOperation.CrossProjectShare => T("跨專案共用", "Share across projects"),
+        FileOperation.SecurityRescan => T("重新掃描安全性", "Rescan for security"),
+        FileOperation.SecurityRelease => T("解除安全隔離", "Release from security quarantine"),
+        FileOperation.Delete => T("刪除檔案", "Delete file"),
+        _ => value.ToString()
+    };
+
     public static string AuditEventLabel(SecurityAuditEventType value, string outcome) => value switch
     {
         SecurityAuditEventType.TenantCreated => T("已建立租戶", "Tenant created"),

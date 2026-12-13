@@ -146,8 +146,10 @@ public sealed partial class DashboardBrowserUiTests
             await Expect(read).ToBeEnabledAsync();
             await read.PressAsync("Enter");
             await AssertFixtureTimeAsync(audit.Locator("time"), NamedFieldsUtc.AddMinutes(5), timezone);
-            await Expect(audit.Locator("time").Locator(".."))
-                .ToContainTextAsync(english ? "Actor: redacted · Purpose: redacted" : "操作者：已遮罩 · 用途：已遮罩");
+            var auditEntry = audit.Locator("time").Locator("..");
+            await Expect(auditEntry).ToHaveAttributeAsync("data-audit-operation", "Metadata");
+            await Expect(auditEntry).ToContainTextAsync(english ? "Read metadata" : "讀取中繼資料");
+            await Expect(auditEntry).ToContainTextAsync(english ? "Actor: redacted · Purpose: redacted" : "操作者：已遮罩 · 用途：已遮罩");
         }
     }
 

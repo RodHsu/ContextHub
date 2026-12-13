@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Playwright;
 using static Microsoft.Playwright.Assertions;
 
@@ -169,6 +170,49 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "無權限", Exact = true })).ToBeVisibleAsync();
         await Expect(page.GetByRole(AriaRole.Button, new() { Name = "確認停用繼承", Exact = true })).ToHaveCountAsync(0);
         Assert.Equal("/forbidden", new Uri(page.Url).AbsolutePath);
+    }
+
+    [Theory]
+    [InlineData(375, 812, false)]
+    [InlineData(1440, 900, true)]
+    public async Task Topology_preview_expiry_stays_in_utc_and_cancel_leaves_the_edge_available(int width, int height, bool english)
+    {
+        var timezone = english ? "Pacific/Honolulu" : "Pacific/Kiritimati";
+        var expiry = new DateTimeOffset(2032, 1, 1, 0, 15, 21, TimeSpan.Zero);
+        await using var context = await _fixture.CreateContextAsync(new("topology-utc-expiry", width, height), timezone);
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, TopologyDisableOwnerRoute + "&topologyUtcPreview=true", english);
+        var inspector = page.GetByRole(AriaRole.Complementary, new() { Name = Text("專案檢視", "Project details"), Exact = true });
+        var tree = page.GetByRole(AriaRole.Region, new() { Name = Text("專案樹", "Project tree"), Exact = true });
+        await tree.GetByRole(AriaRole.Button).Filter(new()
+        {
+            Has = page.GetByText("dashboard-test", new() { Exact = true })
+        }).PressAsync("Enter");
+        await Expect(inspector.GetByRole(AriaRole.Heading, new() { Name = "Dashboard test", Exact = true })).ToBeVisibleAsync();
+        await inspector.GetByText(Text("權限繼承影響預覽", "Inheritance impact preview"), new() { Exact = true }).PressAsync("Enter");
+        await inspector.GetByRole(AriaRole.Button, new()
+        {
+            Name = Text("讀取可繼承關係", "Read inheritable relationships"),
+            Exact = true
+        }).PressAsync("Enter");
+        var selector = inspector.GetByRole(AriaRole.Combobox, new() { Name = Text("父專案與維度", "Parent project and dimension"), Exact = true });
+        await selector.SelectOptionAsync(new SelectOptionValue { Label = "dashboard-test-secondary · dependency" });
+        var review = inspector.GetByRole(AriaRole.Button, new() { Name = Text("檢視完整停用影響", "Review full disable impact"), Exact = true });
+        var impact = inspector.GetByRole(AriaRole.Region, new() { Name = Text("停用影響範圍", "Disable impact scope"), Exact = true });
+        var cancel = impact.GetByRole(AriaRole.Button, new() { Name = Text("取消停用", "Cancel disable"), Exact = true });
+        await review.PressAsync("Enter");
+        var time = impact.GetByText(Text("預覽有效期限", "Preview expiration"), new() { Exact = true }).Locator("../dd/time");
+        await Expect(time).ToHaveAttributeAsync("datetime", expiry.ToString("O", CultureInfo.InvariantCulture));
+        await Expect(time).ToHaveTextAsync("2032/01/01 00:15:21 UTC");
+        await Expect(impact).Not.ToContainTextAsync("synthetic-topology-proof");
+        await time.ScrollIntoViewIfNeededAsync();
+        await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, $"topology-utc-expiry-{width}.png") });
+        await cancel.PressAsync("Enter");
+        await Expect(impact).ToHaveCountAsync(0);
+        await Expect(selector.GetByRole(AriaRole.Option, new() { Name = "dashboard-test-secondary · dependency", Exact = true })).ToHaveCountAsync(1);
+        await Expect(inspector.GetByText(Text("稽核回執", "Audit receipt"), new() { Exact = true })).ToHaveCountAsync(0);
+
+        string Text(string zh, string en) => english ? en : zh;
     }
 
     private static async Task<ILocator> OpenTopologyDisableInspectorAsync(IPage page)
