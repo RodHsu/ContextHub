@@ -78,12 +78,14 @@
                     <div class="filter-grid evaluation-form-grid">
                         <label class="@FieldBlockCss(nameof(_suiteName))">
                             <span class="field-label">
-                                <span class="field-label-primary">@T("評測組名稱", "Suite name")</span>
+                                <span class="field-label-primary" id="evaluation-suite-name-label">@T("評測組名稱", "Suite name")</span>
                             </span>
-                            <input @bind="_suiteName" placeholder="@T("例如：基準檢索／重建索引回歸", "Example: baseline retrieval")" />
+                            <input @bind="_suiteName" aria-labelledby="evaluation-suite-name-label"
+                                   aria-invalid="@CreateFieldInvalid(nameof(_suiteName))"
+                                   aria-describedby="@DescribeCreateField(nameof(_suiteName), "evaluation-suite-name-error")" placeholder="@T("例如：基準檢索／重建索引回歸", "Example: baseline retrieval")" />
                             @if (TryGetFieldError(nameof(_suiteName), out var suiteNameError))
                             {
-                                <div class="field-validation-message">@suiteNameError</div>
+                                <span class="field-validation-message" id="evaluation-suite-name-error">@suiteNameError</span>
                             }
                         </label>
                         <label>
@@ -94,23 +96,27 @@
                         </label>
                         <label class="@FieldBlockCss(nameof(_projectId))">
                             <span class="field-label">
-                                <span class="field-label-primary">@T("專案識別碼", "Project ID")</span>
-                                <span class="field-label-secondary">@T("預設使用目前專案", "Uses the current project by default.")</span>
+                                <span class="field-label-primary" id="evaluation-project-label">@T("專案識別碼", "Project ID")</span>
+                                <span class="field-label-secondary" id="evaluation-project-help">@T("預設使用目前專案", "Uses the current project by default.")</span>
                             </span>
-                            <input @bind="_projectId" placeholder="ContextHub" />
+                            <input @bind="_projectId" aria-labelledby="evaluation-project-label"
+                                   aria-invalid="@CreateFieldInvalid(nameof(_projectId))"
+                                   aria-describedby="@DescribeCreateField(nameof(_projectId), "evaluation-project-error", "evaluation-project-help")" placeholder="ContextHub" />
                             @if (TryGetFieldError(nameof(_projectId), out var projectIdError))
                             {
-                                <div class="field-validation-message">@projectIdError</div>
+                                <span class="field-validation-message" id="evaluation-project-error">@projectIdError</span>
                             }
                         </label>
                         <label class="@FieldBlockCss(nameof(_caseScenarioLabel))">
                             <span class="field-label">
-                                <span class="field-label-primary">@T("案例標籤", "Case label")</span>
+                                <span class="field-label-primary" id="evaluation-case-label-label">@T("案例標籤", "Case label")</span>
                             </span>
-                            <input @bind="_caseScenarioLabel" placeholder="@T("例如：儲存庫說明／合併請求摘要", "Example: repository overview")" />
+                            <input @bind="_caseScenarioLabel" aria-labelledby="evaluation-case-label-label"
+                                   aria-invalid="@CreateFieldInvalid(nameof(_caseScenarioLabel))"
+                                   aria-describedby="@DescribeCreateField(nameof(_caseScenarioLabel), "evaluation-case-label-error")" placeholder="@T("例如：儲存庫說明／合併請求摘要", "Example: repository overview")" />
                             @if (TryGetFieldError(nameof(_caseScenarioLabel), out var caseScenarioError))
                             {
-                                <div class="field-validation-message">@caseScenarioError</div>
+                                <span class="field-validation-message" id="evaluation-case-label-error">@caseScenarioError</span>
                             }
                         </label>
                     </div>
@@ -118,24 +124,28 @@
                     <div class="form-grid evaluation-case-grid">
                         <label class="evaluation-query-field @FieldBlockCss(nameof(_caseQuery))">
                             <span class="field-label">
-                                <span class="field-label-primary">@T("查詢字串", "Query")</span>
+                                <span class="field-label-primary" id="evaluation-query-label">@T("查詢字串", "Query")</span>
                             </span>
-                            <textarea @bind="_caseQuery" rows="4" placeholder="@T("請填使用者真的會查的問題", "Write a question a user might ask")"></textarea>
+                            <textarea @bind="_caseQuery" aria-labelledby="evaluation-query-label"
+                                   aria-invalid="@CreateFieldInvalid(nameof(_caseQuery))"
+                                   aria-describedby="@DescribeCreateField(nameof(_caseQuery), "evaluation-query-error")" rows="4" placeholder="@T("請填使用者真的會查的問題", "Write a question a user might ask")"></textarea>
                             @if (TryGetFieldError(nameof(_caseQuery), out var caseQueryError))
                             {
-                                <div class="field-validation-message">@caseQueryError</div>
+                                <span class="field-validation-message" id="evaluation-query-error">@caseQueryError</span>
                             }
                         </label>
                         <label class="evaluation-keys-field @FieldBlockCss(nameof(_caseExpectedExternalKeys))">
                             <span class="field-label">
-                                <span class="field-label-primary">@T("預期外部鍵", "Expected external keys")</span>
-                                <span class="field-label-secondary">@T("支援逗號或換行；每個鍵代表預期命中的記憶", "Separate keys with commas or new lines. Each key identifies an expected memory.")</span>
+                                <span class="field-label-primary" id="evaluation-expected-keys-label">@T("預期外部鍵", "Expected external keys")</span>
+                                <span class="field-label-secondary" id="evaluation-expected-keys-help">@T("支援逗號或換行；每個鍵代表預期命中的記憶", "Separate keys with commas or new lines. Each key identifies an expected memory.")</span>
                             </span>
-                            <textarea @bind="_caseExpectedExternalKeys" rows="4" placeholder="demo-memory&#10;repo:readme:1"></textarea>
+                            <textarea @bind="_caseExpectedExternalKeys" aria-labelledby="evaluation-expected-keys-label"
+                                   aria-invalid="@CreateFieldInvalid(nameof(_caseExpectedExternalKeys))"
+                                   aria-describedby="@DescribeCreateField(nameof(_caseExpectedExternalKeys), "evaluation-expected-keys-error", "evaluation-expected-keys-help")" rows="4" placeholder="demo-memory&#10;repo:readme:1"></textarea>
                             <div class="stack-item-meta">@T($"已輸入 {DashboardFormatting.Integer(ParsedExpectedExternalKeyCount)} 個鍵。", $"{DashboardFormatting.Integer(ParsedExpectedExternalKeyCount)} keys entered.")</div>
                             @if (TryGetFieldError(nameof(_caseExpectedExternalKeys), out var caseExternalKeysError))
                             {
-                                <div class="field-validation-message">@caseExternalKeysError</div>
+                                <span class="field-validation-message" id="evaluation-expected-keys-error">@caseExternalKeysError</span>
                             }
                         </label>
                     </div>
@@ -680,6 +690,12 @@
 
     private bool TryGetFieldError(string fieldName, out string error)
         => _createFieldErrors.TryGetValue(fieldName, out error!);
+
+    private string? CreateFieldInvalid(string fieldName)
+        => _createFieldErrors.ContainsKey(fieldName) ? "true" : null;
+
+    private string? DescribeCreateField(string fieldName, string errorId, string? helpId = null)
+        => !_createFieldErrors.ContainsKey(fieldName) ? helpId : helpId is null ? errorId : $"{helpId} {errorId}";
 
     private IReadOnlyList<string> ParseExpectedExternalKeys()
         => (_caseExpectedExternalKeys ?? string.Empty)
