@@ -295,6 +295,32 @@
             <div class="panel-scroll-body detail-scroll-shell memory-detail-shell">
                 <MemoryEditorPanel Document="@(_loadedScope && _queryMode != MemoryQueryMode.SummaryOnly ? _selected?.Document : null)"
                                    Committed="RefreshEditedMemoryAsync" />
+                @if (_pendingEditedMemory is not null)
+                {
+                    <div class="memory-detail-feedback">
+                        <div class="stack-item-meta" role="status" data-testid="memory-edit-readback-status">
+                            @(_editedMemoryReading
+                                ? T("正在讀取已儲存的記憶。", "Reading saved memory details.")
+                                : T("編輯已儲存，但尚未更新畫面中的內容。可以重新讀取，不必再儲存。",
+                                    "The edit is saved, but the displayed details could not be refreshed. Read again without saving."))
+                        </div>
+                        <button type="button" class="ghost-button" data-testid="memory-edit-readback-retry"
+                                @onclick="RetryEditedMemoryAsync" disabled="@_editedMemoryReading">
+                            @T("重新讀取已儲存的記憶", "Read saved memory details")
+                        </button>
+                    </div>
+                }
+                else if (_selected?.Document is { } displayed &&
+                    FindEditedMemoryConfirmation(displayed.ProjectId, displayed.Id) is { } confirmation &&
+                    displayed.Version > confirmation.Version)
+                {
+                    <div class="memory-detail-feedback">
+                        <div class="stack-item-meta" role="status" data-testid="memory-edit-readback-newer">
+                            @T($"本次提交版本 {confirmation.Version}；目前顯示的是較新的版本 {displayed.Version}。",
+                                $"Your edit committed version {confirmation.Version}; now showing the newer version {displayed.Version}.")
+                        </div>
+                    </div>
+                }
                 @if (_selected is null)
                 {
                     @if (_deepLinkMode)
@@ -493,7 +519,12 @@
     private bool _disposed;
     private sealed record MemoryViewer(DashboardProjectAccount Identity, bool CanRebuild);
     private long _selectionRequest;
-    private ((long Selection, string SubjectKey, DashboardExportAccount? Account) Source, int Version)? _editReadbackFloor;
+    private sealed record EditedMemoryConfirmation(Guid MemoryId, string ProjectId, int Version, int HighestSeenVersion,
+        string SubjectKey, DashboardExportAccount? Account);
+    private sealed record EditedMemoryReadback(EditedMemoryConfirmation Confirmation, MemoryViewer Viewer, long Scope, long Selection);
+    private readonly Dictionary<(string Project, Guid MemoryId), EditedMemoryConfirmation> _editedMemoryConfirmations = new();
+    private EditedMemoryReadback? _pendingEditedMemory;
+    private bool _editedMemoryReading;
     private long _scopeGeneration;
     private bool _loadedScope;
     private bool _deepLinkMode;
@@ -637,7 +668,8 @@
     {
         if (_deepLinkMode || _disposed || _loading) return;
 
-        var previousSelection = _selected?.Document.Id;
+        var previousSelection = _selected?.Document.Id ?? _pendingEditedMemory?.Confirmation.MemoryId;
+        ClearEditedMemoryReadback();
         var minimumSelection = ++_selectionRequest;
         var scope = _scopeGeneration;
         _loadedScope = false;
@@ -700,7 +732,14 @@
     {
         if (_deepLinkMode || !_loadedScope || _viewer is not { } viewer ||
             _page?.Items.Any(row => ReferenceEquals(row, item)) != true) return;
+        if (_pendingEditedMemory is { } readback && MatchesEditedMemorySelection(readback) &&
+            readback.Confirmation.MemoryId == item.Id && ProjectContext.Matches(item.ProjectId, readback.Confirmation.ProjectId))
+        {
+            await ReadEditedMemoryAsync(readback);
+            return;
+        }
 
+        ClearEditedMemoryReadback();
         var request = ++_selectionRequest;
         var scope = _scopeGeneration;
         bool OwnsSelection() => scope == _scopeGeneration && request == _selectionRequest;
@@ -708,6 +747,14 @@
         _selected = null;
         _selectionError = false;
         _detailLoading = true;
+        if (FindEditedMemoryConfirmation(item.ProjectId, item.Id) is { } confirmation)
+        {
+            _detailLoading = false;
+            _pendingEditedMemory = new(confirmation, viewer, scope, request);
+            await ReadEditedMemoryAsync(_pendingEditedMemory);
+            return;
+        }
+
         try
         {
             if (!await IsCurrentViewerAsync(viewer, scope) || !OwnsSelection()) return;
@@ -748,7 +795,8 @@
         _loadedScope = false;
         _loading = _detailLoading = false;
         _detailTarget = null;
-        _editReadbackFloor = null;
+        ClearEditedMemoryReadback();
+        _editedMemoryConfirmations.Clear();
         _selected = null;
         _selectionError = false;
     }
@@ -812,65 +860,141 @@
 
     private void RemoveUnavailableMemory(Guid memoryId)
     {
+        var projectId = _selected?.Document.ProjectId ?? _detailTarget?.ProjectId;
+        if (projectId is not null)
+            _editedMemoryConfirmations.Remove(EditConfirmationKey(projectId, memoryId));
         if (_page is { } page)
             _page = page with { Items = page.Items.Where(row => row.Id != memoryId).ToArray() };
         _selectionRequest++;
         _selected = null;
         _detailTarget = null;
         _detailLoading = false;
-        _editReadbackFloor = null;
+        ClearEditedMemoryReadback();
         _selectionError = true;
+    }
+
+    private void ClearEditedMemoryReadback()
+    {
+        _pendingEditedMemory = null;
+        _editedMemoryReading = false;
+    }
+
+    private static (string Project, Guid MemoryId) EditConfirmationKey(string projectId, Guid memoryId)
+        => (ProjectContext.IdentityKey(projectId), memoryId);
+
+    private EditedMemoryConfirmation? FindEditedMemoryConfirmation(string projectId, Guid memoryId)
+        => _viewer is { } viewer &&
+            _editedMemoryConfirmations.TryGetValue(EditConfirmationKey(projectId, memoryId), out var confirmation) &&
+            confirmation.Account == viewer.Identity.Account ? confirmation : null;
+
+    private bool MatchesEditedMemorySelection(EditedMemoryReadback readback)
+    {
+        if (_disposed || !_loadedScope || _scopeGeneration != readback.Scope || _selectionRequest != readback.Selection ||
+            _viewer != readback.Viewer)
+            return false;
+
+        var id = _selected?.Document.Id ?? _detailTarget?.Id;
+        var projectId = _selected?.Document.ProjectId ?? _detailTarget?.ProjectId;
+        return id == readback.Confirmation.MemoryId && ProjectContext.Matches(projectId, readback.Confirmation.ProjectId);
+    }
+
+    private async Task<bool> IsCurrentEditedMemoryActorAsync(EditedMemoryReadback readback)
+    {
+        if (!MatchesEditedMemorySelection(readback) || !await IsCurrentViewerAsync(readback.Viewer, readback.Scope))
+            return false;
+
+        string currentSubject;
+        try
+        {
+            currentSubject = WorkItemEditorIdentity.SubjectKey((await Authentication.GetAuthenticationStateAsync()).User);
+        }
+        catch (Exception error) when (IsMemoryRequestFailure(error))
+        {
+            if (MatchesEditedMemorySelection(readback)) ClearAccountView();
+            return false;
+        }
+
+        if (!MatchesEditedMemorySelection(readback) || !await IsCurrentViewerAsync(readback.Viewer, readback.Scope) ||
+            !MatchesEditedMemorySelection(readback))
+            return false;
+
+        if (currentSubject == readback.Confirmation.SubjectKey && readback.Viewer.Identity.Account == readback.Confirmation.Account)
+            return true;
+
+        ClearAccountView();
+        return false;
     }
 
     private async Task RefreshEditedMemoryAsync((MemoryEditReceipt Receipt, string SubjectKey, DashboardExportAccount? Account) edit)
     {
-        var receipt = edit.Receipt;
-        var selection = _selectionRequest;
-        var scope = _scopeGeneration;
         if (_viewer is not { } viewer) return;
-        var source = (Selection: selection, edit.SubjectKey, edit.Account);
-        bool IsCurrentSelection() => selection == _selectionRequest && _loadedScope &&
-            _selected?.Document.Id == receipt.MemoryId && ProjectContext.Matches(_selected.Document.ProjectId, receipt.ProjectId);
-        int ConfirmedVersion() => _editReadbackFloor is { } floor && floor.Source == source ? floor.Version : 0;
+        var receipt = edit.Receipt;
+        var confirmation = new EditedMemoryConfirmation(receipt.MemoryId, receipt.ProjectId, receipt.Version, receipt.Version,
+            edit.SubjectKey, edit.Account);
+        var readback = new EditedMemoryReadback(confirmation, viewer, _scopeGeneration, _selectionRequest);
+        if (!await IsCurrentEditedMemoryActorAsync(readback) || !MatchesEditedMemorySelection(readback)) return;
 
-        if (!IsCurrentSelection()) return;
+        var previous = FindEditedMemoryConfirmation(receipt.ProjectId, receipt.MemoryId);
+        if (previous is not null && previous.Version >= receipt.Version) return;
+
+        // Preserve both the submitted version and the highest version observed in this scope.
+        var highest = Math.Max(receipt.Version, Math.Max(previous?.HighestSeenVersion ?? 0, _selected?.Document.Version ?? 0));
+        confirmation = confirmation with { HighestSeenVersion = highest };
+        _editedMemoryConfirmations[EditConfirmationKey(receipt.ProjectId, receipt.MemoryId)] = confirmation;
+        _pendingEditedMemory = readback with { Confirmation = confirmation };
+        _editedMemoryReading = false;
+        await ReadEditedMemoryAsync(_pendingEditedMemory);
+    }
+
+    private Task RetryEditedMemoryAsync()
+        => _pendingEditedMemory is { } readback ? ReadEditedMemoryAsync(readback) : Task.CompletedTask;
+
+    private async Task ReadEditedMemoryAsync(EditedMemoryReadback readback)
+    {
+        bool OwnsReadback() => ReferenceEquals(_pendingEditedMemory, readback) && MatchesEditedMemorySelection(readback);
+        if (!OwnsReadback() || _editedMemoryReading) return;
+
+        var confirmation = readback.Confirmation;
+        _editedMemoryReading = true;
         try
         {
-            if (!await IsCurrentActorAsync() || !IsCurrentSelection()) return;
+            if (!await IsCurrentEditedMemoryActorAsync(readback) || !OwnsReadback()) return;
+            var details = confirmation.Account is { } account
+                ? await ApiClient.GetMemoryDetailsAsync(confirmation.MemoryId, account, CancellationToken.None)
+                : await ApiClient.GetMemoryDetailsAsync(confirmation.MemoryId, CancellationToken.None);
 
-            _editReadbackFloor = (source, Math.Max(ConfirmedVersion(), receipt.Version));
-            var details = edit.Account is { } account
-                ? await ApiClient.GetMemoryDetailsAsync(receipt.MemoryId, account, CancellationToken.None)
-                : await ApiClient.GetMemoryDetailsAsync(receipt.MemoryId, CancellationToken.None);
-
-            if (!await IsCurrentActorAsync() || !IsCurrentSelection() || _selected is not { } selected)
+            if (!OwnsReadback() || !await IsCurrentEditedMemoryActorAsync(readback) || !OwnsReadback())
                 return;
             if (details is null)
             {
-                RemoveUnavailableMemory(receipt.MemoryId);
+                RemoveUnavailableMemory(confirmation.MemoryId);
                 return;
             }
+
             var document = details.Document;
-            if (document.Id != receipt.MemoryId || document.Version < receipt.Version ||
-                !ProjectContext.Matches(document.ProjectId, receipt.ProjectId))
+            if (document.Id != confirmation.MemoryId || !ProjectContext.Matches(document.ProjectId, confirmation.ProjectId) ||
+                document.Version < Math.Max(_selected?.Document.Version ?? 0, confirmation.HighestSeenVersion))
                 return;
 
-            if (document.Version >= Math.Max(selected.Document.Version, ConfirmedVersion()))
-                _selected = details;
+            if (document.Version > confirmation.HighestSeenVersion)
+            {
+                _editedMemoryConfirmations[EditConfirmationKey(confirmation.ProjectId, confirmation.MemoryId)] =
+                    confirmation with { HighestSeenVersion = document.Version };
+            }
+
+            _selected = details;
+            ClearEditedMemoryReadback();
         }
         catch (Exception error) when (IsMemoryRequestFailure(error))
         {
-            if (IsMemoryReadDenied(error) && IsCurrentSelection() && await IsCurrentActorAsync() && IsCurrentSelection())
+            if (IsMemoryReadDenied(error) && OwnsReadback() &&
+                await IsCurrentEditedMemoryActorAsync(readback) && OwnsReadback())
                 ClearAccountView();
-            // Keep the receipt confirmation. Re-reading display details is independent of the edit.
+            // The confirmed receipt stays separate from the unverified details.
         }
-
-        async Task<bool> IsCurrentActorAsync()
+        finally
         {
-            if (!await IsCurrentViewerAsync(viewer, scope)) return false;
-            var user = (await Authentication.GetAuthenticationStateAsync()).User;
-            return await IsCurrentViewerAsync(viewer, scope) && WorkItemEditorIdentity.SubjectKey(user) == edit.SubjectKey &&
-                viewer.Identity.Account == edit.Account;
+            if (OwnsReadback()) _editedMemoryReading = false;
         }
     }
 

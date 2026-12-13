@@ -1515,17 +1515,22 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             .ToArray();
 
     public Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, DashboardExportAccount account, CancellationToken cancellationToken)
-        => GetMemoryDetailsAsync(id, cancellationToken);
+        => GetMemoryDetailsCoreAsync(id, account, cancellationToken);
 
     public Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, CancellationToken cancellationToken)
+        => GetMemoryDetailsCoreAsync(id, null, cancellationToken);
+
+    private Task<MemoryDetailsResult?> GetMemoryDetailsCoreAsync(Guid id, DashboardExportAccount? account, CancellationToken cancellationToken)
     {
         if (IsFixtureEnabled("memoryReadRecoveryFixture") && Interlocked.Increment(ref _memoryDetailFailureFixtureReads) == 1)
             return Task.FromException<MemoryDetailsResult?>(
                 new HttpRequestException("Synthetic detail failure", null, HttpStatusCode.ServiceUnavailable));
 
         var memories = BuildMemories();
-        var document = memories.FirstOrDefault(memory => memory.Id == id);
-        if (document is null && !IsFixtureEnabled("inventoryLoad")) document = memories.FirstOrDefault();
+        var document = IsMemoryEditReadbackFixture
+            ? ReadMemoryEditFixtureDetails(id, account, cancellationToken)
+            : memories.FirstOrDefault(memory => memory.Id == id);
+        if (document is null && !IsMemoryEditReadbackFixture && !IsFixtureEnabled("inventoryLoad")) document = memories.FirstOrDefault();
         if (document is null)
         {
             return Task.FromResult<MemoryDetailsResult?>(null);
@@ -1601,6 +1606,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<MemoryDocument?> GetMemoryForEditAsync(string projectId, Guid memoryId, CancellationToken cancellationToken,
         DashboardExportAccount? account = null)
     {
+        if (IsMemoryEditReadbackFixture)
+        {
+            return Task.FromResult<MemoryDocument?>(ReadMemoryEditFixture(memoryId, projectId, account, cancellationToken));
+        }
+
         var document = BuildMemories().SingleOrDefault(memory =>
             memory.Id == memoryId && ProjectContext.Matches(memory.ProjectId, projectId));
         return Task.FromResult(document is null || _memoryEditVersionOffset == 0
@@ -1610,6 +1620,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public async Task<MemoryEditReceipt> ApplyMemoryEditAsync(MemoryEditCommand command, CancellationToken cancellationToken,
         DashboardExportAccount? account = null)
     {
+        if (IsMemoryEditReadbackFixture)
+        {
+            return ApplyMemoryEditFixture(command, account, cancellationToken);
+        }
+
         if (!QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
             .TryGetValue("memoryEditFixture", out var enabled) || !bool.TryParse(enabled.ToString(), out var active) || !active)
             throw new NotSupportedException("Versioned memory edits are unavailable in this test profile.");
@@ -3189,6 +3204,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     private IReadOnlyList<MemoryDocument> BuildMemories()
     {
+        if (IsMemoryEditReadbackFixture) return [MemoryEditFixtureDocument];
         if (IsFixtureEnabled("inventoryLoad") || IsDomainLoad("graph")) return BuildMemoryLoad();
         if (Profile == DashboardBrowserTestProfile.Empty)
         {

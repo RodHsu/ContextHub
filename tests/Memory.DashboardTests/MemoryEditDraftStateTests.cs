@@ -380,7 +380,12 @@ public sealed class MemoryEditDraftStateTests
         Failed,
         Pending,
         Forbidden,
-        Missing
+        Unauthorized,
+        Missing,
+        ScopeChanged,
+        SearchAgain,
+        SelectAnotherThenReturn,
+        ReadNewerVersion
     }
 
     [Theory]
@@ -388,10 +393,16 @@ public sealed class MemoryEditDraftStateTests
     [InlineData(NewerReadback.Failed)]
     [InlineData(NewerReadback.Pending)]
     [InlineData(NewerReadback.Forbidden)]
+    [InlineData(NewerReadback.Unauthorized)]
     [InlineData(NewerReadback.Missing)]
+    [InlineData(NewerReadback.ScopeChanged)]
+    [InlineData(NewerReadback.SearchAgain)]
+    [InlineData(NewerReadback.SelectAnotherThenReturn)]
+    [InlineData(NewerReadback.ReadNewerVersion)]
     public async Task A_newer_confirmed_memory_edit_prevents_an_older_details_reply_from_replacing_the_view(NewerReadback newer)
     {
         var original = Document();
+        var other = original with { Id = Guid.NewGuid(), Title = "Other memory", Content = "Other visible memory content." };
         var actor = Guid.NewGuid();
         var tenant = Guid.NewGuid();
         var authentication = new EditorAuthentication(tenant, actor);
@@ -399,6 +410,10 @@ public sealed class MemoryEditDraftStateTests
         var second = new TaskCompletionSource<MemoryDetailsResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateRetry = new TaskCompletionSource<MemoryDetailsResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Queue<MemoryDetailsResult?> retryReplies = new();
+        var readbacksAfterSecond = 0;
         var commands = new List<MemoryEditCommand>();
         var committedDetails = new List<MemoryDetailsResult>();
         var currentDocument = original;
@@ -407,9 +422,9 @@ public sealed class MemoryEditDraftStateTests
         {
             nameof(IContextHubApiClient.GetMemoryProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectSuggestionResult>>([]),
             nameof(IContextHubApiClient.GetMemoriesAsync) => Task.FromResult(new PagedResult<MemoryListItemResult>(
-                [new(original.Id, original.ProjectId, original.ExternalKey, original.Scope, original.MemoryType, original.Title,
-                    original.Summary, original.SourceType, original.SourceRef, original.Tags, original.Importance, original.Confidence,
-                    original.Version, original.Status, original.UpdatedAt)], 1, 25, 1)),
+                [ListRow(original), ListRow(other)], 1, 25, 2)),
+            nameof(IContextHubApiClient.GetMemoryDetailsAsync) when (Guid)args[0]! == other.Id =>
+                Task.FromResult<MemoryDetailsResult?>(new(other, [], [])),
             nameof(IContextHubApiClient.GetMemoryDetailsAsync) when commands.Count == 0 =>
                 Task.FromResult<MemoryDetailsResult?>(new(original, [], [])),
             nameof(IContextHubApiClient.GetMemoryDetailsAsync) => ReadCommittedDetails((Guid)args[0]!, (DashboardExportAccount)args[1]!),
@@ -444,6 +459,7 @@ public sealed class MemoryEditDraftStateTests
 
         Task firstSave = Task.CompletedTask;
         Task secondSave = Task.CompletedTask;
+        Task retry = Task.CompletedTask;
         try
         {
             firstSave = EditAsync("first committed body");
@@ -454,21 +470,24 @@ public sealed class MemoryEditDraftStateTests
 
             if (newer == NewerReadback.Completed)
                 second.SetResult(committedDetails[1]);
-            else if (newer == NewerReadback.Failed)
+            else if (newer is NewerReadback.Failed or NewerReadback.ScopeChanged or NewerReadback.SearchAgain or
+                NewerReadback.SelectAnotherThenReturn or NewerReadback.ReadNewerVersion)
                 second.SetException(new HttpRequestException("Synthetic details unavailable", null, HttpStatusCode.ServiceUnavailable));
-            else if (newer == NewerReadback.Forbidden)
-                second.SetException(new HttpRequestException("Synthetic details denied", null, HttpStatusCode.Forbidden));
+            else if (newer is NewerReadback.Forbidden or NewerReadback.Unauthorized)
+                second.SetException(new HttpRequestException("Synthetic details denied", null,
+                    newer == NewerReadback.Forbidden ? HttpStatusCode.Forbidden : HttpStatusCode.Unauthorized));
             else if (newer == NewerReadback.Missing)
                 second.SetResult(null);
             if (newer != NewerReadback.Pending)
                 await secondSave;
 
-            if (newer is NewerReadback.Forbidden or NewerReadback.Missing)
+            if (newer is NewerReadback.Forbidden or NewerReadback.Unauthorized or NewerReadback.Missing)
             {
                 first.SetResult(committedDetails[0]);
                 await firstSave;
                 renderer.Elements().Should().NotContain(element => element.Tag == "pre" ||
                     element.Tag == "button" && element.Text.Trim() == original.Title);
+                HasReadbackStatus().Should().BeFalse();
                 return;
             }
 
@@ -483,6 +502,93 @@ public sealed class MemoryEditDraftStateTests
                 second.SetResult(committedDetails[1]);
                 await secondSave;
                 DisplayedContent().Should().Be(committedDetails[1].Document.Content);
+                HasReadbackStatus().Should().BeFalse();
+            }
+            else if (newer == NewerReadback.Failed)
+            {
+                var committed = committedDetails[1];
+                retryReplies.Enqueue(committedDetails[0]);
+                retryReplies.Enqueue(committed with { Document = committed.Document with { Id = Guid.NewGuid() } });
+                retryReplies.Enqueue(committed with { Document = committed.Document with { ProjectId = "different-fixture" } });
+                retryReplies.Enqueue(committed);
+                for (var index = 0; index < 3; index++)
+                {
+                    HasReadbackStatus().Should().BeTrue();
+                    await renderer.ClickAsync("memory-edit-readback-retry");
+                    DisplayedContent().Should().Be(original.Content);
+                }
+
+                await renderer.ClickAsync("memory-edit-readback-retry");
+                HasReadbackStatus().Should().BeFalse();
+                DisplayedContent().Should().Be(committed.Document.Content);
+                readbacksAfterSecond.Should().Be(5);
+            }
+            else if (newer == NewerReadback.ScopeChanged)
+            {
+                retry = renderer.ClickAsync("memory-edit-readback-retry");
+                await retryStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                var project = renderer.Elements().Single(element => Equals(element.Attribute("id"), "memory-project-query"));
+                await renderer.DispatchAsync(project, "oninput", new ChangeEventArgs { Value = "different-fixture" });
+                lateRetry.SetResult(committedDetails[1]);
+                await retry;
+                HasReadbackStatus().Should().BeFalse();
+                renderer.Elements().Should().NotContain(element => element.Tag == "pre" &&
+                    Equals(element.Attribute("class"), "detail-reader-body memory-detail-content-block"));
+                readbacksAfterSecond.Should().Be(2);
+            }
+            else if (newer is NewerReadback.SearchAgain or NewerReadback.SelectAnotherThenReturn)
+            {
+                retryReplies.Enqueue(committedDetails[0]);
+                retryReplies.Enqueue(committedDetails[1]);
+                if (newer == NewerReadback.SearchAgain)
+                {
+                    var search = renderer.Elements().Single(element => Equals(element.Attribute("id"), "memory-search-form"));
+                    await renderer.DispatchAsync(search, "onsubmit", EventArgs.Empty);
+                }
+                else
+                {
+                    await SelectMemoryAsync(other);
+                    DisplayedContent().Should().Be(other.Content);
+                    HasReadbackStatus().Should().BeFalse();
+                    await SelectMemoryAsync(original);
+                }
+
+                HasReadbackStatus().Should().BeTrue();
+                renderer.Elements().Should().NotContain(element => element.Tag == "pre" &&
+                    Equals(element.Attribute("class"), "detail-reader-body memory-detail-content-block"));
+                await renderer.ClickAsync("memory-edit-readback-retry");
+                DisplayedContent().Should().Be(committedDetails[1].Document.Content);
+                HasReadbackStatus().Should().BeFalse();
+                readbacksAfterSecond.Should().Be(3);
+            }
+            else if (newer == NewerReadback.ReadNewerVersion)
+            {
+                var acknowledged = committedDetails[1].Document;
+                var latest = committedDetails[1] with
+                {
+                    Document = acknowledged with { Version = acknowledged.Version + 1, Content = "Subsequent content from the source." }
+                };
+                retryReplies.Enqueue(latest);
+                retryReplies.Enqueue(committedDetails[1]); // Cached receipt version must not replace the already-observed newer version.
+                retryReplies.Enqueue(latest);
+                await renderer.ClickAsync("memory-edit-readback-retry");
+                DisplayedContent().Should().Be(latest.Document.Content);
+                renderer.Find("memory-edit-readback-newer").Text.Should().Contain($"提交版本 {acknowledged.Version}")
+                    .And.Contain($"較新的版本 {latest.Document.Version}");
+                renderer.Find("memory-edit-status").Text.Should().Contain($"提交版本 {acknowledged.Version}");
+                HasReadbackStatus().Should().BeFalse();
+
+                var search = renderer.Elements().Single(element => Equals(element.Attribute("id"), "memory-search-form"));
+                await renderer.DispatchAsync(search, "onsubmit", EventArgs.Empty);
+                HasReadbackStatus().Should().BeTrue();
+                renderer.Elements().Should().NotContain(element => element.Tag == "pre" &&
+                    Equals(element.Attribute("class"), "detail-reader-body memory-detail-content-block"));
+                await renderer.ClickAsync("memory-edit-readback-retry");
+                DisplayedContent().Should().Be(latest.Document.Content);
+                renderer.Find("memory-edit-readback-newer").Text.Should().Contain($"提交版本 {acknowledged.Version}")
+                    .And.Contain($"較新的版本 {latest.Document.Version}");
+                HasReadbackStatus().Should().BeFalse();
+                readbacksAfterSecond.Should().Be(4);
             }
 
             commands.Select(command => (command.MemoryId, command.ProjectId, command.ExpectedVersion)).Should().Equal(
@@ -492,7 +598,8 @@ public sealed class MemoryEditDraftStateTests
         {
             first.TrySetCanceled();
             second.TrySetCanceled();
-            await Task.WhenAll(firstSave, secondSave);
+            lateRetry.TrySetCanceled();
+            await Task.WhenAll(firstSave, secondSave, retry);
         }
 
         Task<MemoryEditReceipt> ApplyEdit(MemoryEditCommand command)
@@ -516,20 +623,46 @@ public sealed class MemoryEditDraftStateTests
             }
 
             commands.Should().HaveCount(2);
-            secondStarted.TrySetResult();
-            return second.Task;
+            if (++readbacksAfterSecond == 1)
+            {
+                secondStarted.TrySetResult();
+                return second.Task;
+            }
+
+            if (newer == NewerReadback.ScopeChanged)
+            {
+                retryStarted.TrySetResult();
+                return lateRetry.Task;
+            }
+
+            return Task.FromResult(retryReplies.Dequeue());
         }
 
         async Task EditAsync(string content)
         {
             await renderer.ClickAsync("memory-edit-open");
             await renderer.DispatchAsync(renderer.Find("memory-edit-content"), "oninput", new ChangeEventArgs { Value = content });
-            var form = renderer.Elements().Single(element => element.Tag == "form" && element.Events.ContainsKey("onsubmit"));
+            var form = renderer.Elements().Single(element => element.Tag == "form" &&
+                element.Attribute("aria-label") is "編輯記憶表單" or "Edit memory form");
             await renderer.DispatchAsync(form, "onsubmit", EventArgs.Empty);
         }
 
+        Task SelectMemoryAsync(MemoryDocument document)
+        {
+            var button = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == document.Title);
+            return renderer.DispatchAsync(button, "onclick", new MouseEventArgs());
+        }
+
+        static MemoryListItemResult ListRow(MemoryDocument memory)
+            => new(memory.Id, memory.ProjectId, memory.ExternalKey, memory.Scope, memory.MemoryType, memory.Title,
+                memory.Summary, memory.SourceType, memory.SourceRef, memory.Tags, memory.Importance, memory.Confidence,
+                memory.Version, memory.Status, memory.UpdatedAt);
+
         string DisplayedContent() => renderer.Elements().Single(element => element.Tag == "pre" &&
             Equals(element.Attribute("class"), "detail-reader-body memory-detail-content-block")).Text.Trim();
+
+        bool HasReadbackStatus() => renderer.Elements().Any(element =>
+            Equals(element.Attribute("data-testid"), "memory-edit-readback-status"));
     }
 
     private static MemoryDocument Document() => new(Guid.NewGuid(), "fixture", MemoryScope.Project, MemoryType.Fact,
