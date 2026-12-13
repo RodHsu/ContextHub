@@ -70,7 +70,7 @@
                                     <span class="field-label-primary">@T("來源名稱", "Source name")</span>
                                     <span class="field-label-secondary">@T("顯示名稱", "Display name")</span>
                                 </span>
-                                <input @bind="_formName" placeholder="@T("例如：Local Repo / Runtime Logs / GitHub PR", "For example: Local repo, runtime logs, or GitHub PR")" />
+                                <input @bind="_formName" placeholder="@T("例如：本機儲存庫、執行日誌或 GitHub PR", "For example: Local repo, runtime logs, or GitHub PR")" />
                             </label>
                             <label>
                                 <span class="field-label">
@@ -114,7 +114,9 @@
                             <label>
                                 <span class="field-label">
                                     <span class="field-label-primary">@T("機密 JSON", "Secret JSON")</span>
-                                    <span class="field-label-secondary">@T("留空會保留目前的機密", "Leave blank to keep the current secret")</span>
+                                    <span class="field-label-secondary">@(_editingId.HasValue
+                                        ? T("留空會保留目前的機密", "Leave blank to keep the current secret")
+                                        : T("選填；留空會建立不含機密的來源", "Optional; leave blank to create the source without a secret"))</span>
                                 </span>
                                 <textarea @bind="_formSecretJson" rows="6" placeholder="{&quot;token&quot;:&quot;***&quot;}"></textarea>
                             </label>
@@ -423,12 +425,14 @@
             SourceConnectionResult saved;
             if (_editingId.HasValue)
             {
+                // For edits, null preserves the current secret; an empty update clears it.
+                var secretUpdate = string.IsNullOrWhiteSpace(_formSecretJson) ? null : _formSecretJson;
                 saved = await ApiClient.UpdateSourceAsync(
                     new SourceConnectionUpdateRequest(
                         _editingId.Value,
                         _formName,
                         _formConfigJson,
-                        _formSecretJson,
+                        secretUpdate,
                         _formEnabled,
                         _projectId),
                     CancellationToken.None);

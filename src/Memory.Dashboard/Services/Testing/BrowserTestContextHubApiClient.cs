@@ -2195,7 +2195,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             : Task.FromResult(BuildRetentionResult(request.Mode, request.PreviewLimit));
 
     public Task<IReadOnlyList<SourceConnectionResult>> GetSourcesAsync(SourceListRequest request, CancellationToken cancellationToken)
-        => IsSourceLoadFixture() && IsFixtureEnabled("sourceCatalogRecovery") ? ReadSourceCatalogFixtureAsync(request)
+        => SourceContractScenario() is { } scenario ? ReadSourceContractFixtureAsync(request, scenario)
+            : IsSourceLoadFixture() && IsFixtureEnabled("sourceCatalogRecovery") ? ReadSourceCatalogFixtureAsync(request)
             : IsSourceRecoveryFixture() && Interlocked.Exchange(ref _sourceRecoveryReadFailures, 0) == 1
             ? Task.FromException<IReadOnlyList<SourceConnectionResult>>(SourceRecoveryUnavailable())
             : Task.FromResult<IReadOnlyList<SourceConnectionResult>>(
@@ -2306,11 +2307,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     }
 
     public Task<SourceConnectionResult> CreateSourceAsync(SourceConnectionCreateRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new SourceConnectionResult(Guid.NewGuid(), request.ProjectId, request.Name, request.SourceKind, request.Enabled, request.ConfigJson, !string.IsNullOrWhiteSpace(request.SecretJson), string.Empty, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+        => SourceContractScenario() is { } scenario
+            ? CreateSourceContractFixtureAsync(request, scenario)
+            : Task.FromResult(new SourceConnectionResult(Guid.NewGuid(), request.ProjectId, request.Name, request.SourceKind, request.Enabled, request.ConfigJson, !string.IsNullOrWhiteSpace(request.SecretJson), string.Empty, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
 
     public Task<SourceConnectionResult> UpdateSourceAsync(SourceConnectionUpdateRequest request, CancellationToken cancellationToken)
-        => IsSourceRecoveryFixture()
-            ? SaveSourceRecoveryFixtureAsync(request, cancellationToken)
+        => SourceContractScenario() is { } scenario
+            ? UpdateSourceContractFixtureAsync(request, scenario)
+            : IsSourceRecoveryFixture() ? SaveSourceRecoveryFixtureAsync(request, cancellationToken)
             : Task.FromResult(new SourceConnectionResult(request.Id, request.ProjectId ?? ProjectContext.DefaultProjectId, request.Name ?? "Updated Source", SourceKind.LocalRepo, request.Enabled ?? true, request.ConfigJson ?? "{}", !string.IsNullOrWhiteSpace(request.SecretJson), string.Empty, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow));
 
     public Task<EnqueueSourceSyncResult> SyncSourceAsync(Guid id, SourceSyncRequest request, CancellationToken cancellationToken)
@@ -2320,6 +2324,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<SourceSyncRunResult>> GetSourceRunsAsync(Guid id, string? projectId, CancellationToken cancellationToken)
     {
+        if (SourceContractScenario() is not null)
+            return Task.FromResult<IReadOnlyList<SourceSyncRunResult>>([]);
         ReleaseSourceRecoveryOperation(id);
         if (IsSourceLoadFixture() && IsFixtureEnabled("sourceDateProjection"))
         {
