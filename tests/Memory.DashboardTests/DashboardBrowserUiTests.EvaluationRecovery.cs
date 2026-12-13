@@ -13,6 +13,74 @@ public sealed partial class DashboardBrowserUiTests
 
     [Theory]
     [MemberData(nameof(EvaluationCatalogViewports))]
+    public async Task Evaluation_500_reads_back_the_profile_label_after_a_failed_run(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("evaluation-profile", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/evaluation?domainLoad=evaluation&evaluationRunFixture=true&evaluationProfileFixture=true", english);
+        await page.ReloadAsync();
+        await Expect(page.Locator(".dashboard-shell[data-dashboard-interactive='true']")).ToBeVisibleAsync();
+        await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", english ? "en" : "zh-Hant");
+        string Text(string zh, string en) => english ? en : zh;
+        var suites = page.Locator(".evaluation-split-layout > section:first-child article");
+        var detail = page.Locator(".evaluation-split-layout .detail-panel");
+        var last = suites.Last.GetByRole(AriaRole.Button, new() { NameRegex = new("LOAD-SUITE-500") });
+        await Expect(suites).ToHaveCountAsync(500);
+        await last.PressAsync("Enter");
+        var profile = detail.GetByRole(AriaRole.Textbox, new() { Name = Text("結果中的設定檔", "Profile in results"), Exact = true });
+        await Expect(profile).ToHaveAttributeAsync("placeholder", Text("例如 compact 或 dense", "For example, compact or dense"));
+        await Expect(profile).ToHaveAccessibleDescriptionAsync(Text(
+            "評測使用目前啟用的嵌入模型。可輸入設定檔識別碼作為結果標記。留空時會記錄目前的設定檔。",
+            "Runs use the active embedding model. Enter a profile ID to label the result, or leave blank to record the active profile."));
+        await Expect(profile).ToHaveValueAsync(string.Empty);
+
+        var run = detail.GetByRole(AriaRole.Button, new() { Name = Text("執行目前評測組", "Run selected suite"), Exact = true });
+        var saved = detail.Locator(".definition-grid > div").Filter(new() { Has = page.GetByText(Text("記錄的設定檔", "Recorded profile"), new() { Exact = true }) }).Locator("dd");
+        await run.PressAsync("Enter");
+        await Expect(saved).ToHaveTextAsync("compact");
+        await Expect(run).ToBeEnabledAsync();
+
+        var customProfile = "PROFILE-自訂-" + new string('W', 88);
+        await profile.FillAsync($"  {customProfile}  ");
+        await profile.PressAsync("Tab");
+        await run.PressAsync("Enter");
+        await Expect(detail.GetByRole(AriaRole.Alert)).ToContainTextAsync("503");
+        await Expect(saved).ToHaveTextAsync("compact");
+        await Expect(profile).ToHaveValueAsync($"  {customProfile}  ");
+        await run.PressAsync("Enter");
+        await Expect(saved).ToHaveTextAsync(customProfile);
+        await Expect(detail.GetByRole(AriaRole.Alert)).ToHaveCountAsync(0);
+        await Expect(suites).ToHaveCountAsync(500);
+
+        var overflow = await page.Locator("html, main").Or(saved).EvaluateAllAsync<int[]>(
+            "elements => elements.map(node => node.scrollWidth - node.clientWidth)");
+        overflow.Should().OnlyContain(value => value >= 0 && value <= 1);
+        await saved.ScrollIntoViewIfNeededAsync();
+        Directory.CreateDirectory(_fixture.ArtifactDirectory);
+        var artifact = $"evaluation-profile-{width}-{(english ? "en" : "zh-Hant")}.png";
+        await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, artifact) });
+        var notice = page.GetByRole(AriaRole.Region, new() { Name = Text("操作通知", "Operation notifications"), Exact = true });
+        await Expect(notice).ToContainTextAsync(Text("評測執行完成。", "Evaluation completed."));
+        var overlaysResult = await saved.EvaluateAsync<bool>("""
+            result => {
+                const message = document.querySelector('.evaluation-page-stack .dashboard-toast-stack .toast');
+                const noticeBox = message.getBoundingClientRect();
+                const resultBox = result.getBoundingClientRect();
+                return noticeBox.left < resultBox.right && noticeBox.right > resultBox.left &&
+                    noticeBox.top < resultBox.bottom && noticeBox.bottom > resultBox.top;
+            }
+            """);
+        overlaysResult.Should().BeFalse();
+        var dismiss = notice.GetByRole(AriaRole.Button, new() { Name = Text("關閉通知", "Dismiss notifications"), Exact = true });
+        var refresh = page.GetByRole(AriaRole.Button, new() { Name = Text("重新整理", "Refresh"), Exact = true });
+        await Expect(refresh).ToBeEnabledAsync();
+        await dismiss.PressAsync("Enter");
+        await Expect(notice.Locator(".toast")).ToHaveCountAsync(0);
+        await Expect(refresh).ToBeFocusedAsync();
+    }
+
+    [Theory]
+    [MemberData(nameof(EvaluationCatalogViewports))]
     public async Task Evaluation_500_catalog_denial_clears_the_cached_run(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("evaluation-catalog", width, height));

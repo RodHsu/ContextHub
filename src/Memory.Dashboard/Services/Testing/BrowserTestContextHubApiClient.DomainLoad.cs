@@ -419,7 +419,7 @@ internal sealed partial class BrowserTestContextHubApiClient
             throw new InvalidOperationException("The evaluation fixture only runs its final suite.");
 
         var attempt = Interlocked.Increment(ref _evaluationRunAttempts);
-        if (attempt == 1 && !IsEvaluationCatalogFixture())
+        if (attempt == 1 && !IsEvaluationCatalogFixture() && !IsFixtureEnabled("evaluationProfileFixture"))
             await _evaluationRunRefresh.Task.WaitAsync(TimeSpan.FromSeconds(12), cancellationToken);
         if (attempt == 2)
             throw new HttpRequestException(null, null, System.Net.HttpStatusCode.ServiceUnavailable);
@@ -429,7 +429,7 @@ internal sealed partial class BrowserTestContextHubApiClient
         var item = new EvaluationRunItemResult(Guid.NewGuid(), id, evaluationCase.Id, evaluationCase.Query,
             $"{evaluationCase.ScenarioLabel} · EVAL-RESULT-{attempt} {InventoryLongValue}", [], evaluationCase.ExpectedExternalKeys, [], ["fixture-key"], true, 1m, 1m, 12.5d, DomainLoadDate);
         return new EvaluationRunResult(id, request.SuiteId, ProjectContext.DefaultProjectId, EvaluationRunStatus.Completed,
-            "compact", request.QueryMode, request.UseSummaryLayer, request.TopK, 1m, 1m, 1m, 12.5d, string.Empty,
+            request.EmbeddingProfile ?? "compact", request.QueryMode, request.UseSummaryLayer, request.TopK, 1m, 1m, 1m, 12.5d, string.Empty,
             DomainLoadDate, DomainLoadDate, DomainLoadDate, [item]);
     }
 

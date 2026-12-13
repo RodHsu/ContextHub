@@ -17,6 +17,20 @@ namespace Memory.DashboardTests;
 
 public sealed class EvaluationResultScopeTests
 {
+    [Fact]
+    public async Task Recorded_profile_comes_from_the_run_response()
+    {
+        var suite = Suite("Profile label");
+        var result = Result(suite) with { EmbeddingProfile = "SERVER-RECORDED-PROFILE" };
+        using var services = Services([suite], _ => Task.FromResult(result));
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Evaluation>();
+        await ChangeFieldAsync(renderer, "例如 compact", "CLIENT-DRAFT-PROFILE");
+        await ClickAsync(renderer, "button", "執行目前評測組");
+        renderer.Elements().Should().Contain(element => element.Tag == "dd" && element.Text == "SERVER-RECORDED-PROFILE");
+        renderer.Elements().Should().NotContain(element => element.Tag == "dd" && element.Text == "CLIENT-DRAFT-PROFILE");
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.Unauthorized)]
     [InlineData(HttpStatusCode.Forbidden)]

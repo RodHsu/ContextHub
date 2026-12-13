@@ -14,7 +14,7 @@
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" />
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
+            <button @ref="_refreshButton" class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
         </div>
     </Actions>
     <ChildContent>
@@ -148,6 +148,8 @@
                 </div>
             </section>
 
+            <DashboardToastStack Message="@(_messageIsError ? null : _message)" Error="@(_messageIsError ? _message : null)"
+                                 OnDismiss="@(() => _message = null)" ReturnFocus="_refreshButton" ReturnFocusDisabled="_loading" />
             <div class="evaluation-workspace-section">
                 <div class="split-layout evaluation-split-layout">
                     <section class="panel panel-scroll">
@@ -219,13 +221,13 @@
 
                                 <div class="subpanel-title">@T("執行設定", "Run settings")</div>
                                 <div class="filter-grid evaluation-run-grid">
-                                    <label>
-                                        <span class="field-label">
-                                            <span class="field-label-primary">@T("嵌入模型設定檔", "Embedding profile")</span>
-                                            <span class="field-label-secondary">@T("可留空，使用目前啟用的設定檔", "Leave blank to use the active profile.")</span>
-                                        </span>
-                                        <input @bind="_embeddingProfile" placeholder="@T("compact / dense / custom profile", "compact / dense")" />
-                                    </label>
+                                    <div class="field-label">
+                                        <label class="field-label-primary" for="evaluation-profile">@T("結果中的設定檔", "Profile in results")</label>
+                                        <small class="field-label-secondary" id="evaluation-profile-help">@T("評測使用目前啟用的嵌入模型。可輸入設定檔識別碼作為結果標記。留空時會記錄目前的設定檔。", "Runs use the active embedding model. Enter a profile ID to label the result, or leave blank to record the active profile.")</small>
+                                        <input id="evaluation-profile" name="embeddingProfile" @bind="_embeddingProfile" aria-describedby="evaluation-profile-help"
+                                               autocorrect="off" autocapitalize="none" spellcheck="false"
+                                               placeholder="@T("例如 compact 或 dense", "For example, compact or dense")" />
+                                    </div>
                                     <label>
                                         <span class="field-label">
                                             <span class="field-label-primary">@T("查詢模式", "Query mode")</span>
@@ -300,6 +302,7 @@
                                         <div><dt>Recall@K</dt><dd>@result.RecallAtK</dd></div>
                                         <div><dt>MRR</dt><dd>@result.MeanReciprocalRank</dd></div>
                                         <div><dt>@T("平均延遲", "Average latency")</dt><dd>@DashboardFormatting.Decimal(result.AverageLatencyMs) ms</dd></div>
+                                        <div><dt>@T("記錄的設定檔", "Recorded profile")</dt><dd>@DashboardText.ValueOrNotAvailable(result.EmbeddingProfile)</dd></div>
                                     </dl>
 
                                     @if (!string.IsNullOrWhiteSpace(result.Error))
@@ -329,10 +332,6 @@
                 </div>
             </div>
 
-            @if (!string.IsNullOrWhiteSpace(_message))
-            {
-                <DashboardToast Message="@_message" IsError="_messageIsError" Sequence="@_messageSequence" OnDismiss="@(() => _message = null)" />
-            }
         </div>
     </ChildContent>
 </PageViewport>
@@ -368,7 +367,7 @@
     private string? _loadError;
     private string? _message;
     private bool _messageIsError;
-    private long _messageSequence;
+    private ElementReference _refreshButton;
 
     private bool _loading => _loadingSuites || _creatingSuite;
     private bool HasCatalogSnapshot => _lastUpdatedAt.HasValue || _suites.Count > 0;
@@ -725,6 +724,5 @@
     {
         _message = message;
         _messageIsError = isError;
-        _messageSequence++;
     }
 }
