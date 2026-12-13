@@ -50,8 +50,40 @@
 
         <section class="panel">
             <div class="panel-heading-row"><div><div class="panel-title">@T("搜尋索引版本", "Search index generations")</div><div class="panel-heading-meta">@T("重建索引會在筆數與基準測試通過後啟用。已停用或已回復的索引可以重新啟用。", "A rebuilt index activates after count and benchmark checks pass. Retired or rolled-back indexes can be restored.")</div></div></div>
+            @{
+                var multipleActiveIndexes = _indexSnapshotRead && _generations.Count(generation => generation.Status == SkillSearchGenerationStatus.Active) > 1;
+            }
+            @if (!_indexSnapshotRead && _generations.Count > 0)
+            {
+                <p class="panel-heading-meta" role="status" data-testid="skill-index-snapshot-notice">
+                    @T("以下為上次讀回的索引狀態，目前啟用的索引尚未確認。",
+                        "The table shows the last-read index states. The current active index has not been verified.")
+                </p>
+            }
+            else if (multipleActiveIndexes)
+            {
+                <p class="panel-heading-meta" role="status" data-testid="skill-index-snapshot-notice">
+                    @T("讀回資料有多個啟用索引，無法確認目前使用的索引。",
+                        "The response contains multiple active indexes, so the current active index cannot be verified.")
+                </p>
+            }
             <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("設定檔與模型", "Profile / Model")</th><th>@T("狀態", "Status")</th><th>@T("文件", "Documents")</th><th>@T("門檻", "Threshold")</th><th>@T("啟用時間", "Activated")</th><th></th></tr></thead><tbody>
-                @foreach (var generation in _generations) { <tr><td>@generation.SearchProfileVersion<br/><span class="muted">@generation.EmbeddingModelId / @generation.EmbeddingModelVersion</span></td><td><span class="status-badge @StatusClass(generation.Status)">@DashboardText.Label(generation.Status)</span></td><td>@generation.IndexedVersionCount</td><td>@generation.Threshold</td><td>@if (generation.ActivatedAt is { } activatedAt) { <ClientLocalTime Value="activatedAt" /> }</td><td>@if (CanRestoreGeneration(generation)) { <button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(generation)" disabled="@IndexSwitchBusy">@T("回復此索引", "Restore this index")</button> }</td></tr> }
+                @foreach (var generation in _generations)
+                {
+                    var unverified = !_indexSnapshotRead || (multipleActiveIndexes && generation.Status == SkillSearchGenerationStatus.Active);
+                    var label = DashboardText.Label(generation.Status);
+                    <tr>
+                        <td>@generation.SearchProfileVersion<br/><span class="muted">@generation.EmbeddingModelId / @generation.EmbeddingModelVersion</span></td>
+                        <td><span class="status-badge @(unverified ? "neutral" : StatusClass(generation.Status))">
+                            @(!_indexSnapshotRead ? T($"上次讀回：{label}", $"Last read: {label}") :
+                                unverified ? T($"未確認：{label}", $"Unverified: {label}") : label)
+                        </span></td>
+                        <td>@generation.IndexedVersionCount</td>
+                        <td>@generation.Threshold</td>
+                        <td>@if (generation.ActivatedAt is { } activatedAt) { <ClientLocalTime Value="activatedAt" /> }</td>
+                        <td>@if (CanRestoreGeneration(generation)) { <button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(generation)" disabled="@IndexSwitchBusy">@T("回復此索引", "Restore this index")</button> }</td>
+                    </tr>
+                }
                 @if (_indexSnapshotRead && _generations.Count == 0) { <tr><td colspan="6">@T("尚無搜尋索引版本。", "No search index generations yet.")</td></tr> }
             </tbody></table></div>
             @if (_indexSwitch is { } indexPreview)
@@ -59,7 +91,8 @@
                 <section class="subpanel" aria-labelledby="skill-index-switch-heading">
                     <h2 class="subpanel-title" id="skill-index-switch-heading">@(indexPreview.Rebuild is null ? T("確認回復索引", "Confirm index restoration") : T("確認重建並啟用索引", "Confirm index rebuild and activation"))</h2>
                     <dl class="definition-grid">
-                        <div><dt>@T("目前啟用的索引", "Current active index")</dt><dd>@IndexDescription(indexPreview.Current)</dd></div>
+                        <div><dt>@(_indexCanConfirm ? T("目前啟用的索引", "Current active index") :
+                            T("準備操作時的啟用索引", "Active index when the operation was prepared"))</dt><dd>@IndexDescription(indexPreview.Current)</dd></div>
                         <div><dt>@T("目標索引", "Target index")</dt><dd>@(indexPreview.Rebuild is { } rebuild ? T($"新索引 · {rebuild.SearchProfileVersion} · {rebuild.EmbeddingModelId}/{rebuild.EmbeddingModelVersion} · 門檻 {rebuild.Threshold}", $"New index · {rebuild.SearchProfileVersion} · {rebuild.EmbeddingModelId}/{rebuild.EmbeddingModelVersion} · Threshold {rebuild.Threshold}") : IndexDescription(indexPreview.Target))</dd></div>
                     </dl>
                     <p>@T("伺服器驗證後，目標索引會取代目前租戶使用的技能搜尋索引。此操作需要 Admin 角色或", "The target replaces the active skill search index for this tenant after server validation. An Admin role or") <code>skills:reindex</code> @T("權限。", "permission is required.")</p>
@@ -285,6 +318,7 @@
         ClearVersionDiff();
         ClearExport();
         _indexReadGeneration++;
+        _indexSnapshotRead = false;
         _bindingError = string.Empty;
         _error = _notice = string.Empty;
         _canonicalTagsRefreshGeneration++;
@@ -307,7 +341,8 @@
             var indexReadGeneration = _indexReadGeneration;
             var generation = ++_registryReadGeneration;
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
-            var skills = await ReadRegistryAsync(account, token);
+            var skills = await ReadIndexPageScopeAsync(account, accountVersion, request, indexReadGeneration,
+                () => ReadRegistryAsync(account, token));
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
             if (generation == _registryReadGeneration)
             {
@@ -333,10 +368,10 @@
                 ? await ApiClient.GetSkillGovernanceAsync(token)
                 : await ApiClient.GetSkillGovernanceAsync(owner, token);
             token.ThrowIfCancellationRequested();
-            if (indexReadGeneration == _indexReadGeneration) _indexSnapshotRead = false;
-            var generations = owner is null
-                ? await ApiClient.GetSkillSearchGenerationsAsync(token)
-                : await ApiClient.GetSkillSearchGenerationsAsync(owner, token);
+            var generations = await ReadIndexPageScopeAsync(account, accountVersion, request, indexReadGeneration,
+                () => owner is null
+                    ? ApiClient.GetSkillSearchGenerationsAsync(token)
+                    : ApiClient.GetSkillSearchGenerationsAsync(owner, token));
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
             if (indexReadGeneration == _indexReadGeneration) SetIndexSnapshot(generations);
             var resolutions = owner is null
@@ -373,6 +408,23 @@
                 _pageLoadRequest = null;
                 _loading = false;
             }
+        }
+    }
+
+    private async Task<TValue> ReadIndexPageScopeAsync<TValue>(DashboardProjectAccount account, long accountVersion,
+        CancellationTokenSource request, long indexReadGeneration, Func<Task<TValue>> read)
+    {
+        try
+        {
+            return await read();
+        }
+        catch (Exception error) when (IsIndexReadDenied(error))
+        {
+            bool OwnsIndexSnapshot() => IsCurrentPageLoad(request) && indexReadGeneration == _indexReadGeneration;
+            if (OwnsIndexSnapshot() && await ConfirmRegistryAccountAsync(account, accountVersion) && OwnsIndexSnapshot())
+                ClearDeniedIndexSnapshot();
+
+            throw;
         }
     }
 
@@ -961,6 +1013,8 @@
             }
 
             var targetId = change.Target?.GenerationId;
+            // The preflight remains the last read, not proof of which index is active after the conditional write starts.
+            _indexSnapshotRead = false;
             try
             {
                 var receipt = change.Rebuild is { } rebuild
@@ -1010,9 +1064,33 @@
         await account.EnsureCurrentAsync(AuthenticationState);
         token.ThrowIfCancellationRequested();
         _indexSnapshotRead = false;
-        var generations = await ApiClient.GetSkillSearchGenerationsAsync(account, token);
+        IReadOnlyList<SkillSearchGenerationResult> generations;
+        try
+        {
+            generations = await ApiClient.GetSkillSearchGenerationsAsync(account, token);
+        }
+        catch (Exception error) when (IsIndexReadDenied(error))
+        {
+            if (_indexRequest is { } request && request.Token == token && IsCurrentIndexRequest(request))
+                ClearDeniedIndexSnapshot();
+
+            throw;
+        }
         await account.EnsureCurrentAsync(AuthenticationState);
         return generations;
+    }
+
+    private static bool IsIndexReadDenied(Exception error)
+        => error is UnauthorizedAccessException || ContextHubApiClient.GetInventoryHttpFailure(error)?.StatusCode is
+            HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
+
+    private void ClearDeniedIndexSnapshot()
+    {
+        _generations = [];
+        _indexSnapshotRead = false;
+        _indexSwitch = null;
+        _indexCanConfirm = false;
+        _indexReason = string.Empty;
     }
 
     private bool IsCurrentIndexRequest(CancellationTokenSource request)

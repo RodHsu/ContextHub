@@ -55,6 +55,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private DashboardExportAccount? _lifecycleFixtureAccount;
     private DashboardExportAccount? _indexFixtureAccount;
     private int _indexFixtureReads;
+    private int _indexFixtureRegistryReads;
+    private int _indexFixtureConditionalRebuilds;
     private bool _indexFixtureHasWritten;
     private bool _indexFixtureReadbackWasLost;
     private IReadOnlyList<SkillSearchGenerationResult> _indexFixtureGenerations =
@@ -3722,7 +3724,16 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived,
         DashboardExportAccount account, CancellationToken cancellationToken)
-        => GetSkillsAsync(projectId, includeArchived, cancellationToken);
+    {
+        if (IndexFixtureMode() == "registry-reload-denied")
+        {
+            RequireIndexFixtureAccount(account, cancellationToken);
+            if (++_indexFixtureRegistryReads > 1)
+                throw new HttpRequestException("Synthetic registry reload denied.", null, HttpStatusCode.Forbidden);
+        }
+
+        return GetSkillsAsync(projectId, includeArchived, cancellationToken);
+    }
 
     public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, CancellationToken cancellationToken)
     {
@@ -3848,16 +3859,20 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
         var mode = RequireIndexFixtureAccount(account, cancellationToken);
         _indexFixtureReads++;
+        if (_indexFixtureConditionalRebuilds > 1 && (mode is "unknown" or "server-conflict" or "read-denied"))
+            throw new InvalidOperationException("The synthetic scenario allows a single conditional rebuild, followed only by reads.");
+
         // Let the page load and preview read the original index before confirmation sees the switch.
         if (mode == "stale" && _indexFixtureReads == 3)
         {
             var target = _indexFixtureGenerations.Single(generation => generation.Status == SkillSearchGenerationStatus.Retired);
             SwitchIndexFixture(target);
         }
-        if (mode == "unknown" && _indexFixtureHasWritten && !_indexFixtureReadbackWasLost)
+        if ((mode is "unknown" or "read-denied") && _indexFixtureHasWritten && !_indexFixtureReadbackWasLost)
         {
             _indexFixtureReadbackWasLost = true;
-            throw new HttpRequestException("Synthetic index readback is unavailable.", null, HttpStatusCode.ServiceUnavailable);
+            throw new HttpRequestException("Synthetic index readback fault.", null,
+                mode == "read-denied" ? HttpStatusCode.Forbidden : HttpStatusCode.ServiceUnavailable);
         }
 
         return Task.FromResult(ReadIndexFixtureGenerations(mode));
@@ -3866,7 +3881,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<SkillReindexResult> ReindexSkillsConditionallyAsync(SkillReindexRequest request, DashboardExportAccount account,
         CancellationToken cancellationToken)
     {
-        RequireIndexFixtureExpectation(request.ExpectedActive, RequireIndexFixtureAccount(account, cancellationToken));
+        var mode = RequireIndexFixtureAccount(account, cancellationToken);
+        if (mode == "registry-reload-denied")
+            throw new InvalidOperationException("The synthetic ordinary reload cannot submit a rebuild.");
+        if ((mode is "unknown" or "server-conflict" or "read-denied") && ++_indexFixtureConditionalRebuilds != 1)
+            throw new InvalidOperationException("Only one conditional rebuild may be attempted.");
+
+        RequireIndexFixtureExpectation(request.ExpectedActive, mode);
         return ReindexSkillsAsync(request, account, cancellationToken);
     }
 
@@ -3894,7 +3915,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<SkillReindexResult> ActivateSkillSearchGenerationConditionallyAsync(SkillSearchGenerationActivateRequest request,
         DashboardExportAccount account, CancellationToken cancellationToken)
     {
-        RequireIndexFixtureExpectation(request.ExpectedActive, RequireIndexFixtureAccount(account, cancellationToken));
+        var mode = RequireIndexFixtureAccount(account, cancellationToken);
+        if (mode == "registry-reload-denied")
+            throw new InvalidOperationException("The synthetic ordinary reload cannot submit a restore.");
+
+        RequireIndexFixtureExpectation(request.ExpectedActive, mode);
         return ActivateSkillSearchGenerationAsync(request, account, cancellationToken);
     }
 
