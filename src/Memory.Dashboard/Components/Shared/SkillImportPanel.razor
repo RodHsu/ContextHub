@@ -264,7 +264,7 @@
     private static IEnumerable<string> ValidationHints(SkillImportPreviewResult preview)
         => (preview.Validation.Issues ?? []).Select(issue => issue.Code switch
         {
-            "InvalidStableKey" => T("請確認 Stable key 的長度與格式。", "Check the stable key length and format."),
+            "InvalidStableKey" => T("請確認固定識別鍵的長度與格式。", "Check the stable key length and format."),
             "InvalidName" => T("請確認名稱的長度。", "Check the name length."),
             "InvalidVersion" => T("請使用有效的語意化版本。", "Enter a valid semantic version."),
             "LicenseRequired" => T("請填寫授權識別。", "Enter a license identifier."),

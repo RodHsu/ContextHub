@@ -29,7 +29,7 @@
                 {
                     <div @key="decision.Right">
                         <dt>@decision.Right</dt>
-                        <dd><strong>@PermissionResult(decision.Allowed)</strong> · @decision.Tier</dd>
+                        <dd data-permission-tier="@decision.Tier"><strong>@PermissionResult(decision.Allowed)</strong> · @DashboardFormatting.PermissionTier(decision.Tier)</dd>
                         <dd>@DashboardFormatting.PermissionExplanation(decision.Allowed, decision.Tier, decision.Explanation)</dd>
                     </div>
                 }

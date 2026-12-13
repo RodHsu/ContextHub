@@ -78,6 +78,15 @@ public static partial class DashboardFormatting
     public static bool TryParseDateTimeInput(string? input, out DateTime value)
         => DateTime.TryParseExact(input?.Trim(), DateTimeInputFormats, DisplayCulture, DateTimeStyles.None, out value);
 
+    public static string PermissionTier(string tier) => tier switch
+    {
+        "Resource" => DashboardLanguage.Text("資源", "Resource"),
+        "Project" => DashboardLanguage.Text("專案", "Project"),
+        "Inherited" => DashboardLanguage.Text("繼承", "Inherited"),
+        "DefaultDeny" => DashboardLanguage.Text("預設拒絕", "Default deny"),
+        _ => tier
+    };
+
     public static string PermissionExplanation(bool allowed, string tier, string explanation)
     {
         if (DashboardLanguage.Current == DashboardLanguage.English)
@@ -100,7 +109,8 @@ public static partial class DashboardFormatting
         }
 
         var summary = explanation[prefix.Length..].TrimStart();
-        var outcome = allowed ? $"在 {tier} 層級允許。" : $"在 {tier} 層級拒絕，同層級以拒絕為優先。";
+        var displayTier = PermissionTier(tier);
+        var outcome = allowed ? $"在{displayTier}層級允許。" : $"在{displayTier}層級拒絕，同層級以拒絕為優先。";
         if (summary.Length == 0 || summary == noRule)
         {
             return summary.Length == 0 ? outcome : $"{outcome}找不到適用的規則。";

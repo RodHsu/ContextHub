@@ -73,7 +73,7 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(page.Locator(".dashboard-async-state-permission")).ToHaveCountAsync(0);
 
         await scope.SelectOptionAsync("dashboard-test-unavailable");
-        var inventoryErrorTitle = route == "/files" ? "無法載入受管檔案" : "無法載入 Secrets";
+        var inventoryErrorTitle = route == "/files" ? "無法載入受管檔案" : "無法載入密鑰";
         var unavailableInventory = page.Locator(".dashboard-async-state-error")
             .Filter(new() { Has = page.GetByText(inventoryErrorTitle, new() { Exact = true }) });
         await Expect(unavailableInventory).ToBeVisibleAsync();

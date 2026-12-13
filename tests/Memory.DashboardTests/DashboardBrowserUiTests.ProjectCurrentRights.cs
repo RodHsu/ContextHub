@@ -36,11 +36,11 @@ public sealed partial class DashboardBrowserUiTests
         await input.PressAsync("Enter");
         await Expect(result).ToBeVisibleAsync();
         await Expect(result.GetByText("read", new() { Exact = true })).ToBeVisibleAsync();
-        await Expect(result.GetByText("允許 · Project", new() { Exact = true })).ToBeVisibleAsync();
-        await Expect(result.GetByText("在 Project 層級允許。已評估 2 條政策衍生規則及 1 條明確授權規則。", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(result.GetByText("允許 · 專案", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(result.GetByText("在專案層級允許。已評估 2 條政策衍生規則及 1 條明確授權規則。", new() { Exact = true })).ToBeVisibleAsync();
         await Expect(result.GetByText("write", new() { Exact = true })).ToBeVisibleAsync();
-        await Expect(result.GetByText("拒絕 · DefaultDeny", new() { Exact = true })).ToBeVisibleAsync();
-        await Expect(result.GetByText("在 DefaultDeny 層級拒絕，同層級以拒絕為優先。找不到適用的規則。", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(result.GetByText("拒絕 · 預設拒絕", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(result.GetByText("在預設拒絕層級拒絕，同層級以拒絕為優先。找不到適用的規則。", new() { Exact = true })).ToBeVisibleAsync();
         await Expect(result.GetByText("拓樸修訂 41 · 政策修訂 57 · 授權修訂 69 · 標籤修訂 83", new() { Exact = true })).ToBeVisibleAsync();
         await Expect(inspector).Not.ToContainTextAsync("synthetic-policy-anchor-hidden");
         await Expect(edgeSelector).ToHaveCountAsync(0);

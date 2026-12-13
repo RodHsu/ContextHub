@@ -13,7 +13,7 @@ public sealed partial class DashboardBrowserUiTests
         var page = await context.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/skills?skillCanonicalTagFixture=true&skillTagPageLoad=true", english);
         await page.GetByRole(AriaRole.Button, new() { Name = "Execution audit fixture skill", Exact = true }).PressAsync("Enter");
-        var panel = page.GetByRole(AriaRole.Region, new() { Name = english ? "Canonical tag bindings" : "Canonical tag 綁定", Exact = true });
+        var panel = page.GetByRole(AriaRole.Region, new() { Name = english ? "Canonical tag bindings" : "正式標籤綁定", Exact = true });
         await panel.Locator(":scope > label > select").SelectOptionAsync("dashboard-test");
 
         await AssertPaginationAsync(english ? "Tag binding pagination" : "標籤綁定分頁", "LOAD-TAG",
@@ -62,11 +62,11 @@ public sealed partial class DashboardBrowserUiTests
         await LoginAndOpenAsync(page, "/skills?skillCanonicalTagFixture=true");
         await page.GetByRole(AriaRole.Button, new() { Name = skill, Exact = true }).ClickAsync();
 
-        var panel = page.GetByRole(AriaRole.Region, new() { Name = "Canonical tag 綁定", Exact = true });
+        var panel = page.GetByRole(AriaRole.Region, new() { Name = "正式標籤綁定", Exact = true });
         var project = panel.Locator(":scope > label > select");
         var assignment = panel.GetByRole(AriaRole.Region, new() { Name = "新增標籤綁定", Exact = true });
         var candidate = assignment.GetByRole(AriaRole.Combobox);
-        var noBindings = panel.GetByText("此專案目前沒有此 Skill 的有效標籤綁定。", new() { Exact = true });
+        var noBindings = panel.GetByText("此專案目前沒有此技能的有效標籤綁定。", new() { Exact = true });
         var remove = panel.GetByRole(AriaRole.Button, new() { Name = $"移除標籤 {tag}", Exact = true });
         var restore = panel.GetByRole(AriaRole.Button, new() { Name = $"恢復標籤 {tag}", Exact = true });
         var active = panel.GetByRole(AriaRole.Listitem).Filter(new()

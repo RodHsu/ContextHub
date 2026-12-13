@@ -302,9 +302,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<DashboardGraphRefreshStatus?> GetGraphRefreshStatusAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null,
         bool preserveFailureStatusCode = false)
-        => Task.FromResult<DashboardGraphRefreshStatus?>(new("global", 42, "incremental",
+    {
+        var hasFailure = IsFixtureEnabled("graphRefreshDisplayFailure");
+        return Task.FromResult<DashboardGraphRefreshStatus?>(new("global", 42, "incremental",
             DateTimeOffset.UtcNow.AddSeconds(-20), DateTimeOffset.UtcNow.AddHours(-2), DateTimeOffset.UtcNow,
-            2, 8, true, false, 3, 39, 120, 20, 0, string.Empty));
+            2, 8, !hasFailure, hasFailure, 3, 39, 120, 20, hasFailure ? 1 : 0,
+            hasFailure ? "BuildTimeout" : string.Empty));
+    }
 
     private static DateTimeOffset BuildTimestampUtc => DateTimeOffset.Parse("2026-04-12T00:30:00+00:00");
 

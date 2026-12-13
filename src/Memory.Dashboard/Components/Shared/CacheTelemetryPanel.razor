@@ -155,12 +155,12 @@
         else
         {
             <div class="cache-graph-grid">
-                <div><span>@T("最近刷新嘗試 Generation", "Latest attempted refresh generation")</span><strong>@_graph.Generation</strong><small>@(_graph.Stale ? T("待更新或尚無快照", "Pending refresh or snapshot unavailable") : T("資料有效", "Current")) · @_graph.Scope</small></div>
-                <div><span>@T("刷新模式", "Refresh mode")</span><strong>@_graph.Mode</strong><small>@(_graph.LeaseActive ? T("刷新租約使用中", "Refresh lease active") : T("無執行中的租約", "No active lease"))</small></div>
+                <div><span>@T("最近一次刷新嘗試的世代編號", "Latest attempted refresh generation")</span><strong>@_graph.Generation</strong><small>@(_graph.Stale ? T("待更新或尚無快照", "Pending refresh or snapshot unavailable") : T("資料有效", "Current")) · <span data-graph-refresh-scope="@_graph.Scope">@CacheTelemetryPresentation.GraphRefreshScope(_graph.Scope)</span></small></div>
+                <div><span>@T("刷新模式", "Refresh mode")</span><strong data-graph-refresh-mode="@_graph.Mode">@CacheTelemetryPresentation.GraphRefreshMode(_graph.Mode)</strong><small>@(_graph.LeaseActive ? T("刷新租約使用中", "Refresh lease active") : T("無執行中的租約", "No active lease"))</small></div>
                 <div><span>@T("待更新專案", "Projects pending refresh")</span><strong>@_graph.DirtyProjectCount</strong><small>@(_graph.DirtyAgeSeconds.HasValue ? T($"最久等待 {DashboardFormatting.Decimal(_graph.DirtyAgeSeconds.Value)} 秒", $"Longest wait: {DashboardFormatting.Decimal(_graph.DirtyAgeSeconds.Value)} s") : T("等待時間未知", "Wait time unknown"))</small></div>
                 <div><span>@T("增量 / 完整刷新", "Incremental / full refreshes")</span><strong>@_graph.IncrementalBuilds / @_graph.FullBuilds</strong><small>@T("累積完成次數", "Completed refreshes")</small></div>
                 <div><span>@T("略過 / 合併請求", "Skipped / combined requests")</span><strong>@_graph.Skipped / @_graph.Deduplicated</strong><small>@T("無變更略過與併發合併", "Skipped unchanged requests and combined concurrent requests")</small></div>
-                <div><span>@T("失敗", "Failures")</span><strong>@_graph.Failures</strong><small>@(string.IsNullOrWhiteSpace(_graph.LastError) ? T("未記錄錯誤", "No error recorded") : _graph.LastError)</small></div>
+                <div><span>@T("失敗", "Failures")</span><strong>@_graph.Failures</strong><small data-graph-refresh-error="@_graph.LastError">@CacheTelemetryPresentation.GraphRefreshError(_graph.LastError)</small></div>
             </div>
             <div class="cache-window-status">
                 <span>@T("最近成功", "Last success") @if (_graph.LastSuccessAtUtc is { } successAt) { <ClientLocalTime Value="successAt" /> } else { <span>@T("未知", "Unknown")</span> }</span>

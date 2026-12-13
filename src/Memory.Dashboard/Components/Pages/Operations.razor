@@ -62,7 +62,7 @@
                         <div><dt>@T("安全相關事件", "Security-related events")</dt><dd>@DashboardFormatting.Integer(_operations.Authority.SecurityCriticalEventCount)</dd></div>
                         <div><dt>@T("最後提交", "Last commit")</dt><dd>@if (_operations.Authority.LastCommittedAtUtc.HasValue) { <ClientLocalTime Value="_operations.Authority.LastCommittedAtUtc.Value" /> } else { <span>-</span> }</dd></div>
                     </dl>
-                    <div class="authority-callout authority-callout-primary">@T("這是正式資料的提交紀錄（authority）；監控資料不會覆寫此狀態。", "This commit record is the source of truth for monitoring.")</div>
+                    <div class="authority-callout authority-callout-primary">@T("正式資料以此提交紀錄為準；監控資料不會覆寫此狀態。", "This commit record is the source of truth for monitoring.")</div>
                 </article>
 
                 <article class="panel operations-authority-card operations-projection-card">
@@ -201,7 +201,7 @@
                     <div class="authority-callout">@T("顯示 ContextHub 管理的檔案與傳輸狀態；個別資源的權限與安全資訊請開啟詳情。", "Review ContextHub file and transfer status. Open an individual resource for permissions and security details.")</div>
                     <div class="detail-actions">
                         <a class="ghost-button button-link" href="/files">@T("受管檔案與 DLP", "Managed files and DLP")</a>
-                        <a class="ghost-button button-link" href="/secrets">@T("Secrets、leases 與 MFA", "Secrets, leases, and MFA")</a>
+                        <a class="ghost-button button-link" href="/secrets">@T("密鑰、租約與 MFA", "Secrets, leases, and MFA")</a>
                     </div>
                 </article>
             </section>

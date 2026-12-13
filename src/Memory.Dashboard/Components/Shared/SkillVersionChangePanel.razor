@@ -132,7 +132,7 @@
         }
         catch (UnauthorizedAccessException)
         {
-            if (!_disposed && IsCurrentSelection()) _status = T("目前帳號無法變更此 Skill 版本。", "Your account cannot change this skill version.");
+            if (!_disposed && IsCurrentSelection()) _status = T("目前帳號無法變更此技能版本。", "Your account cannot change this skill version.");
         }
     }
 
@@ -375,7 +375,7 @@
         _observed = null;
         _reason = string.Empty;
         _finished = true;
-        _status = T("目前帳號無法變更此 Skill 版本。", "Your account cannot change this skill version.");
+        _status = T("目前帳號無法變更此技能版本。", "Your account cannot change this skill version.");
     }
 
     public void Dispose()

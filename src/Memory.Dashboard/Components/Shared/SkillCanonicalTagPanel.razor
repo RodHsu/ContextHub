@@ -3,8 +3,8 @@
 @inject AuthenticationStateProvider Authentication
 @using System.Net
 
-<section class="panel" aria-label="@T("Canonical tag 綁定", "Canonical tag bindings")">
-    <div class="panel-title">@T("Canonical tag 綁定", "Canonical tag bindings")</div>
+<section class="panel" aria-labelledby="skill-canonical-tag-title">
+    <div class="panel-title" id="skill-canonical-tag-title">@T("正式標籤綁定", "Canonical tag bindings")</div>
     <span role="status">@(_failedRead is not null ? T("標籤資料暫時無法讀取，請重試同一頁。", "Tag data is temporarily unavailable. Retry the same page.") : _operationNotice)</span>
     @if (_loadingProjects)
     {
@@ -17,7 +17,7 @@
     else
     {
         <label class="dashboard-scope-field">
-            <span>@T("Canonical tag 專案", "Canonical tag project")</span>
+            <span>@T("正式標籤專案", "Canonical tag project")</span>
             <select value="@_project" @onchange="ChangeProjectAsync" required>
                 <option value="" disabled>@T("選擇專案", "Select a project")</option>
                 @foreach (var project in _projects)
@@ -34,7 +34,7 @@
         {
             @if (page.Items.Count == 0)
             {
-                <p role="status">@T("此專案目前沒有此 Skill 的有效標籤綁定。", "This skill has no active tag bindings in this project.")</p>
+                <p role="status">@T("此專案目前沒有此技能的有效標籤綁定。", "This skill has no active tag bindings in this project.")</p>
             }
             else
             {
