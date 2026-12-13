@@ -9,7 +9,7 @@
 
 <PageViewport Title="@PageHeading"
               Language="@DashboardLanguage.Current"
-              Subtitle="@T("檢視目前 profile、模型與執行環境參數。", "Review the current profile, model, and runtime parameters.")"
+              Subtitle="@T("檢視目前的設定檔、模型與執行環境參數。", "Review the current profile, model, and runtime parameters.")"
               BodyClass="page-viewport-body runtime-page-body">
     <Actions>
         <div class="page-actions-status">
@@ -50,40 +50,40 @@
     {
         <div class="runtime-page-stack">
             <section class="panel runtime-main-panel">
-                <div class="panel-title">@T("向量執行環境 (Embedding Runtime)", "Embedding runtime")</div>
+                <div class="panel-title">@T("向量執行環境", "Embedding runtime")</div>
                 <dl class="definition-grid">
-                    <div><dt>@T("建置版本 (Build Version)", "Build version")</dt><dd>@_runtime.BuildVersion</dd></div>
-                    <div><dt>@T("建置時間 (Build Time)", "Build time")</dt><dd><ClientLocalTime Value="_runtime.BuildTimestampUtc" /></dd></div>
-                    <div><dt>@T("提供者 (Provider)", "Provider")</dt><dd>@_runtime.EmbeddingProvider</dd></div>
-                    <div><dt>@T("執行提供者 (Execution Provider)", "Execution provider")</dt><dd>@_runtime.ExecutionProvider</dd></div>
-                    <div><dt>@T("設定檔 (Profile)", "Profile")</dt><dd>@_runtime.EmbeddingProfile</dd></div>
-                    <div><dt>@T("模型鍵值 (Model Key)", "Model key")</dt><dd>@_runtime.ModelKey</dd></div>
-                    <div><dt>@T("維度 (Dimensions)", "Dimensions")</dt><dd>@DashboardFormatting.Integer(_runtime.Dimensions)</dd></div>
-                    <div><dt>@T("最大 Token 數 (Max Tokens)", "Max tokens")</dt><dd>@DashboardFormatting.Integer(_runtime.MaxTokens)</dd></div>
-                    <div><dt>@T("推論執行緒 (Inference Threads)", "Inference threads")</dt><dd>@DashboardFormatting.Integer(_runtime.InferenceThreads)</dd></div>
-                    <div><dt>@T("批次大小 (Batch Size)", "Batch size")</dt><dd>@DashboardFormatting.Integer(_runtime.BatchSize)</dd></div>
-                    <div><dt>@T("啟用批次 (Batching Enabled)", "Batching enabled")</dt><dd>@(_runtime.BatchingEnabled ? T("是", "Yes") : T("否", "No"))</dd></div>
-                    <div><dt>@T("命名空間 (Namespace)", "Namespace")</dt><dd>@_runtime.Namespace</dd></div>
+                    <div><dt>@T("建置版本", "Build version")</dt><dd>@_runtime.BuildVersion</dd></div>
+                    <div><dt>@T("建置時間", "Build time")</dt><dd><ClientLocalTime Value="_runtime.BuildTimestampUtc" /></dd></div>
+                    <div><dt>@T("提供者", "Provider")</dt><dd>@_runtime.EmbeddingProvider</dd></div>
+                    <div><dt>@T("執行提供者", "Execution provider")</dt><dd>@_runtime.ExecutionProvider</dd></div>
+                    <div><dt>@T("設定檔", "Profile")</dt><dd>@_runtime.EmbeddingProfile</dd></div>
+                    <div><dt>@T("模型鍵值", "Model key")</dt><dd>@_runtime.ModelKey</dd></div>
+                    <div><dt>@T("維度", "Dimensions")</dt><dd>@DashboardFormatting.Integer(_runtime.Dimensions)</dd></div>
+                    <div><dt>@T("最大 Token 數", "Max tokens")</dt><dd>@DashboardFormatting.Integer(_runtime.MaxTokens)</dd></div>
+                    <div><dt>@T("推論執行緒", "Inference threads")</dt><dd>@DashboardFormatting.Integer(_runtime.InferenceThreads)</dd></div>
+                    <div><dt>@T("批次大小", "Batch size")</dt><dd>@DashboardFormatting.Integer(_runtime.BatchSize)</dd></div>
+                    <div><dt>@T("啟用批次", "Batching enabled")</dt><dd>@(_runtime.BatchingEnabled ? T("是", "Yes") : T("否", "No"))</dd></div>
+                    <div><dt>@T("命名空間", "Namespace")</dt><dd>@_runtime.Namespace</dd></div>
                 </dl>
             </section>
 
         <section class="panel runtime-parameters-panel">
-            <div class="panel-title" id="runtime-parameters-title">@T("公開參數 (Public Parameters)", "Public parameters")</div>
+            <div class="panel-title" id="runtime-parameters-title">@T("公開參數", "Public parameters")</div>
             <div class="table-scroll-shell" role="region" aria-labelledby="runtime-parameters-title" tabindex="0">
                 <table class="data-table runtime-parameters-table">
                     <thead>
                         <tr>
-                            <th scope="col">@T("區段 (Section)", "Section")</th>
-                            <th scope="col">@T("鍵值 (Key)", "Key")</th>
-                            <th scope="col">@T("值 (Value)", "Value")</th>
+                            <th scope="col">@T("區段", "Section")</th>
+                            <th scope="col">@T("鍵值", "Key")</th>
+                            <th scope="col">@T("值", "Value")</th>
                         </tr>
                     </thead>
                     <tbody>
                         @foreach (var parameter in _runtime.Parameters)
                         {
                             <tr>
-                                <td>@TranslateSection(parameter.Section)</td>
-                                <td>@TranslateKey(parameter.Key)</td>
+                                <td title="@parameter.Section">@TranslateSection(parameter.Section)</td>
+                                <td title="@parameter.Key">@TranslateKey(parameter.Key)</td>
                                 <td class="runtime-parameter-value">@(parameter.IsSecret ? "********" : parameter.Value)</td>
                             </tr>
                         }
@@ -260,24 +260,24 @@
     private static string TranslateSection(string section)
         => section switch
         {
-            "General" => T("一般 (General)", "General"),
-            "Embeddings" => T("向量設定 (Embeddings)", "Embeddings"),
+            "General" => T("一般", "General"),
+            "Embeddings" => T("向量設定", "Embeddings"),
             _ => section
         };
 
     private static string TranslateKey(string key)
         => key switch
         {
-            "Memory Namespace" => T("記憶命名空間 (Memory Namespace)", "Memory namespace"),
-            "Provider" => T("提供者 (Provider)", "Provider"),
-            "Execution Provider" => T("執行提供者 (Execution Provider)", "Execution provider"),
-            "Profile" => T("設定檔 (Profile)", "Profile"),
-            "Model Key" => T("模型鍵值 (Model Key)", "Model key"),
-            "Dimensions" => T("維度 (Dimensions)", "Dimensions"),
-            "Max Tokens" => T("最大 Token 數 (Max Tokens)", "Max tokens"),
-            "Inference Threads" => T("推論執行緒 (Inference Threads)", "Inference threads"),
-            "Batch Size" => T("批次大小 (Batch Size)", "Batch size"),
-            "Batching Enabled" => T("啟用批次 (Batching Enabled)", "Batching enabled"),
+            "Memory Namespace" => T("記憶命名空間", "Memory namespace"),
+            "Provider" => T("提供者", "Provider"),
+            "Execution Provider" => T("執行提供者", "Execution provider"),
+            "Profile" => T("設定檔", "Profile"),
+            "Model Key" => T("模型鍵值", "Model key"),
+            "Dimensions" => T("維度", "Dimensions"),
+            "Max Tokens" => T("最大 Token 數", "Max tokens"),
+            "Inference Threads" => T("推論執行緒", "Inference threads"),
+            "Batch Size" => T("批次大小", "Batch size"),
+            "Batching Enabled" => T("啟用批次", "Batching enabled"),
             _ => key
         };
 
