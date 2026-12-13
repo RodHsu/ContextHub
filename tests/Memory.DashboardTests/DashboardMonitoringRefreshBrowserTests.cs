@@ -9,7 +9,7 @@ using static Microsoft.Playwright.Assertions;
 
 namespace Memory.DashboardTests;
 
-public sealed class DashboardMonitoringRefreshBrowserTests
+public sealed partial class DashboardMonitoringRefreshBrowserTests
 {
     public static IEnumerable<object[]> SnapshotRecoveryViewports =>
         from viewport in DashboardBrowserUiTests.DomainLoadViewports
@@ -259,12 +259,12 @@ public sealed class DashboardMonitoringRefreshBrowserTests
                 .Filter(new() { HasText = "24H 節省量 / 快取命中率" });
             var calls = window.Locator(".context-savings-call-count").Filter(new() { HasText = "實際呼叫次數" });
             var time = panel.Locator(".monitoring-context-savings-grid article")
-                .Filter(new() { Has = page.GetByText("Context 節省快照", new() { Exact = true }) }).Locator("time");
+                .Filter(new() { Has = page.GetByText("上下文節省量快照", new() { Exact = true }) }).Locator("time");
             var refreshButton = page.Locator(".page-actions-primary").GetByRole(AriaRole.Button, new() { Name = "刷新", Exact = true });
             var error = page.Locator(".monitoring-page-body > .inline-error");
 
             await ExpectSnapshotAsync("淨節省 80 個 token", "實際呼叫次數：7 次", initial);
-            var chart = panel.GetByRole(AriaRole.Img, new() { Name = "Context 淨節省比例趨勢" });
+            var chart = panel.GetByRole(AriaRole.Img, new() { Name = "上下文淨節省比例趨勢" });
             var segments = chart.Locator("polyline.savings");
             await Expect(segments).ToHaveCountAsync(2);
             await Expect(segments.Nth(0)).ToHaveAttributeAsync("points", "6,48 82,8");
@@ -341,7 +341,7 @@ public sealed class DashboardMonitoringRefreshBrowserTests
         var savings = new DashboardContextSavingsResult(true, 1, baseline, returned, net, percent, "High", 100, 0,
             start, captured, trend ?? [], HasRecentData: true, LastSampleAtUtc: captured, Windows: [window], ActualToolCallCount: calls);
         var status = new DashboardPageSnapshotStatusResult(captured, false, string.Empty,
-            [new(DashboardSnapshotKeys.ContextSavings, "Context 節省快照", captured, 60, false, string.Empty, string.Empty)]);
+            [new(DashboardSnapshotKeys.ContextSavings, "上下文節省量快照", captured, 60, false, string.Empty, string.Empty)]);
         return new DashboardMonitoringResult("browser-test", "test", captured, [], captured,
             new("Healthy", string.Empty, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, string.Empty),
             new("Healthy", string.Empty, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, string.Empty, 0),

@@ -401,12 +401,12 @@
                             }
                             else
                             {
-                                <strong>@T("未知（沒有可用的主窗口樣本）", "Unknown (no usable samples in the primary window)")</strong>
+                                <strong>@T("未知（主時間窗沒有可用樣本）", "Unknown (no usable samples in the primary window)")</strong>
                                 <small>@T("回傳 token 數未知。", "Returned token count is unknown.")</small>
                             }
                         </article>
                         <article>
-                            <span>@T("Context 節省快照", "Context savings snapshot")</span>
+                            <span>@T("上下文節省量快照", "Context savings snapshot")</span>
                             @if (ContextSavingsSnapshotSection() is { } snapshot)
                             {
                                 <strong><ClientLocalTime Value="snapshot.CapturedAtUtc" /></strong>
@@ -418,10 +418,10 @@
                             }
                             <small>@T("頁首時間是 UI 載入時間，不等於快照或最後樣本時間。", "The page header shows when the UI loaded. The snapshot and last sample have their own timestamps.")</small>
                         </article>
-                        <div class="settings-section-meta">@T("淨節省以同批有效樣本的基準減去回傳 token 數，亦等於正向節省減去增加量。比例以同批基準為分母。計數只涵蓋選定的回應文字，使用嵌入模型的斷詞器或估算值，可能與完整 JSON、目標模型的 token 數和帳單不同。樣本數與 MCP 或 Gateway 工具呼叫次數各自統計。各窗口從最近 30 天最多 50,000 筆成功的 working-context 事件中選取可用樣本。", "Net savings subtract returned tokens from the baseline for the same eligible samples. Subtracting increases from positive savings gives the same net total. The rate uses that same baseline. Counts cover selected response text. They exclude the rest of the JSON and use an embedding tokenizer or an estimate, so the target model and billing totals can differ. Sample counts and MCP or Gateway invocation counts measure different events. Each window uses eligible records from up to 50,000 successful working-context events in the past 30 days.")</div>
+                        <div class="settings-section-meta">@T("淨節省以同批有效樣本的基準減去回傳 token 數，亦等於正向節省減去增加量。比例以同批基準為分母。計數只涵蓋選定的回應文字，使用嵌入模型的斷詞器或估算值，可能與完整 JSON、目標模型的 token 數和帳單不同。樣本數與 MCP 或 ChatGPT 閘道的工具呼叫次數各自統計。各時間窗從最近 30 天最多 50,000 筆成功取得工作上下文的事件中選取可用樣本。", "Net savings subtract returned tokens from the baseline for the same eligible samples. Subtracting increases from positive savings gives the same net total. The rate uses that same baseline. Counts cover selected response text. They exclude the rest of the JSON and use an embedding tokenizer or an estimate, so the target model and billing totals can differ. Sample counts and MCP or Gateway invocation counts measure different events. Each window uses eligible records from up to 50,000 successful working-context events in the past 30 days.")</div>
                         <div class="monitoring-context-savings-trend">
                             <div class="settings-section-meta">@T("淨額比例趨勢：依正負值自動縮放；無基準分母的區段不連線。", "The net savings chart scales for positive and negative values. Periods without a baseline appear as gaps.")</div>
-                            <svg class="resource-line-chart context-savings-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("Context 淨節省比例趨勢", "Monitoring net context saving percent trend")">
+                            <svg class="resource-line-chart context-savings-line-chart" viewBox="0 0 240 96" preserveAspectRatio="none" role="img" aria-label="@T("上下文淨節省比例趨勢", "Monitoring net context saving percent trend")">
                                 @foreach (var guide in new[] { 14, 28, 42 })
                                 {
                                     <line class="resource-line-guide" x1="0" y1="@guide" x2="240" y2="@guide"></line>
@@ -605,7 +605,7 @@
                                 <span class="metric-label-with-info">@T("儲存量", "Storage usage")
                                     <InfoPopover Label="@T("顯示儲存量說明", "About storage usage")" Icon="i"
                                                  Title="@T("儲存量", "Storage usage")"
-                                                 Text="@T("優先顯示 PostgreSQL Docker volume 的粗略儲存占用。Docker 無法回報 volume 用量時，會改以目前資料庫大小顯示邏輯使用量；兩者仍可能因 WAL、索引或未回收空間而不同。", "Shows estimated PostgreSQL Docker volume usage when available, with current database size as a fallback. WAL, indexes, and unreclaimed space can make the sizes differ.")" /></span>
+                                                 Text="@T("優先顯示 PostgreSQL Docker 儲存卷的估計用量。Docker 未回報儲存卷用量時，以目前資料庫大小顯示邏輯使用量；兩者仍可能因 WAL、索引或未回收空間而不同。", "Shows estimated PostgreSQL Docker volume usage when available, with current database size as a fallback. WAL, indexes, and unreclaimed space can make the sizes differ.")" /></span>
                                 <strong>@DashboardFormatting.Bytes(_monitoring.Postgres.PersistentStorageBytes)</strong>
                             </article>
                         </div>
@@ -1112,7 +1112,7 @@
             _ => T("嵌入模型的斷詞器無法提供精準計數，目前採估算值。", "Uses a token estimate because exact embedding-tokenizer counts are unavailable.")
         };
 
-        return T($"{tokenMode} 有效樣本來自可計算節省量的成功 working-context 請求。實際呼叫次數包含 MCP 與 ChatGPT Gateway 成功及失敗的工具呼叫。", $"{tokenMode} Usable samples come from successful working-context requests with measurable savings. Actual tool calls count successful and failed MCP and ChatGPT Gateway invocations.");
+        return T($"{tokenMode} 有效樣本來自成功取得工作上下文、且能計算節省量的請求。實際呼叫次數包含 MCP 與 ChatGPT 閘道成功及失敗的工具呼叫。", $"{tokenMode} Usable samples come from successful working-context requests with measurable savings. Actual tool calls count successful and failed MCP and ChatGPT Gateway invocations.");
     }
 
     private static string ContextSavingsStateText(DashboardContextSavingsResult savings)
@@ -1120,9 +1120,9 @@
         var window = ContextSavingsWindows(savings).FirstOrDefault();
         if (window?.UnusableSampleCount > 0)
             return savings.HasData ? T("有可用樣本；部分事件缺值／無效", "Some samples are usable. Other events are incomplete or invalid.") : T("未知：已收到事件，但沒有可計算樣本", "Unknown. Events arrived without usable samples.");
-        return savings.HasRecentData ? T("成功的 working-context 遙測", "Successful working-context telemetry")
-            : window?.UnusableSampleCount == 0 ? T("主窗口無樣本", "No samples in the primary window")
-            : T("未知（等待可核對的 working-context 遙測）", "Unknown. Waiting for verifiable working-context telemetry.");
+        return savings.HasRecentData ? T("成功取得工作上下文的遙測樣本", "Successful working-context telemetry")
+            : window?.UnusableSampleCount == 0 ? T("主時間窗沒有樣本", "No samples in the primary window")
+            : T("未知（等待可核對的工作上下文遙測樣本）", "Unknown. Waiting for verifiable working-context telemetry.");
     }
 
     private static string ContextSavingsWindowText(DashboardContextSavingsResult savings)
@@ -1237,7 +1237,7 @@
     {
         var container = _monitoring?.DependencyResources?.Containers.FirstOrDefault(x => string.Equals(x.Service, serviceName, StringComparison.OrdinalIgnoreCase));
         return container is null
-            ? T("未偵測 compose 容器", "Compose container unavailable")
+            ? T("未偵測到 Compose 容器", "Compose container unavailable")
             : $"{container.Name} / {DashboardText.DockerStatus(container.State)} / {DashboardText.DockerStatus(container.Health)} / {T("重啟", "restarts")} {DashboardFormatting.Integer(container.RestartCount)}";
     }
 

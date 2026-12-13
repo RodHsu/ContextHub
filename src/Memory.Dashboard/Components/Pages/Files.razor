@@ -350,7 +350,7 @@
                                     @if (_state.ContentMetadata is { } content)
                                     {
                                         <dl class="definition-grid">
-                                            <div><dt>@T("大小（bytes）", "Size (bytes)")</dt><dd>@(content.SizeBytes?.ToString() ?? T("未知", "Unknown"))</dd></div>
+                                            <div><dt>@T("大小（位元組）", "Size (bytes)")</dt><dd>@(content.SizeBytes?.ToString() ?? T("未知", "Unknown"))</dd></div>
                                             <div><dt>SHA-256</dt><dd>@(content.ContentSha256 ?? T("未知", "Unknown"))</dd></div>
                                         </dl>
                                     }

@@ -2509,6 +2509,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<StorageTableSummaryResult>> GetStorageTablesAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
+        if (IsFixtureEnabled("storageMcpLabel"))
+            return Task.FromResult<IReadOnlyList<StorageTableSummaryResult>>(
+                [new("memory_items", "Synthetic memory data", InventoryLoadCount, StorageLoadColumns),
+                 new("mcp_tool_call_events", "SYNTHETIC-FIXTURE-DESCRIPTION", 1, ["id", "tool_name"])]);
         if (IsFixtureEnabled("inventoryLoad"))
             return Task.FromResult<IReadOnlyList<StorageTableSummaryResult>>(IsStorageRecoveryFixture()
                 ? [new("memory_items", "記憶主體與 metadata", InventoryLoadCount, StorageLoadColumns),
@@ -2540,6 +2544,20 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<StorageTableRowsResult> GetStorageRowsAsync(StorageRowsRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
+        if (IsFixtureEnabled("storageMcpLabel"))
+        {
+            if (request.Table == "mcp_tool_call_events")
+            {
+                string[] columns = ["id", "tool_name"];
+                StorageRowResult[] rowsForToolTable = string.IsNullOrEmpty(request.Query) || ContainsLoadText("SYNTHETIC-CONTEXT-TOOL", request.Query)
+                    ? [new(new Dictionary<string, string?> { ["id"] = InventoryLoadId("78741000", 1).ToString("D"), ["tool_name"] = "SYNTHETIC-CONTEXT-TOOL" })]
+                    : [];
+                return Task.FromResult(new StorageTableRowsResult(request.Table, "SYNTHETIC-FIXTURE-DESCRIPTION", columns, columns,
+                    request.Query, request.Column, InventoryPage(rowsForToolTable, request.Page, request.PageSize)));
+            }
+
+            return Task.FromResult(ReadStorageLoad(request));
+        }
         if (IsFixtureEnabled("inventoryLoad"))
         {
             if (IsStorageRecoveryFixture() && request.Table == "memory_item_chunks" &&

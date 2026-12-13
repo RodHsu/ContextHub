@@ -62,6 +62,25 @@ internal sealed partial class BrowserTestContextHubApiClient
 
     private static HttpRequestException JobsReadbackUnavailable() => new(null, null, System.Net.HttpStatusCode.ServiceUnavailable);
 
+    private int _fileSizeLabelFixtureReads;
+
+    public Task<ManagedFileContentMetadata?> ReadFileContentMetadataAsync(string projectId, Guid fileId, Guid versionId,
+        string purpose, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(account);
+        if (!IsFixtureEnabled("fileSizeLabel") || FileNameSearchFixtureMode() != "load" ||
+            !ProjectContext.Matches(projectId, DownloadFixtureProject) ||
+            fileId != FileInventoryLoad[^1].FileId || versionId != FileInventoryLoad[^1].FileVersionId ||
+            purpose != "SYNTHETIC-SIZE-CHECK")
+            return Task.FromResult<ManagedFileContentMetadata?>(null);
+
+        return Interlocked.Increment(ref _fileSizeLabelFixtureReads) == 1
+            ? Task.FromException<ManagedFileContentMetadata?>(new HttpRequestException(
+                "SYNTHETIC-CONTENT-METADATA-UNAVAILABLE", null, System.Net.HttpStatusCode.ServiceUnavailable))
+            : Task.FromResult<ManagedFileContentMetadata?>(new(fileId, versionId, 4096, new string('a', 64)));
+    }
+
     private static readonly IReadOnlyList<ManagedFileInventoryResult> FileInventoryLoad =
         Enumerable.Range(1, InventoryLoadCount).Select(index => new ManagedFileInventoryResult(
             InventoryLoadId("78720000", index), InventoryLoadId("78730000", index),
