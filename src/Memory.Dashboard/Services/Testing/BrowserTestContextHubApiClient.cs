@@ -1722,7 +1722,24 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 Interlocked.Increment(ref _jobsFilterReads) is 1 or 3)
                 return Task.FromException<PagedResult<JobListItemResult>>(JobsReadbackUnavailable());
 
-            var jobsInInventory = BuildJobLoad();
+            var pageRecovery = IsFixtureEnabled("jobsPageRecovery");
+            var secondPageRead = pageRecovery && request.Page == 2 ? Interlocked.Increment(ref _jobsPageRecoveryReads) : 0;
+            if (secondPageRead == 1)
+                return Task.FromException<PagedResult<JobListItemResult>>(JobsReadbackUnavailable());
+
+            var jobsInInventory = BuildJobLoad(pageRecovery
+                ? new DateTimeOffset(2026, 12, 4, 0, 0, 0, TimeSpan.Zero)
+                : null);
+            if (secondPageRead > 1)
+            {
+                const int firstRowOfSecondPage = 25;
+                var previousSuccess = Interlocked.CompareExchange(ref _jobsPageRecoveryFirstSuccessRead, secondPageRead, 0);
+                var firstSuccess = previousSuccess == 0 ? secondPageRead : previousSuccess;
+                jobsInInventory = [..jobsInInventory.Take(firstRowOfSecondPage), jobsInInventory[firstRowOfSecondPage] with
+                {
+                    PayloadJson = $$"""{"marker":"LOAD-JOB-026","firstSuccessfulPage2Read":{{firstSuccess}}}"""
+                }, ..jobsInInventory.Skip(firstRowOfSecondPage + 1)];
+            }
             var rows = _jobsReadback is { } queued
                 ? jobsInInventory.Prepend(new JobListItemResult(queued.Id, queued.JobType, queued.Status, queued.PayloadJson,
                     queued.Error, queued.CreatedAt, queued.StartedAt, queued.CompletedAt, queued.ProjectId))

@@ -156,7 +156,7 @@
                 <div class="panel-title">@T("背景工作", "Background jobs") (@JobCountText)</div>
                 <div class="panel-heading-meta panel-heading-meta-left">@T("選取工作後可查看完整內容和錯誤。", "Select a job to inspect its payload and errors.")</div>
             </div>
-            <button class="ghost-button jobs-list-refresh" @onclick="LoadAsync" disabled="@_loading">@T("重新整理工作清單", "Refresh jobs")</button>
+            <button type="button" class="ghost-button jobs-list-refresh" @onclick="RefreshJobsAsync" disabled="@_loading">@JobListRefreshLabel</button>
         </div>
         <div class="panel-scroll-body detail-scroll-shell">
             <div class="@(EmptyJobsMessage is null ? null : "empty-inline")" role="status">@EmptyJobsMessage</div>
@@ -394,6 +394,7 @@
     private string? _reindexReadError;
     private DateTimeOffset? _lastUpdatedAt;
     private string? _loadError;
+    private JobListRequest? _failedJobPageRequest;
     private long _loadVersion;
     private long _authenticationVersion;
     private DashboardProjectAccount? _readAccount;
@@ -402,6 +403,9 @@
     private bool MaintenanceActionDisabled => _loading || _maintenanceBusy || _readAccount is null;
     private bool RetentionActionDisabled => _loading || _retentionBusy || _readAccount is null;
     private bool ReindexActionDisabled => _loading || _reindexBusy || _readAccount is null;
+    private string JobListRefreshLabel => _failedJobPageRequest is { } failed
+        ? T($"重試第 {failed.Page} 頁", $"Retry page {failed.Page}")
+        : T("重新整理工作清單", "Refresh jobs");
     private bool HasCurrentJobsSnapshot => !_loading && _loadError is null;
     private string JobCountText => _jobs is null || (_jobs.TotalCount == 0 && !HasCurrentJobsSnapshot)
         ? "—"
@@ -437,6 +441,7 @@
 
     private Task ApplyJobFiltersAsync()
     {
+        _failedJobPageRequest = null;
         var request = new JobListRequest(Parse<MemoryJobStatus>(_status), Parse<MemoryJobType>(_jobType));
         if (request.Status != _jobsRequest.Status || request.JobType != _jobsRequest.JobType)
         {
@@ -457,14 +462,22 @@
             return Task.CompletedTask;
         }
 
+        _failedJobPageRequest = null;
         _jobsRequest = _jobsRequest with { Page = page };
         return LoadAsync();
+    }
+
+    private Task RefreshJobsAsync()
+    {
+        if (_loading) return Task.CompletedTask;
+
+        return LoadAsync(_failedJobPageRequest);
     }
 
     private static int TotalJobPages(PagedResult<JobListItemResult> jobs)
         => (int)Math.Max(1L, ((long)jobs.TotalCount + jobs.PageSize - 1) / jobs.PageSize);
 
-    private async Task LoadAsync()
+    private async Task LoadAsync(JobListRequest? singleRead = null)
     {
         if (_cts.IsCancellationRequested)
         {
@@ -473,7 +486,7 @@
 
         var loadVersion = ++_loadVersion;
         var authenticationVersion = Volatile.Read(ref _authenticationVersion);
-        var request = _jobsRequest;
+        var request = singleRead ?? _jobsRequest;
         DashboardProjectAccount? account = null;
         bool IsCurrent() => IsCurrentLoad(loadVersion) && authenticationVersion == Volatile.Read(ref _authenticationVersion);
         _loading = true;
@@ -531,6 +544,13 @@
                 .OrderByDescending(x => x.StartedAt)
                 .FirstOrDefault();
             _jobs = jobs;
+            _jobsRequest = request;
+            if (_failedJobPageRequest is { } failed &&
+                (request == failed || failed.Page > TotalJobPages(jobs)))
+            {
+                _failedJobPageRequest = null;
+            }
+
             _selectedJob = _selectedJob is null
                 ? _jobs.Items.FirstOrDefault()
                 : _jobs.Items.FirstOrDefault(x => x.Id == _selectedJob.Id) ?? _jobs.Items.FirstOrDefault();
@@ -554,6 +574,9 @@
 
                 if (_jobs is { } displayed)
                 {
+                    if (request.Page != displayed.Page)
+                        _failedJobPageRequest = request;
+
                     _jobsRequest = request with { Page = displayed.Page };
                 }
 
@@ -587,6 +610,7 @@
     {
         _readAccount = null;
         _jobs = null;
+        _failedJobPageRequest = null;
         _selectedJob = null;
         _maintenance = null;
         _lastRetentionRun = null;

@@ -387,7 +387,7 @@ public sealed class JobsReindexScopeTests
             .Select(item => item.Text).Should().Equal(firstPage.Select(job => job.Id.ToString("D")));
 
         rejectNextPage = false;
-        await ClickAsync(renderer, "下一頁工作");
+        await ClickAsync(renderer, "重試第 2 頁");
         AssertPage(renderer, "第 2 頁已無工作，共 1 頁");
         renderer.Elements().Should().NotContain(item => Equals(item.Attribute("class"), "job-detail-id") ||
             Equals(item.Attribute("class"), "jobs-id-cell") || Equals(item.Attribute("class"), "inline-error"));
@@ -612,6 +612,133 @@ public sealed class JobsReindexScopeTests
             queuedResponse.TrySetCanceled();
             olderResponse.TrySetCanceled();
             await Task.WhenAll(reindex, olderRead).WaitAsync(timeout.Token);
+        }
+    }
+
+    [Fact]
+    public async Task Jobs_retry_does_not_redirect_a_refresh_from_an_earlier_reindex()
+    {
+        var firstPage = Enumerable.Range(0, 25).Select(_ => Job(MemoryJobStatus.Completed, MemoryJobType.Reindex)).ToArray();
+        var secondPage = Job(MemoryJobStatus.Pending, MemoryJobType.Reindex);
+        var pages = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var retryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retryResponse = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reindexResponse = new TaskCompletionSource<EnqueueReindexResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondPageReads = 0;
+        using var transport = new JobsTransport
+        {
+            ReindexResponse = reindexResponse.Task,
+            ReadJobs = uri =>
+            {
+                var page = QueryHelpers.ParseQuery(uri.Query)["page"].ToString();
+                pages.Enqueue(page);
+                if (page != "2")
+                    return Task.FromResult(JobsTransport.Json(new PagedResult<JobListItemResult>(firstPage, 1, 25, 26)));
+
+                // The production client attempts this GET three times before exposing the 503.
+                return Interlocked.Increment(ref secondPageReads) switch
+                {
+                    <= 3 => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable)),
+                    4 => PauseRetryAsync(),
+                    _ => Task.FromResult(SecondPageResponse())
+                };
+            }
+        };
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = CreateServices(http);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await renderer.MountAsync<Jobs>();
+        await ClickAsync(renderer, "下一頁工作");
+        AssertPage(renderer, "第 1 頁，共 2 頁");
+
+        var reindex = ClickAsync(renderer, "執行重新索引");
+        Task pending = Task.CompletedTask;
+        try
+        {
+            await transport.ReindexStarted.Task.WaitAsync(timeout.Token);
+            pending = ClickAsync(renderer, "重試第 2 頁");
+            await retryStarted.Task.WaitAsync(timeout.Token);
+            reindexResponse.SetResult(new EnqueueReindexResult(secondPage.Id, secondPage.Status));
+            await reindex.WaitAsync(timeout.Token);
+            pages.Should().Equal("1", "2", "2", "2", "2", "1");
+
+            retryResponse.SetResult(SecondPageResponse());
+            await pending.WaitAsync(timeout.Token);
+            AssertPage(renderer, "第 1 頁，共 2 頁");
+            JobDetail(renderer).Should().Be(firstPage[0].Id.ToString("D"));
+
+            await ClickAsync(renderer, "重試第 2 頁").WaitAsync(timeout.Token);
+            pages.Should().Equal("1", "2", "2", "2", "2", "1", "2");
+            AssertPage(renderer, "第 2 頁，共 2 頁");
+            JobDetail(renderer).Should().Be(secondPage.Id.ToString("D"));
+            transport.ReindexRequests.Should().ContainSingle();
+        }
+        finally
+        {
+            reindexResponse.TrySetCanceled();
+            retryResponse.TrySetCanceled();
+            await Task.WhenAll(reindex, pending).WaitAsync(timeout.Token);
+        }
+
+        Task<HttpResponseMessage> PauseRetryAsync()
+        {
+            retryStarted.TrySetResult();
+            return retryResponse.Task;
+        }
+
+        HttpResponseMessage SecondPageResponse()
+            => JobsTransport.Json(new PagedResult<JobListItemResult>([secondPage], 2, 25, 26));
+    }
+
+    [Fact]
+    public async Task Jobs_polls_the_confirmed_page_after_a_failed_second_page_without_consuming_the_pending_retry()
+    {
+        var firstPage = Enumerable.Range(0, 25).Select(_ => Job(MemoryJobStatus.Completed, MemoryJobType.Reindex)).ToArray();
+        var attempts = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var afterFailure = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releasePoll = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pageTwoReads = 0;
+        using var transport = new JobsTransport
+        {
+            ReadJobs = uri =>
+            {
+                var page = QueryHelpers.ParseQuery(uri.Query)["page"].ToString();
+                attempts.Enqueue(page);
+                if (Volatile.Read(ref pageTwoReads) == 3)
+                {
+                    afterFailure.TrySetResult(page);
+                    return releasePoll.Task;
+                }
+
+                if (page == "2")
+                {
+                    Interlocked.Increment(ref pageTwoReads);
+                    return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
+                }
+
+                return Task.FromResult(JobsTransport.Json(new PagedResult<JobListItemResult>(firstPage, 1, 25, 26)));
+            }
+        };
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = CreateServices(http, pollingSeconds: 1);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            await renderer.MountAsync<Jobs>();
+            await ClickAsync(renderer, "下一頁工作").WaitAsync(timeout.Token);
+            (await afterFailure.Task.WaitAsync(timeout.Token)).Should().Be("1");
+            attempts.SkipWhile(page => page != "2").Should().Equal("2", "2", "2", "1");
+            AssertPage(renderer, "第 1 頁，共 2 頁");
+            JobDetail(renderer).Should().Be(firstPage[0].Id.ToString("D"));
+            Button(renderer, "重試第 2 頁").Disabled.Should().BeTrue("only while the confirmed page is being polled");
+            transport.ReindexRequests.Should().BeEmpty();
+        }
+        finally
+        {
+            await renderer.RemoveAsync();
+            releasePoll.TrySetCanceled();
         }
     }
 

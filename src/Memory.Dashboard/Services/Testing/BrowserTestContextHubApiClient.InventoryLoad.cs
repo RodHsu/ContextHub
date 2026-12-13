@@ -21,17 +21,19 @@ internal sealed partial class BrowserTestContextHubApiClient
             Content = $"LOAD-MEMORY-BODY-{index:000}\n" + string.Join('\n', Enumerable.Repeat(InventoryLongValue, 16))
         }).ToArray();
 
-    private static IReadOnlyList<JobListItemResult> BuildJobLoad()
+    private static IReadOnlyList<JobListItemResult> BuildJobLoad(DateTimeOffset? baseTime = null)
         => Enumerable.Range(1, InventoryLoadCount).Select(index => new JobListItemResult(
             InventoryLoadId("78710000", index),
             index % 2 == 0 ? MemoryJobType.RefreshSummary : MemoryJobType.Reindex,
             index % 2 == 0 ? MemoryJobStatus.Completed : MemoryJobStatus.Pending,
             $$"""{"marker":"LOAD-JOB-{{index:000}}","notes":"{{InventoryLongValue}}"}""",
-            string.Empty, DateTimeOffset.UnixEpoch.AddMinutes(InventoryLoadCount - index),
+            string.Empty, (baseTime ?? DateTimeOffset.UnixEpoch).AddMinutes(InventoryLoadCount - index),
             null, null, InventoryLoadProject)).ToArray();
 
     private int _jobsReadbackListFailures;
     private int _jobsFilterReads;
+    private int _jobsPageRecoveryReads;
+    private int _jobsPageRecoveryFirstSuccessRead;
     private int _jobsReadbackAttempts;
     private JobResult? _jobsReadback;
     private static Guid JobsReadbackId => InventoryLoadId("78711000", 1);
