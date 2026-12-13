@@ -13,6 +13,18 @@ public sealed partial class DashboardBrowserUiTests
         select new object[] { viewport.Width, viewport.Height, english };
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Monitoring_redis_reports_an_unset_memory_limit_as_unconfigured(bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("monitoring-redis-no-memory-limit", 390, 844));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/monitoring?monitoringLocale=true&redisNoMemoryLimit=true", english);
+        var limit = page.GetByRole(AriaRole.Button, new() { Name = english ? "About memory limit" : "顯示記憶體上限說明", Exact = true });
+        await Expect(limit.Locator("../../..").Locator("dd")).ToHaveTextAsync(english ? "No limit configured" : "未設定上限");
+    }
+
+    [Theory]
     [MemberData(nameof(HelpLocaleViewports))]
     public async Task Monitoring_500_samples_keeps_units_tooltip_and_local_dates_in_the_selected_language(int width, int height, bool english)
     {
@@ -76,6 +88,24 @@ public sealed partial class DashboardBrowserUiTests
             await VerifyTooltipAsync(help, tip);
             await CaptureAsync("redis-keyboard-tooltip");
             await DismissTooltipAsync(help, tip);
+            var cacheHelp = redis.GetByRole(AriaRole.Button, new() { Name = english ? "About cache bypasses / errors" : "顯示快取略過錯誤說明", Exact = true });
+            var writesHelp = redis.GetByRole(AriaRole.Button, new() { Name = english ? "About application cache writes" : "顯示應用快取寫入說明", Exact = true });
+            await writesHelp.FocusAsync();
+            await page.Keyboard.PressAsync("Tab");
+            await Expect(cacheHelp).ToBeFocusedAsync();
+            var cacheTip = cacheHelp.Locator("..").GetByRole(AriaRole.Tooltip);
+            await Expect(cacheTip).ToContainTextAsync(english ? "serialization, and timeouts" : "序列化與逾時");
+            await Expect(cacheHelp.Locator("../../..").Locator("dd")).ToHaveTextAsync("42 / 3");
+            await VerifyTooltipAsync(cacheHelp, cacheTip);
+            await CaptureAsync("redis-cache-errors");
+            await DismissTooltipAsync(cacheHelp, cacheTip);
+            var networkHelp = redis.GetByRole(AriaRole.Button, new() { Name = english ? "About total inbound traffic" : "顯示累積進站流量說明", Exact = true });
+            await networkHelp.FocusAsync();
+            var networkTip = networkHelp.Locator("..").GetByRole(AriaRole.Tooltip);
+            await Expect(networkTip).ToContainTextAsync(english ? "Cumulative bytes received by the Redis server" : "Redis 伺服器累計收到的流量");
+            await Expect(networkHelp.Locator("../../..").Locator("dd")).ToHaveTextAsync("16 MiB");
+            await VerifyTooltipAsync(networkHelp, networkTip);
+            await DismissTooltipAsync(networkHelp, networkTip);
             var postgres = page.Locator(".monitoring-telemetry-panel").Filter(new() { Has = page.GetByText("PostgreSQL", new() { Exact = true }) });
             var committedHelp = postgres.GetByRole(AriaRole.Button, new() { Name = english ? "About committed transactions" : "顯示交易已提交說明", Exact = true });
             var rollbackHelp = postgres.GetByRole(AriaRole.Button, new() { Name = english ? "About rolled-back transactions" : "顯示交易已回滾說明", Exact = true });

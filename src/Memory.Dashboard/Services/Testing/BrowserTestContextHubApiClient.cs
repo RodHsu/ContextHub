@@ -1238,7 +1238,37 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     }
 
     public Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
-        => Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>([]);
+    {
+        if (!IsFixtureEnabled("memoryCheckpointFallback"))
+            return Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>([]);
+
+        if (request.Query == "checkpoint-fallback-timeout")
+            return Task.FromException<IReadOnlyList<ConversationCheckpointSearchResult>>(
+                new HttpRequestException("Synthetic checkpoint lookup timeout", null, HttpStatusCode.ServiceUnavailable));
+
+        if (request.Query != "checkpoint-fallback-match")
+            return Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>([]);
+
+        var now = DateTimeOffset.UtcNow;
+        var rows = new[]
+        {
+            new ConversationCheckpointSearchResult(
+                Guid.Parse("aac00000-0000-0000-0000-000000000001"),
+                Guid.Parse("aac00000-0000-0000-0000-000000000002"),
+                "CHECKPOINT-CONVERSATION-" + new string('C', 128), "checkpoint-turn", "ContextHub", "ContextHub",
+                "checkpoint-task", "Codex", ConversationEventType.SessionCheckpoint, ConversationSourceKind.AgentSupplemental,
+                "synthetic-fixture", "暫存原文 CHECKPOINT-EXCERPT-" + new string('A', 128), now,
+                "checkpoint-only", 0, null, null, ""),
+            new ConversationCheckpointSearchResult(
+                Guid.Parse("aac00000-0000-0000-0000-000000000003"),
+                Guid.Parse("aac00000-0000-0000-0000-000000000002"),
+                "CHECKPOINT-CONVERSATION-FAILED", "checkpoint-failed-turn", "ContextHub", "ContextHub",
+                "checkpoint-task", "Codex", ConversationEventType.TurnCompleted, ConversationSourceKind.AgentSupplemental,
+                "synthetic-fixture", "CHECKPOINT-FAILED-EXCERPT", now,
+                "promotion-failed", 1, ConversationPromotionStatus.Failed, null, "CheckpointError-" + new string('W', 144))
+        };
+        return Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>(rows.Take(request.Limit).ToArray());
+    }
 
     public Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => IsProposalRecoveryFixture() ? ReadProposalRecovery(request)
@@ -2830,7 +2860,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             "Healthy",
             string.Empty,
             196L * 1024 * 1024,
-            256L * 1024 * 1024,
+            IsFixtureEnabled("redisNoMemoryLimit") ? 0 : 256L * 1024 * 1024,
             Profile == DashboardBrowserTestProfile.Dense ? 420 : 96,
             Profile == DashboardBrowserTestProfile.Dense ? 320_000 : 42_000,
             Profile == DashboardBrowserTestProfile.Dense ? 128L * 1024 * 1024 : 16L * 1024 * 1024,

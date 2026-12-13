@@ -9,6 +9,64 @@ public sealed partial class DashboardBrowserUiTests
 {
     [Theory]
     [MemberData(nameof(HelpLocaleViewports))]
+    public async Task Memories_500_only_shows_checkpoint_fallback_to_an_administrator(int width, int height, bool english)
+    {
+        foreach (var member in new[] { false, true })
+        {
+            await using var context = await _fixture.CreateContextAsync(new("memory-checkpoint-fallback", width, height));
+            await using var page = await context.NewPageAsync();
+            await OpenInventoryLoadAsync(page, "/memories?inventoryLoad=true&memoryCheckpointFallback=true", english, member);
+            var list = page.Locator(".memories-list-panel");
+            var rows = list.Locator(".memories-table tbody tr");
+            var keyword = page.GetByLabel(english ? "Keyword" : "關鍵字", new() { Exact = true });
+            var submit = page.GetByRole(AriaRole.Button, new() { Name = english ? "Search" : "查詢", Exact = true });
+            var language = english ? "en" : "zh-Hant";
+
+            await Expect(list.Locator(".panel-title")).ToContainTextAsync("(500)");
+            await SearchAsync("checkpoint-fallback-match");
+            await Expect(list.Locator(".panel-title")).ToContainTextAsync("(0)");
+            var cards = list.Locator(".stack-item");
+            await Expect(cards).ToHaveCountAsync(member ? 0 : 2);
+            if (!member)
+            {
+                await Expect(list.GetByText(english ? "Matching conversation checkpoints" : "找到符合的對話暫存紀錄", new() { Exact = true })).ToBeVisibleAsync();
+                await Expect(cards.First.Locator(".stack-item-title")).ToHaveTextAsync("暫存原文 CHECKPOINT-EXCERPT-" + new string('A', 128));
+                await Expect(cards.First.Locator(".stack-item-copy")).ToContainTextAsync("CHECKPOINT-CONVERSATION-" + new string('C', 128));
+                await Expect(cards.First.Locator(".status-badge")).ToHaveTextAsync(english ? "Checkpoint saved, memory not yet created" : "已暫存，尚未寫入記憶");
+                await Expect(cards.Last.Locator(".status-badge")).ToHaveTextAsync(english ? "Promotion failed" : "寫入記憶失敗");
+                await Expect(cards.Last).ToContainTextAsync("CheckpointError-" + new string('W', 144));
+            }
+            await CheckOverflowAsync();
+            Directory.CreateDirectory(_fixture.ArtifactDirectory);
+            var name = $"memory-checkpoint-fallback-{width}-{language}-{(member ? "member" : "admin")}.png";
+            await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, name) });
+
+            await SearchAsync("checkpoint-fallback-timeout");
+            await Expect(cards).ToHaveCountAsync(0);
+            await Expect(list.Locator(".panel-title")).ToContainTextAsync("(0)");
+            await Expect(list.GetByText(english ? "No memories match this search." : "沒有符合條件的記憶。", new() { Exact = true })).ToBeVisibleAsync();
+            await SearchAsync("LOAD-MEMORY-500");
+            await Expect(rows.First).ToContainTextAsync("LOAD-MEMORY-500");
+            await Expect(cards).ToHaveCountAsync(0);
+
+            async Task SearchAsync(string query)
+            {
+                await keyword.FillAsync(query);
+                await submit.PressAsync("Enter");
+                await Expect(submit).ToBeEnabledAsync();
+            }
+
+            async Task CheckOverflowAsync()
+            {
+                var overflow = await page.Locator("html, main").Or(cards).EvaluateAllAsync<int[]>(
+                    "elements => elements.map(node => node.scrollWidth - node.clientWidth)");
+                overflow.Should().OnlyContain(value => value >= 0 && value <= 1);
+            }
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(HelpLocaleViewports))]
     public async Task Memories_500_describes_and_switches_the_shared_summary_mode_by_keyboard(int width, int height, bool english)
     {
         var member = english == (width is 320 or 768 or 1440);

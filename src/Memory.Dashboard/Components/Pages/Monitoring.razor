@@ -461,7 +461,7 @@
                                 <span class="metric-label-with-info">@T("已用記憶體", "Memory used")
                                     <InfoPopover Label="@T("顯示已用記憶體說明", "About memory used")" Icon="i"
                                                  Title="@T("已用記憶體", "Memory used")"
-                                                 Text="@T("Redis 目前配置並使用中的記憶體量。若接近 Max Memory，可能會觸發 eviction 或造成寫入壓力。", "Memory currently allocated and used by Redis. Approaching Max Memory can cause evictions or write pressure.")" /></span>
+                                                 Text="@T("Redis 目前配置並使用的記憶體。接近設定上限時，可能觸發鍵淘汰或增加寫入壓力。", "Memory currently allocated and used by Redis. Approaching Max Memory can cause evictions or write pressure.")" /></span>
                                 <strong>@DashboardFormatting.Bytes(_monitoring.Redis.UsedMemoryBytes)</strong>
                             </article>
                             <article class="runtime-dependency-kpi">
@@ -470,7 +470,7 @@
                                                  Title="@T("Redis 命中率", "Redis hit rate")"
                                                  Text="@T("Redis 鍵空間的命中次數除以查詢總次數，用來衡量 Redis 伺服器內部快取的讀取成效。", "Redis keyspace hits divided by hits plus misses. It measures lookups on the Redis server.")" /></span>
                                 <strong>@(_monitoring.Redis.KeyspaceLookups == 0 ? T("無樣本", "No samples") : DashboardFormatting.Percent(_monitoring.Redis.KeyspaceHitPercent))</strong>
-                                <small>@T("Redis 啟動後累積", "Since Redis started") · @LookupCountText(_monitoring.Redis.KeyspaceLookups)</small>
+                                <small>@T("Redis 累計統計", "Redis cumulative stats") · @LookupCountText(_monitoring.Redis.KeyspaceLookups)</small>
                             </article>
                             <article class="runtime-dependency-kpi">
                                 <span class="metric-label-with-info">@T("應用程序累積命中率", "Application hit rate since startup")
@@ -484,14 +484,14 @@
                                 <span class="metric-label-with-info">@T("鍵數", "Keys")
                                     <InfoPopover Label="@T("顯示鍵數說明", "About keys")" Icon="i"
                                                  Title="@T("鍵數", "Keys")"
-                                                 Text="@T("目前 Redis 內可見 key 的數量。突然暴增通常代表 cache key 維度過寬、TTL 不合理，或背景工作產生過多暫存資料。", "Keys currently visible in Redis. Spikes may reflect broad cache key dimensions, long TTLs, or temporary data from background jobs.")" /></span>
+                                                 Text="@T("目前選取的 Redis 資料庫內的鍵數。突然增加時，可檢查快取鍵的設計、存續時間（TTL）及背景工作產生的暫存資料。", "Keys in the selected Redis database. Spikes may reflect broad cache key dimensions, long TTLs, or temporary data from background jobs.")" /></span>
                                 <strong>@DashboardFormatting.Integer(_monitoring.Redis.KeyCount)</strong>
                             </article>
                             <article class="runtime-dependency-kpi">
                                 <span class="metric-label-with-info">@T("儲存量", "Storage usage")
                                     <InfoPopover Label="@T("顯示儲存量說明", "About storage usage")" Icon="i"
                                                  Title="@T("儲存量", "Storage usage")"
-                                                 Text="@T("優先顯示 Redis Docker volume 的粗略儲存占用。Docker 無法回報 volume 用量（例如 host bind mount）時，會改以 Redis 目前記憶體用量顯示邏輯使用量。", "Shows estimated Redis Docker volume usage when available. For bind mounts and other volumes without size reporting, it uses Redis memory usage as a logical estimate.")" /></span>
+                                                 Text="@T("優先顯示 Redis 的 Docker 儲存卷估計用量。Docker 無法回報用量時，例如使用主機目錄繫結掛載，會以 Redis 記憶體用量作為估計值。", "Shows estimated Redis Docker volume usage when available. For bind mounts and other volumes without size reporting, it uses Redis memory usage as a logical estimate.")" /></span>
                                 <strong>@DashboardFormatting.Bytes(_monitoring.Redis.PersistentStorageBytes)</strong>
                             </article>
                         </div>
@@ -500,19 +500,19 @@
                             <div><dt class="metric-label-with-info">@T("記憶體上限", "Memory limit")
                                     <InfoPopover Label="@T("顯示記憶體上限說明", "About memory limit")" Icon="i"
                                                  Title="@T("記憶體上限", "Memory limit")"
-                                                 Text="@T("Redis maxmemory 設定或容器偵測到的上限。已用記憶體接近此值時，需觀察 eviction 與命中率。", "The Redis maxmemory setting or detected container limit. Watch eviction and hit rates as usage approaches this limit.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.MaxMemoryBytes)</dd></div>
+                                                 Text="@T("Redis 伺服器的 maxmemory 設定。接近此上限時，可觀察鍵淘汰與命中率。若未設定上限，請參考容器的資源限制。", "The Redis server's maxmemory setting. Watch evictions and hit rates as usage approaches this limit. If it is unset, check container resource limits.")" /></dt><dd>@RedisMemoryLimitText(_monitoring.Redis)</dd></div>
                             <div><dt class="metric-label-with-info">@T("命令總量", "Commands processed")
                                     <InfoPopover Label="@T("顯示命令總量說明", "About commands processed")" Icon="i"
                                                  Title="@T("命令總量", "Commands processed")"
-                                                 Text="@T("Redis 啟動後處理過的命令累積數。可用來對照流量尖峰、快取活動與應用重試。", "Total commands since Redis started. Compare with traffic spikes, cache activity, and application retries.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.TotalCommandsProcessed)</dd></div>
+                                                 Text="@T("Redis 已處理的命令累計數。可用來對照流量尖峰、快取活動與應用重試。", "Cumulative commands processed by Redis. Compare with traffic spikes, cache activity, and application retries.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.TotalCommandsProcessed)</dd></div>
                             <div><dt class="metric-label-with-info">@T("累積進站流量", "Total inbound traffic")
                                     <InfoPopover Label="@T("顯示累積進站流量說明", "About total inbound traffic")" Icon="i"
                                                  Title="@T("累積進站流量", "Total inbound traffic")"
-                                                 Text="@T("Redis container 累積 RX。突然升高時，可對照 cache rebuild、批次查詢或背景工作。", "Bytes received by the Redis container. Spikes may correspond to cache rebuilds, batch queries, or background jobs.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.TotalNetInputBytes)</dd></div>
+                                                 Text="@T("Redis 伺服器累計收到的流量。突然增加時，可對照快取重建、批次查詢或背景工作。", "Cumulative bytes received by the Redis server. Spikes may correspond to cache rebuilds, batch queries, or background jobs.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.TotalNetInputBytes)</dd></div>
                             <div><dt class="metric-label-with-info">@T("累積傳出流量", "Total outbound traffic")
                                     <InfoPopover Label="@T("顯示累積傳出流量說明", "About total outbound traffic")" Icon="i"
                                                  Title="@T("累積傳出流量", "Total outbound traffic")"
-                                                 Text="@T("Redis container 累積 TX。高傳出量通常代表快取命中後大量回傳資料。", "Bytes sent by the Redis container. Outbound traffic can rise when cache hits return large results.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.TotalNetOutputBytes)</dd></div>
+                                                 Text="@T("Redis 伺服器累計送出的流量。傳出量升高時，可對照查詢量及回傳資料大小。", "Cumulative bytes sent by the Redis server. Compare increases with query volume and the size of returned data.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.TotalNetOutputBytes)</dd></div>
                             <div><dt class="metric-label-with-info">@T("即時進站", "Inbound rate")
                                     <InfoPopover Label="@T("顯示即時進站說明", "About inbound rate")" Icon="i"
                                                  Title="@T("即時進站", "Inbound rate")"
@@ -524,43 +524,43 @@
                             <div><dt class="metric-label-with-info">@T("Redis 命中 / 未命中", "Redis hits / misses")
                                     <InfoPopover Label="@T("顯示 Redis 命中未命中說明", "About Redis hits / misses")" Icon="i"
                                                  Title="@T("Redis 命中 / 未命中", "Redis hits / misses")"
-                                                 Text="@T("Redis keyspace hits 與 misses 累積值，是 Redis 命中率的分子與分母來源。", "Cumulative Redis keyspace hits and misses used to calculate the Redis hit rate.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.KeyspaceHits) / @DashboardFormatting.Integer(_monitoring.Redis.KeyspaceMisses)</dd></div>
+                                                 Text="@T("Redis 鍵空間的累計命中與未命中次數。命中率是命中次數除以兩者合計。", "Cumulative Redis keyspace hits and misses used to calculate the Redis hit rate.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.KeyspaceHits) / @DashboardFormatting.Integer(_monitoring.Redis.KeyspaceMisses)</dd></div>
                             <div><dt class="metric-label-with-info">@T("應用快取命中 / 未命中", "Application cache hits / misses")
                                     <InfoPopover Label="@T("顯示應用快取命中未命中說明", "About application cache hits / misses")" Icon="i"
                                                  Title="@T("應用快取命中 / 未命中", "Application cache hits / misses")"
-                                                 Text="@T("ContextHub 應用層快取 hits 與 misses。可用來判斷程式是否真的走快取路徑。", "ContextHub application cache hits and misses. They show how often requests use the cache.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.CacheHits) / @DashboardFormatting.Integer(_monitoring.Redis.CacheMisses)</dd></div>
+                                                 Text="@T("ContextHub 應用層快取的累計命中與未命中次數，可用來了解應用程式查詢快取的結果。", "ContextHub application cache hits and misses. They show how often requests use the cache.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.CacheHits) / @DashboardFormatting.Integer(_monitoring.Redis.CacheMisses)</dd></div>
                             <div><dt class="metric-label-with-info">@T("應用快取寫入", "Application cache writes")
                                     <InfoPopover Label="@T("顯示應用快取寫入說明", "About application cache writes")" Icon="i"
                                                  Title="@T("應用快取寫入", "Application cache writes")"
-                                                 Text="@T("應用層成功寫入快取的次數。若持續增加但命中率低，可能 key 設計或 TTL 需要調整。", "Successful application cache writes. Check key design and TTLs if writes rise while the hit rate stays low.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.CacheSets)</dd></div>
+                                                 Text="@T("應用層成功寫入快取的累計次數。若寫入增加且命中率偏低，可檢查快取鍵設計與存續時間（TTL）。", "Successful application cache writes. Check key design and TTLs if writes rise while the hit rate stays low.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.CacheSets)</dd></div>
                             <div><dt class="metric-label-with-info">@T("快取略過 / 錯誤", "Cache bypasses / errors")
                                     <InfoPopover Label="@T("顯示快取略過錯誤說明", "About cache bypasses / errors")" Icon="i"
                                                  Title="@T("快取略過 / 錯誤", "Cache bypasses / errors")"
-                                                 Text="@T("略過快取與快取錯誤累積值。錯誤增加時，需檢查 Redis 連線、序列化或 timeout。", "Cumulative bypasses and errors. Check Redis connectivity, serialization, and timeouts if errors increase.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.CacheBypasses) / @DashboardFormatting.Integer(_monitoring.Redis.CacheErrors)</dd></div>
+                                                 Text="@T("略過快取與快取錯誤的累計次數。錯誤增加時，可檢查 Redis 連線、序列化與逾時。", "Cumulative bypasses and errors. Check Redis connectivity, serialization, and timeouts if errors increase.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.CacheBypasses) / @DashboardFormatting.Integer(_monitoring.Redis.CacheErrors)</dd></div>
                             <div><dt class="metric-label-with-info">@T("過期鍵", "Expired keys")
                                     <InfoPopover Label="@T("顯示過期鍵說明", "About expired keys")" Icon="i"
                                                  Title="@T("過期鍵", "Expired keys")"
-                                                 Text="@T("因 TTL 到期而被 Redis 移除的 key 數。可用來判斷快取生命週期是否正常運作。", "Keys Redis removed after their TTL expired.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.ExpiredKeys)</dd></div>
+                                                 Text="@T("Redis 因存續時間（TTL）屆滿而移除的鍵數。可用來觀察快取的生命週期。", "Keys Redis removed after their TTL expired.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.ExpiredKeys)</dd></div>
                             <div><dt class="metric-label-with-info">@T("淘汰鍵", "Evicted keys")
                                     <InfoPopover Label="@T("顯示淘汰鍵說明", "About evicted keys")" Icon="i"
                                                  Title="@T("淘汰鍵", "Evicted keys")"
-                                                 Text="@T("因記憶體壓力被 Redis eviction policy 淘汰的 key 數。正常情況應低且穩定；增加代表記憶體或 TTL 壓力。", "Keys Redis evicted under memory pressure. A sustained increase may indicate memory or TTL pressure.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.EvictedKeys)</dd></div>
+                                                 Text="@T("Redis 因記憶體壓力依淘汰政策移除的鍵數。持續增加時，可檢查記憶體上限、工作量與存續時間（TTL）。", "Keys Redis evicted under memory pressure. A sustained increase may indicate memory or TTL pressure.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Redis.EvictedKeys)</dd></div>
                             <div><dt class="metric-label-with-info">@T("容器網路", "Container network")
                                     <InfoPopover Label="@T("顯示容器網路說明", "About container network")" Icon="i"
                                                  Title="@T("容器網路", "Container network")"
-                                                 Text="@T("Redis container 層級累積 RX / TX，用來確認服務間傳輸量是否異常。", "Cumulative Redis container bytes received and sent, useful when investigating traffic between services.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.NetworkRxBytes) RX / @DashboardFormatting.Bytes(_monitoring.Redis.NetworkTxBytes) TX</dd></div>
+                                                 Text="@T("Redis 容器累計的網路接收（RX）與傳送（TX）量，可用來觀察服務之間的流量。", "Cumulative Redis container bytes received and sent, useful when investigating traffic between services.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.NetworkRxBytes) RX / @DashboardFormatting.Bytes(_monitoring.Redis.NetworkTxBytes) TX</dd></div>
                             <div><dt class="metric-label-with-info">@T("容器磁碟 I/O", "Container disk I/O")
                                     <InfoPopover Label="@T("顯示容器磁碟 I/O 說明", "About container disk i/o")" Icon="i"
                                                  Title="@T("容器磁碟 I/O", "Container disk I/O")"
-                                                 Text="@T("Redis container 層級累積讀寫量。若持久化開啟，高寫入可能與 AOF/RDB 或資料重建有關。", "Cumulative Redis container reads and writes. With persistence enabled, heavy writes may come from AOF, RDB, or data rebuilds.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.DiskReadBytes) @T("讀取", "read") / @DashboardFormatting.Bytes(_monitoring.Redis.DiskWriteBytes) @T("寫入", "written")</dd></div>
+                                                 Text="@T("Redis 容器累計的磁碟讀寫量。啟用持久化時，寫入增加可能與 AOF、RDB 或資料重建有關。", "Cumulative Redis container reads and writes. With persistence enabled, heavy writes may come from AOF, RDB, or data rebuilds.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Redis.DiskReadBytes) @T("讀取", "read") / @DashboardFormatting.Bytes(_monitoring.Redis.DiskWriteBytes) @T("寫入", "written")</dd></div>
                             <div class="monitoring-definition-span"><dt class="metric-label-with-info">@T("儲存目標", "Storage target")
                                     <InfoPopover Label="@T("顯示儲存目標說明", "About storage target")" Icon="i"
                                                  Title="@T("儲存目標", "Storage target")"
-                                                 Text="@T("Redis 使用的 Docker volume 或 host path。清理或備份前要確認這個位置。", "The Docker volume or host path Redis uses. Check this location before cleanup or backup.")" /></dt><dd>@_monitoring.Redis.PersistentStorageName</dd></div>
+                                                 Text="@T("Redis 使用的 Docker 儲存卷或主機路徑。清理或備份前請確認此位置。", "The Docker volume or host path Redis uses. Check this location before cleanup or backup.")" /></dt><dd>@_monitoring.Redis.PersistentStorageName</dd></div>
                             <div class="monitoring-definition-span"><dt class="metric-label-with-info">@T("容器", "Container")
                                     <InfoPopover Label="@T("顯示容器說明", "About container")" Icon="i"
                                                  Title="@T("容器", "Container")"
-                                                 Text="@T("目前偵測到的 Redis compose container、執行狀態、健康狀態與 restart 次數。", "The detected Redis Compose container, its running state, health, and restart count.")" /></dt><dd>@ContainerSummary("redis")</dd></div>
+                                                 Text="@T("目前偵測到的 Redis Compose 容器、執行狀態、健康狀態與重啟次數。", "The detected Redis Compose container, its running state, health, and restart count.")" /></dt><dd>@ContainerSummary("redis")</dd></div>
                         </dl>
                     </section>
 
@@ -957,6 +957,16 @@
 
     private static string LookupCountText(long count)
         => $"{DashboardFormatting.Integer(count)} {T("次查詢", "lookups")}";
+
+    private static string RedisMemoryLimitText(DashboardRedisTelemetryResult redis)
+    {
+        if (string.Equals(redis.Status, "Unavailable", StringComparison.OrdinalIgnoreCase))
+            return DashboardText.ValueOrNotAvailable(null);
+
+        return redis.MaxMemoryBytes > 0
+            ? DashboardFormatting.Bytes(redis.MaxMemoryBytes)
+            : T("未設定上限", "No limit configured");
+    }
 
     private static string SavingsDataText(DashboardContextSavingsWindowResult window)
         => window.UnusableSampleCount is not { } rejected ? T("舊快照：缺樣本完整性資訊", "Legacy snapshot without sample quality details")

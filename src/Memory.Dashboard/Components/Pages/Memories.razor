@@ -137,7 +137,7 @@
                 </label>
                 <label class="dashboard-scope-field">
                     <span>@T("來源類型", "Source type")</span>
-                    <input @bind="_sourceType" @bind:event="oninput" placeholder="@T("來源類型 (Source Type)", "Source type")" />
+                    <input @bind="_sourceType" @bind:event="oninput" placeholder="@T("來源類型", "Source type")" />
                 </label>
                 <label class="dashboard-scope-field">
                     <span>@T("標籤", "Tags")</span>
@@ -193,8 +193,8 @@
             @if (page.TotalCount == 0 && _checkpointStaging.Count > 0)
             {
                 <div class="empty-inline">
-                    <div class="empty-inline-title">@T("正式 memory 查不到，但有 checkpoint staging", "Matching conversation checkpoints")</div>
-                    <div class="empty-inline-copy">@T("這些資料仍在 conversation checkpoint / insight pipeline，尚未確認正式入庫。", "These records are still in the checkpoint and insight pipeline, awaiting confirmation in memory storage.")</div>
+                    <div class="empty-inline-title">@T("找到符合的對話暫存紀錄", "Matching conversation checkpoints")</div>
+                    <div class="empty-inline-copy">@T("記憶清單沒有符合條件的資料。以下依關鍵字與指定的專案列出對話暫存紀錄及處理狀態。", "No memory entries matched. Conversation checkpoints are listed by keyword and the specified project, with their processing status.")</div>
                 </div>
                 <div class="stack-list">
                     @foreach (var checkpoint in _checkpointStaging)
@@ -204,19 +204,23 @@
                             <div class="stack-item-copy">@checkpoint.ProjectId / @checkpoint.ConversationId</div>
                             <div class="stack-item-meta">
                                 <span class="status-badge @PipelineStatusClass(checkpoint.PipelineStatus)">@PipelineStatusText(checkpoint.PipelineStatus)</span>
-                                <span>@checkpoint.EventType</span>
+                                <span title="@checkpoint.EventType">@CheckpointEventText(checkpoint.EventType)</span>
                                 @if (checkpoint.PromotedMemoryId.HasValue)
                                 {
-                                    <span>memory: @checkpoint.PromotedMemoryId</span>
+                                    <span class="stack-item-copy">@T("記憶 ID", "Memory ID") @checkpoint.PromotedMemoryId</span>
                                 }
                                 else if (!string.IsNullOrWhiteSpace(checkpoint.Error))
                                 {
-                                    <span>@checkpoint.Error</span>
+                                    <div class="stack-item-copy">@checkpoint.Error</div>
                                 }
                             </div>
                         </article>
                     }
                 </div>
+            }
+            else if (page.TotalCount == 0 && !_loading)
+            {
+                <div class="empty-inline" role="status">@T("沒有符合條件的記憶。", "No memories match this search.")</div>
             }
             <div class="table-scroll-shell table-scroll-shell-tall memories-table-scroll-shell"
                  data-scroll-viewport="true" role="region" tabindex="0" aria-label="@T("記憶條目", "Memory entries")">
@@ -1070,14 +1074,25 @@
     private static string PipelineStatusText(string status)
         => status.ToLowerInvariant() switch
         {
-            "checkpoint-only" => T("已在 checkpoint，尚未正式入庫", "Awaiting storage from checkpoint"),
-            "ingest-pending" => T("等待產生 insight", "Awaiting insight"),
-            "ingest-failed" => T("insight 產生失敗", "Insight generation failed"),
-            "insight-pending" => T("insight 待 promotion", "Insight awaiting promotion"),
-            "promotion-pending" => T("promotion 排程中", "Promotion queued"),
-            "promotion-failed" => T("promotion 失敗", "Promotion failed"),
-            "promoted" => T("已正式入庫", "Stored in memory"),
+            "checkpoint-only" => T("已暫存，尚未寫入記憶", "Checkpoint saved, memory not yet created"),
+            "ingest-pending" => T("等待產生洞察", "Awaiting insight"),
+            "ingest-failed" => T("洞察產生失敗", "Insight generation failed"),
+            "insight-pending" => T("洞察等待寫入記憶", "Insight awaiting promotion"),
+            "promotion-pending" => T("寫入記憶作業已排入", "Promotion queued"),
+            "promotion-failed" => T("寫入記憶失敗", "Promotion failed"),
+            "promoted" => T("已寫入記憶", "Stored in memory"),
             _ => status
+        };
+
+    private static string CheckpointEventText(ConversationEventType eventType)
+        => eventType switch
+        {
+            ConversationEventType.TurnCompleted => T("對話輪次完成", "Turn completed"),
+            ConversationEventType.SessionCheckpoint => T("工作階段檢查點", "Session checkpoint"),
+            ConversationEventType.Idle => T("閒置", "Idle"),
+            ConversationEventType.ProjectSwitched => T("切換專案", "Project switched"),
+            ConversationEventType.TaskSwitched => T("切換任務", "Task switched"),
+            _ => eventType.ToString()
         };
 
     private static string BuildTagSummary(IReadOnlyList<string> tags)
