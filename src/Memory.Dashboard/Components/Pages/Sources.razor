@@ -208,7 +208,7 @@
                                                         }
                                                         else
                                                         {
-                                                            <span>@T("尚未同步", "Not synced yet")</span>
+                                                            <span>@T("沒有成功同步紀錄", "No successful sync")</span>
                                                         }
                                                     </div>
                                                 </div>
@@ -241,7 +241,7 @@
                                     <span class="status-badge @(_selectedSource.Enabled ? "ok" : "neutral")">@(_selectedSource.Enabled ? T("啟用", "Enabled") : T("停用", "Disabled"))</span>
                                     <span class="status-badge neutral">@DashboardText.Label(_selectedSource.SourceKind)</span>
                                     <span class="status-badge neutral">@_selectedSource.ProjectId</span>
-                                    <span class="status-badge @(_selectedSource.HasSecret ? "ok" : "neutral")">@(_selectedSource.HasSecret ? T("已設定 Secret", "Secret configured") : T("未設定 Secret", "Secret missing"))</span>
+                                    <span class="status-badge @(_selectedSource.HasSecret ? "ok" : "neutral")">@(_selectedSource.HasSecret ? T("已設定機密", "Secret configured") : T("未設定機密", "No secret configured"))</span>
                                 </div>
 
                                 <dl class="definition-grid">
@@ -252,7 +252,7 @@
                                     <div><dt>@T("建立時間", "Created")</dt><dd><ClientLocalTime Value="_selectedSource.CreatedAt" /></dd></div>
                                     <div><dt>@T("最近更新", "Last updated")</dt><dd><ClientLocalTime Value="_selectedSource.UpdatedAt" /></dd></div>
                                     <div>
-                                        <dt>@T("最近同步", "Last sync")</dt>
+                                        <dt>@T("最近一次成功同步", "Last successful sync")</dt>
                                         <dd>
                                             @if (_selectedSource.LastSuccessfulSyncAt.HasValue)
                                             {
@@ -260,7 +260,7 @@
                                             }
                                             else
                                             {
-                                                <span>@T("尚未同步", "Not synced yet")</span>
+                                                <span>@T("沒有成功同步紀錄", "No successful sync")</span>
                                             }
                                         </dd>
                                     </div>

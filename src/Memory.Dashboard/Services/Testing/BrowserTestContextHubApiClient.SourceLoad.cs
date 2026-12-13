@@ -10,6 +10,7 @@ internal sealed partial class BrowserTestContextHubApiClient
     private int _sourceRecoveryEnqueues;
     private int _sourceRecoveryReadFailures;
     private int _sourceCatalogFixtureReads;
+    private int _sourceDateProjectionReads;
     private readonly TaskCompletionSource _sourceRecoverySelection = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _sourceSaveSelection = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private SourceConnectionResult? _savedSourceFixture;
@@ -41,12 +42,19 @@ internal sealed partial class BrowserTestContextHubApiClient
            setting.ToString() == "500";
 
     private IReadOnlyList<SourceConnectionResult> ListSourceLoadFixture(SourceListRequest request)
-        => SourceLoadRows.Value
+    {
+        var projectDates = IsFixtureEnabled("sourceDateProjection");
+        var refreshedDates = projectDates && Interlocked.Increment(ref _sourceDateProjectionReads) > 1;
+        return SourceLoadRows.Value
             .Select(row => _savedSourceFixture is { } saved && saved.Id == row.Id ? saved : row)
+            .Select(row => projectDates && row.Id == SourceLoadRows.Value[^1].Id
+                ? row with { HasSecret = true, UpdatedAt = refreshedDates ? row.UpdatedAt.AddHours(2) : row.UpdatedAt }
+                : row)
             .Where(row => ProjectContext.Matches(row.ProjectId, request.ProjectId))
             .Where(row => request.Enabled is null || row.Enabled == request.Enabled)
             .Where(row => request.SourceKind is null || row.SourceKind == request.SourceKind)
             .ToArray();
+    }
 
     private bool IsSourceRecoveryFixture()
         => IsSourceLoadFixture() && QueryHelpers.ParseQuery(new Uri(_navigation.Uri).Query).ContainsKey("sourceRecovery");

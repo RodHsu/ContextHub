@@ -2304,6 +2304,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<SourceSyncRunResult>> GetSourceRunsAsync(Guid id, string? projectId, CancellationToken cancellationToken)
     {
         ReleaseSourceRecoveryOperation(id);
+        if (IsSourceLoadFixture() && IsFixtureEnabled("sourceDateProjection"))
+        {
+            var started = new DateTimeOffset(2026, 12, 2, 0, 5, 0, TimeSpan.Zero);
+            return Task.FromResult<IReadOnlyList<SourceSyncRunResult>>(
+                [new(Guid.NewGuid(), id, projectId ?? ProjectContext.DefaultProjectId, SourceSyncTrigger.Manual,
+                    SourceSyncStatus.Failed, 8, 0, 0, 1, "before", "before", string.Empty, started, started.AddSeconds(12))]);
+        }
+
         return Task.FromResult<IReadOnlyList<SourceSyncRunResult>>(
             [
                 new SourceSyncRunResult(Guid.NewGuid(), id, projectId ?? ProjectContext.DefaultProjectId, SourceSyncTrigger.Manual, SourceSyncStatus.Completed, 8, 4, 1, 0, "before", "after", string.Empty, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddMinutes(-4))
@@ -3668,7 +3676,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => GetSkillAnalyticsAsync(projectId, windowDays, cancellationToken);
 
     public Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SkillTelemetryTrendPointResult>>([]);
+        => Task.FromResult<IReadOnlyList<SkillTelemetryTrendPointResult>>(IsFixtureEnabled("skillDateProjection")
+            ? [new(new DateOnly(2026, 12, 1), 3, 2, 1, 2, 2, 0)]
+            : []);
 
     public Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, DashboardExportAccount account,
         CancellationToken cancellationToken)
