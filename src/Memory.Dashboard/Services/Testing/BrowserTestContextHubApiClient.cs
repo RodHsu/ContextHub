@@ -1818,7 +1818,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => GetProjectInformationAsync(projectId, cancellationToken);
 
     public Task<ProjectInformationResult?> GetProjectInformationAsync(string projectId, CancellationToken cancellationToken)
-        => Task.FromResult(IsProjectDomainLoad() ? ProjectDomainLoad.Select(item => item.Information)
+        => Task.FromResult(IsProjectDomainLoad() ? ReadProjectDomainFixture(includeInactive: true).Select(item => item.Information)
             .FirstOrDefault(item => ProjectContext.Matches(item.ProjectId, projectId)) :
             _projectInformation is not null && string.Equals(_projectInformation.ProjectId, projectId, StringComparison.OrdinalIgnoreCase)
             ? _projectInformation
@@ -1830,7 +1830,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(bool includeInactive, CancellationToken cancellationToken)
     {
-        if (IsProjectDomainLoad()) return Task.FromResult(ProjectDomainLoad);
+        if (IsProjectDomainLoad())
+        {
+            if (!includeInactive && IsFixtureEnabled("projectLifecycleInactiveListFailure") &&
+                Interlocked.Increment(ref _activeProjectListFailureAttempts) == 1)
+                return Task.FromException<IReadOnlyList<ProjectInformationListItem>>(
+                    new HttpRequestException("Synthetic active project directory unavailable.", null, HttpStatusCode.ServiceUnavailable));
+            return Task.FromResult(ReadProjectDomainFixture(includeInactive));
+        }
         IReadOnlyList<ProjectInformationListItem> projects =
         [
             new(new ProjectInformationResult(Guid.Parse("cccccccc-0000-0000-0000-000000000001"), "dashboard-test", "Dashboard test", "Dashboard UI test project information.", DateTimeOffset.UtcNow), 3),
@@ -2397,7 +2404,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<TenantResult>> GetTenantsAsync(bool includeArchived, int limit, CancellationToken cancellationToken)
     {
-        TenantResult[] tenants = IsDomainLoad("security")
+        TenantResult[] tenants = IsFixtureEnabled("securityNamedDates")
+            ? [DemoTenant() with { UpdatedAt = DomainLoadDate.AddMinutes(5) }]
+            : IsDomainLoad("security")
             ? [DemoTenant(), UnavailableSecurityTenant]
             : Profile == DashboardBrowserTestProfile.Empty ? [] : [DemoTenant()];
 
@@ -2532,7 +2541,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<SecurityAuditEventResult>> GetSecurityAuditEventsAsync(Guid? tenantId, int limit, CancellationToken cancellationToken)
     {
         var effectiveTenantId = tenantId ?? DemoTenant().Id;
-        SecurityAuditEventResult[] events = IsDomainLoad("security")
+        SecurityAuditEventResult[] events = IsFixtureEnabled("securityNamedDates")
+            ? [new SecurityAuditEventResult(InventoryLoadId("789e0000", 1), effectiveTenantId, null, null,
+                SecurityAuditEventType.TenantUserCreated, "Updated", "203.0.113.42", "Synthetic audit browser",
+                """{"fixtureMarker":"SYNTHETIC-AUDIT-DETAIL-NOT-IN-TABLE"}""", DomainLoadDate.AddMinutes(-4))]
+            : IsDomainLoad("security")
             ? DomainRows(index => new SecurityAuditEventResult(
                 InventoryLoadId("789e0000", index), effectiveTenantId, DemoUser(effectiveTenantId).Id, null,
                 index switch

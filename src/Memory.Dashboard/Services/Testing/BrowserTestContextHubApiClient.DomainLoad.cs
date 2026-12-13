@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -13,6 +14,7 @@ internal sealed partial class BrowserTestContextHubApiClient
     private static readonly DateTimeOffset DiagnosticConnectivityNow = DateTimeOffset.UtcNow;
     private int _connectivityFilteredReads;
     private int _projectWorkspaceHierarchyReads;
+    private int _activeProjectListFailureAttempts;
     private int _topologyLastHierarchyReads;
     private int _topologyRootHierarchyReads;
 
@@ -88,6 +90,26 @@ internal sealed partial class BrowserTestContextHubApiClient
 
     private static IReadOnlyList<ProjectInformationListItem> ProjectDomainLoad { get; } = DomainRows(index =>
         new ProjectInformationListItem(ProjectLoadItem(index), index)).ToArray();
+
+    private IReadOnlyList<ProjectInformationListItem> ReadProjectDomainFixture(bool includeInactive)
+    {
+        if (!IsDomainLoad("projects") || !QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
+                .TryGetValue("projectLifecycleNamedDate", out var date) ||
+            !DateOnly.TryParseExact(date.ToString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ||
+            day.DayNumber > DateOnly.MaxValue.DayNumber - 7)
+            return ProjectDomainLoad;
+
+        var archivedAt = new DateTimeOffset(day.ToDateTime(new TimeOnly(0, 5, 13)), TimeSpan.Zero);
+        if (!includeInactive)
+            return ProjectDomainLoad.Skip(1).ToArray();
+        var archived = ProjectLoadItem(1) with
+        {
+            UpdatedAt = archivedAt,
+            ArchivedAt = archivedAt,
+            SafeDeleteEligibleAt = archivedAt.AddDays(7)
+        };
+        return [new ProjectInformationListItem(archived, 1), .. ProjectDomainLoad.Skip(1)];
+    }
 
     private static IReadOnlyList<DiscussionThreadResult> DiscussionDomainLoad { get; } = DomainRows(index => new DiscussionThreadResult(
         InventoryLoadId("78920000", index), "dashboard-test", DomainLoadName("DISCUSSION", index),
@@ -196,12 +218,18 @@ internal sealed partial class BrowserTestContextHubApiClient
 
     private IReadOnlyList<GovernanceFindingResult> ReadFindingLoad(GovernanceFindingListRequest request)
         => DomainRows(index => FindingLoadItem(request.ProjectId, index))
+            .Select(FixtureFindingDates)
             .Select(row => _governanceDecisions.GetValueOrDefault(row.Id, row))
             .Select(row => row.Id == _dismissedDomainLoadId ? row with { Status = GovernanceFindingStatus.Dismissed, UpdatedAt = DomainLoadDate } : row)
             .OrderByDescending(row => row.UpdatedAt)
             .Where(row => (request.Type is null || row.Type == request.Type) &&
                 (request.Status is null || row.Status == request.Status))
             .Skip(request.Offset).Take(request.Limit).ToArray();
+
+    private GovernanceFindingResult FixtureFindingDates(GovernanceFindingResult row)
+        => row.Id == InventoryLoadId("78960000", 2) && IsFixtureEnabled("governanceNamedDates")
+            ? row with { CreatedAt = DomainLoadDate.AddMinutes(-2), UpdatedAt = DomainLoadDate.AddMinutes(3) }
+            : row;
 
     private bool IsGovernanceAnalysisFixture() => IsDomainLoad("governance") && IsFixtureEnabled("governanceAnalysisFixture");
     private int _governanceLastPageAttempts;

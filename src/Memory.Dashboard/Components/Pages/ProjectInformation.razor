@@ -39,7 +39,7 @@
                     <small>@T("從清單切換專案", "Choose a project from the list")</small>
                 </label>
                 <label class="inactive-toggle">
-                    <input type="checkbox" @bind="_includeInactive" @bind:after="RefreshProjectsAsync" disabled="@_loading" />
+                    <input type="checkbox" @bind="_includeInactive" @bind:after="RefreshProjectsForInactiveFilterAsync" disabled="@_loading" />
                     @T("顯示已隱藏或封存項目", "Show hidden and archived projects")
                 </label>
                 <dl class="project-facts">
@@ -212,8 +212,9 @@
     private bool _loading;
     private bool _editing;
     private bool _includeInactive;
+    private ProjectWorkspaceRoute? _workspaceRoute;
+    private long _routeEpoch;
     private string[] _childProjectIds = [];
-    private bool _initialized;
     private bool _disposed;
     private bool _canManageGovernance;
     private int _generation;
@@ -234,29 +235,26 @@
     [SupplyParameterFromQuery(Name = "projectId")]
     public string? ProjectIdQuery { get; set; }
 
-    protected override async Task OnInitializedAsync()
-    {
-        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
-        await RefreshProjectsAsync();
-        _projectId = ResolveProjectId(ProjectIdQuery);
-        _initialized = true;
-        await LoadAsync();
-    }
+    [SupplyParameterFromQuery(Name = "includeInactive")]
+    public string? IncludeInactiveQuery { get; set; }
+
+    protected override void OnInitialized()
+        => Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
 
     protected override async Task OnParametersSetAsync()
     {
-        if (!_initialized)
-        {
+        var route = new ProjectWorkspaceRoute(ProjectIdQuery, IncludeInactiveQuery);
+        if (route == _workspaceRoute)
             return;
-        }
 
-        var projectId = ResolveProjectId(ProjectIdQuery);
-        if (string.Equals(_projectId, projectId, StringComparison.OrdinalIgnoreCase))
-        {
+        _workspaceRoute = route;
+        _routeEpoch++;
+        _includeInactive = route.IncludeInactive;
+        ClearProjectListScope();
+        if (!IsCurrentProjectList(await RefreshProjectsAsync()))
             return;
-        }
 
-        _projectId = projectId;
+        _projectId = ResolveProjectId(route.ProjectId);
         await LoadAsync();
     }
 
@@ -265,8 +263,11 @@
         if (_loading) return;
         if (string.IsNullOrWhiteSpace(_projectId))
         {
-            await RefreshProjectsAsync();
-            _projectId = ResolveProjectId(ProjectIdQuery);
+            var route = _workspaceRoute;
+            if (!IsCurrentProjectList(await RefreshProjectsAsync()))
+                return;
+
+            _projectId = ResolveProjectId(route?.ProjectId);
         }
         await LoadAsync();
     }
@@ -335,7 +336,36 @@
             return;
         }
 
-        Navigation.NavigateTo($"/project-information?projectId={Uri.EscapeDataString(projectId)}", forceLoad: true);
+        NavigateToProject(projectId);
+    }
+
+    private void NavigateToProject(string projectId, bool replace = false)
+    {
+        var path = string.IsNullOrWhiteSpace(projectId) ? "/project-information" : $"/project-information?projectId={Uri.EscapeDataString(projectId)}";
+        if (_includeInactive)
+            path += string.IsNullOrWhiteSpace(projectId) ? "?includeInactive=true" : "&includeInactive=true";
+        Navigation.NavigateTo(path, forceLoad: true, replace: replace);
+    }
+
+    private async Task RefreshProjectsForInactiveFilterAsync()
+    {
+        var previousProjectId = _projectId;
+        var stayOnActiveProject = _information is { IsHidden: false, IsArchived: false } current &&
+            ProjectContext.Matches(current.ProjectId, previousProjectId);
+        ClearProjectListScope();
+
+        // Replace the opt-in address before reading the active directory. A failed read or hard reload cannot restore the opt-in.
+        if (!_includeInactive && _workspaceRoute is { IncludeInactive: true })
+        {
+            NavigateToProject(stayOnActiveProject ? previousProjectId : string.Empty, replace: true);
+            return;
+        }
+
+        if (!IsCurrentProjectList(await RefreshProjectsAsync()))
+            return;
+
+        _projectId = ResolveProjectId(previousProjectId);
+        await LoadAsync();
     }
 
     private Task SaveAsync()
@@ -453,12 +483,31 @@
         throw new UnauthorizedAccessException();
     }
 
-    private Task RefreshProjectsAsync()
-        => RunAsync(async request =>
+    private async Task<WorkspaceRequest?> RefreshProjectsAsync()
+    {
+        WorkspaceRequest? accepted = null;
+        await RunAsync(async request =>
         {
             var projects = await ReadProjectsAsync(request);
-            if (await CanPublishAsync(request)) _projects = projects;
+            if (!await CanPublishAsync(request))
+                return;
+
+            _projects = projects;
+            accepted = request;
         });
+        return accepted;
+    }
+
+    private bool IsCurrentProjectList(WorkspaceRequest? request)
+        => request is not null && HasCurrentScope(request) && request.Identity == _identity;
+
+    private void ClearProjectListScope()
+    {
+        _generation++;
+        _projectId = string.Empty;
+        _projects = [];
+        ClearProjectDetails();
+    }
 
     private Task<IReadOnlyList<ProjectInformationListItem>> ReadProjectsAsync(WorkspaceRequest request)
         => request.Identity.Account is { } account
@@ -469,6 +518,7 @@
     {
         if (_disposed) return;
         var generation = ++_generation;
+        var routeEpoch = _routeEpoch;
         var project = _projectId.Trim();
         var includeInactive = _includeInactive;
         var authenticationChange = _latestAuthenticationChange;
@@ -477,7 +527,9 @@
         {
             var user = (await Authentication.GetAuthenticationStateAsync()).User;
             var identity = DashboardProjectAccount.Read(user);
-            if (_disposed || _generation != generation) return;
+            if (_disposed || _generation != generation || _routeEpoch != routeEpoch ||
+                _includeInactive != includeInactive || _latestAuthenticationChange != authenticationChange)
+                return;
             if (_identity is { } previous && previous != identity)
             {
                 InvalidateAccount();
@@ -485,9 +537,8 @@
             }
 
             _identity = identity;
-            if (_latestAuthenticationChange == authenticationChange)
-                _canManageGovernance = DashboardRouteAuthorization.IsAdmin(user);
-            await operation(new(generation, project, includeInactive, identity, _lifetime.Token));
+            _canManageGovernance = DashboardRouteAuthorization.IsAdmin(user);
+            await operation(new(generation, routeEpoch, project, includeInactive, identity, _lifetime.Token));
         }
         catch (UnauthorizedAccessException)
         {
@@ -504,11 +555,15 @@
         }
     }
 
+    private bool HasCurrentScope(WorkspaceRequest request)
+        => !_disposed && request.Generation == _generation && request.RouteEpoch == _routeEpoch &&
+            request.IncludeInactive == _includeInactive;
+
     private async Task<bool> CanPublishAsync(WorkspaceRequest request)
     {
-        if (_disposed || request.Generation != _generation) return false;
+        if (!HasCurrentScope(request)) return false;
         var identity = DashboardProjectAccount.Read((await Authentication.GetAuthenticationStateAsync()).User);
-        if (_disposed || request.Generation != _generation) return false;
+        if (!HasCurrentScope(request)) return false;
         if (identity != request.Identity)
         {
             InvalidateAccount();
@@ -630,7 +685,12 @@
     private string VisibilityDescription
         => _loadedProjectId is null ? "—" : _information?.IsHidden == true ? T("僅於進階選單顯示", "Visible in the advanced selector") : T("一般專案選單顯示", "Visible in the standard selector");
 
+    private readonly record struct ProjectWorkspaceRoute(string? ProjectId, string? IncludeInactiveValue)
+    {
+        public bool IncludeInactive => string.Equals(IncludeInactiveValue, "true", StringComparison.OrdinalIgnoreCase);
+    }
+
     private sealed record WorkspaceRequest(
-        int Generation, string ProjectId, bool IncludeInactive, DashboardProjectAccount Identity, CancellationToken Token);
+        int Generation, long RouteEpoch, string ProjectId, bool IncludeInactive, DashboardProjectAccount Identity, CancellationToken Token);
     private sealed record ProjectReadFailure(string ProjectId, string Message);
 }
