@@ -85,6 +85,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<PersonalMfaStatus?> GetPersonalMfaStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
     {
+        if (IsPersonalRecoveryDateProbe)
+            return Task.FromResult<PersonalMfaStatus?>(account.SessionId is not null ? new(true, true) : null);
         if (IsPersonalTotpFixture)
             return Task.FromResult<PersonalMfaStatus?>(new(_personalTotpFixtureActive && _personalTotpFixtureAccount == account, false));
         var hasFixtureTotp = IsPersonalWebAuthnTotpFixture;
@@ -98,6 +100,21 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private bool IsPersonalTotpFixture => IsFixtureEnabled("totpFixture");
     private bool IsPersonalWebAuthnPasswordFixture => IsFixtureEnabled("webAuthnFixture");
     private bool IsPersonalWebAuthnTotpFixture => IsFixtureEnabled("webAuthnFixture", "totp");
+    private bool IsPersonalTotpDateProbe => IsPersonalTotpFixture && IsFixtureEnabled("personalMfaDateProbe", "totp");
+    private bool IsPersonalRecoveryDateProbe => IsPersonalWebAuthnTotpFixture && IsFixtureEnabled("personalMfaDateProbe", "recovery");
+
+    private DateTimeOffset DateProbeExpiry()
+    {
+        var query = QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query);
+        var now = DateTimeOffset.UtcNow;
+        if (!query.TryGetValue("mfaExpiresAt", out var value) ||
+            !DateTimeOffset.TryParseExact(value.ToString(), "O", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var expiresAt) ||
+            expiresAt <= now || expiresAt > now.AddHours(1))
+            throw new InvalidOperationException("The synthetic options need an expiry within their existing one-hour display window.");
+
+        return expiresAt;
+    }
 
     private bool IsFixtureEnabled(string name, string value = "true") => _environment.IsEnvironment("Testing") &&
         QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query).TryGetValue(name, out var enabled) &&
@@ -116,14 +133,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         {
             FactorId = _personalTotpFixtureFactorId.Value,
             Secret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
-            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            ExpiresAt = IsPersonalTotpDateProbe ? DateProbeExpiry() : DateTimeOffset.UtcNow.AddMinutes(5)
         });
     }
 
     public Task<PersonalTotpCompletion> ConfirmPersonalTotpAsync(Guid factorId, string code, DashboardExportAccount account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsPersonalTotpFixture) throw new NotSupportedException();
+        if (!IsPersonalTotpFixture || IsPersonalTotpDateProbe) throw new NotSupportedException();
         if (_personalTotpFixtureAccount != account || _personalTotpFixtureFactorId != factorId || code != "012345")
             throw new UnauthorizedAccessException();
 
@@ -224,17 +241,30 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!IsPersonalWebAuthnTotpFixture) throw new NotSupportedException();
-        if (_personalWebAuthnFixtureAccount != account || !_personalWebAuthnFixtureActive || _personalWebAuthnFixtureCredentialId is not { } credentialId)
+        var dateProbe = IsPersonalRecoveryDateProbe;
+        if (dateProbe)
+        {
+            if (account.SessionId is null) throw new UnauthorizedAccessException();
+        }
+        else if (_personalWebAuthnFixtureAccount != account || !_personalWebAuthnFixtureActive || _personalWebAuthnFixtureCredentialId is null)
+        {
             throw new UnauthorizedAccessException();
+        }
 
+        // The date-only scenario displays options for a seeded synthetic status; it has no device credential.
+        var credentialId = dateProbe ? WebEncoders.Base64UrlEncode("date-probe-only"u8.ToArray()) : _personalWebAuthnFixtureCredentialId!;
         var ceremonyId = Guid.NewGuid();
         var challenge = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
-        _personalRecoveryRotationFixtureCeremonyId = ceremonyId;
-        _personalRecoveryRotationFixtureChallenge = challenge;
+        if (!dateProbe)
+        {
+            _personalRecoveryRotationFixtureCeremonyId = ceremonyId;
+            _personalRecoveryRotationFixtureChallenge = challenge;
+        }
+
         return Task.FromResult(new PersonalWebAuthnOptions
         {
             CeremonyId = ceremonyId,
-            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+            ExpiresAt = dateProbe ? DateProbeExpiry() : DateTimeOffset.UtcNow.AddMinutes(5),
             Options = JsonSerializer.SerializeToElement(new
             {
                 challenge,
@@ -250,7 +280,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         DashboardExportAccount account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsPersonalWebAuthnTotpFixture) throw new NotSupportedException();
+        if (!IsPersonalWebAuthnTotpFixture || IsPersonalRecoveryDateProbe) throw new NotSupportedException();
         if (_personalWebAuthnFixtureAccount != account || _personalRecoveryRotationFixtureCeremonyId != ceremonyId ||
             credential.GetProperty("type").GetString() != "public-key" ||
             credential.GetProperty("rawId").GetString() != _personalWebAuthnFixtureCredentialId ||
@@ -1809,13 +1839,15 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new EnqueueSummaryRefreshResult(Guid.NewGuid(), MemoryJobStatus.Pending));
 
     public Task<MaintenanceStatusResult> GetMaintenanceStatusAsync(CancellationToken cancellationToken)
-        => Task.FromResult(IsFixtureEnabled("jobsNamedDates")
-            ? BuildInactiveMaintenanceStatus() with
-            {
-                Phase = MaintenancePhase.Scheduled,
-                EstimatedEndsAtUtc = new DateTimeOffset(2026, 12, 1, 0, 10, 45, TimeSpan.Zero)
-            }
-            : BuildInactiveMaintenanceStatus());
+        => Task.FromResult(IsFixtureEnabled("jobsMaintenanceFailedPhase")
+            ? BuildInactiveMaintenanceStatus() with { Phase = MaintenancePhase.Failed }
+            : IsFixtureEnabled("jobsNamedDates")
+                ? BuildInactiveMaintenanceStatus() with
+                {
+                    Phase = MaintenancePhase.Scheduled,
+                    EstimatedEndsAtUtc = new DateTimeOffset(2026, 12, 1, 0, 10, 45, TimeSpan.Zero)
+                }
+                : BuildInactiveMaintenanceStatus());
 
     public Task<MaintenanceStatusResult> ScheduleMaintenanceAsync(MaintenanceWindowRequest request, CancellationToken cancellationToken)
         => Task.FromResult(BuildInactiveMaintenanceStatus() with

@@ -927,6 +927,7 @@
         MaintenancePhase.Draining => T("停止接收新工作中", "Draining"),
         MaintenancePhase.Running => T("執行中", "Running"),
         MaintenancePhase.Completed => T("已完成", "Completed"),
+        MaintenancePhase.Failed => T("失敗", "Failed"),
         MaintenancePhase.Cancelled => T("已取消", "Cancelled"),
         _ => phase.ToString()
     };
