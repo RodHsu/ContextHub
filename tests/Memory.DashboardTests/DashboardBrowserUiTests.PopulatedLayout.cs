@@ -54,7 +54,7 @@ public sealed partial class DashboardBrowserUiTests
         var page = await context.NewPageAsync();
         await LoginAndOpenAsync(page, "/performance?performanceFailureFixture=true");
 
-        var query = page.GetByLabel("查詢文字 (Query)", new() { Exact = true });
+        var query = page.GetByLabel("查詢文字", new() { Exact = true });
         const string value = "Synthetic benchmark with populated input";
         await query.FillAsync(value);
         var measure = page.GetByRole(AriaRole.Button, new() { Name = "開始量測", Exact = true });
@@ -64,7 +64,7 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(measure).ToBeEnabledAsync();
 
         await measure.ClickAsync();
-        await Expect(page.GetByRole(AriaRole.Region, new() { Name = "效能指標 (Performance Metrics)", Exact = true })
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = "效能指標", Exact = true })
             .GetByRole(AriaRole.Row)).ToHaveCountAsync(7);
         await Expect(page.GetByRole(AriaRole.Alert)).ToHaveCountAsync(0);
     }

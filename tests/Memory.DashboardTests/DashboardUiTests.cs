@@ -301,7 +301,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
     }
 
     [Theory]
-    [InlineData("/files", "受管檔案", "檔案清單", "有效權限", "要求解除 quarantine")]
+    [InlineData("/files", "受管檔案", "檔案清單", "有效權限", "要求解除隔離")]
     [InlineData("/secrets", "密鑰與 MFA", "憑證清冊", "Foundation 權限判定與來源", "伺服器會依操作另行核對憑證授權、驗證強度及執行租約")]
     public async Task Wave6B_Domain_Surfaces_Should_Render_Authority_Rights_And_Server_Assurance(
         string route,

@@ -8,7 +8,7 @@
 
 <PageViewport Title="@PageHeading"
               Language="@DashboardLanguage.Current"
-              Subtitle="@T("量測 chunking、embedding 與 hybrid search 表現。", "Measure chunking, embeddings, and hybrid search performance.")"
+              Subtitle="@T("量測文字切分、向量化與混合搜尋的效能。", "Measure chunking, embeddings, and hybrid search performance.")"
               BodyClass="page-viewport-body performance-page-body">
     <Actions>
         <div class="page-actions-status">
@@ -24,11 +24,11 @@
         <section class="panel">
             <div class="form-grid performance-form-grid">
                 <label class="span-2">
-                    <span>@T("查詢文字 (Query)", "Query")</span>
+                    <span>@T("查詢文字", "Query")</span>
                     <input @bind="_query" />
                 </label>
                 <label class="span-2 performance-document-field">
-                    <span>@T("測試文件 (Document)", "Test document")</span>
+                    <span>@T("測試文件", "Test document")</span>
                     <textarea @bind="_document"></textarea>
                 </label>
                 <div class="span-2 performance-inline-controls @InlineControlLayoutClass()">
@@ -89,7 +89,7 @@
                 <div class="performance-guidance-card">
                     <div class="metric-label">@T("建議用途", "Suggested use")</div>
                     <div class="performance-guidance-copy">@ModeGuidance()</div>
-                    <div class="metric-meta">@T("目前會用 active profile、目前資料庫狀態與既有索引條件進行量測。", "Uses the active profile, current database state, and existing indexes.")</div>
+                    <div class="metric-meta">@T("使用目前生效的設定檔、資料庫狀態與既有索引進行量測。", "Uses the active profile, current database state, and existing indexes.")</div>
                 </div>
                 <div class="performance-mode-inline-card">
                     <div class="metric-label">@T("目前模式", "Current mode")</div>
@@ -143,17 +143,17 @@
                         </article>
                     </div>
 
-                    <div class="subpanel-title" id="performance-metrics-title">@T("效能指標 (Performance Metrics)", "Performance metrics")</div>
+                    <div class="subpanel-title" id="performance-metrics-title">@T("效能指標", "Performance metrics")</div>
                     <div class="table-scroll-shell performance-metrics-table-shell" role="region" aria-labelledby="performance-metrics-title" tabindex="0">
                         <table class="data-table">
                             <thead>
                                 <tr>
-                                    <th scope="col">@T("指標 (Metric)", "Metric")</th>
-                                    <th scope="col">@T("平均 (Avg)", "Average")</th>
+                                    <th scope="col">@T("指標", "Metric")</th>
+                                    <th scope="col">@T("平均", "Average")</th>
                                     <th scope="col">P95</th>
-                                    <th scope="col">@T("最小 (Min)", "Minimum")</th>
-                                    <th scope="col">@T("最大 (Max)", "Maximum")</th>
-                                    <th scope="col">@T("吞吐量 (Throughput)", "Throughput")</th>
+                                    <th scope="col">@T("最小", "Minimum")</th>
+                                    <th scope="col">@T("最大", "Maximum")</th>
+                                    <th scope="col">@T("吞吐量", "Throughput")</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -374,7 +374,7 @@
 
     private static string ModeSummary(PerformanceMeasurementMode mode)
         => mode == PerformanceMeasurementMode.Duration
-            ? T("偏向看穩定平均值，適合比較 profile、threads 與資料量調整後的整體趨勢。", "Compare average performance after changing the profile, thread count, or data volume.")
+            ? T("比較設定檔、執行緒數與資料量調整後的平均效能趨勢。", "Compare average performance after changing the profile, thread count, or data volume.")
             : T("偏向快速驗證單次調整差異，適合前期細部調校。", "Quickly check the effect of a single adjustment during tuning.");
 
     private static string ResultModeMeta(PerformanceMeasureResult result)

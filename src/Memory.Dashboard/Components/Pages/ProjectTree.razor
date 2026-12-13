@@ -43,7 +43,7 @@
                 <div class="project-tree-toolbar">
                     <label class="project-tree-search">
                         <span>@T("搜尋", "Search")</span>
-                        <input @ref="_searchInput" @bind="_query" @bind:event="oninput" placeholder="@T("專案 ID 或顯示名稱", "Project ID or display name")" aria-label="@T("搜尋專案", "Search projects")" />
+                        <input @ref="_searchInput" @bind="_query" @bind:event="oninput" placeholder="@T("輸入部分專案識別碼或顯示名稱", "Enter part of a project ID or display name")" aria-label="@T("搜尋專案", "Search projects")" />
                     </label>
                     <label class="project-tree-toggle">
                         <input type="checkbox" @bind="_includeInactive" @bind:after="LoadAsync" disabled="@_loading" />

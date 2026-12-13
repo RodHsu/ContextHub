@@ -9,6 +9,8 @@ public sealed partial class DashboardBrowserUiTests
 {
     [Theory]
     [MemberData(nameof(DomainLoadViewports))]
+    [InlineData(375, 800, false)]
+    [InlineData(375, 800, true)]
     public async Task Performance_validates_both_modes_and_clears_denied_results(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("performance-scope", width, height));
@@ -20,8 +22,8 @@ public sealed partial class DashboardBrowserUiTests
         var start = page.GetByRole(AriaRole.Button, new() { Name = Label("開始量測", "Start measurement"), Exact = true });
         var alert = page.Locator(".performance-results-shell").GetByRole(AriaRole.Alert);
         var results = page.Locator(".performance-results-panel");
-        var query = Field("查詢文字 (Query)", "Query");
-        var document = Field("測試文件 (Document)", "Test document");
+        var query = Field("查詢文字", "Query");
+        var document = Field("測試文件", "Test document");
         var queryText = "合成量測 Synthetic measurement " + new string('W', 138);
         var documentText = string.Concat(Enumerable.Repeat("長中文內容 and populated English text for diagnostics. ", 12));
 

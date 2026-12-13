@@ -6,7 +6,7 @@
 <PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
 <PageViewport Title="@PageHeading"
-              Subtitle="@T("維護會跨 session 與專案沿用的明確偏好。", "Manage preferences that persist across sessions and projects.")"
+              Subtitle="@T("管理跨登入工作階段與專案沿用的偏好。", "Manage preferences that persist across sessions and projects.")"
               Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body split-page-body preferences-page-body">
     <Actions>
@@ -50,11 +50,11 @@
             </div>
             <fieldset class="form-grid preferences-fields" disabled="@EditorDisabled">
                 <label>
-                    <span>@T("鍵值 (Key)", "Key")</span>
+                    <span>@T("鍵值", "Key")</span>
                     <input @bind="_key" placeholder="preferred-language" />
                 </label>
                 <label>
-                    <span>@T("類別 (Kind)", "Category")</span>
+                    <span>@T("類別", "Category")</span>
                     <select @bind="_kind">
                         @foreach (var kind in Enum.GetValues<UserPreferenceKind>())
                         {
@@ -63,20 +63,20 @@
                     </select>
                 </label>
                 <label class="span-2">
-                    <span>@T("標題 (Title)", "Title")</span>
+                    <span>@T("標題", "Title")</span>
                     <input @bind="_title" placeholder="@T("偏好繁體中文", "Prefer Traditional Chinese")" />
                 </label>
                 <label class="span-2">
-                    <span>@T("內容 (Content)", "Content")</span>
+                    <span>@T("內容", "Content")</span>
                     <textarea @bind="_content"></textarea>
                 </label>
                 <label class="span-2">
-                    <span>@T("原因說明 (Rationale)", "Rationale")</span>
+                    <span>@T("原因說明", "Rationale")</span>
                     <textarea @bind="_rationale"></textarea>
                 </label>
                 <label class="span-2">
-                    <span>@T("標籤 (Tags)", "Tags")</span>
-                    <input @bind="_tags" placeholder="language, style" />
+                    <span>@T("標籤", "Tags")</span>
+                    <input @bind="_tags" placeholder="@T("語言, 風格", "language, style")" />
                 </label>
             </fieldset>
         </div>

@@ -19,6 +19,8 @@ public sealed class DashboardMonitoringRefreshBrowserTests
 
     [Theory]
     [MemberData(nameof(SnapshotRecoveryViewports))]
+    [InlineData(375, 800, false, true)]
+    [InlineData(375, 800, true, true)]
     public async Task Monitoring_routes_clear_a_denied_snapshot_and_allow_keyboard_recovery(int width, int height, bool english, bool resourcesOnly)
     {
         var route = resourcesOnly ? "/service-resources" : "/monitoring";
@@ -193,8 +195,12 @@ public sealed class DashboardMonitoringRefreshBrowserTests
 
             async Task CheckComposeStatesAsync(ILocator region, ILocator rows)
             {
-                await Expect(region.GetByRole(AriaRole.Columnheader, new() { Name = english ? "Container state" : "容器狀態", Exact = true })).ToBeVisibleAsync();
-                await Expect(region.GetByRole(AriaRole.Columnheader, new() { Name = english ? "Health" : "健康狀態", Exact = true })).ToBeVisibleAsync();
+                var headers = region.GetByRole(AriaRole.Columnheader);
+                string[] expectedHeaders = english
+                    ? ["Service", "Container", "Container state", "Health", "CPU", "Memory", "Network", "Disk I/O", "Restarts"]
+                    : ["服務", "容器", "容器狀態", "健康狀態", "CPU", "記憶體", "網路", "磁碟 I/O", "重啟次數"];
+                await Expect(headers).ToHaveTextAsync(expectedHeaders);
+                await Expect(rows).ToHaveCountAsync(500);
                 for (var index = 0; index < recoveryStates.Length; index++)
                 {
                     var states = recoveryStates[index];

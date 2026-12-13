@@ -37,6 +37,10 @@
         </div>
     </Actions>
     <ChildContent>
+        @{
+            var visibleNodes = VisibleNodes;
+            var hasVisibleNodes = visibleNodes.Count > 0;
+        }
         @if (_graphLoadError is { } graphLoadError)
         {
             <div class="inline-error graph-load-error" role="alert">@graphLoadError</div>
@@ -158,15 +162,15 @@
                         </div>
                     </div>
                     <div class="graph-toolbar">
-                        <span class="graph-toolbar-chip">@DashboardFormatting.Integer(VisibleNodes.Count) @T("節點", "nodes")</span>
+                        <span class="graph-toolbar-chip">@DashboardFormatting.Integer(visibleNodes.Count) @T("節點", "nodes")</span>
                         <span class="graph-toolbar-chip">@DashboardFormatting.Integer(VisibleEdges.Count) @T("邊", "edges")</span>
                         <span class="graph-toolbar-chip">@DashboardFormatting.Integer(SelectedNeighborRelations.Count) @T("相鄰", "neighbors")</span>
                         <span class="graph-toolbar-chip graph-toolbar-chip-live" data-graph-zoom-chip data-zoom-label="@T("縮放", "Zoom")">@T("縮放 1.00x", "Zoom 1.00x")</span>
-                        <button type="button" class="ghost-button" aria-label="@T("縮小圖譜", "Zoom out")" @onclick="ZoomOutAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">-</button>
-                        <button type="button" class="ghost-button" aria-label="@T("放大圖譜", "Zoom in")" @onclick="ZoomInAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">+</button>
-                        <button type="button" class="ghost-button" @onclick="FitGraphAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">@T("符合畫布", "Fit")</button>
-                        <button type="button" class="ghost-button" @onclick="ResetGraphAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">@T("重設", "Reset")</button>
-                        <button type="button" class="ghost-button" @onclick="ToggleCanvasExpandedAsync" disabled="@(_graph?.Nodes.Count == 0)">
+                        <button type="button" class="ghost-button" aria-label="@T("縮小圖譜", "Zoom out")" @onclick="ZoomOutAsync" disabled="@(_loading || !hasVisibleNodes)">-</button>
+                        <button type="button" class="ghost-button" aria-label="@T("放大圖譜", "Zoom in")" @onclick="ZoomInAsync" disabled="@(_loading || !hasVisibleNodes)">+</button>
+                        <button type="button" class="ghost-button" @onclick="FitGraphAsync" disabled="@(_loading || !hasVisibleNodes)">@T("符合畫布", "Fit")</button>
+                        <button type="button" class="ghost-button" @onclick="ResetGraphAsync" disabled="@(_loading || !hasVisibleNodes)">@T("重設", "Reset")</button>
+                        <button type="button" class="ghost-button" @onclick="ToggleCanvasExpandedAsync" disabled="@(!hasVisibleNodes && !_isCanvasExpanded)">
                             @(_isCanvasExpanded ? T("收合圖表", "Collapse graph") : T("全螢幕", "Full screen"))
                         </button>
                     </div>
@@ -220,7 +224,7 @@
                         <span>@T("節點標籤", "Node labels")</span>
                     </label>
                     <div class="graph-view-toolbar-metrics" aria-live="polite" aria-label="@T("目前圖面統計", "Current graph counts")">
-                        <span class="graph-view-stat-chip"><span>@T("節點", "Nodes")</span><strong>@DashboardFormatting.Integer(VisibleNodes.Count)</strong></span>
+                        <span class="graph-view-stat-chip"><span>@T("節點", "Nodes")</span><strong>@DashboardFormatting.Integer(visibleNodes.Count)</strong></span>
                         <span class="graph-view-stat-chip"><span>@T("關聯", "Relationships")</span><strong>@DashboardFormatting.Integer(VisibleEdges.Count)</strong></span>
                         <span class="graph-view-stat-chip"><span>@T("分類", "Category")</span><strong>@DashboardFormatting.Integer(VisibleCategoryCount)</strong></span>
                     </div>
@@ -268,15 +272,22 @@
                             }
                             else if (_graph.Nodes.Count == 0)
                             {
-                                <div class="graph-empty-state graph-empty-state-rich">
+                                <div class="graph-empty-state graph-empty-state-rich" role="status">
                                     <div class="graph-empty-kicker">@T("目前沒有可繪製節點", "No nodes to display")</div>
-                                    <strong>@T("這通常是資料或篩選狀態，不是圖形引擎問題", "No relationships match the current data and filters")</strong>
+                                    <strong>@T("目前查詢沒有傳回節點", "The graph query returned no nodes")</strong>
                                     <p>@GraphEmptyStateMessage</p>
                                     <div class="graph-empty-actions">
                                         <span>@CurrentProjectScopeLabel</span>
                                         <span>@GraphModeLabel</span>
                                         <span>@(string.IsNullOrWhiteSpace(_viewQuery) ? T("未套用搜尋", "No search applied") : T($"搜尋：{_viewQuery}", $"Search: {_viewQuery}"))</span>
                                     </div>
+                                </div>
+                            }
+                            else if (!hasVisibleNodes)
+                            {
+                                <div class="graph-empty-state graph-empty-state-rich" role="status">
+                                    <div class="graph-empty-kicker">@T("目前檢視沒有符合的節點", "No nodes match this view")</div>
+                                    <p>@T("請清除搜尋或調整分類與顯示模式。", "Clear the search or change the category and display mode.")</p>
                                 </div>
                             }
                             else
@@ -331,7 +342,7 @@
                             }
                         </div>
                     </div>
-                    <div class="graph-viewport-controls" role="toolbar" aria-label="@T("圖面視角操作", "Graph navigation controls")">
+                    <div class="graph-viewport-controls" hidden="@(!hasVisibleNodes)" role="toolbar" aria-label="@T("圖面視角操作", "Graph navigation controls")">
                         <div class="graph-pan-pad">
                             <button type="button" class="graph-viewport-button graph-pan-up" title="@T("向上移動", "Pan up")" aria-label="@T("向上移動", "Pan up")" @onclick="PanUpAsync">↑</button>
                             <button type="button" class="graph-viewport-button graph-pan-left" title="@T("向左移動", "Pan left")" aria-label="@T("向左移動", "Pan left")" @onclick="PanLeftAsync">←</button>
@@ -357,7 +368,7 @@
                         <div class="graph-view-details-title">@GraphOverviewTitle</div>
                         <div class="graph-view-details-copy">@T("單擊節點查看內容與相鄰記憶。使用搜尋、分類與顯示模式縮小圖面。若沒有節點，請放寬篩選或確認圖譜索引。", "Select a node to see its content and neighbors. Narrow the graph by search, category, or display mode. If there are no nodes, broaden the filters or check the graph index.")</div>
                         <div class="graph-view-metrics">
-                            <div class="graph-view-metric"><span>@T("節點", "Nodes")</span><strong>@DashboardFormatting.Integer(VisibleNodes.Count)</strong></div>
+                            <div class="graph-view-metric"><span>@T("節點", "Nodes")</span><strong>@DashboardFormatting.Integer(visibleNodes.Count)</strong></div>
                             <div class="graph-view-metric"><span>@T("關聯", "Relationships")</span><strong>@DashboardFormatting.Integer(VisibleEdges.Count)</strong></div>
                             <div class="graph-view-metric"><span>@T("分類", "Category")</span><strong>@DashboardFormatting.Integer(VisibleCategoryCount)</strong></div>
                         </div>
@@ -380,33 +391,33 @@
                             }
                         </div>
                     </section>
-                    @if (SelectedGraphNode is null)
+                    @if (SelectedGraphNode is not { } selectedNode || !visibleNodes.Contains(selectedNode))
                     {
-                        <div class="empty-inline">@T("點選節點後顯示內容、revisions、links 與來源上下文。", "Select a node to see its content, revisions, links, and source context.")</div>
+                        <div class="empty-inline">@T("點選節點可查看內容、修訂紀錄、連結與來源脈絡。", "Select a node to see its content, revisions, links, and source context.")</div>
                     }
                     else
                     {
                         <div class="graph-detail-stack">
                             <div class="graph-detail-actions">
                                 <button type="button" class="ghost-button" @onclick="ToggleFocusNodeAsync">
-                                    @(_focusNodeId == SelectedGraphNode.Id ? T("取消聚焦", "Clear focus") : T("聚焦此節點", "Focus this node"))
+                                    @(_focusNodeId == selectedNode.Id ? T("取消聚焦", "Clear focus") : T("聚焦此節點", "Focus this node"))
                                 </button>
-                                <button type="button" class="ghost-button" @onclick="ExpandFocusedNeighborsAsync" disabled="@(_focusNodeId != SelectedGraphNode.Id)">@T("展開二階鄰居", "Expand second-degree neighbors")</button>
+                                <button type="button" class="ghost-button" @onclick="ExpandFocusedNeighborsAsync" disabled="@(_focusNodeId != selectedNode.Id)">@T("展開二階鄰居", "Expand second-degree neighbors")</button>
                             </div>
 
                             <dl class="definition-grid">
-                                <div><dt>@T("標題", "Title")</dt><dd>@SelectedGraphNode.Title</dd></div>
-                                <div><dt>@T("專案", "Project")</dt><dd>@SelectedGraphNode.ProjectId</dd></div>
-                                <div><dt>@T("類型", "Type")</dt><dd>@DashboardText.Label(SelectedGraphNode.MemoryType)</dd></div>
-                                <div><dt>@T("範圍", "Scope")</dt><dd>@DashboardText.Label(SelectedGraphNode.Scope)</dd></div>
-                                <div><dt>@T("狀態", "Status")</dt><dd>@DashboardText.Label(SelectedGraphNode.Status)</dd></div>
-                                <div><dt>@T("來源", "Source")</dt><dd>@SelectedGraphNode.SourceType / @SelectedGraphNode.SourceRef</dd></div>
-                                <div><dt>@T("重要性", "Importance")</dt><dd>@SelectedGraphNode.Importance</dd></div>
-                                <div><dt>@T("可信度", "Confidence")</dt><dd>@SelectedGraphNode.Confidence</dd></div>
-                                <div><dt>@T("更新時間", "Updated")</dt><dd><ClientLocalTime Value="SelectedGraphNode.UpdatedAt" /></dd></div>
+                                <div><dt>@T("標題", "Title")</dt><dd>@selectedNode.Title</dd></div>
+                                <div><dt>@T("專案", "Project")</dt><dd>@selectedNode.ProjectId</dd></div>
+                                <div><dt>@T("類型", "Type")</dt><dd>@DashboardText.Label(selectedNode.MemoryType)</dd></div>
+                                <div><dt>@T("範圍", "Scope")</dt><dd>@DashboardText.Label(selectedNode.Scope)</dd></div>
+                                <div><dt>@T("狀態", "Status")</dt><dd>@DashboardText.Label(selectedNode.Status)</dd></div>
+                                <div><dt>@T("來源", "Source")</dt><dd>@selectedNode.SourceType / @selectedNode.SourceRef</dd></div>
+                                <div><dt>@T("重要性", "Importance")</dt><dd>@selectedNode.Importance</dd></div>
+                                <div><dt>@T("可信度", "Confidence")</dt><dd>@selectedNode.Confidence</dd></div>
+                                <div><dt>@T("更新時間", "Updated")</dt><dd><ClientLocalTime Value="selectedNode.UpdatedAt" /></dd></div>
                             </dl>
 
-                            <div class="code-block graph-detail-summary">@SelectedGraphNode.Summary</div>
+                            <div class="code-block graph-detail-summary">@selectedNode.Summary</div>
 
                             <section class="memory-detail-section graph-neighbor-section">
                                 <div class="subpanel-title">@T("相鄰關聯", "Relationship neighborhood")</div>
@@ -570,9 +581,14 @@
            ?? _graph?.Nodes.FirstOrDefault();
 
     private IReadOnlyList<MemoryGraphNodeResult> VisibleNodes
-        => _graph is null
-            ? []
-            : _graph.Nodes.Where(node => ResolveVisibleNodeIds().Contains(node.Id)).ToArray();
+    {
+        get
+        {
+            if (_graph is null) return [];
+            var visibleIds = ResolveVisibleNodeIds();
+            return _graph.Nodes.Where(node => visibleIds.Contains(node.Id)).ToArray();
+        }
+    }
 
     private IReadOnlyList<MemoryGraphEdgeResult> VisibleEdges
         => _graph is null
@@ -657,7 +673,7 @@
             await JSRuntime.InvokeVoidAsync("contextHubGraph.register", _viewportRef, _panContentRef);
             _viewportRegistered = true;
 
-            if (_graph?.Nodes.Count > 0)
+            if (VisibleNodes.Count > 0)
             {
                 if (_fitGraphPending)
                 {
@@ -672,6 +688,7 @@
             }
             else
             {
+                _fitGraphPending = true;
                 await JSRuntime.InvokeVoidAsync("contextHubGraph.reset", _viewportRef);
             }
         }

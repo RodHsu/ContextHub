@@ -163,7 +163,7 @@ public sealed partial class DashboardBrowserUiTests
         var resources = main.GetByRole(AriaRole.Region, new() { Name = "Compose 服務資源", Exact = true });
         await resources.FocusAsync();
         await Expect(resources).ToBeFocusedAsync();
-        await Expect(resources.GetByRole(AriaRole.Columnheader, new() { Name = "重啟次數 (Restart)", Exact = true })).ToBeVisibleAsync();
+        await Expect(resources.GetByRole(AriaRole.Columnheader, new() { Name = "重啟次數", Exact = true })).ToBeVisibleAsync();
         await Expect(main.Locator(".monitoring-context-savings-panel")).ToHaveCountAsync(0);
 
         await main.GetByRole(AriaRole.Link, new() { Name = "即時監控", Exact = true }).ClickAsync();

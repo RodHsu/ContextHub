@@ -80,15 +80,15 @@
 
                         <dl class="definition-grid">
                             <div>
-                                <dt>@T("命名空間 (Namespace)", "Namespace")</dt>
+                                <dt>@T("命名空間", "Namespace")</dt>
                                 <dd>@_monitoring.Namespace</dd>
                             </div>
                             <div>
-                                <dt>@T("建置版本 (Build Version)", "Build version")</dt>
+                                <dt>@T("建置版本", "Build version")</dt>
                                 <dd>@_monitoring.BuildVersion</dd>
                             </div>
                             <div>
-                                <dt>@T("建置時間 (Build Time)", "Build time")</dt>
+                                <dt>@T("建置時間", "Build time")</dt>
                                 <dd><ClientLocalTime Value="_monitoring.BuildTimestampUtc" /></dd>
                             </div>
                             <div>
@@ -151,7 +151,7 @@
                         <article class="resource-chart-card">
                             <div class="resource-chart-header">
                                 <div>
-                                    <div class="resource-chart-title">@T("CPU 使用率 (CPU Usage)", "CPU usage")</div>
+                                    <div class="resource-chart-title">@T("CPU 使用率", "CPU usage")</div>
                                     <div class="resource-chart-value">@DashboardFormatting.Percent(CurrentCpuPercent())</div>
                                     <div class="resource-chart-summary">@T("近期平均", "Recent average") @DashboardFormatting.Percent(AverageCpuPercent()) / @T("範圍", "Range") @PercentRange(_monitoring.ResourceSamples?.Select(x => x.CpuPercent) ?? [])</div>
                                 </div>
@@ -163,13 +163,13 @@
                                 }
                                 <polyline class="resource-line cpu" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.CpuPercent) ?? [], PercentChartMax)"></polyline>
                             </svg>
-                            <div class="resource-chart-meta">@T("Compose service 群組原始 CPU 聚合值 / 0-100% 固定軸", "Aggregate Compose CPU usage on a fixed 0–100% scale")</div>
+                            <div class="resource-chart-meta">@T("Compose 服務群組的 CPU 用量總和，座標軸固定為 0–100%", "Aggregate Compose CPU usage on a fixed 0–100% scale")</div>
                         </article>
 
                         <article class="resource-chart-card">
                             <div class="resource-chart-header">
                                 <div>
-                                    <div class="resource-chart-title">@T("記憶體使用量 (Memory Usage)", "Memory usage")</div>
+                                    <div class="resource-chart-title">@T("記憶體使用量", "Memory usage")</div>
                                     <div class="resource-chart-value">@DashboardFormatting.Bytes(CurrentMemoryUsageBytes())</div>
                                     <div class="resource-chart-summary">@T("近期平均", "Recent average") @DashboardFormatting.Bytes(AverageMemoryUsageBytes()) / @T("範圍", "Range") @PercentRange(_monitoring.ResourceSamples?.Select(x => x.MemoryPercent) ?? [])</div>
                                 </div>
@@ -187,7 +187,7 @@
                         <article class="resource-chart-card">
                             <div class="resource-chart-header">
                                 <div>
-                                    <div class="resource-chart-title">@T("網路吞吐量 (Network Throughput)", "Network throughput")</div>
+                                    <div class="resource-chart-title">@T("網路吞吐量", "Network throughput")</div>
                                     <div class="resource-chart-stats">
                                         <div class="resource-inline-stat">
                                             <span>@T("接收 (RX)", "Receive (RX)")</span>
@@ -223,17 +223,17 @@
                         <article class="resource-chart-card">
                             <div class="resource-chart-header">
                                 <div>
-                                    <div class="resource-chart-title">@T("磁碟吞吐量 (Disk Throughput)", "Disk throughput")</div>
+                                    <div class="resource-chart-title">@T("磁碟吞吐量", "Disk throughput")</div>
                                     <div class="resource-chart-stats">
                                         <div class="resource-inline-stat">
-                                            <span>@T("讀取 (Read)", "Read")</span>
+                                            <span>@T("讀取", "Read")</span>
                                             <div class="resource-inline-stat-value">
                                                 <strong>@FormatRate(CurrentDiskReadBytesPerSecond())</strong>
                                                 <small>@T("平均", "Average") @FormatRate(AverageDiskReadBytesPerSecond())</small>
                                             </div>
                                         </div>
                                         <div class="resource-inline-stat">
-                                            <span>@T("寫入 (Write)", "Write")</span>
+                                            <span>@T("寫入", "Write")</span>
                                             <div class="resource-inline-stat-value">
                                                 <strong>@FormatRate(CurrentDiskWriteBytesPerSecond())</strong>
                                                 <small>@T("平均", "Average") @FormatRate(AverageDiskWriteBytesPerSecond())</small>
@@ -251,8 +251,8 @@
                                 <polyline class="resource-line write" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => x.DiskWriteBytesPerSecond) ?? [], MaxDiskRate())"></polyline>
                             </svg>
                             <div class="resource-chart-legend">
-                                <span class="resource-legend-item"><i class="legend-swatch read"></i>@T("讀取 (Read)", "Read")</span>
-                                <span class="resource-legend-item"><i class="legend-swatch write"></i>@T("寫入 (Write)", "Write")</span>
+                                <span class="resource-legend-item"><i class="legend-swatch read"></i>@T("讀取", "Read")</span>
+                                <span class="resource-legend-item"><i class="legend-swatch write"></i>@T("寫入", "Write")</span>
                             </div>
                         </article>
 
@@ -266,17 +266,17 @@
                         <article class="resource-chart-card">
                             <div class="resource-chart-header">
                                 <div>
-                                    <div class="resource-chart-title">@T("近期呼叫趨勢 (Recent Request Traffic)", "Recent request traffic")</div>
+                                    <div class="resource-chart-title">@T("近期呼叫趨勢", "Recent request traffic")</div>
                                     <div class="resource-chart-stats">
                                         <div class="resource-inline-stat">
-                                            <span>@T("進站 (Inbound)", "Inbound")</span>
+                                            <span>@T("進站", "Inbound")</span>
                                             <div class="resource-inline-stat-value">
                                                 <strong>@FormatCountRate(CurrentInboundRequestsPerSecond())</strong>
                                                 <small>@T("平均", "Average") @FormatCountRate(AverageInboundRequestsPerSecond())</small>
                                             </div>
                                         </div>
                                         <div class="resource-inline-stat">
-                                            <span>@T("傳出 (Outbound)", "Outbound")</span>
+                                            <span>@T("傳出", "Outbound")</span>
                                             <div class="resource-inline-stat-value">
                                                 <strong>@FormatCountRate(CurrentOutboundRequestsPerSecond())</strong>
                                                 <small>@T("平均", "Average") @FormatCountRate(AverageOutboundRequestsPerSecond())</small>
@@ -294,8 +294,8 @@
                                 <polyline class="resource-line outbound" points="@BuildLinePoints(_monitoring.ResourceSamples?.Select(x => (double)x.OutboundRequests) ?? [], MaxRequestTrafficRate())"></polyline>
                             </svg>
                             <div class="resource-chart-legend">
-                                <span class="resource-legend-item"><i class="legend-swatch inbound"></i>@T("進站 (Inbound)", "Inbound")</span>
-                                <span class="resource-legend-item"><i class="legend-swatch outbound"></i>@T("傳出 (Outbound)", "Outbound")</span>
+                                <span class="resource-legend-item"><i class="legend-swatch inbound"></i>@T("進站", "Inbound")</span>
+                                <span class="resource-legend-item"><i class="legend-swatch outbound"></i>@T("傳出", "Outbound")</span>
                             </div>
                         </article>
 
@@ -304,7 +304,7 @@
                             <article class="resource-chart-card discussion-activity-chart-card">
                                 <div class="resource-chart-header">
                                     <div>
-                                        <div class="resource-chart-title">@T("近期對話串溝通 (Recent Discussion Messages)", "Recent discussion messages")</div>
+                                        <div class="resource-chart-title">@T("近期對話串溝通", "Recent discussion messages")</div>
                                         <div class="resource-chart-stats">
                                             <div class="resource-inline-stat">
                                                 <span>@T("近 24 小時", "Last 24 hours")</span>
@@ -650,27 +650,27 @@
                             <div><dt class="metric-label-with-info">@T("暫存檔數 / 大小", "Temporary files / size")
                                     <InfoPopover Label="@T("顯示暫存檔說明", "About temporary files / size")" Icon="i"
                                                  Title="@T("暫存檔數 / 大小", "Temporary files / size")"
-                                                 Text="@T("查詢排序、hash join 或中間結果超出記憶體時建立的暫存檔數與大小。持續增加通常代表查詢太大、work_mem 不足，或缺少能降低排序 / join 成本的索引。", "Count and size of files written when sorts, hash joins, or intermediate results exceed memory. Check query size, work_mem, and relevant indexes if usage keeps rising.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.TempFiles) / @DashboardFormatting.Bytes(_monitoring.Postgres.TempBytes)</dd></div>
+                                                 Text="@T("查詢排序、雜湊連接或中間結果超出記憶體時建立的暫存檔數與大小。持續增加通常代表查詢太大、work_mem 不足，或缺少能降低排序與連接成本的索引。", "Count and size of files written when sorts, hash joins, or intermediate results exceed memory. Check query size, work_mem, and relevant indexes if usage keeps rising.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.TempFiles) / @DashboardFormatting.Bytes(_monitoring.Postgres.TempBytes)</dd></div>
                             <div><dt class="metric-label-with-info">@T("死結次數", "Deadlocks")
                                     <InfoPopover Label="@T("顯示死結次數說明", "About deadlocks")" Icon="i"
                                                  Title="@T("死結次數", "Deadlocks")"
-                                                 Text="@T("PostgreSQL 偵測到互相等待鎖而中止其中一筆交易 的次數。正常情況應接近 0；若出現增加，通常要檢查交易順序、鎖定範圍與長交易。", "Transactions PostgreSQL aborted when they waited on one another's locks. Check transaction order, lock scope, and long transactions if deadlocks increase.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.Deadlocks)</dd></div>
+                                                 Text="@T("PostgreSQL 偵測到互相等待鎖而中止其中一筆交易的次數。正常情況應接近 0；若出現增加，通常要檢查交易順序、鎖定範圍與長交易。", "Transactions PostgreSQL aborted when they waited on one another's locks. Check transaction order, lock scope, and long transactions if deadlocks increase.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.Deadlocks)</dd></div>
                             <div><dt class="metric-label-with-info">@T("容器網路", "Container network")
                                     <InfoPopover Label="@T("顯示容器網路說明", "About container network")" Icon="i"
                                                  Title="@T("容器網路", "Container network")"
-                                                 Text="@T("PostgreSQL container 層級的累積網路 RX / TX。它反映 DB 與其他服務間的傳輸量；突然升高時可對照查詢量、匯入匯出或背景同步。", "Cumulative PostgreSQL container bytes received and sent. Compare spikes with query volume, transfers, and background sync.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Postgres.NetworkRxBytes) RX / @DashboardFormatting.Bytes(_monitoring.Postgres.NetworkTxBytes) TX</dd></div>
+                                                 Text="@T("PostgreSQL 容器層級的累積網路 RX / TX。它反映資料庫與其他服務間的傳輸量；突然升高時可對照查詢量、匯入匯出或背景同步。", "Cumulative PostgreSQL container bytes received and sent. Compare spikes with query volume, transfers, and background sync.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Postgres.NetworkRxBytes) RX / @DashboardFormatting.Bytes(_monitoring.Postgres.NetworkTxBytes) TX</dd></div>
                             <div><dt class="metric-label-with-info">@T("容器磁碟 I/O", "Container disk I/O")
                                     <InfoPopover Label="@T("顯示容器磁碟 I/O 說明", "About container disk i/o")" Icon="i"
                                                  Title="@T("容器磁碟 I/O", "Container disk I/O")"
-                                                 Text="@T("PostgreSQL container 層級的累積磁碟讀寫量。高寫入通常與資料寫入、WAL、checkpoint 或 vacuum 有關；高讀取可能表示 cache miss 或大量掃描。", "Cumulative PostgreSQL container reads and writes. Heavy writes may come from WAL, checkpoints, or vacuum. Heavy reads may indicate scans or cache misses.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Postgres.DiskReadBytes) @T("讀取", "read") / @DashboardFormatting.Bytes(_monitoring.Postgres.DiskWriteBytes) @T("寫入", "written")</dd></div>
+                                                 Text="@T("PostgreSQL 容器層級的累積磁碟讀寫量。高寫入通常與資料寫入、預寫式日誌、檢查點或資料表清理 有關；高讀取可能表示 快取未命中或大量掃描。", "Cumulative PostgreSQL container reads and writes. Heavy writes may come from WAL, checkpoints, or vacuum. Heavy reads may indicate scans or cache misses.")" /></dt><dd>@DashboardFormatting.Bytes(_monitoring.Postgres.DiskReadBytes) @T("讀取", "read") / @DashboardFormatting.Bytes(_monitoring.Postgres.DiskWriteBytes) @T("寫入", "written")</dd></div>
                             <div class="monitoring-definition-span"><dt class="metric-label-with-info">@T("儲存目標", "Storage target")
                                     <InfoPopover Label="@T("顯示儲存目標說明", "About storage target")" Icon="i"
                                                  Title="@T("儲存目標", "Storage target")"
-                                                 Text="@T("PostgreSQL 使用的 Docker volume 或 host path。用來確認資料落在哪個持久化儲存；備份、搬移或清理前應確認這個位置。", "The Docker volume or host path that holds PostgreSQL data. Check this location before backup, relocation, or cleanup.")" /></dt><dd>@_monitoring.Postgres.PersistentStorageName</dd></div>
+                                                 Text="@T("PostgreSQL 使用的 Docker 磁碟區或主機路徑。用來確認資料落在哪個持久化儲存；備份、搬移或清理前應確認這個位置。", "The Docker volume or host path that holds PostgreSQL data. Check this location before backup, relocation, or cleanup.")" /></dt><dd>@_monitoring.Postgres.PersistentStorageName</dd></div>
                             <div class="monitoring-definition-span"><dt class="metric-label-with-info">@T("容器", "Container")
                                     <InfoPopover Label="@T("顯示容器說明", "About container")" Icon="i"
                                                  Title="@T("容器", "Container")"
-                                                 Text="@T("目前偵測到的 PostgreSQL compose container、執行狀態、健康狀態與 restart 次數。若 health 非 healthy 或 restart 增加，優先看 container logs。", "The detected PostgreSQL Compose container, its running state, health, and restart count. Check container logs if health degrades or restarts increase.")" /></dt><dd>@ContainerSummary("postgres")</dd></div>
+                                                 Text="@T("目前偵測到的 PostgreSQL Compose 容器、執行狀態、健康狀態與重啟次數。若健康狀態異常或重啟次數增加，請先查看容器日誌。", "The detected PostgreSQL Compose container, its running state, health, and restart count. Check container logs if health degrades or restarts increase.")" /></dt><dd>@ContainerSummary("postgres")</dd></div>
                         </dl>
                     </section>
                 </div>
@@ -684,15 +684,15 @@
                         <table class="data-table monitoring-containers-table">
                             <thead>
                                 <tr>
-                                    <th class="monitoring-service-col" scope="col">@T("服務 (Service)", "Service")</th>
-                                    <th class="monitoring-container-col" scope="col">@T("容器 (Container)", "Container")</th>
+                                    <th class="monitoring-service-col" scope="col">@T("服務", "Service")</th>
+                                    <th class="monitoring-container-col" scope="col">@T("容器", "Container")</th>
                                     <th class="monitoring-state-col" scope="col">@T("容器狀態", "Container state")</th>
                                     <th class="monitoring-state-col" scope="col">@T("健康狀態", "Health")</th>
                                     <th class="monitoring-cpu-col" scope="col">CPU</th>
-                                    <th class="monitoring-memory-col" scope="col">@T("記憶體 (Memory)", "Memory")</th>
-                                    <th class="monitoring-network-col" scope="col">@T("網路 (Network)", "Network")</th>
-                                    <th class="monitoring-disk-col" scope="col">@T("磁碟 I/O (Disk I/O)", "Disk I/O")</th>
-                                    <th class="monitoring-restart-col" scope="col">@T("重啟次數 (Restart)", "Restarts")</th>
+                                    <th class="monitoring-memory-col" scope="col">@T("記憶體", "Memory")</th>
+                                    <th class="monitoring-network-col" scope="col">@T("網路", "Network")</th>
+                                    <th class="monitoring-disk-col" scope="col">@T("磁碟 I/O", "Disk I/O")</th>
+                                    <th class="monitoring-restart-col" scope="col">@T("重啟次數", "Restarts")</th>
                                 </tr>
                             </thead>
                             <tbody>

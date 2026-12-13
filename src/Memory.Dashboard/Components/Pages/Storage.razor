@@ -35,7 +35,7 @@
     }
 
     <section class="panel storage-table-panel">
-        <div class="panel-title">@T("資料表 (Tables)", "Tables")</div>
+        <div class="panel-title">@T("資料表", "Tables")</div>
         <div class="table-subtitle">@T("選取資料表以檢視欄位與資料列。", "Select a table to inspect its columns and rows.")</div>
         <div class="storage-table-list">
             <div class="stack-list">
@@ -54,7 +54,7 @@
     </section>
 
     <section class="panel detail-panel storage-detail-panel">
-        <div class="panel-title">@T("資料列 (Rows)", "Rows")</div>
+        <div class="panel-title">@T("資料列", "Rows")</div>
         <div class="storage-detail-body">
             @if (_rows is null)
             {
@@ -190,7 +190,7 @@
                 }
 
                 <section class="storage-inspector-panel" aria-labelledby="storage-row-inspector-title">
-                    <div class="subpanel-title" id="storage-row-inspector-title">@T("資料列檢視器 (Row Inspector)", "Row inspector")</div>
+                    <div class="subpanel-title" id="storage-row-inspector-title">@T("資料列檢視器", "Row inspector")</div>
                     @if (_selectedRow is null)
                     {
                         <div class="empty-inline">@T("點選上方資料列可查看完整欄位內容。", "Select a row to view its full values.")</div>

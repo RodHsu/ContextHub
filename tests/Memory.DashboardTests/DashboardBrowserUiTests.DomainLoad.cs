@@ -559,12 +559,14 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(rows).ToHaveCountAsync(10);
         await Expect(rows.Last).ToContainTextAsync("LOAD-PREFERENCE-500");
         await rows.Last.GetByRole(AriaRole.Button, new() { Name = english ? "Edit preference-load-500" : "編輯 preference-load-500", Exact = true }).PressAsync("Enter");
-        await Expect(page.GetByLabel(english ? "Key" : "鍵值 (Key)", new() { Exact = true })).ToHaveValueAsync("preference-load-500");
+        await Expect(page.GetByLabel(english ? "Key" : "鍵值", new() { Exact = true })).ToHaveValueAsync("preference-load-500");
         await RecordInventoryLoadAsync(page, "preferences", width, english, 10, "edit-last");
     }
 
     [Theory]
     [MemberData(nameof(ConfirmationLanguageViewports))]
+    [InlineData(375, 800, false)]
+    [InlineData(375, 800, true)]
     public async Task Graph_Refresh_Failure_Preserves_The_Localized_Graph_And_Can_Be_Retried(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("graph-refresh-failure", width, height));
@@ -639,12 +641,80 @@ public sealed partial class DashboardBrowserUiTests
             await field.PressAsync("Enter");
             await Expect(page.Locator(".graph-empty-kicker")).ToHaveTextAsync(english ? "No nodes to display" : "目前沒有可繪製節點");
             await Expect(nodes).ToHaveCountAsync(0);
+            var emptyState = page.Locator(".graph-empty-state");
+            await Expect(emptyState).ToHaveAttributeAsync("role", "status");
+            if (width == 320 && filter == "tag")
+            {
+                var search = page.Locator(".graph-view-search-field input");
+                await search.FillAsync(new string('W', 960));
+                await Expect(emptyState.Locator(".graph-empty-actions")).ToContainTextAsync(new string('W', 960));
+                await Expect(page.Locator(".graph-scroll-shell")).ToHaveCSSAsync("touch-action", "auto");
+                await emptyState.HoverAsync();
+                await page.Mouse.WheelAsync(0, 200);
+                await page.WaitForFunctionAsync("() => document.querySelector('.graph-empty-state')?.scrollTop > 0",
+                    null, new() { Timeout = 3_000 });
+                (await emptyState.EvaluateAsync<int>("el => el.scrollWidth - el.clientWidth")).Should().BeInRange(0, 1);
+                await search.ClearAsync();
+            }
             await Expect(field).ToHaveValueAsync(noMatch);
             await RecordInventoryLoadAsync(page, "graph", width, english, 0, $"keyboard-{filter}-empty");
             await field.ClearAsync();
             await refresh.ClickAsync();
             await Expect(nodes.First).ToBeVisibleAsync();
         }
+    }
+
+    [Theory]
+    [MemberData(nameof(ConfirmationLanguageViewports))]
+    [InlineData(375, 800, false)]
+    [InlineData(375, 800, true)]
+    public async Task Graph_search_distinguishes_no_matches_from_a_node_without_edges(int width, int height, bool english)
+    {
+        await using var context = await _fixture.CreateContextAsync(new("graph-local-search", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/graph?domainLoad=graph", english, member: true);
+        var search = page.Locator(".graph-view-search-field input");
+        var nodes = page.Locator("[data-graph-node-id]");
+        var empty = page.Locator(".graph-empty-state");
+        var zoom = page.Locator(".graph-toolbar").GetByRole(AriaRole.Button, new() { Name = english ? "Zoom out" : "縮小圖譜", Exact = true });
+        await Expect(nodes.First).ToBeVisibleAsync();
+        await search.FillAsync("LOAD-MEMORY-001");
+        await Expect(nodes).ToHaveCountAsync(1);
+        await Expect(page.Locator(".graph-edge")).ToHaveCountAsync(0);
+        await Expect(empty).ToHaveCountAsync(0);
+        await Expect(zoom).ToBeEnabledAsync();
+        var details = page.Locator(".graph-detail-stack");
+        await nodes.PressAsync("Enter");
+        await Expect(details).ToContainTextAsync("LOAD-MEMORY-001");
+        await search.FillAsync("LOAD-MEMORY-002");
+        await Expect(nodes).ToHaveCountAsync(1);
+        await Expect(nodes).ToHaveAccessibleNameAsync(new Regex("LOAD-MEMORY-002"));
+        await Expect(details).ToHaveCountAsync(0);
+        await nodes.PressAsync("Enter");
+        await Expect(details).ToContainTextAsync("LOAD-MEMORY-002");
+        await search.FillAsync("not-in-this-graph-" + new string('W', 160));
+        await Expect(nodes).ToHaveCountAsync(0);
+        await Expect(empty).ToHaveAttributeAsync("role", "status");
+        await Expect(empty).ToContainTextAsync(english ? "No nodes match this view" : "目前檢視沒有符合的節點");
+        await Expect(details).ToHaveCountAsync(0);
+        await Expect(zoom).ToBeDisabledAsync();
+        await empty.ScrollIntoViewIfNeededAsync();
+        var isReadable = await empty.EvaluateAsync<bool>("""
+            el => {
+                const frame = el.closest('.graph-scroll-shell').getBoundingClientRect();
+                const message = el.querySelector('.graph-empty-kicker').getBoundingClientRect();
+                return message.left >= frame.left && message.right <= frame.right &&
+                    message.top >= frame.top && message.bottom <= frame.bottom &&
+                    el.scrollWidth <= el.clientWidth + 1;
+            }
+            """);
+        isReadable.Should().BeTrue("the empty result must fit the graph viewport after a local filter change");
+        await RecordInventoryLoadAsync(page, "graph", width, english, 0, "local-search-empty");
+        await search.ClearAsync();
+        await Expect(empty).ToHaveCountAsync(0);
+        await Expect(nodes.First).ToBeVisibleAsync();
+        await Expect(zoom).ToBeEnabledAsync();
+        await Expect(details).ToContainTextAsync("LOAD-MEMORY-002");
     }
 
     [Theory]

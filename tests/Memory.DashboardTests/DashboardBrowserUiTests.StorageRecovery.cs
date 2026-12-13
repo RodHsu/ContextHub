@@ -8,13 +8,15 @@ public sealed partial class DashboardBrowserUiTests
 {
     [Theory]
     [MemberData(nameof(DomainLoadViewports))]
+    [InlineData(375, 800, false)]
+    [InlineData(375, 800, true)]
     public async Task Storage_500_preserves_confirmed_query_and_inspector_through_switch_failure(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("storage-recovery", width, height));
         var page = await context.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/storage?inventoryLoad=true&storageRecovery=true", english);
         var rows = page.Locator(".storage-detail-panel tbody tr");
-        var inspector = page.GetByRole(AriaRole.Region, new() { Name = english ? "Row inspector" : "資料列檢視器 (Row Inspector)", Exact = true });
+        var inspector = page.GetByRole(AriaRole.Region, new() { Name = english ? "Row inspector" : "資料列檢視器", Exact = true });
         var input = page.GetByLabel(english ? "Keyword" : "關鍵字", new() { Exact = true });
         var switchTable = Button("memory_item_chunks", "memory_item_chunks");
         var listTable = Button("memory_items", "memory_items");

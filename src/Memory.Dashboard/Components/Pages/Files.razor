@@ -7,7 +7,7 @@
 <PageTitle>ContextHub | @T("受管檔案", "Managed Files")</PageTitle>
 
 <PageViewport Title="@T("受管檔案", "Managed Files")"
-              Subtitle="@T("以 ContextHub logical file 檢視 DLP、quarantine、relations、effective rights 與 lifecycle。", "Review data loss prevention (DLP), quarantine, relationships, effective rights and lifecycle for ContextHub files.")"
+              Subtitle="@T("檢視受管檔案的資料外洩防護、隔離狀態、關聯、有效權限與生命週期。", "Review data loss prevention (DLP), quarantine, relationships, effective rights and lifecycle for ContextHub files.")"
               Breadcrumb="@T("ContextHub / 檔案與知識 / 受管檔案", "ContextHub / Files & Knowledge / Managed Files")"
               Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body domain-page-body">
@@ -452,15 +452,15 @@
 
                 @if (_state.CanReviewFileSecurity && _selected is not null && _loadError is null)
                 {
-                    <HighRiskOperationGuard OperationName="@T("解除 quarantine", "Release from quarantine")"
-                                            Summary="@T("Restricted file release 必須依 server policy 取得 human assurance。", "Server policy requires human verification before releasing a restricted file.")"
-                                            Reason="@T("安全 finding 已完成處置且需要重新掃描", "The security finding has been addressed and a rescan is required")"
-                                            ImpactPreview="@T("只影響所選 FileVersion；仍需完成 rescan 才能恢復 search、embedding 或 transfer。", "Applies to the selected version only. Search, embedding, and transfer require a completed rescan.")"
-                                            OutcomeReadBack="@T("尚未送出 mutation；目前只顯示 server requirement read-back。", "No change has been requested. The requirements shown come from the server.")"
-                                            ActionLabel="@T("要求解除 quarantine", "Request quarantine release")"
+                    <HighRiskOperationGuard OperationName="@T("解除隔離", "Release from quarantine")"
+                                            Summary="@T("只有分類與生命週期皆為隔離中的檔案版本可申請覆核。伺服器會核對外部核准紀錄。", "Only versions with both a quarantined classification and a quarantined lifecycle are eligible. The server verifies external approval.")"
+                                            Reason="@T("安全問題處理後，請申請重新掃描。", "Request a rescan after addressing the security finding.")"
+                                            ImpactPreview="@T("僅影響所選版本。核准後仍會維持隔離，重新掃描通過後才可依權限恢復搜尋、向量化或傳輸。", "The selected version stays quarantined after approval. Search, embedding, and transfer require a successful rescan and appropriate permissions.")"
+                                            OutcomeReadBack="@T("尚未送出變更。此處僅顯示伺服器回傳的驗證要求。", "No change has been requested. The requirements shown come from the server.")"
+                                            ActionLabel="@T("要求解除隔離", "Request quarantine release")"
                                             Decision="_releaseRequirement"
                                             ActionAvailable="false"
-                                            UnavailableReason="@T("請由具 security:manage authority 的核准流程送出 external approval 與 reason。", "Submit external approval and a reason through a workflow authorized for security:manage.")" />
+                                            UnavailableReason="@T("請透過具備 security:manage 權限的流程提交外部核准紀錄與原因。", "Submit external approval and a reason through a workflow authorized for security:manage.")" />
                 }
             }
         }
@@ -522,9 +522,9 @@
 
     private static IReadOnlyList<DomainSurfaceLink> FileLinks =>
     [
-        new(T("受管檔案", "Managed Files"), "/files", T("FileAsset、DLP、quarantine 與 effective rights", "File assets, DLP, quarantine, and effective rights")),
-        new(T("記憶資料", "Memories"), "/memories", T("知識內容與 revisions", "Knowledge content and revisions")),
-        new(T("記憶圖譜", "Memory Graph"), "/graph", T("關係 projection", "Relationship projection")),
+        new(T("受管檔案", "Managed Files"), "/files", T("檔案資產、資料外洩防護、隔離與有效權限", "File assets, DLP, quarantine, and effective rights")),
+        new(T("記憶資料", "Memories"), "/memories", T("知識內容與修訂紀錄", "Knowledge content and revisions")),
+        new(T("記憶圖譜", "Memory Graph"), "/graph", T("關聯檢視", "Relationship projection")),
     ];
 
     private readonly CancellationTokenSource _cts = new();

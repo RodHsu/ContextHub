@@ -29,9 +29,9 @@ public sealed partial class DashboardBrowserUiTests
         const string editedContent = "Edited metadata fixture content";
         const string newContent = "New synthetic preference";
         var newKey = $"preference-metadata-new-{width}";
-        var key = page.GetByLabel("鍵值 (Key)", new() { Exact = true });
-        var content = page.GetByLabel("內容 (Content)", new() { Exact = true });
-        var tags = page.GetByLabel("標籤 (Tags)", new() { Exact = true });
+        var key = page.GetByLabel("鍵值", new() { Exact = true });
+        var content = page.GetByLabel("內容", new() { Exact = true });
+        var tags = page.GetByLabel("標籤", new() { Exact = true });
         await Expect(content).ToHaveValueAsync(originalContent);
         (await tags.InputValueAsync()).Should().Contain("custom-alpha").And.Contain("custom-beta");
 
@@ -48,7 +48,7 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(page.Locator(".preference-editor-meta")).ToHaveTextAsync("建立新的使用者偏好項目。");
         await Expect(key).ToHaveValueAsync(string.Empty);
         await key.FillAsync(newKey);
-        await page.GetByLabel("標題 (Title)", new() { Exact = true }).FillAsync("New metadata fixture");
+        await page.GetByLabel("標題", new() { Exact = true }).FillAsync("New metadata fixture");
         await content.FillAsync(newContent);
         await tags.FillAsync("custom-new");
         await SaveAndAssertScoresAsync(newKey, newContent, 0.95m, 0.95m);
@@ -56,8 +56,11 @@ public sealed partial class DashboardBrowserUiTests
 
         async Task SaveAndAssertScoresAsync(string savedKey, string savedContent, decimal importance, decimal confidence)
         {
+            var save = page.GetByRole(AriaRole.Button, new() { Name = "儲存偏好", Exact = true });
+            await Expect(save).ToBeEnabledAsync();
             var before = _fixture.PreferenceMetadataRequests.Count;
-            await page.GetByRole(AriaRole.Button, new() { Name = "儲存偏好", Exact = true }).ClickAsync();
+            await save.ClickAsync();
+            await Expect(save).ToBeEnabledAsync();
             await Expect(page.Locator(".preference-editor-meta")).ToHaveTextAsync($"目前編輯 · {savedKey}");
             await Expect(page.Locator(".preferences-list-panel").GetByText(savedContent, new() { Exact = true })).ToBeVisibleAsync();
             await Expect(page.Locator(".preferences-receipt")).ToHaveTextAsync("偏好已儲存。");

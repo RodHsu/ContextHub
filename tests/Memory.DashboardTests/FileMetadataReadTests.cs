@@ -1589,13 +1589,15 @@ public sealed class FileMetadataReadTests
         html.Should().Contain("id=\"managed-file-upload\"");
         if (role == TenantUserRole.Member)
         {
-            html.Should().NotContain("要求解除 quarantine").And.NotContain("file-security-findings-title")
+            html.Should().NotContain("要求解除隔離").And.NotContain("file-security-findings-title")
                 .And.NotContain("id=\"quarantine-review\"");
             releaseReads.Should().Be(0);
         }
         else
         {
-            html.Should().MatchRegex(@"<button[^>]*disabled[^>]*>\s*要求解除 quarantine")
+            html.Should().Contain("只有分類與生命週期皆為隔離中的檔案版本可申請覆核")
+                .And.Contain("核准後仍會維持隔離")
+                .And.MatchRegex(@"<button[^>]*disabled[^>]*>\s*要求解除隔離")
                 .And.Contain("file-security-findings-title").And.Contain("id=\"quarantine-review\"");
             releaseReads.Should().Be(1);
         }

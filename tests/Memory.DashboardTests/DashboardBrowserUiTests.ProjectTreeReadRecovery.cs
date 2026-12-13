@@ -38,6 +38,8 @@ public sealed partial class DashboardBrowserUiTests
 
     [Theory]
     [MemberData(nameof(ProjectTreeReadRecoveryCases))]
+    [InlineData(375, 800, false)]
+    [InlineData(375, 800, true)]
     public async Task Project_tree_503_retries_and_restores_the_selected_project_and_collapsed_branch(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("project-tree-recovery", width, height));
@@ -57,6 +59,9 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(rows).ToHaveCountAsync(500);
         await expander.PressAsync("Enter");
         await Expect(expander).ToHaveAttributeAsync("aria-expanded", "false");
+        await Expect(search).ToHaveAttributeAsync("placeholder", Text("輸入部分專案識別碼或顯示名稱", "Enter part of a project ID or display name"));
+        await search.FillAsync("LOAD-500");
+        await Expect(project).ToBeVisibleAsync();
         await search.FillAsync("project-load-500");
         await project.PressAsync("Enter");
         await Expect(inspector.Locator(".project-tree-inspector-header code")).ToHaveTextAsync("project-load-500");

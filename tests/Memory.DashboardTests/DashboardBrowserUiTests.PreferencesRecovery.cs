@@ -13,6 +13,8 @@ public sealed partial class DashboardBrowserUiTests
 
     [Theory]
     [MemberData(nameof(PreferenceRecoveryViewports))]
+    [InlineData(375, 800, false)]
+    [InlineData(375, 800, true)]
     public async Task Preferences_500_catalog_separates_unavailable_empty_and_filtered_lists(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("preferences-catalog", width, height));
@@ -29,7 +31,7 @@ public sealed partial class DashboardBrowserUiTests
         var alert = page.GetByRole(AriaRole.Alert);
         var refresh = page.GetByRole(AriaRole.Button, new() { Name = english ? "Refresh preferences" : "重新整理偏好", Exact = true });
         var save = page.GetByRole(AriaRole.Button, new() { Name = english ? "Save preference" : "儲存偏好", Exact = true });
-        var key = page.GetByLabel(english ? "Key" : "鍵值 (Key)", new() { Exact = true });
+        var key = page.GetByLabel(english ? "Key" : "鍵值", new() { Exact = true });
 
         await Expect(alert).ToContainTextAsync(english ? "Could not load preferences" : "無法載入偏好清單");
         try
@@ -103,6 +105,8 @@ public sealed partial class DashboardBrowserUiTests
 
     [Theory]
     [MemberData(nameof(PreferenceRecoveryViewports))]
+    [InlineData(375, 800, false)]
+    [InlineData(375, 800, true)]
     public async Task Preferences_500_keep_draft_and_confirm_mutations_during_read_failures(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("preference-recovery", width, height));
@@ -144,13 +148,14 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(page.Locator(".toast")).ToHaveCountAsync(0);
         await CaptureAsync("editor-focused");
         await page.Keyboard.PressAsync("Tab");
-        var key = page.GetByLabel(english ? "Key" : "鍵值 (Key)", new() { Exact = true });
+        var key = page.GetByLabel(english ? "Key" : "鍵值", new() { Exact = true });
         await Expect(key).ToBeFocusedAsync();
         await Expect(key).ToHaveValueAsync("preference-load-500");
-        var content = page.GetByLabel(english ? "Content" : "內容 (Content)", new() { Exact = true });
+        var content = page.GetByLabel(english ? "Content" : "內容", new() { Exact = true });
         var save = page.GetByRole(AriaRole.Button, new() { Name = english ? "Save preference" : "儲存偏好", Exact = true });
         const string draft = "Preference recovery 草稿 draft with a long value 長內容 and a preserved identifier EN-2026.";
         await content.FillAsync(draft);
+        await Expect(save).ToBeEnabledAsync();
         await save.PressAsync("Enter");
         try
         {
@@ -165,8 +170,10 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(save).ToBeDisabledAsync();
         await refresh.PressAsync("Enter");
         await Expect(content).ToHaveValueAsync(draft);
+        await Expect(save).ToBeEnabledAsync();
         await save.PressAsync("Enter");
         await Expect(receipt).ToContainTextAsync(english ? "Preference saved" : "偏好已儲存");
+        await Expect(save).ToBeEnabledAsync();
         await Expect(alerts.Filter(new() { HasText = english ? "Could not refresh preferences" : "無法更新偏好清單" })).ToBeVisibleAsync();
         await Expect(row).ToContainTextAsync(draft);
         await CaptureAsync("confirmed-with-list-error");
