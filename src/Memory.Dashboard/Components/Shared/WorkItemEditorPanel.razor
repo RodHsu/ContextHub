@@ -59,7 +59,7 @@
                 <label>@T("說明", "Description")<textarea data-testid="editor-description" value="@DescriptionValue" maxlength="12000" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DescriptionChanged(args)))"></textarea></label>
                 <label>@T("標籤（逗號分隔）", "Tags (comma-separated)")<input data-testid="editor-tags" value="@TagsValue" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => TagsChanged(args)))" /></label>
                 <label>@T("優先級", "Priority")<input type="number" data-testid="editor-priority" min="0" max="100" value="@PriorityValue" aria-invalid="@((!_priorityValid).ToString().ToLowerInvariant())" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => PriorityChanged(args)))" /></label>
-                <label>@T("定義成熟度", "Definition maturity")<select data-testid="editor-definition" value="@DefinitionValue" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DefinitionChanged(args)))">
+                <label>@T("成熟度", "Maturity")<select data-testid="editor-definition" value="@DefinitionValue" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DefinitionChanged(args)))">
                     @foreach (var definition in WorkItemMaturityDisplay.Values) { <option value="@definition">@WorkItemMaturityDisplay.DefinitionLabel(definition)</option> }
                 </select></label>
                 <label>@T("到期時間處理", "Due date change")<select data-testid="editor-due-mode" value="@DueMode" disabled="@FieldsDisabled" @onchange="@((ChangeEventArgs args) => InScope(renderedGeneration, () => DueModeChanged(args)))"><option value="Keep">@T("未修改（保留）", "Keep current value")</option><option value="Set">@T("設定 UTC 日期時間", "Set UTC date and time")</option><option value="Clear">@T("明確清除", "Clear")</option></select></label>
@@ -87,7 +87,7 @@
                         <tr><th>@T("說明", "Description")</th><td>@item.Description</td><td>@current.Description</td><td>@DescriptionValue</td></tr>
                         <tr><th>@T("標籤", "Tags")</th><td>@string.Join(", ", item.Tags)</td><td>@string.Join(", ", current.Tags)</td><td>@TagsValue</td></tr>
                         <tr><th>@T("優先級", "Priority")</th><td>@item.Priority</td><td>@current.Priority</td><td>@PriorityValue</td></tr>
-                        <tr><th>@T("定義成熟度", "Definition maturity")</th><td>@WorkItemMaturityDisplay.DefinitionLabel(item.DefinitionState)</td><td>@WorkItemMaturityDisplay.DefinitionLabel(current.DefinitionState)</td><td>@DraftMaturityLabel(item)</td></tr>
+                        <tr><th>@T("成熟度", "Maturity")</th><td>@WorkItemMaturityDisplay.DefinitionLabel(item.DefinitionState)</td><td>@WorkItemMaturityDisplay.DefinitionLabel(current.DefinitionState)</td><td>@DraftMaturityLabel(item)</td></tr>
                         <tr><th>@T("到期時間 UTC", "Due date and time (UTC)")</th><td>@UtcText(item.DueAt)</td><td>@UtcText(current.DueAt)</td><td>@DraftDueLabel(item)</td></tr>
                     </tbody></table>
                     </div>

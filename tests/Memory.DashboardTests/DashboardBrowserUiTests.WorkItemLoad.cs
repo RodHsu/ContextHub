@@ -23,17 +23,35 @@ public sealed partial class DashboardBrowserUiTests
         await using var context = await _fixture.CreateContextAsync(new("work-item-independent-maturity", width, height));
         var page = await context.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/project-work-items?checklistEditFixture=maturity", english, member);
+        var maturityLabel = english ? "Maturity" : "成熟度";
+        string[] maturityOptions = english
+            ? ["Discussing", "Draft", "Ready for development", "In development", "Frozen", "Superseded"]
+            : ["討論中", "草稿", "可開發", "開發中", "已凍結", "已取代"];
+
+        var compose = page.Locator(".project-work-item-compose");
+        await page.GetByTestId("work-items-compose").PressAsync("Enter");
+        await Expect(compose.GetByText(maturityLabel, new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(compose.GetByLabel(english ? "Choose maturity" : "選擇成熟度", new() { Exact = true }).Locator("option"))
+            .ToHaveTextAsync(maturityOptions);
+        await compose.GetByRole(AriaRole.Button, new() { Name = english ? "Cancel" : "取消", Exact = true }).PressAsync("Enter");
+        await Expect(compose).ToHaveCountAsync(0);
+
         var row = page.GetByTestId("work-item-select-a9486ac7a2774f8cbe3d7c9bceff1bd3");
         await row.PressAsync("Enter");
-        var maturity = page.GetByTestId("editor-definition");
+        var maturity = page.GetByRole(AriaRole.Combobox, new() { Name = maturityLabel, Exact = true })
+            .And(page.GetByTestId("editor-definition"));
+        await Expect(maturity).ToBeEnabledAsync();
         await Expect(maturity).ToHaveValueAsync("ReadyForDevelopment");
+        await Expect(maturity.Locator("option")).ToHaveTextAsync(maturityOptions);
         await CaptureAsync("original");
         await Expect(maturity.Locator("option[value=InDevelopment]")).ToHaveTextAsync(english ? "In development" : "開發中");
         var executionLabel = english ? "In progress" : "進行中";
         await Expect(row.Locator(".status-badge").First).ToHaveTextAsync(executionLabel);
         await Expect(row.Locator(".status-badge").Last).ToHaveTextAsync(english ? "Ready for development" : "可開發");
         await maturity.SelectOptionAsync("InDevelopment");
-        await page.GetByTestId("editor-save").PressAsync("Enter");
+        var save = page.GetByTestId("editor-save");
+        await Expect(save).ToBeEnabledAsync();
+        await save.PressAsync("Enter");
         await Expect(page.GetByTestId("editor-original-revision")).ToHaveTextAsync(english ? "Original revision: 2" : "原讀取版本：2");
         await Expect(row.Locator(".status-badge").First).ToHaveTextAsync(executionLabel);
         await Expect(row.Locator(".status-badge").Last).ToHaveTextAsync(english ? "In development" : "開發中");
@@ -48,8 +66,10 @@ public sealed partial class DashboardBrowserUiTests
             await filterToggle.PressAsync("Enter");
             await Expect(filterToggle).ToHaveAttributeAsync("aria-expanded", "true");
         }
-        var maturityFilter = page.GetByLabel(english ? "Filter by maturity" : "篩選成熟度");
-        var executionFilter = page.GetByLabel(english ? "Filter by work item status" : "篩選待辦狀態");
+        var maturityFilter = page.GetByLabel(english ? "Filter by maturity" : "篩選成熟度", new() { Exact = true });
+        var executionFilter = page.GetByLabel(english ? "Filter by work item status" : "篩選待辦狀態", new() { Exact = true });
+        await Expect(maturityFilter.Locator("option")).ToHaveTextAsync(
+            [english ? "All maturity levels" : "所有成熟度", .. maturityOptions]);
         await maturityFilter.SelectOptionAsync("InDevelopment");
         await executionFilter.SelectOptionAsync("Pending");
         await Expect(row).ToHaveCountAsync(0);
@@ -58,6 +78,14 @@ public sealed partial class DashboardBrowserUiTests
         await row.PressAsync("Enter");
         await Expect(maturity).ToHaveValueAsync("InDevelopment");
         await Expect(page.GetByTestId("editor-original-revision")).ToHaveTextAsync(english ? "Original revision: 2" : "原讀取版本：2");
+        var compare = page.GetByTestId("editor-compare");
+        await Expect(compare).ToBeEnabledAsync();
+        await compare.PressAsync("Enter");
+        var comparison = page.GetByTestId("editor-comparison");
+        var latestMaturity = comparison.Locator("tbody tr").Filter(new() { HasText = maturityLabel }).Locator("td").Nth(1);
+        await Expect(latestMaturity).ToHaveTextAsync(maturityOptions[3]);
+        var latestRevision = comparison.Locator("tbody tr").Filter(new() { Has = page.GetByTestId("comparison-base-revision") }).Locator("td").Nth(1);
+        await Expect(latestRevision).ToHaveTextAsync("2");
         await CaptureAsync("readback");
 
         async Task CaptureAsync(string scene)
