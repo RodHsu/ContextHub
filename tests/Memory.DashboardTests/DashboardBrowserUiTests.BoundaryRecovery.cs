@@ -7,7 +7,7 @@ namespace Memory.DashboardTests;
 public sealed partial class DashboardBrowserUiTests
 {
     public static IEnumerable<object[]> BoundaryRecoveryViewports =>
-        from viewport in DomainLoadViewportCases
+        from viewport in DomainLoadViewportCases.Append((Width: 375, Height: 812, English: false))
         from english in new[] { false, true }
         select new object[] { viewport.Width, viewport.Height, english };
 
@@ -38,6 +38,8 @@ public sealed partial class DashboardBrowserUiTests
         var denied = await member.GotoAsync(new Uri(_fixture.BaseUri, "/monitoring").ToString());
         Assert.Equal(302, (await denied!.Request.RedirectedFrom!.ResponseAsync())?.Status);
         await Expect(member.GetByRole(AriaRole.Heading, new() { Name = "Access denied", Exact = true })).ToBeVisibleAsync();
+        // Wait for the interactive shell's initial navigation focus before moving keyboard focus within the page.
+        await Expect(member.Locator(".dashboard-shell[data-dashboard-interactive='true']")).ToBeVisibleAsync();
         await SwitchAsync(member, "中文（繁體）", "zh-Hant", "/forbidden", 200);
         await Expect(member.GetByRole(AriaRole.Heading, new() { Name = "無權限", Exact = true })).ToBeVisibleAsync();
         (await member.Locator(".forbidden-page-body .panel").EvaluateAsync<bool>(
@@ -94,6 +96,10 @@ public sealed partial class DashboardBrowserUiTests
         var denied = await member.GotoAsync(new Uri(_fixture.BaseUri, "/monitoring").ToString());
         Assert.Equal(302, (await denied!.Request.RedirectedFrom!.ResponseAsync())?.Status);
         await Expect(member.GetByRole(AriaRole.Heading, new() { Name = Label("無權限", "Access denied"), Exact = true })).ToBeVisibleAsync();
+        Assert.Equal(200, (await member.ReloadAsync())?.Status);
+        await Expect(member).ToHaveURLAsync(new Uri(_fixture.BaseUri, "/forbidden").ToString());
+        await Expect(member.Locator("html")).ToHaveAttributeAsync("lang", Label("zh-Hant", "en"));
+        await Expect(member.GetByRole(AriaRole.Heading, new() { Name = Label("無權限", "Access denied"), Exact = true })).ToBeVisibleAsync();
         await CaptureAsync(member, "member-denied");
         await FollowAsync(member.GetByRole(AriaRole.Link, new() { Name = Label("管理我的權杖", "Manage my tokens"), Exact = true }), member, "/account/tokens");
 
@@ -118,6 +124,9 @@ public sealed partial class DashboardBrowserUiTests
 
         var publicError = await publicPage.GotoAsync(new Uri(_fixture.BaseUri, "/__dashboard-error-fixture").ToString());
         Assert.Equal(500, publicError?.Status);
+        Assert.Equal(500, (await publicPage.ReloadAsync())?.Status);
+        await Expect(publicPage.Locator("html")).ToHaveAttributeAsync("lang", Label("zh-Hant", "en"));
+        await Expect(publicPage.Locator("main")).Not.ToContainTextAsync("SYNTHETIC-DASHBOARD-ERROR-DETAIL");
         await Expect(publicPage.GetByRole(AriaRole.Heading, new() { Name = Label("主控台發生錯誤", "Dashboard error"), Exact = true })).ToBeVisibleAsync();
         await CaptureAsync(publicPage, "anonymous-error");
         await FollowAsync(publicPage.GetByRole(AriaRole.Link, new() { Name = Label("前往登入", "Go to sign in"), Exact = true }), publicPage, "/login");
@@ -135,6 +144,8 @@ public sealed partial class DashboardBrowserUiTests
             var response = await page.GotoAsync(new Uri(_fixture.BaseUri, "/__dashboard-error-fixture").ToString());
             await CaptureAsync(page, memberAccount ? "member-error" : "admin-error");
             Assert.Equal(500, response?.Status);
+            Assert.Equal(500, (await page.ReloadAsync())?.Status);
+            await Expect(page.Locator("html")).ToHaveAttributeAsync("lang", Label("zh-Hant", "en"));
             var panel = page.Locator(".boundary-panel");
             await Expect(page.Locator(".dashboard-shell")).ToHaveCountAsync(0);
             await Expect(page.Locator("main").GetByRole(AriaRole.Button)).ToHaveCountAsync(0);

@@ -154,6 +154,7 @@
 .workspace-shell .page-viewport:has(> .agent-executions-page-body) .page-actions { align-items: end; }
 .execution-project-query { flex: 1 1 11rem; max-inline-size: 16rem; min-inline-size: 0; }
 .dashboard-language-switcher { margin: 0; }
+.login-scene .login-card .dashboard-language-switcher button { scroll-margin-block-end: 0.5rem; }
 :is([aria-labelledby="personal-totp-heading"], [aria-labelledby="recovery-rotation-heading"]) code { overflow-wrap: anywhere; }
 .agent-executions-page-body { grid-template-columns: minmax(0, 1fr); }
 .agent-executions-page-body .panel > .panel-title { margin-block: 0 0.65rem; }

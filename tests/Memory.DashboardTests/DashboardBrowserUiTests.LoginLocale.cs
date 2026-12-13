@@ -7,7 +7,8 @@ namespace Memory.DashboardTests;
 public sealed partial class DashboardBrowserUiTests
 {
     public static IEnumerable<object[]> LoginLocaleViewports =>
-        DomainLoadViewportCases.Select(viewport => new object[] { viewport.Width, viewport.Height });
+        DomainLoadViewportCases.Append((Width: 375, Height: 812, English: false))
+            .Select(viewport => new object[] { viewport.Width, viewport.Height });
 
     [Theory]
     [MemberData(nameof(LoginLocaleViewports))]
@@ -17,6 +18,7 @@ public sealed partial class DashboardBrowserUiTests
         await using var context = await _fixture.CreateContextAsync(new("login-locale", width, height));
         var page = await context.NewPageAsync();
         await page.GotoAsync(new Uri(_fixture.BaseUri, "/login?returnUrl=%2Fmemories").ToString());
+        var form = page.Locator(".login-form");
 
         try
         {
@@ -34,7 +36,6 @@ public sealed partial class DashboardBrowserUiTests
         await page.ReloadAsync();
         await VerifyLanguageAsync(english: true);
 
-        var form = page.Locator(".login-form");
         await form.GetByLabel("Username", new() { Exact = true }).FillAsync("synthetic-invalid-user");
         await form.GetByLabel("Password", new() { Exact = true }).FillAsync("synthetic-invalid-password");
         var signIn = form.GetByRole(AriaRole.Button, new() { Name = "Sign in", Exact = true });
@@ -50,6 +51,14 @@ public sealed partial class DashboardBrowserUiTests
         await page.ReloadAsync();
         await VerifyLanguageAsync(english: false);
         await VerifyErrorAsync(english: false);
+
+        // Retry using only the browser fixture account, on the same static form and its original legal return URL.
+        await form.GetByLabel("帳號", new() { Exact = true }).FillAsync("admin");
+        await form.GetByLabel("密碼", new() { Exact = true }).FillAsync("ContextHub!123");
+        await form.GetByRole(AriaRole.Button, new() { Name = "登入", Exact = true }).PressAsync("Enter");
+        await Expect(page).ToHaveURLAsync(new Uri(_fixture.BaseUri, "/memories").ToString());
+        await Expect(page.Locator(".dashboard-shell[data-dashboard-interactive='true']")).ToBeVisibleAsync();
+        await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "zh-Hant");
 
         async Task VerifyLanguageAsync(bool english)
         {
@@ -79,9 +88,27 @@ public sealed partial class DashboardBrowserUiTests
         async Task SwitchLanguageAsync(string label, string language)
         {
             var languageButton = page.GetByRole(AriaRole.Button, new() { Name = label, Exact = true });
-            await languageButton.FocusAsync();
+            // Start at the previous login action and use native Tab/focus scrolling, not a scripted scroll.
+            await form.Locator("button:visible").Last.FocusAsync();
+            await page.Keyboard.PressAsync("Tab");
             await Expect(languageButton).ToBeFocusedAsync();
             await Expect(languageButton).ToBeInViewportAsync(new() { Ratio = 1 });
+            var endGap = await languageButton.EvaluateAsync<double>("button => innerHeight - button.getBoundingClientRect().bottom");
+            Assert.True(endGap >= 4, $"The viewport must leave room for the login language button focus outline (got {endGap}px).");
+            if (width == 375)
+            {
+                var gapReceipt = await languageButton.EvaluateAsync<string>(
+                    """
+                    button => {
+                        const rect = button.getBoundingClientRect();
+                        return JSON.stringify({ top: rect.top, bottom: rect.bottom, viewportBottom: innerHeight,
+                            gap: innerHeight - rect.bottom, scrollY, dpr: devicePixelRatio,
+                            margin: getComputedStyle(button).scrollMarginBlockEnd, focused: document.activeElement === button });
+                    }
+                    """);
+                await File.WriteAllTextAsync(Path.Combine(_fixture.ArtifactDirectory, $"login-375-focus-gap-{language}.json"), gapReceipt);
+                await CaptureAsync($"focus-gap-{language}");
+            }
             (await languageButton.EvaluateAsync<bool>("button => { const box = button.getBoundingClientRect(); return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); }"))
                 .Should().BeTrue("the language button must remain reachable when displaying an error");
             await languageButton.PressAsync("Enter");
