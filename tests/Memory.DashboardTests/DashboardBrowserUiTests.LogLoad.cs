@@ -68,7 +68,7 @@ public sealed partial class DashboardBrowserUiTests
             await input.PressAsync("Enter");
             await Expect(results).ToHaveCountAsync(0);
             var empty = page.Locator(".logs-search-status[role=status] .logs-empty-result");
-            await Expect(empty).ToHaveTextAsync(language == "en" ? "No logs match the current filters." : "沒有符合目前篩選條件的日誌。");
+            await Expect(empty).ToHaveTextAsync(language == "en" ? "No logs match the applied filters." : "沒有符合已套用篩選條件的日誌。");
             await Expect(page.Locator(".logs-table-shell")).ToBeHiddenAsync();
             await Expect(detail.GetByRole(AriaRole.Button, new() { Name = copyLabel, Exact = true })).ToHaveCountAsync(0);
             await AssertLogLoadPageFitsAsync(page, width);

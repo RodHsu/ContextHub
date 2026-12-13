@@ -95,7 +95,7 @@
         <div class="logs-search-status" role="status">
             @if (ShowNoMatches)
             {
-                <div class="empty-inline logs-empty-result">@T("沒有符合目前篩選條件的日誌。", "No logs match the current filters.")</div>
+                <div class="empty-inline logs-empty-result">@T("沒有符合已套用篩選條件的日誌。", "No logs match the applied filters.")</div>
             }
         </div>
         <div class="table-scroll-shell table-scroll-shell-tall logs-table-shell" role="region" aria-labelledby="logs-results-title" tabindex="0" hidden="@ShowNoMatches">
@@ -219,7 +219,8 @@
     private string? _detailError;
     private bool _manualSearchFailed;
     private bool _noSearchMatches;
-    private bool ShowNoMatches => !_loading && _noSearchMatches && _loadError is null && _detailError is null && _requestedEntry is null;
+    // The last confirmed empty result remains visible until a search confirms a new result.
+    private bool ShowNoMatches => _noSearchMatches && _loadError is null && _detailError is null && _requestedEntry is null;
     private readonly HashSet<long> _unavailableLogIds = [];
     private InstanceSettingsSnapshot? _settingsSnapshot;
     private int PollingIntervalSeconds => _settingsSnapshot?.Behavior.LogsPollingSeconds ?? DashboardOptionsAccessor.Value.Polling.LogsSeconds;
