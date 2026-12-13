@@ -44,6 +44,10 @@ internal sealed partial class BrowserTestContextHubApiClient
             return Task.FromException<MemoryDataRetentionRunResult>(new InvalidOperationException("Unexpected retention fixture mode."));
 
         var preview = request.Mode == MemoryDataRetentionRunMode.PreviewDelete;
+        var namedDates = IsFixtureEnabled("retentionNamedDates");
+        if (namedDates && preview)
+            return Task.FromException<MemoryDataRetentionRunResult>(new InvalidOperationException("The named-date fixture allows classification only."));
+
         if (preview && Interlocked.Increment(ref _retentionPreviewAttempts) == 1)
             return Task.FromException<MemoryDataRetentionRunResult>(RetentionFixtureUnavailable());
 
@@ -54,6 +58,16 @@ internal sealed partial class BrowserTestContextHubApiClient
             StartedAtUtc = completed.AddSeconds(-1),
             CompletedAtUtc = completed
         };
+        if (namedDates)
+        {
+            var lastCandidateId = InventoryLoadId("789e0000", InventoryLoadCount);
+            result = result with
+            {
+                ReviewCandidates = result.ReviewCandidates.Select(candidate => candidate.MemoryId == lastCandidateId
+                    ? candidate with { UpdatedAtUtc = DomainLoadDate.AddMinutes(-5).AddSeconds(13) }
+                    : candidate).ToArray()
+            };
+        }
         result = result with { ResultJson = JsonSerializer.Serialize(result with { ResultJson = string.Empty }, RetentionFixtureJson) };
         _retentionReadback = new MaintenanceRunResult(result.RunId, MaintenanceRunType.MemoryDataRetention,
             MaintenanceRunStatus.Completed, result.StartedAtUtc, result.CompletedAtUtc, "browser-test", "{}", result.ResultJson, string.Empty);

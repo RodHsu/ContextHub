@@ -226,7 +226,7 @@
                             </label>
                             <label class="span-2 retention-note-field">
                                 <span>@T("審核備註", "Review note")</span>
-                                <textarea @bind="SelectedDecision.Note" placeholder="@T("補充人工或 agent 判斷，例如保留理由、合併目標、刪除前需確認事項。", "Enter a reason to keep the item, a merge target, or things to verify before deletion.")"></textarea>
+                                <textarea @bind="SelectedDecision.Note" placeholder="@T("補充人工或自動判斷，例如保留理由、合併目標、刪除前需確認事項。", "Enter a reason to keep the item, a merge target, or things to verify before deletion.")"></textarea>
                             </label>
                         </div>
 
@@ -607,7 +607,7 @@
                 WriteIndented = true
             });
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", json);
-            ShowMessage(T("已複製整理計畫，可供人工或 agent 審核。", "Retention plan copied for review."));
+            ShowMessage(T("已複製整理計畫，供人工或自動審核。", "Retention plan copied for review."));
         }
         catch (JSException)
         {

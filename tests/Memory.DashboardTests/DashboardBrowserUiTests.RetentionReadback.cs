@@ -68,7 +68,7 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(note).ToHaveValueAsync(draft);
         await Expect(table.GetByRole(AriaRole.Row)).ToHaveCountAsync(1);
         await pane.GetByRole(AriaRole.Button, new() { Name = english ? "Copy retention plan" : "複製整理計畫", Exact = true }).PressAsync("Enter");
-        await Expect(page.GetByText(english ? "Retention plan copied for review." : "已複製整理計畫，可供人工或 agent 審核。", new() { Exact = true })).ToBeVisibleAsync();
+        await Expect(page.GetByText(english ? "Retention plan copied for review." : "已複製整理計畫，供人工或自動審核。", new() { Exact = true })).ToBeVisibleAsync();
         using var plan = JsonDocument.Parse(await page.EvaluateAsync<string>("navigator.clipboard.readText()"));
         var candidate = Assert.Single(plan.RootElement.EnumerateArray());
         Assert.Equal("789e0000-0000-0000-0000-000000000500", candidate.GetProperty("memoryId").GetString());
