@@ -255,19 +255,17 @@ public sealed class InstanceTransferService(
         {
             var settings = parsed.Bundle.SystemSettings
                 ?? throw new InstanceTransferValidationException(T("匯入套件不包含系統設定。", "The package does not include instance settings."));
-            summaries.Add(BuildSummary(
-                InstanceTransferSection.SystemSettings,
-                1,
-                0,
-                1,
-                T($"會覆蓋目前 Dashboard 帳號 '{settings.DashboardAuth.AdminUsername}'、session timeout 與行為設定。", $"Replaces the Dashboard username with '{settings.DashboardAuth.AdminUsername}' and overwrites session and behavior settings.")));
+            var overwriteSummary = T(
+                $"套用匯入會將管理介面帳號改為 '{settings.DashboardAuth.AdminUsername}'，並覆寫工作階段時限與行為設定。",
+                $"Applying the import changes the Dashboard username to '{settings.DashboardAuth.AdminUsername}' and overwrites session and behavior settings.");
+            summaries.Add(BuildSummary(InstanceTransferSection.SystemSettings, 1, 0, 1, overwriteSummary));
             conflicts.Add(new InstanceTransferConflictResult(
                 InstanceTransferSection.SystemSettings,
                 "instance-settings",
-                T("目前 instance 設定", "Current instance settings"),
-                T("匯入的 instance 設定", "Incoming instance settings"),
+                T("目前執行個體設定", "Current instance settings"),
+                T("匯入的執行個體設定", "Incoming instance settings"),
                 null,
-                T("系統設定屬於覆蓋式匯入，套用後會取代目前的可匯出設定值。", "Import replaces the current values of the exportable settings.")));
+                T("系統設定屬於覆蓋式匯入，套用後會取代目前的可匯出設定值。", "Import replaces the current values of the exportable settings.") + " " + overwriteSummary));
         }
 
         if (selectedSections.Contains(InstanceTransferSection.Memories))
@@ -323,7 +321,7 @@ public sealed class InstanceTransferService(
                     matched.Title,
                     preference.Title,
                     matched.UpdatedAt,
-                    T("使用者偏好以 key 為識別，匯入後會覆蓋同 key 的既有偏好。", "An existing preference has the same key. If applied, the import replaces that preference.")));
+                    T("使用者偏好以鍵值識別；套用匯入後，會覆蓋鍵值相同的既有偏好。", "An existing preference has the same key. If applied, the import replaces that preference.")));
             }
 
             summaries.Add(BuildSummary(

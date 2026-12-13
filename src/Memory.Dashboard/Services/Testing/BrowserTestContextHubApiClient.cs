@@ -164,10 +164,22 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         _personalWebAuthnFixtureAccount = account;
         _personalWebAuthnFixtureCeremonyId = ceremonyId;
         _personalWebAuthnFixtureChallenge = challenge;
+        var now = DateTimeOffset.UtcNow;
+        var expiresAt = now.AddMinutes(5);
+        if (IsFixtureEnabled("personalWebAuthnNamedDates"))
+        {
+            var parameters = QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query);
+            if (!parameters.TryGetValue("registrationExpiresAt", out var value) ||
+                !DateTimeOffset.TryParseExact(value.ToString(), "O", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out expiresAt) ||
+                expiresAt <= now || expiresAt > now.AddHours(1))
+                throw new InvalidOperationException("The synthetic options need an expiry within their existing one-hour display window.");
+        }
+
         return Task.FromResult(new PersonalWebAuthnOptions
         {
             CeremonyId = ceremonyId,
-            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+            ExpiresAt = expiresAt,
             Options = JsonSerializer.SerializeToElement(new
             {
                 challenge,
@@ -1619,6 +1631,15 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
     {
+        if (IsFixtureEnabled("settingsNamedDates"))
+        {
+            var updated = new DateTimeOffset(2026, 11, 30, 23, 53, 42, TimeSpan.Zero);
+            return Task.FromResult<IReadOnlyList<UserPreferenceResult>>(
+                [new(Guid.Parse("a074b94c-efd3-4cbf-beec-5e1cb5db75a1"), "settings-import-fault-001",
+                    default, "SYNTHETIC-EXISTING-PREFERENCE", "Synthetic existing content", "Browser test", [],
+                    0.5m, 0.5m, MemoryStatus.Active, updated.AddDays(-1), updated)]);
+        }
+
         if (IsDomainLoad("preferences") && IsFixtureEnabled("preferenceCatalogRecovery"))
             return ReadPreferenceCatalogAsync(kind, limit);
 
@@ -1742,6 +1763,18 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             var jobsInInventory = BuildJobLoad(pageRecovery
                 ? new DateTimeOffset(2026, 12, 4, 0, 0, 0, TimeSpan.Zero)
                 : null);
+            if (IsFixtureEnabled("jobsNamedDates"))
+            {
+                var created = new DateTimeOffset(2026, 11, 30, 23, 51, 57, TimeSpan.Zero);
+                const int selectedFixtureIndex = 1;
+                var dated = jobsInInventory[selectedFixtureIndex] with
+                {
+                    CreatedAt = created,
+                    StartedAt = created.AddMinutes(6).AddSeconds(15),
+                    CompletedAt = created.AddMinutes(10).AddSeconds(49)
+                };
+                jobsInInventory = [.. jobsInInventory.Take(selectedFixtureIndex), dated, .. jobsInInventory.Skip(selectedFixtureIndex + 1)];
+            }
             if (secondPageRead > 1)
             {
                 const int firstRowOfSecondPage = 25;
@@ -1776,7 +1809,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new EnqueueSummaryRefreshResult(Guid.NewGuid(), MemoryJobStatus.Pending));
 
     public Task<MaintenanceStatusResult> GetMaintenanceStatusAsync(CancellationToken cancellationToken)
-        => Task.FromResult(BuildInactiveMaintenanceStatus());
+        => Task.FromResult(IsFixtureEnabled("jobsNamedDates")
+            ? BuildInactiveMaintenanceStatus() with
+            {
+                Phase = MaintenancePhase.Scheduled,
+                EstimatedEndsAtUtc = new DateTimeOffset(2026, 12, 1, 0, 10, 45, TimeSpan.Zero)
+            }
+            : BuildInactiveMaintenanceStatus());
 
     public Task<MaintenanceStatusResult> ScheduleMaintenanceAsync(MaintenanceWindowRequest request, CancellationToken cancellationToken)
         => Task.FromResult(BuildInactiveMaintenanceStatus() with

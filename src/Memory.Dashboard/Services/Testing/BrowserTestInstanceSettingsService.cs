@@ -121,7 +121,9 @@ internal sealed class BrowserTestInstanceSettingsService(
             "2026.04.13-test",
             DateTimeOffset.Parse("2026-04-13T02:15:00+00:00"),
             dense ? 5 : 2,
-            DateTimeOffset.UtcNow.AddMinutes(-4),
+            IsFixtureEnabled("settingsNamedDates")
+                ? new DateTimeOffset(2026, 12, 1, 0, 5, 21, TimeSpan.Zero)
+                : DateTimeOffset.UtcNow.AddMinutes(-4),
             new InstanceBehaviorSettingsResult(
                 ConversationAutomationEnabled: true,
                 HostEventIngestionEnabled: true,

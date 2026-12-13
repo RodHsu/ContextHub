@@ -254,7 +254,7 @@ public sealed partial class DashboardBrowserUiTests
         Assert.True(fits);
     }
 
-    private static FilePayload CreateSettingsImportPackage(bool includePreferences = false)
+    private static FilePayload CreateSettingsImportPackage(bool includePreferences = false, int preferenceCount = 500)
     {
         var bundle = JsonSerializer.SerializeToUtf8Bytes(new
         {
@@ -285,7 +285,7 @@ public sealed partial class DashboardBrowserUiTests
                     PerformancePollingSeconds: 5),
                 dashboardAuth = new { adminUsername = "browser-fixture-admin", sessionTimeoutMinutes = 60 }
             },
-            userPreferences = includePreferences ? Enumerable.Range(1, 500).Select(index => new
+            userPreferences = includePreferences ? Enumerable.Range(1, preferenceCount).Select(index => new
             {
                 key = $"settings-import-fault-{index:000}",
                 kind = default(UserPreferenceKind),
