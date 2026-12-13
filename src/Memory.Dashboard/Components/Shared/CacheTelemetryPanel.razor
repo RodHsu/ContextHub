@@ -42,7 +42,7 @@
             <article class="cache-summary-card">
                 <span>@T("已觀測程序啟動批次", "Observed process starts")</span>
                 <strong>@DashboardFormatting.Integer(_metrics.Instances.Count)</strong>
-                <small>@T("以 instance 與 boot 分開累計；重啟不覆寫歷史", "Counts are tracked by instance and boot. Previous counts are retained across restarts.")</small>
+                <small>@T("以實例與啟動批次分開累計；重啟不覆寫歷史", "Counts are tracked by instance and boot. Previous counts are retained across restarts.")</small>
             </article>
             <article class="cache-summary-card">
                 <span>@T("實例啟動後累計丟棄", "Dropped samples since startup")</span>
@@ -100,7 +100,7 @@
                 </article>
             }
         </div>
-        <p class="cache-telemetry-note">@T("查詢計算、遙測寫入與伺服器回應各有獨立母體；伺服器耗時含回應處理，但不包含用戶端網路與畫面呈現。HTTP MCP transport 可能包含非檢索呼叫，不將各均值相加。", "Query computation, telemetry writes, and server responses have separate sample sets. Server duration includes response processing and excludes the client network and rendering. MCP over HTTP can include calls unrelated to retrieval, so each average applies to its own sample set.")</p>
+        <p class="cache-telemetry-note">@T("查詢計算、遙測寫入與伺服器回應各有獨立母體；伺服器耗時含回應處理，但不包含用戶端網路與畫面呈現。透過 HTTP 傳輸的 MCP 呼叫可能不屬於檢索，因此不將各項平均值相加。", "Query computation, telemetry writes, and server responses have separate sample sets. Server duration includes response processing and excludes the client network and rendering. MCP over HTTP can include calls unrelated to retrieval, so each average applies to its own sample set.")</p>
         <details class="cache-instance-details">
             <summary>@T("程序、重啟與落盤覆蓋", "Process restarts and persistence coverage")</summary>
             <div class="cache-instance-scroll" tabindex="0" role="region" aria-label="@T("程序快取指標覆蓋表，可水平捲動", "Process cache metrics coverage")">

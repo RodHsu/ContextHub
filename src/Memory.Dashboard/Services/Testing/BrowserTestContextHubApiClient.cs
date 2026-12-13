@@ -277,7 +277,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         if (period == "30D" && QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query).ContainsKey("cachePeriodMismatchFixture"))
             period = "24H";
 
-        var now = DateTimeOffset.UtcNow;
+        var now = IsFixtureEnabled("cacheInstanceNamedDates")
+            ? new DateTimeOffset(2026, 12, 1, 0, 10, 13, TimeSpan.Zero)
+            : DateTimeOffset.UtcNow;
         var days = period switch { "3D" => 3, "7D" => 7, "14D" => 14, "30D" => 30, _ => 1 };
         IReadOnlyList<CacheMetricsSeriesResult> series = Profile == DashboardBrowserTestProfile.Empty ? [] :
         [
