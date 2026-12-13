@@ -10,23 +10,49 @@ public sealed partial class DashboardBrowserUiTests
     public static IEnumerable<object[]> McpReferenceViewports =>
         from viewport in DomainLoadViewports
         from english in new[] { false, true }
-        select new object[] { viewport[0], viewport[1], english };
+        from member in new[] { false, true }
+        select new object[] { viewport[0], viewport[1], english, member };
 
     [Theory]
     [MemberData(nameof(McpReferenceViewports))]
-    public async Task Mcp_reference_scrolls_its_tables_by_keyboard_and_describes_the_registered_surfaces(int width, int height, bool english)
+    public async Task Mcp_reference_scrolls_its_tables_by_keyboard_and_describes_the_registered_surfaces(int width, int height, bool english, bool member)
     {
         await using var context = await _fixture.CreateContextAsync(new("mcp-reference", width, height));
         var page = await context.NewPageAsync();
-        await OpenInventoryLoadAsync(page, "/mcp-tools", english);
+        await OpenInventoryLoadAsync(page, "/mcp-tools", english, member);
         string Label(string zh, string en) => english ? en : zh;
+        if (member)
+        {
+            new Uri(page.Url).AbsolutePath.Should().Be("/forbidden");
+            await Expect(page.GetByRole(AriaRole.Heading, new() { Name = Label("無權限", "Access denied"), Exact = true })).ToBeVisibleAsync();
+            await Expect(page.Locator(".mcp-tools-table-shell")).ToHaveCountAsync(0);
+            var memberOverflow = await page.EvaluateAsync<int>("() => document.documentElement.scrollWidth - document.documentElement.clientWidth");
+            memberOverflow.Should().BeInRange(0, 1);
+            Directory.CreateDirectory(_fixture.ArtifactDirectory);
+            var artifact = $"mcp-reference-denied-{width}-{(english ? "en" : "zh-Hant")}-member.png";
+            await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, artifact) });
+            return;
+        }
+
         var direct = page.Locator("[aria-labelledby=direct-mcp-table-title]");
         var gateway = page.Locator("[aria-labelledby=chat-gateway-table-title]");
+        var rest = page.Locator("[aria-labelledby=rest-api-table-title]");
+        var leaseRow = direct.GetByRole(AriaRole.Row).Filter(new() { HasText = "agent_execution_heartbeat / agent_execution_checkpoint" });
+        await Expect(leaseRow).ToContainTextAsync(Label(
+            "租約已失效或不屬於目前執行者時，會拒絕更新。執行結束後，待辦事項狀態仍需另外更新。",
+            "Expired or foreign leases are rejected. Work item status is tracked separately."));
+        var relationshipRow = direct.GetByRole(AriaRole.Row).Filter(new() { HasText = "project_hierarchy_get_children / project_hierarchy_set_children" });
+        await Expect(relationshipRow).ToContainTextAsync(Label(
+            "專案關係只供組織用途。各專案保有獨立的授權、記憶與討論成員。",
+            "Relationships organize projects while their access rules remain independent."));
+        var oauthRow = rest.GetByRole(AriaRole.Row).Filter(new() { HasText = "/.well-known/*, /oauth/chat/*, /userinfo" });
+        await Expect(oauthRow).ToContainTextAsync(Label(
+            "提供 /mcp-chat 所需的 OAuth/OIDC 中繼資料，以及用戶端註冊、授權、權杖與使用者資訊端點。",
+            "Read OAuth/OIDC metadata and use registration, authorization, token, and user information endpoints."));
         await CheckTableAsync(direct, McpPublishedToolCatalog.BackendToolNames, "direct");
         await CheckTableAsync(gateway, McpPublishedToolCatalog.RestrictedToolNames, "gateway");
-        await Expect(page.GetByRole(AriaRole.Region, new() { Name = Label("Direct MCP 工具範例", "Direct MCP tool examples"), Exact = true })).ToHaveCountAsync(1);
-        await Expect(page.GetByRole(AriaRole.Region, new() { Name = Label("ChatGPT Gateway 工具範例", "ChatGPT gateway tool examples"), Exact = true })).ToHaveCountAsync(1);
-        var rest = page.Locator("[aria-labelledby=rest-api-table-title]");
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = Label("直連 MCP 工具範例", "Direct MCP tool examples"), Exact = true })).ToHaveCountAsync(1);
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = Label("ChatGPT 閘道工具範例", "ChatGPT gateway tool examples"), Exact = true })).ToHaveCountAsync(1);
         await Expect(rest).ToContainTextAsync("/api/user/preferences");
         await Expect(rest).Not.ToContainTextAsync("/api/user-preferences");
         await CheckScrollAsync(rest, "rest", requireVerticalScroll: false);
@@ -79,7 +105,7 @@ public sealed partial class DashboardBrowserUiTests
             finally
             {
                 Directory.CreateDirectory(_fixture.ArtifactDirectory);
-                var artifact = $"mcp-reference-{name}-{width}-{(english ? "en" : "zh-Hant")}.png";
+                var artifact = $"mcp-reference-{name}-{width}-{(english ? "en" : "zh-Hant")}-admin.png";
                 await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, artifact) });
             }
             await Expect(region.Locator("thead th[scope=col]")).ToHaveCountAsync(3);
