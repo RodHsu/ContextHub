@@ -4,8 +4,13 @@
     overflow-wrap: anywhere;
 }
 
+/* Keep the polite live region registered before a proposal returns a receipt. */
 .proposal-status-feedback:empty {
-    display: none;
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
 }
 
 .proposal-readback-actions {

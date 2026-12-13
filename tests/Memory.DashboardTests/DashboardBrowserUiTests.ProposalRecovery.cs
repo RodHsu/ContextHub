@@ -1,3 +1,4 @@
+using System.Globalization;
 using FluentAssertions;
 using Microsoft.Playwright;
 using static Microsoft.Playwright.Assertions;
@@ -118,11 +119,22 @@ public sealed partial class DashboardBrowserUiTests
 
     [Theory]
     [MemberData(nameof(DomainLoadViewports))]
+    [InlineData(375, 812, false)]
     public async Task Proposals_500_read_back_the_original_after_an_uncertain_rejection(int width, int height, bool english)
     {
-        await using var context = await _fixture.CreateContextAsync(new("proposal-recovery", width, height));
+        var zone = english ? "Pacific/Honolulu" : "Pacific/Kiritimati";
+        var createdAt = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+        var expectedCreation = english ? "2026/11/30 14:00:00" : "2026/12/01 14:00:00";
+        var expectedAfterReview = english ? "2026/11/30 14:01:00" : "2026/12/01 14:01:00";
+        await using var context = await _fixture.CreateContextAsync(new("proposal-recovery", width, height), zone);
         var page = await context.NewPageAsync();
         await OpenInventoryLoadAsync(page, "/chatgpt-proposals?domainLoad=proposals&proposalRecovery=true", english);
+        var feedback = page.Locator(".proposal-status-feedback");
+        var liveFeedback = page.GetByRole(AriaRole.Status).And(feedback);
+        await Expect(feedback).ToBeEmptyAsync();
+        await Expect(liveFeedback).ToHaveCountAsync(1);
+        // Retain a reference to the live region already present before the synthetic decision.
+        await feedback.EvaluateAsync("node => { node.dataset.testOriginalStatus = 'true'; }");
         var pagination = page.GetByRole(AriaRole.Navigation, new() { Name = english ? "Proposal pagination" : "提案分頁", Exact = true });
         var next = pagination.GetByRole(AriaRole.Button, new() { Name = english ? "Next page" : "下一頁", Exact = true });
         var rows = page.Locator(".chatgpt-proposal-card");
@@ -133,10 +145,15 @@ public sealed partial class DashboardBrowserUiTests
         var detail = page.GetByRole(AriaRole.Region, new() { Name = english ? "Review details" : "審核細節", Exact = true });
         await rows.Last.GetByRole(AriaRole.Button).PressAsync("Enter");
         await Expect(detail).ToContainTextAsync("LOAD-PROPOSAL-500");
+        var timestamps = detail.Locator(".chatgpt-proposals-definition-grid time");
+        await Expect(timestamps.First).ToHaveTextAsync(expectedCreation);
+        await VerifyInstantAsync(timestamps.First, createdAt);
+        await VerifyInstantAsync(timestamps.Last, createdAt.AddMinutes(-500));
         var approve = page.GetByTestId("proposal-approve");
         await page.GetByTestId("proposal-reject").PressAsync("Enter");
         const string rejected = "78980000-0000-0000-0000-000000000500";
-        var pending = page.GetByTestId("proposal-unconfirmed");
+        var pending = liveFeedback.GetByTestId("proposal-unconfirmed");
+        await Expect(liveFeedback).ToHaveAttributeAsync("data-test-original-status", "true");
         await Expect(pending).ToContainTextAsync(rejected);
         await Expect(approve).ToHaveCountAsync(0);
         var readback = page.GetByTestId("proposal-readback");
@@ -147,10 +164,14 @@ public sealed partial class DashboardBrowserUiTests
         await CaptureAsync("readback-unavailable");
 
         await readback.PressAsync("Enter");
-        var receipt = page.Locator(".proposal-status-feedback .inline-note");
+        var receipt = liveFeedback.Locator(".inline-note");
+        await Expect(liveFeedback).ToHaveAttributeAsync("data-test-original-status", "true");
         await Expect(receipt).ToContainTextAsync(rejected);
         await Expect(receipt).ToContainTextAsync(english ? "Rejected" : "已拒絕");
         await Expect(detail).ToContainTextAsync("LOAD-PROPOSAL-500");
+        await Expect(timestamps.First).ToHaveTextAsync(expectedCreation);
+        await Expect(timestamps.Last).ToHaveTextAsync(expectedAfterReview);
+        await VerifyInstantAsync(timestamps.Last, createdAt.AddMinutes(1));
         await CaptureAsync("rejected-readback");
         var refresh = page.GetByRole(AriaRole.Button, new() { Name = english ? "Refresh" : "重新整理", Exact = true });
         await refresh.PressAsync("Enter");
@@ -175,6 +196,14 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(detail).ToContainTextAsync("LOAD-PROPOSAL-498");
         var overflow = await page.EvaluateAsync<int>("() => document.documentElement.scrollWidth - document.documentElement.clientWidth");
         overflow.Should().BeInRange(0, 1);
+
+        static async Task VerifyInstantAsync(ILocator time, DateTimeOffset expected)
+        {
+            var attribute = await time.GetAttributeAsync("datetime");
+            DateTimeOffset.TryParseExact(attribute, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var value)
+                .Should().BeTrue();
+            value.Should().Be(expected);
+        }
 
         async Task CaptureAsync(string scene)
         {
