@@ -23,6 +23,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private int _memoryInventoryPageFailureReads;
     private int _performanceFailureFixtureReads;
     private int _performanceScopeFixtureReads;
+    private int _conversationAdjudicationPreviewReads;
+    private int _conversationAdjudicationLookupReads;
+    private ConversationAdjudicationRequest? _conversationAdjudicationRequest;
+    private DashboardExportAccount? _conversationAdjudicationAccount;
+    private bool _conversationAdjudicationDuplicate;
     private int _overviewRecoveryReads;
     private int _runtimeRecoveryReads;
     private int _monitoringRecoveryReads;
@@ -1822,6 +1827,79 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<ProjectInformationResult> UpsertProjectInformationAsync(
         ProjectInformationUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => UpsertProjectInformationAsync(request, cancellationToken);
+
+    private const string ConversationAdjudicationFixtureProject = "dashboard-test";
+    private static readonly ConversationAdjudicationCandidate ConversationAdjudicationFixtureCandidate = new(
+        Guid.Parse("22222222-2222-4222-8222-222222222222"), ConversationAdjudicationFixtureProject, "SYNTHETIC-ADJUDICATION-RECONCILE",
+        ConversationPromotionStatus.RequiresUserDecision, new string('a', 64), new string('b', 64), "ResolvedWithoutDelete", true, false);
+
+    public Task<ConversationAdjudicationReviewPage> GetConversationAdjudicationPageAsync(string projectId, int offset,
+        string? expectedInventoryToken, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsFixtureEnabled("adjudicationLabelRecovery") || projectId != ConversationAdjudicationFixtureProject ||
+            account.SessionId is null || offset != 0 || expectedInventoryToken is not null)
+            throw new NotSupportedException();
+
+        if (Interlocked.Increment(ref _conversationAdjudicationPreviewReads) == 2)
+            throw new HttpRequestException("SYNTHETIC-PREVIEW-PRIVATE-DETAIL", null, HttpStatusCode.Conflict);
+
+        var candidate = ConversationAdjudicationFixtureCandidate;
+        return Task.FromResult(new ConversationAdjudicationReviewPage(new(projectId, 1, 1, 0, 0, false, [candidate])
+        {
+            InventoryToken = new string('c', 64)
+        }, new Dictionary<Guid, IReadOnlyList<ConversationAdjudicationAction>>
+        {
+            [candidate.InsightId] = [ConversationAdjudicationAction.Reconcile]
+        }));
+    }
+
+    public Task<ConversationAdjudicationReceipt> ApplyConversationAdjudicationAsync(ConversationAdjudicationRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsFixtureEnabled("adjudicationLabelRecovery") || account.SessionId is null)
+            throw new NotSupportedException();
+
+        if (_conversationAdjudicationRequest is not null)
+        {
+            _conversationAdjudicationDuplicate = true;
+            throw new InvalidOperationException("The fixture received a duplicate write.");
+        }
+
+        var candidate = ConversationAdjudicationFixtureCandidate;
+        if (_conversationAdjudicationPreviewReads != 3 || request.InsightId != candidate.InsightId ||
+            request.ExpectedEvidenceToken != candidate.EvidenceToken || request.ProjectId != candidate.ProjectId ||
+            request.Action != ConversationAdjudicationAction.Reconcile || request.OperationId == Guid.Empty ||
+            request.Reason != "Synthetic receipt test only." || request.GovernanceRunId != "synthetic-audit")
+            throw new InvalidOperationException("The synthetic adjudication did not match the fixture.");
+
+        _conversationAdjudicationRequest = request;
+        _conversationAdjudicationAccount = account;
+        throw new HttpRequestException("SYNTHETIC-APPLY-PRIVATE-DETAIL", null, HttpStatusCode.ServiceUnavailable);
+    }
+
+    public Task<ConversationAdjudicationReceiptLookupResult> ReadConversationAdjudicationReceiptAsync(ConversationAdjudicationRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsFixtureEnabled("adjudicationLabelRecovery") || _conversationAdjudicationDuplicate ||
+            request != _conversationAdjudicationRequest || account != _conversationAdjudicationAccount)
+            throw new NotSupportedException();
+
+        var candidate = ConversationAdjudicationFixtureCandidate;
+        var fingerprint = Interlocked.Increment(ref _conversationAdjudicationLookupReads) switch
+        {
+            1 => new string('d', 64),
+            2 => candidate.EvidenceFingerprint,
+            _ => throw new InvalidOperationException("The fixture received an extra receipt lookup.")
+        };
+        return Task.FromResult(new ConversationAdjudicationReceiptLookupResult(request.OperationId,
+            new ConversationAdjudicationReceipt(
+                request.OperationId, candidate.InsightId, candidate.ProjectId, nameof(ConversationAdjudicationAction.Reconcile), candidate.Classification,
+                nameof(ConversationPromotionStatus.RequiresUserDecision), nameof(ConversationPromotionStatus.Skipped),
+                request.Reason, request.GovernanceRunId, fingerprint, DateTimeOffset.UnixEpoch, false)));
+    }
 
     public Task<ProjectInformationResult> UpsertProjectInformationAsync(ProjectInformationUpdateRequest request, CancellationToken cancellationToken)
     {
