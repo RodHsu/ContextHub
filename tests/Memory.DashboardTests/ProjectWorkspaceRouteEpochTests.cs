@@ -124,6 +124,185 @@ public sealed class ProjectWorkspaceRouteEpochTests
         ProjectInformationResult Info(string id) => new(Guid.Empty, id, id, $"Read-only response for {id}", now);
     }
 
+    [Theory]
+    [InlineData("late-put")]
+    [InlineData("late-get")]
+    [InlineData("read-forbidden")]
+    [InlineData("restarted-reload-forbidden")]
+    [InlineData("restarted-reload-ok")]
+    public async Task Project_details_save_never_displays_an_old_result_after_scope_changes_or_read_is_denied(string scenario)
+    {
+        const string firstId = "project-one";
+        const string secondId = "project-two";
+        const string draft = "Edited synthetic description";
+        var first = new ProjectInformationResult(Guid.NewGuid(), firstId, "Original first name", "Original first body", DateTimeOffset.UnixEpoch);
+        var second = new ProjectInformationResult(Guid.NewGuid(), secondId, "Independent second name", "Independent second body", DateTimeOffset.UnixEpoch);
+        var committed = first with { Description = draft, UpdatedAt = DateTimeOffset.UnixEpoch.AddHours(1) };
+        var latest = committed with
+        {
+            DisplayName = scenario == "restarted-reload-ok" ? " Independently updated first name  " : "Independently updated first name",
+            Description = scenario == "restarted-reload-ok" ? "  Independently updated first body " : "Independently updated first body",
+            UpdatedAt = committed.UpdatedAt.AddHours(1)
+        };
+        var afterRestart = scenario is "restarted-reload-forbidden" or "restarted-reload-ok";
+        var readsAfterWrite = 0;
+        var putStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var latePut = new TaskCompletionSource<ProjectInformationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lateRead = new TaskCompletionSource<ProjectInformationResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondHierarchy = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = new ConcurrentQueue<string>();
+        var writes = new ConcurrentQueue<ProjectInformationUpdateRequest>();
+        var auth = new SyntheticWorkspaceMember();
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, args) =>
+        {
+            Assert.Equal(auth.Account, Assert.IsType<DashboardExportAccount>(args[^2]));
+            switch (method)
+            {
+                case nameof(IContextHubApiClient.GetProjectInformationProjectsAsync):
+                    return Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([new(first, 1), new(second, 1)]);
+                case nameof(IContextHubApiClient.GetProjectInformationAsync):
+                    var projectId = Assert.IsType<string>(args[0]);
+                    reads.Enqueue(projectId);
+                    if (projectId == firstId && writes.IsEmpty) return Task.FromResult<ProjectInformationResult?>(first);
+                    if (projectId == secondId) return Task.FromResult<ProjectInformationResult?>(second);
+                    Assert.Equal(firstId, projectId);
+                    if (afterRestart)
+                    {
+                        if (++readsAfterWrite == 3 && scenario == "restarted-reload-forbidden")
+                            throw new HttpRequestException("Synthetic scope removed during reload.", null, System.Net.HttpStatusCode.Forbidden);
+                        return Task.FromResult<ProjectInformationResult?>(latest);
+                    }
+
+                    readStarted.SetResult();
+                    return lateRead.Task;
+                case nameof(IContextHubApiClient.UpsertProjectInformationAsync):
+                    writes.Enqueue(Assert.IsType<ProjectInformationUpdateRequest>(args[0]));
+                    putStarted.SetResult();
+                    return latePut.Task;
+                case nameof(IContextHubApiClient.GetProjectChildrenAsync):
+                    var parent = Assert.IsType<string>(args[0]);
+                    if (parent == secondId) secondHierarchy.SetResult();
+                    return Task.FromResult(new ProjectHierarchyResult(parent, [], DateTimeOffset.UnixEpoch));
+                case nameof(IContextHubApiClient.GetBoundCanonicalTagQualityAsync):
+                    return Task.FromResult<IReadOnlyList<CanonicalTagQualityWindow>>([]);
+                case nameof(IContextHubApiClient.GetMemoryCanonicalTagBindingsAsync):
+                    return Task.FromResult<MemoryCanonicalTagBindingsResult?>(null);
+                default:
+                    throw new InvalidOperationException($"Unexpected project workspace method {method}.");
+            }
+        };
+
+        var navigation = new RouteEpochNavigation(Route(firstId, false));
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<AuthenticationStateProvider>(auth)
+            .AddSingleton(api)
+            .AddSingleton<NavigationManager>(navigation)
+            .AddSupplyValueFromQueryProvider()
+            .AddSingleton<IJSRuntime, TagSplitInputFileJavaScript>()
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        var timeout = TimeSpan.FromSeconds(8);
+        await renderer.MountAsync<ProjectInformation>().WaitAsync(timeout);
+        await PressAsync("編輯內容", "Edit details");
+        var description = renderer.Elements().Single(item => item.Tag == "textarea");
+        await renderer.DispatchAsync(description, "oninput", new ChangeEventArgs { Value = draft });
+        var save = PressAsync("儲存變更", "Save changes");
+        try
+        {
+            await putStarted.Task.WaitAsync(timeout);
+            if (afterRestart)
+            {
+                latePut.SetResult(committed);
+                await save.WaitAsync(timeout);
+                await PressAsync("停止查核並保留草稿", "Stop checking and keep the draft");
+                await PressAsync("以目前資料重新開始編輯", "Start editing from current details");
+                Assert.True(HasPreviousDraft());
+                Assert.True(DetailsSaveButton().Disabled);
+
+                await PressAsync("重新載入", "Reload");
+                Assert.Equal(new[] { firstId, firstId, firstId, firstId }, reads.ToArray());
+                Assert.Equal(new ProjectInformationUpdateRequest(firstId, first.DisplayName, draft), Assert.Single(writes));
+
+                if (scenario == "restarted-reload-forbidden")
+                {
+                    Assert.False(HasPreviousDraft());
+                    Assert.DoesNotContain(renderer.Elements(), item => item.Text.Contains(draft, StringComparison.Ordinal) ||
+                        Equals(item.Attribute("value"), draft) || Equals(item.Attribute("value"), latest.DisplayName));
+                    Assert.DoesNotContain(renderer.Elements(), item => item.Text.Contains(latest.Description, StringComparison.Ordinal) ||
+                        Equals(item.Attribute("value"), latest.Description));
+                    Assert.True(DetailsSaveButton().Disabled);
+                    return;
+                }
+
+                Assert.True(HasPreviousDraft());
+                await PressAsync("編輯內容", "Edit details");
+                Assert.True(DetailsSaveButton().Disabled);
+                Assert.Equal(latest.DisplayName, DetailsNameInput().Attribute("value"));
+                var currentDescription = renderer.Elements().Single(item => item.Tag == "textarea" && !item.Attributes.ContainsKey("readonly"));
+                await renderer.DispatchAsync(currentDescription, "oninput", new ChangeEventArgs { Value = latest.Description.Trim() });
+                await renderer.DispatchAsync(DetailsNameInput(), "oninput", new ChangeEventArgs { Value = latest.DisplayName.Trim() });
+                Assert.True(DetailsSaveButton().Disabled);
+                await renderer.DispatchAsync(DetailsNameInput(), "oninput", new ChangeEventArgs { Value = "A separately changed current title" });
+                Assert.False(DetailsSaveButton().Disabled);
+                Assert.Single(writes);
+                return;
+            }
+
+            if (scenario != "late-put")
+            {
+                latePut.SetResult(committed);
+                await readStarted.Task.WaitAsync(timeout);
+            }
+
+            if (scenario == "read-forbidden")
+            {
+                lateRead.SetException(new HttpRequestException("Synthetic project read denied.", null, System.Net.HttpStatusCode.Forbidden));
+                await save.WaitAsync(timeout);
+                Assert.Equal(new[] { firstId, firstId }, reads.ToArray());
+                Assert.Equal(string.Empty, (renderer.Elements().Single(item => item.Tag == "select" &&
+                    Equals(item.Attribute("class"), "project-select")).Attribute("value") ?? string.Empty).ToString());
+            }
+            else
+            {
+                await renderer.Dispatcher.InvokeAsync(() => navigation.Rebind(Route(secondId, false)));
+                await secondHierarchy.Task.WaitAsync(timeout);
+                if (scenario == "late-put") latePut.SetResult(committed);
+                else lateRead.SetResult(committed);
+                await save.WaitAsync(timeout);
+                Assert.Equal(scenario == "late-put" ? new[] { firstId, secondId } : new[] { firstId, firstId, secondId }, reads.ToArray());
+                Assert.Contains(renderer.Elements(), item => item.Tag == "input" && Equals(item.Attribute("value"), second.DisplayName));
+            }
+
+            await renderer.FlushAsync();
+            Assert.DoesNotContain(renderer.Elements(), item =>
+                item.Tag == "textarea" && (item.Text.Contains(draft, StringComparison.Ordinal) || Equals(item.Attribute("value"), draft)));
+            Assert.DoesNotContain(renderer.Elements(), item => item.Tag == "button" && item.Text.Trim() is "查核專案資料" or "Check project details");
+            Assert.Equal(new ProjectInformationUpdateRequest(first.ProjectId, first.DisplayName, draft), Assert.Single(writes));
+        }
+        finally
+        {
+            latePut.TrySetCanceled();
+            lateRead.TrySetCanceled();
+            await save.WaitAsync(timeout);
+        }
+
+        WorkItemEditorElement Button(string zh, string en)
+            => renderer.Elements().Single(item => item.Tag == "button" && (item.Text.Trim() == zh || item.Text.Trim() == en));
+
+        WorkItemEditorElement DetailsSaveButton() => Button("儲存變更", "Save changes");
+
+        WorkItemEditorElement DetailsNameInput()
+            => renderer.Elements().Single(item => item.Tag == "input" && Equals(item.Attribute("placeholder"), "ContextHub"));
+
+        bool HasPreviousDraft() => renderer.Elements().Any(item => item.Tag == "section" &&
+            item.Attribute("aria-label") is "先前草稿（僅供複製）" or "Previous draft (copy only)");
+
+        Task PressAsync(string zh, string en)
+            => renderer.DispatchAsync(Button(zh, en), "onclick", new Microsoft.AspNetCore.Components.Web.MouseEventArgs());
+    }
+
     private static string Route(string projectId, bool includeInactive)
         => $"/project-information?projectId={Uri.EscapeDataString(projectId)}{(includeInactive ? "&includeInactive=true" : string.Empty)}";
 

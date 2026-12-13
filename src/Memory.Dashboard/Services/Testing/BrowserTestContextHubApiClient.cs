@@ -1907,10 +1907,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<ProjectInformationResult?> GetProjectInformationAsync(
         string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
-        => GetProjectInformationAsync(projectId, cancellationToken);
+        => ProjectDetailsSaveMode is { } mode
+            ? ReadProjectDetailsSaveFixtureAsync(projectId, account, mode, cancellationToken)
+            : GetProjectInformationAsync(projectId, cancellationToken);
 
     public Task<ProjectInformationResult?> GetProjectInformationAsync(string projectId, CancellationToken cancellationToken)
-        => Task.FromResult(IsProjectDomainLoad() ? ReadProjectDomainFixture(includeInactive: true).Select(item => item.Information)
+        => ProjectDetailsSaveMode is not null
+            ? Task.FromException<ProjectInformationResult?>(new UnauthorizedAccessException())
+            : Task.FromResult(IsProjectDomainLoad() ? ReadProjectDomainFixture(includeInactive: true).Select(item => item.Information)
             .FirstOrDefault(item => ProjectContext.Matches(item.ProjectId, projectId)) :
             _projectInformation is not null && string.Equals(_projectInformation.ProjectId, projectId, StringComparison.OrdinalIgnoreCase)
             ? _projectInformation
@@ -1948,7 +1952,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<ProjectInformationResult> UpsertProjectInformationAsync(
         ProjectInformationUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
-        => UpsertProjectInformationAsync(request, cancellationToken);
+        => ProjectDetailsSaveMode is { } mode
+            ? SaveProjectDetailsFixtureAsync(request, account, mode, cancellationToken)
+            : UpsertProjectInformationAsync(request, cancellationToken);
 
     private const string ConversationAdjudicationFixtureProject = "dashboard-test";
     private static readonly ConversationAdjudicationCandidate ConversationAdjudicationFixtureCandidate = new(
@@ -2025,6 +2031,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<ProjectInformationResult> UpsertProjectInformationAsync(ProjectInformationUpdateRequest request, CancellationToken cancellationToken)
     {
+        if (ProjectDetailsSaveMode is not null)
+            return Task.FromException<ProjectInformationResult>(new UnauthorizedAccessException());
+
         _projectInformation = new ProjectInformationResult(
             Guid.Parse("cccccccc-0000-0000-0000-000000000001"),
             request.ProjectId,
