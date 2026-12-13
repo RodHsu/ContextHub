@@ -76,7 +76,10 @@
                         @foreach (var token in _tokens.Skip(_tokenOffset).Take(TokenPageSize))
                         {
                             <tr>
-                                <td>@token.Name</td>
+                                <td>
+                                    <div>@token.Name</div>
+                                    <ApiTokenExpirationSummary ExpiresAt="token.ExpiresAt" />
+                                </td>
                                 <td>@token.TokenPrefix...@token.TokenLastFour</td>
                                 <td>@string.Join(", ", token.Scopes)</td>
                                 <td>@ProjectAccessText(token.AllowedProjectIds)</td>

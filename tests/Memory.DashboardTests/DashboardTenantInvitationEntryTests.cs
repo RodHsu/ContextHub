@@ -30,6 +30,19 @@ public sealed class DashboardTenantInvitationEntryTests(DashboardApplicationFact
         manage.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
+    [Fact]
+    public async Task Enabled_invitation_management_still_requires_a_signed_in_session()
+    {
+        await using var isolated = factory.WithWebHostBuilder(builder =>
+            builder.UseSetting(DashboardTenantInvitationRoutes.EnabledKey, "true"));
+        using var client = isolated.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        using var response = await client.GetAsync(DashboardTenantInvitationRoutes.Manage);
+        response.StatusCode.Should().Be(HttpStatusCode.Found);
+        var location = new Uri(client.BaseAddress!, response.Headers.Location!);
+        location.AbsolutePath.Should().Be("/login");
+        WebUtility.UrlDecode(location.Query).Should().Contain(DashboardTenantInvitationRoutes.Manage);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
