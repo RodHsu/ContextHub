@@ -392,13 +392,13 @@ public sealed class SecretMetadataReadTests
         lookup.ResourceId.Should().Be(resourceId);
         lookup.Rights.Should().Equal("secret.metadata", "secret.use", "secret.manage", "secret.rotate", "secret.revoke", "secret.reveal", "secret.export");
         html.Should().Contain("Foundation 權限判定與來源")
-            .And.Contain("伺服器會依操作另行核對 Secret 授權、驗證強度及執行租約。");
+            .And.Contain("伺服器會依操作另行核對憑證授權、驗證強度及執行租約。");
         html.Should().MatchRegex(@"Foundation 允許</span>\s*<strong>secret\.use</strong>\s*<small>Resource ·");
         html.Should().MatchRegex(@"Foundation 拒絕</span>\s*<strong>secret\.reveal</strong>\s*<small>Resource ·");
         html.Should().MatchRegex(@"Foundation 拒絕</span>\s*<strong>secret\.export</strong>\s*<small>DefaultDeny ·");
         purposes.Should().Equal("secret:reveal", "secret:revoke");
-        html.Should().MatchRegex(@"<button[^>]*disabled[^>]*>\s*開始 Reveal");
-        html.Should().MatchRegex(@"<button[^>]*disabled[^>]*>\s*撤銷 credential");
+        html.Should().MatchRegex(@"<button[^>]*disabled[^>]*>\s*開始揭露");
+        html.Should().MatchRegex(@"<button[^>]*disabled[^>]*>\s*撤銷憑證");
         requests.Should().HaveCount(5).And.OnlyContain(method => method.StartsWith("Get", StringComparison.Ordinal));
     }
 

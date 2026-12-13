@@ -1,4 +1,41 @@
 window.contextHubTime = {
+    parseLocalTimestamp(localValue, allOccurrences = false) {
+        const hasSupportedUtcYear = (value) => {
+            const year = value.getUTCFullYear();
+            return year >= 1 && year <= 9999;
+        };
+
+        const date = new Date(localValue);
+        if (!hasSupportedUtcYear(date)) {
+            return null;
+        }
+
+        const localText = localValue.replace("T", " ").replaceAll("-", "/");
+        const earlier = date.toISOString();
+        if (window.contextHubTime.formatLocalTimestamp(earlier) !== localText) {
+            return null;
+        }
+        if (!allOccurrences) {
+            return earlier;
+        }
+
+        // Date resolves a repeated local time to its first occurrence. A larger
+        // offset by the following day identifies a possible second occurrence.
+        const nextDay = new Date(date.getTime() + 24 * 60 * 60 * 1000);
+        const offsetChange = nextDay.getTimezoneOffset() - date.getTimezoneOffset();
+        if (offsetChange > 0) {
+            const later = new Date(date.getTime() + offsetChange * 60 * 1000);
+            if (hasSupportedUtcYear(later)) {
+                const laterIso = later.toISOString();
+                if (window.contextHubTime.formatLocalTimestamp(laterIso) === localText) {
+                    return [earlier, laterIso];
+                }
+            }
+        }
+
+        return [earlier];
+    },
+
     formatLocalTimestamp(isoValue) {
         if (!isoValue) {
             return "";
@@ -9,7 +46,15 @@ window.contextHubTime = {
             return isoValue;
         }
 
-        const year = value.getFullYear();
+        const localYear = value.getFullYear();
+        if (localYear < 1 || localYear > 9999) {
+            const utcYear = value.getUTCFullYear();
+            return utcYear >= 1 && utcYear <= 9999
+                ? `${value.toISOString().slice(0, 19).replace("T", " ").replaceAll("-", "/")} UTC`
+                : "";
+        }
+
+        const year = String(localYear).padStart(4, "0");
         const month = String(value.getMonth() + 1).padStart(2, "0");
         const day = String(value.getDate()).padStart(2, "0");
         const hour = String(value.getHours()).padStart(2, "0");

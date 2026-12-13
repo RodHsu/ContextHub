@@ -54,7 +54,11 @@ public partial class WorkItemEditorPanel
     private string DefinitionValue => (State.Draft.DefinitionState ?? State.Base?.DefinitionState)?.ToString() ?? string.Empty;
     private EditDueAtMode DueMode => State.Draft.DueAt?.Mode ?? EditDueAtMode.Keep;
     private string DueInputValue => DueMode == EditDueAtMode.Set ? _dueInput : UtcInput(State.Base?.DueAt);
-    private string StatusText => State.Saving ? "儲存中；請勿重新送出。" : State.Recovering ? "核對原請求回執中。" : State.Loading ? "讀取目前範圍資料中。" : State.OutcomeUnknown ? "原請求結果未知。" : "僅使用實際讀取版本進行編輯。";
+    private string StatusText => State.Saving ? T("儲存中；請勿重新送出。", "Saving. Please wait.") :
+        State.Recovering ? T("核對原請求回執中。", "Checking the original request receipt.") :
+        State.Loading ? T("讀取目前範圍資料中。", "Loading the selected work item.") :
+        State.OutcomeUnknown ? T("原請求結果未知。", "The original request outcome is unknown.") :
+        T("僅使用實際讀取版本進行編輯。", "Edits use the original revision read from the server.");
 
     protected override async Task OnParametersSetAsync()
     {
@@ -113,16 +117,16 @@ public partial class WorkItemEditorPanel
         }
         else Change(patch => patch with { DueAt = mode == EditDueAtMode.Keep ? null : new(EditDueAtMode.Clear) });
     }
-    private void DueValueChanged(ChangeEventArgs args)
+    private void DueValueChanged(string value)
     {
         if (FieldsDisabled || DueMode != EditDueAtMode.Set) return;
-        _dueInput = args.Value?.ToString() ?? string.Empty; SetDueValue();
+        _dueInput = value;
+        SetDueValue();
     }
     private void SetDueValue()
     {
-        _dueValid = DateTimeOffset.TryParseExact(_dueInput, ["yyyy-MM-ddTHH:mm", "yyyy-MM-ddTHH:mm:ss", "yyyy-MM-ddTHH:mm:ss.FFFFFFF"],
-            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var value);
-        Change(patch => patch with { DueAt = new(EditDueAtMode.Set, _dueValid ? value : null) });
+        _dueValid = DashboardFormatting.TryParseDateTimeInput(_dueInput, out var value);
+        Change(patch => patch with { DueAt = new(EditDueAtMode.Set, _dueValid ? new DateTimeOffset(value, TimeSpan.Zero) : null) });
     }
     private void Change(Func<WorkItemEditPatch, WorkItemEditPatch> change)
     {
@@ -231,8 +235,19 @@ public partial class WorkItemEditorPanel
     private void ResetValidation() { _priorityValid = _dueValid = true; _priorityInput = _dueInput = string.Empty; }
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
-    private static string UtcInput(DateTimeOffset? value) => value?.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture) ?? string.Empty;
+    private static string UtcInput(DateTimeOffset? value)
+        => value is { } timestamp ? DashboardFormatting.DateTimeInput(timestamp.UtcDateTime) : string.Empty;
     private static string UtcText(DateTimeOffset? value) => value?.ToUniversalTime().ToString("yyyy/MM/dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture) ?? T("未設定", "Not set");
+    private string DraftMaturityLabel(ProjectWorkItemResult item) => WorkItemMaturityDisplay.DefinitionLabel(State.Draft.DefinitionState ?? item.DefinitionState);
+
+    private string DraftDueLabel(ProjectWorkItemResult item) => DueMode switch
+    {
+        EditDueAtMode.Clear => T("明確清除", "Clear"),
+        EditDueAtMode.Set when !_dueValid => T("日期時間無效", "Invalid date and time"),
+        EditDueAtMode.Set => UtcText(State.Draft.DueAt?.Value),
+        _ => UtcText(item.DueAt)
+    };
+
     private static string StatusLabel(ProjectWorkItemStatus value) => value switch
     {
         ProjectWorkItemStatus.Pending => T("待處理", "Pending"),

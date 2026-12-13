@@ -1,8 +1,10 @@
 @page "/security/invitations"
 @attribute [Authorize]
 @attribute [ExcludeFromInteractiveRouting]
+@using System.Globalization
 @inject TenantMemberInvitationService Invitations
 @inject IClock Clock
+@inject ILogger<TenantInvitationManagement> Logger
 
 <PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
@@ -15,6 +17,18 @@
         @if (_error is not null)
         {
             <p role="alert">@_error</p>
+        }
+        @if (_historyUnavailable)
+        {
+            <a href="@PageLink(CurrentPage)">@T("重新讀取邀請", "Reload invitations")</a>
+            @if (_account is null && HttpMethods.IsPost(RequestContext?.Request.Method ?? string.Empty))
+            {
+                @* Keep named POST handlers available while storage errors prevent any writes. *@
+                <div hidden>
+                    <EditForm Model="Issue" FormName="@IssueForm" OnValidSubmit="IssueAsync" method="post" />
+                    <EditForm Model="Revoke" FormName="@RevokeForm" OnValidSubmit="RevokeAsync" method="post" />
+                </div>
+            }
         }
         @if (_account is not null)
         {
@@ -32,7 +46,7 @@
                             <InputText id="invite-display-name" @bind-Value="Issue!.DisplayName" maxlength="160" required />
                         </label>
                     </div>
-                    <button type="submit" class="primary-button">@T("建立邀請", "Create invitation")</button>
+                    <button type="submit" class="primary-button" disabled="@_historyUnavailable">@T("建立邀請", "Create invitation")</button>
                 </EditForm>
 
                 @if (_issued is { } issued)
@@ -55,18 +69,18 @@
                 {
                     <p role="status">@T("已撤銷邀請。", "Invitation revoked.")</p>
                 }
-                @if (_items.Count == 0)
+                @if (_items.Count == 0 && !_historyUnavailable)
                 {
                     <p>@T("這一頁沒有邀請。", "There are no invitations on this page.")</p>
                 }
-                else
+                else if (_items.Count > 0)
                 {
                     <ul>
                         @foreach (var invitation in _items)
                         {
                             <li>
                                 @invitation.Username · @Status(invitation)
-                                <time datetime="@invitation.ExpiresAt.ToString("O")">@ExpirationText(invitation.ExpiresAt)</time>
+                                <time datetime="@invitation.ExpiresAt.ToUniversalTime().ToString("O")">@ExpirationText(invitation.ExpiresAt)</time>
                             </li>
                         }
                     </ul>
@@ -118,6 +132,7 @@
     private string? _error;
     private bool _hasNext;
     private bool _revoked;
+    private bool _historyUnavailable;
     private int CurrentPage => Math.Clamp(Page, 1, int.MaxValue / TenantMemberInvitationService.PageSize);
 
     protected override async Task OnInitializedAsync()
@@ -130,8 +145,8 @@
             if (account.SessionId is null)
                 throw new UnauthorizedAccessException();
 
-            await ReloadAsync(account);
-            _account = account;
+            if (await ReloadAsync(account))
+                _account = account;
         }
         catch (UnauthorizedAccessException)
         {
@@ -141,7 +156,7 @@
 
     private async Task IssueAsync()
     {
-        if (_account is not { } account || Issue is not { } issue)
+        if (_historyUnavailable || _account is not { } account || Issue is not { } issue)
             return;
 
         try
@@ -157,6 +172,10 @@
         {
             ClearManagement();
         }
+        catch (Exception exception) when (DashboardTenantInvitationRoutes.IsStorageFailure(exception))
+        {
+            MarkHistoryUnavailable(exception, T("暫時無法確認邀請是否已建立。請先重新讀取邀請清單。", "Invitation creation could not be confirmed. Reload the invitation history first."));
+        }
         catch (InvalidOperationException)
         {
             _error = T("無法建立邀請，請核對帳號與顯示名稱。", "Could not create the invitation. Check the username and display name.");
@@ -165,7 +184,7 @@
 
     private async Task RevokeAsync()
     {
-        if (_account is not { } account || !Guid.TryParse(Revoke?.InvitationId, out var id))
+        if (_historyUnavailable || _account is not { } account || !Guid.TryParse(Revoke?.InvitationId, out var id))
             return;
 
         try
@@ -180,14 +199,36 @@
         {
             ClearManagement();
         }
+        catch (Exception exception) when (DashboardTenantInvitationRoutes.IsStorageFailure(exception))
+        {
+            MarkHistoryUnavailable(exception, T("暫時無法確認邀請是否已撤銷。請先重新讀取邀請清單。", "Invitation revocation could not be confirmed. Reload the invitation history first."));
+        }
     }
 
-    private async Task ReloadAsync(DashboardExportAccount account)
+    private async Task<bool> ReloadAsync(DashboardExportAccount account)
     {
-        var offset = (CurrentPage - 1) * TenantMemberInvitationService.PageSize;
-        var items = await Invitations.ListAsync(account.TenantId, account.UserId, offset, RequestContext!.RequestAborted);
-        _hasNext = items.Count > TenantMemberInvitationService.PageSize && CurrentPage < int.MaxValue / TenantMemberInvitationService.PageSize;
-        _items = items.Take(TenantMemberInvitationService.PageSize).ToArray();
+        try
+        {
+            var offset = (CurrentPage - 1) * TenantMemberInvitationService.PageSize;
+            var items = await Invitations.ListAsync(account.TenantId, account.UserId, offset, RequestContext!.RequestAborted);
+            _hasNext = items.Count > TenantMemberInvitationService.PageSize && CurrentPage < int.MaxValue / TenantMemberInvitationService.PageSize;
+            _items = items.Take(TenantMemberInvitationService.PageSize).ToArray();
+            return true;
+        }
+        catch (Exception exception) when (DashboardTenantInvitationRoutes.IsStorageFailure(exception))
+        {
+            MarkHistoryUnavailable(exception, T("暫時無法讀取邀請清單。請重新讀取。", "Invitation history is temporarily unavailable. Reload to try again."));
+            return false;
+        }
+    }
+
+    private void MarkHistoryUnavailable(Exception exception, string message)
+    {
+        Logger.LogWarning(exception, "Dashboard tenant invitation data was unavailable.");
+        _items = [];
+        _hasNext = false;
+        _historyUnavailable = true;
+        _error = message;
     }
 
     private void ClearManagement()
@@ -207,7 +248,7 @@
 
     private static string ExpirationText(DateTimeOffset expiresAt)
     {
-        var date = expiresAt.ToString("yyyy/MM/dd HH:mm 'UTC'");
+        var date = expiresAt.ToUniversalTime().ToString("yyyy/MM/dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
         return T($"{date} 到期", $"Expires {date}");
     }
 

@@ -7,7 +7,7 @@
 <PageTitle>ContextHub | @T("受管檔案", "Managed Files")</PageTitle>
 
 <PageViewport Title="@T("受管檔案", "Managed Files")"
-              Subtitle="@T("以 ContextHub logical file 檢視 DLP、quarantine、relations、effective rights 與 lifecycle。", "Review data loss prevention (DLP), quarantine, relationships, effective rights and lifecycle for ContextHub files.")"
+              Subtitle="@T("檢視受管檔案的資料外洩防護、隔離狀態、關聯、有效權限與生命週期。", "Review data loss prevention (DLP), quarantine, relationships, effective rights and lifecycle for ContextHub files.")"
               Breadcrumb="@T("ContextHub / 檔案與知識 / 受管檔案", "ContextHub / Files & Knowledge / Managed Files")"
               Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body domain-page-body">
@@ -27,7 +27,7 @@
                            AllowAllProjects="false"
                            SearchText="@_searchText"
                            SearchTextChanged="ChangeSearch"
-                           SearchPlaceholder="@T("僅篩選本頁：檔名、classification 或 lifecycle", "Filter this page by name, classification, or lifecycle")"
+                           SearchPlaceholder="@T("僅篩選本頁的檔名、分類或生命週期", "Filter this page by name, classification, or lifecycle")"
                            Disabled="@(_loading || !_projectContextReady)" />
 
         @if (_projectContextReady && HasExplicitProject)
@@ -91,7 +91,7 @@
         }
         else if (!_projectContextReady || (_loading && _files.Count == 0))
         {
-            <DashboardAsyncState State="loading" Title="@T("載入受管檔案", "Loading managed files")" Message="@T("正在讀取檔案 authority 與安全狀態。", "Reading file permissions and security status.")" />
+            <DashboardAsyncState State="loading" Title="@T("載入受管檔案", "Loading managed files")" Message="@T("正在讀取檔案權限與安全狀態。", "Reading file permissions and security status.")" />
         }
         else if (_state.PermissionDenied)
         {
@@ -163,7 +163,7 @@
                         <div class="panel-heading-row">
                             <div><div class="panel-title">@T("檔案清單", "File inventory")</div><div class="panel-heading-meta">@T("邏輯檔案識別、DLP 與生命週期。", "Logical file identity, DLP, and lifecycle.")</div></div>
                         </div>
-                        <div class="table-scroll-shell" tabindex="0" aria-label="@T("受管檔案清單", "Managed file list")">
+                        <div class="table-scroll-shell" tabindex="0" role="region" aria-label="@T("受管檔案清單", "Managed file list")">
                             <table class="data-table">
                                 <thead><tr><th>@T("檔案", "File")</th><th>@T("版本", "Version")</th><th>@T("分類", "Classification")</th><th>@T("生命週期", "Lifecycle")</th><th>@T("發現事項", "Findings")</th><th>@T("更新時間", "Updated")</th></tr></thead>
                                 <tbody>
@@ -186,11 +186,11 @@
                     <article class="panel domain-detail-panel">
                         @if (_selected is null)
                         {
-                            <DashboardAsyncState State="empty" Title="@T("選擇檔案", "Select a file")" Message="@T("選取一筆檔案以檢視 DLP、relations 與有效權限來源。", "Select a file to see DLP, relationships, and effective rights.")" />
+                            <DashboardAsyncState State="empty" Title="@T("選擇檔案", "Select a file")" Message="@T("選取檔案以檢視 DLP、關聯與有效權限來源。", "Select a file to see DLP, relationships, and effective rights.")" />
                         }
                         else
                         {
-                            <div class="panel-title">@_selected.FileName</div>
+                            <h2 @ref="_fileDetailHeading" class="panel-title" tabindex="-1">@_selected.FileName</h2>
                             <dl class="definition-grid">
                                 <div><dt>@T("專案", "Project")</dt><dd>@_selected.ProjectId</dd></div>
                                 <div><dt>@T("狀態", "State")</dt><dd>@AssetStateLabel(_selected.State)</dd></div>
@@ -207,20 +207,34 @@
                             {
                                 <p role="status">@T("正在讀取版本、歷史與權限…", "Reading versions, history, and rights…")</p>
                             }
-                            else if (_state.SelectionError is not null)
+                            else if (_state.SelectionError is { } selectionError)
                             {
-                                <p role="alert">@_state.SelectionError</p>
+                                @if (_state.SelectionRetryable)
+                                {
+                                    var retrySelection = new FileHistorySelection(_selected, _selectionEpoch, _state.SelectionGeneration, _state.Versions,
+                                        _state.VersionsOffset, _state.RequestedVersionId);
+                                    <DashboardAsyncState State="error" Title="@T("無法讀取檔案詳情", "Could not read file details")" Message="@selectionError">
+                                        <Action>
+                                            <button @ref="_fileDetailRetryButton" class="ghost-button" type="button" @onclick="() => RetryFileDetailAsync(retrySelection)"
+                                                    disabled="@_loading">@T("重試讀取檔案", "Retry file read")</button>
+                                        </Action>
+                                    </DashboardAsyncState>
+                                }
+                                else
+                                {
+                                    <p role="alert">@selectionError</p>
+                                }
                             }
                             else if (_state.DetailUnavailable)
                             {
-                                <p role="status">@T("目前無法取得此檔案的最新 metadata；可能已變更或不可見。", "Latest file metadata is unavailable. The file may have changed or become inaccessible.")</p>
+                                <p role="status">@T("目前無法取得此檔案的最新中繼資料。檔案可能已變更，或目前帳號無法存取。", "Latest file metadata is unavailable. The file may have changed or become inaccessible.")</p>
                             }
                             else
                             {
-                                var historySelection = new FileHistorySelection(_selected, _selectionEpoch, _state.Versions,
+                                var historySelection = new FileHistorySelection(_selected, _selectionEpoch, _state.SelectionGeneration, _state.Versions,
                                     _state.VersionsOffset, _state.RequestedVersionId);
-                                <section class="file-version-panel" aria-label="@T("版本 metadata 與歷史", "Version metadata and history")">
-                                    <div class="subpanel-title">@T("版本 metadata（唯讀）", "Version metadata (read-only)")</div>
+                                <section class="file-version-panel" aria-label="@T("版本中繼資料與歷史", "Version metadata and history")">
+                                    <div class="subpanel-title">@T("版本中繼資料（唯讀）", "Version metadata (read-only)")</div>
                                     <p>@T("最新版本", "Latest version") v@(_selected.VersionNumber) · @_selected.FileVersionId</p>
                                     @if (_state.Version is { } shown)
                                     {
@@ -336,7 +350,7 @@
                                     @if (_state.ContentMetadata is { } content)
                                     {
                                         <dl class="definition-grid">
-                                            <div><dt>@T("大小（bytes）", "Size (bytes)")</dt><dd>@(content.SizeBytes?.ToString() ?? T("未知", "Unknown"))</dd></div>
+                                            <div><dt>@T("大小（位元組）", "Size (bytes)")</dt><dd>@(content.SizeBytes?.ToString() ?? T("未知", "Unknown"))</dd></div>
                                             <div><dt>SHA-256</dt><dd>@(content.ContentSha256 ?? T("未知", "Unknown"))</dd></div>
                                         </dl>
                                     }
@@ -408,7 +422,9 @@
                                         <p>@T($"本頁可顯示成功事件 {audit.Items.Count} 筆，範圍限於本頁且拒絕詳細資訊已遮罩。", $"Successful events shown on this page: {audit.Items.Count}. Denial details are redacted.")</p>
                                         @foreach (var entry in audit.Items)
                                         {
-                                            <p @key="entry.AuditId"><ClientLocalTime Value="entry.CreatedAt" /> · @T($"{entry.Operation} · 操作者：已遮罩 · 用途：已遮罩", $"{entry.Operation} · Actor: redacted · Purpose: redacted")</p>
+                                            <p @key="entry.AuditId" data-audit-operation="@entry.Operation">
+                                                <ClientLocalTime Value="entry.CreatedAt" /> · @DashboardText.Label(entry.Operation) · @T("操作者：已遮罩 · 用途：已遮罩", "Actor: redacted · Purpose: redacted")
+                                            </p>
                                         }
                                         <nav class="file-pagination" aria-label="@T("已遮罩稽核分頁", "Redacted audit pagination")">
                                             <button class="ghost-button" @onclick="@(() => _state.ReadAuditAsync(Authentication, Math.Max(0, audit.Offset - FileMetadataReadState.PageSize)))" disabled="@(audit.Offset == 0)">@T("上一頁稽核", "Previous audit page")</button>
@@ -427,26 +443,26 @@
                                 <div class="rights-list">
                                     @foreach (var decision in _rights.Decisions)
                                     {
-                                        <article><span class="status-badge @(decision.Allowed ? "ok" : "bad")">@(decision.Allowed ? T("允許", "Allowed") : T("拒絕", "Denied"))</span><strong>@decision.Right</strong><small>@decision.Tier · @decision.Explanation</small></article>
+                                        <article><span class="status-badge @(decision.Allowed ? "ok" : "bad")">@(decision.Allowed ? T("允許", "Allowed") : T("拒絕", "Denied"))</span><strong>@decision.Right</strong><small data-permission-tier="@decision.Tier">@DashboardFormatting.PermissionTier(decision.Tier) · @DashboardFormatting.PermissionExplanation(decision.Allowed, decision.Tier, decision.Explanation)</small></article>
                                     }
                                 </div>
                             }
-                            <div class="authority-callout">@T("所有 transfer 與內容讀取都由 ContextHub logical capability 終止；頁面不呈現底層儲存定位資訊。", "ContextHub handles transfers and content reads without exposing storage locations.")</div>
+                            <div class="authority-callout">@T("檔案傳輸與內容讀取由 ContextHub 處理，底層儲存位置受到保護。", "ContextHub handles transfers and content reads without exposing storage locations.")</div>
                         }
                     </article>
                 </section>
 
                 @if (_state.CanReviewFileSecurity && _selected is not null && _loadError is null)
                 {
-                    <HighRiskOperationGuard OperationName="@T("解除 quarantine", "Release from quarantine")"
-                                            Summary="@T("Restricted file release 必須依 server policy 取得 human assurance。", "Server policy requires human verification before releasing a restricted file.")"
-                                            Reason="@T("安全 finding 已完成處置且需要重新掃描", "The security finding has been addressed and a rescan is required")"
-                                            ImpactPreview="@T("只影響所選 FileVersion；仍需完成 rescan 才能恢復 search、embedding 或 transfer。", "Applies to the selected version only. Search, embedding, and transfer require a completed rescan.")"
-                                            OutcomeReadBack="@T("尚未送出 mutation；目前只顯示 server requirement read-back。", "No change has been requested. The requirements shown come from the server.")"
-                                            ActionLabel="@T("要求解除 quarantine", "Request quarantine release")"
+                    <HighRiskOperationGuard OperationName="@T("解除隔離", "Release from quarantine")"
+                                            Summary="@T("只有分類與生命週期皆為隔離中的檔案版本可申請覆核。伺服器會核對外部核准紀錄。", "Only versions with both a quarantined classification and a quarantined lifecycle are eligible. The server verifies external approval.")"
+                                            Reason="@T("安全問題處理後，請申請重新掃描。", "Request a rescan after addressing the security finding.")"
+                                            ImpactPreview="@T("僅影響所選版本。核准後仍會維持隔離，重新掃描通過後才可依權限恢復搜尋、向量化或傳輸。", "The selected version stays quarantined after approval. Search, embedding, and transfer require a successful rescan and appropriate permissions.")"
+                                            OutcomeReadBack="@T("尚未送出變更。此處僅顯示伺服器回傳的驗證要求。", "No change has been requested. The requirements shown come from the server.")"
+                                            ActionLabel="@T("要求解除隔離", "Request quarantine release")"
                                             Decision="_releaseRequirement"
                                             ActionAvailable="false"
-                                            UnavailableReason="@T("請由具 security:manage authority 的核准流程送出 external approval 與 reason。", "Submit external approval and a reason through a workflow authorized for security:manage.")" />
+                                            UnavailableReason="@T("請透過具備 security:manage 權限的流程提交外部核准紀錄與原因。", "Submit external approval and a reason through a workflow authorized for security:manage.")" />
                 }
             }
         }
@@ -508,23 +524,24 @@
 
     private static IReadOnlyList<DomainSurfaceLink> FileLinks =>
     [
-        new(T("受管檔案", "Managed Files"), "/files", T("FileAsset、DLP、quarantine 與 effective rights", "File assets, DLP, quarantine, and effective rights")),
-        new(T("記憶資料", "Memories"), "/memories", T("知識內容與 revisions", "Knowledge content and revisions")),
-        new(T("記憶圖譜", "Memory Graph"), "/graph", T("關係 projection", "Relationship projection")),
-        new(T("記憶整理", "Memory Retention"), "/retention", T("Retention 與 archive governance", "Retention and archive governance")),
-        new(T("營運健康", "Operations Health"), "/operations#logical-storage", T("Logical storage 與 transfer health", "Logical storage and transfer health"))
+        new(T("受管檔案", "Managed Files"), "/files", T("檔案資產、資料外洩防護、隔離與有效權限", "File assets, DLP, quarantine, and effective rights")),
+        new(T("記憶資料", "Memories"), "/memories", T("知識內容與修訂紀錄", "Knowledge content and revisions")),
+        new(T("記憶圖譜", "Memory Graph"), "/graph", T("關聯檢視", "Relationship projection")),
     ];
 
     private readonly CancellationTokenSource _cts = new();
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId, Guid VersionId, long Revision), ConfirmManagedFileReuseRequest> _reuseRecovery = [];
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId), ManagedFileCanonicalTagAssignmentRequest> _tagAssignmentRecovery = [];
     private sealed record FileDeleteRecovery(ManagedFileInventoryResult Source, FileDeleteRequest Request, int Epoch);
-    private sealed record FileHistorySelection(ManagedFileInventoryResult File, int Epoch, ManagedFileMetadataPage? Page,
+    private sealed record FileHistorySelection(ManagedFileInventoryResult File, int Epoch, long Generation, ManagedFileMetadataPage? Page,
         int Offset, Guid? Pin);
     private readonly Dictionary<(DashboardExportAccount Account, string Project, Guid FileId, Guid VersionId, long Revision), FileDeleteRecovery> _deleteRecovery = [];
     private readonly HashSet<Guid> _deleteBlockedFileIds = [];
     private int _tagAssignmentEpoch;
     private int _selectionEpoch;
+    private (ManagedFileInventoryResult File, long Generation)? _focusDetailFor;
+    private ElementReference _fileDetailHeading;
+    private ElementReference _fileDetailRetryButton;
     private CancellationTokenSource? _deleteRefresh;
     private string? _deleteStatus;
     private string? _deleteStatusFileName;
@@ -620,6 +637,18 @@
         _state = new FileMetadataReadState(ApiClient, Authentication);
         Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
         return LoadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusDetailFor is not { } focus) return;
+        _focusDetailFor = null;
+        if (_cts.IsCancellationRequested || _loading || focus.Generation != _state.SelectionGeneration || !ReferenceEquals(_selected, focus.File)) return;
+
+        var target = _state.SelectionRetryable ? _fileDetailRetryButton : _fileDetailHeading;
+        if (target.Context is null) return;
+        try { await target.FocusAsync(); }
+        catch (JSDisconnectedException) { }
     }
 
     private void OnAuthenticationStateChanged(Task<AuthenticationState> authenticationState)
@@ -737,17 +766,28 @@
             : _state.LoadAsync(_projectId, offset, refreshDlpSummary, cancellationToken);
     private Task SelectAsync(ManagedFileInventoryResult file) => SelectDetailAsync(file);
 
-    private async Task SelectDetailAsync(ManagedFileInventoryResult? file, Guid? versionId = null, int versionsOffset = 0)
+    private async Task SelectDetailAsync(ManagedFileInventoryResult? file, Guid? versionId = null, int versionsOffset = 0,
+        bool focusReadback = false)
     {
         _contentPurpose = string.Empty;
-        _selectionEpoch++;
+        var selectionEpoch = ++_selectionEpoch;
+        _focusDetailFor = null;
         _deleteRefresh?.Cancel();
         _fileSelectionAccountEpoch = -1;
         if (file is null) return;
 
         var accountEpoch = _tagAssignmentEpoch;
-        await _state.SelectAsync(file, versionId, versionsOffset);
-        if (accountEpoch == _tagAssignmentEpoch) _fileSelectionAccountEpoch = accountEpoch;
+        var previousGeneration = _state.SelectionGeneration;
+        var read = _state.SelectAsync(file, versionId, versionsOffset);
+        var generation = _state.SelectionGeneration;
+        await read;
+        if (accountEpoch == _tagAssignmentEpoch && selectionEpoch == _selectionEpoch &&
+            generation != previousGeneration && generation == _state.SelectionGeneration)
+        {
+            _fileSelectionAccountEpoch = accountEpoch;
+            if (_selected is { } selected && (_state.SelectionRetryable || (focusReadback && _state.SelectionError is null && !_state.DetailUnavailable)))
+                _focusDetailFor = (selected, generation);
+        }
     }
 
     private void SetContentPurpose(string? purpose)
@@ -762,10 +802,18 @@
     private Task ReadAuditAsync() => _state.ReadAuditAsync(Authentication);
 
     private Task SelectHistoryAsync(FileHistorySelection selection, Guid? versionId, int offset)
-        => !_cts.IsCancellationRequested && selection.Epoch == _selectionEpoch && !_state.SelectionLoading &&
+        => !_cts.IsCancellationRequested && selection.Epoch == _selectionEpoch &&
+           selection.Generation == _state.SelectionGeneration && !_state.SelectionLoading &&
            _loadError is null && _state.SelectionError is null && !_state.DetailUnavailable &&
            ReferenceEquals(selection.File, _selected) && ReferenceEquals(selection.Page, _state.Versions)
             ? SelectDetailAsync(selection.File, versionId, offset) : Task.CompletedTask;
+
+    private Task RetryFileDetailAsync(FileHistorySelection selection)
+        => !_cts.IsCancellationRequested && !_loading && !_state.SelectionLoading && !_state.PermissionDenied && _loadError is null &&
+           _state.SelectionRetryable && selection.Epoch == _selectionEpoch && selection.Generation == _state.SelectionGeneration &&
+           ReferenceEquals(selection.File, _selected) &&
+           selection.Pin == _state.RequestedVersionId && selection.Offset == _state.VersionsOffset
+            ? SelectDetailAsync(selection.File, selection.Pin, selection.Offset, focusReadback: true) : Task.CompletedTask;
 
     private Task WithFreshPurpose(Func<Task> read) { _contentPurpose = string.Empty; return read(); }
 

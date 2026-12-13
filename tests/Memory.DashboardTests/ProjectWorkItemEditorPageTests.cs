@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Rendering;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
 
 namespace Memory.DashboardTests;
 
@@ -57,6 +58,80 @@ public sealed class ProjectWorkItemEditorPageTests
         var account = DashboardExportAccount.Require((await auth).User);
         api.EditAccounts.Should().Equal(account, account);
         renderer.Find($"work-item-select-{api.First.Id:N}").Text.Should().Contain("saved-draft");
+    }
+
+    [Fact]
+    public async Task Concurrent_list_denial_takes_precedence_over_a_transient_failure_and_clears_old_rows()
+    {
+        var api = new Api();
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        await renderer.ClickAsync($"work-item-select-{api.First.Id:N}");
+        await renderer.ChangeAsync("editor-title", "private previous draft");
+        api.ReadList = (request, _) => Task.FromException<IReadOnlyList<ProjectWorkItemResult>>(new HttpRequestException(
+            "internal diagnostic", null, request.ProjectId == "ContextHub" ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Forbidden));
+
+        await renderer.ClickAsync("work-items-refresh");
+
+        var elements = renderer.Elements();
+        elements.Single(element => Equals(element.Attribute("role"), "alert")).Text.Should().Contain("403").And.NotContain("internal diagnostic");
+        elements.Should().NotContain(element => ((string?)element.Attribute("data-testid") ?? string.Empty).StartsWith("work-item-select-", StringComparison.Ordinal) ||
+            Equals(element.Attribute("data-testid"), "editor-title"));
+        elements.Should().NotContain(element => element.Tag == "button" && element.Text.Trim() == "重試讀取這一頁");
+    }
+
+    [Fact]
+    public async Task Delayed_count_denial_wins_over_a_transient_list_failure_in_the_same_project()
+    {
+        var api = new Api();
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        await renderer.ChangeAsync("work-items-project", "ContextHub");
+        await renderer.ChangeAsync("editor-title", "previous project draft");
+        var pendingCounts = new TaskCompletionSource<ProjectWorkItemCounts?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.ReadCounts = (_, _) => pendingCounts.Task;
+        api.ReadList = (_, _) => Task.FromException<IReadOnlyList<ProjectWorkItemResult>>(new HttpRequestException(null, null, HttpStatusCode.ServiceUnavailable));
+
+        var refresh = renderer.ClickAsync("work-items-refresh");
+        await renderer.FlushAsync();
+        try
+        {
+            renderer.Elements().Should().NotContain(element => element.Tag == "button" && element.Text.Trim() == "重試讀取這一頁");
+            pendingCounts.SetException(new HttpRequestException(null, null, HttpStatusCode.Forbidden));
+            await refresh.WaitAsync(TimeSpan.FromSeconds(5));
+            var elements = renderer.Elements();
+            elements.Single(element => Equals(element.Attribute("role"), "alert")).Text.Should().Contain("403").And.NotContain("503");
+            elements.Should().NotContain(element => ((string?)element.Attribute("data-testid") ?? string.Empty).StartsWith("work-item-select-", StringComparison.Ordinal) ||
+                Equals(element.Attribute("data-testid"), "editor-title"));
+            elements.Should().NotContain(element => element.Tag == "button" && element.Text.Trim() == "重試讀取這一頁");
+        }
+        finally
+        {
+            pendingCounts.TrySetCanceled();
+            await refresh;
+        }
+    }
+
+    [Fact]
+    public async Task A_new_session_for_the_same_user_rebinds_the_list_to_the_current_account()
+    {
+        var api = new Api();
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        var original = await Auth();
+        await renderer.MountAsync<PageHost>(Parameters(Task.FromResult(original)));
+        api.PageAccounts.Clear();
+        var identity = new ClaimsIdentity(original.User.Claims, original.User.Identity!.AuthenticationType);
+        identity.AddClaim(new Claim(DashboardExportAccount.SessionIdClaim, Guid.NewGuid().ToString("D")));
+        var current = new ClaimsPrincipal(identity);
+
+        await renderer.UpdateAsync(Parameters(Task.FromResult(new AuthenticationState(current))));
+
+        var account = DashboardExportAccount.Require(current);
+        api.PageAccounts.Select(call => call.Operation).Should().Contain(["catalog", "list"]);
+        api.PageAccounts.Should().OnlyContain(call => call.Account == account);
     }
 
     [Fact]
@@ -134,10 +209,11 @@ public sealed class ProjectWorkItemEditorPageTests
     {
         var api = new Api();
         var runningDraft = api.First with { Status = ProjectWorkItemStatus.InProgress, DefinitionState = ProjectWorkItemDefinitionState.Draft };
-        var ready = runningDraft with { Id = Guid.NewGuid(), Title = "running ready outside initial page", DefinitionState = ProjectWorkItemDefinitionState.ReadyForDevelopment };
-        var pendingReady = ready with { Id = Guid.NewGuid(), Title = "pending ready outside initial page", Status = ProjectWorkItemStatus.Pending };
+        var developing = runningDraft with { Id = Guid.NewGuid(), Title = "developing outside initial page", DefinitionState = ProjectWorkItemDefinitionState.InDevelopment };
+        var runningReady = developing with { Id = Guid.NewGuid(), Title = "running ready outside initial page", DefinitionState = ProjectWorkItemDefinitionState.ReadyForDevelopment };
+        var pendingReady = runningReady with { Id = Guid.NewGuid(), Title = "pending ready outside initial page", Status = ProjectWorkItemStatus.Pending };
         var rows = Enumerable.Range(0, 99).Select(index => api.First with { Id = Guid.NewGuid(), Title = $"Pending draft {index}" })
-            .Prepend(runningDraft).Append(ready).Append(pendingReady).ToArray();
+            .Prepend(runningDraft).Append(developing).Append(runningReady).Append(pendingReady).ToArray();
         var requests = new List<ProjectWorkItemListRequest>();
         api.ReadList = (request, _) =>
         {
@@ -150,7 +226,7 @@ public sealed class ProjectWorkItemEditorPageTests
         await using var renderer = Renderer(services);
         await renderer.MountAsync<PageHost>(Parameters(Auth()));
         await renderer.ChangeAsync("work-items-project", "ContextHub");
-        Visible(ready).Should().BeFalse();
+        Visible(developing).Should().BeFalse();
         requests.Clear();
 
         if (statusFirst)
@@ -164,19 +240,21 @@ public sealed class ProjectWorkItemEditorPageTests
             await ChangeFilterAsync(renderer, "篩選待辦狀態", ProjectWorkItemStatus.InProgress.ToString());
         }
 
-        Visible(ready).Should().BeTrue();
+        Visible(developing).Should().BeTrue();
+        Visible(runningReady).Should().BeFalse();
         Visible(runningDraft).Should().BeFalse();
         Visible(pendingReady).Should().BeFalse();
 
         await ChangeFilterAsync(renderer, "篩選成熟度", string.Empty);
-        Visible(ready).Should().BeTrue();
+        Visible(developing).Should().BeTrue();
+        Visible(runningReady).Should().BeTrue();
         Visible(runningDraft).Should().BeTrue();
         Visible(pendingReady).Should().BeFalse();
         ProjectWorkItemListRequest[] expectedRequests =
         [
             statusFirst ? new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101)
-                : new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101, DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment),
-            new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101, DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment),
+                : new("ContextHub", Limit: 101, DefinitionState: ProjectWorkItemDefinitionState.InDevelopment),
+            new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101, DefinitionState: ProjectWorkItemDefinitionState.InDevelopment),
             new("ContextHub", Status: ProjectWorkItemStatus.InProgress, Limit: 101)
         ];
         requests.Should().Equal(expectedRequests);
@@ -184,7 +262,8 @@ public sealed class ProjectWorkItemEditorPageTests
         await ChangeFilterAsync(renderer, "篩選待辦狀態", string.Empty);
         await ChangeFilterAsync(renderer, "篩選成熟度", ProjectWorkItemDefinitionState.ReadyForDevelopment.ToString());
         Visible(pendingReady).Should().BeTrue();
-        Visible(ready).Should().BeFalse();
+        Visible(runningReady).Should().BeTrue();
+        Visible(developing).Should().BeFalse();
         Filter(renderer, "篩選待辦狀態").Text.Should().Contain("已完成");
         api.CountProjects.Should().Equal("ContextHub");
 
@@ -670,7 +749,19 @@ public sealed class ProjectWorkItemEditorPageTests
         .AddScoped<WorkItemEditRecoveryJournal>()
         .AddScoped<IWorkItemEditBrowserRecoveryStore, TestWorkItemEditBrowserRecoveryStore>()
         .AddSingleton<NavigationManager>(new TestNavigationManager())
+        .AddSingleton<IJSRuntime, WorkItemFocusJavaScript>()
         .BuildServiceProvider();
+
+    private sealed class WorkItemFocusJavaScript : IJSRuntime
+    {
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, object?[]? args)
+            => InvokeAsync<TValue>(identifier, CancellationToken.None, args);
+
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args)
+            => identifier is "contextHubShell.focusCurrentItem" or "Blazor._internal.domWrapper.focus"
+                ? ValueTask.FromResult(default(TValue)!)
+                : ValueTask.FromException<TValue>(new InvalidOperationException($"Unexpected JavaScript call: {identifier}"));
+    }
 
     private sealed class TestNavigationManager : NavigationManager
     {

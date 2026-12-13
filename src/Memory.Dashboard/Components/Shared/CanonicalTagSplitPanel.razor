@@ -7,67 +7,69 @@
 @if (_project.Length > 0)
 {
     <section class="panel" aria-labelledby="@_headingId">
-        <h2 id="@_headingId" class="panel-title">標籤拆分</h2>
+        <h2 id="@_headingId" class="panel-title">@T("標籤拆分", "Tag split")</h2>
         <form name="canonicalTagSplitPrepare" class="detail-actions" @onsubmit="PrepareAsync" @onsubmit:preventDefault="true">
             <label class="dashboard-scope-field">
-                <span>來源標籤 ID</span>
+                <span>@T("來源標籤 ID", "Source tag ID")</span>
                 <input name="splitSourceId" @bind="_source" @bind:event="oninput" @bind:after="InvalidateDraft" required maxlength="36" spellcheck="false" disabled="@Busy" />
             </label>
             <label class="dashboard-scope-field">
-                <span>候選資源 ID（每行一個）</span>
+                <span>@T("候選資源 ID（每行一個）", "Candidate resource IDs (one per line)")</span>
                 <textarea name="splitCandidateIds" @bind="_candidates" @bind:event="oninput" @bind:after="UpdateCandidateText"
                           required="@(_importedCandidates is null)" maxlength="@MaxInlineCandidateCharacters" rows="3" spellcheck="false" disabled="@Busy"></textarea>
             </label>
             <label class="dashboard-scope-field">
-                <span>或匯入 UTF-8 候選清單（.txt，每行一個，最多 8 MiB）</span>
+                <span>@T("或匯入 UTF-8 候選清單（.txt，每行一個，最多 8 MiB）", "Or import a UTF-8 list (.txt, one ID per line, up to 8 MiB)")</span>
                 <InputFile @key="_fileInputKey" OnChange="LoadCandidateFileAsync" accept=".txt,text/plain"
                            disabled="@Busy" data-testid="split-candidate-file" />
             </label>
-            <button type="submit" class="ghost-button" disabled="@Busy" data-testid="prepare-canonical-tag-split">建立拆分提案</button>
+            <button type="submit" class="ghost-button" disabled="@Busy" data-testid="prepare-canonical-tag-split">@T("建立拆分提案", "Create split proposal")</button>
         </form>
         <form name="canonicalTagSplitReview" class="detail-actions" @onsubmit="ReviewAsync" @onsubmit:preventDefault="true">
             <label class="dashboard-scope-field">
-                <span>拆分提案 ID</span>
+                <span>@T("拆分提案 ID", "Split proposal ID")</span>
                 <input name="splitProposalId" @bind="_proposal" @bind:event="oninput" @bind:after="ClearReview" required maxlength="36" spellcheck="false" disabled="@Busy" />
             </label>
             <label class="dashboard-scope-field">
-                <span>目標標籤 ID</span>
+                <span>@T("目標標籤 ID", "Target tag ID")</span>
                 <input name="splitTargetId" @bind="_target" @bind:event="oninput" @bind:after="ClearReview" required maxlength="36" spellcheck="false" disabled="@Busy" />
             </label>
-            <button type="submit" class="ghost-button" disabled="@Busy" data-testid="review-canonical-tag-split">核對拆分影響</button>
+            <button type="submit" class="ghost-button" disabled="@Busy" data-testid="review-canonical-tag-split">@T("核對拆分影響", "Review split impact")</button>
         </form>
         <p role="status" aria-atomic="true" data-testid="canonical-tag-split-status">@_status</p>
         @if (_review is { } presented)
         {
             var review = presented.Review;
-            <dl id="@_reviewId" class="definition-grid" aria-label="拆分影響">
-                <div><dt>來源標籤與修訂</dt><dd>@TagName(_sourceEntry, review.SourceId, review.SourceRevision) · @review.SourceRevision</dd></div>
-                <div><dt>目標標籤與修訂</dt><dd>@TagName(_targetEntry, review.TargetId, review.TargetRevision) · @review.TargetRevision</dd></div>
-                <div><dt>受影響的來源綁定</dt><dd>@DashboardFormatting.Integer(review.AffectedBindings)</dd></div>
-                <div><dt>目標已有綁定</dt><dd>@DashboardFormatting.Integer(review.ExistingTargetBindings)</dd></div>
-                <div><dt>阻擋拆分的歷史綁定</dt><dd>@DashboardFormatting.Integer(review.BlockingHistoricalBindings)</dd></div>
+            <dl id="@_reviewId" class="definition-grid" aria-label="@T("拆分影響", "Split impact")">
+                <div><dt>@T("來源標籤與修訂", "Source tag and revision")</dt><dd>@TagName(_sourceEntry, review.SourceId, review.SourceRevision) · @review.SourceRevision</dd></div>
+                <div><dt>@T("目標標籤與修訂", "Target tag and revision")</dt><dd>@TagName(_targetEntry, review.TargetId, review.TargetRevision) · @review.TargetRevision</dd></div>
+                <div><dt>@T("受影響的來源綁定", "Affected source bindings")</dt><dd>@DashboardFormatting.Integer(review.AffectedBindings)</dd></div>
+                <div><dt>@T("目標已有綁定", "Existing target bindings")</dt><dd>@DashboardFormatting.Integer(review.ExistingTargetBindings)</dd></div>
+                <div><dt>@T("阻擋拆分的歷史綁定", "Historical bindings blocking the split")</dt><dd>@DashboardFormatting.Integer(review.BlockingHistoricalBindings)</dd></div>
             </dl>
             @if (_pending && _receipt is null)
             {
-                <button type="button" class="ghost-button" @onclick="() => ConfirmAsync(presented, retry: true)" disabled="@Busy" data-testid="retry-canonical-tag-split">重試同一筆拆分確認</button>
+                <button type="button" class="ghost-button" @onclick="() => ConfirmAsync(presented, retry: true)" disabled="@Busy" data-testid="retry-canonical-tag-split">@T("重試同一筆拆分確認", "Retry the same split confirmation")</button>
             }
             else if (review.BlockingHistoricalBindings == 0 && _receipt is null)
             {
-                <p>確認後會搬移已審閱的綁定，來源標籤仍可使用。</p>
-                <button type="button" class="primary-button" @onclick="() => ConfirmAsync(presented, retry: false)" disabled="@Busy" aria-describedby="@_reviewId" data-testid="confirm-canonical-tag-split">確認拆分</button>
+                <p>@T("確認後會搬移已審閱的綁定，來源標籤仍可使用。", "Confirmation moves the reviewed bindings. The source tag remains available.")</p>
+                <button type="button" class="primary-button" @onclick="() => ConfirmAsync(presented, retry: false)" disabled="@Busy" aria-describedby="@_reviewId" data-testid="confirm-canonical-tag-split">@T("確認拆分", "Confirm split")</button>
             }
         }
         @if (_receipt is { } receipt)
         {
-            <dl class="definition-grid" aria-label="拆分稽核結果">
-                <div><dt>稽核回執</dt><dd><code>@receipt.ProposalId</code></dd></div>
-                <div><dt>已搬移綁定</dt><dd>@DashboardFormatting.Integer(receipt.MovedBindings)</dd></div>
+            <dl class="definition-grid" aria-label="@T("拆分稽核結果", "Split audit result")">
+                <div><dt>@T("稽核回執", "Audit receipt")</dt><dd><code>@receipt.ProposalId</code></dd></div>
+                <div><dt>@T("已搬移綁定", "Moved bindings")</dt><dd>@DashboardFormatting.Integer(receipt.MovedBindings)</dd></div>
             </dl>
         }
     </section>
 }
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
     [Parameter] public EventCallback OnConfirmed { get; set; }
 
@@ -123,7 +125,7 @@
             _target = entry.DefinitionId.ToString("D");
             ClearReview();
         }
-        _status = isSource ? $"已帶入拆分來源 {entry.Name}。" : $"已帶入拆分目標 {entry.Name}。";
+        _status = isSource ? T($"已帶入拆分來源 {entry.Name}。", $"Selected {entry.Name} as the split source.") : T($"已帶入拆分目標 {entry.Name}。", $"Selected {entry.Name} as the split target.");
         StateHasChanged();
     }
 
@@ -134,11 +136,11 @@
         var candidates = _importedCandidates ?? ParseCandidates(_candidates);
         if (!ReadId(_source, out var sourceId) || candidates is null)
         {
-            _status = "請填入有效的來源標籤 ID，並逐行輸入 1 到 5,000 個候選資源 ID。";
+            _status = T("請填入有效的來源標籤 ID，並逐行輸入 1 到 5,000 個候選資源 ID。", "Enter a valid source tag ID and 1 to 5,000 candidate resource IDs, one per line.");
             return Task.CompletedTask;
         }
 
-        return RunAsync("正在建立拆分提案…", async (account, project, token) =>
+        return RunAsync(T("正在建立拆分提案…", "Creating the split proposal…"), async (account, project, token) =>
         {
             var preview = await ApiClient.PreviewCanonicalTagSplitAsync(project, sourceId, candidates, account, token);
             await EnsureCurrentAsync(account, token);
@@ -148,7 +150,7 @@
                 throw new InvalidDataException("The split proposal differs from the selected candidates.");
 
             _proposal = preview.ProposalId.ToString("D");
-            _status = $"拆分提案已就緒，候選資源 {DashboardFormatting.Integer(candidates.Length)} 筆。請核對拆分影響。";
+            _status = T($"拆分提案已就緒，候選資源 {DashboardFormatting.Integer(candidates.Length)} 筆。請核對拆分影響。", $"The split proposal is ready with {DashboardFormatting.Integer(candidates.Length)} candidate resources. Review the split impact.");
         });
     }
 
@@ -162,11 +164,11 @@
         if (file.Size is <= 0 or > MaxCandidateFileBytes)
         {
             _fileInputKey++;
-            _status = "請選擇 8 MiB 以內的 UTF-8 候選清單。";
+            _status = T("請選擇 8 MiB 以內的 UTF-8 候選清單。", "Choose a UTF-8 candidate list no larger than 8 MiB.");
             return Task.CompletedTask;
         }
 
-        return RunAsync("正在讀取候選清單…", async (account, _, token) =>
+        return RunAsync(T("正在讀取候選清單…", "Reading the candidate list…"), async (account, _, token) =>
         {
             string text;
             try
@@ -178,7 +180,7 @@
             catch (Exception exception) when (!token.IsCancellationRequested && exception is IOException or DecoderFallbackException)
             {
                 _fileInputKey++;
-                _status = "無法讀取候選清單，請選擇有效的 UTF-8 文字檔。";
+                _status = T("無法讀取候選清單，請選擇有效的 UTF-8 文字檔。", "The candidate list could not be read. Choose a valid UTF-8 text file.");
                 return;
             }
 
@@ -187,13 +189,13 @@
             if (candidates is null)
             {
                 _fileInputKey++;
-                _status = "候選清單須包含 1 到 5,000 個有效的資源 ID，每行一筆。";
+                _status = T("候選清單須包含 1 到 5,000 個有效的資源 ID，每行一筆。", "The list must contain 1 to 5,000 valid resource IDs, one per line.");
                 return;
             }
 
             _candidates = string.Empty;
             _importedCandidates = candidates;
-            _status = $"已載入 {DashboardFormatting.Integer(candidates.Length)} 筆候選。請建立拆分提案。";
+            _status = T($"已載入 {DashboardFormatting.Integer(candidates.Length)} 筆候選。請建立拆分提案。", $"Loaded {DashboardFormatting.Integer(candidates.Length)} candidates. Create the split proposal.");
         });
     }
 
@@ -221,17 +223,17 @@
         ClearReview();
         if (!ReadId(_proposal, out var proposalId) || !ReadId(_target, out var targetId))
         {
-            _status = "請輸入有效的拆分提案與目標標籤 ID。";
+            _status = T("請輸入有效的拆分提案與目標標籤 ID。", "Enter valid IDs for the split proposal and target tag.");
             return Task.CompletedTask;
         }
 
-        return RunAsync("正在核對拆分影響…", async (account, project, token) =>
+        return RunAsync(T("正在核對拆分影響…", "Reviewing split impact…"), async (account, project, token) =>
         {
             if (_unsettled.TryGetValue(RecoveryKey(account, project, proposalId, targetId), out var unsettled))
             {
                 _review = new(unsettled, account, project);
                 _pending = true;
-                _status = "上一筆拆分尚未取得回執，可用原請求重試。";
+                _status = T("上一筆拆分尚未取得回執，可用原請求重試。", "There is no receipt for the last split yet. You can retry the original request.");
                 return;
             }
 
@@ -241,7 +243,7 @@
                 throw new InvalidDataException("The split review does not match the requested proposal and target.");
 
             _review = new(review, account, project);
-            _status = review.BlockingHistoricalBindings > 0 ? "目標有歷史綁定，請選擇其他目標後重新核對。" : "已取得拆分影響，請確認後套用。";
+            _status = review.BlockingHistoricalBindings > 0 ? T("目標有歷史綁定，請選擇其他目標後重新核對。", "The target has historical bindings. Choose another target and review again.") : T("已取得拆分影響，請確認後套用。", "The split impact is ready. Review it before confirming.");
         });
     }
 
@@ -251,7 +253,7 @@
         if (Busy || !ReferenceEquals(_review, presented) || _pending != retry ||
             review.BlockingHistoricalBindings != 0 || _receipt is not null) return Task.CompletedTask;
 
-        return RunAsync("正在核對並送出拆分確認…", async (account, project, token) =>
+        return RunAsync(T("正在核對並送出拆分確認…", "Checking and submitting the split confirmation…"), async (account, project, token) =>
         {
             if (account != presented.Account || !ProjectContext.Matches(project, presented.ProjectId)) throw new UnauthorizedAccessException();
             var key = RecoveryKey(account, project, review.ProposalId, review.TargetId);
@@ -265,7 +267,7 @@
                 if (current != review)
                 {
                     ClearReview();
-                    _status = "拆分影響已變更，請重新核對後再確認。";
+                    _status = T("拆分影響已變更，請重新核對後再確認。", "The split impact changed. Review it again before confirming.");
                     return;
                 }
                 _unsettled.Add(key, review);
@@ -293,7 +295,7 @@
             _unsettled.Remove(key);
             _pending = false;
             _receipt = receipt;
-            _status = $"已取得標籤拆分回執 {receipt.ProposalId:D}。";
+            _status = T($"已取得標籤拆分回執 {receipt.ProposalId:D}。", $"Received tag split receipt {receipt.ProposalId:D}.");
             await OnConfirmed.InvokeAsync();
         });
     }
@@ -313,25 +315,25 @@
         catch (UnauthorizedAccessException) when (!operation.IsCancellationRequested)
         {
             ClearReview();
-            _status = "登入身分已變更或無法核對，請重新登入後再操作。";
+            _status = T("登入身分已變更或無法核對，請重新登入後再操作。", "The signed-in account changed or could not be verified. Sign in again before continuing.");
         }
         catch (HttpRequestException exception) when (!operation.IsCancellationRequested && IsRejected(exception))
         {
             if (_review is { Review: var review, Account: var account } &&
                 _unsettled.ContainsKey(RecoveryKey(account, project, review.ProposalId, review.TargetId)))
             {
-                _status = "尚未取得拆分回執，請確認存取權限後用原請求重試。";
+                _status = T("尚未取得拆分回執，請確認存取權限後用原請求重試。", "There is no split receipt yet. Check your access and retry the original request.");
             }
             else
             {
                 ClearReview();
-                _status = "目前無法操作拆分，請核對提案、標籤及存取權限後再試。";
+                _status = T("目前無法操作拆分，請核對提案、標籤及存取權限後再試。", "The split could not be processed. Check the proposal, tags, and access before retrying.");
             }
         }
         catch (Exception)
         {
             if (!operation.IsCancellationRequested)
-                _status = _pending ? "尚未取得拆分回執，可用同一筆請求重試。" : "無法完成拆分核對，請再試一次。";
+                _status = _pending ? T("尚未取得拆分回執，可用同一筆請求重試。", "There is no split receipt yet. You can retry the same request.") : T("無法完成拆分核對，請再試一次。", "The split review could not be completed. Try again.");
         }
         finally
         {
@@ -394,7 +396,7 @@
         {
             if (_disposed) return;
             ResetScope();
-            _status = "登入狀態已變更，請重新核對拆分。";
+            _status = T("登入狀態已變更，請重新核對拆分。", "The sign-in state changed. Review the split again.");
             StateHasChanged();
         });
 

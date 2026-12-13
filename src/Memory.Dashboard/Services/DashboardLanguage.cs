@@ -7,6 +7,7 @@ public static class DashboardLanguage
 {
     public const string TraditionalChinese = "zh-Hant";
     public const string English = "en";
+    internal const string PreferencePath = "/account/language";
     private static readonly CultureInfo FormattingCulture = CultureInfo.CurrentCulture;
 
     public static string Current => CultureInfo.CurrentUICulture.Name == English ? English : TraditionalChinese;

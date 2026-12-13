@@ -1,9 +1,11 @@
 using Microsoft.Extensions.Logging;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using FluentAssertions;
 using Memory.Application;
@@ -164,11 +166,49 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         var sessionIssued = response.Headers.TryGetValues("Set-Cookie", out var cookies) &&
                             cookies.Any(value => value.StartsWith("contexthub.dashboard=", StringComparison.Ordinal));
         sessionIssued.Should().BeFalse("an invalid antiforgery request must never establish a dashboard session");
-        response.StatusCode.Should().Be(HttpStatusCode.Redirect);
-        response.Headers.Location!.ToString().Should().StartWith("/login?returnUrl=");
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         using var graphResponse = await client.GetAsync("/graph");
         graphResponse.StatusCode.Should().Be(HttpStatusCode.Redirect);
         graphResponse.Headers.Location!.ToString().Should().StartWith("/login?returnUrl=");
+    }
+
+    [Fact]
+    public async Task Anonymous_language_preference_changes_only_the_locale_cookie_with_a_valid_form_token()
+    {
+        using var client = _factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+        var path = DashboardLanguage.PreferencePath;
+        using var loginPage = await client.GetAsync("/login");
+        var token = ExtractAntiforgeryToken(await loginPage.Content.ReadAsStringAsync());
+        var values = new Dictionary<string, string>
+        {
+            ["language"] = "en",
+            ["returnUrl"] = "/login?returnUrl=%2Fmemories"
+        };
+
+        using var missingToken = await client.PostAsync(path, new FormUrlEncodedContent(values));
+        missingToken.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        missingToken.Headers.Contains("Set-Cookie").Should().BeFalse();
+
+        values["__RequestVerificationToken"] = token;
+        using var valid = await client.PostAsync(path, new FormUrlEncodedContent(values));
+        valid.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        valid.Headers.Location!.OriginalString.Should().Be(values["returnUrl"]);
+        valid.Headers.GetValues("Set-Cookie").Should().ContainSingle()
+            .Which.Should().StartWith(".AspNetCore.Culture=");
+
+        using var protectedPage = await client.GetAsync("/memories");
+        protectedPage.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        protectedPage.Headers.Location!.OriginalString.Should().StartWith("/login?returnUrl=");
+        using var preferenceGet = await client.GetAsync(path);
+        preferenceGet.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        preferenceGet.Headers.Location!.OriginalString.Should().StartWith("/login?returnUrl=");
+        using var childPost = await client.PostAsync(path + "/child", new FormUrlEncodedContent(values));
+        childPost.StatusCode.Should().Be(HttpStatusCode.Redirect);
+        childPost.Headers.Location!.OriginalString.Should().StartWith("/login?returnUrl=");
     }
 
     [Fact]
@@ -261,8 +301,8 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
     }
 
     [Theory]
-    [InlineData("/files", "受管檔案", "檔案清單", "有效權限", "要求解除 quarantine")]
-    [InlineData("/secrets", "Secrets 與 MFA", "憑證清冊", "Foundation 權限判定與來源", "伺服器會依操作另行核對 Secret 授權、驗證強度及執行租約")]
+    [InlineData("/files", "受管檔案", "檔案清單", "有效權限", "要求解除隔離")]
+    [InlineData("/secrets", "密鑰與 MFA", "憑證清冊", "Foundation 權限判定與來源", "伺服器會依操作另行核對憑證授權、驗證強度及執行租約")]
     public async Task Wave6B_Domain_Surfaces_Should_Render_Authority_Rights_And_Server_Assurance(
         string route,
         string heading,
@@ -400,6 +440,96 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         status.Service.Should().Be("mcp-server");
     }
 
+    [Theory]
+    [InlineData("create")]
+    [InlineData("edit")]
+    [InlineData("revoke")]
+    [InlineData("regenerate")]
+    public async Task Personal_token_changes_keep_http_status_without_replaying_the_request(string operation)
+    {
+        using var httpClient = new HttpClient(new SequencedHttpMessageHandler(
+            _ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)))
+        {
+            BaseAddress = new Uri("http://context-hub.test")
+        };
+        var client = new ContextHubApiClient(httpClient);
+        var tokenId = Guid.NewGuid();
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => operation switch
+        {
+            "create" => client.CreateMyApiTokenAsync(new(Guid.Empty, Guid.Empty, "Example", null, [], [], null), CancellationToken.None),
+            "edit" => client.UpdateMyApiTokenAsync(tokenId, new("Example", null, [], [], null), CancellationToken.None),
+            "revoke" => client.RevokeMyApiTokenAsync(tokenId, CancellationToken.None),
+            "regenerate" => client.RegenerateMyApiTokenAsync(tokenId, CancellationToken.None),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation))
+        });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, failure.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("zh-Hant", "At least one scope is required.", "請至少選擇一個權限範圍。")]
+    [InlineData("en", "At least one scope is required.", "Select at least one scope.")]
+    [InlineData("zh-Hant", "Cannot delegate projects not allowed for the current actor: ops.release..", "無法委派目前帳號未獲授權的專案：ops.release.。")]
+    [InlineData("en", "Cannot delegate scopes not held by the current actor: memory:write.", "You cannot grant scopes your account does not have: memory:write.")]
+    public async Task Personal_token_changes_translate_recognized_validation_errors(string language, string message, string expected)
+    {
+        using var httpClient = new HttpClient(new SequencedHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = JsonContent.Create(new { errors = new { token = new[] { message } } })
+        }))
+        {
+            BaseAddress = new Uri("http://context-hub.test")
+        };
+        var client = new ContextHubApiClient(httpClient);
+        var previous = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
+            var failure = await Assert.ThrowsAsync<SecurityCommandValidationException>(() =>
+                client.UpdateMyApiTokenAsync(Guid.NewGuid(), new(Scopes: []), CancellationToken.None));
+            Assert.Equal(HttpStatusCode.BadRequest, failure.StatusCode);
+            Assert.Equal(expected, failure.Message);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
+    }
+
+    [Theory]
+    [InlineData("tenant", "Tenant 'team-a' already exists.", "zh-Hant", "此租戶識別碼已存在。")]
+    [InlineData("user", "User 'admin' already exists in this tenant.", "en", "This username already exists in the tenant.")]
+    [InlineData("projectGrant", "Tenant is not active.", "zh-Hant", "此租戶未啟用。")]
+    public async Task Security_commands_preserve_structured_directory_validation(string field, string message, string language, string expected)
+    {
+        using var httpClient = new HttpClient(new SequencedHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = JsonContent.Create(new { errors = new Dictionary<string, string[]> { [field] = [message] } })
+        }))
+        {
+            BaseAddress = new Uri("http://context-hub.test")
+        };
+        var client = new ContextHubApiClient(httpClient);
+        var tenantId = Guid.NewGuid();
+        var previous = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
+            var failure = await Assert.ThrowsAsync<SecurityCommandValidationException>(() => field switch
+            {
+                "tenant" => client.CreateTenantAsync(new("team-a", "Team A"), CancellationToken.None),
+                "user" => client.CreateTenantUserAsync(new(tenantId, "admin", "Admin", string.Empty, TenantUserRole.Member, string.Empty), CancellationToken.None),
+                "projectGrant" => client.UpsertTenantProjectGrantAsync(new(tenantId, "project-a", true, false, false), CancellationToken.None),
+                _ => throw new ArgumentOutOfRangeException(nameof(field))
+            });
+            Assert.Equal(HttpStatusCode.BadRequest, failure.StatusCode);
+            Assert.Equal(expected, failure.Message);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
+    }
+
     [Fact]
     public async Task Successful_Login_Should_Render_Dashboard_Pages_With_Internal_Scroll_Hosts()
     {
@@ -509,7 +639,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         monitoringHtml.Should().Contain("實際呼叫次數：280 次");
         monitoringHtml.Should().Contain("實際呼叫次數：640 次");
         monitoringHtml.Should().Contain("實際呼叫次數：2,500 次");
-        monitoringHtml.Should().Contain("精準 token");
+        monitoringHtml.Should().Contain("精準計數涵蓋率");
         monitoringHtml.Should().NotContain("24H 樣本");
         monitoringHtml.Should().Contain("來源覆蓋率");
         monitoringHtml.Should().Contain("Redis 命中率");
@@ -587,7 +717,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         logsHtml.Should().Contain("filter-multiselect");
         logsHtml.Should().Contain("全部服務");
         logsHtml.Should().Contain("全部層級");
-        logsHtml.Should().Contain("追蹤 Id");
+        logsHtml.Should().Contain("追蹤 ID");
         logsHtml.Should().Contain("日誌細節");
 
         using var performanceResponse = await client.GetAsync("/performance");
@@ -603,11 +733,11 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         settingsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var settingsHtml = WebUtility.HtmlDecode(await settingsResponse.Content.ReadAsStringAsync());
         settingsHtml.Should().Contain("系統設定");
-        settingsHtml.Should().Contain("Instance 基本資訊");
+        settingsHtml.Should().Contain("執行個體基本資訊");
         settingsHtml.Should().Contain("應用行為設定");
-        settingsHtml.Should().Contain("整理與 ingestion");
+        settingsHtml.Should().Contain("整理與資料擷取");
         settingsHtml.Should().Contain("預設查詢");
-        settingsHtml.Should().Contain("Dashboard 登入設定");
+        settingsHtml.Should().Contain("主控台登入設定");
         settingsHtml.Should().Contain("維運操作");
         settingsHtml.Should().Contain("settings-layout");
         settingsHtml.Should().Contain("settings-form-grid");
@@ -622,7 +752,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         settingsHtml.Should().Contain("系統設定");
         settingsHtml.Should().Contain("記憶資料");
         settingsHtml.Should().Contain("使用者偏好");
-        settingsHtml.Should().Contain("重啟 app 容器");
+        settingsHtml.Should().Contain("重啟應用程式容器");
 
         using var agentExecutionsResponse = await client.GetAsync("/agent-executions");
         agentExecutionsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -647,7 +777,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         var toolCatalog = McpPublishedToolCatalog.Describe();
         mcpToolsHtml.Should().Contain("Direct MCP");
         mcpToolsHtml.Should().Contain($"{toolCatalog.BackendToolCount}</strong> 支工具");
-        mcpToolsHtml.Should().Contain("ChatGPT App-facing");
+        mcpToolsHtml.Should().Contain("供 ChatGPT 應用程式使用");
         mcpToolsHtml.Should().Contain($"{toolCatalog.AppFacingToolCount}</strong> 支工具");
         mcpToolsHtml.Should().Contain("可能刪除");
         mcpToolsHtml.Should().Contain("3</strong> 支工具");
@@ -760,8 +890,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         sourcesHtml.Should().Contain("來源設定");
         sourcesHtml.Should().Contain("來源清單");
         sourcesHtml.Should().Contain("來源細節");
-        sourcesHtml.Should().Contain("SourceConnections");
-        sourcesHtml.Should().Contain("建立來源後請執行一次同步");
+        sourcesHtml.Should().Contain("建立來源後，手動同步即可查看紀錄與細節。");
 
         using var governanceResponse = await client.GetAsync("/governance");
         governanceResponse.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -770,15 +899,16 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         governanceHtml.Should().Contain("治理清單");
         governanceHtml.Should().Contain("治理細節");
         governanceHtml.Should().Contain("執行治理分析");
-        governanceHtml.Should().Contain("不會自動塞示範資料");
+        governanceHtml.Should().Contain("governance-workspace-section");
+        governanceHtml.Should().Contain("需要重新索引：示範記憶");
 
         using var skillsResponse = await client.GetAsync("/skills");
         skillsResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var skillsHtml = WebUtility.HtmlDecode(await skillsResponse.Content.ReadAsStringAsync());
-        skillsHtml.Should().Contain("Agent Skills");
+        skillsHtml.Should().Contain("Agent 技能");
         skillsHtml.Should().Contain("登錄簿、版本與綁定");
         skillsHtml.Should().Contain("重建並啟用索引");
-        skillsHtml.Should().Contain("7／30／90 日 Funnel");
+        skillsHtml.Should().Contain("7／30／90 日遙測與拒絕統計");
         skillsHtml.Should().Contain("可攜式技能匯入");
         skillsHtml.Should().Contain("搜尋索引版本");
         skillsHtml.Should().Contain("執行選用稽核");
@@ -826,17 +956,17 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         securityResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var securityHtml = WebUtility.HtmlDecode(await securityResponse.Content.ReadAsStringAsync());
         securityHtml.Should().Contain("安全管理");
-        securityHtml.Should().Contain("我的 Token");
+        securityHtml.Should().Contain("我的權杖");
         securityHtml.Should().Contain("租戶");
         securityHtml.Should().Contain("帳戶管理");
-        securityHtml.Should().Contain("Project 授權");
-        securityHtml.Should().Contain("Token 管理");
+        securityHtml.Should().Contain("專案授權");
+        securityHtml.Should().Contain("權杖管理");
         securityHtml.Should().Contain("安全稽核");
         securityHtml.Should().Contain("Context Team");
         securityHtml.Should().Contain("MCP Client（記憶與偏好讀寫）");
         securityHtml.Should().Contain("全部");
         securityHtml.Should().Contain("最後使用");
-        securityHtml.Should().Contain("更多 Token 操作");
+        securityHtml.Should().Contain("更多權杖操作");
         securityHtml.Should().Contain("重新產生");
         securityHtml.Should().Contain("ApiTokenAuthenticated");
         securityHtml.Should().Contain("<select");
@@ -963,7 +1093,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
         var html = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
-        html.Should().Contain("目前專案 (Project Id，可模糊搜尋)");
+        html.Should().Contain("搜尋專案識別碼（支援部分文字）");
         html.Should().NotContain($"value=\"{ProjectContext.DefaultProjectId}\"");
 
         var apiClient = _factory.Services.GetRequiredService<IContextHubApiClient>().Should().BeOfType<FakeContextHubApiClient>().Subject;
@@ -1090,7 +1220,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         snapshot.DashboardAuth.AdminUsername.Should().Be("admin");
         snapshot.Behavior.DefaultProjectId.Should().Be(ProjectContext.DefaultProjectId);
 
-        using var updateResponse = await client.PutAsJsonAsync("/api/settings/instance", new InstanceSettingsUpdateRequest(
+        var request = new InstanceSettingsUpdateRequest(
             new InstanceBehaviorSettingsUpdateRequest(
                 true,
                 true,
@@ -1119,7 +1249,18 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
                 "ops-admin",
                 null,
                 null,
-                600)));
+                600));
+
+        using var invalidResponse = await client.PutAsJsonAsync("/api/settings/instance", request with
+        {
+            DashboardAuth = request.DashboardAuth with { SessionTimeoutMinutes = 29 }
+        });
+        invalidResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var invalid = await invalidResponse.Content.ReadFromJsonAsync<JsonElement>();
+        invalid.GetProperty("errors").GetProperty("settings")[0].GetString()
+            .Should().Be("SessionTimeoutMinutes must be between 30 and 1440.");
+
+        using var updateResponse = await client.PutAsJsonAsync("/api/settings/instance", request);
 
         updateResponse.StatusCode.Should().Be(HttpStatusCode.OK);
         var updated = await updateResponse.Content.ReadFromJsonAsync<InstanceSettingsSnapshot>();
@@ -1140,7 +1281,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         await using var scope = _factory.Services.CreateAsyncScope();
         var service = scope.ServiceProvider.GetRequiredService<IInstanceTransferService>();
         var account = DashboardExportAccount.Require(ExportPrincipal());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ExportAsync(
+        await Assert.ThrowsAsync<InstanceTransferValidationException>(() => service.ExportAsync(
             new InstanceTransferExportRequest([InstanceTransferSection.SystemSettings]), account, CancellationToken.None));
         var export = await service.ExportAsync(new InstanceTransferExportRequest(Passphrase: "secret-passphrase"), account, CancellationToken.None);
 
@@ -1160,6 +1301,16 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         preview.Conflicts.Should().NotContain(conflict => conflict.Section == InstanceTransferSection.SystemSettings);
         preview.Conflicts.Should().Contain(conflict => conflict.Section == InstanceTransferSection.Memories);
         preview.Conflicts.Should().Contain(conflict => conflict.Section == InstanceTransferSection.UserPreferences);
+
+        var malformedPackage = JsonNode.Parse(Convert.FromBase64String(export.PayloadBase64))!.AsObject();
+        foreach (var invalidNonce in new[] { "not-base64", "AA==" })
+        {
+            malformedPackage["nonceBase64"] = invalidNonce;
+            var invalid = new InstanceTransferImportRequest(
+                Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(malformedPackage)),
+                Passphrase: "secret-passphrase");
+            await Assert.ThrowsAsync<InstanceTransferValidationException>(() => service.PreviewImportAsync(invalid, CancellationToken.None));
+        }
     }
 
     [Fact]
@@ -1592,7 +1743,7 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     public Task<ProjectWorkItemResult> UpdateProjectWorkItemAsync(ProjectWorkItemUpdateRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new ProjectWorkItemResult(request.Id, "ContextHub", request.Title ?? string.Empty, request.Description ?? string.Empty, request.Tags ?? [], [], request.Status ?? ProjectWorkItemStatus.Pending, request.Priority ?? 0, request.DueAt, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null));
 
-    public Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var now = DateTimeOffset.UtcNow;
         var projectId = string.IsNullOrWhiteSpace(request.ProjectId) ? "ContextHub" : request.ProjectId;
@@ -1619,10 +1770,10 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
         return Task.FromResult(proposals);
     }
 
-    public Task<ChatGptProposalResult> ApproveChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken)
+    public Task<ChatGptProposalResult> ApproveChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult(BuildDecidedChatGptProposal(id, ChatGptProposalStatus.Applied));
 
-    public Task<ChatGptProposalResult> RejectChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken)
+    public Task<ChatGptProposalResult> RejectChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult(BuildDecidedChatGptProposal(id, ChatGptProposalStatus.Rejected));
 
     public Task<SystemStatusResult> GetStatusAsync(CancellationToken cancellationToken)
@@ -1672,7 +1823,7 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
             now);
     }
 
-    public Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken)
+    public Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var now = DateTimeOffset.UtcNow;
         var traffic = BuildTrafficSamples();
@@ -1794,7 +1945,7 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
                 DateTimeOffset.UtcNow.AddMinutes(-10 + index)))
             .ToArray();
 
-    public Task<DashboardRuntimeResult> GetRuntimeAsync(CancellationToken cancellationToken)
+    public Task<DashboardRuntimeResult> GetRuntimeAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var now = DateTimeOffset.UtcNow;
         return Task.FromResult(new DashboardRuntimeResult(
@@ -1828,7 +1979,7 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
             BuildDependencyResources()));
     }
 
-    public Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken)
+    public Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var now = DateTimeOffset.UtcNow;
         var traffic = BuildTrafficSamples();
@@ -2009,7 +2160,7 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
             444_000,
             94.59);
 
-    public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken)
+    public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         LastMemoryListRequest = request;
         return Task.FromResult(new PagedResult<MemoryListItemResult>(
@@ -2021,7 +2172,7 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
         1));
     }
 
-    public Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>([]);
 
     public Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
@@ -2127,22 +2278,22 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     public Task<MemoryImportApplyResult> ApplyMemoryImportAsync(MemoryImportRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new MemoryImportApplyResult(1, request.ForceOverwrite ? 1 : 0, [_memory.Id]));
 
-    public Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
         => Task.FromResult<IReadOnlyList<UserPreferenceResult>>(_preferences);
 
-    public Task<UserPreferenceResult> UpsertPreferenceAsync(UserPreferenceUpsertRequest request, CancellationToken cancellationToken)
+    public Task<UserPreferenceResult> UpsertPreferenceAsync(UserPreferenceUpsertRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
         => Task.FromResult(_preferences[0]);
 
-    public Task<UserPreferenceResult> ArchivePreferenceAsync(Guid id, bool archived, CancellationToken cancellationToken)
+    public Task<UserPreferenceResult> ArchivePreferenceAsync(Guid id, bool archived, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
         => Task.FromResult(_preferences[0] with { Status = archived ? MemoryStatus.Archived : MemoryStatus.Active });
 
-    public Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult<IReadOnlyList<LogEntryResult>>(
         [
             new LogEntryResult(10, "mcp-server", "Tests", "Error", "示範 log", "System.Exception: demo", "trace-1", "request-1", "{\"kind\":\"demo\"}", DateTimeOffset.UtcNow.AddMinutes(-2))
         ]);
 
-    public Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken)
+    public Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult<LogEntryResult?>(new LogEntryResult(id, "mcp-server", "Tests", "Error", "示範 log", "System.Exception: demo", "trace-1", "request-1", "{\"kind\":\"demo\"}", DateTimeOffset.UtcNow.AddMinutes(-2)));
 
     public Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, CancellationToken cancellationToken)
@@ -2157,7 +2308,11 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     public Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new EnqueueReindexResult(Guid.NewGuid(), MemoryJobStatus.Pending));
 
-    public Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken)
+    public Task<JobResult> GetJobAsync(Guid id, DashboardExportAccount? account, CancellationToken cancellationToken)
+        => Task.FromResult(new JobResult(id, MemoryJobType.Reindex, MemoryJobStatus.Pending, "{}", string.Empty,
+            DateTimeOffset.UtcNow, null, null));
+
+    public Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult(new EnqueueSummaryRefreshResult(Guid.NewGuid(), MemoryJobStatus.Pending));
 
     public Task<MaintenanceStatusResult> GetMaintenanceStatusAsync(CancellationToken cancellationToken)
@@ -2643,14 +2798,14 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
     private static TenantUserResult DemoUser(Guid tenantId)
         => new(Guid.Parse("73000000-0000-0000-0000-000000000001"), tenantId, "admin", "Admin User", "admin@example.com", TenantUserRole.Owner, TenantUserStatus.Active, DateTimeOffset.UtcNow.AddMinutes(-10), DateTimeOffset.UtcNow.AddDays(-3), DateTimeOffset.UtcNow.AddDays(-3), DateTimeOffset.UtcNow);
 
-    public Task<IReadOnlyList<StorageTableSummaryResult>> GetStorageTablesAsync(CancellationToken cancellationToken)
+    public Task<IReadOnlyList<StorageTableSummaryResult>> GetStorageTablesAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult<IReadOnlyList<StorageTableSummaryResult>>(
         [
             new StorageTableSummaryResult("memory_items", "記憶主體與 metadata", 24, ["id", "title", "content", "summary"]),
             new StorageTableSummaryResult("runtime_log_entries", "DB-first runtime logs", 4, ["id", "service_name", "message"])
         ]);
 
-    public Task<StorageTableRowsResult> GetStorageRowsAsync(StorageRowsRequest request, CancellationToken cancellationToken)
+    public Task<StorageTableRowsResult> GetStorageRowsAsync(StorageRowsRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult(new StorageTableRowsResult(
             request.Table,
             "記憶主體與 metadata",
@@ -2672,7 +2827,8 @@ internal sealed class FakeContextHubApiClient : IContextHubApiClient
                 request.PageSize,
                 1)));
 
-    public Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken)
+    public Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken,
+        DashboardExportAccount? account = null)
         => Task.FromResult(new PerformanceMeasureResult(
             "Http",
             "compact",
@@ -2812,6 +2968,7 @@ internal sealed class FakeInstanceSettingsService(IOptions<DashboardOptions> das
 
     public Task<InstanceSettingsSnapshot> UpdateAsync(InstanceSettingsUpdateRequest request, string updatedBy, CancellationToken cancellationToken)
     {
+        DashboardInstanceSettingsService.Validate(request);
         _snapshot = _snapshot with
         {
             SettingsRevision = _snapshot.SettingsRevision + 1,

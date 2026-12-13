@@ -94,7 +94,7 @@ public sealed class WorkItemEditDraftState : IDisposable
         catch (Exception)
         {
             if (!Current(generation, request, _browserRead)) return false;
-            Error = "無法確認此分頁的原請求核對資料。請重試讀取，確認前暫停寫入。";
+            Error = DashboardLanguage.Text("無法確認此分頁的原請求核對資料。請重試讀取，確認前暫停寫入。", "Could not confirm this tab’s recovery information. Retry loading it before editing.");
         }
         finally { if (Current(generation, request, _browserRead)) CheckingRecoveryStorage = false; }
         return true;
@@ -104,7 +104,7 @@ public sealed class WorkItemEditDraftState : IDisposable
     {
         if (HasDraft || ConflictCode is not null)
         {
-            Error = "草稿已保留，請先重新載入比較，再明確採用讀取版本。";
+            Error = DashboardLanguage.Text("草稿已保留，請先重新載入比較，再明確採用讀取版本。", "Your draft is retained. Reload for comparison and adopt the revision.");
             return Task.CompletedTask;
         }
         return ReadAsync(comparison: false);
@@ -139,13 +139,13 @@ public sealed class WorkItemEditDraftState : IDisposable
         if (_disposed || !ValidBinding || Saving || Recovering || Loading || OutcomeUnknown || !RecoveryStorageReady) return;
         if (ConflictCode is not null)
         {
-            Error = "草稿已保留，請比較並明確採用重新讀取的版本後再送出。";
+            Error = DashboardLanguage.Text("草稿已保留，請比較並明確採用重新讀取的版本後再送出。", "Your draft is retained. Compare and adopt the newly read revision before submitting.");
             return;
         }
         if (Base?.Revision is not > 0)
         {
             ConflictCode = SafeEditConflictCodes.MissingReadVersion;
-            Error = "尚未取得有效的原讀取版本；請重新載入或更新程式。";
+            Error = DashboardLanguage.Text("尚未取得有效的原讀取版本；請重新載入或更新程式。", "A valid original revision is unavailable. Reload or update the application.");
             return;
         }
         WorkItemEditCommand command;
@@ -160,7 +160,7 @@ public sealed class WorkItemEditDraftState : IDisposable
         }
         catch (Exception)
         {
-            Error = "無法建立有效的編輯要求，草稿已保留；尚未送出儲存。";
+            Error = DashboardLanguage.Text("無法建立有效的編輯要求，草稿已保留；尚未送出儲存。", "Could not prepare a valid edit request. Your draft is retained and nothing was submitted.");
             return;
         }
 
@@ -169,7 +169,7 @@ public sealed class WorkItemEditDraftState : IDisposable
         if (!ReferenceEquals(remembered, pending.Checkpoint))
         {
             SetRecoveryPending(remembered);
-            Error = "此待辦仍有原請求待核對。";
+            Error = DashboardLanguage.Text("此待辦仍有原請求待核對。", "This work item has a request awaiting recovery.");
             return;
         }
 
@@ -185,7 +185,7 @@ public sealed class WorkItemEditDraftState : IDisposable
                 ? await _api.ApplyWorkItemEditAsync(command, account, request.Token)
                 : await _api.ApplyWorkItemEditAsync(command, request.Token);
             if (!Current(generation, request, _write)) return;
-            if (!Matches(receipt, pending)) { Unknown("回應無法綁定原編輯；保留原請求並核對回執。"); return; }
+            if (!Matches(receipt, pending)) { Unknown(DashboardLanguage.Text("回應無法綁定原編輯；保留原請求並核對回執。", "The response could not be matched to the edit. Check the original request receipt.")); return; }
             if (await ClearPendingAsync(pending, generation, request)) Complete(receipt, pending);
         }
         catch (SafeEditConflictException ex)
@@ -194,21 +194,21 @@ public sealed class WorkItemEditDraftState : IDisposable
             if (!await ClearPendingAsync(pending, generation, request)) return;
             ConflictCode = KnownConflict(ex.Code);
             ServerRevision = ex.CurrentRevision is > 0 ? ex.CurrentRevision : null;
-            Error = "儲存發生衝突，草稿及原讀取版本已保留；請重新載入比較。";
+            Error = DashboardLanguage.Text("儲存發生衝突，草稿及原讀取版本已保留；請重新載入比較。", "The save conflicted with another revision. Your draft and original revision are retained. Reload for comparison.");
         }
         catch (NotSupportedException)
         {
             if (!Current(generation, request, _write)) return;
-            if (await ClearPendingAsync(pending, generation, request)) Error = "此伺服器尚未提供版本化編輯；草稿已保留。";
+            if (await ClearPendingAsync(pending, generation, request)) Error = DashboardLanguage.Text("此伺服器尚未提供版本化編輯；草稿已保留。", "This server does not support revision-based edits. Your draft is retained.");
         }
         catch (HttpRequestException ex) when (DefiniteRejection(ex.StatusCode))
         {
             if (!Current(generation, request, _write)) return;
-            if (await ClearPendingAsync(pending, generation, request)) Error = "伺服器拒絕此編輯，草稿已保留；請確認存取範圍及契約。";
+            if (await ClearPendingAsync(pending, generation, request)) Error = DashboardLanguage.Text("伺服器拒絕此編輯，草稿已保留；請確認存取範圍及契約。", "The server rejected this edit. Your draft is retained. Check your access and the request.");
         }
         catch (Exception)
         {
-            if (Current(generation, request, _write)) Unknown("儲存結果未知；保留原請求，請核對回執，不要重新送出。");
+            if (Current(generation, request, _write)) Unknown(DashboardLanguage.Text("儲存結果未知；保留原請求，請核對回執，不要重新送出。", "The save outcome is unknown. Check the original receipt before submitting another edit."));
         }
         finally { if (Current(generation, request, _write)) Saving = false; }
     }
@@ -230,13 +230,13 @@ public sealed class WorkItemEditDraftState : IDisposable
                 ? await _api.RecoverWorkItemEditAsync(recovery, account, request.Token)
                 : await _api.RecoverWorkItemEditAsync(recovery, request.Token);
             if (!Current(generation, request, _recovery)) return;
-            if (receipt is null) { Unknown("尚未取得原請求的已提交回執；結果仍未知，不會自動重送。"); return; }
-            if (!Matches(receipt, pending)) { Unknown("回執不符合原編輯指紋；結果仍未知。"); return; }
+            if (receipt is null) { Unknown(DashboardLanguage.Text("尚未取得原請求的已提交回執；結果仍未知，不會自動重送。", "The original receipt is unavailable. The outcome is still unknown. The request will not be resent automatically.")); return; }
+            if (!Matches(receipt, pending)) { Unknown(DashboardLanguage.Text("回執不符合原編輯指紋；結果仍未知。", "The receipt did not match the edit fingerprint. The outcome is unknown.")); return; }
             if (await ClearPendingAsync(pending, generation, request, recovering: true)) Complete(receipt, pending);
         }
         catch (Exception)
         {
-            if (Current(generation, request, _recovery)) Unknown("無法核對原請求回執；結果仍未知，不會自動重送。");
+            if (Current(generation, request, _recovery)) Unknown(DashboardLanguage.Text("無法核對原請求回執；結果仍未知，不會自動重送。", "Could not validate the original receipt. The outcome is unknown. The request will not be resent automatically."));
         }
         finally { if (Current(generation, request, _recovery)) Recovering = false; }
     }
@@ -258,7 +258,7 @@ public sealed class WorkItemEditDraftState : IDisposable
         var remembered = _recoveryJournal.Remember(normalized);
         if (!SameCheckpoint(remembered, normalized)) return false;
         SetRecoveryPending(remembered);
-        Error = "已還原原請求核對資料；尚未確認儲存結果。";
+        Error = DashboardLanguage.Text("已還原原請求核對資料；尚未確認儲存結果。", "The original recovery information was restored. The save outcome is still unconfirmed.");
         return true;
     }
 
@@ -275,25 +275,25 @@ public sealed class WorkItemEditDraftState : IDisposable
                 ? await _api.GetWorkItemForEditAsync(ProjectId, WorkItemId, account, request.Token)
                 : await _api.GetWorkItemForEditAsync(ProjectId, WorkItemId, request.Token);
             if (!Current(generation, request, _read)) return;
-            if (!ValidRow(result)) { Error = "目前範圍的待辦資料不可用。"; return; }
+            if (!ValidRow(result)) { Error = DashboardLanguage.Text("目前範圍的待辦資料不可用。", "The work item is unavailable in this scope."); return; }
             if (!comparison) Base = result;
             if (result!.Revision is not > 0)
             {
-                Error = "讀取未提供有效版本；不會以預設版本代填或儲存。";
+                Error = DashboardLanguage.Text("讀取未提供有效版本；不會以預設版本代填或儲存。", "The server returned no valid original revision. Editing is disabled.");
                 return;
             }
             if (!comparison) return;
             if (result.Revision < Base?.Revision || result.Revision < ServerRevision ||
                 (ConflictCode == SafeEditConflictCodes.StaleReadVersion && result.Revision == Base?.Revision))
             {
-                Error = "比較版本尚未反映目前已知修訂，草稿已保留。請重新讀取。";
+                Error = DashboardLanguage.Text("比較版本尚未反映目前已知修訂，草稿已保留。請重新讀取。", "The comparison is older than the known revision. Your draft is retained. Reload to try again.");
                 return;
             }
             Comparison = result;
         }
         catch (Exception)
         {
-            if (Current(generation, request, _read)) Error = "無法讀取目前範圍的待辦；草稿已保留。";
+            if (Current(generation, request, _read)) Error = DashboardLanguage.Text("無法讀取目前範圍的待辦；草稿已保留。", "Could not load this work item. Your draft is retained.");
         }
         finally { if (Current(generation, request, _read)) Loading = false; }
     }
@@ -339,7 +339,7 @@ public sealed class WorkItemEditDraftState : IDisposable
             if (existing is null) return true;
             Forget(pending);
             SetRecoveryPending(_recoveryJournal.Remember(existing));
-            Error = "此分頁已有原請求待核對。";
+            Error = DashboardLanguage.Text("此分頁已有原請求待核對。", "This tab has a request awaiting recovery.");
         }
         catch (Exception)
         {
@@ -347,7 +347,7 @@ public sealed class WorkItemEditDraftState : IDisposable
             {
                 Forget(pending);
                 _browserReady = false;
-                Error = "未能確認核對資料已保存，本次編輯尚未送出。請重試讀取。";
+                Error = DashboardLanguage.Text("未能確認核對資料已保存，本次編輯尚未送出。請重試讀取。", "Could not confirm that recovery information was saved. The edit was not submitted. Retry loading it.");
             }
         }
         return false;
@@ -363,7 +363,7 @@ public sealed class WorkItemEditDraftState : IDisposable
         catch (Exception)
         {
             if (Current(generation, request, recovering ? _recovery : _write))
-                Unknown("原請求核對資料尚未清除。請再次核對回執，暫停新的送出。");
+                Unknown(DashboardLanguage.Text("原請求核對資料尚未清除。請再次核對回執，暫停新的送出。", "Recovery information could not be cleared. Check the receipt again before submitting new edits."));
             return false;
         }
         if (!Current(generation, request, recovering ? _recovery : _write)) return false;

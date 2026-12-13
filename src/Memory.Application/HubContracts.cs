@@ -64,7 +64,11 @@ public sealed record GovernanceFindingListRequest(
     string ProjectId = ProjectContext.DefaultProjectId,
     GovernanceFindingType? Type = null,
     GovernanceFindingStatus? Status = null,
-    int Limit = 100);
+    int Limit = 100)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int Offset { get; init; }
+}
 
 public sealed record GovernanceAnalyzeRequest(
     string ProjectId = ProjectContext.DefaultProjectId);
@@ -238,6 +242,7 @@ public interface ISourceSyncService
 public interface IGovernanceService
 {
     Task<IReadOnlyList<GovernanceFindingResult>> ListAsync(GovernanceFindingListRequest request, CancellationToken cancellationToken);
+    Task<int> CountAsync(GovernanceFindingListRequest request, CancellationToken cancellationToken);
     Task<GovernanceFindingResult> AcceptAsync(Guid id, CancellationToken cancellationToken);
     Task<GovernanceFindingResult> DismissAsync(Guid id, CancellationToken cancellationToken);
     Task<GovernanceFindingResult> SetDispositionAsync(GovernanceFindingDispositionRequest request, CancellationToken cancellationToken);
@@ -257,6 +262,7 @@ public interface IEvaluationService
 public interface ISuggestedActionService
 {
     Task<IReadOnlyList<SuggestedActionResult>> ListAsync(SuggestedActionListRequest request, CancellationToken cancellationToken);
+    Task<int> CountAsync(SuggestedActionListRequest request, CancellationToken cancellationToken);
     Task<SuggestedActionMutationResult> AcceptAsync(Guid id, CancellationToken cancellationToken);
     Task<SuggestedActionResult> DismissAsync(Guid id, CancellationToken cancellationToken);
 }

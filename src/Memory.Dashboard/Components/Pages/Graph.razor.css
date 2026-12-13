@@ -489,9 +489,21 @@
     transition: none;
 }
 
+.graph-scroll-shell:has(.graph-empty-state) {
+    cursor: auto;
+    touch-action: auto;
+}
+
 .graph-pan-content:has(.graph-empty-state) {
     width: 100% !important;
     height: 100% !important;
+    /* Status text belongs to the viewport, not the transformed canvas. */
+    transform: none !important;
+    transition: none;
+}
+
+.graph-viewport-controls[hidden] {
+    display: none;
 }
 
 .graph-canvas {
@@ -854,11 +866,20 @@
 }
 
 .graph-empty-state-rich {
+    inset: clamp(0.25rem, 3cqi, 2rem);
     flex-direction: column;
     gap: 0.58rem;
-    padding: 1.5rem;
+    padding: clamp(0.5rem, 3cqi, 1.5rem);
+    justify-content: safe center;
+    overflow: auto;
+    overflow-wrap: anywhere;
     line-height: 1.55;
     text-align: center;
+}
+
+.graph-empty-state-rich > * {
+    flex-shrink: 0;
+    max-width: 100%;
 }
 
 .graph-empty-state-rich strong {
@@ -867,7 +888,7 @@
 }
 
 .graph-empty-state-rich p {
-    max-width: 58ch;
+    max-width: min(100%, 58ch);
     margin: 0;
     color: var(--text-muted);
 }
@@ -895,6 +916,8 @@
 
 .graph-empty-actions span {
     display: inline-flex;
+    min-width: 0;
+    max-width: 100%;
     min-height: 1.55rem;
     align-items: center;
     padding: 0.16rem 0.52rem;

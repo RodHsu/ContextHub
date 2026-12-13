@@ -40,6 +40,26 @@ public sealed class InventoryPermissionHttpContractTests
         Assert.Equal(1, handler.RequestCount);
     }
 
+    [Theory]
+    [InlineData(false, HttpStatusCode.Unauthorized)]
+    [InlineData(false, HttpStatusCode.Forbidden)]
+    [InlineData(true, HttpStatusCode.Unauthorized)]
+    [InlineData(true, HttpStatusCode.Forbidden)]
+    public async Task Token_Read_Preserves_Authorization_Status_And_Request_Scope(bool personal, HttpStatusCode status)
+    {
+        var tenantId = Guid.NewGuid();
+        using var handler = new InventoryResponseHandler(status);
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://context-hub.example.com") };
+        var client = new ContextHubApiClient(http);
+        var exception = await Assert.ThrowsAsync<HttpRequestException>(() => personal
+            ? client.GetMyApiTokensAsync(true, CancellationToken.None)
+            : client.GetApiTokensAsync(tenantId, true, CancellationToken.None));
+        Assert.Equal(status, exception.StatusCode);
+        Assert.Equal(personal ? "/api/me/tokens" : $"/api/security/tenants/{tenantId}/tokens", handler.Path);
+        Assert.Equal("?includeRevoked=True", handler.Query);
+        Assert.Equal(1, handler.RequestCount);
+    }
+
     private static async Task ReadAsync(ContextHubApiClient client, bool files)
     {
         if (files) await client.GetManagedFilesAsync("synthetic-project", 100, CancellationToken.None);
@@ -50,11 +70,13 @@ public sealed class InventoryPermissionHttpContractTests
     {
         public int RequestCount { get; private set; }
         public string? Path { get; private set; }
+        public string? Query { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             RequestCount++;
             Path = request.RequestUri?.AbsolutePath;
+            Query = request.RequestUri?.Query;
             return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent("{\"title\":\"Synthetic response\"}") });
         }
     }

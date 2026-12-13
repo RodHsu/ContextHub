@@ -1,7 +1,9 @@
 @page "/"
+@using Microsoft.AspNetCore.Components.Authorization
 @implements IAsyncDisposable
 @inject IContextHubApiClient ApiClient
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
+@inject AuthenticationStateProvider Authentication
 
 <PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
@@ -12,7 +14,7 @@
               BodyClass="page-viewport-body overview-page-body">
     <Actions>
         <div class="page-actions-primary operations-desk-home-actions">
-            @if (_overview is null)
+            @if (_overview is null && !_confirmingAccount)
             {
                 <button class="ghost-button" @onclick="LoadAsync" disabled="@_loading">@T("刷新", "Refresh")</button>
             }
@@ -20,13 +22,13 @@
         </div>
     </Actions>
     <ChildContent>
-        @if (_overview is null && _loading)
+        @if (_confirmingAccount || (_overview is null && _loading))
         {
             <DashboardAsyncState State="loading" Title="@T("載入總覽", "Loading overview")" Message="@T("正在整理最新健康、風險與背景工作。", "Reading recent health, risks, and background jobs.")" />
         }
         else if (_overview is null)
         {
-            <DashboardAsyncState State="error" Title="@T("總覽目前不可用", "Overview unavailable")" Message="@(_loadError ?? T("目前無法取得總覽資料。", "The overview is currently unavailable."))">
+            <DashboardAsyncState State="error" Title="@T("總覽目前不可用", "Overview unavailable")" Message="@(_loadError is { } failure ? LoadErrorText(failure) : T("目前無法取得總覽資料。", "The overview is currently unavailable."))">
                 <Action><button class="ghost-button" @onclick="LoadAsync">@T("重試", "Retry")</button></Action>
             </DashboardAsyncState>
         }
@@ -34,9 +36,9 @@
         {
             var attentionServices = AttentionServices();
             var healthKnown = _overview.Services.Count > 0;
-            @if (!string.IsNullOrWhiteSpace(_loadError))
+            @if (_loadError is { } refreshFailure)
             {
-                <DashboardAsyncState State="degraded" Title="@T("顯示上次成功資料", "Showing last available data")" Message="@_loadError" />
+                <DashboardAsyncState State="degraded" Title="@T("顯示上次成功資料", "Showing last available data")" Message="@LoadErrorText(refreshFailure)" />
             }
 
             <section class="operations-desk-summary overview-signal-strip" aria-label="@T("平台健康與摘要", "Platform health and summary")">
@@ -66,7 +68,7 @@
                                    SnapshotAtUtc="_overview.SnapshotAtUtc"
                                    IsRefreshing="_loading"
                                    PollingIntervalSeconds="@PollingIntervalSeconds"
-                                   WarningText="@_overview.SnapshotStatus?.Warning" />
+                                   WarningText="@SnapshotWarningText()" />
                     <button type="button" class="ghost-button operations-desk-refresh" aria-label="@T("刷新", "Refresh")" title="@T("刷新", "Refresh")" @onclick="LoadAsync" disabled="@_loading">
                         <NavigationIcon Mark="R" />
                     </button>
@@ -187,12 +189,16 @@
     private DashboardOverviewResult? _overview;
     private bool _loading;
     private DateTimeOffset? _lastUpdatedAt;
-    private string? _loadError;
+    private Exception? _loadError;
+    private DashboardProjectAccount? _account;
+    private long _accountVersion;
+    private bool _confirmingAccount;
     private InstanceSettingsSnapshot? _settingsSnapshot;
     private int PollingIntervalSeconds => _settingsSnapshot?.Behavior.SnapshotPolling.StatusCoreSeconds ?? 15;
 
     protected override async Task OnInitializedAsync()
     {
+        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
         _settingsSnapshot = await RuntimeSettingsAccessor.GetCurrentAsync(_cts.Token);
         await LoadAsync();
     }
@@ -201,7 +207,7 @@
     {
         if (firstRender && PollingIntervalSeconds > 0)
         {
-            _pollingTask = PollAsync();
+            _pollingTask = PollAsync(PollingIntervalSeconds);
         }
 
         return Task.CompletedTask;
@@ -209,24 +215,150 @@
 
     private async Task LoadAsync()
     {
+        if (_loading || _cts.IsCancellationRequested) return;
+
+        var version = Volatile.Read(ref _accountVersion);
+        DashboardProjectAccount? account = null;
         _loading = true;
+        await InvokeAsync(StateHasChanged);
         try
         {
-            _overview = await ApiClient.GetOverviewAsync(_cts.Token);
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
+            account = await ConfirmAuthorizedAccountAsync();
+            if (!IsCurrent(version)) return;
+            _confirmingAccount = false;
+            if (_account != account)
+            {
+                ClearSnapshot();
+                _account = account;
+            }
+            if (account is null)
+            {
+                _loadError = new UnauthorizedAccessException();
+                return;
+            }
+
+            var overview = await ApiClient.GetOverviewAsync(_cts.Token, account.Account);
+            if (!await CanPublishAsync(account, version)) return;
+            _overview = overview;
             _loadError = null;
+            _lastUpdatedAt = DateTimeOffset.UtcNow;
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
         }
-        catch (Exception ex)
+        catch (Exception error)
         {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError(T("總覽", "Overview"), ex, _overview is not null);
+            if (account is null || !await CanPublishAsync(account, version)) return;
+            if (error is UnauthorizedAccessException or HttpRequestException
+                { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden })
+                ClearSnapshot();
+            _loadError = error;
         }
         finally
         {
-            _loading = false;
+            if (IsCurrent(version)) _loading = false;
         }
+    }
+
+    private bool IsCurrent(long version) => !_cts.IsCancellationRequested && version == Volatile.Read(ref _accountVersion);
+
+    private Task<DashboardProjectAccount?> ConfirmAuthorizedAccountAsync()
+    {
+        var read = ReadAuthorizedAccountAsync();
+        _confirmingAccount = !read.IsCompleted;
+        if (_confirmingAccount) StateHasChanged();
+        return read;
+    }
+
+    private async Task<DashboardProjectAccount?> ReadAuthorizedAccountAsync()
+    {
+        try
+        {
+            var principal = (await Authentication.GetAuthenticationStateAsync().WaitAsync(_cts.Token)).User;
+            return DashboardRouteAuthorization.IsAdmin(principal) ? DashboardProjectAccount.Read(principal) : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private async Task<bool> CanPublishAsync(DashboardProjectAccount account, long version)
+    {
+        if (!IsCurrent(version)) return false;
+        var current = await ConfirmAuthorizedAccountAsync();
+        if (!IsCurrent(version)) return false;
+        _confirmingAccount = false;
+        if (current == account) return true;
+        _account = null;
+        ClearSnapshot();
+        _loadError = new UnauthorizedAccessException();
+        return false;
+    }
+
+    private string LoadErrorText(Exception error)
+        => error switch
+        {
+            UnauthorizedAccessException => T("無法讀取總覽。請確認登入及管理權限。", "The overview is unavailable. Check your sign-in and administrator access."),
+            HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized }
+                => T("工作階段已失效，請重新登入後再試（401）。", "Your session has expired. Sign in again and retry (401)."),
+            HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden }
+                => T("目前沒有權限讀取總覽，請確認管理權限（403）。", "You do not have access to the overview. Check your administrator access (403)."),
+            _ => DashboardUiErrorFormatter.BuildLoadError(PageHeading, error, _overview is not null, includeExceptionMessage: false)
+        };
+
+    private string? SnapshotWarningText()
+        => _overview?.SnapshotStatus switch
+        {
+            { IsStale: true } => T("總覽資料有延遲，目前顯示最後一份可用快照。", "Overview data is delayed. Showing the last available snapshot."),
+            { Warning.Length: > 0 } => T("更新部分總覽資料時發生問題。", "Some overview data could not be refreshed."),
+            _ => null
+        };
+
+    private void ClearSnapshot()
+    {
+        _overview = null;
+        _lastUpdatedAt = null;
+        _loadError = null;
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
+    {
+        var version = Interlocked.Increment(ref _accountVersion);
+        _ = InvokeAsync(async () =>
+        {
+            if (!IsCurrent(version)) return;
+            _loading = false;
+            await LoadAsync();
+            if (!_cts.IsCancellationRequested) StateHasChanged();
+        });
+    }
+
+    private Task PollAsync(int intervalSeconds)
+    {
+        if (intervalSeconds <= 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        return Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(intervalSeconds));
+            try
+            {
+                while (await timer.WaitForNextTickAsync(_cts.Token))
+                {
+                    await InvokeAsync(async () =>
+                    {
+                        await LoadAsync();
+                        if (!_cts.IsCancellationRequested) StateHasChanged();
+                    });
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
     }
 
     private IReadOnlyList<DashboardServiceHealthResult> AttentionServices()
@@ -235,22 +367,6 @@
                               !service.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase))
             .Take(3)
             .ToArray() ?? [];
-
-    private async Task PollAsync()
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(PollingIntervalSeconds));
-        try
-        {
-            while (await timer.WaitForNextTickAsync(_cts.Token))
-            {
-                await LoadAsync();
-                await InvokeAsync(StateHasChanged);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-    }
 
     private static string HealthyServicesText(int count)
         => T($"{count} 項服務運作正常", count == 1 ? "1 service is healthy" : $"{count} services are healthy");
@@ -298,6 +414,7 @@
 
     public ValueTask DisposeAsync()
     {
+        Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
         _cts.Cancel();
         if (_pollingTask is not null)
         {

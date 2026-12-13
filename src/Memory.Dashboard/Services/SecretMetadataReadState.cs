@@ -94,8 +94,9 @@ internal sealed class SecretMetadataReadState(IContextHubApiClient api, Authenti
                 LastUpdatedAt = previousUpdatedAt;
             }
             Error = httpFailure is not null
-                ? DashboardUiErrorFormatter.BuildLoadError("credential metadata", httpFailure, Secrets.Count > 0)
-                : DashboardLanguage.Text("無法載入 credential metadata，請確認存取權限或稍後重試。", "Could not load credential metadata. Check your permissions or try again.");
+                ? DashboardUiErrorFormatter.BuildLoadError(DashboardLanguage.Text("憑證中繼資料", "Credential metadata"), httpFailure,
+                    Secrets.Count > 0, includeExceptionMessage: false)
+                : DashboardLanguage.Text("無法載入憑證中繼資料，請確認存取權限或稍後重試。", "Could not load credential metadata. Check your permissions or try again.");
         }
         finally { if (Current(request, _inventoryRequest)) Loading = false; }
     }
@@ -138,9 +139,13 @@ internal sealed class SecretMetadataReadState(IContextHubApiClient api, Authenti
             RevokeRequirement = revoke;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception)
+        catch (Exception exception)
         {
-            if (await ConfirmSelectionAccountAsync()) SelectionError = DashboardLanguage.Text("無法載入所選 credential 的權限與 assurance，請重新選取或稍後重試。", "Could not load the selected credential's rights and assurance requirements. Select it again or try later.");
+            if (!await ConfirmSelectionAccountAsync()) return;
+            SelectionError = ContextHubApiClient.GetInventoryHttpFailure(exception) is { } httpFailure
+                ? DashboardUiErrorFormatter.BuildLoadError(DashboardLanguage.Text("憑證權限", "Credential permissions"), httpFailure,
+                    hasCachedData: false, includeExceptionMessage: false)
+                : DashboardLanguage.Text("無法載入所選憑證的權限與驗證要求，請稍後重試。", "Could not load the selected credential's rights and assurance requirements. Try again later.");
         }
         finally { if (CurrentSelection(request, project, secretId)) SelectionLoading = false; }
 

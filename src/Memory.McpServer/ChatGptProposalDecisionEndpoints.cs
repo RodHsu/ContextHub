@@ -6,6 +6,12 @@ public static class ChatGptProposalDecisionEndpoints
 {
     public static RouteGroupBuilder MapProposalDecisionEndpoints(this RouteGroupBuilder group, bool requireAuthentication)
     {
+        group.MapGet("/proposals/{proposalId:guid}", async (Guid proposalId, IChatGptProposalService service, HttpContext context) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            var result = await service.ListAsync(new ChatGptProposalListRequest(Limit: 1) { ProposalId = proposalId }, context.RequestAborted);
+            return result.Count == 1 && result[0].Id == proposalId ? Results.Ok(result[0]) : Results.NotFound();
+        }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
         group.MapPost("/proposals/{proposalId:guid}/approve", (Guid proposalId, ChatGptProposalDecisionBody body,
             IChatGptProposalService service, HttpContext context) => RunAsync(() => service.ApproveAsync(new(proposalId, body.Note ?? ""), context.RequestAborted), context))
             .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);

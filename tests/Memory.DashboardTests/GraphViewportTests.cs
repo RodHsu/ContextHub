@@ -204,7 +204,7 @@ public sealed class GraphViewportTests : IClassFixture<DashboardBrowserFixture>
         await page.GotoAsync(new Uri(fixture.BaseUri, "/login?returnUrl=%2Fgraph%3FuiProfile%3Dnormal").ToString());
         await page.Locator("input[name='Username']").FillAsync("admin");
         await page.Locator("input[name='Password']").FillAsync("ContextHub!123");
-        await page.Locator("form").EvaluateAsync("form => form.requestSubmit()");
+        await page.Locator(".login-form").EvaluateAsync("form => form.requestSubmit()");
         await page.WaitForURLAsync(url => !url.Contains("/login", StringComparison.OrdinalIgnoreCase));
         await page.Locator(".dashboard-shell[data-dashboard-interactive='true']").WaitForAsync();
         await page.Locator(".graph-view-node").First.WaitForAsync();

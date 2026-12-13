@@ -67,6 +67,31 @@ public sealed class DurableCacheIntegrationTests(ContainerTestEnvironment enviro
     }
 
     [DockerRequiredFact]
+    public async Task Dashboard_memory_pagination_uses_stable_order_for_five_hundred_equal_timestamps()
+    {
+        await using var scope = environment.GetFactory().Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var actor = UseActor(services);
+        var db = services.GetRequiredService<MemoryDbContext>();
+        var project = $"paged-memories-{Guid.NewGuid():N}";
+        var updated = DateTimeOffset.UtcNow;
+        var rows = Enumerable.Range(0, 500).Select(_ => NewItem(actor, project)).ToArray();
+        foreach (var row in rows) row.UpdatedAt = updated;
+        db.MemoryItems.AddRange(rows);
+        await db.SaveChangesAsync();
+
+        var expected = rows.OrderBy(row => row.Id).Select(row => row.Id).ToArray();
+        var dashboard = services.GetRequiredService<IDashboardQueryService>();
+        var request = new MemoryListRequest(ProjectId: project, PageSize: 25);
+        for (var page = 1; page <= 20; page++)
+        {
+            var response = await dashboard.GetMemoriesAsync(request with { Page = page }, default);
+            response.TotalCount.Should().Be(500);
+            response.Items.Select(row => row.Id).Should().Equal(expected.Skip((page - 1) * 25).Take(25));
+        }
+    }
+
+    [DockerRequiredFact]
     public async Task Version_lookup_measurement_compares_legacy_sequential_reads_with_database_snapshot_and_mget()
     {
         using var scope = environment.GetFactory().Services.CreateScope();

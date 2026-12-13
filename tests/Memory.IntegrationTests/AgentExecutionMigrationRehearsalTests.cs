@@ -202,7 +202,7 @@ public sealed class AgentExecutionMigrationRehearsalTests
             VALUES
                 (@id, 'migration-rehearsal', 'Preserved in-progress work item', '', '{}', 'InProgress', 50, NOW(), NOW()),
                 (@discussing_id, 'migration-rehearsal', 'Explicit discussing work item', '', ARRAY['discussion:active'], 'InProgress', 50, NOW(), NOW()),
-                (@ready_id, 'migration-rehearsal', 'Explicit ready work item', '', ARRAY['definition:ready-for-development'], 'Pending', 50, NOW(), NOW());
+                (@ready_id, 'migration-rehearsal', 'Explicit ready work item', '', ARRAY['definition:ready-for-development'], 'InProgress', 50, NOW(), NOW());
             """,
             new NpgsqlParameter<Guid>("id", workItemId),
             new NpgsqlParameter<Guid>("discussing_id", discussingWorkItemId),
@@ -223,8 +223,16 @@ public sealed class AgentExecutionMigrationRehearsalTests
             "SELECT COUNT(*) FROM project_work_items WHERE id = @id AND status = 'InProgress' AND definition_state = 'Discussing';",
             new NpgsqlParameter<Guid>("id", discussingWorkItemId))).Should().Be(1);
         (await ScalarAsync<long>(connection,
-            "SELECT COUNT(*) FROM project_work_items WHERE id = @id AND status = 'Pending' AND definition_state = 'ReadyForDevelopment';",
+            "SELECT COUNT(*) FROM project_work_items WHERE id = @id AND status = 'InProgress' AND definition_state = 'ReadyForDevelopment';",
             new NpgsqlParameter<Guid>("id", readyWorkItemId))).Should().Be(1);
+        await ExecuteAsync(connection,
+            "UPDATE project_work_items SET definition_state = 'InDevelopment' WHERE id = @id;",
+            new NpgsqlParameter<Guid>("id", readyWorkItemId));
+        (await ScalarAsync<long>(connection,
+            "SELECT COUNT(*) FROM project_work_items WHERE id = @id AND status = 'InProgress' AND definition_state = 'InDevelopment';",
+            new NpgsqlParameter<Guid>("id", readyWorkItemId))).Should().Be(1);
+        (await ScalarAsync<long>(connection,
+            "SELECT COUNT(*) FROM schema_migrations WHERE name = '079_project_work_item_in_development.sql';")).Should().Be(1);
         (await ScalarAsync<long>(connection, """
             SELECT COUNT(*) FROM schema_migrations
             WHERE name IN ('040_agent_skills.sql', '041_scheduled_governance_authority_epochs.sql',

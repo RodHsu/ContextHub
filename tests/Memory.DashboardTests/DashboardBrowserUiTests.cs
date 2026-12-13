@@ -73,13 +73,13 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         new("jobs", "/jobs", "工作佇列", [".jobs-operations-panel", ".jobs-list-panel", ".jobs-table", ".detail-panel"], [".page-header", ".jobs-operations-panel", ".jobs-page-body > .split-layout"], [".content", ".jobs-table-shell", ".panel-scroll-body"]),
         new("storage", "/storage", "資料庫檢視", [".storage-layout", ".storage-table-panel", ".storage-detail-panel"], [".storage-table-panel", ".storage-detail-panel"], [".content", ".storage-table-list", ".table-scroll-shell"]),
         new("security", "/security", "安全管理", [".security-layout", ".settings-form-grid", ".table-scroll-shell"], [".page-header", ".security-layout"], [".content", ".security-layout"]),
-        new("secrets", "/secrets", "Secrets 與 MFA", [".domain-surface-nav", ".domain-summary-grid", ".domain-workspace-grid", ".high-risk-grid"], [".page-header", ".domain-surface-nav", ".domain-summary-grid", ".domain-workspace-grid"], [".content", ".table-scroll-shell"]),
+        new("secrets", "/secrets", "密鑰與 MFA", [".domain-surface-nav", ".domain-summary-grid", ".domain-workspace-grid", ".high-risk-grid"], [".page-header", ".domain-surface-nav", ".domain-summary-grid", ".domain-workspace-grid"], [".content", ".table-scroll-shell"]),
         new("mcp-tools", "/mcp-tools", "功能與 MCP API", [".mcp-tools-page-stack", ".mcp-capabilities-panel", ".mcp-capability-grid", ".mcp-tools-overview-panel", ".mcp-tools-table-shell"], [".page-header", ".mcp-capabilities-panel", ".mcp-tools-overview-panel", ".mcp-tools-table-shell"], [".content", ".mcp-tools-page-stack", ".table-scroll-shell"]),
         new("performance", "/performance", "效能", [".performance-form-grid", ".performance-config-footer", ".empty-inline"], [".page-header", ".performance-page-body"], [".content", ".performance-results-shell"]),
         new("settings", "/settings", "系統設定", [".settings-layout", ".settings-form-grid", ".settings-transfer-panel"], [".settings-info-panel", ".settings-auth-panel"], [".content", ".settings-layout"]),
         new("forbidden", "/forbidden", "無權限", [".panel", ".empty-inline"], [".page-header", ".panel"], [".content", ".panel"]),
-        new("not-found", "/not-found", "找不到頁面", [".boundary-panel", ".empty-inline"], [".page-header", ".boundary-panel"], [".content", ".boundary-panel"]),
-        new("error", "/Error", "主控台發生錯誤", [".boundary-panel", ".empty-inline"], [".page-header", ".boundary-panel"], [".content", ".boundary-panel"])
+        new("not-found", "/not-found", "找不到頁面", [".boundary-panel", ".empty-inline"], [".page-header", ".boundary-panel"], [".login-shell", ".boundary-panel"]),
+        new("error", "/Error", "主控台發生錯誤", [".boundary-panel", ".empty-inline"], [".page-header", ".boundary-panel"], [".login-shell", ".boundary-panel"])
     ];
 
     private static readonly DashboardPublicRouteSpec[] PublicRoutes =
@@ -115,7 +115,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         Routes.Single(route => route.Name == "graph"),
         Routes.Single(route => route.Name == "memories"),
         new("files", "/files", "受管檔案", [".domain-surface-nav", ".dashboard-async-state-empty"], [".page-header", ".domain-surface-nav", ".dashboard-async-state-empty"], [".content"]),
-        new("secrets", "/secrets", "Secrets 與 MFA", [".domain-surface-nav", ".dashboard-async-state-empty"], [".page-header", ".domain-surface-nav", ".dashboard-async-state-empty"], [".content"]),
+        new("secrets", "/secrets", "密鑰與 MFA", [".domain-surface-nav", ".dashboard-async-state-empty"], [".page-header", ".domain-surface-nav", ".dashboard-async-state-empty"], [".content"]),
         Routes.Single(route => route.Name == "preferences"),
         Routes.Single(route => route.Name == "logs"),
         Routes.Single(route => route.Name == "jobs"),
@@ -1370,7 +1370,16 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
             layout[4].Should().BeLessThanOrEqualTo(layout[5] + 1);
             if (viewport.Width <= 960)
             {
-                layout[2].Should().BeLessThanOrEqualTo(layout[3] + 1, "list and detail must flow vertically on narrow screens");
+                var detail = page.GetByTestId("work-items-detail-scroll");
+                var items = page.GetByTestId("work-items-list-scroll");
+                await Assertions.Expect(detail).ToBeHiddenAsync();
+                await page.Locator(".project-work-item-list-item").First.ClickAsync();
+                await Assertions.Expect(detail).ToBeVisibleAsync();
+                await Assertions.Expect(items).ToBeHiddenAsync();
+                await Assertions.Expect(page.Locator("#work-items-detail-heading")).ToBeFocusedAsync();
+                await page.GetByTestId("work-items-back").ClickAsync();
+                await Assertions.Expect(items).ToBeVisibleAsync();
+                await Assertions.Expect(page.Locator(".project-work-item-list-item").First).ToBeFocusedAsync();
             }
             var search = page.GetByRole(AriaRole.Searchbox, new() { Name = "搜尋待辦" });
             await search.FillAsync("no-matching-work-item");
@@ -1734,16 +1743,18 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         await AssertOperationsDeskLayoutAsync(page, viewport.Width);
     }
 
-    [Fact]
-    public async Task Overview_Snapshot_Warning_Popover_Should_Not_Be_Clipped_By_Refresh_Status()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Overview_Snapshot_Warning_Popover_Should_Not_Be_Clipped_By_Refresh_Status(bool english)
     {
         await _fixture.EnsureDashboardRunningAsync();
         var viewport = new DashboardViewport("app-browser-999", 999, 1270);
         await using var context = await _fixture.CreateContextAsync(viewport);
         var page = await context.NewPageAsync();
 
-        await LoginAndOpenAsync(page, "/?uiProfile=empty");
-        var trigger = page.GetByLabel("顯示資料延遲說明");
+        await OpenInventoryLoadAsync(page, "/?uiProfile=empty", english);
+        var trigger = page.GetByLabel(english ? "Show data delay information" : "顯示資料延遲說明");
         await trigger.WaitForAsync(new LocatorWaitForOptions
         {
             State = WaitForSelectorState.Visible,
@@ -1789,7 +1800,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         root.GetProperty("panelOpacity").GetDouble().Should().BeGreaterThan(0.9, $"warning popover should be opaque while hovered: {layoutJson}");
         root.GetProperty("panelBottom").GetInt32().Should().BeGreaterThan(root.GetProperty("shellBottom").GetInt32(), $"test must cover overflow outside the refresh status shell: {layoutJson}");
         root.GetProperty("hitPopoverPanel").GetBoolean().Should().BeTrue($"warning popover must receive hit tests outside the refresh status shell: {layoutJson}");
-        root.GetProperty("panelText").GetString().Should().Contain("Snapshot is stale", $"warning popover should expose the stale details: {layoutJson}");
+        root.GetProperty("panelText").GetString().Should().Contain(english ? "Overview data is delayed" : "總覽資料有延遲", $"warning popover should expose the stale details: {layoutJson}");
     }
 
     [Fact]
@@ -2024,7 +2035,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
                 chip: getComputedStyle(document.querySelector('.login-chip') ?? document.body).userSelect,
                 footer: getComputedStyle(document.querySelector('.login-footer') ?? document.body).userSelect,
                 usernameInput: getComputedStyle(document.querySelector('input[name=""Username""]') ?? document.body).userSelect,
-                error: getComputedStyle(document.querySelector('.toast-error') ?? document.body).userSelect
+                error: getComputedStyle(document.querySelector('#login-error') ?? document.body).userSelect
             })");
 
         using var document = JsonDocument.Parse(stylesJson);
@@ -2161,7 +2172,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
 
         await LoginAndOpenAsync(page, "/memories?uiProfile=normal");
 
-        var projectInput = page.GetByPlaceholder("目前專案 (Project Id，可模糊搜尋)");
+        var projectInput = page.GetByPlaceholder("搜尋專案識別碼（支援部分文字）");
         var queryInput = page.GetByPlaceholder("搜尋標題 / 摘要 / 來源參照");
         var suggestionList = page.Locator(".project-suggestion-list");
 
@@ -2189,7 +2200,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
 
         await LoginAndOpenAsync(page, "/memories?uiProfile=normal");
 
-        var projectInput = page.GetByPlaceholder("目前專案 (Project Id，可模糊搜尋)");
+        var projectInput = page.GetByPlaceholder("搜尋專案識別碼（支援部分文字）");
         projectInput.Should().NotBeNull();
 
         (await projectInput.InputValueAsync()).Should().BeEmpty();
@@ -2212,7 +2223,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
 
         await LoginAndOpenAsync(page, "/memories?uiProfile=normal");
 
-        var projectInput = page.GetByPlaceholder("目前專案 (Project Id，可模糊搜尋)");
+        var projectInput = page.GetByPlaceholder("搜尋專案識別碼（支援部分文字）");
         await projectInput.ClickAsync();
         await page.Locator(".project-suggestion-item").First.ClickAsync();
         await page.WaitForTimeoutAsync(400);
@@ -2260,7 +2271,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
 
         await LoginAndOpenAsync(page, "/memories?uiProfile=dense");
 
-        var projectInput = page.GetByPlaceholder("目前專案 (Project Id，可模糊搜尋)");
+        var projectInput = page.GetByPlaceholder("搜尋專案識別碼（支援部分文字）");
         var suggestionList = page.Locator(".project-suggestion-list");
 
         await projectInput.ClickAsync();
@@ -2554,7 +2565,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
                 State = WaitForSelectorState.Visible,
                 Timeout = 15000
             });
-            (await toast.InnerTextAsync()).Should().Contain("已複製 memory 內容");
+            (await toast.InnerTextAsync()).Should().Be("已複製記憶內容。");
         }
         catch
         {
@@ -2764,7 +2775,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
 
         var layoutJson = await page.EvaluateAsync<string>(
             @"() => {
-                const labels = ['顯示 similarity 邊', '一併讀取綜合層'].map(text => {
+                const labels = ['顯示相似關聯', '一併讀取綜合層'].map(text => {
                     const label = Array.from(document.querySelectorAll('.graph-filter-stack > .toggle-field'))
                         .find(item => item.textContent?.includes(text));
                     const input = label?.querySelector('input[type=""checkbox""]')?.getBoundingClientRect();
@@ -2939,8 +2950,9 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         document.RootElement.GetProperty("count").GetInt32().Should().BeGreaterThanOrEqualTo(8);
         document.RootElement.GetProperty("clippedCount").GetInt32().Should().BeLessThanOrEqualTo(2);
         document.RootElement.GetProperty("scale").GetDouble().Should().BeGreaterThan(0.48d);
-        document.RootElement.GetProperty("statusText").GetString().Should().Contain("ProjectFull 模式");
+        document.RootElement.GetProperty("statusText").GetString().Should().Contain("專案全圖模式");
         document.RootElement.GetProperty("focusText").GetString().Should().Contain("聚焦此節點");
+        await Assertions.Expect(page.Locator("select option[value=ProjectFull]")).ToHaveTextAsync("專案全圖");
     }
 
     [Fact]
@@ -3933,6 +3945,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
         var page = await context.NewPageAsync();
 
         await LoginAndOpenAsync(page, "/security?uiProfile=normal");
+        await Expect(page.GetByRole(AriaRole.Button, new() { Name = "重新讀取", Exact = true })).ToBeVisibleAsync();
 
         var layoutJson = await page.EvaluateAsync<string>(
             @"() => {
@@ -3958,7 +3971,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
                     myTokenTable: rectOf('.security-my-token-table-shell'),
                     tenantPanel: rectOf('.security-layout > .panel:nth-of-type(2)'),
                     refreshStatus: rectOf('.security-header-actions .refresh-status-shell'),
-                    reloadButton: rectOf('.security-header-actions .ghost-button')
+                    reloadButton: rectOf('.page-actions .scoped-action-primary .ghost-button')
                 });
             }");
 
@@ -4373,7 +4386,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
             await page.WaitForTimeoutAsync(350);
             await page.Locator("input[name='Username']").FillAsync("admin");
             await page.Locator("input[name='Password']").FillAsync("ContextHub!123");
-            await page.Locator("form").EvaluateAsync("form => form.requestSubmit()");
+            await page.Locator(".login-form").EvaluateAsync("form => form.requestSubmit()");
 
             try
             {
@@ -5117,7 +5130,7 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
         }
     }
 
-    internal async Task<IBrowserContext> CreateContextAsync(DashboardViewport viewport)
+    internal async Task<IBrowserContext> CreateContextAsync(DashboardViewport viewport, string timezoneId = "Asia/Taipei")
     {
         if (_browser is null)
         {
@@ -5131,7 +5144,7 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
                 Width = viewport.Width,
                 Height = viewport.Height
             },
-            TimezoneId = "Asia/Taipei"
+            TimezoneId = timezoneId
         });
     }
 
@@ -5232,6 +5245,7 @@ public sealed partial class DashboardBrowserFixture : IAsyncLifetime
         startInfo.Environment["Dashboard__ComposeProject"] = "contexthub";
         startInfo.Environment["Dashboard__DataProtectionPath"] = dataProtectionPath;
         startInfo.Environment["Dashboard__Polling__GraphSeconds"] = "1";
+        startInfo.Environment["Dashboard__Polling__JobsSeconds"] = "300";
         startInfo.Environment["Memory__Namespace"] = "context-hub-browser";
 
         _process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start dashboard process for browser tests.");
