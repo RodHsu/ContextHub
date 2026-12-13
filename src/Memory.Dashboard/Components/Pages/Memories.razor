@@ -70,7 +70,7 @@
                        @bind:after="HandleProjectIdInputAsync"
                        @onfocus="ShowProjectSuggestionsAsync"
                        autocomplete="off"
-                       placeholder="@T("目前專案 (Project Id，可模糊搜尋)", "Search by current project ID")" />
+                       placeholder="@T("搜尋專案識別碼（支援部分文字）", "Search by project ID")" />
                 @if (_projectSuggestions.Count > 0)
                 {
                     <div class="project-suggestion-list">
@@ -141,7 +141,7 @@
                 </label>
                 <label class="dashboard-scope-field">
                     <span>@T("標籤", "Tags")</span>
-                    <input @bind="_tag" @bind:event="oninput" placeholder="@T("標籤 (Tag)", "Tag")" />
+                    <input @bind="_tag" @bind:event="oninput" placeholder="@T("標籤", "Tag")" />
                 </label>
                 <label class="toggle-field">
                     <input type="checkbox" @bind="_useSummaryLayer" @bind:after="InvalidateSelection" />
@@ -326,15 +326,15 @@
                     var renderedDetails = _selected;
                     <div class="memory-detail-body">
                         <dl class="definition-grid memory-detail-definition-grid">
-                            <div><dt>@T("外部鍵值 (External Key)", "External key")</dt><dd>@_selected.Document.ExternalKey</dd></div>
-                            <div><dt>@T("專案 (Project)", "Project")</dt><dd>@_selected.Document.ProjectId</dd></div>
-                            <div><dt>@T("來源 (Source)", "Source")</dt><dd>@_selected.Document.SourceType / @_selected.Document.SourceRef</dd></div>
-                            <div><dt>@T("重要性 (Importance)", "Importance")</dt><dd>@_selected.Document.Importance</dd></div>
-                            <div><dt>@T("可信度 (Confidence)", "Confidence")</dt><dd>@_selected.Document.Confidence</dd></div>
-                            <div><dt>@T("版本 (Version)", "Version")</dt><dd>@_selected.Document.Version</dd></div>
-                            <div><dt>@T("狀態 (Status)", "Status")</dt><dd>@DashboardText.Label(_selected.Document.Status)</dd></div>
-                            <div><dt>@T("建立時間 (Created)", "Created")</dt><dd><ClientLocalTime Value="_selected.Document.CreatedAt" /></dd></div>
-                            <div><dt>@T("更新時間 (Updated)", "Updated")</dt><dd><ClientLocalTime Value="_selected.Document.UpdatedAt" /></dd></div>
+                            <div><dt>@T("外部鍵值", "External key")</dt><dd>@_selected.Document.ExternalKey</dd></div>
+                            <div><dt>@T("專案", "Project")</dt><dd>@_selected.Document.ProjectId</dd></div>
+                            <div><dt>@T("來源", "Source")</dt><dd>@_selected.Document.SourceType / @_selected.Document.SourceRef</dd></div>
+                            <div><dt>@T("重要性", "Importance")</dt><dd>@_selected.Document.Importance</dd></div>
+                            <div><dt>@T("可信度", "Confidence")</dt><dd>@_selected.Document.Confidence</dd></div>
+                            <div><dt>@T("版本", "Version")</dt><dd>@_selected.Document.Version</dd></div>
+                            <div><dt>@T("狀態", "Status")</dt><dd>@DashboardText.Label(_selected.Document.Status)</dd></div>
+                            <div><dt>@T("建立時間", "Created")</dt><dd><ClientLocalTime Value="_selected.Document.CreatedAt" /></dd></div>
+                            <div><dt>@T("更新時間", "Updated")</dt><dd><ClientLocalTime Value="_selected.Document.UpdatedAt" /></dd></div>
                         </dl>
 
                         @if (_selected.SourceContext is { } source)

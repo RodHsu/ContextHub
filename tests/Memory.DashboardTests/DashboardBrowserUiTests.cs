@@ -2172,7 +2172,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
 
         await LoginAndOpenAsync(page, "/memories?uiProfile=normal");
 
-        var projectInput = page.GetByPlaceholder("目前專案 (Project Id，可模糊搜尋)");
+        var projectInput = page.GetByPlaceholder("搜尋專案識別碼（支援部分文字）");
         var queryInput = page.GetByPlaceholder("搜尋標題 / 摘要 / 來源參照");
         var suggestionList = page.Locator(".project-suggestion-list");
 
@@ -2200,7 +2200,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
 
         await LoginAndOpenAsync(page, "/memories?uiProfile=normal");
 
-        var projectInput = page.GetByPlaceholder("目前專案 (Project Id，可模糊搜尋)");
+        var projectInput = page.GetByPlaceholder("搜尋專案識別碼（支援部分文字）");
         projectInput.Should().NotBeNull();
 
         (await projectInput.InputValueAsync()).Should().BeEmpty();
@@ -2223,7 +2223,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
 
         await LoginAndOpenAsync(page, "/memories?uiProfile=normal");
 
-        var projectInput = page.GetByPlaceholder("目前專案 (Project Id，可模糊搜尋)");
+        var projectInput = page.GetByPlaceholder("搜尋專案識別碼（支援部分文字）");
         await projectInput.ClickAsync();
         await page.Locator(".project-suggestion-item").First.ClickAsync();
         await page.WaitForTimeoutAsync(400);
@@ -2271,7 +2271,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
 
         await LoginAndOpenAsync(page, "/memories?uiProfile=dense");
 
-        var projectInput = page.GetByPlaceholder("目前專案 (Project Id，可模糊搜尋)");
+        var projectInput = page.GetByPlaceholder("搜尋專案識別碼（支援部分文字）");
         var suggestionList = page.Locator(".project-suggestion-list");
 
         await projectInput.ClickAsync();

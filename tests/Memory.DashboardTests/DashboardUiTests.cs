@@ -1093,7 +1093,7 @@ public sealed class DashboardUiTests : IClassFixture<DashboardApplicationFactory
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
         var html = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
-        html.Should().Contain("目前專案 (Project Id，可模糊搜尋)");
+        html.Should().Contain("搜尋專案識別碼（支援部分文字）");
         html.Should().NotContain($"value=\"{ProjectContext.DefaultProjectId}\"");
 
         var apiClient = _factory.Services.GetRequiredService<IContextHubApiClient>().Should().BeOfType<FakeContextHubApiClient>().Subject;
