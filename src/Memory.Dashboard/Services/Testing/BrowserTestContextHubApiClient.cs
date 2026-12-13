@@ -39,6 +39,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private string? _personalRecoveryRotationFixtureChallenge;
     private FileDeleteRequest? _deletedFixtureRequest;
     private readonly Dictionary<string, int> _inventoryPermissionReads = new(StringComparer.Ordinal);
+    private int _secretManagementHistoryFixtureReads;
     private readonly List<SecretSummary> _createdSecretFixtureRows = [];
     private readonly Dictionary<Guid, int> _initialSecretVersionFixtureAttempts = [];
     private readonly Dictionary<Guid, SecretVersionResult> _initialSecretVersionFixtureReceipts = [];
@@ -1074,6 +1075,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<SecretManagementHistoryPage?> GetSecretManagementHistoryAsync(string projectId, Guid secretId, int limit, int offset, CancellationToken cancellationToken)
     {
         if (!UseSecretManagementFixture(projectId, secretId)) return Task.FromResult<SecretManagementHistoryPage?>(null);
+        if (IsFixtureEnabled("secretManagementRecovery") && Interlocked.Increment(ref _secretManagementHistoryFixtureReads) == 1)
+            return Task.FromException<SecretManagementHistoryPage?>(new HttpRequestException(
+                "Synthetic history service unavailable.", null, HttpStatusCode.ServiceUnavailable));
+
         var now = DateTimeOffset.UtcNow;
         var rows = Enumerable.Range(0, ManagementFixtureRowCount).Skip(offset).Take(limit)
             .Select(index => new SecretManagementHistoryEntry(
