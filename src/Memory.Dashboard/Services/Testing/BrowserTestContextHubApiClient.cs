@@ -2032,10 +2032,19 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 return Task.FromException<DiscussionThreadDetailResult?>(DiscussionFixtureUnavailable());
             var thread = DiscussionDomainLoad.SingleOrDefault(item => item.Id == threadId &&
                 item.ParticipantProjectIds.Contains(readerProjectId, ProjectContext.IdentityComparer));
+            var receiptRead = recovery && IsFixtureEnabled("discussionReceiptMismatch") && _discussionReplies.Count == 1
+                ? Interlocked.Increment(ref _discussionReceiptMismatchReads)
+                : 0;
+            var readerScope = IsFixtureEnabled("discussionReaderScope");
+            if (readerScope && receiptRead == 3)
+                return Task.FromException<DiscussionThreadDetailResult?>(DiscussionFixtureUnavailable());
+            var missingReceipt = receiptRead == 1;
+            var archivedReceipt = missingReceipt && readerScope && IsFixtureEnabled("discussionReaderArchived");
             return Task.FromResult<DiscussionThreadDetailResult?>(thread is null ? null : new(
-                thread.Id, thread.HostProjectId, thread.Title, thread.Status, thread.ParticipantProjectIds,
-                [new(thread.Id, thread.HostProjectId, $"DETAIL {thread.Title}", thread.CreatedAt), .. (recovery ? _discussionReplies : [])],
-                thread.CreatedAt, recovery && _discussionReplies.Count != 0 ? _discussionReplies[^1].CreatedAt : thread.UpdatedAt, readerProjectId));
+                thread.Id, thread.HostProjectId, thread.Title, readerScope && missingReceipt && !archivedReceipt ? "Closed" : thread.Status, thread.ParticipantProjectIds,
+                [new(thread.Id, thread.HostProjectId, $"DETAIL {thread.Title}", thread.CreatedAt), .. (recovery && !missingReceipt ? _discussionReplies : [])],
+                thread.CreatedAt, recovery && _discussionReplies.Count != 0 ? _discussionReplies[^1].CreatedAt : thread.UpdatedAt, readerProjectId,
+                ArchivedAt: archivedReceipt ? DomainLoadDate : null));
         }
         var reader = string.IsNullOrWhiteSpace(readerProjectId) ? "Vital_AirMeet" : readerProjectId;
         var isAllReadThread = threadId == Guid.Parse("77000000-0000-0000-0000-000000000004");

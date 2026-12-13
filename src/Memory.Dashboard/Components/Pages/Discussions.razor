@@ -141,13 +141,18 @@
                     </div>
                     <div class="discussion-reply">
                         <div class="discussion-reply-receipt" role="status">
-                            @if (SelectedReply?.MessageId is { } messageId)
+                            @if (SelectedReply is { MessageId: { } messageId } confirmed)
                             {
-                                <span>@T("回覆已送出", "Reply sent") · <code>@messageId</code></span>
+                                <span>@ConfirmedReplyText(confirmed) · <code>@messageId</code></span>
                             }
                             @if (SelectedReply is { Draft: not null, ReadBack: true })
                             {
                                 <span>@T("已重新讀取。請核對原回覆是否出現在訊息中。", "Discussion refreshed. Check whether the original reply appears in the messages.")</span>
+                            }
+                            @if (UnconfirmedReplyInOtherReader)
+                            {
+                                <span>@T("這個討論串有尚未確認的回覆。請切回原本的讀取專案確認，再開始新回覆。",
+                                    "This discussion has an unconfirmed reply. Return to the original reading project and check it before starting a new reply.")</span>
                             }
                         </div>
                         @if (_replyError is not null)
@@ -177,7 +182,7 @@
                                   aria-label="@T("回覆內容", "Reply message")"
                                   maxlength="@MaxReplyLength"
                                   placeholder="@(CanReplySelected ? T("回覆討論…", "Write a reply…") : T("此討論串已關閉或封存，無法回覆。", "This discussion is closed or archived."))"
-                                  disabled="@(!CanReplySelected || _replyBusy)" readonly="@(SelectedReply?.Draft is not null)"></textarea>
+                                  disabled="@(!CanReplySelected || _replyBusy)" readonly="@HasUnconfirmedThreadReply"></textarea>
                         <button type="button" class="primary-button" @onclick="() => ReplyAsync(renderedScope, renderedThread)"
                                 disabled="@(ReplyEditorDisabled || string.IsNullOrWhiteSpace(_reply))">@T("送出", "Send")</button>
                     </div>
@@ -206,11 +211,31 @@
     private bool _advancingReadCursor;
     private bool _replyBusy;
     private string? _replyError;
-    private readonly Dictionary<Guid, ReplyReceipt> _replyReceipts = [];
-    private ReplyReceipt? SelectedReply => _selected is { } selected ? _replyReceipts.GetValueOrDefault(selected.Id) : null;
-    private bool ReplyEditorDisabled => _loading || _replyBusy || !CanReplySelected || SelectedReply?.Draft is not null;
+    private readonly Dictionary<Guid, Dictionary<string, ReplyReceipt>> _replyReceipts = [];
+    private ReplyReceipt? SelectedReply => _selected is { } selected &&
+        _replyReceipts.TryGetValue(selected.Id, out var readers)
+            ? readers.GetValueOrDefault(selected.ReaderProjectId)
+            : null;
+    private bool HasUnconfirmedThreadReply => _selected is { } selected &&
+        _replyReceipts.TryGetValue(selected.Id, out var readers) && readers.Values.Any(receipt => receipt.Draft is not null);
+    private bool UnconfirmedReplyInOtherReader => HasUnconfirmedThreadReply && SelectedReply?.Draft is null;
+    private bool ReplyEditorDisabled => _loading || _replyBusy || !CanReplySelected || HasUnconfirmedThreadReply;
 
-    private sealed record ReplyReceipt(Guid? MessageId, string? Draft = null, bool ReadBack = false);
+    private sealed record ReplyReceipt(Guid? MessageId, string? Draft = null, bool ReadBack = false, bool ReadBackFailed = false);
+
+    private void SaveReplyReceipt(DiscussionThreadDetailResult selected, ReplyReceipt receipt)
+    {
+        if (!_replyReceipts.TryGetValue(selected.Id, out var readers))
+            _replyReceipts[selected.Id] = readers = new(ProjectContext.IdentityComparer);
+        readers[selected.ReaderProjectId] = receipt;
+    }
+
+    private static string ConfirmedReplyText(ReplyReceipt receipt)
+        => receipt is { ReadBack: true, ReadBackFailed: true }
+            ? T("先前已從討論串讀回並確認回覆。", "Reply was previously verified in this discussion.")
+            : receipt.ReadBack
+                ? T("已從討論串讀回並確認回覆。", "Reply verified in this discussion.")
+                : T("已收到回覆回執，尚未確認從討論串讀回。", "Reply receipt received. Readback is not yet confirmed.");
     private int _currentPage = 1;
     private int _threadOffset;
     private bool _hasMoreThreads;
@@ -541,6 +566,12 @@
                 return;
             }
             _selected = selected;
+            if (SelectedReply is { MessageId: { } confirmedMessageId } receipt)
+                SaveReplyReceipt(selected, receipt with
+                {
+                    ReadBack = selected.Messages.Any(message => message.Id == confirmedMessageId),
+                    ReadBackFailed = false
+                });
             if (retry is not null) _detailFocusGeneration = generation;
             if (SelectedReply is { Draft: { } draft, ReadBack: false })
             {
@@ -687,7 +718,7 @@
                 throw new InvalidOperationException("Invalid discussion reply receipt.");
 
             _reply = string.Empty;
-            _replyReceipts[selected.Id] = new(message.Id);
+            SaveReplyReceipt(selected, new(message.Id));
             _selected = selected with { Messages = [.. selected.Messages, message], UpdatedAt = message.CreatedAt };
             await ReadReplyBackAsync(active, _selected);
         }
@@ -704,7 +735,7 @@
                 _replyError = T("目前帳號無法以選取的專案送出回覆。", "This account cannot reply as the selected project.");
                 return;
             }
-            _replyReceipts[selected.Id] = new(null, request.Content);
+            SaveReplyReceipt(selected, new(null, request.Content));
             _replyError = UnconfirmedReplyText;
         }
         finally
@@ -733,15 +764,26 @@
                 ClearUnavailableDiscussion(selected.Id);
                 return;
             }
-            if (updated.Id != selected.Id || !ProjectContext.Matches(updated.ReaderProjectId, selected.ReaderProjectId) ||
-                (SelectedReply?.MessageId is { } id && updated.Messages.All(message => message.Id != id)))
+            if (updated.Id != selected.Id || !ProjectContext.Matches(updated.ReaderProjectId, selected.ReaderProjectId))
                 throw new InvalidOperationException("Could not verify the discussion readback.");
+
+            if (SelectedReply is { MessageId: { } id } confirmed && updated.Messages.All(message => message.Id != id))
+            {
+                SaveReplyReceipt(selected, confirmed with { ReadBack = false, ReadBackFailed = false });
+                if (updated.IsArchived || !IsOpenThread(updated))
+                    _selected = selected with { Status = updated.Status, ArchivedAt = updated.ArchivedAt };
+
+                _replyError = T(
+                    "已重新讀取，但這次的討論內容尚未包含原回覆。請再試一次。",
+                    "The refreshed discussion does not yet include the original reply. Try refreshing again.");
+                return;
+            }
 
             _selected = updated;
             _selectedUnreadMessageIds.Clear();
             _selectedUnreadMessageIds.UnionWith(updated.UnreadMessageIds ?? []);
-            if (SelectedReply is { Draft: not null } receipt)
-                _replyReceipts[selected.Id] = receipt with { ReadBack = true };
+            if (SelectedReply is { } receipt)
+                SaveReplyReceipt(updated, receipt with { ReadBack = true, ReadBackFailed = false });
         }
         catch (Exception exception)
         {
@@ -749,7 +791,11 @@
             if (IsDiscussionReadDenied(exception) || exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.NotFound })
                 ApplyDiscussionReadDenial(exception, selected.Id);
             else
+            {
+                if (SelectedReply is { MessageId: not null, ReadBack: true } receipt)
+                    SaveReplyReceipt(selected, receipt with { ReadBackFailed = true });
                 _replyError = T("無法重新讀取此討論。請再試一次。", "Could not refresh this discussion. Try again.");
+            }
         }
     }
 
@@ -757,7 +803,11 @@
     {
         if (scope is null || !IsCurrent(scope) || _replyBusy || _loading || !ReferenceEquals(_selected, selected) ||
             SelectedReply is not { Draft: not null, ReadBack: true }) return;
-        _replyReceipts.Remove(selected.Id);
+        if (_replyReceipts.TryGetValue(selected.Id, out var readers))
+        {
+            readers.Remove(selected.ReaderProjectId);
+            if (readers.Count == 0) _replyReceipts.Remove(selected.Id);
+        }
         _reply = string.Empty;
         _replyError = null;
     }
