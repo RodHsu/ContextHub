@@ -14,7 +14,7 @@
 <PageTitle>ContextHub | @T("記憶圖譜", "Memory Graph")</PageTitle>
 
 <PageViewport Title="@T("記憶圖譜", "Memory Graph")"
-              Subtitle="@T("以關聯鄰域、hub 節點與 similarity layer 檢閱記憶之間真正可追溯的脈絡。", "Explore relationships between memories through neighbors, hubs, and similarity.")"
+              Subtitle="@T("透過相鄰關聯、樞紐節點與相似關聯，查看記憶之間的脈絡。", "Explore relationships between memories through neighbors, hubs, and similarity.")"
               Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body graph-page-body">
     <Actions>
@@ -33,7 +33,7 @@
             <button class="ghost-button" @onclick="ReturnToSeedsAsync" disabled="@(_loading || _graph is null)">@T("回到種子", "Return to seed nodes")</button>
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("更新圖譜", "Refresh graph")</button>
+            <button class="primary-button" type="submit" form="graph-query" disabled="@_submittingGraph">@T("更新圖譜", "Refresh graph")</button>
         </div>
     </Actions>
     <ChildContent>
@@ -42,11 +42,12 @@
             <div class="inline-error graph-load-error" role="alert">@graphLoadError</div>
         }
         <div class="graph-workspace">
-            <section class="panel graph-filter-panel">
+            <form class="panel graph-filter-panel" id="graph-query" role="search" aria-labelledby="graph-filter-heading"
+                  novalidate @onsubmit="LoadAsync" @onsubmit:preventDefault>
                 <div class="filter-panel-heading">
                     <div>
-                        <div class="panel-title">@T("圖譜範圍", "Graph scope")</div>
-                        <div class="panel-heading-meta panel-heading-meta-left">@T("保留最常用的 project、模式與節點上限，次要條件收進進階篩選。", "Choose a project, graph mode, and node limit. More options are under Advanced filters.")</div>
+                        <div class="panel-title" id="graph-filter-heading">@T("圖譜範圍", "Graph scope")</div>
+                        <div class="panel-heading-meta panel-heading-meta-left">@T("選擇專案、圖譜模式與節點上限。其他條件可在進階篩選中設定。", "Choose a project, graph mode, and node limit. More options are under Advanced filters.")</div>
                     </div>
                 </div>
                 <div class="graph-filter-stack graph-filter-quick-stack">
@@ -61,7 +62,7 @@
                                 <option value="@option.ProjectId">@BuildProjectOptionLabel(option)</option>
                             }
                         </select>
-                        <small class="graph-field-note">@T("可直接切到全部專案整合狀態，或只看單一 project 的圖譜。", "Switch between all visible projects and a single project.")</small>
+                        <small class="graph-field-note">@T("可切換全部可見專案的整合圖譜，或檢視單一專案。", "Switch between all visible projects and a single project.")</small>
                     </label>
                     <label for="graph-mode">
                         <span>@T("圖譜模式", "Graph mode")</span>
@@ -76,7 +77,7 @@
                     </label>
                     <label class="toggle-field">
                         <input type="checkbox" @bind="_includeSimilarity" />
-                        <span>@T("顯示 similarity 邊", "Show similarity edges")</span>
+                        <span>@T("顯示相似關聯", "Show similarity edges")</span>
                     </label>
                     <label class="toggle-field">
                         <input type="checkbox" @bind="_useSummaryLayer" />
@@ -86,21 +87,21 @@
                 <details class="filter-advanced graph-advanced-filter">
                     <summary>
                         <span>@T("進階資料條件", "Advanced filters")</span>
-                        <small>@T("參考專案、Tag、來源、Scope、Type、Status", "Referenced projects, tags, source, scope, type, and status")</small>
+                        <small>@T("參考專案、標籤、來源、範圍、類型與狀態", "Referenced projects, tags, source, scope, type, and status")</small>
                     </summary>
                     <div class="graph-filter-stack graph-filter-advanced-stack">
                         <label>
                             <span>@T("參考專案", "Referenced projects")</span>
-                            <input @bind="_includedProjectIds" placeholder="@T("以逗號分隔", "Separate with commas")" />
+                            <input @bind="_includedProjectIds" @bind:event="oninput" placeholder="@T("以逗號分隔", "Separate with commas")" />
                             <small class="graph-field-note">@T("僅在單一專案模式下，用來擴充跨專案鄰居。", "In single-project mode, use these projects to include cross-project neighbors.")</small>
                         </label>
-                        <label>
-                            <span>@T("標籤 (Tag)", "Tag")</span>
-                            <input @bind="_tag" placeholder="@T("例如 graph, api", "For example: graph, api")" />
+                        <label for="graph-tag">
+                            <span>@T("標籤", "Tag")</span>
+                            <input id="graph-tag" @bind="_tag" @bind:event="oninput" placeholder="@T("例如 graph, api", "For example: graph, api")" />
                         </label>
                         <label>
                             <span>@T("來源類型", "Source type")</span>
-                            <input @bind="_sourceType" placeholder="@T("例如 codex, document", "For example: codex, document")" />
+                            <input @bind="_sourceType" @bind:event="oninput" placeholder="@T("例如 codex, document", "For example: codex, document")" />
                         </label>
                         <label>
                             <span>@T("查詢模式", "Query mode")</span>
@@ -142,7 +143,7 @@
                         </label>
                     </div>
                 </details>
-            </section>
+            </form>
 
             <section class="panel graph-canvas-panel @ExpandedCanvasCss">
                 <div class="graph-panel-header">
@@ -254,8 +255,8 @@
                             {
                                 <div class="graph-empty-state graph-empty-state-rich">
                                     <div class="graph-empty-kicker">@T("圖譜載入中", "Loading graph")</div>
-                                    <strong>@T("正在讀取記憶關聯 snapshot", "Reading the memory graph snapshot")</strong>
-                                    <p>@T("這裡會呈現 explicit links、similarity layer 與目前篩選下的 hub 節點。", "The current filters determine which links, similarities, and hubs appear.")</p>
+                                    <strong>@T("正在讀取記憶圖譜快照", "Reading the memory graph snapshot")</strong>
+                                    <p>@T("目前的篩選條件會決定顯示的明確關聯、相似關聯與樞紐節點。", "The current filters determine which links, similarities, and hubs appear.")</p>
                                 </div>
                             }
                             else if (_graph is null)
@@ -509,6 +510,7 @@
     private const string GraphDisplayConnected = "connected";
     private const string GraphDisplayAll = "all";
     private const string GraphDisplayNeighborhood = "neighborhood";
+    private const int DefaultNodeLimit = 72;
     private string? _viewQuery;
     private string _viewCategory = AllGraphCategoryValue;
     private string _viewDisplayMode = GraphDisplayConnected;
@@ -537,8 +539,9 @@
     private MemoryGraphMode _graphMode = MemoryGraphMode.Seeded;
     private bool _useSummaryLayer;
     private bool _includeSimilarity = true;
-    private int _maxNodes = 72;
+    private int _maxNodes = DefaultNodeLimit;
     private bool _loading;
+    private bool _submittingGraph;
     private DateTimeOffset? _lastUpdatedAt;
     private MemoryGraphResult? _graph;
     private MemoryGraphRequest? _displayedGraphRequest;
@@ -678,10 +681,39 @@
     }
 
     private async Task LoadAsync()
-        => await LoadGraphAsync(preserveInteraction: false, waitForLock: true);
+    {
+        if (_submittingGraph) return;
+        _submittingGraph = true;
+        try
+        {
+            await LoadGraphAsync(preserveInteraction: false, waitForLock: true);
+        }
+        finally
+        {
+            _submittingGraph = false;
+        }
+    }
+
+    private MemoryGraphRequest ReadGraphDraft() => new(
+        null,
+        NormalizeEmpty(_tag),
+        NormalizeEmpty(_projectIdInput),
+        NormalizeEmpty(_projectQuery),
+        ParseProjectIds(_includedProjectIds),
+        _queryMode,
+        _useSummaryLayer,
+        _graphMode,
+        _maxNodes,
+        _includeSimilarity,
+        Parse<MemoryScope>(_scope),
+        Parse<MemoryType>(_memoryType),
+        Parse<MemoryStatus>(_status),
+        NormalizeEmpty(_sourceType));
 
     private async Task LoadGraphAsync(bool preserveInteraction, bool waitForLock)
     {
+        var accountVersion = _accountVersion;
+        var request = preserveInteraction ? null : ReadGraphDraft();
         if (waitForLock)
         {
             await _refreshGate.WaitAsync(_cts.Token);
@@ -691,16 +723,21 @@
             return;
         }
 
-        var accountVersion = _accountVersion;
         DashboardProjectAccount? requestAccount = null;
         try
         {
+            if (accountVersion != _accountVersion) return;
             _loading = true;
             await InvokeAsync(StateHasChanged);
 
             var account = await ReadCurrentAccountAsync();
-            if (_cts.IsCancellationRequested) return;
-            if (_account is not null && _account != account) InvalidateAccount();
+            if (_cts.IsCancellationRequested || accountVersion != _accountVersion) return;
+            if (_account is not null && _account != account)
+            {
+                InvalidateAccount();
+                accountVersion = _accountVersion;
+                request = preserveInteraction ? null : ReadGraphDraft();
+            }
             if (account is null)
             {
                 ShowMessage(T("請重新登入以讀取記憶圖譜。", "Sign in again to read the memory graph."));
@@ -709,25 +746,10 @@
 
             _account = account;
             requestAccount = account;
-            accountVersion = _accountVersion;
-            if (preserveInteraction && _displayedGraphRequest is null) return;
+            if (preserveInteraction) request = _displayedGraphRequest;
+            if (request is null) return;
             if (!_projectOptionsLoaded && !await LoadProjectOptionsAsync(account, accountVersion)) return;
 
-            var request = (preserveInteraction ? _displayedGraphRequest : null) ?? new MemoryGraphRequest(
-                null,
-                NormalizeEmpty(_tag),
-                NormalizeEmpty(_projectIdInput),
-                NormalizeEmpty(_projectQuery),
-                ParseProjectIds(_includedProjectIds),
-                _queryMode,
-                _useSummaryLayer,
-                _graphMode,
-                _maxNodes,
-                _includeSimilarity,
-                Parse<MemoryScope>(_scope),
-                Parse<MemoryType>(_memoryType),
-                Parse<MemoryStatus>(_status),
-                NormalizeEmpty(_sourceType));
             var graph = account.Account is { } exportAccount
                 ? await ApiClient.GetMemoryGraphAsync(request, exportAccount, _cts.Token)
                 : await ApiClient.GetMemoryGraphAsync(request, _cts.Token);
@@ -912,6 +934,13 @@
         _projectOptionsLoaded = false;
         _selectedProjectFilter = AllProjectsSelectionValue;
         ApplyProjectSelection(enforceIntegratedViewDefaults: true);
+        _tag = null;
+        _sourceType = null;
+        _scope = null;
+        _memoryType = null;
+        _status = null;
+        _maxNodes = DefaultNodeLimit;
+        _viewQuery = null;
         _viewCategory = AllGraphCategoryValue;
         _graph = null;
         _displayedGraphRequest = null;

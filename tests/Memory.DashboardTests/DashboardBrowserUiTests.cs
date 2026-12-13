@@ -2775,7 +2775,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
 
         var layoutJson = await page.EvaluateAsync<string>(
             @"() => {
-                const labels = ['顯示 similarity 邊', '一併讀取綜合層'].map(text => {
+                const labels = ['顯示相似關聯', '一併讀取綜合層'].map(text => {
                     const label = Array.from(document.querySelectorAll('.graph-filter-stack > .toggle-field'))
                         .find(item => item.textContent?.includes(text));
                     const input = label?.querySelector('input[type=""checkbox""]')?.getBoundingClientRect();

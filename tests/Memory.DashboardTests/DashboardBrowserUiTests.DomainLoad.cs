@@ -564,7 +564,7 @@ public sealed partial class DashboardBrowserUiTests
     }
 
     [Theory]
-    [MemberData(nameof(DomainLoadViewports))]
+    [MemberData(nameof(ConfirmationLanguageViewports))]
     public async Task Graph_Refresh_Failure_Preserves_The_Localized_Graph_And_Can_Be_Retried(int width, int height, bool english)
     {
         await using var context = await _fixture.CreateContextAsync(new("graph-refresh-failure", width, height));
@@ -586,7 +586,8 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(timestamp).Not.ToHaveAttributeAsync("data-local-iso", previousRefresh!);
         await Expect(status).ToContainTextAsync(english ? "Integrated view of all projects" : "全部專案整合視圖");
         await limit.FillAsync("119");
-        await refresh.PressAsync("Enter");
+        await Expect(refresh).ToBeEnabledAsync();
+        await limit.PressAsync("Enter");
         await Expect(banner).ToHaveTextAsync(english ? "Could not refresh the memory graph. Try refreshing again." : "無法更新記憶圖譜，請再試一次。");
         var fitsInBanner = await banner.EvaluateAsync<bool>("""
             element => {
@@ -610,13 +611,40 @@ public sealed partial class DashboardBrowserUiTests
         await RecordInventoryLoadAsync(page, "graph", width, english, await nodes.CountAsync(), "refresh-failure");
 
         await limit.FillAsync("120");
-        await refresh.PressAsync("Enter");
+        await Expect(refresh).ToBeEnabledAsync();
+        await limit.PressAsync("Enter");
         await Expect(banner).ToHaveCountAsync(0);
         await Expect(status).ToContainTextAsync(english ? "Project · ContextHub" : "專案 · ContextHub");
         await Expect(page.Locator(".graph-alert")).ToHaveTextAsync(english
             ? "Loaded 120 nodes. Refine the filters to see more relevant relationships."
             : "已載入 120 個節點。請調整篩選條件，查看更相關的關係。");
         await RecordInventoryLoadAsync(page, "graph", width, english, await nodes.CountAsync(), "refresh-recovered");
+
+        var filters = page.GetByRole(AriaRole.Search, new() { Name = english ? "Graph scope" : "圖譜範圍", Exact = true });
+        var advanced = filters.Locator(".graph-advanced-filter");
+        await Expect(advanced.Locator("summary small")).ToHaveTextAsync(english
+            ? "Referenced projects, tags, source, scope, type, and status"
+            : "參考專案、標籤、來源、範圍、類型與狀態");
+        await advanced.Locator("summary").PressAsync("Enter");
+        var tag = advanced.GetByRole(AriaRole.Textbox, new() { Name = english ? "Tag" : "標籤", Exact = true });
+        var source = advanced.GetByRole(AriaRole.Textbox, new() { Name = english ? "Source type" : "來源類型", Exact = true });
+        const string noMatch = "合成-graph-no-match";
+        await CheckEmptyThenRestoreAsync(tag, "tag");
+        await CheckEmptyThenRestoreAsync(source, "source");
+
+        async Task CheckEmptyThenRestoreAsync(ILocator field, string filter)
+        {
+            await field.FillAsync(noMatch);
+            await Expect(refresh).ToBeEnabledAsync();
+            await field.PressAsync("Enter");
+            await Expect(page.Locator(".graph-empty-kicker")).ToHaveTextAsync(english ? "No nodes to display" : "目前沒有可繪製節點");
+            await Expect(nodes).ToHaveCountAsync(0);
+            await Expect(field).ToHaveValueAsync(noMatch);
+            await RecordInventoryLoadAsync(page, "graph", width, english, 0, $"keyboard-{filter}-empty");
+            await field.ClearAsync();
+            await refresh.ClickAsync();
+            await Expect(nodes.First).ToBeVisibleAsync();
+        }
     }
 
     [Theory]

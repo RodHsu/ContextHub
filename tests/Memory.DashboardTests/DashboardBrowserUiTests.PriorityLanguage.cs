@@ -104,7 +104,9 @@ public sealed partial class DashboardBrowserUiTests
             MimeType = "application/octet-stream",
             Buffer = [0x01, 0x02]
         });
-        await page.GetByRole(AriaRole.Button, new() { Name = english ? "Review import" : "確認匯入資料", Exact = true }).PressAsync("Enter");
+        var reviewImport = page.GetByRole(AriaRole.Button, new() { Name = english ? "Review import" : "確認匯入資料", Exact = true });
+        await Expect(reviewImport).ToBeEnabledAsync();
+        await reviewImport.PressAsync("Enter");
         var secretForm = page.Locator("form[aria-labelledby=secret-initial-version-heading]");
         await CheckDefinitionAsync(secretForm, english ? "Secret" : "密鑰", secretName);
         await Expect(secretForm.GetByRole(AriaRole.Heading, new() { Name = english ? "Review import" : "確認匯入資料" })).ToBeFocusedAsync();
