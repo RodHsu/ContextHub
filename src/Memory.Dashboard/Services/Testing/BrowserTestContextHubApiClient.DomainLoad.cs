@@ -130,6 +130,15 @@ internal sealed partial class BrowserTestContextHubApiClient
         index % 2 == 0 ? "Open" : "Closed", ["dashboard-test", "Vital_AirMeet", "Vital_AirMeet_BackEnd"], 0,
         DomainLoadDate.AddMinutes(-index), DomainLoadDate.AddMinutes(-index))).ToArray();
 
+    private DiscussionThreadResult ProjectDiscussionFixtureDates(DiscussionThreadResult thread)
+        => IsFixtureEnabled("discussionNamedDates") && thread.Id == InventoryLoadId("78920000", 1)
+            ? thread with
+            {
+                CreatedAt = DomainLoadDate.AddMinutes(-3).AddSeconds(17),
+                UpdatedAt = DomainLoadDate.AddMinutes(2).AddSeconds(23)
+            }
+            : thread;
+
     private readonly List<DiscussionMessageResult> _discussionReplies = [];
     private int _discussionReplyAttempts;
     private int _discussionDetailFailures;

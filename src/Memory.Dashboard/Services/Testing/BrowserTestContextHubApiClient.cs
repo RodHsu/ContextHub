@@ -2021,7 +2021,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 .Where(row => (request.ProjectId is null || row.ParticipantProjectIds.Contains(request.ProjectId, ProjectContext.IdentityComparer)) &&
                     (request.HostProjectId is null || ProjectContext.Matches(row.HostProjectId, request.HostProjectId)) &&
                     (request.Status is null || row.Status == request.Status))
-                .Skip(request.Offset).Take(request.Limit).ToArray());
+                .Skip(request.Offset).Take(request.Limit).Select(ProjectDiscussionFixtureDates).ToArray());
         }
         return Task.FromResult<IReadOnlyList<DiscussionThreadResult>>(
             Enumerable.Range(1, 18)
@@ -2049,6 +2049,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 return Task.FromException<DiscussionThreadDetailResult?>(DiscussionFixtureUnavailable());
             var thread = DiscussionDomainLoad.SingleOrDefault(item => item.Id == threadId &&
                 item.ParticipantProjectIds.Contains(readerProjectId, ProjectContext.IdentityComparer));
+            if (thread is not null) thread = ProjectDiscussionFixtureDates(thread);
             var receiptRead = recovery && IsFixtureEnabled("discussionReceiptMismatch") && _discussionReplies.Count == 1
                 ? Interlocked.Increment(ref _discussionReceiptMismatchReads)
                 : 0;
