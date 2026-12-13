@@ -242,6 +242,7 @@ internal sealed partial class BrowserTestContextHubApiClient
     private IReadOnlyList<GovernanceFindingResult> ReadFindingLoad(GovernanceFindingListRequest request)
         => DomainRows(index => FindingLoadItem(request.ProjectId, index))
             .Select(FixtureFindingDates)
+            .Select(FixtureFindingTypeLabel)
             .Select(row => _governanceDecisions.GetValueOrDefault(row.Id, row))
             .Select(row => row.Id == _dismissedDomainLoadId ? row with { Status = GovernanceFindingStatus.Dismissed, UpdatedAt = DomainLoadDate } : row)
             .OrderByDescending(row => row.UpdatedAt)
@@ -252,6 +253,15 @@ internal sealed partial class BrowserTestContextHubApiClient
     private GovernanceFindingResult FixtureFindingDates(GovernanceFindingResult row)
         => row.Id == InventoryLoadId("78960000", 2) && IsFixtureEnabled("governanceNamedDates")
             ? row with { CreatedAt = DomainLoadDate.AddMinutes(-2), UpdatedAt = DomainLoadDate.AddMinutes(3) }
+            : row;
+
+    private GovernanceFindingResult FixtureFindingTypeLabel(GovernanceFindingResult row)
+        => row.Id == InventoryLoadId("78960000", 2) && IsFixtureEnabled("governanceFindingTypeLabels")
+            ? row with
+            {
+                Type = GovernanceFindingType.ReplacementChainCandidate,
+                DetailsJson = """{"fixtureMachineType":"ReplacementChainCandidate"}"""
+            }
             : row;
 
     private bool IsGovernanceAnalysisFixture() => IsDomainLoad("governance") && IsFixtureEnabled("governanceAnalysisFixture");

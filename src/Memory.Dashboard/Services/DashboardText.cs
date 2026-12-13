@@ -62,6 +62,67 @@ public static class DashboardText
         _ => value.ToString()
     };
 
+    public static string AuditOutcome(SecurityAuditEventType eventType, string value) => eventType switch
+    {
+        SecurityAuditEventType.GovernanceFindingGovernanceUpdated =>
+            TryReadNamedAuditStatus<GovernanceFindingStatus>(value, out var findingStatus) ? Label(findingStatus) : value,
+        SecurityAuditEventType.ConversationInsightGovernanceUpdated => value switch
+        {
+            "Reopened" => T("已重新開啟待決", "Reopened for a decision"),
+            "ResolvedSkipped" => T("已略過並結案", "Skipped and resolved"),
+            "ResolvedRejected" or "ResolvedRejectedProposal" => T("提案已駁回並結案", "Proposal rejected and resolved"),
+            "ResolvedWithoutDelete" => T("已結案，未刪除資料", "Resolved without deleting data"),
+            "ResolvedAlreadyArchived" => T("確認已歸檔並結案", "Resolved based on prior archival"),
+            "ResolvedAppliedProposal" => T("確認提案已套用並結案", "Resolved based on the applied proposal"),
+            _ => TryReadNamedAuditStatus<ConversationPromotionStatus>(value, out var promotionStatus) ? PromotionAuditStatus(promotionStatus) : value
+        },
+        SecurityAuditEventType.GovernanceBatchItemProcessed when value == "MaturedHardDelete" =>
+            T("保留期已滿並永久刪除", "Permanently deleted after retention period"),
+        SecurityAuditEventType.GovernanceBatchItemProcessed =>
+            TryReadNamedAuditStatus<GovernanceBatchItemDisposition>(value, out var disposition) ? BatchItemAuditStatus(disposition) : value,
+        SecurityAuditEventType.GovernanceBatchExecutionCompleted => value switch
+        {
+            "Completed" => T("已完成", "Completed"),
+            "MutationLimit" => T("已達異動上限", "Mutation limit reached"),
+            "DurationLimit" => T("已達執行時間上限", "Time limit reached"),
+            "ScanLimit" => T("已達掃描上限", "Scan limit reached"),
+            "Cancelled" => T("已取消", "Cancelled"),
+            "DryRunPreview" => T("僅預覽", "Dry-run preview"),
+            _ => value
+        },
+        SecurityAuditEventType.ApiTokenCreated when value == "BootstrapEnsured" =>
+            T("已確認啟動用服務權杖", "Bootstrap service token confirmed"),
+        _ => AuditOutcome(value)
+    };
+
+    private static bool TryReadNamedAuditStatus<TEnum>(string value, out TEnum result) where TEnum : struct, Enum
+        => Enum.TryParse(value, ignoreCase: false, out result)
+            && Enum.IsDefined(result)
+            && string.Equals(value, result.ToString(), StringComparison.Ordinal);
+
+    private static string PromotionAuditStatus(ConversationPromotionStatus value) => value switch
+    {
+        ConversationPromotionStatus.Pending => T("等待中", "Pending"),
+        ConversationPromotionStatus.Promoted => T("已提升", "Promoted"),
+        ConversationPromotionStatus.Skipped => T("已略過", "Skipped"),
+        ConversationPromotionStatus.Failed => T("失敗", "Failed"),
+        ConversationPromotionStatus.Deferred => T("已延後", "Deferred"),
+        ConversationPromotionStatus.RequiresUserDecision => T("需要使用者決策", "User decision required"),
+        ConversationPromotionStatus.HostBlocked => T("主機阻擋", "Blocked by host"),
+        _ => value.ToString()
+    };
+
+    private static string BatchItemAuditStatus(GovernanceBatchItemDisposition value) => value switch
+    {
+        GovernanceBatchItemDisposition.Applied => T("已套用", "Applied"),
+        GovernanceBatchItemDisposition.NoOp => T("未變更", "No change"),
+        GovernanceBatchItemDisposition.Failed => T("失敗", "Failed"),
+        GovernanceBatchItemDisposition.Deferred => T("已延後", "Deferred"),
+        GovernanceBatchItemDisposition.RequiresUserDecision => T("需要使用者決策", "User decision required"),
+        GovernanceBatchItemDisposition.UnknownResult => T("結果不明", "Unknown outcome"),
+        _ => value.ToString()
+    };
+
     public static string AuditOutcome(string value) => value switch
     {
         "Succeeded" => T("成功", "Succeeded"),
@@ -339,6 +400,21 @@ public static class DashboardText
             GovernanceFindingType.StaleSource => T("來源過期", "Stale source"),
             GovernanceFindingType.MissingSource => T("來源遺失", "Missing source"),
             GovernanceFindingType.ReindexRequired => T("需要重建索引", "Reindex required"),
+            GovernanceFindingType.StaleMemoryCandidate => T("記憶過期候選", "Stale memory candidate"),
+            GovernanceFindingType.SupersededMemoryCandidate => T("已被取代的記憶候選", "Superseded memory candidate"),
+            GovernanceFindingType.DuplicateMemoryCandidate => T("重複記憶候選", "Potential duplicate memory"),
+            GovernanceFindingType.LowSignalEpisodeCandidate => T("低訊號事件記憶候選", "Low-signal episode candidate"),
+            GovernanceFindingType.MisplacedProjectCandidate => T("專案歸屬錯置候選", "Potentially misplaced project assignment"),
+            GovernanceFindingType.ObsoleteMemoryCandidate => T("過時記憶候選", "Obsolete memory candidate"),
+            GovernanceFindingType.LowValueMemoryCandidate => T("低價值記憶候選", "Low-value memory candidate"),
+            GovernanceFindingType.InvalidMemoryCandidate => T("無效記憶候選", "Invalid memory candidate"),
+            GovernanceFindingType.MergeMemoryCandidate => T("記憶合併候選", "Memory merge candidate"),
+            GovernanceFindingType.ArchiveMemoryCandidate => T("記憶封存候選", "Memory archive candidate"),
+            GovernanceFindingType.MoveMemoryCandidate => T("記憶移轉候選", "Memory move candidate"),
+            GovernanceFindingType.SharedKnowledgePromotionCandidate => T("提升為共用知識候選", "Candidate for shared knowledge promotion"),
+            GovernanceFindingType.SharedKnowledgeDemotionCandidate => T("共用知識降級候選", "Candidate for shared knowledge demotion"),
+            GovernanceFindingType.ReplacementChainCandidate => T("取代關係鏈候選", "Replacement chain candidate"),
+            GovernanceFindingType.AuthoritativeSourceCandidate => T("權威來源候選", "Authoritative source candidate"),
             _ => value.ToString()
         };
 
@@ -351,7 +427,7 @@ public static class DashboardText
             GovernanceFindingStatus.Resolved => T("已解決", "Resolved"),
             GovernanceFindingStatus.Deferred => T("已延後", "Deferred"),
             GovernanceFindingStatus.RequiresUserDecision => T("需要使用者決策", "User decision required"),
-            GovernanceFindingStatus.HostBlocked => T("Host 阻擋", "Blocked by host"),
+            GovernanceFindingStatus.HostBlocked => T("主機阻擋", "Blocked by host"),
             _ => value.ToString()
         };
 

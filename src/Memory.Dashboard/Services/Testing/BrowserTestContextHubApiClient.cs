@@ -2625,7 +2625,16 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<SecurityAuditEventResult>> GetSecurityAuditEventsAsync(Guid? tenantId, int limit, CancellationToken cancellationToken)
     {
         var effectiveTenantId = tenantId ?? DemoTenant().Id;
-        SecurityAuditEventResult[] events = IsFixtureEnabled("securityNamedDates")
+        SecurityAuditEventResult[] events = IsFixtureEnabled("securityGovernanceAuditLabels")
+            ? [
+                FixtureGovernanceAuditLabel(1, SecurityAuditEventType.GovernanceFindingGovernanceUpdated, "Deferred", "FINDING"),
+                FixtureGovernanceAuditLabel(2, SecurityAuditEventType.ConversationInsightGovernanceUpdated, "HostBlocked", "INSIGHT"),
+                FixtureGovernanceAuditLabel(3, SecurityAuditEventType.GovernanceBatchItemProcessed, "NoOp", "ITEM"),
+                FixtureGovernanceAuditLabel(4, SecurityAuditEventType.GovernanceBatchExecutionCompleted, "DurationLimit", "BATCH"),
+                FixtureGovernanceAuditLabel(5, SecurityAuditEventType.ConversationInsightGovernanceUpdated, "ResolvedWithoutDelete", "ADJUDICATION"),
+                FixtureGovernanceAuditLabel(6, SecurityAuditEventType.GovernanceBatchItemProcessed, "MaturedHardDelete", "RETENTION")
+            ]
+            : IsFixtureEnabled("securityNamedDates")
             ? [new SecurityAuditEventResult(InventoryLoadId("789e0000", 1), effectiveTenantId, null, null,
                 SecurityAuditEventType.TenantUserCreated, "Updated", "203.0.113.42", "Synthetic audit browser",
                 """{"fixtureMarker":"SYNTHETIC-AUDIT-DETAIL-NOT-IN-TABLE"}""", DomainLoadDate.AddMinutes(-4))]
@@ -2649,6 +2658,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             ];
 
         return Task.FromResult<IReadOnlyList<SecurityAuditEventResult>>(events.Take(limit).ToArray());
+
+        SecurityAuditEventResult FixtureGovernanceAuditLabel(int index, SecurityAuditEventType type, string outcome, string suffix)
+            => new(InventoryLoadId("789e0000", index), effectiveTenantId, null, null, type, outcome, "203.0.113.42",
+                $"SYNTHETIC-AUDIT-{suffix}", "{}", DomainLoadDate.AddMinutes(-index));
     }
 
     public Task<IReadOnlyList<StorageTableSummaryResult>> GetStorageTablesAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
