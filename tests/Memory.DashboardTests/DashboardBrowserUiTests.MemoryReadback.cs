@@ -7,6 +7,57 @@ namespace Memory.DashboardTests;
 
 public sealed partial class DashboardBrowserUiTests
 {
+    [Theory]
+    [MemberData(nameof(HelpLocaleViewports))]
+    public async Task Memories_500_describes_and_switches_the_shared_summary_mode_by_keyboard(int width, int height, bool english)
+    {
+        var member = english == (width is 320 or 768 or 1440);
+        await using var context = await _fixture.CreateContextAsync(new("memory-summary-help", width, height));
+        var page = await context.NewPageAsync();
+        await OpenInventoryLoadAsync(page, "/memories?inventoryLoad=true&memorySummaryMode=true", english, member);
+        string Text(string zh, string en) => english ? en : zh;
+        var help = page.GetByRole(AriaRole.Button, new() { Name = Text("顯示查詢模式說明", "Show query mode help"), Exact = true });
+        var tip = help.Locator("..").GetByRole(AriaRole.Tooltip);
+        var rows = page.Locator(".memories-table tbody tr");
+        var summary = page.GetByRole(AriaRole.Button, new() { Name = Text("查看共用綜合層", "View shared summaries"), Exact = true });
+        var current = page.GetByRole(AriaRole.Button, new() { Name = Text("回到目前專案", "Return to current project"), Exact = true });
+        var rebuild = page.GetByRole(AriaRole.Button, new() { Name = Text("重建共用綜合層", "Rebuild shared summaries"), Exact = true });
+        var mode = page.GetByRole(AriaRole.Combobox, new() { Name = Text("查詢模式", "Query mode"), Exact = true });
+
+        await Expect(rows.First).ToContainTextAsync("LOAD-MEMORY-001");
+        await Expect(page.GetByRole(AriaRole.Navigation, new() { Name = Text("記憶條目分頁", "Memory pagination") }))
+            .ToContainTextAsync(Text("第 1 頁，共 20 頁", "Page 1 of 20"));
+        await Expect(rebuild).ToHaveCountAsync(member ? 0 : 1);
+        await help.FocusAsync();
+        await Expect(tip).ToContainTextAsync(Text("直接查詢唯讀的共用摘要。", "Searches the read-only shared summaries."));
+        await Expect(help).ToHaveAttributeAsync("aria-describedby", await tip.GetAttributeAsync("id") ?? "missing-description");
+        await Expect(tip).ToBeVisibleAsync();
+        var inside = await tip.EvaluateAsync<bool>("element => { const rect = element.getBoundingClientRect(); return rect.left >= 0 && rect.right <= document.documentElement.clientWidth; }");
+        inside.Should().BeTrue();
+        Directory.CreateDirectory(_fixture.ArtifactDirectory);
+        var artifact = $"memory-summary-help-{width}-{(english ? "en" : "zh-Hant")}-{(member ? "member" : "admin")}.png";
+        await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, artifact) });
+        await page.Keyboard.PressAsync("Escape");
+        await Expect(tip).ToBeHiddenAsync();
+        await Expect(help).ToBeFocusedAsync();
+
+        await summary.PressAsync("Enter");
+        await Expect(current).ToBeEnabledAsync();
+        await Expect(mode).ToHaveValueAsync("SummaryOnly");
+        await Expect(summary).ToHaveCountAsync(0);
+        await Expect(rows).ToHaveCountAsync(1);
+        await Expect(rows.First).ToContainTextAsync("LOAD-SUMMARY-001");
+        await Expect(rows.First).Not.ToContainTextAsync("LOAD-MEMORY-001");
+        await current.PressAsync("Enter");
+        await Expect(summary).ToBeEnabledAsync();
+        await Expect(mode).ToHaveValueAsync("CurrentOnly");
+        await Expect(rows.First).ToContainTextAsync("LOAD-MEMORY-001");
+        await Expect(rows.First).Not.ToContainTextAsync("LOAD-SUMMARY-001");
+        await Expect(current).ToHaveCountAsync(0);
+        var overflow = await page.Locator("html, main").EvaluateAllAsync<int[]>("elements => elements.map(node => node.scrollWidth - node.clientWidth)");
+        overflow.Should().OnlyContain(value => value >= 0 && value <= 1);
+    }
+
     public static IEnumerable<object[]> MemorySourceContextViewports =>
         from viewport in DomainLoadViewportCases
         from english in new[] { false, true }

@@ -7,13 +7,13 @@ namespace Memory.DashboardTests;
 
 public sealed partial class DashboardBrowserUiTests
 {
-    public static IEnumerable<object[]> MonitoringLocaleViewports =>
+    public static IEnumerable<object[]> HelpLocaleViewports =>
         from viewport in DomainLoadViewportCases
         from english in new[] { false, true }
         select new object[] { viewport.Width, viewport.Height, english };
 
     [Theory]
-    [MemberData(nameof(MonitoringLocaleViewports))]
+    [MemberData(nameof(HelpLocaleViewports))]
     public async Task Monitoring_500_samples_keeps_units_tooltip_and_local_dates_in_the_selected_language(int width, int height, bool english)
     {
         var language = english ? "en" : "zh-Hant";
@@ -76,8 +76,26 @@ public sealed partial class DashboardBrowserUiTests
             await VerifyTooltipAsync(help, tip);
             await CaptureAsync("redis-keyboard-tooltip");
             await DismissTooltipAsync(help, tip);
+            var postgres = page.Locator(".monitoring-telemetry-panel").Filter(new() { Has = page.GetByText("PostgreSQL", new() { Exact = true }) });
+            var committedHelp = postgres.GetByRole(AriaRole.Button, new() { Name = english ? "About committed transactions" : "顯示交易已提交說明", Exact = true });
+            var rollbackHelp = postgres.GetByRole(AriaRole.Button, new() { Name = english ? "About rolled-back transactions" : "顯示交易已回滾說明", Exact = true });
+            await committedHelp.FocusAsync();
+            await Expect(committedHelp.Locator("..").GetByRole(AriaRole.Tooltip))
+                .ToContainTextAsync(english ? "Cumulative committed transactions." : "成功提交的交易累計次數");
+            await page.Keyboard.PressAsync("Tab");
+            await Expect(rollbackHelp).ToBeFocusedAsync();
+            var rollbackTip = rollbackHelp.Locator("..").GetByRole(AriaRole.Tooltip);
+            await Expect(rollbackTip).ToContainTextAsync(english ? "transaction timeouts, constraint violations, and retries" : "交易逾時、違反資料庫約束或應用程式重試");
+            await VerifyTooltipAsync(rollbackHelp, rollbackTip);
+            await CaptureAsync("postgres-keyboard-tooltip");
+            await DismissTooltipAsync(rollbackHelp, rollbackTip);
             if (width == 768)
             {
+                await committedHelp.FocusAsync();
+                await rollbackHelp.HoverAsync();
+                await VerifyTooltipAsync(rollbackHelp, rollbackTip);
+                await page.Mouse.MoveAsync(0, 0);
+                await Expect(rollbackTip).ToBeHiddenAsync();
                 var adjacentHelp = redis.GetByRole(AriaRole.Button, new() { Name = english ? "About memory used" : "顯示已用記憶體說明", Exact = true });
                 await adjacentHelp.FocusAsync();
                 await help.HoverAsync();

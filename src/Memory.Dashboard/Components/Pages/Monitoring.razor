@@ -564,11 +564,11 @@
                         </dl>
                     </section>
 
-                    <section class="panel monitoring-telemetry-panel">
+                    <section class="panel monitoring-telemetry-panel monitoring-postgres-panel">
                         <div class="monitoring-telemetry-header">
                             <div>
                                 <div class="panel-title">PostgreSQL</div>
-                                <div class="settings-section-meta">@T("資料庫大小、交易次數、buffer cache 命中率、I/O 量與容器流量。", "Database size, transactions, buffer cache hit rate, I/O, and container traffic.")</div>
+                                <div class="settings-section-meta">@T("資料庫大小、交易次數、緩衝快取命中率、I/O 量與容器流量。", "Database size, transactions, buffer cache hit rate, I/O, and container traffic.")</div>
                             </div>
                             <span class="status-badge @StatusClass(_monitoring.Postgres.Status)">@StatusText(_monitoring.Postgres.Status)</span>
                         </div>
@@ -583,14 +583,14 @@
                                 <span class="metric-label-with-info">@T("資料庫大小", "Database size")
                                     <InfoPopover Label="@T("顯示資料庫大小說明", "About database size")" Icon="i"
                                                  Title="@T("資料庫大小", "Database size")"
-                                                 Text="@T("目前 ContextHub PostgreSQL 資料庫的實際資料大小。持續上升通常代表記憶、日誌、retrieval telemetry 或 job history 正在累積，需搭配資料保留策略與資料表大小一起看。", "Current size of the ContextHub PostgreSQL database. Check table size and retention as memories, logs, retrieval telemetry, or job history accumulate.")" /></span>
+                                                 Text="@T("目前 ContextHub PostgreSQL 資料庫的實際資料大小。持續上升通常代表記憶、日誌、檢索遙測或工作紀錄 正在累積，需搭配資料保留策略與資料表大小一起看。", "Current size of the ContextHub PostgreSQL database. Check table size and retention as memories, logs, retrieval telemetry, or job history accumulate.")" /></span>
                                 <strong>@DashboardFormatting.Bytes(_monitoring.Postgres.DatabaseSizeBytes)</strong>
                             </article>
                             <article class="runtime-dependency-kpi">
                                 <span class="metric-label-with-info">@T("緩衝命中率", "Buffer cache hit rate")
                                     <InfoPopover Label="@T("顯示緩衝命中率說明", "About buffer cache hit rate")" Icon="i"
                                                  Title="@T("緩衝命中率", "Buffer cache hit rate")"
-                                                 Text="@T("PostgreSQL shared buffer hits / (hits + disk reads)。命中率下降通常代表 working set 變大、查詢掃描過多、索引不足或資料庫記憶體配置不足。", "PostgreSQL shared-buffer hits divided by hits plus disk reads. A decline may reflect a larger working set, scanning, missing indexes, or memory settings.")" /></span>
+                                                 Text="@T("以共用緩衝區命中次數除以命中與磁碟讀取的合計。命中率下降時，可檢查常用資料量、查詢範圍、索引和記憶體設定。", "PostgreSQL shared-buffer hits divided by hits plus disk reads. A decline may reflect a larger working set, scanning, missing indexes, or memory settings.")" /></span>
                                 <strong>@(_monitoring.Postgres.BlockAccesses == 0 ? T("無樣本", "No samples") : DashboardFormatting.Percent(_monitoring.Postgres.BlockCacheHitPercent))</strong>
                                 <small>@T("PostgreSQL 統計重設後累積", "Since PostgreSQL stats reset") · @DashboardFormatting.Integer(_monitoring.Postgres.BlockAccesses) @T("次區塊存取", "block accesses")</small>
                             </article>
@@ -598,7 +598,7 @@
                                 <span class="metric-label-with-info">@T("連線數", "Connections")
                                     <InfoPopover Label="@T("顯示連線數說明", "About connections")" Icon="i"
                                                  Title="@T("連線數", "Connections")"
-                                                 Text="@T("目前連到 PostgreSQL 的 active connections 數量。短暫升高通常正常；長時間接近連線上限時，可能是連線池設定、慢查詢或未釋放連線造成。", "Current PostgreSQL connections. A count close to the connection limit over time may indicate pool settings, slow queries, or connections that stayed open.")" /></span>
+                                                 Text="@T("目前連到此資料庫的連線數，包含閒置連線。持續接近連線上限時，可檢查連線池、慢查詢與未釋放的連線。", "Current connections to this database, including idle connections. A count close to the connection limit over time may indicate pool settings, slow queries, or connections that stayed open.")" /></span>
                                 <strong>@DashboardFormatting.Integer(_monitoring.Postgres.ActiveConnections)</strong>
                             </article>
                             <article class="runtime-dependency-kpi">
@@ -614,39 +614,39 @@
                             <div><dt class="metric-label-with-info">@T("交易已提交", "Committed transactions")
                                     <InfoPopover Label="@T("顯示交易已提交說明", "About committed transactions")" Icon="i"
                                                  Title="@T("交易已提交", "Committed transactions")"
-                                                 Text="@T("已成功 commit 的 transaction 累積數。這是整體寫入與查詢活動量指標；單看數值大小不是問題，重點是與交易回滾、延遲和錯誤率一起判斷。", "Cumulative committed transactions. Compare with rollbacks, latency, and error rates to understand activity.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.TransactionsCommitted)</dd></div>
+                                                 Text="@T("成功提交的交易累計次數。可對照回滾次數、延遲與錯誤率，判斷資料庫的活動量。", "Cumulative committed transactions. Compare with rollbacks, latency, and error rates to understand activity.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.TransactionsCommitted)</dd></div>
                             <div><dt class="metric-label-with-info">@T("交易已回滾", "Rolled-back transactions")
                                     <InfoPopover Label="@T("顯示交易已回滾說明", "About rolled-back transactions")" Icon="i"
                                                  Title="@T("交易已回滾", "Rolled-back transactions")"
-                                                 Text="@T("被 rollback 的 transaction 累積數。少量可能來自正常錯誤處理；若比例上升，通常要檢查例外、交易逾時、constraint violation 或應用程式重試策略。", "Cumulative rolled-back transactions. If the proportion rises, check exceptions, transaction timeouts, constraint violations, and retries.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.TransactionsRolledBack)</dd></div>
-                            <div><dt class="metric-label-with-info">@T("磁碟讀取 blocks", "Blocks read from disk")
-                                    <InfoPopover Label="@T("顯示磁碟讀取 blocks 說明", "About blocks read from disk")" Icon="i"
-                                                 Title="@T("磁碟讀取 blocks", "Blocks read from disk")"
-                                                 Text="@T("PostgreSQL 從磁碟讀取的資料 block 數。相對緩衝命中 blocks 偏高時，代表 buffer cache 命中不足或查詢正在掃描大量資料，可能需要檢查索引、查詢條件與 cache / memory 配置。", "Blocks read from disk. A high read count relative to cache hits may indicate large scans or a low cache hit rate.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.BlocksRead)</dd></div>
-                            <div><dt class="metric-label-with-info">@T("緩衝命中 blocks", "Buffer cache block hits")
-                                    <InfoPopover Label="@T("顯示緩衝命中 blocks 說明", "About buffer cache block hits")" Icon="i"
-                                                 Title="@T("緩衝命中 blocks", "Buffer cache block hits")"
-                                                 Text="@T("PostgreSQL 從 shared buffer cache 命中的資料 block 數。通常越高越好；和磁碟讀取 blocks 搭配可估算 cache hit ratio，命中率下降時要看是否有大查詢或 working set 變大。", "Blocks served from the PostgreSQL shared buffer cache. Compare with disk reads to assess the cache hit rate.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.BlocksHit)</dd></div>
+                                                 Text="@T("已回滾的交易累計次數。少量回滾可能來自正常錯誤處理。若回滾比例升高，可檢查例外、交易逾時、違反資料庫約束或應用程式重試。", "Cumulative rolled-back transactions. If the proportion rises, check exceptions, transaction timeouts, constraint violations, and retries.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.TransactionsRolledBack)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("磁碟讀取區塊", "Blocks read from disk")
+                                    <InfoPopover Label="@T("顯示磁碟讀取區塊 說明", "About blocks read from disk")" Icon="i"
+                                                 Title="@T("磁碟讀取區塊", "Blocks read from disk")"
+                                                 Text="@T("PostgreSQL 從磁碟讀取的資料區塊數。若相對於緩衝區命中偏高，可能與大量掃描或快取命中率偏低有關。可檢查索引、查詢條件與快取或記憶體設定。", "Blocks read from disk. A high read count relative to cache hits may indicate large scans or a low cache hit rate.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.BlocksRead)</dd></div>
+                            <div><dt class="metric-label-with-info">@T("緩衝區命中區塊", "Buffer cache block hits")
+                                    <InfoPopover Label="@T("顯示緩衝區命中區塊 說明", "About buffer cache block hits")" Icon="i"
+                                                 Title="@T("緩衝區命中區塊", "Buffer cache block hits")"
+                                                 Text="@T("由 PostgreSQL 共用緩衝區提供的資料區塊數。可對照磁碟讀取區塊評估快取命中率。命中率下降時，可檢查大範圍查詢或常用資料量是否增加。", "Blocks served from the PostgreSQL shared buffer cache. Compare with disk reads to assess the cache hit rate.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.BlocksHit)</dd></div>
                             <div><dt class="metric-label-with-info">@T("掃描列數", "Rows scanned")
                                     <InfoPopover Label="@T("顯示掃描列數說明", "About rows scanned")" Icon="i"
                                                  Title="@T("掃描列數", "Rows scanned")"
-                                                 Text="@T("查詢掃描或返回處理過的 row 累積量，通常反映讀取工作量。若明顯高於實際頁面需求，可能有過寬查詢、缺索引或列表未限制筆數。", "Rows returned or scanned by queries. Large counts relative to page needs can indicate broad queries, missing indexes, or unlimited result sets.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsReturned)</dd></div>
+                                                 Text="@T("循序掃描讀取的有效資料列與索引掃描回傳的索引項目累計數。可用於觀察資料庫的掃描工作量。", "Cumulative live rows read by sequential scans and index entries returned by index scans. Use this to assess database scan activity.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsReturned)</dd></div>
                             <div><dt class="metric-label-with-info">@T("取回列數", "Rows fetched")
                                     <InfoPopover Label="@T("顯示取回列數說明", "About rows fetched")" Icon="i"
                                                  Title="@T("取回列數", "Rows fetched")"
-                                                 Text="@T("透過查詢取出的 row 累積量。可用來觀察應用程式實際取資料量；與掃描列數差距過大時，通常要回頭看查詢計畫與資料掃描效率。", "Rows fetched by queries. Compare with rows scanned when reviewing query plans and scan efficiency.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsFetched)</dd></div>
+                                                 Text="@T("透過索引掃描取回的有效資料列累計數。可搭配查詢計畫檢視索引存取情況。", "Cumulative live rows fetched by index scans. Use this with query plans to assess index access.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsFetched)</dd></div>
                             <div><dt class="metric-label-with-info">@T("新增列數", "Rows inserted")
                                     <InfoPopover Label="@T("顯示新增列數說明", "About rows inserted")" Icon="i"
                                                  Title="@T("新增列數", "Rows inserted")"
-                                                 Text="@T("新增 row 的累積數。上升代表記憶、log、job、source sync 或 telemetry 正在寫入；若速度異常，需檢查背景工作是否重複寫入或資料保留策略是否不足。", "Cumulative inserts, including memories, logs, jobs, sync, and telemetry. Review duplicate jobs and retention if the rate rises unexpectedly.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsInserted)</dd></div>
+                                                 Text="@T("新增資料列的累計數，包含記憶、日誌、工作、來源同步及遙測。若新增速度異常，可檢查是否有重複工作，並確認保留政策。", "Cumulative inserts, including memories, logs, jobs, sync, and telemetry. Review duplicate jobs and retention if the rate rises unexpectedly.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsInserted)</dd></div>
                             <div><dt class="metric-label-with-info">@T("更新列數", "Rows updated")
                                     <InfoPopover Label="@T("顯示更新列數說明", "About rows updated")" Icon="i"
                                                  Title="@T("更新列數", "Rows updated")"
-                                                 Text="@T("更新 row 的累積數。高更新量可能來自 job 狀態、summary refresh、偏好設定或同步狀態；若伴隨 table bloat 或慢查詢，需評估 vacuum 與索引更新成本。", "Cumulative updates, including jobs, summaries, preferences, and sync. Check vacuum and index costs if table bloat or slow queries accompany high activity.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsUpdated)</dd></div>
+                                                 Text="@T("更新資料列的累計數，可能來自工作狀態、摘要更新、偏好設定或同步。若伴隨資料表膨脹或慢查詢，可檢查 VACUUM 與索引維護成本。", "Cumulative updates, including jobs, summaries, preferences, and sync. Check vacuum and index costs if table bloat or slow queries accompany high activity.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsUpdated)</dd></div>
                             <div><dt class="metric-label-with-info">@T("刪除列數", "Rows deleted")
                                     <InfoPopover Label="@T("顯示刪除列數說明", "About rows deleted")" Icon="i"
                                                  Title="@T("刪除列數", "Rows deleted")"
-                                                 Text="@T("刪除 row 的累積數。刪除後空間不一定立刻回到作業系統，仍需 autovacuum / vacuum 回收；若刪除量大，需觀察 table bloat 與 vacuum 是否跟得上。", "Cumulative deletes. Vacuum can reclaim space after deletion. Check table bloat and vacuum progress during large deletions.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsDeleted)</dd></div>
+                                                 Text="@T("刪除資料列的累計數。VACUUM 可回收空間供資料庫重用。大量刪除時，可觀察資料表膨脹與 VACUUM 進度。", "Cumulative deletes. Vacuum can reclaim space after deletion. Check table bloat and vacuum progress during large deletions.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.RowsDeleted)</dd></div>
                             <div><dt class="metric-label-with-info">@T("暫存檔數 / 大小", "Temporary files / size")
                                     <InfoPopover Label="@T("顯示暫存檔說明", "About temporary files / size")" Icon="i"
                                                  Title="@T("暫存檔數 / 大小", "Temporary files / size")"
@@ -654,7 +654,7 @@
                             <div><dt class="metric-label-with-info">@T("死結次數", "Deadlocks")
                                     <InfoPopover Label="@T("顯示死結次數說明", "About deadlocks")" Icon="i"
                                                  Title="@T("死結次數", "Deadlocks")"
-                                                 Text="@T("PostgreSQL 偵測到互相等待鎖而中止其中一個 transaction 的次數。正常情況應接近 0；若出現增加，通常要檢查交易順序、鎖定範圍與長交易。", "Transactions PostgreSQL aborted when they waited on one another's locks. Check transaction order, lock scope, and long transactions if deadlocks increase.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.Deadlocks)</dd></div>
+                                                 Text="@T("PostgreSQL 偵測到互相等待鎖而中止其中一筆交易 的次數。正常情況應接近 0；若出現增加，通常要檢查交易順序、鎖定範圍與長交易。", "Transactions PostgreSQL aborted when they waited on one another's locks. Check transaction order, lock scope, and long transactions if deadlocks increase.")" /></dt><dd>@DashboardFormatting.Integer(_monitoring.Postgres.Deadlocks)</dd></div>
                             <div><dt class="metric-label-with-info">@T("容器網路", "Container network")
                                     <InfoPopover Label="@T("顯示容器網路說明", "About container network")" Icon="i"
                                                  Title="@T("容器網路", "Container network")"

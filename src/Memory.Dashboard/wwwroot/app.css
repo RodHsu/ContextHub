@@ -5586,6 +5586,20 @@ textarea:focus {
     width: min(20rem, calc(100vw - 2rem));
 }
 
+@media (width > 1024px) {
+    .monitoring-postgres-panel .metric-label-with-info .info-popover-panel {
+        left: auto;
+        right: 0;
+    }
+}
+
+@media (900px < width <= 1024px) {
+    .memories-scope-actions .info-popover-panel {
+        left: 0;
+        right: auto;
+    }
+}
+
 .panel:has(.info-popover:hover),
 .panel:has(.info-popover:focus-within),
 .monitoring-context-savings-panel:has(.info-popover:hover),

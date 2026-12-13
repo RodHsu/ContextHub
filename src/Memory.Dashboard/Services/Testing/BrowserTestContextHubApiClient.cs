@@ -1185,6 +1185,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 new HttpRequestException("Synthetic list failure", null, HttpStatusCode.ServiceUnavailable));
 
         var memories = BuildMemories().AsEnumerable();
+        if (IsFixtureEnabled("memorySummaryMode") && request.QueryMode == MemoryQueryMode.SummaryOnly)
+        {
+            memories = [CreateMemory(0, "load-summary-001", "LOAD-SUMMARY-001", "Synthetic read-only shared summary.", true)];
+        }
 
         if (!string.IsNullOrWhiteSpace(request.ProjectId))
         {

@@ -22,11 +22,11 @@
         }
         else
         {
-        <div class="page-actions-secondary">
+        <div class="page-actions-secondary memories-scope-actions">
             <InfoPopover Label="@T("顯示查詢模式說明", "Show query mode help")" Title="@T("查詢模式", "Query mode")">
                 <p><code>@T("目前專案", "Current project")</code> @T("只查目前", "Searches the current") <code>ProjectId</code>@T("。", ".")</p>
                 <p><code>@T("目前 + 參考專案", "Current and referenced projects")</code> @T("會一併帶入參考專案清單。", "Includes the referenced project list.")</p>
-                <p><code>@T("共用綜合層", "Shared summary layer")</code> @T("直接查詢唯讀的 shared summary layer。", "Searches the read-only shared summaries.")</p>
+                <p><code>@T("共用綜合層", "Shared summary layer")</code> @T("直接查詢唯讀的共用摘要。", "Searches the read-only shared summaries.")</p>
             </InfoPopover>
             @if (_viewer?.CanRebuild == true)
             {
@@ -55,7 +55,7 @@
         <div class="filter-panel-heading">
             <div>
                 <div class="panel-title" id="memory-search-heading">@T("查詢條件", "Search filters")</div>
-                <div class="panel-heading-meta panel-heading-meta-left">@T("先用關鍵字與專案縮小清單，再展開進階條件處理來源、狀態與 shared summary layer。", "Search by keyword and project, or expand the advanced filters for sources, status, and shared summaries.")</div>
+                <div class="panel-heading-meta panel-heading-meta-left">@T("可用關鍵字與專案縮小清單。展開進階篩選可指定來源、狀態，或一併讀取共用摘要。", "Search by keyword and project, or expand the advanced filters for sources, status, and shared summaries.")</div>
             </div>
         </div>
         <div class="filter-grid filter-quick-grid memories-filter-grid">
