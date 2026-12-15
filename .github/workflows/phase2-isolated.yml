@@ -1,0 +1,78 @@
+name: Phase 2 isolated verification
+on:
+  push:
+    branches: [dev-validation-phase2-20261215]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'RodHsu/ContextHub' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - subject: candidate
+            commit: '234a5a6799690714354b632486ec471034dcb392'
+          - subject: baseline
+            commit: '873639ae8432a27ee660a1c3eef1a4a612ee54db'
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      PROJECT: tests/Memory.IntegrationTests/Memory.IntegrationTests.csproj
+      EXPECTED: ${{ matrix.commit }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          ref: ${{ matrix.commit }}
+          persist-credentials: false
+      - name: Verify revision
+        run: |
+          git rev-parse HEAD 'HEAD^{tree}'
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain)"
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/sdk
+        with:
+          dotnet-version: '10.0.405'
+      - name: Compile exact integration fixture
+        id: build
+        run: |
+          dotnet --version
+          test "$(dotnet --version)" = '10.0.405'
+          dotnet build "$PROJECT" -v:q
+      - name: Check Docker and prepare strict result check
+        id: engine
+        run: |
+          docker version --format '{{.Server.Version}}'
+          cat > "$RUNNER_TEMP/check.py" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          rows = ET.parse(sys.argv[1]).findall(".//{*}UnitTestResult")
+          print([(r.get("testName"), r.get("outcome")) for r in rows])
+          if len(rows) != 1 or rows[0].get("testName") != sys.argv[2] or rows[0].get("outcome") != "Passed":
+              raise SystemExit("Required exactly one named pass, no skips")
+          PY
+      - name: Gate 8 isolated PostgreSQL and Redis
+        if: matrix.subject == 'candidate'
+        timeout-minutes: 8
+        run: |
+          testname=Memory.IntegrationTests.DashboardWorkItemEditingAcceptanceTests.Signed_in_work_item_page_lists_counts_and_creates_only_in_the_original_account
+          dotnet test "$PROJECT" --no-build --filter "FullyQualifiedName=$testname" --logger "trx;LogFileName=db.trx" --results-directory "$RUNNER_TEMP/results"
+          python3 "$RUNNER_TEMP/check.py" "$RUNNER_TEMP/results/db.trx" "$testname"
+      - name: Native clock inside restricted Linux runtime
+        if: "!cancelled() && steps.engine.outcome == 'success'"
+        timeout-minutes: 5
+        run: |
+          docker run --rm --network none --cap-drop ALL --memory 128m mcr.microsoft.com/dotnet/runtime:10.0 /bin/sh -c 'ls -l /proc/self/ns/time; cat /proc/self/timens_offsets' || echo 'Container time domain diagnostic unavailable'
+          testname=Memory.IntegrationTests.RequestArrivalNativeClockTests.Real_linux_clock_reads_have_ordered_raw_brackets_and_stable_native_domain
+          dotnet test "$PROJECT" --no-build --filter "FullyQualifiedName=$testname" --logger "trx;LogFileName=clock.trx" --results-directory "$RUNNER_TEMP/results"
+          python3 "$RUNNER_TEMP/check.py" "$RUNNER_TEMP/results/clock.trx" "$testname"
+      - name: Full Linux formatter
+        if: "!cancelled() && matrix.subject == 'candidate' && steps.build.outcome == 'success'"
+        timeout-minutes: 9
+        run: |
+          dotnet restore ContextHub.slnx
+          dotnet format ContextHub.slnx --verify-no-changes --no-restore
+          git diff --exit-code --stat
