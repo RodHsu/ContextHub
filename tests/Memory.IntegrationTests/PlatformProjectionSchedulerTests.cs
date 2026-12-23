@@ -34,16 +34,61 @@ public sealed class PlatformProjectionSchedulerTests(ContainerTestEnvironment en
             previousRunId = previous.RunId;
             var history = await db.PlatformBackgroundRuns.SingleAsync(run => run.Id == previousRunId);
             history.CompletedAt = DateTimeOffset.UtcNow.AddHours(-hoursSinceReconciliation);
-            await db.SaveChangesAsync();
-            // The production projector updates this timestamp after every successful poll.
             var state = await db.MonitoringProjectionStates.SingleAsync(item => item.ProjectId == project);
+            // Simulate an upgrade from a state written before the anchor was persisted.
+            state.ReconciliationAnchorAt = null;
             state.LastSuccessAt.Should().BeAfter(DateTimeOffset.UtcNow.AddMinutes(-1));
+            if (expectedMode == PlatformBackgroundMode.Incremental)
+                db.AuthorityOutboxEvents.Add(Event(project));
+            await db.SaveChangesAsync();
         }
 
         var scheduled = await RunScheduledPassAsync(project, previousRunId);
         scheduled.Mode.Should().Be(expectedMode);
         scheduled.Status.Should().Be(PlatformBackgroundRunStatus.Completed);
         scheduled.CoverageComplete.Should().BeTrue();
+    }
+
+    [DockerRequiredFact]
+    public async Task Idle_projection_preserves_the_run_history_and_processes_later_work()
+    {
+        var project = $"scheduler-idle-{Guid.NewGuid():N}";
+        var request = new PlatformProjectionRunRequest(null, project, PlatformBackgroundMode.Incremental, "scheduler-idle");
+        var services = environment.GetFactory().Services;
+        Guid firstRunId;
+        DateTimeOffset? anchor;
+        await using (var initial = services.CreateAsyncScope())
+        {
+            var db = initial.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            db.AuthorityOutboxEvents.Add(Event(project));
+            await db.SaveChangesAsync();
+
+            var result = await initial.ServiceProvider.GetRequiredService<IPlatformProjectionService>()
+                .TryRunScheduledAsync(request, CancellationToken.None);
+            result.Should().NotBeNull();
+            firstRunId = result!.RunId;
+            result.Scanned.Should().Be(1);
+            anchor = (await db.MonitoringProjectionStates.AsNoTracking().SingleAsync(state => state.ProjectId == project)).ReconciliationAnchorAt;
+            anchor.Should().NotBeNull();
+        }
+
+        await using (var idle = services.CreateAsyncScope())
+        {
+            var service = idle.ServiceProvider.GetRequiredService<IPlatformProjectionService>();
+            (await service.TryRunScheduledAsync(request, CancellationToken.None)).Should().BeNull();
+            var db = idle.ServiceProvider.GetRequiredService<MemoryDbContext>();
+            var runs = await db.PlatformBackgroundRuns.Where(run => run.ProjectId == project).Select(run => run.Id).ToArrayAsync();
+            runs.Should().Equal(firstRunId);
+            var state = await db.MonitoringProjectionStates.SingleAsync(item => item.ProjectId == project);
+            state.ReconciliationAnchorAt.Should().Be(anchor);
+            state.IncrementalRunRevision.Should().Be(1);
+            db.AuthorityOutboxEvents.Add(Event(project));
+            await db.SaveChangesAsync();
+        }
+
+        var next = await RunScheduledPassAsync(project, firstRunId);
+        next.Mode.Should().Be(PlatformBackgroundMode.Incremental);
+        next.ScannedCount.Should().Be(1);
     }
 
     [DockerRequiredFact]
@@ -70,6 +115,8 @@ public sealed class PlatformProjectionSchedulerTests(ContainerTestEnvironment en
             previous.CoverageComplete.Should().BeTrue();
             var history = await db.PlatformBackgroundRuns.SingleAsync(run => run.Id == previousRunId);
             history.CompletedAt = DateTimeOffset.UtcNow.AddHours(-25);
+            var state = await db.MonitoringProjectionStates.SingleAsync(item => item.ProjectId == project);
+            state.ReconciliationAnchorAt = history.CompletedAt;
             await db.SaveChangesAsync();
         }
         await transaction.CommitAsync();

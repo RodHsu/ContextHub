@@ -99,6 +99,9 @@ public sealed class MonitoringProjectionState
     public long Cursor { get; set; }
     public DateTimeOffset? LastSuccessAt { get; set; }
     public DateTimeOffset? NextRunAt { get; set; }
+    public DateTimeOffset? ReconciliationAnchorAt { get; set; }
+    public long IncrementalRunRevision { get; set; }
+    public long FullRunRevision { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 }
 

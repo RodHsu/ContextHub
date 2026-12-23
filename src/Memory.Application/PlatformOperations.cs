@@ -59,6 +59,7 @@ public interface IPlatformProjectionService
 /// </summary>
 public sealed class PlatformProjectionService(IApplicationDbContext dbContext, IClock clock) : IPlatformProjectionService
 {
+    private static readonly TimeSpan FullRebuildInterval = TimeSpan.FromHours(24);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private sealed record AttemptedLease(Guid RunId, long LeaseVersion, int Attempt);
@@ -80,7 +81,8 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
         var leaseSeconds = Math.Clamp(request.LeaseSeconds, 30, 900);
         var lockKey = $"platform-projection:{tenantScopeKey}:{ProjectContext.IdentityKey(projectId)}:{PlatformProjectionContract.ProjectionName}";
         AttemptedLease? attemptedLease = null;
-        long? previousRunCount = null;
+        long? previousRunRevision = null;
+        var mode = request.Mode;
         try
         {
             return await dbContext.ExecuteInTransactionAsync<PlatformProjectionRunResult?>(async ct =>
@@ -98,25 +100,39 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
                 var now = clock.UtcNow;
                 var state = await dbContext.MonitoringProjectionStates.SingleOrDefaultAsync(
                     x => x.ProjectionName == PlatformProjectionContract.ProjectionName && x.TenantScopeKey == tenantScopeKey && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId), ct);
-                if (state is null)
+                if (deferBusyScope && mode == PlatformBackgroundMode.Incremental && state?.LastSuccessAt is not null)
                 {
-                    state = new MonitoringProjectionState
+                    if (state.ReconciliationAnchorAt is null)
                     {
-                        ProjectionName = PlatformProjectionContract.ProjectionName,
-                        TenantScopeKey = tenantScopeKey,
-                        TenantId = request.TenantId,
-                        ProjectId = projectId,
-                        UpdatedAt = now
-                    };
-                    await dbContext.MonitoringProjectionStates.AddAsync(state, ct);
+                        state.ReconciliationAnchorAt = await ReadLegacyReconciliationAnchorAsync(request.TenantId, projectId, ct);
+                        if (state.ReconciliationAnchorAt is { } recoveredAnchor)
+                        {
+                            state.NextRunAt = recoveredAnchor + FullRebuildInterval;
+                            await dbContext.SaveChangesAsync(ct);
+                        }
+                    }
+                    if (state.ReconciliationAnchorAt is null || state.ReconciliationAnchorAt <= now - FullRebuildInterval)
+                        mode = PlatformBackgroundMode.Full;
                 }
 
-                var scopeRuns = ScopeRuns(request.TenantId, projectId, request.Mode);
-                var run = await scopeRuns
-                    .Where(x => x.Status == PlatformBackgroundRunStatus.Running || x.Status == PlatformBackgroundRunStatus.RetryScheduled)
-                    .OrderByDescending(x => x.CreatedAt)
-                    .FirstOrDefaultAsync(ct);
+                var run = await FindResumableRunAsync(request.TenantId, projectId, mode, ct);
+                if (deferBusyScope && run is null && mode == PlatformBackgroundMode.Incremental)
+                {
+                    var full = await FindResumableRunAsync(request.TenantId, projectId, PlatformBackgroundMode.Full, ct);
+                    if (full is not null && full.EligibleAt <= now &&
+                        (full.LeaseExpiresAt is null || full.LeaseExpiresAt <= now || string.Equals(full.OwnerId, ownerId, StringComparison.Ordinal)))
+                    {
+                        run = full;
+                        mode = PlatformBackgroundMode.Full;
+                    }
+                }
+                var startCursor = mode == PlatformBackgroundMode.Incremental ? state?.Cursor ?? 0 : 0;
+                var boundary = run is null ? await ReadOutboxBoundaryAsync(
+                    request.TenantId, projectId, deferBusyScope ? startCursor : 0, ct) : 0;
+                if (deferBusyScope && run is null && mode == PlatformBackgroundMode.Incremental && boundary == 0)
+                    return null;
 
+                state ??= await CreateProjectionStateAsync(request.TenantId, projectId, now, ct);
                 if (run is not null && run.LeaseExpiresAt > now && !string.Equals(run.OwnerId, ownerId, StringComparison.Ordinal))
                 {
                     if (deferBusyScope)
@@ -129,20 +145,17 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
                 string leaseToken;
                 if (run is null)
                 {
-                    previousRunCount = await scopeRuns.LongCountAsync(ct);
-                    var boundary = await dbContext.AuthorityOutboxEvents
-                        .Where(x => x.TenantId == request.TenantId && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId))
-                        .Select(x => (long?)x.Sequence).MaxAsync(ct) ?? 0;
-                    var startCursor = request.Mode == PlatformBackgroundMode.Incremental ? state.Cursor : 0;
+                    previousRunRevision = ReadRunRevision(state, mode);
+                    AdvanceRunRevision(state, mode);
                     run = new PlatformBackgroundRun
                     {
                         TenantId = request.TenantId,
                         ProjectId = projectId,
                         JobType = PlatformProjectionContract.ProjectionName,
                         ScopeKey = $"{tenantScopeKey}:{ProjectContext.IdentityKey(projectId)}",
-                        Mode = request.Mode,
+                        Mode = mode,
                         Status = PlatformBackgroundRunStatus.Running,
-                        Generation = request.Mode == PlatformBackgroundMode.Full ? checked(state.Generation + 1) : state.Generation,
+                        Generation = mode == PlatformBackgroundMode.Full ? checked(state.Generation + 1) : state.Generation,
                         AuthoritySequenceBoundary = boundary,
                         Cursor = startCursor,
                         ExpectedCount = await dbContext.AuthorityOutboxEvents.LongCountAsync(
@@ -249,13 +262,17 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
                     run.LeaseExpiresAt = null;
                     run.LeaseTokenHash = string.Empty;
                     run.OwnerId = string.Empty;
+                    if (mode == PlatformBackgroundMode.Full || state.LastSuccessAt is null)
+                    {
+                        state.ReconciliationAnchorAt = now;
+                        state.NextRunAt = now + FullRebuildInterval;
+                    }
                     if (run.Cursor >= state.AuthoritySequence)
                     {
                         state.AuthoritySequence = run.Cursor;
                         state.Cursor = run.Cursor;
                         state.Generation = Math.Max(state.Generation, run.Generation);
                         state.LastSuccessAt = now;
-                        state.NextRunAt = now.AddMinutes(15);
                         state.UpdatedAt = now;
                     }
                     await AppendAsync(run, PlatformBackgroundEventType.Completed, new
@@ -293,8 +310,8 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
         catch (Exception exception)
         {
             dbContext.ClearTrackedChanges();
-            if (attemptedLease is not null || previousRunCount.HasValue)
-                await RecordFailureAsync(request.TenantId, projectId, request.Mode, attemptedLease, previousRunCount, exception, cancellationToken);
+            if (attemptedLease is not null || previousRunRevision.HasValue)
+                await RecordFailureAsync(request.TenantId, projectId, mode, attemptedLease, previousRunRevision, exception, cancellationToken);
             throw;
         }
     }
@@ -304,7 +321,7 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
         string projectId,
         PlatformBackgroundMode mode,
         AttemptedLease? attemptedLease,
-        long? previousRunCount,
+        long? previousRunRevision,
         Exception exception,
         CancellationToken cancellationToken)
     {
@@ -317,19 +334,17 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
             PlatformBackgroundRun run;
             if (attemptedLease is null)
             {
-                // Run history is retained. Any new row means a worker moved this scope forward
-                // after the failed transaction released its lock, even if that worker finished.
-                if (await scopeRuns.LongCountAsync(ct) != previousRunCount)
+                var state = await dbContext.MonitoringProjectionStates.SingleOrDefaultAsync(
+                    x => x.ProjectionName == PlatformProjectionContract.ProjectionName && x.TenantScopeKey == tenantScopeKey && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId), ct);
+                // The failed transaction rolled back its revision. A later run in this
+                // mode may have committed before we acquired the lock again.
+                if (ReadRunRevision(state, mode) != previousRunRevision)
                     return 0;
 
-                // Reconstruct a durable boundary before retrying so a default zero boundary
-                // cannot report false coverage.
-                var state = await dbContext.MonitoringProjectionStates.AsNoTracking().SingleOrDefaultAsync(
-                    x => x.ProjectionName == PlatformProjectionContract.ProjectionName && x.TenantScopeKey == tenantScopeKey && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId), ct);
-                var boundary = await dbContext.AuthorityOutboxEvents
-                    .Where(x => x.TenantId == tenantId && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId))
-                    .Select(x => (long?)x.Sequence).MaxAsync(ct) ?? 0;
-                var startCursor = mode == PlatformBackgroundMode.Incremental ? state?.Cursor ?? 0 : 0;
+                state ??= await CreateProjectionStateAsync(tenantId, projectId, now, ct);
+                AdvanceRunRevision(state, mode);
+                var boundary = await ReadOutboxBoundaryAsync(tenantId, projectId, 0, ct);
+                var startCursor = mode == PlatformBackgroundMode.Incremental ? state.Cursor : 0;
                 run = new PlatformBackgroundRun
                 {
                     TenantId = tenantId,
@@ -338,7 +353,7 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
                     ScopeKey = $"{tenantScopeKey}:{ProjectContext.IdentityKey(projectId)}",
                     Mode = mode,
                     Status = PlatformBackgroundRunStatus.RetryScheduled,
-                    Generation = mode == PlatformBackgroundMode.Full ? checked((state?.Generation ?? 0) + 1) : state?.Generation ?? 0,
+                    Generation = mode == PlatformBackgroundMode.Full ? checked(state.Generation + 1) : state.Generation,
                     AuthoritySequenceBoundary = boundary,
                     Cursor = startCursor,
                     ExpectedCount = await dbContext.AuthorityOutboxEvents.LongCountAsync(
@@ -394,9 +409,65 @@ public sealed class PlatformProjectionService(IApplicationDbContext dbContext, I
     }
 
     private IQueryable<PlatformBackgroundRun> ScopeRuns(Guid? tenantId, string projectId, PlatformBackgroundMode mode) =>
+        ProjectionRuns(tenantId, projectId).Where(x => x.Mode == mode);
+
+    private IQueryable<PlatformBackgroundRun> ProjectionRuns(Guid? tenantId, string projectId) =>
         dbContext.PlatformBackgroundRuns.Where(x => x.TenantId == tenantId &&
             Memory.Application.ProjectContext.Matches(x.ProjectId, projectId) &&
-            x.JobType == PlatformProjectionContract.ProjectionName && x.Mode == mode);
+            x.JobType == PlatformProjectionContract.ProjectionName);
+
+    private Task<PlatformBackgroundRun?> FindResumableRunAsync(
+        Guid? tenantId, string projectId, PlatformBackgroundMode mode, CancellationToken cancellationToken) =>
+        ScopeRuns(tenantId, projectId, mode)
+            .Where(x => x.Status == PlatformBackgroundRunStatus.Running || x.Status == PlatformBackgroundRunStatus.RetryScheduled)
+            .OrderByDescending(x => x.CreatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    private async Task<DateTimeOffset?> ReadLegacyReconciliationAnchorAsync(
+        Guid? tenantId, string projectId, CancellationToken cancellationToken)
+    {
+        // Existing deployments need to recover their original deadline once.
+        var completed = ProjectionRuns(tenantId, projectId).AsNoTracking()
+            .Where(x => x.Status == PlatformBackgroundRunStatus.Completed && x.CompletedAt != null);
+        var full = await completed.Where(x => x.Mode == PlatformBackgroundMode.Full)
+            .MaxAsync(x => x.CompletedAt, cancellationToken);
+        return full ?? await completed.MinAsync(x => x.CompletedAt, cancellationToken);
+    }
+
+    private async Task<long> ReadOutboxBoundaryAsync(
+        Guid? tenantId, string projectId, long afterSequence, CancellationToken cancellationToken) =>
+        await dbContext.AuthorityOutboxEvents
+            .Where(x => x.TenantId == tenantId && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId) &&
+                        x.Sequence > afterSequence)
+            .OrderByDescending(x => x.Sequence)
+            .Select(x => (long?)x.Sequence)
+            .FirstOrDefaultAsync(cancellationToken) ?? 0;
+
+    private async Task<MonitoringProjectionState> CreateProjectionStateAsync(
+        Guid? tenantId, string projectId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var state = new MonitoringProjectionState
+        {
+            ProjectionName = PlatformProjectionContract.ProjectionName,
+            TenantScopeKey = TenantScopeKey(tenantId),
+            TenantId = tenantId,
+            ProjectId = projectId,
+            UpdatedAt = now
+        };
+        await dbContext.MonitoringProjectionStates.AddAsync(state, cancellationToken);
+        return state;
+    }
+
+    private static long ReadRunRevision(MonitoringProjectionState? state, PlatformBackgroundMode mode) =>
+        (mode == PlatformBackgroundMode.Full ? state?.FullRunRevision : state?.IncrementalRunRevision) ?? 0;
+
+    private static void AdvanceRunRevision(MonitoringProjectionState state, PlatformBackgroundMode mode)
+    {
+        if (mode == PlatformBackgroundMode.Full)
+            state.FullRunRevision = checked(state.FullRunRevision + 1);
+        else
+            state.IncrementalRunRevision = checked(state.IncrementalRunRevision + 1);
+    }
 
     public async Task ValidateLeaseAsync(Guid runId, string ownerId, string leaseToken, long leaseVersion, CancellationToken cancellationToken)
     {

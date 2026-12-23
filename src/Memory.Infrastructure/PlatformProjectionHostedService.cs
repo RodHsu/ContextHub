@@ -17,7 +17,6 @@ public sealed class PlatformProjectionHostedService(
     ILogger<PlatformProjectionHostedService> logger) : BackgroundService
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan FullRebuildInterval = TimeSpan.FromHours(24);
     private const int ScopePageSize = 500;
     private readonly string ownerId = $"platform-projection:{Environment.MachineName}:{Guid.NewGuid():N}";
 
@@ -46,7 +45,6 @@ public sealed class PlatformProjectionHostedService(
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
-        var now = DateTimeOffset.UtcNow;
         (bool IsSystem, Guid Tenant, string ProjectKey)? cursor = null;
         while (true)
         {
@@ -74,7 +72,7 @@ public sealed class PlatformProjectionHostedService(
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    await ProjectScopeAsync(project.TenantId, project.ProjectId, now, cancellationToken);
+                    await ProjectScopeAsync(project.TenantId, project.ProjectId, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -92,34 +90,13 @@ public sealed class PlatformProjectionHostedService(
         }
     }
 
-    private async Task ProjectScopeAsync(Guid? tenantId, string projectId, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task ProjectScopeAsync(Guid? tenantId, string projectId, CancellationToken cancellationToken)
     {
         // Dispose the failed scope before the next project can use its own change tracker.
         await using var scope = scopeFactory.CreateAsyncScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
         var service = scope.ServiceProvider.GetRequiredService<IPlatformProjectionService>();
-        var tenantScopeKey = tenantId?.ToString("D") ?? "system";
-        var state = await dbContext.MonitoringProjectionStates.AsNoTracking().SingleOrDefaultAsync(
-            x => x.ProjectionName == PlatformProjectionContract.ProjectionName && x.TenantScopeKey == tenantScopeKey && Memory.Application.ProjectContext.Matches(x.ProjectId, projectId),
-            cancellationToken);
-        var mode = PlatformBackgroundMode.Incremental;
-        if (state?.LastSuccessAt is not null)
-        {
-            // Incremental success advances LastSuccessAt on every poll. Anchor full
-            // reconciliation to completed run history so steady traffic cannot defer it.
-            var completedRuns = dbContext.PlatformBackgroundRuns.AsNoTracking()
-                .Where(run => run.TenantId == tenantId && Memory.Application.ProjectContext.Matches(run.ProjectId, projectId) &&
-                              run.JobType == PlatformProjectionContract.ProjectionName &&
-                              run.Status == PlatformBackgroundRunStatus.Completed && run.CompletedAt != null);
-            var reconciliationAnchor = await completedRuns
-                .Where(run => run.Mode == PlatformBackgroundMode.Full)
-                .MaxAsync(run => run.CompletedAt, cancellationToken);
-            reconciliationAnchor ??= await completedRuns.MinAsync(run => run.CompletedAt, cancellationToken);
-            if (reconciliationAnchor is null || reconciliationAnchor <= now - FullRebuildInterval)
-                mode = PlatformBackgroundMode.Full;
-        }
-
-        var result = await service.TryRunScheduledAsync(new PlatformProjectionRunRequest(tenantId, projectId, mode, ownerId), cancellationToken);
+        var result = await service.TryRunScheduledAsync(
+            new PlatformProjectionRunRequest(tenantId, projectId, PlatformBackgroundMode.Incremental, ownerId), cancellationToken);
         if (result is { Status: PlatformBackgroundRunStatus.Running })
         {
             // A bounded run deliberately yields at a checkpoint. The next poll resumes it

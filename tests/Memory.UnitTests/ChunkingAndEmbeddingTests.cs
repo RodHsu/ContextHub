@@ -264,13 +264,30 @@ public sealed class ChunkingAndEmbeddingTests
     {
         var processor = new StubBackgroundJobProcessor();
         var cacheStore = new RecordingCacheVersionStore();
-        var worker = new JobWorker(processor, cacheStore, NullLogger<JobWorker>.Instance);
+        using var worker = new JobWorker(processor, cacheStore, NullLogger<JobWorker>.Instance);
 
         await worker.StartAsync(CancellationToken.None);
         await cacheStore.WaitCalled.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await worker.StopAsync(CancellationToken.None);
 
         Assert.True(cacheStore.WaitCallCount >= 1);
+    }
+
+    [Fact]
+    public async Task JobWorker_Bounds_Idle_Polling_And_Resets_After_Signal_Or_Work()
+    {
+        // After the capped waits, a signal resets the delay. A job found on a fallback check resets it again.
+        var processor = new StubBackgroundJobProcessor(jobFoundOnCall: 9);
+        var cacheStore = new RecordingCacheVersionStore([false, false, false, false, false, true, false, false]);
+        using var worker = new JobWorker(processor, cacheStore, NullLogger<JobWorker>.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        await worker.StartAsync(deadline.Token);
+        await cacheStore.WaitCalled.Task.WaitAsync(deadline.Token);
+        await worker.StopAsync(deadline.Token);
+
+        Assert.Equal([2d, 4d, 8d, 16d, 30d, 30d, 2d, 4d, 2d], cacheStore.Waits.Select(x => x.TotalSeconds));
+        Assert.Equal(10, processor.CallCount);
     }
 
     private sealed class StubHttpClientFactory(HttpClient client) : IHttpClientFactory
@@ -298,15 +315,24 @@ public sealed class ChunkingAndEmbeddingTests
             => Task.FromResult(handler(request));
     }
 
-    private sealed class StubBackgroundJobProcessor : IBackgroundJobProcessor
+    private sealed class StubBackgroundJobProcessor(int? jobFoundOnCall = null) : IBackgroundJobProcessor
     {
-        public Task<JobResult?> ProcessNextAsync(CancellationToken cancellationToken) => Task.FromResult<JobResult?>(null);
+        public int CallCount { get; private set; }
+
+        public Task<JobResult?> ProcessNextAsync(CancellationToken cancellationToken)
+        {
+            CallCount++;
+            return Task.FromResult<JobResult?>(CallCount == jobFoundOnCall
+                ? new(Guid.NewGuid(), MemoryJobType.Reindex, MemoryJobStatus.Completed, "{}", "", DateTimeOffset.UtcNow, null, null)
+                : null);
+        }
     }
 
-    private sealed class RecordingCacheVersionStore : ICacheVersionStore
+    private sealed class RecordingCacheVersionStore(bool[]? immediateResults = null) : ICacheVersionStore
     {
         public TaskCompletionSource<bool> WaitCalled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public int WaitCallCount { get; private set; }
+        public List<TimeSpan> Waits { get; } = [];
+        public int WaitCallCount => Waits.Count;
 
         public Task<long> GetVersionAsync(CancellationToken cancellationToken) => Task.FromResult(1L);
 
@@ -339,7 +365,10 @@ public sealed class ChunkingAndEmbeddingTests
 
         public async Task<bool> WaitForJobSignalAsync(TimeSpan timeout, CancellationToken cancellationToken)
         {
-            WaitCallCount++;
+            Waits.Add(timeout);
+            if (immediateResults is not null && WaitCallCount <= immediateResults.Length)
+                return immediateResults[WaitCallCount - 1];
+
             WaitCalled.TrySetResult(true);
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             return false;

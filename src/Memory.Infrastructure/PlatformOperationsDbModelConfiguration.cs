@@ -131,6 +131,9 @@ internal static class PlatformOperationsDbModelConfiguration
             entity.Property(x => x.Cursor).HasColumnName("cursor");
             entity.Property(x => x.LastSuccessAt).HasColumnName("last_success_at");
             entity.Property(x => x.NextRunAt).HasColumnName("next_run_at");
+            entity.Property(x => x.ReconciliationAnchorAt).HasColumnName("reconciliation_anchor_at");
+            entity.Property(x => x.IncrementalRunRevision).HasColumnName("incremental_run_revision");
+            entity.Property(x => x.FullRunRevision).HasColumnName("full_run_revision");
             entity.Property(x => x.UpdatedAt).HasColumnName("updated_at");
         });
         modelBuilder.Entity<PlatformBackgroundRun>(entity =>
