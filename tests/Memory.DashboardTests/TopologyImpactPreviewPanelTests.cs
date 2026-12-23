@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
@@ -95,7 +96,7 @@ public sealed class TopologyImpactPreviewPanelTests
     {
         var nextEdge = reviewSameEdge ? Edge : new("Other Parent", Edge.ChildProjectId, "repository", Edge.Revision);
         var authentication = new TopologyAuthenticationState();
-        var expiry = DateTimeOffset.UtcNow.AddMinutes(5);
+        var expiry = DateTimeOffset.UtcNow.AddMinutes(5).ToOffset(TimeSpan.FromHours(13));
         var auditId = Guid.NewGuid();
         var reviews = new List<TopologyImpactCoverageRequest>();
         var writes = new List<TopologyImpactApplyRequest>();
@@ -146,6 +147,9 @@ public sealed class TopologyImpactPreviewPanelTests
         await ClickAsync("讀取可繼承關係");
         await SelectAsync("0");
         await ClickAsync("檢視完整停用影響");
+        var time = renderer.Elements().Single(element => element.Tag == "time");
+        Assert.Equal(expiry.ToUniversalTime().ToString("O"), time.Attribute("datetime"));
+        Assert.Equal(expiry.UtcDateTime.ToString("yyyy/MM/dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture), time.Text.Trim());
         var oldConfirm = Button("確認停用繼承");
         var oldCancel = Button("取消停用");
         await ClickAsync("取消停用");

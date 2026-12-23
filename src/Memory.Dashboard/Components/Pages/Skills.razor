@@ -5,11 +5,11 @@
 @inject IContextHubApiClient ApiClient
 @inject AuthenticationStateProvider AuthenticationState
 
-<PageTitle>Context Hub | Agent Skills</PageTitle>
+<PageTitle>@($"ContextHub | {Title}")</PageTitle>
 
-<PageViewport Title="Agent Skills" Language="@DashboardLanguage.Current" Subtitle="@T("可攜式 Registry、不可變版本、搜尋 generation、執行品質與 metadata governance。", "Review the skill registry, immutable versions, search indexes, execution quality, and metadata governance.")" BodyClass="page-viewport-body skills-page-body">
+<PageViewport Title="@Title" Language="@DashboardLanguage.Current" Subtitle="@T("檢視技能登錄簿、不可變版本、搜尋索引、執行品質與中繼資料治理。", "Review the skill registry, immutable versions, search indexes, execution quality, and metadata governance.")" BodyClass="page-viewport-body skills-page-body">
     <Actions>
-        <div class="page-actions-secondary"><button class="ghost-button" @onclick="ReconcileAsync" disabled="@_loading">@T("彙總 Telemetry", "Reconcile telemetry")</button><button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(null)" disabled="@IndexSwitchBusy">@T("重建並啟用索引", "Rebuild and activate index")</button></div>
+        <div class="page-actions-secondary"><button class="ghost-button" @onclick="ReconcileAsync" disabled="@_loading">@T("彙總遙測", "Reconcile telemetry")</button><button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(null)" disabled="@IndexSwitchBusy">@T("重建並啟用索引", "Rebuild and activate index")</button></div>
         <div class="page-actions-primary"><button class="primary-button" @onclick="LoadAsync" disabled="@IndexSwitchBusy">@T("重新整理", "Refresh")</button></div>
     </Actions>
     <ChildContent>
@@ -17,45 +17,85 @@
                           Authority="@T("技能、不可變的版本、綁定與調用權限", "Skills, immutable versions, bindings, and invocation rights")"
                           CurrentHref="/skills"
                           Links="AgentLinks" />
-        @if (!string.IsNullOrWhiteSpace(PageError)) { <div class="inline-error">@PageError</div> }
+        @if (!string.IsNullOrWhiteSpace(_error)) { <div class="inline-error" role="alert">@_error</div> }
         <div class="@(string.IsNullOrWhiteSpace(_notice) ? null : "inline-success")" role="status">@_notice</div>
         <div class="metric-grid">
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T("技能", "Skills")</span><span class="metric-value-inline">@_skills.Count</span></div></section>
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T("已發布", "Published")</span><span class="metric-value-inline">@PublishedCount</span></div></section>
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T("治理候選：", "Governance candidates")</span><span class="metric-value-inline">@(_governance?.CandidateCount ?? 0)</span></div></section>
-            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T($"{_windowDays} 日成功率", $"{_windowDays}-day success rate")</span><span class="metric-value-inline">@SuccessRate.ToString("P1")</span></div></section>
+            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T("技能", "Skills")</span><span class="metric-value-inline">@RegistryCount(_skills.Count)</span></div></section>
+            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T("已發布", "Published")</span><span class="metric-value-inline">@RegistryCount(PublishedCount)</span></div></section>
+            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T("治理候選", "Governance candidates")</span><span class="metric-value-inline">@GovernanceCount</span></div></section>
+            <section class="panel metric-card metric-card-inline"><div class="metric-inline-line"><span class="metric-label-inline">@T($"{_windowDays} 日成功率", $"{_windowDays}-day success rate")</span><span class="metric-value-inline">@(SuccessRate?.ToString("P1") ?? "—")</span></div></section>
         </div>
 
         <section class="panel">
-            <div class="panel-heading-row"><div><div class="panel-title">@T("7／30／90 日 Funnel 與 rejection matrix", "7-, 30-, and 90-day funnel and rejection counts")</div><div class="panel-heading-meta">@T("Raw event 與 reconciliation aggregate 以 ledger 去重；Project／Repo／AgentType ACL 在 server 端套用。", "The ledger deduplicates raw and reconciled telemetry. The server applies project, repository, and agent-type access controls.")</div></div><div class="segmented-control">@foreach (var window in new[] { 7, 30, 90 }) { <button class="@(window == _windowDays ? "active" : null)" @onclick="() => _windowDays = window">@T($"{window} 日", $"{window} days")</button> }</div></div>
+            <div class="panel-heading-row"><div><div class="panel-title">@T("7／30／90 日遙測與拒絕統計", "7-, 30-, and 90-day funnel and rejection counts")</div><div class="panel-heading-meta">@T("遙測帳冊將原始事件與彙總資料去重。伺服器依專案、儲存庫及 Agent 類型套用存取權限。", "The ledger deduplicates raw and reconciled telemetry. The server applies project, repository, and agent-type access controls.")</div></div><div class="segmented-control">@foreach (var window in new[] { 7, 30, 90 }) { <button class="@(window == _windowDays ? "active" : null)" @onclick="() => _windowDays = window">@T($"{window} 日", $"{window} days")</button> }</div></div>
             <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("期間", "Window")</th><th>@T("曝光", "Impressions")</th><th>@T("已選取", "Selected")</th><th>@T("已拒絕", "Rejected")</th><th>@T("已調用", "Invoked")</th><th>@T("成功", "Success")</th><th>@T("失敗", "Failure")</th></tr></thead><tbody>
-                @foreach (var window in new[] { 7, 30, 90 }) { var rows = Analytics(window); <tr><td>@T($"{window} 日", $"{window} days")</td><td>@rows.Sum(x => x.SearchImpressionCount)</td><td>@rows.Sum(x => x.SelectedCount)</td><td>@rows.Sum(x => x.RejectedCount)</td><td>@rows.Sum(x => x.InvocationCount)</td><td>@rows.Sum(x => x.SuccessCount)</td><td>@rows.Sum(x => x.FailureCount)</td></tr> }
+                @if (CanDescribeEmptyData || _analytics.Values.Any(rows => rows.Count > 0))
+                {
+                    @foreach (var window in _analytics.Keys.Order())
+                    {
+                        var rows = Analytics(window);
+                        <tr><td>@T($"{window} 日", $"{window} days")</td><td>@rows.Sum(x => x.SearchImpressionCount)</td><td>@rows.Sum(x => x.SelectedCount)</td><td>@rows.Sum(x => x.RejectedCount)</td><td>@rows.Sum(x => x.InvocationCount)</td><td>@rows.Sum(x => x.SuccessCount)</td><td>@rows.Sum(x => x.FailureCount)</td></tr>
+                    }
+                }
             </tbody></table></div>
             <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("階段與原因", "Stage : Reason")</th><th>@T("數量", "Count")</th></tr></thead><tbody>
                 @foreach (var item in StageReasonMatrix) { <tr><td>@item.Key</td><td>@item.Value</td></tr> }
-                @if (StageReasonMatrix.Count == 0) { <tr><td colspan="2">@T("目前窗口沒有 rejection/cancellation。", "No rejections or cancellations in this period.")</td></tr> }
+                @if (CanDescribeDiagnosticEmpty && StageReasonMatrix.Count == 0) { <tr><td colspan="2">@T("這段期間沒有拒絕或取消紀錄。", "No rejections or cancellations in this period.")</td></tr> }
             </tbody></table></div>
             <div class="panel-title">@T("每日遙測趨勢", "Daily telemetry trend")</div>
             <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("日期", "Date")</th><th>@T("曝光", "Impressions")</th><th>@T("已選取", "Selected")</th><th>@T("已拒絕", "Rejected")</th><th>@T("已調用", "Invoked")</th><th>@T("成功", "Success")</th><th>@T("失敗", "Failure")</th></tr></thead><tbody>
-                @foreach (var point in _trend.TakeLast(_windowDays)) { <tr><td>@point.Date</td><td>@point.SearchImpressionCount</td><td>@point.SelectedCount</td><td>@point.RejectedCount</td><td>@point.InvocationCount</td><td>@point.SuccessCount</td><td>@point.FailureCount</td></tr> }
+                @foreach (var point in _trend.TakeLast(_windowDays)) { <tr><td>@DashboardFormatting.Date(point.Date)</td><td>@point.SearchImpressionCount</td><td>@point.SelectedCount</td><td>@point.RejectedCount</td><td>@point.InvocationCount</td><td>@point.SuccessCount</td><td>@point.FailureCount</td></tr> }
             </tbody></table></div>
         </section>
 
         <section class="panel">
-            <div class="panel-heading-row"><div><div class="panel-title">@T("搜尋索引版本", "Search index generations")</div><div class="panel-heading-meta">@T("Shadow build 通過 count/benchmark 後才 atomic switch；Retired/RolledBack generation 可人工回復。", "A rebuilt index activates after count and benchmark checks pass. Retired or rolled-back indexes can be restored.")</div></div></div>
+            <div class="panel-heading-row"><div><div class="panel-title">@T("搜尋索引版本", "Search index generations")</div><div class="panel-heading-meta">@T("重建索引會在筆數與基準測試通過後啟用。已停用或已回復的索引可以重新啟用。", "A rebuilt index activates after count and benchmark checks pass. Retired or rolled-back indexes can be restored.")</div></div></div>
+            @{
+                var multipleActiveIndexes = _indexSnapshotRead && _generations.Count(generation => generation.Status == SkillSearchGenerationStatus.Active) > 1;
+            }
+            @if (!_indexSnapshotRead && _generations.Count > 0)
+            {
+                <p class="panel-heading-meta" role="status" data-testid="skill-index-snapshot-notice">
+                    @T("以下為上次讀回的索引狀態，目前啟用的索引尚未確認。",
+                        "The table shows the last-read index states. The current active index has not been verified.")
+                </p>
+            }
+            else if (multipleActiveIndexes)
+            {
+                <p class="panel-heading-meta" role="status" data-testid="skill-index-snapshot-notice">
+                    @T("讀回資料有多個啟用索引，無法確認目前使用的索引。",
+                        "The response contains multiple active indexes, so the current active index cannot be verified.")
+                </p>
+            }
             <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("設定檔與模型", "Profile / Model")</th><th>@T("狀態", "Status")</th><th>@T("文件", "Documents")</th><th>@T("門檻", "Threshold")</th><th>@T("啟用時間", "Activated")</th><th></th></tr></thead><tbody>
-                @foreach (var generation in _generations) { <tr><td>@generation.SearchProfileVersion<br/><span class="muted">@generation.EmbeddingModelId / @generation.EmbeddingModelVersion</span></td><td><span class="status-badge @StatusClass(generation.Status)">@generation.Status</span></td><td>@generation.IndexedVersionCount</td><td>@generation.Threshold</td><td>@if (generation.ActivatedAt is { } activatedAt) { <ClientLocalTime Value="activatedAt" /> }</td><td>@if (CanRestoreGeneration(generation)) { <button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(generation)" disabled="@IndexSwitchBusy">@T("回復此索引", "Restore this index")</button> }</td></tr> }
-                @if (_generations.Count == 0) { <tr><td colspan="6">@T("尚無 index generation。", "No search index generations yet.")</td></tr> }
+                @foreach (var generation in _generations)
+                {
+                    var unverified = !_indexSnapshotRead || (multipleActiveIndexes && generation.Status == SkillSearchGenerationStatus.Active);
+                    var label = DashboardText.Label(generation.Status);
+                    <tr>
+                        <td>@generation.SearchProfileVersion<br/><span class="muted">@generation.EmbeddingModelId / @generation.EmbeddingModelVersion</span></td>
+                        <td><span class="status-badge @(unverified ? "neutral" : StatusClass(generation.Status))">
+                            @(!_indexSnapshotRead ? T($"上次讀回：{label}", $"Last read: {label}") :
+                                unverified ? T($"未確認：{label}", $"Unverified: {label}") : label)
+                        </span></td>
+                        <td>@generation.IndexedVersionCount</td>
+                        <td>@generation.Threshold</td>
+                        <td>@if (generation.ActivatedAt is { } activatedAt) { <ClientLocalTime Value="activatedAt" /> }</td>
+                        <td>@if (CanRestoreGeneration(generation)) { <button type="button" class="ghost-button" @onclick="() => PrepareIndexSwitchAsync(generation)" disabled="@IndexSwitchBusy">@T("回復此索引", "Restore this index")</button> }</td>
+                    </tr>
+                }
+                @if (_indexSnapshotRead && _generations.Count == 0) { <tr><td colspan="6">@T("尚無搜尋索引版本。", "No search index generations yet.")</td></tr> }
             </tbody></table></div>
             @if (_indexSwitch is { } indexPreview)
             {
                 <section class="subpanel" aria-labelledby="skill-index-switch-heading">
                     <h2 class="subpanel-title" id="skill-index-switch-heading">@(indexPreview.Rebuild is null ? T("確認回復索引", "Confirm index restoration") : T("確認重建並啟用索引", "Confirm index rebuild and activation"))</h2>
                     <dl class="definition-grid">
-                        <div><dt>@T("目前啟用的索引", "Current active index")</dt><dd>@IndexDescription(indexPreview.Current)</dd></div>
+                        <div><dt>@(_indexCanConfirm ? T("目前啟用的索引", "Current active index") :
+                            T("準備操作時的啟用索引", "Active index when the operation was prepared"))</dt><dd>@IndexDescription(indexPreview.Current)</dd></div>
                         <div><dt>@T("目標索引", "Target index")</dt><dd>@(indexPreview.Rebuild is { } rebuild ? T($"新索引 · {rebuild.SearchProfileVersion} · {rebuild.EmbeddingModelId}/{rebuild.EmbeddingModelVersion} · 門檻 {rebuild.Threshold}", $"New index · {rebuild.SearchProfileVersion} · {rebuild.EmbeddingModelId}/{rebuild.EmbeddingModelVersion} · Threshold {rebuild.Threshold}") : IndexDescription(indexPreview.Target))</dd></div>
                     </dl>
-                    <p>@T("伺服器驗證通過後，目標索引會取代目前登入租戶用於 Skills 搜尋的啟用索引。此操作需要伺服器確認 Admin 角色或", "The target replaces the active skill search index for this tenant after server validation. An Admin role or") <code>skills:reindex</code> @T("權限須經伺服器驗證。", "permission is required.")</p>
+                    <p>@T("伺服器驗證後，目標索引會取代目前租戶使用的技能搜尋索引。此操作需要 Admin 角色或", "The target replaces the active skill search index for this tenant after server validation. An Admin role or") <code>skills:reindex</code> @T("權限。", "permission is required.")</p>
                     @if (_indexCanConfirm)
                     {
                         <form method="post" @onsubmit="ConfirmIndexSwitchAsync" @onsubmit:preventDefault="true">
@@ -80,14 +120,14 @@
         </section>
 
         <section class="panel">
-            <div class="panel-heading-row"><div><div class="panel-title">@T("執行選用稽核", "Execution resolution audit")</div><div class="panel-heading-meta">@T("顯示候選 ranking、exact-version/contentHash pin 與 rejection/cancellation evidence；內容已由 server 端套用 tenant、owner、project ACL。", "Shows ranked candidates, pinned versions and hashes, and rejection or cancellation evidence. The server applies tenant, owner, and project access rules.")</div></div></div>
+            <div class="panel-heading-row"><div><div class="panel-title">@T("執行選用稽核", "Execution resolution audit")</div><div class="panel-heading-meta">@T("顯示候選排序、已固定的版本及內容雜湊，以及拒絕或取消紀錄。伺服器依租戶、擁有者與專案套用存取權限。", "Shows ranked candidates, pinned versions and hashes, and rejection or cancellation evidence. The server applies tenant, owner, and project access rules.")</div></div></div>
             @foreach (var resolution in _resolutions) {
-                <article class="stack-item"><div class="stack-item-title">@resolution.Status · @T("輪次", "round") @resolution.Round/@resolution.MaxSearchRounds <span class="status-badge neutral">@resolution.ProjectId</span></div><div class="stack-item-meta">@T("執行", "Execution") @resolution.ExecutionId · @T("索引", "Generation") @resolution.SearchGenerationId · @T("查詢", "Query") @ShortHash(resolution.QueryHash)</div>
+                <article class="stack-item"><div class="stack-item-title">@DashboardText.Label(resolution.Status) · @T("輪次", "round") @resolution.Round/@resolution.MaxSearchRounds <span class="status-badge neutral">@resolution.ProjectId</span></div><div class="stack-item-meta">@T("執行", "Execution") @resolution.ExecutionId · @T("索引", "Generation") @resolution.SearchGenerationId · @T("查詢", "Query") @ShortHash(resolution.QueryHash)</div>
                     @foreach (var candidate in resolution.Candidates) { <div class="stack-item-copy">#@candidate.Rank @candidate.SkillName @candidate.Version · @T("分數", "score") @candidate.Score / @candidate.Threshold · @ShortHash(candidate.ContentHash) @if (candidate.Pinned) { <span class="status-badge ok">@(candidate.Released ? T("已解除固定", "Released") : T("已固定", "Pinned"))</span> } · @string.Join(", ", candidate.MatchReasons)</div> }
                     @foreach (var item in resolution.Events.Where(x => x.EventType is SkillTelemetryEventType.Rejected or SkillTelemetryEventType.SelectedThenReleased or SkillTelemetryEventType.Cancellation or SkillTelemetryEventType.InvocationFailed)) { <div class="code-block"><ClientLocalTime Value="item.OccurredAt" /> · @item.EventType · @item.RejectionStage:@item.ReasonClass · @item.ReasonText<br/>@item.EvidenceJson</div> }
                 </article>
             }
-            @if (_resolutions.Count == 0) { <div class="empty-inline"><div class="empty-inline-title">@T("尚無 execution resolution。", "No execution resolutions yet.")</div></div> }
+            @if (CanDescribeDiagnosticEmpty && _resolutions.Count == 0) { <div class="empty-inline"><div class="empty-inline-title">@T("尚無執行選用紀錄。", "No execution resolutions yet.")</div></div> }
         </section>
 
         @if (_registryAccount is not null)
@@ -96,11 +136,11 @@
         }
 
         <section class="panel">
-            <div class="panel-heading-row"><div><div class="panel-title">@T("登錄簿、版本與綁定", "Registry / versions / bindings")</div><div class="panel-heading-meta">@T("Default version＋contentHash 是 execution pin；bundle export 不含 ACL 或 secret sidecar。", "Executions pin the default version and content hash. Package export omits access rules and separate secrets.")</div></div></div>
-            @if (_skills.Count == 0) { <div class="empty-inline"><div class="empty-inline-title">@T("尚無 Skills", "No skills yet")</div></div> }
-            else { <div class="stack-list">@foreach (var skill in _skills) { <article class="stack-item @(skill.Id == _selectedSkillId ? "selected" : null)" @onclick="() => SelectSkill(skill.Id)"><div class="stack-item-title"><button type="button" class="credential-name-button" aria-current="@(skill.Id == _selectedSkillId ? "true" : null)" @onclick="() => SelectSkill(skill.Id)" @onclick:stopPropagation="true">@skill.Name</button> <span class="status-badge neutral">@skill.StableKey</span></div><div class="stack-item-copy">@skill.Description</div><div class="stack-item-meta">@T("中繼資料", "Metadata") v@(skill.MetadataVersion) · @ShortHash(skill.MetadataHash) · @T("預設版本", "Default version") @(skill.DefaultVersionId?.ToString("D") ?? T("未設定", "Not set")) · @T("綁定", "Bindings") @skill.Bindings.Count</div></article> }</div> }
+            <div class="panel-heading-row"><div><div class="panel-title">@T("登錄簿、版本與綁定", "Registry / versions / bindings")</div><div class="panel-heading-meta">@T("執行時會固定預設版本及內容雜湊。匯出的套件不含存取規則或分開保存的機密。", "Executions pin the default version and content hash. Package export omits access rules and separate secrets.")</div></div></div>
+            <div role="status" class="@(EmptyRegistryMessage is null ? null : "empty-inline")">@EmptyRegistryMessage</div>
+            @if (_skills.Count > 0) { <div class="stack-list">@foreach (var skill in _skills) { <article class="stack-item @(skill.Id == _selectedSkillId ? "selected" : null)" @onclick="() => SelectSkill(skill.Id)"><div class="stack-item-title"><button type="button" class="credential-name-button" aria-current="@(skill.Id == _selectedSkillId ? "true" : null)" @onclick="() => SelectSkill(skill.Id)" @onclick:stopPropagation="true">@skill.Name</button> <span class="status-badge neutral">@skill.StableKey</span></div><div class="stack-item-copy">@skill.Description</div><div class="stack-item-meta">@T("中繼資料", "Metadata") v@(skill.MetadataVersion) · @ShortHash(skill.MetadataHash) · @T("預設版本", "Default version") @(skill.DefaultVersionId?.ToString("D") ?? T("未設定", "Not set")) · @T("綁定", "Bindings") @skill.Bindings.Count</div></article> }</div> }
             @if (SelectedSkill is { } selected) {
-                <div class="subpanel"><div class="subpanel-title">@T($"{selected.Name} 明細", $"{selected.Name} details")</div><div class="stack-item-copy">@T("擁有者", "Owner") · @(selected.OwnerUserId?.ToString("D") ?? T("系統", "System"))<br/>@T("維護者", "Maintainers") · @string.Join(", ", selected.Maintainers)<br/>@T("風險", "Risk") · @selected.RiskLevel<br/>@T("使用時機", "When to use") · @selected.WhenToUse</div>
+                <div class="subpanel"><div class="subpanel-title">@T($"{selected.Name} 明細", $"{selected.Name} details")</div><div class="stack-item-copy">@T("擁有者", "Owner") · @(selected.OwnerUserId?.ToString("D") ?? T("系統", "System"))<br/>@T("維護者", "Maintainers") · @string.Join(", ", selected.Maintainers)<br/>@T("風險", "Risk") · @DashboardText.Label(selected.RiskLevel)<br/>@T("使用時機", "When to use") · @selected.WhenToUse</div>
                     <div class="table-scroll"><table class="data-table"><thead><tr><th>@T("版本", "Version")</th><th>@T("狀態", "Status")</th><th>@T("雜湊與來源", "Hash / provenance")</th><th>@T("信任等級", "Trust")</th><th>@T("操作", "Actions")</th></tr></thead><tbody>
                     @for (var position = 0; position < selected.Versions.Count; position++)
                     {
@@ -108,9 +148,9 @@
                         var previous = position + 1 < selected.Versions.Count ? selected.Versions[position + 1] : null;
                         <tr>
                             <td>@version.Version @if (selected.DefaultVersionId == version.Id) { <span class="status-badge ok">@T("預設版本", "Default")</span> }</td>
-                            <td><span class="status-badge @StatusClass(version.Status)">@version.Status</span></td>
+                            <td><span class="status-badge @StatusClass(version.Status)">@DashboardText.Label(version.Status)</span></td>
                             <td><span class="code-inline">@ShortHash(version.ContentHash)</span><br/>@version.SourceKind · @version.SourceRevision</td>
-                            <td>@version.TrustLevel @(version.SignatureVerified ? "✓" : "")</td>
+                            <td>@DashboardText.Label(version.TrustLevel) @(version.SignatureVerified ? "✓" : "")</td>
                             <td>
                                 <button type="button" class="ghost-button" @onclick="() => ExportAsync(version.Id)">@T("匯出", "Export")</button>
                                 @if (previous is not null)
@@ -142,6 +182,10 @@
                         </tr>
                     }
                     </tbody></table></div>
+                    @if (!string.IsNullOrWhiteSpace(_exportError))
+                    {
+                        <div class="inline-error" role="alert">@_exportError</div>
+                    }
                     @if (PublishTarget is { } draft)
                     {
                         <SkillPublishPanel @key="(draft.Id, draft.ContentHash)" SkillName="@selected.Name" Version="draft"
@@ -160,11 +204,13 @@
                     @if (_versionDiff is not null) { <div class="code-block">@T($"版本差異 {_versionDiff.Left.Version} → {_versionDiff.Right.Version}", $"Version diff {_versionDiff.Left.Version} → {_versionDiff.Right.Version}")<br/>@T("新增", "Added") · @string.Join(", ", _versionDiff.AddedPaths)<br/>@T("移除", "Removed") · @string.Join(", ", _versionDiff.RemovedPaths)<br/>@T("變更", "Changed") · @string.Join(", ", _versionDiff.ChangedPaths)<br/>@T("探索契約已變更", "Discovery contract changed") · @_versionDiff.DiscoveryContractChanged · @T("來源資訊已變更", "Provenance changed") · @_versionDiff.ProvenanceChanged</div> }
                     <div role="status">@_versionDiffError</div>
                     @foreach (var version in selected.Versions) { <div class="code-block">@version.Version @T("相依項目", "Dependencies") · @string.Join(", ", (version.Dependencies ?? []).Select(item => $"{item.Kind}:{item.TargetSkillId:D}@{item.VersionConstraint}"))<br/>@T("發布檢查", "Publish checks") · @string.Join(", ", version.PublishEvidence?.Checks ?? []) · @T("自我測試", "Self-test") @(version.PublishEvidence?.SandboxSelfTestExecuted == true ? (version.PublishEvidence.SandboxSelfTestPassed ? T("沙箱通過", "sandbox PASS") : T($"沙箱未通過（{version.PublishEvidence.SandboxFailureCode}）", $"sandbox FAIL ({version.PublishEvidence.SandboxFailureCode})")) : version.PublishEvidence?.SelfTestExecuted == true ? (version.PublishEvidence.SelfTestPassed ? T("宣告式測試通過", "declarative PASS") : T("宣告式測試未通過", "declarative FAIL")) : T("未執行", "not executed")) @if (!string.IsNullOrWhiteSpace(version.PublishEvidence?.SandboxReceiptId)) { <span> · @T("回執", "receipt") @version.PublishEvidence.SandboxReceiptId · @version.PublishEvidence.SandboxDurationMilliseconds ms</span> }</div> }
-                    <div class="form-grid"><label>@T("綁定範圍", "Binding scope")<select @bind="_bindingScope">@foreach (var value in Enum.GetValues<SkillBindingScope>()) { <option value="@value">@value</option> }</select></label><label>@T("模式", "Mode")<select @bind="_bindingMode">@foreach (var value in Enum.GetValues<SkillBindingMode>()) { <option value="@value">@value</option> }</select></label><label>@T("範圍值", "Scope value")<input @bind="_bindingScopeValue" /></label><label>@T("版本限制", "Version constraint")<input @bind="_bindingVersionConstraint" /></label></div><button class="ghost-button" @onclick="() => UpsertBindingAsync(selected)">@T("儲存綁定", "Upsert binding")</button>
-                    @foreach (var binding in selected.Bindings) { <span class="status-badge neutral">@binding.Scope:@binding.ScopeValue · @binding.Mode · @binding.VersionConstraint · r@binding.Revision</span> }
+                    <div class="form-grid"><label>@T("綁定範圍", "Binding scope")<select @bind="_bindingScope">@foreach (var value in Enum.GetValues<SkillBindingScope>()) { <option value="@value">@DashboardText.Label(value)</option> }</select></label><label>@T("模式", "Mode")<select @bind="_bindingMode">@foreach (var value in Enum.GetValues<SkillBindingMode>()) { <option value="@value">@DashboardText.Label(value)</option> }</select></label><label>@T("範圍值", "Scope value")<input @bind="_bindingScopeValue" /></label><label>@T("版本限制", "Version constraint")<input @bind="_bindingVersionConstraint" /></label></div><button class="ghost-button" @onclick="() => UpsertBindingAsync(selected)" disabled="@_loading">@T("儲存綁定", "Upsert binding")</button>
+                    @if (!string.IsNullOrWhiteSpace(_bindingError)) { <div class="inline-error" role="alert">@_bindingError</div> }
+                    @foreach (var binding in selected.Bindings) { <span class="status-badge neutral" title="@($"{binding.Scope} / {binding.Mode}")">@DashboardText.Label(binding.Scope) · @binding.ScopeValue · @DashboardText.Label(binding.Mode) · @binding.VersionConstraint · r@binding.Revision</span> }
                     <SkillCanonicalTagPanel @key="selected.Id" SkillId="selected.Id" RefreshGeneration="_canonicalTagsRefreshGeneration" />
-                    <div class="form-grid"><label>@T("觀測到的修訂版", "Observed revision")<input @bind="_observedRevision" /></label><label>@T("觀測到的雜湊", "Observed hash")<input @bind="_observedHash" /></label><label><input type="checkbox" @bind="_sourceAvailable" /> @T("來源可用", "Source available")</label><label><input type="checkbox" @bind="_signatureVerified" /> @T("簽章已驗證", "Signature verified")</label></div><button class="ghost-button" @onclick="() => ObserveSourceAsync(selected)">@T("記錄來源觀測", "Record source observation")</button>
-                    @foreach (var observation in _sourceObservations) { <span class="status-badge @StatusClass(observation.Status)">@observation.Status · @observation.ObservedRevision · @ShortHash(observation.ObservedContentHash)</span> }
+                    <div class="form-grid"><label>@T("觀測到的修訂版", "Observed revision")<input @bind="_observedRevision" /></label><label>@T("觀測到的雜湊", "Observed hash")<input @bind="_observedHash" /></label><label><input type="checkbox" @bind="_sourceAvailable" /> @T("來源可用", "Source available")</label><label><input type="checkbox" @bind="_signatureVerified" /> @T("簽章已驗證", "Signature verified")</label></div><button class="ghost-button" @onclick="() => ObserveSourceAsync(selected)" disabled="@_loading">@T("記錄來源觀測", "Record source observation")</button>
+                    @if (!string.IsNullOrWhiteSpace(_sourceObservationError)) { <div class="inline-error" role="alert">@_sourceObservationError</div> }
+                    @foreach (var observation in _sourceObservations) { <span class="status-badge @StatusClass(observation.Status)" title="@observation.Status">@DashboardText.Label(observation.Status) · @observation.ObservedRevision · @ShortHash(observation.ObservedContentHash)</span> }
                     @if (!string.IsNullOrWhiteSpace(_exportJson)) { <div class="code-block">@_exportJson</div> }
                 </div>
             }
@@ -175,19 +221,22 @@
 </PageViewport>
 
 @code {
+    private static string Title => T("Agent 技能", "Agent skills");
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
     private static IReadOnlyList<DomainSurfaceLink> AgentLinks =>
     [
         new(T("Agent 執行", "Agent Executions"), "/agent-executions", T("佇列、工作程序、租約、檢查點與證據", "Queue, workers, leases, checkpoints, and evidence")),
-        new("Agent Skills", "/skills", T("登錄簿、治理、沙箱與遙測", "Registry, governance, sandbox, and telemetry")),
+        new(Title, "/skills", T("登錄簿、治理、沙箱與遙測", "Registry, governance, sandbox, and telemetry")),
         new(T("連線狀態", "Connectivity"), "/connectivity", T("Agent 連線狀態", "Agent connectivity status")),
         new(T("營運健康", "Operations Health"), "/operations#agent-executions", T("佇列與工作程序健康狀態", "Queue and worker health"))
     ];
     private IReadOnlyList<SkillSummaryResult> _skills = [];
+    private bool _registryReadSucceeded;
     private readonly Dictionary<int, IReadOnlyList<SkillTelemetryAggregateResult>> _analytics = [];
     private IReadOnlyList<SkillTelemetryTrendPointResult> _trend = [];
     private IReadOnlyList<SkillSearchGenerationResult> _generations = [];
+    private bool _indexSnapshotRead;
     private IReadOnlyList<SkillResolutionDetailResult> _resolutions = [];
     private IReadOnlyList<SkillSourceObservationResult> _sourceObservations = [];
     private SkillMetadataGovernanceReviewResult? _governance;
@@ -215,9 +264,11 @@
     private bool _disposed;
     private long _canonicalTagsRefreshGeneration;
     private string _sourceObservationError = string.Empty;
+    private string _bindingError = string.Empty;
     private int _windowDays = 30;
     private bool _loading;
     private string _error = string.Empty, _notice = string.Empty, _exportJson = string.Empty;
+    private string _exportError = string.Empty;
     private SkillBindingScope _bindingScope = SkillBindingScope.Project;
     private SkillBindingMode _bindingMode = SkillBindingMode.Recommended;
     private string _bindingScopeValue = "ContextHub", _bindingVersionConstraint = "*", _observedRevision = string.Empty, _observedHash = string.Empty;
@@ -226,10 +277,27 @@
     private SkillSummaryResult? SelectedSkill => _skills.FirstOrDefault(x => x.Id == _selectedSkillId);
     private SkillVersionSummaryResult? PublishTarget => SelectedSkill?.Versions.FirstOrDefault(version =>
         version.Id == _publishVersionId && version.Status == SkillLifecycleStatus.Draft);
-    private string PageError => string.IsNullOrWhiteSpace(_error) ? _sourceObservationError : _error;
     private int PublishedCount => _skills.Sum(x => x.Versions.Count(v => v.Status == SkillLifecycleStatus.Published));
     private IReadOnlyList<SkillTelemetryAggregateResult> CurrentAnalytics => Analytics(_windowDays);
-    private decimal SuccessRate => CurrentAnalytics.Sum(x => x.InvocationCount) == 0 ? 0 : decimal.Divide(CurrentAnalytics.Sum(x => x.SuccessCount), CurrentAnalytics.Sum(x => x.InvocationCount));
+    private bool CanDescribeEmptyData => !_loading && string.IsNullOrWhiteSpace(_error);
+    private bool CanDescribeDiagnosticEmpty => CanDescribeEmptyData && _analytics.Count > 0;
+    private string RegistryCount(int count) => _skills.Count > 0 || (_registryReadSucceeded && CanDescribeEmptyData)
+        ? DashboardFormatting.Integer(count)
+        : "—";
+    private string? EmptyRegistryMessage => _skills.Count == 0 && _registryReadSucceeded && CanDescribeEmptyData
+        ? T("尚無登錄技能。", "No skills yet.")
+        : null;
+    private string GovernanceCount => _governance is { } governance && (governance.CandidateCount > 0 || CanDescribeDiagnosticEmpty)
+        ? DashboardFormatting.Integer(governance.CandidateCount)
+        : "—";
+    private decimal? SuccessRate
+    {
+        get
+        {
+            var invocations = CurrentAnalytics.Sum(x => x.InvocationCount);
+            return invocations == 0 ? null : decimal.Divide(CurrentAnalytics.Sum(x => x.SuccessCount), invocations);
+        }
+    }
     private IReadOnlyDictionary<string, int> StageReasonMatrix => CurrentAnalytics.SelectMany(x => x.StageReasonCounts).GroupBy(x => x.Key).OrderByDescending(x => x.Sum(v => v.Value)).ToDictionary(x => x.Key, x => x.Sum(v => v.Value), StringComparer.Ordinal);
     protected override Task OnInitializedAsync()
     {
@@ -250,6 +318,8 @@
         ClearVersionDiff();
         ClearExport();
         _indexReadGeneration++;
+        _indexSnapshotRead = false;
+        _bindingError = string.Empty;
         _error = _notice = string.Empty;
         _canonicalTagsRefreshGeneration++;
         ClearSourceObservations();
@@ -263,7 +333,7 @@
             if (_registryAccount != account) SetRegistryAccount(account);
             if (account is null)
             {
-                _error = T("請重新登入以讀取 Skills 登錄簿。", "Sign in again to read the skill registry.");
+                _error = T("請重新登入以讀取技能登錄簿。", "Sign in again to read the skill registry.");
                 return;
             }
 
@@ -271,9 +341,14 @@
             var indexReadGeneration = _indexReadGeneration;
             var generation = ++_registryReadGeneration;
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
-            var skills = await ReadRegistryAsync(account, token);
+            var skills = await ReadIndexPageScopeAsync(account, accountVersion, request, indexReadGeneration,
+                () => ReadRegistryAsync(account, token));
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
-            if (generation == _registryReadGeneration) _skills = skills;
+            if (generation == _registryReadGeneration)
+            {
+                _skills = skills;
+                _registryReadSucceeded = true;
+            }
 
             var owner = account.Account;
             var analytics = new Dictionary<int, IReadOnlyList<SkillTelemetryAggregateResult>>();
@@ -293,10 +368,12 @@
                 ? await ApiClient.GetSkillGovernanceAsync(token)
                 : await ApiClient.GetSkillGovernanceAsync(owner, token);
             token.ThrowIfCancellationRequested();
-            var generations = owner is null
-                ? await ApiClient.GetSkillSearchGenerationsAsync(token)
-                : await ApiClient.GetSkillSearchGenerationsAsync(owner, token);
+            var generations = await ReadIndexPageScopeAsync(account, accountVersion, request, indexReadGeneration,
+                () => owner is null
+                    ? ApiClient.GetSkillSearchGenerationsAsync(token)
+                    : ApiClient.GetSkillSearchGenerationsAsync(owner, token));
             if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentPageLoad(request)) return;
+            if (indexReadGeneration == _indexReadGeneration) SetIndexSnapshot(generations);
             var resolutions = owner is null
                 ? await ApiClient.GetSkillResolutionsAsync(null, 50, token)
                 : await ApiClient.GetSkillResolutionsAsync(null, 50, owner, token);
@@ -305,7 +382,6 @@
             foreach (var entry in analytics) _analytics[entry.Key] = entry.Value;
             _trend = trend;
             _governance = governance;
-            if (indexReadGeneration == _indexReadGeneration) _generations = generations;
             _resolutions = resolutions;
             if (SelectedSkill is { } selected)
             {
@@ -323,7 +399,7 @@
             if (IsCurrentPageLoad(request) &&
                 (account is null || await ConfirmRegistryAccountAsync(account, accountVersion)) &&
                 IsCurrentPageLoad(request))
-                _error = ex.Message;
+                _error = DashboardUiErrorFormatter.BuildLoadError(Title, ex, _skills.Count > 0, includeExceptionMessage: false);
         }
         finally
         {
@@ -332,6 +408,23 @@
                 _pageLoadRequest = null;
                 _loading = false;
             }
+        }
+    }
+
+    private async Task<TValue> ReadIndexPageScopeAsync<TValue>(DashboardProjectAccount account, long accountVersion,
+        CancellationTokenSource request, long indexReadGeneration, Func<Task<TValue>> read)
+    {
+        try
+        {
+            return await read();
+        }
+        catch (Exception error) when (IsIndexReadDenied(error))
+        {
+            bool OwnsIndexSnapshot() => IsCurrentPageLoad(request) && indexReadGeneration == _indexReadGeneration;
+            if (OwnsIndexSnapshot() && await ConfirmRegistryAccountAsync(account, accountVersion) && OwnsIndexSnapshot())
+                ClearDeniedIndexSnapshot();
+
+            throw;
         }
     }
 
@@ -354,7 +447,14 @@
     {
         if (_disposed || _registryAccount is null || !_skills.Any(skill => skill.Id == id)) return Task.CompletedTask;
         _selectionIntentGeneration++;
+        if (_selectedSkillId != id)
+        {
+            _notice = string.Empty;
+            ResetSelectedSkillInputs();
+        }
+
         _selectedSkillId = id;
+        _bindingError = string.Empty;
         ClosePublish();
         CloseVersionChange();
         ClearIndexSwitch();
@@ -399,7 +499,9 @@
             if (IsCurrentSourceObservationRequest(id, generation) &&
                 await ConfirmRegistryAccountAsync(account, accountVersion) &&
                 IsCurrentSourceObservationRequest(id, generation))
-                _sourceObservationError = ex.Message;
+                _sourceObservationError = expected is null
+                    ? DashboardUiErrorFormatter.BuildLoadError(T("來源觀測", "Source observations"), ex, hasCachedData: false, includeExceptionMessage: false)
+                    : T("來源觀測已記錄。請重新整理確認最新結果。", "The source observation was recorded. Refresh to confirm the latest results.");
         }
     }
 
@@ -442,6 +544,7 @@
                 string.Equals(version.ContentHash, imported.Version.ContentHash, StringComparison.OrdinalIgnoreCase))) return;
 
             _skills = skills;
+            _registryReadSucceeded = true;
             if (selectionIntentGeneration == _selectionIntentGeneration)
                 await SelectSkill(skill.Id);
         }
@@ -451,7 +554,7 @@
         {
             if (!token.IsCancellationRequested && generation == _registryReadGeneration &&
                 await ConfirmRegistryAccountAsync(registry, accountVersion) && generation == _registryReadGeneration)
-                _notice = T("匯入結果已確認。請重新整理 Skills 清單。", "Import verified. Refresh the skill list.");
+                _notice = T("匯入結果已確認。請重新整理技能清單。", "Import verified. Refresh the skill list.");
         }
         finally
         {
@@ -501,7 +604,7 @@
         CancelPageLoad();
         SetRegistryAccount(null);
         _loading = false;
-        _notice = T("登入帳號已變更，請重新整理 Skills 登錄簿。", "The signed-in account changed. Refresh the skill registry.");
+        _notice = T("登入帳號已變更，請重新整理技能登錄簿。", "The signed-in account changed. Refresh the skill registry.");
     }
 
     private void SetRegistryAccount(DashboardProjectAccount? account)
@@ -519,13 +622,20 @@
         ClearExport();
         ClearSourceObservations();
         _skills = [];
+        _registryReadSucceeded = false;
         _selectedSkillId = null;
         _analytics.Clear();
         _trend = [];
         _generations = [];
+        _indexSnapshotRead = false;
         _resolutions = [];
         _governance = null;
-        _error = _notice = string.Empty;
+        _error = _notice = _bindingError = string.Empty;
+        ResetSelectedSkillInputs();
+    }
+
+    private void ResetSelectedSkillInputs()
+    {
         _bindingScope = SkillBindingScope.Project;
         _bindingMode = SkillBindingMode.Recommended;
         _bindingScopeValue = "ContextHub";
@@ -657,30 +767,42 @@
                 !(projectScope ? ProjectContext.Matches(receipt.ScopeValue, matchingValue) : receipt.ScopeValue == matchingValue) ||
                 receipt.Mode != request.Mode || receipt.VersionConstraint != constraint || receipt.Revision != expectedRevision)
             {
-                _error = T("無法核對綁定回應。請重新整理後確認目前的綁定。", "Could not verify the binding response. Refresh to check the current binding.");
+                _bindingError = T("無法核對綁定回應。請重新整理後確認目前的綁定。", "Could not verify the binding response. Refresh to check the current binding.");
                 return;
             }
 
             var generation = ++_registryReadGeneration;
-            var current = owner is null
-                ? (await ReadRegistryAsync(account, CancellationToken.None)).SingleOrDefault(item => item.Id == request.SkillId)
-                : await ApiClient.GetBoundSkillAsync(request.SkillId, owner, CancellationToken.None);
-            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentSelection() ||
-                generation != _registryReadGeneration || SelectedSkill is not { } displayed) return;
+            bool IsCurrentReadback() => IsCurrentSelection() && generation == _registryReadGeneration;
+            SkillSummaryResult? current;
+            try
+            {
+                current = owner is null
+                    ? (await ReadRegistryAsync(account, CancellationToken.None)).SingleOrDefault(item => item.Id == request.SkillId)
+                    : await ApiClient.GetBoundSkillAsync(request.SkillId, owner, CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                if (IsCurrentReadback() && await ConfirmRegistryAccountAsync(account, accountVersion) && IsCurrentReadback())
+                    _bindingError = T("已收到綁定更新回執。請重新整理確認最新結果。", "The binding update was acknowledged. Refresh to confirm the latest results.");
+                return;
+            }
+            if (!await ConfirmRegistryAccountAsync(account, accountVersion) || !IsCurrentReadback() ||
+                SelectedSkill is not { } displayed) return;
 
-            var binding = current?.Bindings.SingleOrDefault(item => item.Id == receipt.Id);
+            var matchingBindings = current?.Bindings?.Where(item => item?.Id == receipt.Id).Take(2).ToArray();
+            var binding = matchingBindings is { Length: 1 } ? matchingBindings[0] : null;
             if (current?.Id != request.SkillId || current.MetadataVersion < displayed.MetadataVersion ||
-                binding is null || binding.SkillId != receipt.SkillId || binding.Scope != receipt.Scope ||
+                binding is null || current.Bindings.Any(item => item is null) || binding.SkillId != receipt.SkillId || binding.Scope != receipt.Scope ||
                 binding.ScopeValue != receipt.ScopeValue || binding.Mode != receipt.Mode ||
                 binding.VersionConstraint != receipt.VersionConstraint || binding.Revision != receipt.Revision)
             {
-                _error = T("目前的綁定與回執不一致。請重新整理檢視最新狀態。", "The binding does not match the receipt. Refresh to check the latest state.");
+                _bindingError = T("目前的綁定與回執不一致。請重新整理檢視最新狀態。", "The binding does not match the receipt. Refresh to check the latest state.");
                 return;
             }
 
             _skills = _skills.Select(item => item.Id == current.Id ? current : item).ToArray();
             _notice = T("已核對更新後的綁定。", "The updated binding was verified.");
-        });
+        }, T("儲存綁定", "Saving the binding"), IsCurrentSelection, message => _bindingError = message);
     }
 
     private async Task ExportAsync(Guid versionId)
@@ -706,7 +828,7 @@
             var receivedHash = PortableSkillBundleValidator.ComputeContentHash(bundle);
             if (!string.Equals(receivedHash, selectedVersion.ContentHash, StringComparison.OrdinalIgnoreCase))
             {
-                _error = T("無法確認匯出套件的內容雜湊。請重新匯出。", "Could not verify the exported package hash. Export again.");
+                _exportError = T("無法確認匯出套件的內容雜湊。請重新匯出。", "Could not verify the exported package hash. Export again.");
                 return;
             }
             _exportJson = JsonSerializer.Serialize(bundle, new JsonSerializerOptions { WriteIndented = true });
@@ -716,7 +838,8 @@
         {
             if (IsCurrentExport(skill.Id, versionId, request) && await ConfirmRegistryAccountAsync(identity, accountVersion) &&
                 IsCurrentExport(skill.Id, versionId, request))
-                _error = ex.Message;
+                _exportError = DashboardUiErrorFormatter.BuildActionError(T("匯出技能套件", "Exporting the skill package"), ex, includeExceptionMessage: false)
+                    + T(" 請重新匯出。", " Export again.");
         }
         finally
         {
@@ -734,6 +857,7 @@
         _exportRequest = null;
         request?.Cancel();
         _exportJson = string.Empty;
+        _exportError = string.Empty;
     }
 
     private async Task CompareWithPreviousAsync(Guid skillId, Guid previousVersionId, Guid versionId)
@@ -810,11 +934,11 @@
                 !string.Equals(receipt.ObservedContentHash, request.ObservedContentHash.Trim(), StringComparison.OrdinalIgnoreCase) ||
                 receipt.SourceAvailable != request.SourceAvailable || receipt.SignatureVerified != request.SignatureVerified)
             {
-                _error = T("無法核對來源觀測回應。請重新整理後確認目前的觀測。", "Could not verify the source observation response. Refresh to check the current observation.");
+                _sourceObservationError = T("無法核對來源觀測回應。請重新整理後確認目前的觀測。", "Could not verify the source observation response. Refresh to check the current observation.");
                 return;
             }
             await LoadSourceObservationsAsync(request.SkillId, receipt);
-        });
+        }, T("記錄來源觀測", "Recording the source observation"), IsCurrentSelection, message => _sourceObservationError = message);
     }
 
 
@@ -840,7 +964,7 @@
             var account = await DashboardExportAccount.RequireAsync(AuthenticationState);
             var generations = await ReadIndexGenerationsAsync(account, request.Token);
             if (!IsCurrentIndexRequest(request)) return;
-            _generations = generations;
+            SetIndexSnapshot(generations);
             if (target is not null && (!CanRestoreGeneration(target) || !generations.Contains(target)))
             {
                 _indexStatus = T("目標索引已變更。請重新選取。", "The target index changed. Select it again.");
@@ -881,7 +1005,7 @@
             var token = request.Token;
             var before = await ReadIndexGenerationsAsync(account, token);
             if (!IsCurrentIndexRequest(request)) return;
-            _generations = before;
+            SetIndexSnapshot(before);
             if (change.Current != ActiveGeneration(before) || (change.Target is { } target && !before.Contains(target)))
             {
                 _indexStatus = T("啟用狀態或目標索引已變更。請重新準備操作。", "The activation state or target changed. Prepare the operation again.");
@@ -889,6 +1013,8 @@
             }
 
             var targetId = change.Target?.GenerationId;
+            // The preflight remains the last read, not proof of which index is active after the conditional write starts.
+            _indexSnapshotRead = false;
             try
             {
                 var receipt = change.Rebuild is { } rebuild
@@ -912,7 +1038,7 @@
 
             var observed = await ReadIndexGenerationsAsync(account, token);
             if (!IsCurrentIndexRequest(request)) return;
-            _generations = observed;
+            SetIndexSnapshot(observed);
             var active = ActiveGeneration(observed);
             _indexStatus = targetId is { } id && active is { } generation && generation.GenerationId == id &&
                 (change.Rebuild is not { } expected ||
@@ -927,13 +1053,44 @@
     private static SkillSearchGenerationResult? ActiveGeneration(IReadOnlyList<SkillSearchGenerationResult> generations)
         => generations.SingleOrDefault(item => item.Status == SkillSearchGenerationStatus.Active);
 
+    private void SetIndexSnapshot(IReadOnlyList<SkillSearchGenerationResult> generations)
+    {
+        _generations = generations;
+        _indexSnapshotRead = true;
+    }
+
     private async Task<IReadOnlyList<SkillSearchGenerationResult>> ReadIndexGenerationsAsync(DashboardExportAccount account, CancellationToken token)
     {
         await account.EnsureCurrentAsync(AuthenticationState);
         token.ThrowIfCancellationRequested();
-        var generations = await ApiClient.GetSkillSearchGenerationsAsync(account, token);
+        _indexSnapshotRead = false;
+        IReadOnlyList<SkillSearchGenerationResult> generations;
+        try
+        {
+            generations = await ApiClient.GetSkillSearchGenerationsAsync(account, token);
+        }
+        catch (Exception error) when (IsIndexReadDenied(error))
+        {
+            if (_indexRequest is { } request && request.Token == token && IsCurrentIndexRequest(request))
+                ClearDeniedIndexSnapshot();
+
+            throw;
+        }
         await account.EnsureCurrentAsync(AuthenticationState);
         return generations;
+    }
+
+    private static bool IsIndexReadDenied(Exception error)
+        => error is UnauthorizedAccessException || ContextHubApiClient.GetInventoryHttpFailure(error)?.StatusCode is
+            HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
+
+    private void ClearDeniedIndexSnapshot()
+    {
+        _generations = [];
+        _indexSnapshotRead = false;
+        _indexSwitch = null;
+        _indexCanConfirm = false;
+        _indexReason = string.Empty;
     }
 
     private bool IsCurrentIndexRequest(CancellationTokenSource request)
@@ -993,22 +1150,32 @@
         else
             await ApiClient.ReconcileSkillTelemetryAsync(request, CancellationToken.None);
         if (await ConfirmRegistryAccountAsync(account, accountVersion)) await LoadAsync();
-    });
+    }, T("彙總遙測", "Reconciling telemetry"));
 
-    private async Task RunAsync(Func<DashboardProjectAccount, long, Task> action)
+    private async Task RunAsync(Func<DashboardProjectAccount, long, Task> action, string actionName,
+        Func<bool>? isCurrentSelection = null, Action<string>? reportError = null)
     {
         if (_registryAccount is not { } account) return;
         var accountVersion = _accountVersion;
-        if (!await ConfirmRegistryAccountAsync(account, accountVersion)) return;
+        if (!await ConfirmRegistryAccountAsync(account, accountVersion) || _loading || isCurrentSelection?.Invoke() == false) return;
         _loading = true;
         _error = _notice = string.Empty;
+        reportError?.Invoke(string.Empty);
         try
         {
             await action(account, accountVersion);
         }
         catch (Exception ex)
         {
-            if (await ConfirmRegistryAccountAsync(account, accountVersion)) _error = ex.Message;
+            if (isCurrentSelection?.Invoke() != false && await ConfirmRegistryAccountAsync(account, accountVersion) &&
+                isCurrentSelection?.Invoke() != false)
+            {
+                var message = DashboardUiErrorFormatter.BuildActionError(actionName, ex, includeExceptionMessage: false);
+                if (reportError is null)
+                    _error = message;
+                else
+                    reportError(message);
+            }
         }
         finally
         {

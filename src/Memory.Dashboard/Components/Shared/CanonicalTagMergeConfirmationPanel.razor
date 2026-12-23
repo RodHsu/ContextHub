@@ -9,18 +9,20 @@
     {
         @if (_pending is { } request)
         {
-            <button type="button" class="ghost-button" @onclick="() => RetryAsync(request)" disabled="@_busy" data-testid="retry-canonical-tag-merge">重試同一筆標籤合併</button>
+            <button type="button" class="ghost-button" @onclick="() => RetryAsync(request)" disabled="@_busy" data-testid="retry-canonical-tag-merge">@T("重試同一筆標籤合併", "Retry the same tag merge")</button>
         }
         else if (CanConfirm)
         {
-            <p>送出後，來源標籤會重新導向到目標標籤。</p>
-            <button type="button" class="primary-button" @onclick="ConfirmAsync" disabled="@_busy" data-testid="confirm-canonical-tag-merge">確認將「@(Source!.Name)」合併至「@(Target!.Name)」</button>
+            <p>@T("送出後，來源標籤會重新導向到目標標籤。", "Submitting redirects the source tag to the target tag.")</p>
+            <button type="button" class="primary-button" @onclick="ConfirmAsync" disabled="@_busy" data-testid="confirm-canonical-tag-merge">@T($"確認將「{Source!.Name}」合併至「{Target!.Name}」", $"Confirm merging {Source!.Name} into {Target!.Name}")</button>
         }
     }
     <p role="status">@_status</p>
 }
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
     [Parameter, EditorRequired] public CanonicalTagMergePreview Preview { get; set; } = default!;
     [Parameter] public CanonicalTagRegistryEntry? Source { get; set; }
@@ -55,7 +57,7 @@
             if (request is not null && request.SourceId == Preview.SourceId && request.TargetId == Preview.TargetId)
             {
                 _pending = request;
-                _status = "上一筆合併尚未取得回執，可用原請求重試。";
+                _status = T("上一筆合併尚未取得回執，可用原請求重試。", "There is no receipt for the last merge yet. You can retry the original request.");
             }
         }
         catch (UnauthorizedAccessException) { _unavailable = true; }
@@ -73,7 +75,7 @@
         var project = ProjectId;
         var previouslyUnsettled = request is not null;
         _busy = true;
-        _status = "正在核對合併…";
+        _status = T("正在核對合併…", "Reviewing the merge…");
         try
         {
             await account.EnsureCurrentAsync(AuthenticationState);
@@ -87,7 +89,7 @@
                 if (current?.SourceId != Preview.SourceId || current.TargetId != Preview.TargetId || current.Confirmation != proof)
                 {
                     _unavailable = true;
-                    _status = "合併影響或權限已變更，請重新選取並預覽。";
+                    _status = T("合併影響或權限已變更，請重新選取並預覽。", "The merge impact or permissions changed. Select the tags and preview again.");
                     return;
                 }
                 _pending = request = new(Preview.SourceId, Preview.TargetId, proof.SourceRevision, proof.TargetRevision,
@@ -105,7 +107,7 @@
             UpdateRecovery?.Invoke(account, project, request, false);
             _pending = null;
             _receipt = receipt;
-            _status = $"已取得標籤合併回執 {receipt.ReceiptId:D}。";
+            _status = T($"已取得標籤合併回執 {receipt.ReceiptId:D}。", $"Received tag merge receipt {receipt.ReceiptId:D}.");
             await OnConfirmed.InvokeAsync();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -115,7 +117,7 @@
             _receipt = null;
             _account = null;
             _unavailable = true;
-            _status = "登入帳號已變更或無法確認。請重新登入後再操作。";
+            _status = T("登入帳號已變更或無法確認。請重新登入後再操作。", "The signed-in account changed or could not be verified. Sign in again before continuing.");
         }
         catch (HttpRequestException exception) when (!previouslyUnsettled && exception.StatusCode is (HttpStatusCode.BadRequest
             or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.Conflict))
@@ -124,12 +126,12 @@
             if (_pending is { } rejected) UpdateRecovery?.Invoke(account, project, rejected, false);
             _pending = null;
             _unavailable = true;
-            _status = "目前無法套用合併，請重新預覽並確認存取權限。";
+            _status = T("目前無法套用合併，請重新預覽並確認存取權限。", "The merge could not be applied. Preview again and confirm your access.");
         }
         catch (Exception)
         {
             if (token.IsCancellationRequested) return;
-            _status = _pending is null ? "合併核對未完成，請重試。" : "尚未取得合併回執，可用同一筆請求重試。";
+            _status = _pending is null ? T("合併核對未完成，請重試。", "The merge review did not complete. Try again.") : T("尚未取得合併回執，可用同一筆請求重試。", "There is no merge receipt yet. You can retry the same request.");
         }
         finally { _busy = false; }
     }

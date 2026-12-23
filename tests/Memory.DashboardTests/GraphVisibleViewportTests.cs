@@ -249,7 +249,7 @@ public sealed class GraphVisibleViewportTests : IClassFixture<DashboardBrowserFi
         form.Set("Username", "admin");
         form.Set("Password", "ContextHub!123");
         form.Set("ReturnUrl", "/graph?uiProfile=dense");
-        form.Set("__RequestVerificationToken", await page.Locator("input[name='__RequestVerificationToken']").InputValueAsync());
+        form.Set("__RequestVerificationToken", await page.Locator(".login-form input[name='__RequestVerificationToken']").InputValueAsync());
         var response = await context.APIRequest.PostAsync(new Uri(fixture.BaseUri, "/account/login").ToString(), new() { Form = form, MaxRedirects = 0 });
         Assert.Equal(302, response.Status);
         await response.DisposeAsync();

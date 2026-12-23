@@ -59,8 +59,8 @@ public sealed class TokenSavingsMonitoringSourceTests
             SavingsCalculationVersion = "net-br-v1",
             UnusableSampleCount = 0
         };
-        Text("SavingsPartText", row, true).Should().Be("100 tokens");
-        Text("SavingsPartText", row, false).Should().Be("100 tokens");
+        Text("SavingsPartText", row, true).Should().Be("100 個 token");
+        Text("SavingsPartText", row, false).Should().Be("100 個 token");
         Text("SavingsPartText", row with { IncreasedTokens = null }, true).Should().Contain("未知");
         Text("SavingsPartText", row with { IncreasedTokens = 99 }, true).Should().Contain("未知");
     }

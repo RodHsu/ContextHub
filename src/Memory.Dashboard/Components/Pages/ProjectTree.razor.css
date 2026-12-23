@@ -5,7 +5,16 @@
 }
 
 .project-tree-metrics {
+    grid-auto-rows: max-content;
     margin: 0;
+}
+
+.project-tree-metrics > .metric-card {
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    gap: 0.25rem;
+    min-block-size: max-content;
+    overflow-wrap: anywhere;
 }
 
 .project-tree-workspace {

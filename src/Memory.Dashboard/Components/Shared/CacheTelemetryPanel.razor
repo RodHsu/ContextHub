@@ -42,7 +42,7 @@
             <article class="cache-summary-card">
                 <span>@T("已觀測程序啟動批次", "Observed process starts")</span>
                 <strong>@DashboardFormatting.Integer(_metrics.Instances.Count)</strong>
-                <small>@T("以 instance 與 boot 分開累計；重啟不覆寫歷史", "Counts are tracked by instance and boot. Previous counts are retained across restarts.")</small>
+                <small>@T("以實例與啟動批次分開累計；重啟不覆寫歷史", "Counts are tracked by instance and boot. Previous counts are retained across restarts.")</small>
             </article>
             <article class="cache-summary-card">
                 <span>@T("實例啟動後累計丟棄", "Dropped samples since startup")</span>
@@ -96,11 +96,11 @@
                 <article class="cache-series-card">
                     <div class="cache-series-heading"><strong>@LatencyLabel(series.Kind)</strong><span>@CacheTelemetryPresentation.Traffic(series.TrafficClass)</span></div>
                     <div class="cache-series-rate">@(series.Observations > 0 ? $"{DashboardFormatting.Decimal(series.DurationMs / series.Observations)} ms" : T("無樣本", "No samples"))</div>
-                    <small>累計耗時加權平均 · @DashboardFormatting.Integer(series.Observations) @T("次", "observations")</small>
+                    <small>@T("累計耗時加權平均", "Weighted average duration") · @DashboardFormatting.Integer(series.Observations) @T("次", "observations")</small>
                 </article>
             }
         </div>
-        <p class="cache-telemetry-note">@T("查詢計算、遙測寫入與伺服器回應各有獨立母體；伺服器耗時含回應處理，但不包含用戶端網路與畫面呈現。HTTP MCP transport 可能包含非檢索呼叫，不將各均值相加。", "Query computation, telemetry writes, and server responses have separate sample sets. Server duration includes response processing and excludes the client network and rendering. MCP over HTTP can include calls unrelated to retrieval, so each average applies to its own sample set.")</p>
+        <p class="cache-telemetry-note">@T("查詢計算、遙測寫入與伺服器回應各有獨立母體；伺服器耗時含回應處理，但不包含用戶端網路與畫面呈現。透過 HTTP 傳輸的 MCP 呼叫可能不屬於檢索，因此不將各項平均值相加。", "Query computation, telemetry writes, and server responses have separate sample sets. Server duration includes response processing and excludes the client network and rendering. MCP over HTTP can include calls unrelated to retrieval, so each average applies to its own sample set.")</p>
         <details class="cache-instance-details">
             <summary>@T("程序、重啟與落盤覆蓋", "Process restarts and persistence coverage")</summary>
             <div class="cache-instance-scroll" tabindex="0" role="region" aria-label="@T("程序快取指標覆蓋表，可水平捲動", "Process cache metrics coverage")">
@@ -155,12 +155,12 @@
         else
         {
             <div class="cache-graph-grid">
-                <div><span>@T("最近刷新嘗試 Generation", "Latest attempted refresh generation")</span><strong>@_graph.Generation</strong><small>@(_graph.Stale ? T("待更新或尚無快照", "Pending refresh or snapshot unavailable") : T("資料有效", "Current")) · @_graph.Scope</small></div>
-                <div><span>@T("刷新模式", "Refresh mode")</span><strong>@_graph.Mode</strong><small>@(_graph.LeaseActive ? T("刷新租約使用中", "Refresh lease active") : T("無執行中的租約", "No active lease"))</small></div>
+                <div><span>@T("最近一次刷新嘗試的世代編號", "Latest attempted refresh generation")</span><strong>@_graph.Generation</strong><small>@(_graph.Stale ? T("待更新或尚無快照", "Pending refresh or snapshot unavailable") : T("資料有效", "Current")) · <span data-graph-refresh-scope="@_graph.Scope">@CacheTelemetryPresentation.GraphRefreshScope(_graph.Scope)</span></small></div>
+                <div><span>@T("刷新模式", "Refresh mode")</span><strong data-graph-refresh-mode="@_graph.Mode">@CacheTelemetryPresentation.GraphRefreshMode(_graph.Mode)</strong><small>@(_graph.LeaseActive ? T("刷新租約使用中", "Refresh lease active") : T("無執行中的租約", "No active lease"))</small></div>
                 <div><span>@T("待更新專案", "Projects pending refresh")</span><strong>@_graph.DirtyProjectCount</strong><small>@(_graph.DirtyAgeSeconds.HasValue ? T($"最久等待 {DashboardFormatting.Decimal(_graph.DirtyAgeSeconds.Value)} 秒", $"Longest wait: {DashboardFormatting.Decimal(_graph.DirtyAgeSeconds.Value)} s") : T("等待時間未知", "Wait time unknown"))</small></div>
                 <div><span>@T("增量 / 完整刷新", "Incremental / full refreshes")</span><strong>@_graph.IncrementalBuilds / @_graph.FullBuilds</strong><small>@T("累積完成次數", "Completed refreshes")</small></div>
                 <div><span>@T("略過 / 合併請求", "Skipped / combined requests")</span><strong>@_graph.Skipped / @_graph.Deduplicated</strong><small>@T("無變更略過與併發合併", "Skipped unchanged requests and combined concurrent requests")</small></div>
-                <div><span>@T("失敗", "Failures")</span><strong>@_graph.Failures</strong><small>@(string.IsNullOrWhiteSpace(_graph.LastError) ? T("未記錄錯誤", "No error recorded") : _graph.LastError)</small></div>
+                <div><span>@T("失敗", "Failures")</span><strong>@_graph.Failures</strong><small data-graph-refresh-error="@_graph.LastError">@CacheTelemetryPresentation.GraphRefreshError(_graph.LastError)</small></div>
             </div>
             <div class="cache-window-status">
                 <span>@T("最近成功", "Last success") @if (_graph.LastSuccessAtUtc is { } successAt) { <ClientLocalTime Value="successAt" /> } else { <span>@T("未知", "Unknown")</span> }</span>
@@ -176,6 +176,9 @@
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
 
     [Parameter] public DateTimeOffset? RefreshAt { get; set; }
+    [Parameter] public DashboardExportAccount? Account { get; set; }
+    [Parameter, EditorRequired] public Func<Task<bool>> ConfirmScope { get; set; } = default!;
+    [Parameter] public EventCallback<HttpRequestException> OnAccessDenied { get; set; }
     private static readonly string[] Periods = ["24H", "3D", "7D", "14D", "30D"];
     private string _period = "24H";
     private bool _loading;
@@ -223,15 +226,18 @@
         var generation = ++_generation;
         var period = _period;
         _loading = true;
-        await Task.WhenAll(LoadMetricsAsync(), LoadGraphAsync());
+        if (await CanPublishAsync()) await Task.WhenAll(LoadMetricsAsync(), LoadGraphAsync());
         if (generation == _generation) _loading = false;
+
+        async Task<bool> CanPublishAsync()
+            => generation == _generation && await ConfirmScope() && generation == _generation;
 
         async Task LoadMetricsAsync()
         {
             try
             {
-                var metrics = await ApiClient.GetCacheMetricsAsync(period, token);
-                if (generation != _generation) return;
+                var metrics = await ApiClient.GetCacheMetricsAsync(period, token, Account, preserveFailureStatusCode: true);
+                if (!await CanPublishAsync()) return;
                 if (metrics is not null && metrics.Period != period)
                 {
                     _metrics = null;
@@ -243,9 +249,13 @@
                 _metricsError = null;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (HttpRequestException error) when (IsAccessDenied(error))
+            {
+                if (await CanPublishAsync()) await OnAccessDenied.InvokeAsync(error);
+            }
             catch (Exception)
             {
-                if (generation != _generation) return;
+                if (!await CanPublishAsync()) return;
                 _metrics = null;
                 _metricsError = T("期間統計載入失敗，請稍後刷新；目前無法判斷命中率。", "Could not load the period metrics. Refresh to check the hit rate.");
             }
@@ -255,20 +265,27 @@
         {
             try
             {
-                var graph = await ApiClient.GetGraphRefreshStatusAsync(token);
-                if (generation != _generation) return;
+                var graph = await ApiClient.GetGraphRefreshStatusAsync(token, Account, preserveFailureStatusCode: true);
+                if (!await CanPublishAsync()) return;
                 _graph = graph;
                 _graphError = null;
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (HttpRequestException error) when (IsAccessDenied(error))
+            {
+                if (await CanPublishAsync()) await OnAccessDenied.InvokeAsync(error);
+            }
             catch (Exception)
             {
-                if (generation != _generation) return;
+                if (!await CanPublishAsync()) return;
                 _graph = null;
                 _graphError = T("圖譜刷新狀態載入失敗；目前無法判斷資料新鮮度。", "Could not load graph refresh status. Data freshness is unknown.");
             }
         }
     }
+
+    private static bool IsAccessDenied(HttpRequestException error)
+        => error.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden;
 
     public void Dispose()
     {

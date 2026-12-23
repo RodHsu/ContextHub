@@ -37,6 +37,30 @@ public static class CacheTelemetryPresentation
         _ => value
     };
 
+    public static string GraphRefreshMode(string? value) => value?.ToUpperInvariant() switch
+    {
+        "FULL" => DashboardLanguage.Text("完整刷新", "Full"),
+        "INCREMENTAL" => DashboardLanguage.Text("增量刷新", "Incremental"),
+        "UNKNOWN" or "" or null => DashboardLanguage.Text("未知", "Unknown"),
+        _ => value!
+    };
+
+    public static string GraphRefreshScope(string? value) => value switch
+    {
+        "global" => DashboardLanguage.Text("全域", "Global"),
+        null or "" => DashboardLanguage.Text("未知範圍", "Unknown scope"),
+        _ => value
+    };
+
+    public static string GraphRefreshError(string? value) => value switch
+    {
+        "RevisionChanged" => DashboardLanguage.Text("資料修訂已變更", "Source revision changed"),
+        "Cancelled" => DashboardLanguage.Text("刷新已取消", "Refresh cancelled"),
+        "BuildTimeout" => DashboardLanguage.Text("建立圖譜逾時", "Graph build timed out"),
+        "BuildFailed" => DashboardLanguage.Text("建立圖譜失敗", "Graph build failed"),
+        _ => string.IsNullOrWhiteSpace(value) ? DashboardLanguage.Text("未記錄錯誤", "No error recorded") : value
+    };
+
     public static string Traffic(string value) => value switch
     {
         "interactive" => DashboardLanguage.Text("互動請求", "Interactive requests"),

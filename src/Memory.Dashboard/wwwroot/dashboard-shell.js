@@ -15,6 +15,12 @@
     }
 
     window.contextHubShell = {
+        focusCurrentItem(list) {
+            const item = list.querySelector('button[aria-current="true"]');
+            if (!item) return false;
+            item.focus();
+            return document.activeElement === item;
+        },
         initialize() {
             if (initialized) return;
             initialized = true;
@@ -38,7 +44,20 @@
                 }
             });
             document.addEventListener("close", synchronizeTrigger, true);
+            const restoreTooltip = event => {
+                if (!(event.target instanceof Element)) return;
+                const popover = event.target.closest(".info-popover-dismissed");
+                if (popover && !popover.contains(event.relatedTarget)) {
+                    popover.classList.remove("info-popover-dismissed");
+                }
+            };
+            document.addEventListener("pointerover", restoreTooltip);
+            document.addEventListener("focusin", restoreTooltip);
             document.addEventListener("keydown", event => {
+                if (!event.isComposing && event.key === "Escape") {
+                    document.querySelectorAll(".info-popover:is(:hover, :focus-within)").forEach(
+                        popover => popover.classList.add("info-popover-dismissed"));
+                }
                 if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
                     if (document.querySelector("dialog[open]:not(#workspace-command)")) return;
                     event.preventDefault();

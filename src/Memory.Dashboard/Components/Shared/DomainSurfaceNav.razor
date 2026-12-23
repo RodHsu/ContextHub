@@ -3,9 +3,9 @@
 <section class="domain-surface-nav" aria-label="@Title">
     <div class="domain-surface-nav-copy">
         <span>@Title</span>
-        <small>@AuthorityLabel：@Authority</small>
+        <small>@(AuthorityLabel ?? DashboardLanguage.Text("資料範圍", "Authority"))：@Authority</small>
     </div>
-    <nav aria-label="@(NavigationLabel ?? $"{Title} drill-down")">
+    <nav aria-label="@(NavigationLabel ?? DashboardLanguage.Text($"{Title}導覽", $"{Title} drill-down"))">
         @foreach (var item in Links)
         {
             <a href="@item.Href"
@@ -20,7 +20,7 @@
 @code {
     [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
     [Parameter, EditorRequired] public string Authority { get; set; } = string.Empty;
-    [Parameter] public string AuthorityLabel { get; set; } = "Authority";
+    [Parameter] public string? AuthorityLabel { get; set; }
     [Parameter] public string? NavigationLabel { get; set; }
     [Parameter, EditorRequired] public string CurrentHref { get; set; } = string.Empty;
     [Parameter, EditorRequired] public IReadOnlyList<DomainSurfaceLink> Links { get; set; } = [];

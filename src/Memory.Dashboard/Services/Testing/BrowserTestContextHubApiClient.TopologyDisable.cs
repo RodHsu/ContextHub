@@ -46,7 +46,9 @@ internal sealed partial class BrowserTestContextHubApiClient
         return Task.FromResult(new TopologyImpactCoverageResult(request.ExpectedRevision, new(2, 7, 0, 2), new(3, 9, 0, 1))
         {
             PreviewToken = _topologyFixtureProof,
-            PreviewExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            PreviewExpiresAt = IsFixtureEnabled("topologyUtcPreview")
+                ? new DateTimeOffset(2032, 1, 1, 0, 15, 21, TimeSpan.Zero)
+                : DateTimeOffset.UtcNow.AddMinutes(5)
         });
     }
 
@@ -54,6 +56,8 @@ internal sealed partial class BrowserTestContextHubApiClient
         TopologyImpactApplyRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (IsFixtureEnabled("topologyUtcPreview"))
+            throw new InvalidOperationException("The UTC preview fixture does not apply topology changes.");
         var mode = GetTopologyFixtureMode();
         var applyCount = ++_topologyFixtureApplyCount;
         if (mode is null || _topologyFixtureDisabled || _topologyFixtureAccount != account ||

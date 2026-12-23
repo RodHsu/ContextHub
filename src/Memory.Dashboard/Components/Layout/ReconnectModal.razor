@@ -1,6 +1,7 @@
 <script type="module" src="@Assets["Components/Layout/ReconnectModal.razor.js"]"></script>
 
-<dialog id="components-reconnect-modal" data-nosnippet aria-live="assertive">
+<dialog id="components-reconnect-modal" data-nosnippet aria-live="assertive"
+        aria-labelledby="components-reconnect-title" aria-describedby="components-reconnect-caption">
     <div class="components-reconnect-shell">
         <div class="components-reconnect-hero">
             <div class="components-rejoining-animation" aria-hidden="true">
@@ -10,47 +11,52 @@
             <div class="components-reconnect-heading-block">
                 <div class="components-reconnect-state-strip">
                     <span class="components-reconnect-state-badge components-reconnect-first-attempt-visible components-reconnect-repeated-attempt-visible">
-                        重新連線中
+                        @T("重新連線中", "Reconnecting")
                     </span>
                     <span class="components-reconnect-state-badge components-reconnect-state-badge-warn components-pause-visible">
-                        Session 已暫停
+                        @T("工作階段已暫停", "Session paused")
                     </span>
                     <span class="components-reconnect-state-badge components-reconnect-state-badge-bad components-reconnect-failed-visible components-resume-failed-visible">
-                        等待連線恢復
+                        @T("等待連線恢復", "Waiting for connection")
                     </span>
                 </div>
-                <h2 class="components-reconnect-title">Dashboard 連線中斷</h2>
-                <p class="components-reconnect-caption">
-                    正在嘗試恢復與伺服器的即時連線。畫面資料暫時停止更新，但目前內容仍保留在本機畫面上。
+                <h2 id="components-reconnect-title" class="components-reconnect-title">@T("Dashboard 連線中斷", "Dashboard connection interrupted")</h2>
+                <p id="components-reconnect-caption" class="components-reconnect-caption">
+                    @T("正在嘗試恢復與伺服器的即時連線。目前畫面保留原有內容，資料暫時停止更新。",
+                        "Trying to reconnect to the server. The current content remains on screen while updates are paused.")
                 </p>
             </div>
         </div>
 
         <div class="components-reconnect-body">
             <p class="components-reconnect-first-attempt-visible">
-                正在重新連線到 dashboard...
+                @T("正在重新連線到 Dashboard…", "Reconnecting to the dashboard…")
             </p>
             <p class="components-reconnect-repeated-attempt-visible">
-                連線失敗，將於 <span id="components-seconds-to-next-attempt"></span> 秒後重試。
+                @T("連線失敗，將於", "Connection failed. Retrying in") <span id="components-seconds-to-next-attempt"></span>@T(" 秒後重試。", "s.")
             </p>
             <p class="components-reconnect-failed-visible">
-                暫時無法重新連線。系統會自動重試，你也可以立即重試。
+                @T("暫時無法重新連線。系統會自動重試，你也可以立即重試。", "Could not reconnect. The dashboard will try again automatically. You can also retry now.")
             </p>
             <p class="components-pause-visible">
-                目前 session 已被伺服器暫停。
+                @T("伺服器已暫停目前的工作階段。", "The server paused this session.")
             </p>
             <p class="components-resume-failed-visible">
-                暫時無法恢復 session。系統會自動重試，你也可以立即恢復。
+                @T("暫時無法恢復工作階段。系統會自動重試，你也可以立即恢復。", "Could not resume the session. The dashboard will try again automatically. You can also resume now.")
             </p>
         </div>
 
         <div class="components-reconnect-actions">
-            <button id="components-reconnect-button" class="components-reconnect-failed-visible">
-                重試
+            <button type="button" id="components-reconnect-button" class="components-reconnect-failed-visible">
+                @T("重試", "Retry")
             </button>
-            <button id="components-resume-button" class="components-pause-visible components-resume-failed-visible">
-                恢復
+            <button type="button" id="components-resume-button" class="components-pause-visible components-resume-failed-visible">
+                @T("恢復", "Resume")
             </button>
         </div>
     </div>
 </dialog>
+
+@code {
+    private static string T(string traditionalChinese, string english) => DashboardLanguage.Text(traditionalChinese, english);
+}

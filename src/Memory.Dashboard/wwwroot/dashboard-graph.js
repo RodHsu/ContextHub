@@ -352,14 +352,18 @@
             contentObserver: null
         };
 
+        const hasCanvas = () => content.querySelector(".graph-view-svg") !== null;
         const handleWheel = (event) => {
+            if (!hasCanvas()) {
+                return;
+            }
             event.preventDefault();
             const multiplier = event.deltaY < 0 ? 1.12 : 0.89;
             zoomAt(viewport, event.clientX, event.clientY, multiplier);
         };
 
         const handlePointerDown = (event) => {
-            if (event.button !== 0) {
+            if (event.button !== 0 || !hasCanvas()) {
                 return;
             }
 
@@ -435,6 +439,9 @@
         };
 
         const handleDoubleClick = (event) => {
+            if (!hasCanvas()) {
+                return;
+            }
             const interactiveTarget = event.target instanceof Element
                 ? event.target.closest(".graph-view-node")
                 : null;

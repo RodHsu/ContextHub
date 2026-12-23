@@ -123,9 +123,9 @@ public sealed partial class DashboardBrowserUiTests
     }
 
     [Theory]
-    [InlineData("memories", "複製內容", "已複製 memory 內容")]
-    [InlineData("account/tokens", "複製存取權杖", "已複製完整 Token。")]
-    [InlineData("security", "複製 Token", "已複製完整 Token。")]
+    [InlineData("memories", "複製內容", "已複製記憶內容。")]
+    [InlineData("account/tokens", "複製存取權杖", "已複製完整權杖。")]
+    [InlineData("security", "複製權杖", "已複製完整權杖。")]
     public async Task Clipboard_Failure_Should_Show_Safe_Feedback_And_Keep_Circuit_Interactive(
         string route, string copyButtonName, string successMessage)
     {
@@ -147,13 +147,13 @@ public sealed partial class DashboardBrowserUiTests
         {
             var tokenPanel = page.Locator("section.panel").Filter(new()
             {
-                Has = page.GetByText("Token 管理", new() { Exact = true })
+                Has = page.GetByText("權杖管理", new() { Exact = true })
             });
             var ownerSelect = tokenPanel.GetByLabel("權杖擁有者", new() { Exact = true });
             await ownerSelect.WaitForAsync(new() { State = WaitForSelectorState.Visible });
             await ownerSelect.SelectOptionAsync(new SelectOptionValue { Index = 1 });
-            await tokenPanel.GetByLabel("Token 名稱", new() { Exact = true }).FillAsync("clipboard regression");
-            await tokenPanel.GetByRole(AriaRole.Button, new() { Name = "建立 Token", Exact = true }).ClickAsync();
+            await tokenPanel.GetByLabel("權杖名稱", new() { Exact = true }).FillAsync("clipboard regression");
+            await tokenPanel.GetByRole(AriaRole.Button, new() { Name = "建立權杖", Exact = true }).ClickAsync();
         }
 
         // The existing fixture selects Testing AND the synthetic browser-test API client.

@@ -1,0 +1,37 @@
+<div class="dashboard-date-time-input">
+    <label>
+        <span>@Label</span>
+        <input type="text" data-testid="@TestId" placeholder="yyyy/mm/dd HH:mm:ss"
+               autocomplete="off" spellcheck="false" disabled="@Disabled"
+               aria-invalid="@(Invalid ? "true" : "false")"
+               @bind:get="Value" @bind:set="ChangeAsync" />
+    </label>
+    @if (!Disabled)
+    {
+        <details class="dashboard-date-time-calendar">
+            <summary>@DashboardLanguage.Text("選擇日期與時間", "Choose date and time")</summary>
+            <input type="datetime-local" step="1" aria-label="@CalendarLabel"
+                   value="@CalendarValue" @onchange="args => ChangeAsync(args.Value?.ToString())" />
+        </details>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = string.Empty;
+    [Parameter] public string Value { get; set; } = string.Empty;
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+    [Parameter] public string? TestId { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool Invalid { get; set; }
+
+    private string CalendarLabel => DashboardLanguage.Text($"日期選擇器，{Label}", $"Calendar, {Label}");
+
+    private string CalendarValue => DashboardFormatting.TryParseDateTimeInput(Value, out var value)
+        ? value.ToString("yyyy-MM-dd'T'HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)
+        : string.Empty;
+
+    private Task ChangeAsync(string? value) => ValueChanged.InvokeAsync(
+        DashboardFormatting.TryParseDateTimeInput(value, out var timestamp)
+            ? DashboardFormatting.DateTimeInput(timestamp)
+            : value ?? string.Empty);
+}

@@ -1584,18 +1584,20 @@ public sealed class FileMetadataReadTests
         });
         var html = WebUtility.HtmlDecode(await RenderAsync(api, new TestFileAuthenticationState { Role = role }));
         html.Should().Contain("本頁可見檔案").And.Contain("本頁搜尋符合 1 筆");
-        html.Should().Contain("版本 metadata（唯讀）").And.Contain(file.FileVersionId.ToString());
+        html.Should().Contain("版本中繼資料（唯讀）").And.Contain(file.FileVersionId.ToString());
         html.Should().Contain("aria-label=\"版本歷史分頁\"");
         html.Should().Contain("id=\"managed-file-upload\"");
         if (role == TenantUserRole.Member)
         {
-            html.Should().NotContain("要求解除 quarantine").And.NotContain("file-security-findings-title")
+            html.Should().NotContain("要求解除隔離").And.NotContain("file-security-findings-title")
                 .And.NotContain("id=\"quarantine-review\"");
             releaseReads.Should().Be(0);
         }
         else
         {
-            html.Should().MatchRegex(@"<button[^>]*disabled[^>]*>\s*要求解除 quarantine")
+            html.Should().Contain("只有分類與生命週期皆為隔離中的檔案版本可申請覆核")
+                .And.Contain("核准後仍會維持隔離")
+                .And.MatchRegex(@"<button[^>]*disabled[^>]*>\s*要求解除隔離")
                 .And.Contain("file-security-findings-title").And.Contain("id=\"quarantine-review\"");
             releaseReads.Should().Be(1);
         }
@@ -1672,6 +1674,41 @@ public sealed class FileMetadataReadTests
         {
             await renderer.DisposeRendererAsync();
         }
+    }
+
+    [Fact]
+    public async Task File_detail_retry_scope_changes_when_a_new_query_reuses_the_same_inventory_item()
+    {
+        var file = File();
+        var authentication = new TestFileAuthenticationState();
+        var status = HttpStatusCode.ServiceUnavailable;
+        var api = Api((method, _) => method switch
+        {
+            nameof(IContextHubApiClient.SearchFileMetadataPageAsync) =>
+                Task.FromResult<ManagedFileMetadataPage?>(new([file], 25, 0, false)),
+            nameof(IContextHubApiClient.GetManagedFileMetadataAsync) =>
+                Task.FromException<ManagedFileInventoryResult?>(new HttpRequestException("private synthetic diagnostic", null, status)),
+            _ => null
+        });
+        using var state = new FileMetadataReadState(api, authentication);
+
+        await state.SearchAsync(file.ProjectId, "first query", authentication);
+        var oldGeneration = state.SelectionGeneration;
+        state.Selected.Should().BeSameAs(file);
+        state.SelectionRetryable.Should().BeTrue();
+        state.SelectionError.Should().Contain("503").And.NotContain("private synthetic diagnostic");
+
+        await state.SearchAsync(file.ProjectId, "second query", authentication);
+        state.Selected.Should().BeSameAs(file);
+        state.SelectionGeneration.Should().BeGreaterThan(oldGeneration);
+        state.SelectionRetryable.Should().BeTrue();
+
+        status = HttpStatusCode.Forbidden;
+        await state.SelectAsync(file);
+        state.PermissionDenied.Should().BeTrue();
+        state.SelectionRetryable.Should().BeFalse();
+        state.Selected.Should().BeNull();
+        state.Files.Should().BeEmpty();
     }
 
     [Fact]

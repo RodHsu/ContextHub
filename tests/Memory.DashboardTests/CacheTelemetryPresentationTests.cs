@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using FluentAssertions;
 using Memory.Application;
 using Memory.Dashboard.Services;
+using Microsoft.AspNetCore.Http;
 
 namespace Memory.DashboardTests;
 
@@ -87,6 +88,37 @@ public sealed class CacheTelemetryPresentationTests
         result.Instances.Single().BootId.Should().Be(boot);
         result.Instances.Single().UncleanShutdown.Should().BeTrue();
         result.Series.Single().HitRate.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Monitoring_and_its_telemetry_reads_send_the_same_account_and_preserve_denial()
+    {
+        var account = new SkillCanonicalTagPanelTests.TagAuthenticationState().Account;
+        using var transport = new DeniedMonitoringTransport(account);
+        using var http = new HttpClient(new DashboardActAsDelegatingHandler(new HttpContextAccessor()) { InnerHandler = transport })
+        {
+            BaseAddress = new Uri("https://contexthub.example.test")
+        };
+        var client = new ContextHubApiClient(http);
+        var token = CancellationToken.None;
+
+        (await Assert.ThrowsAsync<HttpRequestException>(() => client.GetMonitoringAsync(token, account))).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await Assert.ThrowsAsync<HttpRequestException>(() => client.GetCacheMetricsAsync("3D", token, account, true))).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await Assert.ThrowsAsync<HttpRequestException>(() => client.GetGraphRefreshStatusAsync(token, account, true))).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        transport.Paths.Should().Equal("/api/dashboard/monitoring", "/api/dashboard/cache-metrics?period=3D", "/api/dashboard/graph-refresh");
+    }
+
+    private sealed class DeniedMonitoringTransport(DashboardExportAccount account) : HttpMessageHandler
+    {
+        public List<string> Paths { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Paths.Add(request.RequestUri!.PathAndQuery);
+            request.Headers.GetValues("X-ContextHub-Act-As-TenantId").Should().ContainSingle().Which.Should().Be(account.TenantId.ToString("D"));
+            request.Headers.GetValues("X-ContextHub-Act-As-UserId").Should().ContainSingle().Which.Should().Be(account.UserId.ToString("D"));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+        }
     }
 
     private sealed class ResponseHandler(HttpStatusCode status, CacheMetricsWindowResult? payload = null) : HttpMessageHandler

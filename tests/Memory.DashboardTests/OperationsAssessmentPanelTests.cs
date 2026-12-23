@@ -654,6 +654,29 @@ public sealed class OperationsAssessmentPanelTests
     }
 
     [Fact]
+    public async Task Operations_clears_the_snapshot_and_stops_reads_when_the_same_account_becomes_a_member()
+    {
+        var principal = TestPrincipal();
+        var authentication = new FixtureAuthentication(principal);
+        var api = new OperationsApi();
+        using var services = Services(api.Client, authentication);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<Operations>();
+        api.OperationReads.Should().ContainSingle();
+
+        var member = new ClaimsPrincipal(new ClaimsIdentity(principal.Claims
+            .Where(claim => claim.Type != ClaimTypes.Role).Append(new Claim(ClaimTypes.Role, nameof(TenantUserRole.Member))), "Synthetic"));
+        await renderer.Dispatcher.InvokeAsync(() => authentication.Publish(Task.FromResult(new AuthenticationState(member))));
+        await renderer.FlushAsync();
+        await RefreshAsync(renderer);
+
+        api.OperationReads.Should().ContainSingle();
+        renderer.Elements().Should().NotContain(element => Equals(element.Attribute("class"), "operations-authority-grid") ||
+            Equals(element.Attribute("id"), "managed-file-usage"));
+        renderer.Elements().Should().Contain(element => element.Text.Contains("沒有檢視營運資料的權限。", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Operations_discards_a_response_if_the_provider_changed_without_notification()
     {
         var principal = TestPrincipal();
@@ -753,7 +776,8 @@ public sealed class OperationsAssessmentPanelTests
 
     private static ClaimsPrincipal TestPrincipal() => new(new ClaimsIdentity(
         [new("contexthub:tenant_id", Guid.NewGuid().ToString("D")),
-         new("contexthub:user_id", Guid.NewGuid().ToString("D"))], "Synthetic"));
+         new("contexthub:user_id", Guid.NewGuid().ToString("D")),
+         new(ClaimTypes.Role, nameof(TenantUserRole.Admin))], "Synthetic"));
 
     private sealed class FixtureAuthentication(ClaimsPrincipal? principal = null) : AuthenticationStateProvider
     {

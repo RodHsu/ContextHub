@@ -144,8 +144,33 @@ public sealed class DashboardWorkItemEditingAcceptanceTests(ContainerTestEnviron
         (await client.GetProjectWorkItemCountsAsync(project, ownerAccount, ct)).Should().Be(new ProjectWorkItemCounts(0, 1));
         (await client.GetProjectWorkItemCountsAsync(project, otherAccount, ct)).Should().BeNull();
 
+        var mature = await client.ApplyWorkItemEditAsync(new(project, created.Id, created.Revision, $"maturity-{suffix}",
+            WorkItemEditOperation.Update, new(DefinitionState: ProjectWorkItemDefinitionState.InDevelopment)), ownerAccount, ct);
+        mature.Result.DefinitionState.Should().Be(ProjectWorkItemDefinitionState.InDevelopment);
+        mature.Result.Status.Should().Be(ProjectWorkItemStatus.Pending);
+        var development = search with { DefinitionState = ProjectWorkItemDefinitionState.InDevelopment };
+        (await client.GetProjectWorkItemsAsync(search, ownerAccount, ct)).Should().BeEmpty();
+        (await client.GetProjectWorkItemsAsync(development, ownerAccount, ct)).Should().ContainSingle(row => row.Id == created.Id);
+        (await client.GetProjectWorkItemsAsync(development, otherAccount, ct)).Should().BeEmpty();
+        (await client.GetProjectWorkItemsAsync(development with { Status = ProjectWorkItemStatus.InProgress }, ownerAccount, ct)).Should().BeEmpty();
+
+        var blocked = await client.ApplyWorkItemEditAsync(new(project, created.Id, mature.Revision, $"status-{suffix}",
+            WorkItemEditOperation.Update, new(Status: ProjectWorkItemStatus.Blocked)), ownerAccount, ct);
+        blocked.Result.DefinitionState.Should().Be(ProjectWorkItemDefinitionState.InDevelopment);
+        blocked.Result.Status.Should().Be(ProjectWorkItemStatus.Blocked);
+        (await client.GetProjectWorkItemsAsync(development with { Status = ProjectWorkItemStatus.Blocked }, ownerAccount, ct))
+            .Should().ContainSingle(row => row.Id == created.Id);
+
         var stored = await db.ProjectWorkItems.AsNoTracking().SingleAsync(row => row.Id == created.Id, ct);
         stored.TenantId.Should().Be(tenant.Id);
         stored.OwnerUserId.Should().Be(owner.Id);
+        stored.DefinitionState.Should().Be(ProjectWorkItemDefinitionState.InDevelopment);
+        stored.Status.Should().Be(ProjectWorkItemStatus.Blocked);
+
+        var directlyCreated = await client.CreateProjectWorkItemAsync(new(project, "Create in development",
+            DefinitionState: ProjectWorkItemDefinitionState.InDevelopment), ownerAccount, ct);
+        var readback = Assert.IsType<ProjectWorkItemResult>(await client.GetWorkItemForEditAsync(project, directlyCreated.Id, ownerAccount, ct));
+        readback.DefinitionState.Should().Be(ProjectWorkItemDefinitionState.InDevelopment);
+        readback.Status.Should().Be(ProjectWorkItemStatus.Pending);
     }
 }

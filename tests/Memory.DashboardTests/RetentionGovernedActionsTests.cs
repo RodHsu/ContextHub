@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json;
@@ -79,6 +80,15 @@ public sealed class RetentionGovernedActionsTests
         var started = DateTimeOffset.UtcNow.AddMinutes(1);
         transport.Runs =
         [
+            new(Guid.NewGuid(), MaintenanceRunType.MemoryDataRetention, MaintenanceRunStatus.Failed,
+                started.AddMinutes(2), started.AddMinutes(3), "schedule", "{}", """
+                {
+                  "reviewCandidateCount": 1,
+                  "reviewCandidates": [{"memoryId":"62000000-0000-0000-0000-000000000001",
+                    "projectId":"retention-review-fixture","title":"Incomplete candidate from a failed run",
+                    "recommendedAction":"Delete"}]
+                }
+                """, "Synthetic failure"),
             new(Guid.NewGuid(), MaintenanceRunType.MemoryDataRetention, MaintenanceRunStatus.Running,
                 started.AddMinutes(1), null, "schedule", "{}", "{}", ""),
             new(Guid.NewGuid(), MaintenanceRunType.MemoryDataRetention, MaintenanceRunStatus.Completed,
@@ -121,17 +131,64 @@ public sealed class RetentionGovernedActionsTests
             element.Text.Contains("套用自動刪除", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_late_failure_clears_the_previous_accounts_candidate_and_draft(bool readHistory)
+    {
+        using var transport = new RetentionTransport();
+        using var http = new HttpClient(transport) { BaseAddress = new Uri("https://context-hub.example.test") };
+        var authentication = new TestAuthentication();
+        using var services = CreateServices(http, new ReviewPlanClipboard(), authentication);
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Retention>();
+        await ClickAsync(renderer, "預覽刪除");
+        var note = renderer.Elements().Single(element => element.Tag == "textarea");
+        await renderer.DispatchAsync(note, "onchange", new ChangeEventArgs { Value = "Old account review draft" });
+
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var method = readHistory ? HttpMethod.Get : HttpMethod.Post;
+        transport.OverrideResponse = request => request.Method == method ? FailAsync() : null;
+
+        var action = ClickAsync(renderer, readHistory ? "重新讀取歷史" : "預覽刪除");
+        try
+        {
+            await sent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            authentication.Username = "next-retention-account";
+            release.SetResult();
+            await action;
+
+            renderer.Elements().Should().NotContain(element =>
+                element.Tag == "textarea" || element.Text.Contains("Synthetic deletion candidate", StringComparison.Ordinal));
+            renderer.Elements().Should().NotContain(element =>
+                Equals(element.Attribute("role"), "alert") && element.Text.Contains("503", StringComparison.Ordinal));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await action;
+        }
+
+        async Task<HttpResponseMessage> FailAsync()
+        {
+            sent.TrySetResult();
+            await release.Task;
+            return new(HttpStatusCode.ServiceUnavailable);
+        }
+    }
+
     private static Task ClickAsync(WorkItemEditorTestRenderer renderer, string label)
         => renderer.DispatchAsync(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == label),
             "onclick", new MouseEventArgs());
 
-    private static ServiceProvider CreateServices(HttpClient http, ReviewPlanClipboard clipboard)
+    private static ServiceProvider CreateServices(HttpClient http, ReviewPlanClipboard clipboard, TestAuthentication? authentication = null)
         => new ServiceCollection()
             .AddLogging()
             .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
             .AddSingleton<IJSRuntime>(clipboard)
             .AddSingleton<NavigationManager, TestNavigationManager>()
-            .AddSingleton<AuthenticationStateProvider, TestAuthentication>()
+            .AddSingleton<AuthenticationStateProvider>(authentication ?? new TestAuthentication())
             .AddSingleton(Options.Create(new DashboardOptions()))
             .AddSingleton(Options.Create(new MemoryOptions()))
             .AddSingleton<IInstanceSettingsService, LocalOnlyInstanceSettingsService>()
@@ -140,9 +197,11 @@ public sealed class RetentionGovernedActionsTests
 
     private sealed class TestAuthentication : AuthenticationStateProvider
     {
+        public string Username { get; set; } = "retention-fixture";
+
         public override Task<AuthenticationState> GetAuthenticationStateAsync()
             => Task.FromResult(new AuthenticationState(new ClaimsPrincipal(new ClaimsIdentity(
-                [new(ClaimTypes.Name, "retention-fixture"), new(ClaimTypes.Role, TenantUserRole.Owner.ToString())], "fixture"))));
+                [new(ClaimTypes.Name, Username), new(ClaimTypes.Role, TenantUserRole.Owner.ToString())], "fixture"))));
     }
 
     private sealed class TestNavigationManager : NavigationManager
@@ -172,9 +231,12 @@ public sealed class RetentionGovernedActionsTests
     {
         public List<MemoryDataRetentionRunRequest> Requests { get; } = [];
         public IReadOnlyList<MaintenanceRunResult> Runs { get; set; } = [];
+        public Func<HttpRequestMessage, Task<HttpResponseMessage>?>? OverrideResponse { get; set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (OverrideResponse?.Invoke(request) is { } response) return await response;
+
             if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/api/maintenance/memory-data-retention/run")
             {
                 var retention = (await request.Content!.ReadFromJsonAsync<MemoryDataRetentionRunRequest>(cancellationToken))!;

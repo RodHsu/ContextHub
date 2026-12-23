@@ -35,3 +35,41 @@
 .checklist-draft p {
     white-space: pre-wrap;
 }
+
+.project-work-item-editor,
+.project-work-item-editor .panel-heading-row > *,
+.project-work-item-editor .form-grid > *,
+.project-work-item-editor .authority-callout {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.project-work-item-editor .panel-heading-row,
+.project-work-item-editor .button-row {
+    flex-wrap: wrap;
+}
+
+.project-work-item-editor .form-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+.project-work-item-editor .form-grid :is(input, select, textarea) {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+}
+
+.work-item-comparison-scroll {
+    max-inline-size: 100%;
+    max-block-size: min(50dvh, 26rem);
+    overflow: auto;
+}
+
+.work-item-comparison-scroll table {
+    min-inline-size: 27rem;
+    table-layout: fixed;
+}
+
+.work-item-comparison-scroll :is(th, td) {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
