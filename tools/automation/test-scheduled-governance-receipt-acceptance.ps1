@@ -54,7 +54,7 @@ foreach ($name in @(
 }
 
 $verifiedContract = [ordered]@{
-    toolContractVersion = "1.5"
+    toolContractVersion = "1.6"
     schemaHash = "1" * 64
     publishedCatalogVersion = "catalog-fixture"
 }

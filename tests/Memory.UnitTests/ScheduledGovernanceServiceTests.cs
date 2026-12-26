@@ -528,6 +528,60 @@ public sealed class ScheduledGovernanceServiceTests
     }
 
     [Fact]
+    public async Task Current_receipt_projection_preserves_one_trusted_observation_without_claiming_a_window()
+    {
+        var history = ScheduledGovernanceReliabilityServiceTests.ProofHistory(6);
+        history.GatePassed.Should().BeTrue();
+        var entry = history.Runs[2];
+        entry.ProvenanceTrusted.Should().BeTrue();
+        var receipt = CreateDecisionReceipt(entry.GovernanceRunId, ScheduledGovernanceDecision.NoOpConverged)
+            with
+        { ReceiptId = entry.ReceiptId };
+        var reliability = new CountingReliability { Summary = history };
+        var service = CreateService(new StubKnowledgeReviewService(CreateReview([])),
+            new CapturingExecutor(), new StubReceipts(receipt), reliability);
+        var full = await service.GetReceiptAsync(entry.GovernanceRunId, CancellationToken.None);
+        var compact = full.ProjectCurrentReceiptProof();
+
+        compact.Reliability.Should().BeNull();
+        compact.CurrentReceiptEvidence.Should().BeSameAs(entry);
+        compact.ServerInvariantProofs.Should().HaveCount(11).And.BeEquivalentTo(full.ServerInvariantProofs);
+        compact.ServerInvariants.Should().BeEquivalentTo(full.ServerInvariants);
+        full.Reliability.Should().BeSameAs(history);
+        full.CurrentReceiptEvidence.Should().BeNull();
+        reliability.GetCount.Should().Be(1);
+        reliability.PersistCount.Should().Be(0);
+
+        var partial = entry with { ServerInvariantProofs = new Dictionary<string, ScheduledGovernanceInvariantProof>() };
+        var conflicting = entry with
+        {
+            ServerInvariants = new Dictionary<string, bool?>(entry.ServerInvariants) { ["initialReviewReceived"] = false }
+        };
+        foreach (var rejected in new[]
+                 {
+                     full with { RunExists = false }, full with { Received = false }, full with { IsReplay = true },
+                     full with { Decision = null }, full with { Decision = (ScheduledGovernanceDecision)999 },
+                     full with { Reliability = null }, full with { ReceiptId = Guid.Empty },
+                     full with { ReceiptId = Guid.NewGuid() }, full with { GovernanceRunId = entry.GovernanceRunId.ToUpperInvariant() },
+                     full with { Reliability = history with { Runs = [entry, entry] } },
+                     full with { Reliability = history with { Runs = [partial] } },
+                     full with { Reliability = history with { Runs = [conflicting] } },
+                     full with { Reliability = history with { Runs = [entry with { ObservedMode = "Manual" }] } },
+                     full with { Reliability = history with { Runs = [entry with { Reasons = ["duplicate-non-replay-governance-run-id"] }] } }
+                 })
+        {
+            var projected = rejected.ProjectCurrentReceiptProof();
+            projected.CurrentReceiptEvidence.Should().BeNull();
+            projected.Reliability.Should().BeNull();
+            projected.ServerInvariantProofs.Should().BeEmpty();
+            projected.InitialReviewReceivedStatus.Should().Be(ScheduledGovernanceInvariantProofStatus.Unproven);
+        }
+
+        (compact with { ReceiptId = Guid.NewGuid() }).CurrentReceiptEvidence.Should().BeNull();
+        (compact with { GovernanceRunId = "other" }).ServerInvariants.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Run_Get_Proof_Projection_Should_Bind_Exact_Receipt_And_Preserve_Unknown_States()
     {
         var receipt = CreateDecisionReceipt("proof-run", ScheduledGovernanceDecision.HumanDecisionOnly);
@@ -847,6 +901,20 @@ public sealed class ScheduledGovernanceServiceTests
         reliability.PersistCount.Should().Be(1);
         reliability.ObserveCount.Should().Be(0);
         reliability.GetCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Previous_contract_cannot_execute_even_when_the_execute_schema_is_unchanged()
+    {
+        var executor = new CapturingExecutor();
+        var service = CreateService(new StubKnowledgeReviewService(CreateReview([])), executor);
+        var stale = () => service.ExecuteAsync(new(
+            "prior-run", "prior-snapshot", ToolContractVersion: "1.5", SchemaHash: ScheduledGovernanceContract.SchemaHash),
+            CancellationToken.None);
+
+        await stale.Should().ThrowAsync<GovernanceBatchException>()
+            .Where(x => x.Code == GovernanceBatchErrorCode.SchemaCapabilityMismatch);
+        executor.CallCount.Should().Be(0);
     }
 
     [Fact]

@@ -52,10 +52,21 @@ public sealed class ScheduledGovernanceTools(
         string governanceRunId,
         CancellationToken cancellationToken = default,
         [Description("Set false to read the single-run receipt without recalculating reliability history.")]
-        bool includeReliabilityHistory = true)
-        => MeasureAsync(
+        bool includeReliabilityHistory = true,
+        [Description("Return only the exact current receipt evidence after full history evaluation. Not a reliability window or gate. Requires includeReliabilityHistory=true.")]
+        bool currentReceiptProofOnly = false)
+    {
+        if (currentReceiptProofOnly && !includeReliabilityHistory)
+            throw new ArgumentException("Current receipt proof requires reliability history evaluation.");
+
+        return MeasureAsync(
             includeReliabilityHistory ? "receipt-with-history" : "receipt",
-            () => governance.GetReceiptAsync(governanceRunId, cancellationToken, includeReliabilityHistory));
+            async () =>
+            {
+                var receipt = await governance.GetReceiptAsync(governanceRunId, cancellationToken, includeReliabilityHistory);
+                return currentReceiptProofOnly ? receipt.ProjectCurrentReceiptProof() : receipt;
+            });
+    }
 
     private async Task<TResult> MeasureAsync<TResult>(string operation, Func<Task<TResult>> action)
     {

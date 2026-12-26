@@ -1,5 +1,24 @@
 # Scheduled Governance Automation Readiness
 
+## Contract 1.6
+
+The four names and the execute schema are unchanged. Catalog v12 pins the new
+four-tool schema digest. The optional receipt argument `currentReceiptProofOnly`
+defaults to false. Never combine it with disabled history. Only use this
+projection after discovering the v12 option and checking the contract. Keep
+intermediate recovery on `includeReliabilityHistory: false` and final acceptance
+on complete history. Match the receipt GUID and the exact run ID in
+`reliability.runs`, then compare all eleven proofs. A single observation
+cannot establish a gate or a streak.
+
+Retain the complete previous v11 release with its own validator, automation
+artifact, and host registration. Resolve pending batches under their original
+identity before cutover. Never replay a request across versions or reinterpret
+an old receipt as current. Restore the matching application, routing, host and
+client identities together on rollback. Check discovery and runtime identity
+again before resuming dispatch. No rollback can undo data writes.
+
+
 `scheduled-governance-automation.json` is the offline canonical contract for the ContextHub scheduled Automation migration. It is a reviewable artifact, not a live ChatGPT Automation export and it must not be copied into or edited through the production UI by a script.
 
 Validate the artifact without network access:

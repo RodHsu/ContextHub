@@ -41,6 +41,11 @@ public sealed class ScheduledGovernanceSchemaTests
             ScheduledGovernanceContract.ToolContractVersion);
         contract.GetProperty("schemaHash").GetString().Should().Be(
             ScheduledGovernanceContract.SchemaHash);
+        var receipt = tools.Single(t => t.GetProperty("name").GetString() == ScheduledGovernanceContract.ReceiptToolName);
+        var entry = artifact.RootElement.GetProperty("catalogTools").EnumerateArray()
+            .Single(t => t.GetProperty("name").GetString() == ScheduledGovernanceContract.ReceiptToolName);
+        receipt.GetProperty("inputSchema").GetProperty("properties").EnumerateObject().Select(p => p.Name)
+            .Should().BeEquivalentTo(entry.GetProperty("inputFields").EnumerateArray().Select(p => p.GetString()));
         PublishedToolSchemaHash.ComputeCatalog(tools).Should().Be(
             catalog.GetProperty("publishedToolSchemasHash").GetString());
     }
@@ -56,8 +61,8 @@ public sealed class ScheduledGovernanceSchemaTests
         methods.Select(method => method.Name).Should().BeEquivalentTo(
             ScheduledGovernanceToolCatalog.PublishedToolNames);
         methods.Should().HaveCount(4);
-        ScheduledGovernanceContract.ToolContractVersion.Should().Be("1.5");
-        ScheduledGovernanceContract.PublishedCatalogVersion.Should().Be("2026-10-04-automation-v11");
+        ScheduledGovernanceContract.ToolContractVersion.Should().Be("1.6");
+        ScheduledGovernanceContract.PublishedCatalogVersion.Should().Be("2026-12-26-automation-v12");
         ScheduledGovernanceContract.FixedReversibleActions.Should().Contain(GovernanceBatchActionType.SkillMetadataProposal);
 
         foreach (var method in methods)
@@ -126,6 +131,8 @@ public sealed class ScheduledGovernanceSchemaTests
             .Should().Equal("governanceRunId");
         runGetInput.GetProperty("properties").GetProperty("includeReliabilityHistory")
             .GetProperty("default").GetBoolean().Should().BeTrue();
+        runGetInput.GetProperty("properties").GetProperty("currentReceiptProofOnly")
+            .GetProperty("default").GetBoolean().Should().BeFalse();
         var outputProperties = runGet.GetProperty("outputSchema").GetProperty("properties");
         outputProperties.GetProperty("serverInvariants").GetProperty("additionalProperties")
             .GetProperty("type").EnumerateArray().Select(x => x.GetString()).Should().Contain("null");
@@ -198,7 +205,8 @@ public sealed class ScheduledGovernanceSchemaTests
     {
         var expected = ReadNames("RunGetSchemaOrder.json");
         var properties = schema.GetProperty("properties");
-        properties.EnumerateObject().Select(x => x.Name).Should().Equal(expected);
+        // Pin every legacy field and its position. The opt-in observation is the only extension.
+        properties.EnumerateObject().Select(x => x.Name).Should().Equal(expected.Append("currentReceiptEvidence"));
         expected.Should().HaveCount(86);
         expected.Take(11).Should().Equal(ScalarProofNames.Select(x => x + "Status"));
         foreach (var budget in new[] { 25, 32, 42 })

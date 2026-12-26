@@ -23,16 +23,16 @@
       "scheduled_governance_execute",
       "scheduled_governance_run_get"
     ],
-    "publishedCatalogVersion": "2026-10-04-automation-v11",
+    "publishedCatalogVersion": "2026-12-26-automation-v12",
     "publishedCatalogHash": "e1735f23777f85b9d56826ee32d7d1434ce3394801abb999889aa91a8b1a9c92",
-    "publishedToolSchemasHash": "9d3e919097c7a6391f7576e11951b5398c55886e0f1784d5df7a0c769eb1f6f5",
+    "publishedToolSchemasHash": "0aa7703c9fc43fc721acebcf2f09fb3456c7c288d5d32ef4163a9875bd261ab4",
     "runtimeIdentity": {
       "serverName": "Memory.ScheduledGovernanceGateway",
-      "serverVersion": "2026-10-04-automation-v11+e1735f23777f"
+      "serverVersion": "2026-12-26-automation-v12+e1735f23777f"
     }
   },
   "contract": {
-    "toolContractVersion": "1.5",
+    "toolContractVersion": "1.6",
     "schemaHash": "de1a67e9a2d6f5160d975fc3f4414c220ebbd7f68c6b66bc86e4e506b6244ee8",
     "decisions": [
       "NoOpConverged",
@@ -76,12 +76,12 @@
     },
     {
       "name": "scheduled_governance_run_get",
-      "inputFields": ["governanceRunId", "includeReliabilityHistory"],
+      "inputFields": ["governanceRunId", "includeReliabilityHistory", "currentReceiptProofOnly"],
       "readOnly": true
     }
   ],
   "orchestration": {
-    "prompt": "At each scheduled run, obtain the published contract, create a new run identifier, review the complete server scope, and obey only the server decision. Use the reversible operation only when the decision authorizes it; then read the receipt, replay the identical request only after outcome recovery requires it, and perform a same-run review. For intermediate receipt recovery set includeReliabilityHistory to false. If the same-run receipt is unavailable or cannot establish the original batch outcome, stop and report the unknown outcome without resubmitting. Request full history for final reliability qualification. Stop and report on a human-decision or incomplete-coverage decision. Never invent scope, endpoint, authority, or operation controls.",
+    "prompt": "At each scheduled run, obtain the published contract, create a new run identifier, review the complete server scope, and obey only the server decision. Use the reversible operation only when the decision authorizes it; then read the receipt, replay the identical request only after outcome recovery requires it, and perform a same-run review. For intermediate receipt recovery set includeReliabilityHistory to false. If the same-run receipt is unavailable or cannot establish the original batch outcome, stop and report the unknown outcome without resubmitting. Leave currentReceiptProofOnly disabled for recovery and acceptance. Request full history for final reliability qualification. Stop and report on a human-decision or incomplete-coverage decision. Never invent scope, endpoint, authority, or operation controls.",
     "runIdPolicy": "fresh-per-schedule",
     "scopePolicy": "server-resolved-complete-authorized-scope",
     "projectSelection": "server-only",
