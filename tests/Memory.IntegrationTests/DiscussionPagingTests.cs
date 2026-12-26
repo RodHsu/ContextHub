@@ -1,9 +1,12 @@
+using System.Data.Common;
 using Memory.Application;
 using Memory.Domain;
 using Memory.Infrastructure;
 using Memory.Tests.Shared;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Pgvector.EntityFrameworkCore;
 
 namespace Memory.IntegrationTests;
 
@@ -18,6 +21,12 @@ public sealed class DiscussionPagingTests(ContainerTestEnvironment environment) 
         var admin = await db.TenantUsers.AsNoTracking().SingleAsync(u => u.Username == "contract-test-admin");
         var actor = new ContextHubRequestActor(admin.TenantId, admin.Id, admin.Username, admin.Role,
             [SecurityScopes.MemoryRead, SecurityScopes.MemoryWrite], ["host", "peer"], true);
+        await ExerciseAsync(services, actor);
+    }
+
+    public static async Task ExerciseAsync(IServiceProvider services, ContextHubRequestActor actor)
+    {
+        using var scope = services.CreateScope();
         var clock = new FixedClock();
         ProjectDiscussionService Service(IServiceScope current) => new(current.ServiceProvider.GetRequiredService<MemoryDbContext>(),
             clock, new RequestActorAccessor { Current = actor });
@@ -47,7 +56,43 @@ public sealed class DiscussionPagingTests(ContainerTestEnvironment environment) 
         }
 
         await Task.WhenAll(Acknowledge(read[4].Id), Acknowledge(read[1].Id));
+        await Acknowledge(read[4].Id);
+        await Acknowledge(read[1].Id);
         Assert.Equal(read[5].Id, Assert.Single((await service.GetPageAsync(thread.Id, "host", new(), default))!.UnreadMessageIds!));
+
+        var db = scope.ServiceProvider.GetRequiredService<MemoryDbContext>();
+        var interceptor = new ArchiveBeforeUpdate(async () =>
+        {
+            using var archive = services.CreateScope();
+            await Service(archive).SetThreadArchivedAsync(thread.Id, true, default);
+        });
+        var options = new DbContextOptionsBuilder<MemoryDbContext>()
+            .UseNpgsql(db.Database.GetDbConnection(), o => o.UseVector())
+            .AddInterceptors(interceptor).Options;
+        await using var racing = new MemoryDbContext(options);
+        var racingService = new ProjectDiscussionService(racing, clock, new RequestActorAccessor { Current = actor });
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            racingService.AdvanceThreadReadCursorAsync(thread.Id, "host", read[5].Id, default));
+        Assert.Contains("archived", error.Message);
+        Assert.True(interceptor.Triggered);
+        Assert.Equal(read[4].CreatedAt, await db.DiscussionParticipants.AsNoTracking()
+            .Where(p => p.ThreadId == thread.Id && p.ProjectId == "host").Select(p => p.LastReadAt).SingleAsync());
+    }
+
+    private sealed class ArchiveBeforeUpdate(Func<Task> archive) : DbCommandInterceptor
+    {
+        public bool Triggered { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (!Triggered && command.CommandText.Contains("UPDATE discussion_participants", StringComparison.Ordinal))
+            {
+                Triggered = true;
+                await archive();
+            }
+            return result;
+        }
     }
 
     private sealed class FixedClock : IClock

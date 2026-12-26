@@ -21,7 +21,7 @@ clients remain supported. CIMD capability is advertised only when enabled.
 | HTTP routing headers | `MCP-Protocol-Version` and `Mcp-Method` are sent on every modern request; `Mcp-Name` is sent for `tools/call`, `resources/read`, and `prompts/get` | Raw HTTP mismatch/missing-header tests and bridge request capture |
 | Header value encoding | Unsafe, non-ASCII, whitespace-delimited, control, and sentinel-shaped routing values use the MCP Base64 sentinel form | Parameterized bridge tests |
 | Version/header validation | Missing or mismatched modern routing metadata returns HTTP 400 with JSON-RPC `-32020` | Real Streamable HTTP black-box tests |
-| No transport sessions | Modern responses do not issue `Mcp-Session-Id`; incoming session and replay headers are ignored | Raw HTTP black-box tests |
+| No transport sessions | Modern responses omit `Mcp-Session-Id`. The compatibility middleware rejects modern requests carrying that header. | Raw HTTP black-box tests |
 | Removed stream methods | `GET` and `DELETE` on the MCP endpoint return 405 | Raw HTTP black-box tests |
 | Origin / DNS-rebinding defense | Requests without `Origin` are accepted; present origins must match configured HTTPS origins, otherwise 403 | MCP and gateway origin tests |
 | Authentication per request | `/mcp` bearer-token policy and `/mcp-chat` OAuth bearer validation run on every request | API contract, MCP protocol, and gateway tests |
@@ -29,6 +29,7 @@ clients remain supported. CIMD capability is advertised only when enabled.
 | OAuth resource isolation | Shared issuer binds code/token to resource, scope, PKCE and issuer; each MCP resource rechecks its exact audience | General/automation metadata, token replay, userinfo, and audience tests |
 | Response streaming | A response may still use SSE within its one request; no long-lived server GET stream is used | Real Streamable HTTP tests |
 | Server discovery | `server/discover` advertises supported versions and capabilities | Discovery and bridge negotiation tests |
+| Cache metadata | Modern `server/discover` and `tools/list` return `ttlMs=0` and `cacheScope=private` in the stateless loopback fixture | `DiscussionTransportTests` |
 | Legacy interoperability | Bridge negotiates modern first, falls back to legacy initialize, and only legacy mode retains an optional session id | Bridge fallback and retry tests |
 
 Custom `x-mcp-header` mirroring is not applicable today because ContextHub publishes no tool, resource, or prompt schema with that annotation. If one is added, its request-header mapping must be added to contract tests before release.

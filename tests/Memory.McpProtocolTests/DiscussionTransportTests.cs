@@ -3,6 +3,7 @@ using System.Text.Json;
 using Memory.Application;
 using Memory.Domain;
 using Memory.McpServer;
+using Memory.McpTransport;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
@@ -50,8 +51,10 @@ public sealed class DiscussionTransportTests(Xunit.Abstractions.ITestOutputHelpe
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddMcpServer().WithHttpTransport(o => o.Stateless = true).WithTools(tools);
         await using var app = builder.Build();
+        app.UseMcpProtocolCompatibility();
         app.MapMcp("/mcp");
         await app.StartAsync();
+        await VerifyRawAsync(app.Urls.Single(), large.Id);
         await using var client = await McpClient.CreateAsync(new HttpClientTransport(new HttpClientTransportOptions
         {
             Endpoint = new Uri(app.Urls.Single() + "/mcp"),
@@ -127,6 +130,100 @@ public sealed class DiscussionTransportTests(Xunit.Abstractions.ITestOutputHelpe
         Assert.Empty((await Read(large.Id, "afterMessageId", appended.Id)).Messages);
         Assert.Equal(513, await Unread());
         Assert.False(await database.Set<DiscussionParticipant>().AnyAsync(p => p.LastReadAt > DateTimeOffset.MinValue));
+    }
+
+    private static async Task VerifyRawAsync(string address, Guid threadId)
+    {
+        using var http = new HttpClient { BaseAddress = new Uri(address) };
+        async Task<JsonElement> Send(HttpRequestMessage request, int status = 200)
+        {
+            using (request)
+            using (var response = await http.SendAsync(request))
+            {
+                Assert.Equal(status, (int)response.StatusCode);
+                Assert.False(response.Headers.Contains("Mcp-Session-Id"));
+                return McpProtocolTests.ExtractSseJson(await response.Content.ReadAsStringAsync());
+            }
+        }
+
+        foreach (var method in new[] { "server/discover", "tools/list" })
+        {
+            var result = (await Send(McpProtocolTests.CreateModernRequest(method))).GetProperty("result");
+            Assert.Equal(0, result.GetProperty("ttlMs").GetInt64());
+            Assert.Equal("private", result.GetProperty("cacheScope").GetString());
+            if (method == "server/discover")
+            {
+                Assert.Contains("2026-07-28", result.GetProperty("supportedVersions").EnumerateArray().Select(v => v.GetString()));
+                Assert.NotEmpty(result.GetProperty("_meta").GetProperty("io.modelcontextprotocol/serverInfo").GetProperty("name").GetString()!);
+            }
+            else
+            {
+                var tool = result.GetProperty("tools").EnumerateArray().Single(t => t.GetProperty("name").GetString() == "discussion_thread_get");
+                Assert.True(tool.GetProperty("inputSchema").GetProperty("properties").TryGetProperty("afterMessageId", out _));
+            }
+        }
+
+        HttpRequestMessage Call() => McpProtocolTests.CreateModernRequest("tools/call", "discussion_thread_get",
+            new { threadId, readerProjectId = "partner", limit = 2 });
+        var call = (await Send(Call())).GetProperty("result");
+        Assert.Equal(2, call.GetProperty("structuredContent").GetProperty("messages").GetArrayLength());
+        foreach (var header in new[] { "Mcp-Name", "Mcp-Method" })
+        {
+            foreach (var mismatch in new[] { false, true })
+            {
+                var invalid = Call();
+                invalid.Headers.Remove(header);
+                if (mismatch) invalid.Headers.Add(header, "wrong");
+                Assert.Equal(-32020, (await Send(invalid, 400)).GetProperty("error").GetProperty("code").GetInt32());
+            }
+        }
+        var missingVersion = Call();
+        missingVersion.Headers.Remove("MCP-Protocol-Version");
+        await Send(missingVersion, 400);
+        foreach (var key in new[] { "protocolVersion", "clientCapabilities" })
+        {
+            var missing = Call();
+            var body = System.Text.Json.Nodes.JsonNode.Parse(await missing.Content!.ReadAsStringAsync())!;
+            body["params"]!["_meta"]!.AsObject().Remove("io.modelcontextprotocol/" + key);
+            missing.Content.Dispose();
+            missing.Content = System.Net.Http.Json.JsonContent.Create(body);
+            await Send(missing, 400);
+        }
+        foreach (var method in new[] { HttpMethod.Get, HttpMethod.Delete })
+        {
+            using var probe = new HttpRequestMessage(method, "/mcp");
+            using var rejected = await http.SendAsync(probe);
+            Assert.Equal(System.Net.HttpStatusCode.MethodNotAllowed, rejected.StatusCode);
+        }
+        var stale = Call();
+        stale.Headers.Add("Mcp-Session-Id", "synthetic");
+        await Send(stale, 400);
+        var wrong = Call();
+        wrong.Headers.Remove("MCP-Protocol-Version");
+        wrong.Headers.Add("MCP-Protocol-Version", "2025-11-25");
+        await Send(wrong, 400);
+        foreach (var method in new[] { "initialize", "tools/list" })
+        {
+            var legacy = new HttpRequestMessage(HttpMethod.Post, "/mcp")
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new
+                {
+                    jsonrpc = "2.0",
+                    id = 1,
+                    method,
+                    @params = method == "initialize" ? (object)new
+                    {
+                        protocolVersion = "2025-11-25",
+                        capabilities = new { },
+                        clientInfo = new { name = "fixture", version = "1" }
+                    } : new { }
+                })
+            };
+            legacy.Headers.Add("MCP-Protocol-Version", "2025-11-25");
+            legacy.Headers.Accept.ParseAdd("application/json, text/event-stream");
+            var result = (await Send(legacy)).GetProperty("result");
+            Assert.True(result.TryGetProperty(method == "initialize" ? "protocolVersion" : "tools", out _));
+        }
     }
 
     public class Store : DispatchProxy

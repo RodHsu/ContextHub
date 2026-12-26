@@ -217,9 +217,18 @@ public sealed class ProjectDiscussionService(
             throw new ArgumentException("Acknowledge only the last message at this timestamp.", nameof(lastReadMessageId));
 
         var target = dbContext.DiscussionParticipants.Where(p => p.ThreadId == threadId && p.ProjectId == participant.ProjectId);
-        await target.Where(p => p.LastReadAt < timestamp && p.Thread!.ArchivedAt == null)
+        var affected = await target.Where(p => p.LastReadAt < timestamp && p.Thread!.ArchivedAt == null)
             .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.LastReadAt, timestamp), cancellationToken);
-        var cursor = await target.Select(p => p.LastReadAt).SingleAsync(cancellationToken);
+        var state = await target.Select(p => new { p.LastReadAt, p.Thread!.ArchivedAt }).SingleAsync(cancellationToken);
+        if (affected == 0)
+        {
+            // Only a still-active participant already at or past this message is an idempotent replay.
+            if (state.ArchivedAt.HasValue)
+                throw new InvalidOperationException("Discussion thread is archived. Restore it before making changes.");
+            if (state.LastReadAt < timestamp)
+                throw new InvalidOperationException("The read cursor was not advanced. Reload the discussion before retrying.");
+        }
+        var cursor = state.LastReadAt;
         var unread = await messages.CountAsync(m => m.CreatedAt > cursor && !ProjectContext.Matches(m.SenderProjectId, reader), cancellationToken);
         return MapSummary(thread, reader) with { UnreadCount = unread };
     }

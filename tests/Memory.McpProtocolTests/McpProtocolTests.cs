@@ -753,7 +753,7 @@ public sealed class McpProtocolTests(ContainerTestEnvironment environment) : ICl
         (await response.Content.ReadAsStringAsync()).Should().Contain("protocol version mismatch");
     }
 
-    private static HttpRequestMessage CreateModernRequest(
+    internal static HttpRequestMessage CreateModernRequest(
         string method,
         string? name = null,
         object? arguments = null,
@@ -1629,7 +1629,7 @@ public sealed class McpProtocolTests(ContainerTestEnvironment environment) : ICl
     private static JsonElement ExtractError(string payload)
         => ExtractSseJson(payload).GetProperty("error");
 
-    private static JsonElement ExtractSseJson(string payload)
+    internal static JsonElement ExtractSseJson(string payload)
     {
         if (payload.TrimStart().StartsWith('{'))
         {
