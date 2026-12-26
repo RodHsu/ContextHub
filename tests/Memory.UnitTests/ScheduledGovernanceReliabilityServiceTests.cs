@@ -1,5 +1,8 @@
 using FluentAssertions;
 using Memory.Application;
+using Memory.Domain;
+using Memory.Infrastructure;
+using Microsoft.EntityFrameworkCore;
 
 namespace Memory.UnitTests;
 
@@ -252,6 +255,26 @@ public sealed class ScheduledGovernanceReliabilityServiceTests
         result.ResetEvents.Should().BeEmpty();
         result.Runs.Single(x => x.GovernanceRunId == "manual-1").IsIgnored.Should().BeTrue();
         result.Runs.Single(x => x.GovernanceRunId == "manual-1").CountedTowardGate.Should().BeFalse();
+    }
+
+    [Fact]
+    public void History_query_selects_only_canonical_replay_and_recovery_inputs_for_the_current_actor()
+    {
+        using var db = new MemoryDbContext(new DbContextOptionsBuilder<MemoryDbContext>()
+            .UseNpgsql("Host=localhost;Database=unused", options => options.UseVector()).Options);
+        var actor = new ContextHubRequestActor(TenantId, OwnerUserId, "fixture", TenantUserRole.Admin,
+            [SecurityScopes.ScheduledGovernance, SecurityScopes.MemoryRead], [], true);
+        var service = new ScheduledGovernanceReliabilityService(db, new RequestActorAccessor { Current = actor }, TimeProvider.System);
+
+        var sql = service.ProjectHistoryRows(actor).ToQueryString();
+        var columns = sql.Split("SELECT ")[1].Split("FROM ")[0].Split(',')
+            .Select(column => column.Trim().Split('.').Last());
+        columns.Should().BeEquivalentTo("tenant_id", "owner_user_id", "governance_run_id", "receipt_id",
+            "receipt_event_sequence", "execution_mode", "is_replay", "replay_receipt_ids_json",
+            "observed_at_utc", "expected_at_utc", "projection_json");
+        sql.Split("WHERE ")[1].Split("ORDER BY")[0].Should().Contain("tenant_id").And.Contain("owner_user_id");
+        var ordering = sql.Split("ORDER BY ")[1].Split(',').Select(term => term.Trim().Split('.').Last());
+        ordering.Should().Equal("observed_at_utc", "governance_run_id");
     }
 
     private static ScheduledGovernanceReliabilityReceiptProjection QualifyingProjection(int index)

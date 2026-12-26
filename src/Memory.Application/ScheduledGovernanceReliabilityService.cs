@@ -322,24 +322,44 @@ public sealed class ScheduledGovernanceReliabilityService(
                  x.GovernanceRunId == NormalizeRunId(governanceRunId),
             cancellationToken);
 
-    private async Task<IReadOnlyList<ScheduledGovernanceReliabilityRun>> ReadRowsAsync(
+    // Recompute qualification from the canonical projection and retain the inputs needed for recovery.
+    internal sealed record HistoryRow(
+        Guid TenantId,
+        Guid OwnerUserId,
+        string GovernanceRunId,
+        Guid ReceiptId,
+        long? ReceiptEventSequence,
+        string ExecutionMode,
+        bool IsReplay,
+        string ReplayReceiptIdsJson,
+        DateTimeOffset ObservedAtUtc,
+        DateTimeOffset? ExpectedAtUtc,
+        string ProjectionJson);
+
+    private async Task<IReadOnlyList<HistoryRow>> ReadRowsAsync(
         ContextHubRequestActor actor,
         CancellationToken cancellationToken)
-        => await dbContext.ScheduledGovernanceReliabilityRuns
+        => await ProjectHistoryRows(actor).ToArrayAsync(cancellationToken);
+
+    internal IQueryable<HistoryRow> ProjectHistoryRows(ContextHubRequestActor actor)
+        => dbContext.ScheduledGovernanceReliabilityRuns
             .AsNoTracking()
             .Where(x => x.TenantId == actor.TenantId && x.OwnerUserId == actor.UserId)
             .OrderBy(x => x.ObservedAtUtc)
             .ThenBy(x => x.GovernanceRunId)
-            .ToArrayAsync(cancellationToken);
+            .Select(x => new HistoryRow(
+                x.TenantId, x.OwnerUserId, x.GovernanceRunId, x.ReceiptId, x.ReceiptEventSequence,
+                x.ExecutionMode, x.IsReplay, x.ReplayReceiptIdsJson, x.ObservedAtUtc, x.ExpectedAtUtc,
+                x.ProjectionJson));
 
     private async Task<IReadOnlyList<ScheduledGovernanceReliabilityReceiptProjection>?> BuildHistoryProjectionsAsync(
         ContextHubRequestActor actor,
-        IReadOnlyList<ScheduledGovernanceReliabilityRun> rows,
+        IReadOnlyList<HistoryRow> rows,
         CancellationToken cancellationToken)
     {
         var canonical = rows.Select(row => (
             Row: row,
-            Projection: (DeserializeProjection(row) ?? CorruptProjection(row)) with
+            Projection: (DeserializeProjection(row.ProjectionJson) ?? CorruptProjection(row)) with
             {
                 TenantId = row.TenantId,
                 OwnerUserId = row.OwnerUserId,
@@ -723,7 +743,7 @@ public sealed class ScheduledGovernanceReliabilityService(
         // later receipt event may update phase/result fields, but it must not
         // relabel the original observation with the current deployment.
         var storedProjection = PreserveCapturedIdentity(
-            DeserializeProjection(entity),
+            DeserializeProjection(entity.ProjectionJson),
             projection) with
         {
             GovernanceRunId = NormalizeRunId(projection.GovernanceRunId),
@@ -947,10 +967,9 @@ public sealed class ScheduledGovernanceReliabilityService(
         entity.UpdatedAt = now;
     }
 
-    private static ScheduledGovernanceReliabilityReceiptProjection? DeserializeProjection(
-        ScheduledGovernanceReliabilityRun entity)
+    private static ScheduledGovernanceReliabilityReceiptProjection? DeserializeProjection(string? projectionJson)
     {
-        if (string.IsNullOrWhiteSpace(entity.ProjectionJson))
+        if (string.IsNullOrWhiteSpace(projectionJson))
         {
             return null;
         }
@@ -958,7 +977,7 @@ public sealed class ScheduledGovernanceReliabilityService(
         try
         {
             return JsonSerializer.Deserialize<ScheduledGovernanceReliabilityReceiptProjection>(
-                entity.ProjectionJson,
+                projectionJson,
                 JsonOptions);
         }
         catch (JsonException)
@@ -967,8 +986,7 @@ public sealed class ScheduledGovernanceReliabilityService(
         }
     }
 
-    private static ScheduledGovernanceReliabilityReceiptProjection CorruptProjection(
-        ScheduledGovernanceReliabilityRun entity)
+    private static ScheduledGovernanceReliabilityReceiptProjection CorruptProjection(HistoryRow entity)
         => new()
         {
             ReceiptId = entity.ReceiptId,
