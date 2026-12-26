@@ -41,6 +41,24 @@ if (-not $positive.Valid) {
     throw "The canonical scheduled governance Automation artifact must remain valid. $($positive.Errors -join ' ')"
 }
 
+Assert-ScheduledGovernanceValidation -Name "reject-stale-contract" -Mutation {
+    param($spec)
+    $spec.contract.toolContractVersion = "1.5"
+}
+Assert-ScheduledGovernanceValidation -Name "reject-stale-catalog" -Mutation {
+    param($spec)
+    $spec.catalog.publishedCatalogVersion = "2026-10-04-automation-v11"
+}
+Assert-ScheduledGovernanceValidation -Name "reject-stale-receipt-options" -Mutation {
+    param($spec)
+    $receipt = $spec.catalogTools | Where-Object name -CEQ "scheduled_governance_run_get"
+    $receipt.inputFields = @("governanceRunId", "includeReliabilityHistory")
+}
+Assert-ScheduledGovernanceValidation -Name "reject-proof-only-acceptance" `
+    -ExpectedReason "Receipt evidence cannot replace full reliability acceptance." -Mutation {
+    param($spec)
+    $spec.orchestration.prompt = $spec.orchestration.prompt.Replace("Leave currentReceiptProofOnly disabled", "Enable currentReceiptProofOnly")
+}
 Assert-ScheduledGovernanceValidation -Name "general-tool-fallback" -Mutation {
     param($spec)
     $spec.catalog.toolNames[0] = "governance_batch_execute"
@@ -72,7 +90,7 @@ Assert-ScheduledGovernanceValidation -Name "receipt-recovery-tool-duplicated" `
     $spec.catalogTools[3] = $spec.catalogTools[0]
 }
 Assert-ScheduledGovernanceValidation -Name "receipt-recovery-option-missing" `
-    -ExpectedReason "Receipt recovery must expose exactly governanceRunId and includeReliabilityHistory." -Mutation {
+    -ExpectedReason "Receipt recovery must expose exactly governanceRunId, includeReliabilityHistory and currentReceiptProofOnly." -Mutation {
     param($spec)
     $receipt = $spec.catalogTools | Where-Object name -CEQ "scheduled_governance_run_get"
     $receipt.inputFields = @("governanceRunId")
@@ -107,6 +125,6 @@ Assert-ScheduledGovernanceValidation -Name "irreversible-policy" -Mutation {
 [ordered]@{
     valid = $true
     positiveCases = 1
-    negativeCases = 13
+    negativeCases = 17
     result = "fail-closed-validator-self-test-passed"
 } | ConvertTo-Json -Compress

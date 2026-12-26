@@ -277,6 +277,14 @@ public sealed class ScheduledGovernanceReliabilityServiceTests
         ordering.Should().Equal("observed_at_utc", "governance_run_id");
     }
 
+    internal static ScheduledGovernanceReliabilitySummary ProofHistory(int count)
+        => ScheduledGovernanceReliabilityService.ToSummary(
+            new ScheduledGovernanceReliabilityWindowCalculator(new ScheduledGovernanceReliabilityWindowOptions
+            {
+                ExpectedFirstRunAtUtc = FirstRun,
+                ExpectedNaturalOriginAuthority = NaturalOriginAuthority
+            }).Calculate(Enumerable.Range(0, count).Select(QualifyingProjection)));
+
     private static ScheduledGovernanceReliabilityReceiptProjection QualifyingProjection(int index)
     {
         var runId = $"scheduled-{index}";

@@ -234,8 +234,8 @@ function Test-ScheduledGovernanceAutomationSpec {
     }
 
     $contract = Get-ScheduledGovernanceProperty $spec "contract"
-    if ((Get-ScheduledGovernanceProperty $contract "toolContractVersion") -cne "1.5") {
-        Add-ScheduledGovernanceSpecError $errors "Scheduled tool contract version must be 1.5."
+    if ((Get-ScheduledGovernanceProperty $contract "toolContractVersion") -cne "1.6") {
+        Add-ScheduledGovernanceSpecError $errors "Scheduled tool contract version must be 1.6."
     }
     if ((Get-ScheduledGovernanceProperty $contract "schemaHash") -cne "de1a67e9a2d6f5160d975fc3f4414c220ebbd7f68c6b66bc86e4e506b6244ee8") {
         Add-ScheduledGovernanceSpecError $errors "Scheduled execute schema hash does not match the canonical contract."
@@ -271,8 +271,8 @@ function Test-ScheduledGovernanceAutomationSpec {
         }
         $fields = @(ConvertTo-ScheduledGovernanceArray (Get-ScheduledGovernanceProperty $tool "inputFields"))
         if ($name -ceq "scheduled_governance_run_get" -and
-            -not (Test-ScheduledGovernanceSetEqual $fields @("governanceRunId", "includeReliabilityHistory"))) {
-            Add-ScheduledGovernanceSpecError $errors "Receipt recovery must expose exactly governanceRunId and includeReliabilityHistory."
+            -not (Test-ScheduledGovernanceSetEqual $fields @("governanceRunId", "includeReliabilityHistory", "currentReceiptProofOnly"))) {
+            Add-ScheduledGovernanceSpecError $errors "Receipt recovery must expose exactly governanceRunId, includeReliabilityHistory and currentReceiptProofOnly."
         }
         foreach ($field in $fields) {
             if ([string]$field -in @("projectIds", "allowHardDelete", "allowMaturedDelete", "allowedActionTypes", "maxRiskLevel", "dryRun", "executionMode")) {
@@ -293,6 +293,10 @@ function Test-ScheduledGovernanceAutomationSpec {
     }
     if ($prompt.IndexOf("includeReliabilityHistory to false", [StringComparison]::Ordinal) -lt 0) {
         Add-ScheduledGovernanceSpecError $errors "The orchestration prompt must disable reliability history for intermediate receipt recovery."
+    }
+    if ($prompt.IndexOf("Leave currentReceiptProofOnly disabled for recovery and acceptance.", [StringComparison]::Ordinal) -lt 0 -or
+        $prompt.IndexOf("Request full history for final reliability qualification.", [StringComparison]::Ordinal) -lt 0) {
+        Add-ScheduledGovernanceSpecError $errors "Receipt evidence cannot replace full reliability acceptance."
     }
     if ((Get-ScheduledGovernanceProperty $orchestration "runIdPolicy") -cne "fresh-per-schedule" -or
         (Get-ScheduledGovernanceProperty $orchestration "scopePolicy") -cne "server-resolved-complete-authorized-scope" -or

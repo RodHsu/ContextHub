@@ -512,7 +512,7 @@ public sealed class ScheduledGovernanceReliabilityService(
         return results;
     }
 
-    private static ScheduledGovernanceReliabilitySummary ToSummary(
+    internal static ScheduledGovernanceReliabilitySummary ToSummary(
         ScheduledGovernanceReliabilityWindowResult result)
     {
         var schedule = new ScheduledGovernanceReliabilityScheduleResult(

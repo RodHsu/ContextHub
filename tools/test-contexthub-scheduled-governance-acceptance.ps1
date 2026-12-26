@@ -1518,6 +1518,13 @@ try {
                 })[0]
             $receiptInput = Get-ScheduledGovernancePropertyValue $receiptTool "inputSchema"
             $receiptProperties = Get-ScheduledGovernancePropertyValue $receiptInput "properties"
+            $proofSchema = Get-ScheduledGovernancePropertyValue $receiptProperties "currentReceiptProofOnly"
+            $proofDefault = Get-ScheduledGovernancePropertyValue $proofSchema "default"
+            if ((Get-ScheduledGovernancePropertyValue $proofSchema "type") -cne "boolean" -or
+                $proofDefault -isnot [bool] -or $proofDefault -or
+                (Get-ScheduledGovernanceArrayProperty $receiptInput "required") -ccontains "currentReceiptProofOnly") {
+                throw "Scheduled receipt discovery must publish currentReceiptProofOnly as an optional, disabled boolean."
+            }
             $historySchema = Get-ScheduledGovernancePropertyValue $receiptProperties "includeReliabilityHistory"
             if ((Get-ScheduledGovernancePropertyValue $historySchema "type") -cne "boolean" -or
                 (Get-ScheduledGovernanceArrayProperty $receiptInput "required") -ccontains "includeReliabilityHistory") {

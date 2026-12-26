@@ -174,6 +174,72 @@ public sealed record ScheduledGovernanceRunResult(
     public ScheduledGovernanceDecision? Decision { get; init; }
     public string Outcome { get; init; } = string.Empty;
     public ScheduledGovernanceReliabilitySummary? Reliability { get; init; }
+
+    // Keep a single observation separate from the complete window. Never manufacture
+    // a one-row Reliability summary or recalculate a streak from a filtered history.
+    private ScheduledGovernanceReliabilityRunResult? projectedEvidence;
+
+    [JsonPropertyOrder(1)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ScheduledGovernanceReliabilityRunResult? CurrentReceiptEvidence =>
+        Reliability is null && !IsReplay && HasReceiptDecision &&
+        projectedEvidence is { } entry && MatchesReceipt(entry) ? entry : null;
+
+    public ScheduledGovernanceRunResult ProjectCurrentReceiptProof()
+    {
+        ScheduledGovernanceReliabilityRunResult? match = null;
+        if (HasReceiptDecision && !IsReplay && Reliability is { } history)
+        {
+            foreach (var entry in history.Runs)
+            {
+                if (!MatchesReceipt(entry))
+                    continue;
+
+                if (match is not null || !HasCompleteProof(entry))
+                    return this with { Reliability = null, projectedEvidence = null };
+
+                match = entry;
+            }
+        }
+
+        return this with { Reliability = null, projectedEvidence = match };
+    }
+
+    private static readonly string[] ProofKeys =
+    [
+        "initialReviewReceived", "countInvariantSatisfied", "decisionObeyed",
+        "noGeneralConnectorFallback", "noUnauthorizedMutation", "noDuplicateMutation",
+        "displayNameUnchangedByRun", "businessWorkItemsUntouchedByRun", "hostDispatchCompleted",
+        "immutableSnapshotBound", "fixedReversibleExecutorUsed"
+    ];
+
+    private static bool HasCompleteProof(ScheduledGovernanceReliabilityRunResult entry)
+    {
+        if (entry.ObservedMode != "Scheduled" || entry.Reasons.Contains("duplicate-non-replay-governance-run-id") ||
+            entry.ServerInvariants.Count != ProofKeys.Length || entry.ServerInvariantProofs.Count != ProofKeys.Length)
+            return false;
+
+        foreach (var key in ProofKeys)
+        {
+            if (!entry.ServerInvariants.TryGetValue(key, out var value) ||
+                !entry.ServerInvariantProofs.TryGetValue(key, out var proof) ||
+                proof is null || !Enum.IsDefined(proof.Status) || string.IsNullOrWhiteSpace(proof.Reason) ||
+                string.IsNullOrWhiteSpace(proof.Scope))
+                return false;
+
+            bool? expected = proof.Status switch
+            {
+                ScheduledGovernanceInvariantProofStatus.ProvenTrue => true,
+                ScheduledGovernanceInvariantProofStatus.ProvenFalse => false,
+                _ => null
+            };
+            if (value != expected)
+                return false;
+        }
+
+        return true;
+    }
+
     /// <summary>Current receipt proof projection for hosts that collapse nested reliability schemas.</summary>
     [System.Text.Json.Serialization.JsonPropertyOrder(-2)]
     public IReadOnlyDictionary<string, bool?> ServerInvariants =>
@@ -273,12 +339,16 @@ public sealed record ScheduledGovernanceRunResult(
             key is "noGeneralConnectorFallback" or "hostDispatchCompleted" ? "Host" : "GovernanceRun");
 
     // Never borrow evidence from another run, a missing receipt, or rejected lineage.
-    private ScheduledGovernanceReliabilityRunResult? CurrentRunEvidence =>
+    private bool HasReceiptDecision =>
         RunExists && Received && Decision.HasValue && Enum.IsDefined(Decision.Value) &&
-        ReceiptId != Guid.Empty && !string.IsNullOrWhiteSpace(GovernanceRunId)
-            ? Reliability?.Runs.FirstOrDefault(run => run.ReceiptId == ReceiptId &&
-                string.Equals(run.GovernanceRunId, GovernanceRunId, StringComparison.Ordinal))
-            : null;
+        ReceiptId != Guid.Empty && !string.IsNullOrWhiteSpace(GovernanceRunId);
+
+    private bool MatchesReceipt(ScheduledGovernanceReliabilityRunResult entry)
+        => entry.ReceiptId == ReceiptId && string.Equals(entry.GovernanceRunId, GovernanceRunId, StringComparison.Ordinal);
+
+    private ScheduledGovernanceReliabilityRunResult? CurrentRunEvidence =>
+        HasReceiptDecision ? Reliability?.Runs.FirstOrDefault(MatchesReceipt) ?? CurrentReceiptEvidence : null;
+
     public GovernanceSurfaceCoverageResult SkillCoverage { get; init; } = new(0, 0, 0, 0, 0, 0, 0, false, true);
     public IReadOnlyDictionary<string, int> SkillSignalCounts { get; init; } = new Dictionary<string, int>();
 }

@@ -746,6 +746,24 @@ public sealed class ChatGptGatewayMcpTests(ChatGptGatewayTestEnvironment environ
             (await unauthorized.Content.ReadAsStringAsync()).Should().NotContain(governanceRunId);
         }
 
+        receipt.TryGetProperty("currentReceiptEvidence", out _).Should().BeFalse();
+        var proofPayload = await SendMcpAsync(client, null, 24, "tools/call", new
+        {
+            name = ScheduledGovernanceContract.ReceiptToolName,
+            arguments = new { governanceRunId, currentReceiptProofOnly = true }
+        });
+        var proofReceipt = ExtractSseJson(proofPayload).GetProperty("result").GetProperty("structuredContent");
+        var observation = proofReceipt.GetProperty("currentReceiptEvidence");
+        observation.GetProperty("receiptId").GetGuid().Should().Be(receipt.GetProperty("receiptId").GetGuid());
+        observation.GetProperty("governanceRunId").GetString().Should().Be(governanceRunId);
+        observation.GetProperty("provenanceTrusted").GetBoolean().Should().BeFalse();
+        if (proofReceipt.TryGetProperty("reliability", out var omitted))
+            omitted.ValueKind.Should().Be(JsonValueKind.Null);
+        foreach (var property in receipt.EnumerateObject().Where(p => p.Name != "reliability"))
+            JsonElement.DeepEquals(property.Value, proofReceipt.GetProperty(property.Name)).Should().BeTrue(property.Name);
+        foreach (var map in new[] { "serverInvariants", "serverInvariantProofs" })
+            JsonElement.DeepEquals(observation.GetProperty(map), proofReceipt.GetProperty(map)).Should().BeTrue(map);
+
         var compactPayload = await SendMcpAsync(client, null, 23, "tools/call", new
         {
             name = ScheduledGovernanceContract.ReceiptToolName,
