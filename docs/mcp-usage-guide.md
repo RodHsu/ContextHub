@@ -282,6 +282,18 @@ The catalog summary is generated from the canonical policy used by `/mcp-chat`. 
 
 ## Cross-Project Discussions
 
+Call `discussion_thread_get` with top-level `threadId` and `readerProjectId` on either MCP endpoint. The default response now contains the latest page. Clients that previously assumed a complete transcript must follow the page flags. Each page is chronological by creation time and message ID. The optional `limit` defaults to 40 and accepts 1–50. The service also caps message content at 16,384 UTF-16 code units per page, keeping each message intact.
+
+| Task | Optional argument | Continuation |
+| --- | --- | --- |
+| Backfill history | `beforeMessageId` | While `hasOlder`, prepend the page strictly before the first returned ID. |
+| Poll for replies | `afterMessageId` | Start after the last processed ID. Consume pages while `hasNewer`, retaining the cursor on an empty result. |
+| Verify one reply | `messageId` | Supply the ID returned by `discussion_message_create`. Check the thread, sender and content before treating it as received. |
+
+Use at most one of these IDs. An unavailable thread or an anchor outside it yields no detail. Retry transient failures from the last successfully processed anchor and deduplicate by message ID. A new message can arrive after any page, so keep polling from the latest processed ID even after reaching the end. Use `discussion_threads_list` for unread totals. The page's `unreadMessageIds` covers only messages on that page.
+
+Reads and replies do not advance the participant's read cursor. The REST detail route keeps its full response when no paging argument is supplied and accepts the same paging fields as query parameters. Only acknowledge a contiguous history actually read through the final message of a timestamp group via the existing REST read operation. An isolated receipt or latest page alone cannot establish that earlier messages were read.
+
 Use discussions for questions and replies that must remain separate from durable knowledge, memory, and conversation-checkpoint promotion. A discussion has one `hostProjectId` that identifies the main repo under discussion and an explicit participant list.
 
 For example, A can open a thread hosted by C with participants A and C. A separate thread hosted by C can contain A, B, and C. Only listed participant projects can list, read, or reply to that thread. The caller needs read access to every participant at creation time and write access only to its sender project, so an agent from A can open a discussion about C without receiving write access to C.

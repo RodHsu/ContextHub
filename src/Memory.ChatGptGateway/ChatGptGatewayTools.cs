@@ -229,9 +229,10 @@ public sealed class ChatGptGatewayTools(
     public Task<IReadOnlyList<DiscussionThreadResult>> discussion_threads_list(DiscussionThreadListRequest request, CancellationToken cancellationToken = default)
         => projectDiscussionService.ListThreadsAsync(request, cancellationToken);
 
-    [McpServerTool(UseStructuredContent = true), Description("Read one cross-project discussion thread and mark it read for the authorized participant ProjectId.")]
-    public Task<DiscussionThreadDetailResult?> discussion_thread_get(Guid threadId, string readerProjectId, CancellationToken cancellationToken = default)
-        => projectDiscussionService.GetThreadAsync(threadId, readerProjectId, cancellationToken);
+    [McpServerTool(UseStructuredContent = true), Description("Read the latest bounded discussion page without marking read. Use beforeMessageId with the first returned ID for older history, afterMessageId with the last ID for updates, or messageId alone for one receipt. Pages are chronological. Check hasOlder and hasNewer. Limit 1-50.")]
+    public Task<DiscussionThreadDetailResult?> discussion_thread_get(Guid threadId, string readerProjectId,
+        CancellationToken cancellationToken = default, int limit = 40, Guid? beforeMessageId = null, Guid? afterMessageId = null, Guid? messageId = null)
+        => projectDiscussionService.GetPageAsync(threadId, readerProjectId, new(limit, beforeMessageId, afterMessageId, messageId), cancellationToken);
 
     [McpServerTool(UseStructuredContent = true), Description("Close a cross-project discussion when the authorized actor has write access to its HostProjectId. Closed discussions retain their history and reject new replies.")]
     public Task<DiscussionThreadResult?> discussion_thread_close(Guid threadId, CancellationToken cancellationToken = default)

@@ -72,18 +72,22 @@ public sealed class ProjectDiscussionService(
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
         var project = string.IsNullOrWhiteSpace(request.ProjectId) ? null : ProjectContext.Normalize(request.ProjectId);
         if (project is not null) ActorAuthorization.EnsureProjectAllowed(actor, project, write: false);
-        IQueryable<DiscussionThread> query = dbContext.DiscussionThreads.AsNoTracking()
-            .Include(x => x.Participants)
-            .Include(x => x.Messages)
-            ;
+        IQueryable<DiscussionThread> query = dbContext.DiscussionThreads.AsNoTracking();
         query = ApplyActorScope(query, actor);
         if (!request.IncludeArchived) query = query.Where(x => x.ArchivedAt == null);
         if (project is not null) query = query.Where(x => x.Participants.Any(p => Memory.Application.ProjectContext.Matches(p.ProjectId, project)));
         else if (actor.AllowedProjectIds.Count > 0) query = query.Where(x => x.Participants.Any(p => Memory.Application.ProjectContext.IdentityKeys(actor.AllowedProjectIds).Contains(Memory.Application.ProjectContext.IdentityKey(p.ProjectId))));
         if (!string.IsNullOrWhiteSpace(request.HostProjectId)) { var host = ProjectContext.Normalize(request.HostProjectId); ActorAuthorization.EnsureProjectAllowed(actor, host, false); query = query.Where(x => Memory.Application.ProjectContext.Matches(x.HostProjectId, host)); }
         if (!string.IsNullOrWhiteSpace(request.Status)) query = query.Where(x => x.Status == request.Status.Trim());
-        var threads = await query.OrderByDescending(x => x.UpdatedAt).Skip(Math.Max(0, request.Offset)).Take(Math.Clamp(request.Limit, 1, 100)).ToListAsync(cancellationToken);
-        return threads.Select(x => MapSummary(x, project)).ToArray();
+        // Notification polling needs participant IDs and a count, never message bodies.
+        return await query.OrderByDescending(x => x.UpdatedAt).ThenBy(x => x.Id)
+            .Skip(Math.Max(0, request.Offset)).Take(Math.Clamp(request.Limit, 1, 100))
+            .Select(t => new DiscussionThreadResult(t.Id, t.HostProjectId, t.Title, t.Status,
+                t.Participants.OrderBy(p => p.ProjectId).Select(p => p.ProjectId).ToArray(),
+                project == null ? 0 : t.Messages.Count(m => !ProjectContext.Matches(m.SenderProjectId, project)
+                    && t.Participants.Any(p => ProjectContext.Matches(p.ProjectId, project) && p.LastReadAt < m.CreatedAt)),
+                t.CreatedAt, t.UpdatedAt, t.ArchivedAt))
+            .ToArrayAsync(cancellationToken);
     }
 
     public async Task<DiscussionThreadDetailResult?> GetThreadAsync(Guid threadId, string? readerProjectId, CancellationToken cancellationToken)
@@ -100,6 +104,58 @@ public sealed class ProjectDiscussionService(
         try { reader = ResolveReaderProjectId(thread, readerProjectId); }
         catch (UnauthorizedAccessException) { return null; }
         return MapDetail(thread, reader);
+    }
+
+    public async Task<DiscussionThreadDetailResult?> GetPageAsync(Guid threadId, string? readerProjectId, DiscussionPageRequest page, CancellationToken cancellationToken)
+    {
+        var actor = actorAccessor.Current;
+        ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
+        if (!string.IsNullOrWhiteSpace(readerProjectId))
+            ActorAuthorization.EnsureProjectAllowed(actor, ProjectContext.Normalize(readerProjectId), write: false);
+
+        if (page.Limit is < 1 or > 50 || new[] { page.BeforeMessageId, page.AfterMessageId, page.MessageId }.Count(id => id.HasValue) > 1)
+            throw new ArgumentException("Use a limit of 1–50 and at most one beforeMessageId, afterMessageId or messageId.");
+
+        var thread = await ApplyActorScope(dbContext.DiscussionThreads.AsNoTracking(), actor)
+            .Include(t => t.Participants).SingleOrDefaultAsync(t => t.Id == threadId, cancellationToken);
+        if (thread is null) return null;
+        string reader;
+        try { reader = ResolveReaderProjectId(thread, readerProjectId); }
+        catch (UnauthorizedAccessException) { return null; }
+
+        var all = dbContext.DiscussionMessages.AsNoTracking().Where(m => m.ThreadId == threadId);
+        var query = all;
+        var forward = page.AfterMessageId.HasValue;
+        if ((page.BeforeMessageId ?? page.AfterMessageId ?? page.MessageId) is Guid id)
+        {
+            var anchor = await all.Where(m => m.Id == id).Select(m => new { m.CreatedAt }).SingleOrDefaultAsync(cancellationToken);
+            if (anchor is null) return null;
+            query = page.MessageId.HasValue ? all.Where(m => m.Id == id)
+                : forward ? all.Where(m => m.CreatedAt > anchor.CreatedAt || (m.CreatedAt == anchor.CreatedAt && m.Id.CompareTo(id) > 0))
+                : all.Where(m => m.CreatedAt < anchor.CreatedAt || (m.CreatedAt == anchor.CreatedAt && m.Id.CompareTo(id) < 0));
+        }
+
+        var ordered = forward ? query.OrderBy(m => m.CreatedAt).ThenBy(m => m.Id)
+            : query.OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id);
+        // Always return one whole message, even if escaping it exceeds the normal page budget.
+        var remaining = 16384;
+        await foreach (var message in ordered.Take(page.Limit).AsAsyncEnumerable().WithCancellation(cancellationToken))
+        {
+            remaining -= message.Content.Length;
+            if (remaining < 0 && thread.Messages.Count > 0) break;
+            thread.Messages.Add(message);
+        }
+
+        var result = MapDetail(thread, reader);
+        if (result.Messages.Count == 0)
+            return result with { HasOlder = forward, HasNewer = page.BeforeMessageId.HasValue };
+        var first = result.Messages[0];
+        var last = result.Messages[^1];
+        return result with
+        {
+            HasOlder = await all.AnyAsync(m => m.CreatedAt < first.CreatedAt || (m.CreatedAt == first.CreatedAt && m.Id.CompareTo(first.Id) < 0), cancellationToken),
+            HasNewer = await all.AnyAsync(m => m.CreatedAt > last.CreatedAt || (m.CreatedAt == last.CreatedAt && m.Id.CompareTo(last.Id) > 0), cancellationToken)
+        };
     }
 
     public async Task<DiscussionThreadResult?> CloseThreadAsync(Guid threadId, CancellationToken cancellationToken)
@@ -145,41 +201,60 @@ public sealed class ProjectDiscussionService(
 
     public async Task<DiscussionThreadResult?> AdvanceThreadReadCursorAsync(Guid threadId, string? readerProjectId, Guid lastReadMessageId, CancellationToken cancellationToken)
     {
-        var thread = await LoadThreadAsync(threadId, cancellationToken);
+        var thread = await ApplyActorScope(dbContext.DiscussionThreads.AsNoTracking(), actorAccessor.Current)
+            .Include(t => t.Participants).SingleOrDefaultAsync(t => t.Id == threadId, cancellationToken);
         if (thread is null) return null;
         EnsureNotArchived(thread);
         var reader = ResolveReaderProjectId(thread, readerProjectId);
-        var lastReadMessage = thread.Messages.SingleOrDefault(message => message.Id == lastReadMessageId)
+        var participant = thread.Participants.Single(p => ProjectContext.Matches(p.ProjectId, reader));
+        var messages = dbContext.DiscussionMessages.Where(m => m.ThreadId == threadId);
+        var timestamp = await messages.Where(m => m.Id == lastReadMessageId).Select(m => (DateTimeOffset?)m.CreatedAt)
+            .SingleOrDefaultAsync(cancellationToken)
             ?? throw new ArgumentException("The read cursor message does not belong to this discussion thread.", nameof(lastReadMessageId));
-        var participant = thread.Participants.Single(x => Memory.Application.ProjectContext.Matches(x.ProjectId, reader));
-        if (lastReadMessage.CreatedAt > participant.LastReadAt)
-        {
-            participant.LastReadAt = lastReadMessage.CreatedAt;
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
+        // A legacy timestamp cursor cannot acknowledge part of a tied group.
+        if (timestamp > participant.LastReadAt && await messages.AnyAsync(m =>
+            m.CreatedAt == timestamp && m.Id.CompareTo(lastReadMessageId) > 0, cancellationToken))
+            throw new ArgumentException("Acknowledge only the last message at this timestamp.", nameof(lastReadMessageId));
 
-        return MapSummary(thread, reader);
+        var target = dbContext.DiscussionParticipants.Where(p => p.ThreadId == threadId && p.ProjectId == participant.ProjectId);
+        await target.Where(p => p.LastReadAt < timestamp && p.Thread!.ArchivedAt == null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.LastReadAt, timestamp), cancellationToken);
+        var cursor = await target.Select(p => p.LastReadAt).SingleAsync(cancellationToken);
+        var unread = await messages.CountAsync(m => m.CreatedAt > cursor && !ProjectContext.Matches(m.SenderProjectId, reader), cancellationToken);
+        return MapSummary(thread, reader) with { UnreadCount = unread };
     }
 
     public async Task<DiscussionMessageResult> AddMessageAsync(DiscussionMessageCreateRequest request, CancellationToken cancellationToken)
     {
         ValidateText(request.Content, 12000, "Discussion message");
-        var thread = await LoadThreadAsync(request.ThreadId, cancellationToken) ?? throw new InvalidOperationException("Discussion thread was not found.");
+        ActorAuthorization.EnsureScopeAllowed(actorAccessor.Current, SecurityScopes.MemoryWrite);
+        await using var transaction = await dbContext.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        // Serialize appends until commit so a later insert cannot land behind an issued cursor.
+        await dbContext.AcquireTransactionLockAsync($"discussion-append:{request.ThreadId:D}", cancellationToken);
+        var thread = await ApplyActorScope(dbContext.DiscussionThreads.AsNoTracking(), actorAccessor.Current)
+            .Include(t => t.Participants).SingleOrDefaultAsync(t => t.Id == request.ThreadId, cancellationToken)
+            ?? throw new InvalidOperationException("Discussion thread was not found.");
         EnsureNotArchived(thread);
         if (!string.Equals(thread.Status, "Open", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Discussion thread is closed.");
         var sender = ProjectContext.Normalize(request.SenderProjectId);
         _ = ResolveReaderProjectId(thread, sender);
-        ActorAuthorization.EnsureScopeAllowed(actorAccessor.Current, SecurityScopes.MemoryWrite);
         ActorAuthorization.EnsureProjectAllowed(actorAccessor.Current, sender, write: true);
+        var previous = await dbContext.DiscussionMessages.Where(m => m.ThreadId == thread.Id)
+            .MaxAsync(m => (DateTimeOffset?)m.CreatedAt, cancellationToken);
+        // PostgreSQL persists microseconds, including when two writers observe the same clock tick.
         var now = clock.UtcNow;
+        now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
+        if (previous.HasValue && now <= previous.Value)
+            now = previous.Value.AddMicroseconds(1);
         var message = new DiscussionMessage { ThreadId = thread.Id, SenderProjectId = sender, Content = request.Content.Trim(), CreatedAt = now };
         await dbContext.DiscussionMessages.AddAsync(message, cancellationToken);
-        thread.Participants.Single(x => Memory.Application.ProjectContext.Matches(x.ProjectId, sender)).LastReadAt = now;
+        // Sending does not acknowledge skipped replies. Own messages are already excluded from unread counts.
         await dbContext.SaveChangesAsync(cancellationToken);
         var updated = await dbContext.DiscussionThreads
-            .Where(x => x.Id == thread.Id)
+            .Where(x => x.Id == thread.Id && x.Status == "Open" && x.ArchivedAt == null)
             .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UpdatedAt, now), cancellationToken);
-        if (updated != 1) throw new InvalidOperationException("Discussion thread was not found.");
+        if (updated != 1) throw new InvalidOperationException("Discussion thread is no longer open.");
+        await transaction.CommitAsync(cancellationToken);
         return new DiscussionMessageResult(message.Id, sender, message.Content, now);
     }
 
@@ -239,7 +314,7 @@ public sealed class ProjectDiscussionService(
     private static DiscussionThreadDetailResult MapDetail(DiscussionThread thread, string reader)
     {
         var participant = thread.Participants.Single(x => Memory.Application.ProjectContext.Matches(x.ProjectId, reader));
-        var messages = thread.Messages.OrderBy(x => x.CreatedAt).ToArray();
+        var messages = thread.Messages.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).ToArray();
         var unreadMessageIds = messages
             .Where(x => x.CreatedAt > participant.LastReadAt && !Memory.Application.ProjectContext.Matches(x.SenderProjectId, reader))
             .Select(x => x.Id)

@@ -2487,8 +2487,12 @@ public sealed record DiscussionThreadResult(Guid Id, string HostProjectId, strin
 {
     public bool IsArchived => ArchivedAt.HasValue;
 }
+public sealed record DiscussionPageRequest(int Limit = 40, Guid? BeforeMessageId = null, Guid? AfterMessageId = null, Guid? MessageId = null);
+
 public sealed record DiscussionThreadDetailResult(Guid Id, string HostProjectId, string Title, string Status, IReadOnlyList<string> ParticipantProjectIds, IReadOnlyList<DiscussionMessageResult> Messages, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string ReaderProjectId = "", IReadOnlyList<Guid>? UnreadMessageIds = null, DateTimeOffset? ArchivedAt = null)
 {
+    public bool HasOlder { get; init; }
+    public bool HasNewer { get; init; }
     public bool IsArchived => ArchivedAt.HasValue;
 }
 
@@ -2526,6 +2530,7 @@ public interface IProjectDiscussionService
     Task<DiscussionThreadDetailResult> CreateThreadAsync(DiscussionThreadCreateRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<DiscussionThreadResult>> ListThreadsAsync(DiscussionThreadListRequest request, CancellationToken cancellationToken);
     Task<DiscussionThreadDetailResult?> GetThreadAsync(Guid threadId, string? readerProjectId, CancellationToken cancellationToken);
+    Task<DiscussionThreadDetailResult?> GetPageAsync(Guid threadId, string? readerProjectId, DiscussionPageRequest page, CancellationToken cancellationToken);
     Task<DiscussionThreadResult?> CloseThreadAsync(Guid threadId, CancellationToken cancellationToken);
     Task<DiscussionThreadResult?> SetThreadArchivedAsync(Guid threadId, bool archived, CancellationToken cancellationToken);
     Task<DiscussionThreadResult?> AdvanceThreadReadCursorAsync(Guid threadId, string? readerProjectId, Guid lastReadMessageId, CancellationToken cancellationToken);

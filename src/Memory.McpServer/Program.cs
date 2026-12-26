@@ -1495,10 +1495,20 @@ discussions.MapPost("/threads", async (DiscussionThreadCreateRequest request, IP
 });
 discussions.MapGet("/threads", async (string? projectId, string? hostProjectId, string? status, int? limit, bool? includeArchived, IProjectDiscussionService service, CancellationToken cancellationToken)
     => Results.Ok(await service.ListThreadsAsync(new DiscussionThreadListRequest(projectId, hostProjectId, status, limit ?? 50, includeArchived ?? false), cancellationToken)));
-discussions.MapGet("/threads/{threadId:guid}", async (Guid threadId, string? readerProjectId, IProjectDiscussionService service, CancellationToken cancellationToken) =>
+discussions.MapGet("/threads/{threadId:guid}", async (Guid threadId, string? readerProjectId, IProjectDiscussionService service,
+    CancellationToken cancellationToken, int? limit, Guid? beforeMessageId, Guid? afterMessageId, Guid? messageId) =>
 {
-    var result = await service.GetThreadAsync(threadId, readerProjectId, cancellationToken);
-    return result is null ? Results.NotFound() : Results.Ok(result);
+    try
+    {
+        var result = limit is null && beforeMessageId is null && afterMessageId is null && messageId is null
+            ? await service.GetThreadAsync(threadId, readerProjectId, cancellationToken)
+            : await service.GetPageAsync(threadId, readerProjectId, new(limit ?? 40, beforeMessageId, afterMessageId, messageId), cancellationToken);
+        return result is null ? Results.NotFound() : Results.Ok(result);
+    }
+    catch (ArgumentException ex)
+    {
+        return Results.ValidationProblem(new Dictionary<string, string[]> { ["discussion"] = [ex.Message] });
+    }
 });
 discussions.MapPost("/threads/{threadId:guid}/close", async (Guid threadId, IProjectDiscussionService service, CancellationToken cancellationToken) =>
 {
