@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
@@ -98,7 +99,6 @@ public static class Win32ProcessTestHost
     [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", SetLastError = true)] static extern IntPtr GetThreadDesktop(uint threadId);
-    [DllImport("user32.dll", SetLastError = true)] static extern bool SetThreadDesktop(IntPtr desktop);
     [DllImport("user32.dll", SetLastError = true)] static extern bool SetProcessWindowStation(IntPtr station);
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern IntPtr CreateDesktopW(string name, IntPtr device, IntPtr mode, uint flags, uint access, ref SecurityAttributes security);
@@ -120,7 +120,6 @@ public static class Win32ProcessTestHost
             {
                 string sid = identity.User.Value;
                 string name = "ContextHubFixture_" + Guid.NewGuid().ToString("N");
-                IntPtr descriptor = IntPtr.Zero;
                 IntPtr previous = GetProcessWindowStation();
                 Check(previous != IntPtr.Zero, "GetProcessWindowStation");
                 uint threadId = GetCurrentThreadId();
@@ -128,28 +127,45 @@ public static class Win32ProcessTestHost
                 Check(previousDesktop != IntPtr.Zero, "GetThreadDesktop");
                 try
                 {
-                    Check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                        "O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + sid + ")", 1, out descriptor, IntPtr.Zero), "Fixture desktop security");
-                    var security = new SecurityAttributes { Size = Marshal.SizeOf<SecurityAttributes>(), Descriptor = descriptor };
-                    station = CreateWindowStationW(name, 1, 0x000F037F, ref security);
-                    Check(station != IntPtr.Zero, "CreateWindowStationW unique fixture");
-                    Check(SetProcessWindowStation(station), "SetProcessWindowStation fixture creation");
-                    try
+                    var failures = new List<Exception>();
+                    // A fresh thread has no PowerShell windows or hooks. Its desktop association
+                    // ends on thread exit, so the caller's existing desktop is never switched.
+                    var creator = new Thread(() =>
                     {
-                        desktop = CreateDesktopW("Fixture", IntPtr.Zero, IntPtr.Zero, 0, 0x000F01FF, ref security);
-                        Check(desktop != IntPtr.Zero, "CreateDesktopW fixture");
-                    }
-                    finally
-                    {
-                        try { Check(SetProcessWindowStation(previous), "Restore parent window station"); }
-                        finally { Check(SetThreadDesktop(previousDesktop), "Restore parent thread desktop"); }
-                    }
+                        IntPtr descriptor = IntPtr.Zero;
+                        try
+                        {
+                            Check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                                "O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + sid + ")", 1, out descriptor, IntPtr.Zero), "Fixture desktop security");
+                            var security = new SecurityAttributes { Size = Marshal.SizeOf<SecurityAttributes>(), Descriptor = descriptor };
+                            station = CreateWindowStationW(name, 1, 0x000F037F, ref security);
+                            Check(station != IntPtr.Zero, "CreateWindowStationW unique fixture");
+                            Check(SetProcessWindowStation(station), "SetProcessWindowStation fixture creation");
+                            desktop = CreateDesktopW("Fixture", IntPtr.Zero, IntPtr.Zero, 0, 0x000F01FF, ref security);
+                            Check(desktop != IntPtr.Zero, "CreateDesktopW fixture");
+                        }
+                        catch (Exception error) { failures.Add(error); }
+                        finally
+                        {
+                            try { Check(SetProcessWindowStation(previous), "Restore parent window station"); }
+                            catch (Exception error) { failures.Add(error); }
+                            if (descriptor != IntPtr.Zero) LocalFree(descriptor);
+                        }
+                    });
+                    creator.IsBackground = true;
+                    creator.Start();
+                    creator.Join(); // Test-only process is bounded by the CI job timeout.
+                    if (failures.Count != 0) throw new AggregateException("Fixture desktop operations failed", failures);
                     Check(GetProcessWindowStation() == previous && GetThreadDesktop(threadId) == previousDesktop,
                         "Parent station and thread desktop restored");
                     Path = name + "\\Fixture";
                 }
-                catch { Dispose(); throw; }
-                finally { if (descriptor != IntPtr.Zero) LocalFree(descriptor); }
+                catch (Exception error)
+                {
+                    try { Dispose(); }
+                    catch (Exception cleanup) { throw new AggregateException("Fixture desktop creation and cleanup failed", error, cleanup); }
+                    throw;
+                }
             }
         }
 
