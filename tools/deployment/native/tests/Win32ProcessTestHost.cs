@@ -109,7 +109,8 @@ public static class Win32ProcessTestHost
             string key = (string)item.Key;
             var allowed = new[] { "PGOPTIONS", "DOTNET_STARTUP_HOOKS", "PSModulePath", "SSH_ORIGINAL_COMMAND" };
             if (Array.IndexOf(allowed, key) < 0) throw new ArgumentException("Unexpected fixture environment name");
-            string value = (string)item.Value;
+            // PowerShell IDictionary values can be wrapped PSObjects even for string paths.
+            string value = Convert.ToString(item.Value, System.Globalization.CultureInfo.InvariantCulture);
             if (value.IndexOf('\0') >= 0) throw new ArgumentException("Invalid fixture environment value");
             clean[key] = value;
         }
