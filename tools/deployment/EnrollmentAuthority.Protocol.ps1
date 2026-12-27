@@ -40,7 +40,7 @@ function ConvertFrom-EnrollmentBrokerRequest {
         $action=$properties['action'].GetString()
         $allowed=@('version','requestId','ticket','action','prefix')
         $operation=$null
-        if ($action -ceq 'Consume') {
+        if (@('Consume','Receipt') -ccontains $action) {
             $allowed+= 'operation'
             if (!$properties.ContainsKey('operation') -or
                 $properties['operation'].ValueKind -ne [Text.Json.JsonValueKind]::String) { throw 'Missing broker operation' }
@@ -67,7 +67,7 @@ function Read-EnrollmentBrokerRequest {
     try {
         while ($length -lt $buffer.Length) {
             $memory=[Memory[byte]]::new($buffer,$length,$buffer.Length-$length)
-            $count=$Stream.ReadAsync($memory,$deadline.Token).AsTask().GetAwaiter().GetResult()
+            $count=$Stream.ReadAsync($memory,$deadline.Token).AsTask().WaitAsync($deadline.Token).GetAwaiter().GetResult()
             if ($count -eq 0) { break }
             $length+=$count
         }

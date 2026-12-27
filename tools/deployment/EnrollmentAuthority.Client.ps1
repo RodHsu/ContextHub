@@ -68,6 +68,43 @@ function Test-EnrollmentAuthorityAdmission {
     } finally { if ($command) { $command.Dispose() };$transaction.Dispose() }
 }
 
+function Test-EnrollmentAuthorityReceipt {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory)][System.Data.Common.DbConnection]$Connection,
+        [Parameter(Mandatory)][guid]$Ticket,
+        [Parameter(Mandatory)][guid]$Window,
+        [Parameter(Mandatory)][guid]$ProviderId,
+        [Parameter(Mandatory)][long]$Epoch,
+        [Parameter(Mandatory)][ValidatePattern('^[A-F0-9]{64}$')][string]$Binding,
+        [Parameter(Mandatory)][ValidateSet('Install','Recover','Complete','Reopen')][string]$Operation,
+        [Parameter(Mandatory)][ValidateRange(0,4)][int]$Prefix
+    )
+    if ([Transactions.Transaction]::Current -or $Ticket -eq [guid]::Empty -or $Window -eq [guid]::Empty -or
+        $ProviderId -eq [guid]::Empty -or $Epoch -lt 1 -or $Connection.State -ne [Data.ConnectionState]::Open -or
+        $Connection.Database -cne 'ctx_release_approval') { throw 'Invalid receipt session' }
+    $transaction=$Connection.BeginTransaction([Data.IsolationLevel]::ReadCommitted);$command=$null
+    try {
+        $command=$Connection.CreateCommand();$command.Transaction=$transaction;$command.CommandTimeout=5
+        $command.CommandText='set transaction read only';[void]$command.ExecuteNonQuery()
+        $command.CommandText='select release_authority.provider_identity()'
+        if ($command.ExecuteScalar() -ne $ProviderId) { throw 'Authority provider mismatch' }
+        foreach ($entry in @(
+            @('ticket',[Data.DbType]::Guid,$Ticket),@('window',[Data.DbType]::Guid,$Window),
+            @('epoch',[Data.DbType]::Int64,$Epoch),@('binding',[Data.DbType]::String,$Binding),
+            @('operation',[Data.DbType]::String,$Operation),@('prefix',[Data.DbType]::Int32,$Prefix)
+        )) {
+            $parameter=$command.CreateParameter();$parameter.ParameterName=$entry[0]
+            $parameter.DbType=$entry[1];$parameter.Value=$entry[2];[void]$command.Parameters.Add($parameter)
+        }
+        $command.CommandText='select release_authority.confirmed(@ticket,@window,@epoch,@binding,@operation,@prefix)'
+        $confirmed=$command.ExecuteScalar() -eq $true
+        $transaction.Commit()
+        return $confirmed
+    } finally { if ($command) { $command.Dispose() };$transaction.Dispose() }
+}
+
 function Invoke-EnrollmentAuthorityGrant {
     [CmdletBinding()]
     [OutputType([bool])]
