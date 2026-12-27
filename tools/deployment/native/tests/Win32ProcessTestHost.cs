@@ -70,25 +70,89 @@ public static class Win32ProcessTestHost
     }
 
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
-    [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr process, uint access, out SafeFileHandle token);
-    [DllImport("advapi32.dll", SetLastError=true)] static extern bool CreateRestrictedToken(SafeFileHandle token, uint flags,
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out SafeFileHandle token);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool CreateRestrictedToken(SafeFileHandle token, uint flags,
         uint disableCount, IntPtr disable, uint deleteCount, IntPtr delete, uint restrictCount, IntPtr restrict, out SafeFileHandle restricted);
-    [DllImport("kernel32.dll", SetLastError=true)] static extern bool CreatePipe(out SafeFileHandle read, out SafeFileHandle write, ref SecurityAttributes sa, uint size);
-    [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetHandleInformation(SafeFileHandle handle, uint mask, uint flags);
-    [DllImport("kernel32.dll", SetLastError=true)] static extern SafeFileHandle CreateJobObjectW(IntPtr attributes, IntPtr name);
-    [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetInformationJobObject(SafeFileHandle job, int infoClass, ref ExtendedLimits info, int size);
-    [DllImport("kernel32.dll", SetLastError=true)] static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref UIntPtr bytes);
-    [DllImport("kernel32.dll", SetLastError=true)] static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags,
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool CreatePipe(out SafeFileHandle read, out SafeFileHandle write, ref SecurityAttributes sa, uint size);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetHandleInformation(SafeFileHandle handle, uint mask, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern SafeFileHandle CreateJobObjectW(IntPtr attributes, IntPtr name);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(SafeFileHandle job, int infoClass, ref ExtendedLimits info, int size);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref UIntPtr bytes);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags,
         UIntPtr attribute, IntPtr value, UIntPtr size, IntPtr previous, IntPtr returned);
     [DllImport("kernel32.dll")] static extern void DeleteProcThreadAttributeList(IntPtr list);
-    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode, ExactSpelling=true)] static extern bool CreateProcessW(
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern bool CreateProcessW(
         string app, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint flags,
         IntPtr environment, string directory, ref StartupInfoEx startup, out ProcessInfo process);
-    [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode, ExactSpelling=true)] static extern bool CreateProcessAsUserW(SafeFileHandle token,
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern bool CreateProcessAsUserW(SafeFileHandle token,
         string app, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint flags,
         IntPtr environment, string directory, ref StartupInfoEx startup, out ProcessInfo process);
-    [DllImport("kernel32.dll", SetLastError=true)] static extern uint WaitForSingleObject(SafeFileHandle process, uint timeout);
-    [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetExitCodeProcess(SafeFileHandle process, out int code);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(SafeFileHandle process, uint timeout);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetExitCodeProcess(SafeFileHandle process, out int code);
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern IntPtr CreateWindowStationW(string name, uint flags, uint access, ref SecurityAttributes security);
+    [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SetProcessWindowStation(IntPtr station);
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern IntPtr CreateDesktopW(string name, IntPtr device, IntPtr mode, uint flags, uint access, ref SecurityAttributes security);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool CloseWindowStation(IntPtr station);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string text, uint revision, out IntPtr descriptor, IntPtr size);
+    [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
+
+    // CI-only, noninteractive objects; never changes an existing desktop or its ACL.
+    sealed class FixtureDesktop : IDisposable
+    {
+        IntPtr station, desktop;
+        public string Path { get; private set; }
+
+        public FixtureDesktop()
+        {
+            using (var identity = WindowsIdentity.GetCurrent())
+            {
+                string sid = identity.User.Value;
+                string name = "ContextHubFixture_" + Guid.NewGuid().ToString("N");
+                IntPtr descriptor = IntPtr.Zero;
+                IntPtr previous = GetProcessWindowStation();
+                Check(previous != IntPtr.Zero, "GetProcessWindowStation");
+                try
+                {
+                    Check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                        "O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + sid + ")", 1, out descriptor, IntPtr.Zero), "Fixture desktop security");
+                    var security = new SecurityAttributes { Size = Marshal.SizeOf<SecurityAttributes>(), Descriptor = descriptor };
+                    station = CreateWindowStationW(name, 1, 0x000F037F, ref security);
+                    Check(station != IntPtr.Zero, "CreateWindowStationW unique fixture");
+                    Check(SetProcessWindowStation(station), "SetProcessWindowStation fixture creation");
+                    try
+                    {
+                        desktop = CreateDesktopW("Fixture", IntPtr.Zero, IntPtr.Zero, 0, 0x000F01FF, ref security);
+                        Check(desktop != IntPtr.Zero, "CreateDesktopW fixture");
+                    }
+                    finally { Check(SetProcessWindowStation(previous), "Restore parent window station"); }
+                    Path = name + "\\Fixture";
+                }
+                catch { Dispose(); throw; }
+                finally { if (descriptor != IntPtr.Zero) LocalFree(descriptor); }
+            }
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (desktop != IntPtr.Zero) { IntPtr owned = desktop; desktop = IntPtr.Zero; Check(CloseDesktop(owned), "Close fixture desktop"); }
+            }
+            finally
+            {
+                if (station != IntPtr.Zero) { IntPtr owned = station; station = IntPtr.Zero; Check(CloseWindowStation(owned), "Close fixture window station"); }
+            }
+        }
+    }
 
     static void Check(bool success, string api)
     {
@@ -197,7 +261,8 @@ public static class Win32ProcessTestHost
     {
         SafeFileHandle stdinChild = null, stdinParent = null, stdoutParent = null, stdoutChild = null,
             stderrParent = null, stderrChild = null, job = null;
-        IntPtr list = IntPtr.Zero, handles = IntPtr.Zero, jobValue = IntPtr.Zero, environment = IntPtr.Zero;
+        IntPtr list = IntPtr.Zero, handles = IntPtr.Zero, jobValue = IntPtr.Zero, environment = IntPtr.Zero, desktopName = IntPtr.Zero;
+        FixtureDesktop fixtureDesktop = null;
         bool listInitialized = false;
         try
         {
@@ -228,11 +293,20 @@ public static class Win32ProcessTestHost
             Check(UpdateProcThreadAttribute(list, 0, (UIntPtr)HandleList, handles, (UIntPtr)(IntPtr.Size * 3), IntPtr.Zero, IntPtr.Zero), "Handle allowlist");
             Check(UpdateProcThreadAttribute(list, 0, (UIntPtr)JobList, jobValue, (UIntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero), "Outer fixture job");
 
+            fixtureDesktop = new FixtureDesktop();
+            desktopName = Marshal.StringToHGlobalUni(fixtureDesktop.Path);
             var startup = new StartupInfoEx
             {
                 Attributes = list,
-                Startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfoEx>(), Flags = (int)StartUseStdHandles,
-                    Input = stdinChild.DangerousGetHandle(), Output = stdoutChild.DangerousGetHandle(), Error = stderrChild.DangerousGetHandle() }
+                Startup = new StartupInfo
+                {
+                    Size = Marshal.SizeOf<StartupInfoEx>(),
+                    Desktop = desktopName,
+                    Flags = (int)StartUseStdHandles,
+                    Input = stdinChild.DangerousGetHandle(),
+                    Output = stdoutChild.DangerousGetHandle(),
+                    Error = stderrChild.DangerousGetHandle()
+                }
             };
             var command = new StringBuilder("\"" + executable + "\"" + (String.IsNullOrEmpty(arguments) ? "" : " " + arguments));
             environment = Marshal.StringToHGlobalUni(MakeEnvironment(extras));
@@ -278,8 +352,13 @@ public static class Win32ProcessTestHost
                         throw new TimeoutException("Fixture pipe drain exceeded deadline or descendants retained handles");
                     string captured = Encoding.UTF8.GetString(stdout.Result);
                     if (verifyGrandchildExit && exit == 0) RequireNativeGrandchildExit(captured);
-                    return new Result { ExitCode = exit, Stdout = captured,
-                        Stderr = Encoding.UTF8.GetString(stderr.Result), ElapsedMilliseconds = clock.ElapsedMilliseconds };
+                    return new Result
+                    {
+                        ExitCode = exit,
+                        Stdout = captured,
+                        Stderr = Encoding.UTF8.GetString(stderr.Result),
+                        ElapsedMilliseconds = clock.ElapsedMilliseconds
+                    };
                 }
                 finally
                 {
@@ -295,7 +374,8 @@ public static class Win32ProcessTestHost
             foreach (var pipe in new[] { stdinChild, stdinParent, stdoutParent, stdoutChild, stderrParent, stderrChild })
                 if (pipe != null) pipe.Dispose();
             if (listInitialized) DeleteProcThreadAttributeList(list);
-            foreach (IntPtr pointer in new[] { list, handles, jobValue, environment })
+            if (fixtureDesktop != null) fixtureDesktop.Dispose();
+            foreach (IntPtr pointer in new[] { list, handles, jobValue, environment, desktopName })
                 if (pointer != IntPtr.Zero) Marshal.FreeHGlobal(pointer);
         }
     }
