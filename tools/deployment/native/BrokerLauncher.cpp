@@ -414,7 +414,7 @@ int Run() {
     Reader input;
     input.pipe = GetStdHandle(STD_INPUT_HANDLE);
     Handle inputThread(CreateThread(nullptr, 0, ReadBounded, &input, 0, nullptr));
-    Require(inputThread.value != nullptr);
+    if (!inputThread.value) ExitUnknown();
     if (WaitForSingleObject(inputThread.value, InputWait) != WAIT_OBJECT_0) {
         CancelSynchronousIo(inputThread.value);
         ExitUnknown();
@@ -444,7 +444,7 @@ int Run() {
     Require(SetHandleInformation(outRead.value, HANDLE_FLAG_INHERIT, 0) != FALSE);
     Require(SetHandleInformation(errorRead.value, HANDLE_FLAG_INHERIT, 0) != FALSE);
     Handle job(CreateJobObjectW(nullptr, nullptr));
-    Require(job.value != nullptr);
+    if (!job.value) ExitUnknown();
     ActiveJob = job.value;
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
