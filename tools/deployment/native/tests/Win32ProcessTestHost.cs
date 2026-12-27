@@ -22,7 +22,7 @@ public static class Win32ProcessTestHost
         public long ElapsedMilliseconds { get; set; }
     }
 
-    const uint ExtendedStartup = 0x00080000, UnicodeEnvironment = 0x400, NoWindow = 0x08000000;
+    const uint ExtendedStartup = 0x00080000, UnicodeEnvironment = 0x400, NoWindow = 0x08000000, NewConsole = 0x10;
     const uint StartUseStdHandles = 0x100, KillOnClose = 0x2000;
     const int HandleList = 0x00020002, JobList = 0x0002000D, CaptureLimit = 8192;
 
@@ -111,74 +111,89 @@ public static class Win32ProcessTestHost
     // CI-only, noninteractive objects; never changes an existing desktop or its ACL.
     sealed class FixtureDesktop : IDisposable
     {
+        static readonly object CreationGate = new object();
         IntPtr station, desktop;
         public string Path { get; private set; }
 
         public FixtureDesktop()
         {
-            using (var identity = WindowsIdentity.GetCurrent())
+            lock (CreationGate)
             {
-                string sid = identity.User.Value;
-                string name = "ContextHubFixture_" + Guid.NewGuid().ToString("N");
-                IntPtr previous = GetProcessWindowStation();
-                Check(previous != IntPtr.Zero, "GetProcessWindowStation");
-                uint threadId = GetCurrentThreadId();
-                IntPtr previousDesktop = GetThreadDesktop(threadId);
-                Check(previousDesktop != IntPtr.Zero, "GetThreadDesktop");
-                try
+                using (var identity = WindowsIdentity.GetCurrent())
                 {
-                    var failures = new List<Exception>();
-                    // A fresh thread has no PowerShell windows or hooks. Its desktop association
-                    // ends on thread exit, so the caller's existing desktop is never switched.
-                    var creator = new Thread(() =>
+                    string sid = identity.User.Value;
+                    string name = "ContextHubFixture_" + Guid.NewGuid().ToString("N");
+                    IntPtr previous = GetProcessWindowStation();
+                    Check(previous != IntPtr.Zero, "GetProcessWindowStation");
+                    uint threadId = GetCurrentThreadId();
+                    IntPtr previousDesktop = GetThreadDesktop(threadId);
+                    Check(previousDesktop != IntPtr.Zero, "GetThreadDesktop");
+                    try
                     {
-                        IntPtr descriptor = IntPtr.Zero;
-                        try
+                        var failures = new List<Exception>();
+                        // A fresh thread has no PowerShell windows or hooks. Its desktop association
+                        // ends on thread exit, so the caller's existing desktop is never switched.
+                        var creator = new Thread(() =>
                         {
-                            Check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                                "O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + sid + ")", 1, out descriptor, IntPtr.Zero), "Fixture desktop security");
-                            var security = new SecurityAttributes { Size = Marshal.SizeOf<SecurityAttributes>(), Descriptor = descriptor };
-                            station = CreateWindowStationW(name, 1, 0x000F037F, ref security);
-                            Check(station != IntPtr.Zero, "CreateWindowStationW unique fixture");
-                            Check(SetProcessWindowStation(station), "SetProcessWindowStation fixture creation");
-                            desktop = CreateDesktopW("Fixture", IntPtr.Zero, IntPtr.Zero, 0, 0x000F01FF, ref security);
-                            Check(desktop != IntPtr.Zero, "CreateDesktopW fixture");
-                        }
-                        catch (Exception error) { failures.Add(error); }
-                        finally
-                        {
-                            try { Check(SetProcessWindowStation(previous), "Restore parent window station"); }
+                            IntPtr descriptor = IntPtr.Zero;
+                            try
+                            {
+                                Check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                                    "O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + sid + ")", 1, out descriptor, IntPtr.Zero), "Fixture desktop security");
+                                var security = new SecurityAttributes { Size = Marshal.SizeOf<SecurityAttributes>(), Descriptor = descriptor };
+                                station = CreateWindowStationW(name, 1, 0x000F037F, ref security);
+                                Check(station != IntPtr.Zero, "CreateWindowStationW unique fixture");
+                                Check(SetProcessWindowStation(station), "SetProcessWindowStation fixture creation");
+                                desktop = CreateDesktopW("Fixture", IntPtr.Zero, IntPtr.Zero, 0, 0x000F01FF, ref security);
+                                Check(desktop != IntPtr.Zero, "CreateDesktopW fixture");
+                            }
                             catch (Exception error) { failures.Add(error); }
-                            if (descriptor != IntPtr.Zero) LocalFree(descriptor);
+                            finally
+                            {
+                                try { Check(SetProcessWindowStation(previous), "Restore parent window station"); }
+                                catch (Exception error) { failures.Add(error); }
+                                if (descriptor != IntPtr.Zero) LocalFree(descriptor);
+                            }
+                        });
+                        creator.IsBackground = true;
+                        creator.Start();
+                        if (!creator.Join(5000))
+                        {
+                            // The creator may still own handles or the process station. Never race
+                            // cleanup or launch a child; the CI finally step owns filesystem cleanup.
+                            Console.Error.WriteLine("Fixture desktop creation exceeded 5000ms; aborting this test process.");
+                            Environment.Exit(2);
                         }
-                    });
-                    creator.IsBackground = true;
-                    creator.Start();
-                    creator.Join(); // Test-only process is bounded by the CI job timeout.
-                    if (failures.Count != 0) throw new AggregateException("Fixture desktop operations failed", failures);
-                    Check(GetProcessWindowStation() == previous && GetThreadDesktop(threadId) == previousDesktop,
-                        "Parent station and thread desktop restored");
-                    Path = name + "\\Fixture";
-                }
-                catch (Exception error)
-                {
-                    try { Dispose(); }
-                    catch (Exception cleanup) { throw new AggregateException("Fixture desktop creation and cleanup failed", error, cleanup); }
-                    throw;
+                        if (failures.Count != 0) throw new AggregateException("Fixture desktop operations failed", failures);
+                        Check(GetProcessWindowStation() == previous && GetThreadDesktop(threadId) == previousDesktop,
+                            "Parent station and thread desktop restored");
+                        Path = name + "\\Fixture";
+                    }
+                    catch (Exception error)
+                    {
+                        try { Dispose(); }
+                        catch (Exception cleanup) { throw new AggregateException("Fixture desktop creation and cleanup failed", error, cleanup); }
+                        throw;
+                    }
                 }
             }
         }
 
         public void Dispose()
         {
-            try
+            var failures = new List<Exception>();
+            if (desktop != IntPtr.Zero)
             {
-                if (desktop != IntPtr.Zero) { IntPtr owned = desktop; desktop = IntPtr.Zero; Check(CloseDesktop(owned), "Close fixture desktop"); }
+                IntPtr owned = desktop; desktop = IntPtr.Zero;
+                if (!CloseDesktop(owned)) failures.Add(new Win32Exception(Marshal.GetLastWin32Error(), "Close fixture desktop"));
             }
-            finally
+            if (station != IntPtr.Zero)
             {
-                if (station != IntPtr.Zero) { IntPtr owned = station; station = IntPtr.Zero; Check(CloseWindowStation(owned), "Close fixture window station"); }
+                IntPtr owned = station; station = IntPtr.Zero;
+                // This API does not promise a meaningful GetLastError value.
+                if (!CloseWindowStation(owned)) failures.Add(new InvalidOperationException("Close fixture window station rejected"));
             }
+            if (failures.Count != 0) throw new AggregateException("Fixture desktop cleanup failed", failures);
         }
     }
 
@@ -228,7 +243,7 @@ public static class Win32ProcessTestHost
 
     // Arguments are fixed fixture literals from the caller script. No shell, password or new principal.
     public static Result Run(string executable, string arguments, string directory, byte[] input,
-        bool closeInput, IDictionary extras, int timeoutMs, bool verifyGrandchildExit = false)
+        bool closeInput, IDictionary extras, int timeoutMs, bool verifyGrandchildExit = false, bool newConsole = false)
     {
         if (!Path.IsPathFullyQualified(executable) || executable.Contains("\"") ||
             !Path.IsPathFullyQualified(directory) || input.Length > 4097 || timeoutMs < 1000 || timeoutMs > 75000)
@@ -256,7 +271,7 @@ public static class Win32ProcessTestHost
                             throw new InvalidOperationException("Restricted runner token did not preserve SID and remove administrator membership");
                     }
                 }
-                return Launch(executable, arguments, directory, input, closeInput, extras, timeoutMs, restricted, verifyGrandchildExit);
+                return Launch(executable, arguments, directory, input, closeInput, extras, timeoutMs, restricted, verifyGrandchildExit, newConsole);
             }
             finally { if (restricted != null) restricted.Dispose(); }
         }
@@ -285,7 +300,7 @@ public static class Win32ProcessTestHost
     }
 
     static Result Launch(string executable, string arguments, string directory, byte[] input, bool closeInput,
-        IDictionary extras, int timeoutMs, SafeFileHandle restricted, bool verifyGrandchildExit)
+        IDictionary extras, int timeoutMs, SafeFileHandle restricted, bool verifyGrandchildExit, bool newConsole)
     {
         SafeFileHandle stdinChild = null, stdinParent = null, stdoutParent = null, stdoutChild = null,
             stderrParent = null, stderrChild = null, job = null;
@@ -330,7 +345,7 @@ public static class Win32ProcessTestHost
                 {
                     Size = Marshal.SizeOf<StartupInfoEx>(),
                     Desktop = desktopName,
-                    Flags = (int)StartUseStdHandles,
+                    Flags = (int)StartUseStdHandles | (newConsole ? 1 : 0), // STARTF_USESHOWWINDOW with SW_HIDE=0.
                     Input = stdinChild.DangerousGetHandle(),
                     Output = stdoutChild.DangerousGetHandle(),
                     Error = stderrChild.DangerousGetHandle()
@@ -338,7 +353,7 @@ public static class Win32ProcessTestHost
             };
             var command = new StringBuilder("\"" + executable + "\"" + (String.IsNullOrEmpty(arguments) ? "" : " " + arguments));
             environment = Marshal.StringToHGlobalUni(MakeEnvironment(extras));
-            uint flags = ExtendedStartup | UnicodeEnvironment | NoWindow;
+            uint flags = ExtendedStartup | UnicodeEnvironment | (newConsole ? NewConsole : NoWindow);
             var clock = Stopwatch.StartNew();
             ProcessInfo process;
             if (restricted == null)

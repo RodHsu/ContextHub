@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$LauncherPath,
-    [Parameter(Mandatory)][string]$RuntimeDirectory
+    [Parameter(Mandatory)][string]$RuntimeDirectory,
+    [switch]$ConsoleControlOnly
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -75,6 +76,11 @@ function Assert-Unproven($Result, [string]$Name) {
 
 try {
     if (Test-Path -LiteralPath $sandbox) { throw 'Fixture path collision' }
+    # The CI finally step can remove this exact owned fixture if a native API stalls
+    # and the helper must end its process before PowerShell finally blocks can run.
+    $cleanupRecord = Join-Path ([IO.Path]::GetDirectoryName($launcher)) 'smoke-fixture-path.txt'
+    if (Test-Path -LiteralPath $cleanupRecord) { throw 'Fixture cleanup record already exists' }
+    [IO.File]::WriteAllText($cleanupRecord, $sandbox, $utf8)
     [void][IO.Directory]::CreateDirectory($sandbox)
     $ownsSandbox = $true
     foreach ($path in $root, $other, (Join-Path $root 'runtime'), (Join-Path $root 'driver')) {
@@ -181,8 +187,12 @@ public static class StartupHook
     # The restricted token needs explicit access to every DLL, not merely the downloaded EXE.
     # Controls use the same protected runtime copy that the launcher will execute.
     $fixtureRuntimeExecutable = Join-Path $root 'runtime/pwsh.exe'
-    $plain = [Win32ProcessTestHost]::Run($fixtureRuntimeExecutable, $plainArgs, $root, [byte[]]::new(0), $true, @{}, 20000)
+    $plain = [Win32ProcessTestHost]::Run($fixtureRuntimeExecutable, $plainArgs, $root, [byte[]]::new(0), $true, @{}, 20000, $false, $ConsoleControlOnly.IsPresent)
     Assert-Smoke ($plain.ExitCode -eq 0 -and $plain.Stdout -ceq 'synthetic-runtime-ran' -and !$plain.Stderr) 'direct PowerShell no-hook baseline' $plain
+    if ($ConsoleControlOnly) {
+        Write-Output 'LIMITATION direct restricted-token hidden new-console control only; no native launcher or broker acceptance'
+        return
+    }
     $controlArgs = '-NoLogo -NoProfile -NonInteractive -Command "[Console]::Write([Environment]::GetEnvironmentVariable(''LAUNCHER_FIXTURE_HOOK''))"'
     $control = [Win32ProcessTestHost]::Run($fixtureRuntimeExecutable, $controlArgs, $root, [byte[]]::new(0), $true, @{DOTNET_STARTUP_HOOKS=$hook}, 20000)
     Assert-Smoke ($control.ExitCode -eq 0 -and $control.Stdout -ceq 'synthetic-hook-ran' -and !$control.Stderr) 'direct PowerShell hook positive control' $control
