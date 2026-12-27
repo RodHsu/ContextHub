@@ -189,7 +189,7 @@ std::string Hash(HANDLE file) {
     Require(BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0);
     try {
         Require(BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0) == 0);
-        std::array<BYTE, 65536> buffer{};
+        std::vector<BYTE> buffer(65536);
         for (;;) {
             DWORD read = 0;
             Require(ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr) != FALSE);
