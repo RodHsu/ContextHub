@@ -14,7 +14,7 @@ This schema cannot detect restoration of its own entire provider state. Keep its
 
 ## Binding and controller integration
 
-The issuer independently verifies the target and artifacts before granting a window. `Get-EnrollmentAuthorityBinding` requires all 20 named fields. IDs and policy strings retain their exact values. SHA256 fields become uppercase hexadecimal. Field names use ordinal order. The preimage is the version string followed by key/value strings encoded by BinaryWriter using strict UTF8 and length prefixes. The controller and issuer must pin the same client implementation.
+The issuer independently verifies the target and artifacts before granting a window. `Get-EnrollmentAuthorityBinding` requires all 20 named fields. IDs and policy strings retain their exact values. SHA256 fields must be exactly 64 ASCII hexadecimal characters, with no leading or trailing characters, and become uppercase. Field names use ordinal order. The preimage is the version string followed by key/value strings encoded by BinaryWriter using strict UTF8 and length prefixes. The controller and issuer must pin the same client implementation.
 
 The binding includes host, target, tenant, actor, transaction, authority, window policy, route, old/new catalog, controller, manual launcher, lock, installer, recover, registration, rollback, SQL, client and provider library. Scope approval alone does not validate these artifacts. The protected controller must read and verify them under the real shared release mutex before consumption and again before changing files or reopening admission.
 

@@ -22,7 +22,7 @@ function Get-EnrollmentAuthorityBinding {
                 throw 'Invalid authority binding value'
             }
             if ($key.EndsWith('Hash',[StringComparison]::Ordinal)) {
-                if ($value -cnotmatch '^[A-Fa-f0-9]{64}$') { throw 'Invalid authority binding hash' }
+                if ($value -cnotmatch '\A[A-Fa-f0-9]{64}\z') { throw 'Invalid authority binding hash' }
                 $value=$value.ToUpperInvariant()
             }
             $writer.Write($key);$writer.Write($value)
