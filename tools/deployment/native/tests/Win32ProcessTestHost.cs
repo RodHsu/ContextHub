@@ -96,6 +96,9 @@ public static class Win32ProcessTestHost
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern IntPtr CreateWindowStationW(string name, uint flags, uint access, ref SecurityAttributes security);
     [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr GetThreadDesktop(uint threadId);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SetThreadDesktop(IntPtr desktop);
     [DllImport("user32.dll", SetLastError = true)] static extern bool SetProcessWindowStation(IntPtr station);
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern IntPtr CreateDesktopW(string name, IntPtr device, IntPtr mode, uint flags, uint access, ref SecurityAttributes security);
@@ -120,6 +123,9 @@ public static class Win32ProcessTestHost
                 IntPtr descriptor = IntPtr.Zero;
                 IntPtr previous = GetProcessWindowStation();
                 Check(previous != IntPtr.Zero, "GetProcessWindowStation");
+                uint threadId = GetCurrentThreadId();
+                IntPtr previousDesktop = GetThreadDesktop(threadId);
+                Check(previousDesktop != IntPtr.Zero, "GetThreadDesktop");
                 try
                 {
                     Check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -133,7 +139,13 @@ public static class Win32ProcessTestHost
                         desktop = CreateDesktopW("Fixture", IntPtr.Zero, IntPtr.Zero, 0, 0x000F01FF, ref security);
                         Check(desktop != IntPtr.Zero, "CreateDesktopW fixture");
                     }
-                    finally { Check(SetProcessWindowStation(previous), "Restore parent window station"); }
+                    finally
+                    {
+                        try { Check(SetProcessWindowStation(previous), "Restore parent window station"); }
+                        finally { Check(SetThreadDesktop(previousDesktop), "Restore parent thread desktop"); }
+                    }
+                    Check(GetProcessWindowStation() == previous && GetThreadDesktop(threadId) == previousDesktop,
+                        "Parent station and thread desktop restored");
                     Path = name + "\\Fixture";
                 }
                 catch { Dispose(); throw; }

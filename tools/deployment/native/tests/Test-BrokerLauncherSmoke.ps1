@@ -171,11 +171,20 @@ public static class StartupHook
     [IO.File]::WriteAllText($manifest, ($rows -join "`n") + "`n", $utf8)
     foreach ($item in Get-ChildItem -LiteralPath $root -Recurse -Force) { Protect-FixtureNode -Node $item }
     Protect-FixtureNode -Node (Get-Item -LiteralPath $root)
+    foreach ($item in Get-ChildItem -LiteralPath $other -Recurse -Force) { Protect-FixtureNode -Node $item }
+    Protect-FixtureNode -Node (Get-Item -LiteralPath $other)
+    Protect-FixtureNode -Node (Get-Item -LiteralPath $sandbox)
 
     $probe = $utf8.GetBytes('{"Mode":"Observe"}')
     $injection = @{ PGOPTIONS = '-c role=synthetic_fixture'; DOTNET_STARTUP_HOOKS = $hook; PSModulePath = $testModulePath }
+    $plainArgs = '-NoLogo -NoProfile -NonInteractive -Command "[Console]::Write(''synthetic-runtime-ran'')"'
+    # The restricted token needs explicit access to every DLL, not merely the downloaded EXE.
+    # Controls use the same protected runtime copy that the launcher will execute.
+    $fixtureRuntimeExecutable = Join-Path $root 'runtime/pwsh.exe'
+    $plain = [Win32ProcessTestHost]::Run($fixtureRuntimeExecutable, $plainArgs, $other, [byte[]]::new(0), $true, @{}, 20000)
+    Assert-Smoke ($plain.ExitCode -eq 0 -and $plain.Stdout -ceq 'synthetic-runtime-ran' -and !$plain.Stderr) 'direct PowerShell no-hook baseline' $plain
     $controlArgs = '-NoLogo -NoProfile -NonInteractive -Command "[Console]::Write([Environment]::GetEnvironmentVariable(''LAUNCHER_FIXTURE_HOOK''))"'
-    $control = [Win32ProcessTestHost]::Run($runtimeExecutable, $controlArgs, $other, [byte[]]::new(0), $true, $injection, 20000)
+    $control = [Win32ProcessTestHost]::Run($fixtureRuntimeExecutable, $controlArgs, $other, [byte[]]::new(0), $true, $injection, 20000)
     Assert-Smoke ($control.ExitCode -eq 0 -and $control.Stdout -ceq 'synthetic-hook-ran' -and !$control.Stderr) 'direct PowerShell hook positive control' $control
 
     $ok = Invoke-Smoke -Bytes $probe -Variables $injection
