@@ -33,8 +33,11 @@ $reparse = Join-Path $root 'runtime\ci-junction'
 $ownsSandbox = $false
 $utf8 = [Text.UTF8Encoding]::new($false)
 
-function Assert-Smoke([bool]$Passed, [string]$Name) {
-    if (!$Passed) { throw "Launcher fixture assertion failed: $Name" }
+function Assert-Smoke([bool]$Passed, [string]$Name, [object]$Diagnostic = $null) {
+    if (!$Passed) {
+        $detail = if ($null -ne $Diagnostic) { $Diagnostic | ConvertTo-Json -Depth 3 -Compress } else { '' }
+        throw "Launcher fixture assertion failed: $Name $detail"
+    }
     Write-Output "PASS $Name"
 }
 
@@ -67,7 +70,7 @@ function Invoke-Smoke([byte[]]$Bytes, [bool]$Close = $true, [hashtable]$Variable
 function Assert-Unproven($Result, [string]$Name) {
     $expected = '{"version":1,"status":"Unproven"}'
     Assert-Smoke ($Result.ExitCode -eq 1 -and $Result.Stdout.TrimEnd() -ceq $expected -and
-        [string]::IsNullOrEmpty($Result.Stderr)) $Name
+        [string]::IsNullOrEmpty($Result.Stderr)) $Name $Result
 }
 
 try {
@@ -173,10 +176,10 @@ public static class StartupHook
     $injection = @{ PGOPTIONS = '-c role=synthetic_fixture'; DOTNET_STARTUP_HOOKS = $hook; PSModulePath = $testModulePath }
     $controlArgs = '-NoLogo -NoProfile -NonInteractive -Command "[Console]::Write([Environment]::GetEnvironmentVariable(''LAUNCHER_FIXTURE_HOOK''))"'
     $control = [Win32ProcessTestHost]::Run($runtimeExecutable, $controlArgs, $other, [byte[]]::new(0), $true, $injection, 20000)
-    Assert-Smoke ($control.ExitCode -eq 0 -and $control.Stdout -ceq 'synthetic-hook-ran' -and !$control.Stderr) 'direct PowerShell hook positive control'
+    Assert-Smoke ($control.ExitCode -eq 0 -and $control.Stdout -ceq 'synthetic-hook-ran' -and !$control.Stderr) 'direct PowerShell hook positive control' $control
 
     $ok = Invoke-Smoke -Bytes $probe -Variables $injection
-    Assert-Smoke ($ok.ExitCode -eq 0 -and !$ok.Stderr) 'valid EOF reaches fixture child'
+    Assert-Smoke ($ok.ExitCode -eq 0 -and !$ok.Stderr) 'valid EOF reaches fixture child' $ok
     $result = $ok.Stdout | ConvertFrom-Json
     Assert-Smoke ($result.marker -ceq 'LauncherFixture' -and $result.sid -ceq $runnerSid.Value -and !$result.admin) 'actual runner SID, non-administrator token'
     Assert-Smoke ($result.cwd -ieq $root -and $result.script -ieq $entry -and @($result.args).Count -eq 0 -and
