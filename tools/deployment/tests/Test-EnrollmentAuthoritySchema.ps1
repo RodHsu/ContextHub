@@ -1,7 +1,7 @@
 #Requires -Version 7.6
 # Executes the new authority schema only in a disposable loopback PostgreSQL instance.
 [CmdletBinding()]
-param([switch]$AdmissionOnly)
+param([switch]$AdmissionOnly,[switch]$ConfirmationOnly)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if (!$IsWindows) { throw 'Windows fixture only' }
@@ -100,6 +100,25 @@ try {
     }
     $binding='A'*64
     $providerId=Invoke-Scalar broker 'select release_authority.provider_identity()'
+    if ($ConfirmationOnly) {
+        $window=Start-Window
+        $ticket=New-Grant Install 0
+        $before=Invoke-Scalar fixture 'select revision from release_authority.state'
+        $callerTransaction=$connections.observer.BeginTransaction([Data.IsolationLevel]::RepeatableRead)
+        try {
+            $null=Invoke-Scalar observer 'select release_authority.provider_identity()'
+            $rejected=$false
+            try { $null=Use-Grant -Ticket $ticket -Operation Install -Prefix 0 }
+            catch { $rejected=$_.Exception.GetBaseException() -is [InvalidOperationException] }
+            Assert-True $rejected 'existing confirmation snapshot rejected before consumption'
+            Assert-True (Invoke-Scalar fixture "select spent_at is null from release_authority.grants where id='$ticket'") 'confirmation rejection leaves ticket unused'
+            Assert-True ((Invoke-Scalar fixture 'select revision from release_authority.state') -eq $before) 'confirmation rejection leaves revision unchanged'
+        } finally { $callerTransaction.Rollback();$callerTransaction.Dispose() }
+        Assert-True (Use-Grant -Ticket $ticket -Operation Install -Prefix 0) 'same ticket commits with owned confirmation transaction'
+        Assert-True (Invoke-Scalar observer "select release_authority.confirmed('$ticket','$($window.window)',$($window.epoch),'$binding','Install',0)") 'committed new receipt visible'
+        Write-Output 'PASS confirmation-transaction delta only'
+        return
+    }
     if ($AdmissionOnly) {
         foreach ($prefix in 0,4) {
             $window=Start-Window

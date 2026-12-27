@@ -91,12 +91,15 @@ function Invoke-EnrollmentAuthorityGrant {
         $ConfirmationConnection.State -ne [Data.ConnectionState]::Open) { throw 'Invalid authority session' }
     $commands=@()
     $transaction=$null
+    $confirmationTransaction=$null
     try {
         # BeginTransaction rejects a caller-owned transaction before consuming anything.
         $transaction=$Connection.BeginTransaction([Data.IsolationLevel]::ReadCommitted)
+        $confirmationTransaction=$ConfirmationConnection.BeginTransaction([Data.IsolationLevel]::ReadCommitted)
         foreach ($session in $Connection,$ConfirmationConnection) {
             $cmd=$session.CreateCommand();$commands+=$cmd;$cmd.CommandTimeout=5
             if ([object]::ReferenceEquals($session,$Connection)) { $cmd.Transaction=$transaction }
+            else { $cmd.Transaction=$confirmationTransaction }
             $cmd.CommandText="select release_authority.provider_identity() where current_setting('fsync')='on' and current_setting('full_page_writes')='on'"
             if ($cmd.ExecuteScalar() -ne $ProviderId) { throw 'Authority provider mismatch' }
             foreach ($entry in @(
@@ -117,9 +120,11 @@ function Invoke-EnrollmentAuthorityGrant {
         $transaction.Commit()
         $commands[1].CommandText="select release_authority.confirmed($argsSql)"
         if ($commands[1].ExecuteScalar() -ne $true) { throw 'Authority consumption not committed' }
+        $confirmationTransaction.Commit()
         return $true
     } finally {
         foreach ($command in $commands) { $command.Dispose() }
         if ($transaction) { $transaction.Dispose() }
+        if ($confirmationTransaction) { $confirmationTransaction.Dispose() }
     }
 }
