@@ -9,6 +9,25 @@ public sealed class WorkItemEditAggregateTests
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.UnixEpoch.AddDays(10);
 
+    [Fact]
+    public void Sixth_state_round_trips_through_an_unrelated_edit_and_remains_writable()
+    {
+        var item = Item();
+        item.GovernanceExclusionsJson = "[]";
+        item.DefinitionState = ProjectWorkItemDefinitionState.ReadyForDevelopment;
+        var sixth = ProjectWorkItemDefinitionState.InDevelopment;
+        ((int)sixth).Should().Be(5);
+
+        Apply(new(DefinitionState: sixth));
+        Apply(new(Title: "preserved"));
+        WorkItemEditProjection.ToResult(item).DefinitionState.Should().Be(sixth);
+        Apply(new(DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment));
+        item.DefinitionState.Should().Be(ProjectWorkItemDefinitionState.ReadyForDevelopment);
+
+        void Apply(WorkItemEditPatch patch) =>
+            WorkItemEditAggregate.Apply(item, Command(item, WorkItemEditOperation.Update, patch), Now).Should().BeTrue();
+    }
+
     [Theory]
     [InlineData(null, SafeEditConflictCodes.MissingReadVersion)]
     [InlineData(0L, SafeEditConflictCodes.MissingReadVersion)]

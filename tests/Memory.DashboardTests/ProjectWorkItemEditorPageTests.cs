@@ -19,6 +19,28 @@ namespace Memory.DashboardTests;
 public sealed class ProjectWorkItemEditorPageTests
 {
     [Fact]
+    public async Task Stored_development_filter_is_independent_of_execution_status_and_remains_writable()
+    {
+        var api = new Api();
+        var stored = api.First with { Status = ProjectWorkItemStatus.Pending, DefinitionState = ProjectWorkItemDefinitionState.InDevelopment };
+        var requests = new List<ProjectWorkItemListRequest>();
+        api.ReadList = (request, _) =>
+        {
+            requests.Add(request);
+            return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>([stored]);
+        };
+        using var services = Services(api);
+        await using var renderer = Renderer(services);
+        await renderer.MountAsync<PageHost>(Parameters(Auth()));
+        await renderer.ChangeAsync("work-items-project", "ContextHub");
+        await ChangeFilterAsync(renderer, "篩選成熟度", "InDevelopment");
+        requests.Last().Status.Should().BeNull();
+        requests.Last().DefinitionState.Should().Be(stored.DefinitionState);
+        renderer.Elements().Should().Contain(element => Equals(element.Attribute("data-testid"), $"work-item-select-{stored.Id:N}"));
+        WorkItemMaturityDisplay.Values.Should().HaveCount(6).And.Contain(stored.DefinitionState);
+    }
+
+    [Fact]
     public async Task Catalog_list_counts_and_creation_use_the_signed_in_account_across_an_identity_change()
     {
         var api = new Api { CreateReceiptProject = "Other" };
