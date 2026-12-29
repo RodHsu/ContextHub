@@ -8,8 +8,20 @@ It cannot grant permission, install a migration, issue a receipt or start a writ
 
 The older five-state reader cannot materialize the stored sixth state. First
 prepare a six-state reader that preserves the original five-state semantics and
-can replay historical receipts. Verify it on the original database before
-the writer release. Keep that complete release available for rollback.
+can replay historical receipts. Verify the reader against the same isolated
+database used for the writer rehearsal. Before any production release,
+the existing release process must still verify reader compatibility with
+the target database under its original guards. Keep the complete, verified
+reader release available for any authorized rollback.
+
+The rehearsal pins the reader from PR #384 at
+`d80a99d18b332632289f51cab8bc7b35d48ae901` (tree
+`f5c33577574de1099427ad89268c816110a3fbf7`). Preserve that commit in the
+integration branch's ancestry so a full clone can still retrieve it after
+the review branch is removed. The reader deliberately limits new writes to
+the original five values. Keep those restrictions confined to the retained
+reader. The integrated writer must continue to support all six values,
+including `InDevelopment`. Git ancestry alone grants no release authority.
 
 The change adds only `079_project_work_item_in_development.sql`. The existing
 `079_activity_projection_schedule.sql` stays in both inventories. Compare
@@ -90,9 +102,10 @@ original binding in memory across database restarts. It does not implement
 a protected provider, host recovery, authorization, writer drain, atomic
 cross-database commit or protection against restoring both snapshots.
 A recovered observation cannot authorize a retry or admission. In production
-an independent owner must protect the intent and high-water record outside
-the deployment backup domain, and the controller must recheck its existing
-guards before any action. No enrollment ticket grants migration authority.
+an independent owner must protect the intent and high-water record from
+being rolled back with deployment state. The controller must recheck its
+existing guards before any action. No enrollment ticket grants migration
+authority.
 
 ## Recovery admission boundary
 
@@ -139,8 +152,8 @@ the archive. Its epoch and revision come from the earlier lab contract.
 It cannot independently attest freshness, identity or a current watermark.
 
 A production integration needs a separate protected migration decision,
-a retained version and rollback package, a verified backup boundary,
-and fresh writer and drain checks under the same lock. It must keep
+a verified rollback package, independent replay protection and fresh
+writer and drain checks under the same lock. It must keep
 existing managed-writer and schema checks. A historical receipt cannot
 supply those checks.
 
@@ -181,9 +194,10 @@ partial frames, timeouts and mismatches leave the release closed.
    and check the committed database marker before reporting Observed.
    The query cannot mint, advance or consume a grant. A separate protected
    decision is required for every authorized mutation.
-3. The backup owner identifies the deployment and authority restore principals,
-   backup inventories and separately retained high-water source. Demonstrate
-   denial after restore until current generation and re-enrollment are proven.
+3. Verify that the independent high-water record survives any supported
+   restore of deployment or authority state. After a restore, keep admission
+   closed until the current generation and re-enrollment are proven.
+   This rehearsal requires no new backup system or backup inventory.
 4. Only after independent review, test the pinned new endpoint in isolation.
    Require authenticated transport, one bounded frame (4096 bytes), EOF,
    empty stderr and verified process completion. Compare both versions before
