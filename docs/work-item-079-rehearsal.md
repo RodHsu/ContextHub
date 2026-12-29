@@ -1,0 +1,67 @@
+# Work Item definition migration rehearsal
+
+This candidate compares two release records and a database observation offline.
+It has no production entry point. A match always returns `Deployable = false`.
+It cannot grant permission, install a migration, issue a receipt or start a writer.
+
+## Why the retained reader matters
+
+The older five-state reader cannot materialize the stored sixth state. First
+prepare a six-state reader that preserves the original five-state semantics and
+can replay historical receipts. Verify it on the original database before
+the writer release. Keep that complete release available for rollback.
+
+The change adds only `079_project_work_item_in_development.sql`. The existing
+`079_activity_projection_schedule.sql` stays in both inventories. Compare
+full filenames in byte order, without reducing names to numeric prefixes.
+The schema changes from 82 entries to 83. A successful migration remains
+committed when the application rolls back.
+
+## Candidate contract
+
+The independent plan pins the reader and writer source commits, authority,
+two consecutive promotion revisions, versions, target and rollback contract.
+The test constructs synthetic commits using temporary Git objects without
+updating any references. A real approval must come from outside this model.
+Both captured release records use the new target revision. The previous
+promotion is identified by its own commit and its recorded source and version.
+
+| Checkpoint | Required database observation |
+| --- | --- |
+| BeforeMigration, VerifyUnapplied | Exact old ledger and validated old constraint, no committed transition |
+| BeforeStage, BeforeApply, VerifyWriter | Exact new ledger and validated new constraint, committed transition |
+| ValidateRecovery, PrepareRollback, VerifyReader, RetainedRestart | Same committed transition and new ledger, even when running the reader |
+
+Finish and confirm the database transaction before staging the writer.
+Staging recovery can clear a pending record without calling rollback preparation.
+Check the committed state in recovery admission as well as before applying
+and verifying the retained reader. The stage names describe candidate checks,
+not changes to the controller journal.
+
+On an unknown commit outcome, keep writers drained and the guard active.
+Require reconciliation against the authoritative database and an independent
+durable outcome for the same release pair. Never infer the schema from a
+baseline flag, binary version or the number of rows alone. Do not rerun the
+migration on ambiguous acknowledgement, delete history or reduce the constraint.
+
+## Run offline
+
+Use PowerShell 7.4 or later from a complete checkout with the two review
+commits available locally. The fixture needs Git with `merge-tree --write-tree`.
+
+```powershell
+./tools/deployment/tests/Test-WorkItem079Rehearsal.ps1
+```
+
+The harness checks the exact source and migration trees. It exercises wrong
+lineage, wrong SQL content, request binding, interrupted outcomes, invalid
+ledgers and missing prerequisites. Optional `-FixtureDirectory` consumes the
+eight named snapshots defined in the test. This mode does not contact a database.
+
+The flags in these tests model independent checks. They cannot establish
+that a production lock is held, writers have drained, the database and images
+match, or an authorization is fresh. A production adapter would have to obtain
+those facts from the protected controller under its existing lock, verify an
+independent durable outcome across restart, and retain all prior admission
+and rollback checks. This rehearsal does not change the existing same-schema
+or 057-to-058 paths.
