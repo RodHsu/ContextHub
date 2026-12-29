@@ -118,3 +118,28 @@ specific migration, target, transaction, database, ledger, expiry and
 provider generation. A tree ID cannot replace a missing commit. The
 enrollment parser authenticates neither the input channel nor this
 migration. No production adapter or new authority is installed.
+
+## Before opening a transaction
+
+Run `tools/deployment/tests/Test-WorkItem079Preflight.ps1` only in a clean
+Windows PowerShell 7.4+ process with the independently verified release
+lock and transaction functions already loaded. Supply the original receipt
+experiment log as `-ReceiptLog` and its separately archived SHA-256 digest
+as `-ReceiptSha256`. The test generates a disposable mutex and journal.
+It does not load a production controller, accept a deployment destination,
+or perform a real build, stage, database write or release.
+
+Check the historical fixture under the release mutex, before invoking
+the transaction function. Missing, stale or mismatched observations must
+leave both existing journal bytes and the absence of a lock file intact.
+The positive control runs the transaction state machine with synthetic
+callbacks only. A separate seeded settled revision must be a no-op.
+This tests ordering, not authorization. The test synthesizes replies from
+the archive. Its epoch and revision come from the earlier lab contract.
+It cannot independently attest freshness, identity or a current watermark.
+
+A production integration needs a separate protected migration decision,
+a retained version and rollback package, a verified backup boundary,
+and fresh writer and drain checks under the same lock. It must keep
+existing managed-writer and schema checks. A historical receipt cannot
+supply those checks.
