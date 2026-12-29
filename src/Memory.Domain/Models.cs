@@ -200,7 +200,9 @@ public enum ProjectWorkItemDefinitionState
     Draft,
     ReadyForDevelopment,
     Frozen,
-    Superseded
+    Superseded,
+    // Retained readers must preserve the value in rows, history and receipts.
+    InDevelopment = 5
 }
 
 public enum MaintenanceRunStatus

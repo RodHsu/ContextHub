@@ -158,7 +158,7 @@
         .Where(item => _maturityFilter is null || WorkItemMaturityDisplay.Effective(item.DefinitionState, item.Status) == _maturityFilter)
         .OrderByDescending(item => item.UpdatedAt).ToArray();
     private static IReadOnlyList<ProjectWorkItemStatus> WorkItemStatuses => Enum.GetValues<ProjectWorkItemStatus>();
-    private static IReadOnlyList<ProjectWorkItemDefinitionState> DefinitionStates => Enum.GetValues<ProjectWorkItemDefinitionState>();
+    private static IReadOnlyList<ProjectWorkItemDefinitionState> DefinitionStates => WorkItemMaturityDisplay.WritableStates;
     private ProjectWorkItemResult? Selected => _selectedItem;
     private string PageLabel => string.IsNullOrWhiteSpace(_projectId)
         ? T($"各專案第 {_offset / PageSize + 1} 頁", $"Page {_offset / PageSize + 1} per project")
@@ -350,7 +350,7 @@
     private static string InputText(ChangeEventArgs args) => args.Value?.ToString() ?? string.Empty;
     private void ChangeCreateDefinition(ChangeEventArgs args)
     {
-        if (Enum.TryParse<ProjectWorkItemDefinitionState>(InputText(args), out var state) && Enum.IsDefined(state)) _createDefinitionState = state;
+        if (Enum.TryParse<ProjectWorkItemDefinitionState>(InputText(args), out var state) && DefinitionStates.Contains(state)) _createDefinitionState = state;
     }
     private Task ChangeProjectFilterAsync(ChangeEventArgs args) { _projectId = InputText(args); return ResetPageAsync(refreshCounts: true); }
     private Task ChangeArchivedFilterAsync(ChangeEventArgs args) { _includeArchived = args.Value is bool value && value; return ResetPageAsync(refreshCounts: true); }
