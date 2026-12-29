@@ -28,6 +28,9 @@ public sealed class ProjectWorkItemService(
         }
 
         var now = clock.UtcNow;
+        if (!Enum.IsDefined(request.DefinitionState) || request.DefinitionState == ProjectWorkItemDefinitionState.InDevelopment)
+            throw new InvalidOperationException("Unsupported definition state for creation on this version.");
+
         var entity = new ProjectWorkItem
         {
             TenantId = actor.TenantId,

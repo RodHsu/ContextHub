@@ -9,6 +9,30 @@ public sealed class WorkItemEditAggregateTests
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.UnixEpoch.AddDays(10);
 
+    [Fact]
+    public void Stored_sixth_state_survives_other_edits_but_cannot_be_introduced_or_replaced()
+    {
+        var item = Item();
+        item.GovernanceExclusionsJson = "[]";
+        item.DefinitionState = ProjectWorkItemDefinitionState.ReadyForDevelopment;
+        var sixth = ProjectWorkItemDefinitionState.InDevelopment;
+        ((int)sixth).Should().Be(5);
+        RejectTransition(sixth);
+        item.DefinitionState = sixth;
+        RejectTransition(ProjectWorkItemDefinitionState.ReadyForDevelopment);
+        var edit = Command(item, WorkItemEditOperation.Update, new(Title: "preserved"));
+        WorkItemEditAggregate.Apply(item, edit, Now).Should().BeTrue();
+        WorkItemEditProjection.ToResult(item).DefinitionState.Should().Be(sixth);
+
+        void RejectTransition(ProjectWorkItemDefinitionState requested)
+        {
+            var before = Snapshot(item);
+            var command = Command(item, WorkItemEditOperation.Update, new(DefinitionState: requested));
+            FluentActions.Invoking(() => WorkItemEditAggregate.Apply(item, command, Now)).Should().Throw<InvalidOperationException>();
+            Snapshot(item).Should().Be(before);
+        }
+    }
+
     [Theory]
     [InlineData(null, SafeEditConflictCodes.MissingReadVersion)]
     [InlineData(0L, SafeEditConflictCodes.MissingReadVersion)]

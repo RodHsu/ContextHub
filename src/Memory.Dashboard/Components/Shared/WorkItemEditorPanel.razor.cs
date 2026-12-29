@@ -99,7 +99,7 @@ public partial class WorkItemEditorPanel
     }
     private void DefinitionChanged(ChangeEventArgs args)
     {
-        if (Enum.TryParse<ProjectWorkItemDefinitionState>(args.Value?.ToString(), out var value) && Enum.IsDefined(value))
+        if (Enum.TryParse<ProjectWorkItemDefinitionState>(args.Value?.ToString(), out var value) && WorkItemMaturityDisplay.WritableStates.Contains(value) && State.Base?.DefinitionState != ProjectWorkItemDefinitionState.InDevelopment)
             Change(patch => patch with { DefinitionState = value });
     }
     private void DueModeChanged(ChangeEventArgs args)
