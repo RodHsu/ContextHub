@@ -140,6 +140,29 @@ script with `work_item_rollback_mode=disable`. The guard applies to Work Item
 and checklist writes, including cascades. It preserves reads and unrelated
 table writes. See the [Work Item editing rollout contract](work-item-editing-core.md#rollout-and-rollback).
 
+### Rollback to five-state Work Item readers
+
+A write guard cannot make an older reader understand a persisted
+`InDevelopment` value. Before allowing the first such write, the release
+owner must retain a tested fallback that can read all six states, including
+history and replayed receipts. Keep the five-state release in place until
+that fallback is available.
+
+For a proposed return to a five-state reader, drain all writers, verify the
+existing rollback guard and keep it active through the switch. On the writer
+database, use the existing authorized operator connection to run
+[`psql -X -f tools/deployment/check-work-item-definition-compatibility.sql`](../tools/deployment/check-work-item-definition-compatibility.sql).
+Require exit zero and `WorkItemDefinitionSnapshotCompatible`. This manual
+check covers the stored definition fields at one snapshot. It does not
+verify the guard, pending requests, binary identity or reader health.
+Repeat after any intervening writes. The controller does not invoke it.
+
+On failure or uncertain coverage, stop the downgrade and recover the last
+verified six-state reader with the guard still enabled. Preserve the data,
+migration history and immutable receipts. Do not map the new state to
+`ReadyForDevelopment` or change an item's execution status. Reopen writes
+only after the release owner verifies the compatible reader and replay.
+
 For a rollback from a release that can issue managed-object reclaim claims,
 call `Confirm-ManagedReclaimRollbackAdmission.ps1` from the protected rollback
 preparation script before applying retained images. First stop any stale apply
