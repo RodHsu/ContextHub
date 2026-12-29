@@ -24,6 +24,7 @@ public sealed class ProjectDiscussionReadScopeTests
         var service = CreateService(context, actor);
 
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GetThreadAsync(Guid.NewGuid(), readerProject, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.GetPageAsync(Guid.NewGuid(), readerProject, new(), default));
         Assert.Equal(0, ((DiscussionReadContext)context).ThreadAccesses);
     }
 
@@ -56,6 +57,17 @@ public sealed class ProjectDiscussionReadScopeTests
         Assert.Null(await service.GetThreadAsync(otherTenant.Id, "partner", default));
         Assert.Null(await service.GetThreadAsync(Guid.NewGuid(), "partner", default));
 
+        ((DiscussionReadContext)context).Messages = database.Set<DiscussionMessage>();
+        var anchor = visible.Messages.Single().Id;
+        var page = await service.GetPageAsync(visible.Id, "partner", new(MessageId: anchor), default);
+        Assert.Equal(anchor, Assert.Single(page!.Messages).Id);
+        Assert.Null(await service.GetPageAsync(visible.Id, "partner", new(MessageId: otherTenant.Messages.Single().Id), default));
+        Assert.Null(await service.GetPageAsync(visible.Id, "partner", new(BeforeMessageId: outOfProject.Messages.Single().Id), default));
+        foreach (var denied in new[] { otherTenant, otherOwner, outOfProject })
+            Assert.Null(await service.GetPageAsync(denied.Id, "partner", new(), default));
+        foreach (var limit in new[] { 0, -1, 51 })
+            await Assert.ThrowsAsync<ArgumentException>(() => service.GetPageAsync(visible.Id, "partner", new(limit), default));
+
         var administrator = CreateService(context, actor with { Role = TenantUserRole.Admin });
         Assert.Null(await administrator.GetThreadAsync(otherOwner.Id, "partner", default));
         var delegated = CreateService(context, actor with { IsServiceActor = true });
@@ -64,6 +76,7 @@ public sealed class ProjectDiscussionReadScopeTests
 
         var revokedHost = CreateService(context, actor with { DeniedReadProjectIds = [" HOST "] });
         Assert.Null(await revokedHost.GetThreadAsync(visible.Id, "partner", default));
+        Assert.Null(await revokedHost.GetPageAsync(visible.Id, "partner", new(), default));
         Assert.Empty(await revokedHost.ListThreadsAsync(new("partner"), default));
         Assert.False(database.ChangeTracker.HasChanges());
     }
@@ -105,10 +118,12 @@ public sealed class ProjectDiscussionReadScopeTests
     public class DiscussionReadContext : DispatchProxy
     {
         public DbSet<DiscussionThread>? Threads { get; set; }
+        public DbSet<DiscussionMessage>? Messages { get; set; }
         public int ThreadAccesses { get; private set; }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            if (targetMethod?.Name == "get_DiscussionMessages") return Messages;
             if (targetMethod?.Name != $"get_{nameof(IApplicationDbContext.DiscussionThreads)}")
                 throw new NotSupportedException(targetMethod?.Name);
 
