@@ -1,7 +1,7 @@
 #requires -Version 7.4
 # Offline test. Requires the two review commits and a full Git history.
 [CmdletBinding()]
-param([string]$FixtureDirectory)
+param([string]$FixtureDirectory, [switch]$ReceiptLab)
 
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../WorkItem079.Rehearsal.ps1"
@@ -131,6 +131,16 @@ try {
     $old = (Get-WorkItem079GitText @('ls-tree','--name-only',"${reader}:$folder")).Split("`n")
     $new = (Get-WorkItem079GitText @('ls-tree','--name-only',"${writer}:$folder")).Split("`n")
     if ($old.Count -ne 82 -or $new.Count -ne 83) { throw 'Fixture drift.' }
+    if ($ReceiptLab) {
+        if ($PSBoundParameters.ContainsKey('FixtureDirectory')) { throw 'Choose only one fixture mode.' }
+        Assert-WorkItem079Pair -Plan $plan -Pending $pending
+        $initial = (Get-WorkItem079GitText @('show',"${reader}:$folder/044_project_work_item_definition_state.sql")).Split("`n")[35..40] -join "`n"
+        $ddl = (Get-WorkItem079GitText @('show',"${writer}:$folder/079_project_work_item_in_development.sql")) + "`n"
+        @{plan=$plan;old=$old;next=$new;initial=$initial;ddl=$ddl} |
+            ConvertTo-Json -Depth 5 -Compress | node "$PSScriptRoot/WorkItem079.ReceiptLab.cjs"
+        if ($LASTEXITCODE) { throw 'Receipt lab failed.' }
+        return
+    }
     if ($PSBoundParameters.ContainsKey('FixtureDirectory')) {
         foreach ($case in (Get-RehearsalFixture -Directory $FixtureDirectory)) {
             Assert-RehearsalCase -Name $case.name -Stage $case.stage -State $case.state -Rows $case.rows -Accept $case.accept -Overrides $case.overrides

@@ -65,3 +65,31 @@ those facts from the protected controller under its existing lock, verify an
 independent durable outcome across restart, and retain all prior admission
 and rollback checks. This rehearsal does not change the existing same-schema
 or 057-to-058 paths.
+
+## Optional lost-reply experiment
+
+From the repository root, use PowerShell 7.4+, Node.js 22+ and a disposable
+Docker daemon with the pinned PG17 image already cached.
+
+```powershell
+pwsh -NoProfile -File tools/deployment/tests/Test-WorkItem079Rehearsal.ps1 -ReceiptLab
+```
+
+This separate test starts two network-disabled clusters with synthetic data.
+It checks the same Git pair and promotion lineage, consumes one external intent,
+then commits the exact 079 SQL, ledger entry and unique marker together.
+It discards client stdout and ends the backend session after commit. This
+simulates loss at the application boundary without claiming a network fault.
+After killing and restarting both clusters, fresh connections check the
+cluster IDs, transaction ID, binding, ordered ledger and validated constraint.
+Only a current, spent intent can record a reconstructed observation. Losing
+that response too must still permit readback without a second write.
+
+Both clusters are under the same test operator. The harness retains the
+original binding in memory across database restarts. It does not implement
+a protected provider, host recovery, authorization, writer drain, atomic
+cross-database commit or protection against restoring both snapshots.
+A recovered observation cannot authorize a retry or admission. In production
+an independent owner must protect the intent and high-water record outside
+the deployment backup domain, and the controller must recheck its existing
+guards before any action. No enrollment ticket grants migration authority.
