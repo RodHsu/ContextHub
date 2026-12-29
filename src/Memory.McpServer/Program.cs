@@ -1495,13 +1495,7 @@ discussions.MapPost("/threads", async (DiscussionThreadCreateRequest request, IP
     try { return Results.Created($"/api/discussions/threads", await service.CreateThreadAsync(request, cancellationToken)); }
     catch (InvalidOperationException ex) { return Results.ValidationProblem(new Dictionary<string, string[]> { ["discussion"] = [ex.Message] }); }
 });
-discussions.MapGet("/threads", async (string? projectId, string? hostProjectId, string? status, int? limit, int? offset, bool? includeArchived, IProjectDiscussionService service, CancellationToken cancellationToken)
-    => Results.Ok(await service.ListThreadsAsync(new DiscussionThreadListRequest(projectId, hostProjectId, status, limit ?? 50, includeArchived ?? false, offset ?? 0), cancellationToken)));
-discussions.MapGet("/threads/{threadId:guid}", async (Guid threadId, string? readerProjectId, IProjectDiscussionService service, CancellationToken cancellationToken) =>
-{
-    var result = await service.GetThreadAsync(threadId, readerProjectId, cancellationToken);
-    return result is null ? Results.NotFound() : Results.Ok(result);
-});
+discussions.MapDiscussionReads();
 discussions.MapPost("/threads/{threadId:guid}/close", async (Guid threadId, IProjectDiscussionService service, CancellationToken cancellationToken) =>
 {
     try
