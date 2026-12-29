@@ -20,7 +20,18 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private int _personalMfaStatusReads;
     private int _memoryQueryFailureFixtureReads;
     private int _memoryDetailFailureFixtureReads;
+    private int _memoryInventoryPageFailureReads;
     private int _performanceFailureFixtureReads;
+    private int _performanceScopeFixtureReads;
+    private int _conversationAdjudicationPreviewReads;
+    private int _conversationAdjudicationLookupReads;
+    private ConversationAdjudicationRequest? _conversationAdjudicationRequest;
+    private DashboardExportAccount? _conversationAdjudicationAccount;
+    private bool _conversationAdjudicationDuplicate;
+    private int _overviewRecoveryReads;
+    private int _runtimeRecoveryReads;
+    private int _monitoringRecoveryReads;
+    private int _operationsRecoveryReads;
     private DashboardExportAccount? _personalTotpFixtureAccount;
     private Guid? _personalTotpFixtureFactorId;
     private bool _personalTotpFixtureActive;
@@ -33,6 +44,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private string? _personalRecoveryRotationFixtureChallenge;
     private FileDeleteRequest? _deletedFixtureRequest;
     private readonly Dictionary<string, int> _inventoryPermissionReads = new(StringComparer.Ordinal);
+    private int _secretManagementHistoryFixtureReads;
     private readonly List<SecretSummary> _createdSecretFixtureRows = [];
     private readonly Dictionary<Guid, int> _initialSecretVersionFixtureAttempts = [];
     private readonly Dictionary<Guid, SecretVersionResult> _initialSecretVersionFixtureReceipts = [];
@@ -43,6 +55,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private DashboardExportAccount? _lifecycleFixtureAccount;
     private DashboardExportAccount? _indexFixtureAccount;
     private int _indexFixtureReads;
+    private int _indexFixtureRegistryReads;
+    private int _indexFixtureConditionalRebuilds;
     private bool _indexFixtureHasWritten;
     private bool _indexFixtureReadbackWasLost;
     private IReadOnlyList<SkillSearchGenerationResult> _indexFixtureGenerations =
@@ -73,6 +87,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<PersonalMfaStatus?> GetPersonalMfaStatusAsync(DashboardExportAccount account, CancellationToken cancellationToken)
     {
+        if (IsPersonalRecoveryDateProbe)
+            return Task.FromResult<PersonalMfaStatus?>(account.SessionId is not null ? new(true, true) : null);
         if (IsPersonalTotpFixture)
             return Task.FromResult<PersonalMfaStatus?>(new(_personalTotpFixtureActive && _personalTotpFixtureAccount == account, false));
         var hasFixtureTotp = IsPersonalWebAuthnTotpFixture;
@@ -86,6 +102,21 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private bool IsPersonalTotpFixture => IsFixtureEnabled("totpFixture");
     private bool IsPersonalWebAuthnPasswordFixture => IsFixtureEnabled("webAuthnFixture");
     private bool IsPersonalWebAuthnTotpFixture => IsFixtureEnabled("webAuthnFixture", "totp");
+    private bool IsPersonalTotpDateProbe => IsPersonalTotpFixture && IsFixtureEnabled("personalMfaDateProbe", "totp");
+    private bool IsPersonalRecoveryDateProbe => IsPersonalWebAuthnTotpFixture && IsFixtureEnabled("personalMfaDateProbe", "recovery");
+
+    private DateTimeOffset DateProbeExpiry()
+    {
+        var query = QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query);
+        var now = DateTimeOffset.UtcNow;
+        if (!query.TryGetValue("mfaExpiresAt", out var value) ||
+            !DateTimeOffset.TryParseExact(value.ToString(), "O", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var expiresAt) ||
+            expiresAt <= now || expiresAt > now.AddHours(1))
+            throw new InvalidOperationException("The synthetic options need an expiry within their existing one-hour display window.");
+
+        return expiresAt;
+    }
 
     private bool IsFixtureEnabled(string name, string value = "true") => _environment.IsEnvironment("Testing") &&
         QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query).TryGetValue(name, out var enabled) &&
@@ -104,14 +135,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         {
             FactorId = _personalTotpFixtureFactorId.Value,
             Secret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
-            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+            ExpiresAt = IsPersonalTotpDateProbe ? DateProbeExpiry() : DateTimeOffset.UtcNow.AddMinutes(5)
         });
     }
 
     public Task<PersonalTotpCompletion> ConfirmPersonalTotpAsync(Guid factorId, string code, DashboardExportAccount account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsPersonalTotpFixture) throw new NotSupportedException();
+        if (!IsPersonalTotpFixture || IsPersonalTotpDateProbe) throw new NotSupportedException();
         if (_personalTotpFixtureAccount != account || _personalTotpFixtureFactorId != factorId || code != "012345")
             throw new UnauthorizedAccessException();
 
@@ -152,10 +183,22 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         _personalWebAuthnFixtureAccount = account;
         _personalWebAuthnFixtureCeremonyId = ceremonyId;
         _personalWebAuthnFixtureChallenge = challenge;
+        var now = DateTimeOffset.UtcNow;
+        var expiresAt = now.AddMinutes(5);
+        if (IsFixtureEnabled("personalWebAuthnNamedDates"))
+        {
+            var parameters = QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query);
+            if (!parameters.TryGetValue("registrationExpiresAt", out var value) ||
+                !DateTimeOffset.TryParseExact(value.ToString(), "O", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out expiresAt) ||
+                expiresAt <= now || expiresAt > now.AddHours(1))
+                throw new InvalidOperationException("The synthetic options need an expiry within their existing one-hour display window.");
+        }
+
         return Task.FromResult(new PersonalWebAuthnOptions
         {
             CeremonyId = ceremonyId,
-            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+            ExpiresAt = expiresAt,
             Options = JsonSerializer.SerializeToElement(new
             {
                 challenge,
@@ -200,17 +243,30 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!IsPersonalWebAuthnTotpFixture) throw new NotSupportedException();
-        if (_personalWebAuthnFixtureAccount != account || !_personalWebAuthnFixtureActive || _personalWebAuthnFixtureCredentialId is not { } credentialId)
+        var dateProbe = IsPersonalRecoveryDateProbe;
+        if (dateProbe)
+        {
+            if (account.SessionId is null) throw new UnauthorizedAccessException();
+        }
+        else if (_personalWebAuthnFixtureAccount != account || !_personalWebAuthnFixtureActive || _personalWebAuthnFixtureCredentialId is null)
+        {
             throw new UnauthorizedAccessException();
+        }
 
+        // The date-only scenario displays options for a seeded synthetic status; it has no device credential.
+        var credentialId = dateProbe ? WebEncoders.Base64UrlEncode("date-probe-only"u8.ToArray()) : _personalWebAuthnFixtureCredentialId!;
         var ceremonyId = Guid.NewGuid();
         var challenge = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
-        _personalRecoveryRotationFixtureCeremonyId = ceremonyId;
-        _personalRecoveryRotationFixtureChallenge = challenge;
+        if (!dateProbe)
+        {
+            _personalRecoveryRotationFixtureCeremonyId = ceremonyId;
+            _personalRecoveryRotationFixtureChallenge = challenge;
+        }
+
         return Task.FromResult(new PersonalWebAuthnOptions
         {
             CeremonyId = ceremonyId,
-            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5),
+            ExpiresAt = dateProbe ? DateProbeExpiry() : DateTimeOffset.UtcNow.AddMinutes(5),
             Options = JsonSerializer.SerializeToElement(new
             {
                 challenge,
@@ -226,7 +282,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         DashboardExportAccount account, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsPersonalWebAuthnTotpFixture) throw new NotSupportedException();
+        if (!IsPersonalWebAuthnTotpFixture || IsPersonalRecoveryDateProbe) throw new NotSupportedException();
         if (_personalWebAuthnFixtureAccount != account || _personalRecoveryRotationFixtureCeremonyId != ceremonyId ||
             credential.GetProperty("type").GetString() != "public-key" ||
             credential.GetProperty("rawId").GetString() != _personalWebAuthnFixtureCredentialId ||
@@ -259,12 +315,15 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             throw new UnauthorizedAccessException();
     }
 
-    public Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken)
+    public Task<CacheMetricsWindowResult?> GetCacheMetricsAsync(string period, CancellationToken cancellationToken, DashboardExportAccount? account = null,
+        bool preserveFailureStatusCode = false)
     {
         if (period == "30D" && QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query).ContainsKey("cachePeriodMismatchFixture"))
             period = "24H";
 
-        var now = DateTimeOffset.UtcNow;
+        var now = IsFixtureEnabled("cacheInstanceNamedDates")
+            ? new DateTimeOffset(2026, 12, 1, 0, 10, 13, TimeSpan.Zero)
+            : DateTimeOffset.UtcNow;
         var days = period switch { "3D" => 3, "7D" => 7, "14D" => 14, "30D" => 30, _ => 1 };
         IReadOnlyList<CacheMetricsSeriesResult> series = Profile == DashboardBrowserTestProfile.Empty ? [] :
         [
@@ -287,10 +346,15 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             now.AddDays(-1)));
     }
 
-    public Task<DashboardGraphRefreshStatus?> GetGraphRefreshStatusAsync(CancellationToken cancellationToken)
-        => Task.FromResult<DashboardGraphRefreshStatus?>(new("global", 42, "incremental",
+    public Task<DashboardGraphRefreshStatus?> GetGraphRefreshStatusAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null,
+        bool preserveFailureStatusCode = false)
+    {
+        var hasFailure = IsFixtureEnabled("graphRefreshDisplayFailure");
+        return Task.FromResult<DashboardGraphRefreshStatus?>(new("global", 42, "incremental",
             DateTimeOffset.UtcNow.AddSeconds(-20), DateTimeOffset.UtcNow.AddHours(-2), DateTimeOffset.UtcNow,
-            2, 8, true, false, 3, 39, 120, 20, 0, string.Empty));
+            2, 8, !hasFailure, hasFailure, 3, 39, 120, 20, hasFailure ? 1 : 0,
+            hasFailure ? "BuildTimeout" : string.Empty));
+    }
 
     private static DateTimeOffset BuildTimestampUtc => DateTimeOffset.Parse("2026-04-12T00:30:00+00:00");
 
@@ -427,11 +491,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             string.Empty));
     }
 
-    public Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken)
+    public Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var now = DateTimeOffset.UtcNow;
         var trafficSamples = BuildTrafficSamples();
-        return Task.FromResult(new DashboardOverviewResult(
+        var overview = new DashboardOverviewResult(
             Profile == DashboardBrowserTestProfile.Dense ? "context-hub-dense-browser-suite" : "test",
             "2026.04.12-browser-test",
             BuildTimestampUtc,
@@ -453,13 +517,25 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             BuildDependencyResources(),
             BuildResourceSamples(trafficSamples),
             BuildEvaluationSummary(),
-            BuildContextSavings(now)));
+            BuildContextSavings(now));
+        if (!IsFixtureEnabled("overviewRecovery")) return Task.FromResult(overview);
+
+        var read = Interlocked.Increment(ref _overviewRecoveryReads);
+        var status = read switch
+        {
+            2 => HttpStatusCode.ServiceUnavailable,
+            4 => HttpStatusCode.Forbidden,
+            _ => HttpStatusCode.OK
+        };
+        return status == HttpStatusCode.OK
+            ? Task.FromResult(overview with { BuildVersion = $"OVERVIEW-VERSION-{read}" })
+            : Task.FromException<DashboardOverviewResult>(new HttpRequestException("SYNTHETIC-OVERVIEW-DIAGNOSTIC", null, status));
     }
 
-    public Task<DashboardRuntimeResult> GetRuntimeAsync(CancellationToken cancellationToken)
+    public Task<DashboardRuntimeResult> GetRuntimeAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
         var now = DateTimeOffset.UtcNow;
-        return Task.FromResult(new DashboardRuntimeResult(
+        var runtime = new DashboardRuntimeResult(
             Profile == DashboardBrowserTestProfile.Dense ? "context-hub-dense-browser-suite" : "test",
             "2026.04.12-browser-test",
             BuildTimestampUtc,
@@ -479,14 +555,30 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             now,
             BuildPageSnapshotStatus(now, Profile == DashboardBrowserTestProfile.Empty),
             BuildDockerHost(now),
-            BuildDependencyResources()));
+            BuildDependencyResources());
+        if (!IsFixtureEnabled("runtimeRecovery")) return Task.FromResult(runtime);
+
+        var read = Interlocked.Increment(ref _runtimeRecoveryReads);
+        return read switch
+        {
+            2 => Task.FromException<DashboardRuntimeResult>(new HttpRequestException("PRIVATE-RUNTIME-DIAGNOSTIC", null,
+                HttpStatusCode.ServiceUnavailable)),
+            4 => Task.FromException<DashboardRuntimeResult>(new HttpRequestException("PRIVATE-RUNTIME-DIAGNOSTIC", null, HttpStatusCode.Forbidden)),
+            _ => Task.FromResult(runtime with
+            {
+                BuildVersion = $"RUNTIME-VERSION-{read}",
+                Parameters = [.. runtime.Parameters, new("Dashboard", "RuntimeConfigKey", "長執行參數" + new string('W', 180), false),
+                    new("Dashboard", "RuntimeSecretKey", "PRIVATE-RUNTIME-SECRET", true)]
+            })
+        };
     }
 
-    public Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken)
+    public Task<DashboardMonitoringResult> GetMonitoringAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
-        var now = DateTimeOffset.UtcNow;
+        var localeFixture = IsFixtureEnabled("monitoringLocale");
+        var now = localeFixture ? new DateTimeOffset(2026, 12, 4, 0, 15, 0, TimeSpan.Zero) : DateTimeOffset.UtcNow;
         var trafficSamples = BuildTrafficSamples();
-        return Task.FromResult(new DashboardMonitoringResult(
+        var monitoring = new DashboardMonitoringResult(
             Profile == DashboardBrowserTestProfile.Dense ? "context-hub-dense-browser-suite" : "test",
             "2026.04.12-browser-test",
             BuildTimestampUtc,
@@ -498,7 +590,28 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             BuildDockerHost(now),
             BuildDependencyResources(),
             BuildResourceSamples(trafficSamples),
-            BuildContextSavings(now)));
+            BuildContextSavings(now));
+        var recoveryFixture = IsFixtureEnabled("monitoringRecovery");
+        if (!recoveryFixture && !localeFixture) return Task.FromResult(monitoring);
+
+        var read = recoveryFixture ? Interlocked.Increment(ref _monitoringRecoveryReads) : 0;
+        if (read is 2 or 3)
+        {
+            return Task.FromException<DashboardMonitoringResult>(new HttpRequestException("PRIVATE-MONITORING-DIAGNOSTIC", null,
+                read == 2 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Forbidden));
+        }
+        return Task.FromResult(monitoring with
+        {
+            Namespace = recoveryFixture ? $"MONITORING-VERSION-{read}" : monitoring.Namespace,
+            DependencyResources = new("Healthy", "", Enumerable.Range(1, 500).Select(index =>
+                new Memory.Application.DockerContainerMetricResult($"LOAD-COMPOSE-{index:000}-跨部門-{new string('W', 85)}", $"service-{index:000}",
+                    "image:v1", index switch { 1 => "restarting", 2 => "paused", 3 => "dead", 4 => "created", 5 => "removing", _ => "running" },
+                    index switch { 1 => "starting", 2 => "n/a", 3 => "unhealthy", 4 => "unknown", 5 => "none", _ => "healthy" },
+                    index, 25.3, 4_194_304, 524_288_000, 20_480, 30_720, 40_960, 51_200)).ToArray(), []),
+            ResourceSamples = Enumerable.Range(1, 500).Select(index =>
+                new DashboardResourceSampleResult(now.AddSeconds(index - 500), 31, 25, 4_194_304,
+                    20_480, 30_720, 40_960, 51_200, index, index * 2)).ToArray()
+        });
     }
 
     public Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, DashboardExportAccount account, CancellationToken cancellationToken)
@@ -506,9 +619,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<DashboardOperationsResult> GetOperationsAsync(string? projectId, CancellationToken cancellationToken)
     {
-        var now = DateTimeOffset.UtcNow;
+        var namedDates = IsFixtureEnabled("operationsNamedDates");
+        var now = namedDates ? DomainLoadDate : DateTimeOffset.UtcNow;
         var scope = string.IsNullOrWhiteSpace(projectId) ? ProjectContext.AllProjectIdsSentinel : projectId;
-        return Task.FromResult(new DashboardOperationsResult(
+        var operations = new DashboardOperationsResult(
             "browser-test",
             "2026.09.26-test",
             now.AddHours(-2),
@@ -524,7 +638,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             new DashboardAuthorityStateResult(128, 128, 7, now.AddMinutes(-1)),
             [
                 new DashboardProjectionStateResult("ContextHub", 12, 128, 126, 2, now.AddMinutes(-2), now.AddMinutes(13), true),
-                new DashboardProjectionStateResult("dashboard-test-secondary", 4, 18, 18, 0, now.AddMinutes(-1), now.AddMinutes(14), false)
+                new DashboardProjectionStateResult("dashboard-test-secondary", 4, 18, 18, 0,
+                    namedDates ? null : now.AddMinutes(-1), namedDates ? null : now.AddMinutes(14), false)
             ],
             [
                 new DashboardBackgroundRunResult(Guid.NewGuid(), "ContextHub", "activity-v1", PlatformBackgroundMode.Incremental,
@@ -537,13 +652,38 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             new DashboardAgentExecutionQueueResult(4, 1, 2, 1, 1, 0, 32, 0),
             new DashboardLogicalStorageHealthResult(42, 8_388_608, 39, 1, 1, 1, 0, 2, 18, 1),
             now,
-            new DashboardPageSnapshotStatusResult(now, false, string.Empty, [])));
+            new DashboardPageSnapshotStatusResult(now, false, string.Empty, []));
+        if (!IsFixtureEnabled("operationsRecovery")) return Task.FromResult(operations);
+
+        var read = Interlocked.Increment(ref _operationsRecoveryReads);
+        if (read == 2)
+            return Task.FromException<DashboardOperationsResult>(new System.Text.Json.JsonException("PRIVATE-OPERATIONS-DIAGNOSTIC"));
+        if (read == 5)
+            return Task.FromException<DashboardOperationsResult>(new HttpRequestException("PRIVATE-OPERATIONS-DIAGNOSTIC", null, HttpStatusCode.Forbidden));
+        var projects = Enumerable.Range(1, 500).Select(index => $"LOAD-PROJECTION-{index:000}-跨部門-{new string('W', 64)}").ToArray();
+        var states = projects.Select((id, index) => new DashboardProjectionStateResult(id, read, index + 100, index + 99, 1,
+            BuildTimestampUtc, BuildTimestampUtc.AddMinutes(10), index % 2 == 0))
+            .Where(item => ProjectContext.Matches(scope, ProjectContext.AllProjectIdsSentinel) || ProjectContext.Matches(item.ProjectId, scope))
+            .ToArray();
+        return Task.FromResult(operations with
+        {
+            KnownProjectIds = projects,
+            Projections = states,
+            IncrementalRuns = [.. operations.IncrementalRuns, operations.IncrementalRuns[0] with
+            {
+                RunId = Guid.NewGuid(), JobType = "projection-retry", Status = PlatformBackgroundRunStatus.RetryScheduled
+            }],
+            ProjectionCoverage = new(false, false),
+            Authority = operations.Authority with { LatestSequence = read * 100 }
+        });
     }
 
     public async Task<ManagedFileUsageResult?> GetManagedFileUsageAsync(string projectId, DashboardExportAccount account,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (IsFixtureEnabled("operationsRecovery"))
+            return new ManagedFileUsageResult { ReadyObjectCount = 46, LiveVersionCount = 72 };
         if (!UseFileUsageFixture()) return null;
 
         if (ProjectContext.Matches(projectId, "dashboard-test-secondary"))
@@ -586,6 +726,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         cancellationToken.ThrowIfCancellationRequested();
         var toUtc = new DateTimeOffset(2026, 12, 3, 8, 0, 0, TimeSpan.Zero);
         var fromUtc = toUtc.AddHours(-24);
+        if (IsFixtureEnabled("operationsRecovery"))
+            return Task.FromResult(new ManagedFileAssessmentMonitorResult(fromUtc, toUtc, 37, 2, 1));
         return Task.FromResult(Profile != DashboardBrowserTestProfile.Empty && ProjectContext.Matches(projectId, "ContextHub")
             ? new ManagedFileAssessmentMonitorResult(fromUtc, toUtc, 17, 2, 1)
             : new ManagedFileAssessmentMonitorResult(fromUtc, toUtc, 0, 0, 0));
@@ -603,7 +745,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         {
             return Task.FromResult<IReadOnlyList<ManagedFileInventoryResult>>([]);
         }
-        var now = DateTimeOffset.UtcNow;
+        var now = UseFileDownloadFixture() && IsFixtureEnabled("fileNamedDates")
+            ? DomainLoadDate.AddMinutes(20)
+            : DateTimeOffset.UtcNow;
         ManagedFileInventoryResult[] files = [
             new(Guid.Parse("aaaaaaaa-1000-0000-0000-000000000001"), Guid.Parse("aaaaaaaa-2000-0000-0000-000000000001"),
                 "release-evidence.pdf", projectId, FileAssetState.Active, 3, FileVersionLifecycle.Ready, FileClassification.Sensitive,
@@ -701,7 +845,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(account);
-        if (FileNameSearchFixtureMode() != "true") return Task.FromResult<ManagedFileMetadataPage?>(null);
+        if (FileNameSearchFixtureMode() is not ("true" or "load")) return Task.FromResult<ManagedFileMetadataPage?>(null);
         if (limit != FileMetadataReadState.PageSize || offset < 0)
             throw new HttpRequestException("Synthetic filename page bounds did not match.", null, HttpStatusCode.BadRequest);
 
@@ -712,6 +856,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public async Task<ManagedFileInventoryResult?> GetManagedFileMetadataAsync(string projectId, Guid fileId, CancellationToken cancellationToken)
     {
+        if (IsPinnedFileRecovery(projectId, fileId)) return PinnedFileRecoveryVersions[0];
         if (FileNameSearchFixtureMode() is not null)
             return GetFileNameFixtureFiles(projectId).SingleOrDefault(file => file.FileId == fileId);
         return UseQuarantineReviewFixture() || UseFileDownloadFixture() || UseFileDeleteFixture()
@@ -751,8 +896,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private static ManagedFileMetadataPage FileNameFixturePage(IReadOnlyList<ManagedFileInventoryResult> files, int limit, int offset)
         => new(files.Skip(offset).Take(limit).ToArray(), limit, offset, (long)offset + limit < files.Count);
 
-    private static IReadOnlyList<ManagedFileInventoryResult> GetFileNameFixtureFiles(string projectId)
-        => ProjectContext.Matches(projectId, DownloadFixtureProject) ? FileNameFixtureFiles : [];
+    private IReadOnlyList<ManagedFileInventoryResult> GetFileNameFixtureFiles(string projectId)
+        => !ProjectContext.Matches(projectId, DownloadFixtureProject) ? [] :
+            FileNameSearchFixtureMode() == "load" ? FileInventoryLoad : FileNameFixtureFiles;
 
     private static readonly IReadOnlyList<ManagedFileInventoryResult> FileNameFixtureFiles = Enumerable.Range(1, 51)
         .Select(index => new ManagedFileInventoryResult(
@@ -768,6 +914,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public async Task<ManagedFileMetadataPage?> GetManagedFileVersionsAsync(string projectId, Guid fileId, int limit, int offset,
         CancellationToken cancellationToken)
     {
+        if (IsPinnedFileRecovery(projectId, fileId)) return FileNameFixturePage(PinnedFileRecoveryVersions, limit, offset);
         if ((!UseFileDownloadFixture() && !UseFileDeleteFixture()) || fileId != DownloadFixtureFileId) return null;
 
         var file = await GetManagedFileMetadataAsync(projectId, fileId, cancellationToken);
@@ -780,6 +927,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public async Task<ManagedFileInventoryResult?> GetManagedFileVersionAsync(string projectId, Guid fileId, Guid versionId,
         CancellationToken cancellationToken)
     {
+        if (IsPinnedFileRecovery(projectId, fileId))
+        {
+            if (versionId == PinnedFileRecoveryVersionId && Interlocked.Increment(ref _pinnedFileDetailReads) == 1)
+                throw new HttpRequestException("SYNTHETIC-PINNED-FILE-DIAGNOSTIC", null, HttpStatusCode.ServiceUnavailable);
+
+            return PinnedFileRecoveryVersions.SingleOrDefault(version => version.FileVersionId == versionId);
+        }
         if ((!UseFileDownloadFixture() && !UseFileDeleteFixture()) || fileId != DownloadFixtureFileId) return null;
 
         var file = await GetManagedFileMetadataAsync(projectId, fileId, cancellationToken);
@@ -847,7 +1001,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     private string? FileNameSearchFixtureMode()
         => _environment.IsEnvironment("Testing") &&
             QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
-                .TryGetValue("fileNameSearchFixture", out var mode) && mode.ToString() is "true" or "unsupported"
+                .TryGetValue("fileNameSearchFixture", out var mode) && mode.ToString() is "true" or "unsupported" or "load"
             ? mode.ToString()
             : null;
 
@@ -876,6 +1030,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<SecretSummary>> GetSecretsAsync(string projectId, CancellationToken cancellationToken)
     {
         CheckInventoryPermission(projectId);
+        if (IsDomainLoad("secrets")) return Task.FromResult(ReadSecretLoad(projectId, IsFixtureEnabled("secretRightsRecovery")));
         IReadOnlyList<SecretSummary> inventory = Profile == DashboardBrowserTestProfile.Empty
             ? []
             : [
@@ -979,6 +1134,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<SecretManagementHistoryPage?> GetSecretManagementHistoryAsync(string projectId, Guid secretId, int limit, int offset, CancellationToken cancellationToken)
     {
         if (!UseSecretManagementFixture(projectId, secretId)) return Task.FromResult<SecretManagementHistoryPage?>(null);
+        if (IsFixtureEnabled("secretManagementRecovery") && Interlocked.Increment(ref _secretManagementHistoryFixtureReads) == 1)
+            return Task.FromException<SecretManagementHistoryPage?>(new HttpRequestException(
+                "Synthetic history service unavailable.", null, HttpStatusCode.ServiceUnavailable));
+
         var now = DateTimeOffset.UtcNow;
         var rows = Enumerable.Range(0, ManagementFixtureRowCount).Skip(offset).Take(limit)
             .Select(index => new SecretManagementHistoryEntry(
@@ -1012,7 +1171,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         string? resourceType,
         string? resourceId,
         CancellationToken cancellationToken)
-        => Task.FromResult(new EffectiveRightsResult(
+    {
+        if (IsFixtureEnabled("secretRightsRecovery") && resourceType == "Secret" &&
+            resourceId == InventoryLoadId("78930000", 500).ToString("D") && Interlocked.Increment(ref _secretRightsRecoveryReads) == 1)
+            return Task.FromException<EffectiveRightsResult>(new HttpRequestException("SYNTHETIC-RIGHTS-DIAGNOSTIC", null, HttpStatusCode.ServiceUnavailable));
+
+        return Task.FromResult(new EffectiveRightsResult(
             projectId,
             "browser-test-user",
             new SecurityRevisionVector(4, 7, 9, 3),
@@ -1025,6 +1189,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 string.Equals(right, "secret.reveal", StringComparison.OrdinalIgnoreCase)
                     ? "Explicit deny keeps secret material non-observable."
                     : "The current project policy grants this right.")).ToArray()));
+    }
 
     public Task<EffectiveRightsResult?> GetCurrentProjectRightsAsync(string projectId, IReadOnlyList<string> rights,
         DashboardExportAccount account, CancellationToken cancellationToken)
@@ -1045,7 +1210,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         {
             var allowed = string.Equals(right, "read", StringComparison.OrdinalIgnoreCase);
             return new EffectiveRightDecision(right, allowed, allowed ? "Project" : "DefaultDeny",
-                ["synthetic-policy-anchor-hidden"], allowed ? "Allowed at Project tier." : "No applicable rule was found.");
+                ["synthetic-policy-anchor-hidden"], allowed
+                    ? "Allowed at Project tier. 2 policy-derived and 1 explicit rule(s) were evaluated."
+                    : "Denied at DefaultDeny tier; deny wins within the selected tier. No applicable rule was found.");
         }).ToArray();
         return Task.FromResult<EffectiveRightsResult?>(new(projectId, account.UserId.ToString("D"), new(41, 57, 69, 83), decisions));
     }
@@ -1069,14 +1236,23 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         DashboardExportAccount account, CancellationToken cancellationToken)
         => GetStepUpRequirementAsync(operation, purpose, resourceType, resourceId, cancellationToken);
 
-    public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken)
+    public Task<PagedResult<MemoryListItemResult>> GetMemoriesAsync(MemoryListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
+        if (IsFixtureEnabled("inventoryRetryFixture") && request.Page == 2 &&
+            Interlocked.Increment(ref _memoryInventoryPageFailureReads) == 1)
+            return Task.FromException<PagedResult<MemoryListItemResult>>(
+                new HttpRequestException("Synthetic inventory page failure", null, HttpStatusCode.ServiceUnavailable));
+
         if (IsFixtureEnabled("memoryReadRecoveryFixture") && request.Query == "synthetic search" &&
             Interlocked.Increment(ref _memoryQueryFailureFixtureReads) == 1)
             return Task.FromException<PagedResult<MemoryListItemResult>>(
                 new HttpRequestException("Synthetic list failure", null, HttpStatusCode.ServiceUnavailable));
 
         var memories = BuildMemories().AsEnumerable();
+        if (IsFixtureEnabled("memorySummaryMode") && request.QueryMode == MemoryQueryMode.SummaryOnly)
+        {
+            memories = [CreateMemory(0, "load-summary-001", "LOAD-SUMMARY-001", "Synthetic read-only shared summary.", true)];
+        }
 
         if (!string.IsNullOrWhiteSpace(request.ProjectId))
         {
@@ -1088,6 +1264,17 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             memories = memories.Where(document => document.ProjectId.Contains(request.ProjectQuery, StringComparison.OrdinalIgnoreCase));
         }
 
+        var load = IsFixtureEnabled("inventoryLoad");
+        if (load)
+        {
+            memories = memories.Where(document => (request.Scope is null || document.Scope == request.Scope) &&
+                (request.MemoryType is null || document.MemoryType == request.MemoryType) &&
+                (request.Status is null || document.Status == request.Status) &&
+                (request.SourceType is null || document.SourceType == request.SourceType) &&
+                (request.Tag is null || document.Tags.Contains(request.Tag, StringComparer.OrdinalIgnoreCase)) &&
+                (ContainsLoadText(document.Title, request.Query) || ContainsLoadText(document.Content, request.Query) ||
+                    ContainsLoadText(document.SourceRef, request.Query)));
+        }
         var items = memories.Select(document => new MemoryListItemResult(
             document.Id,
             document.ProjectId,
@@ -1106,6 +1293,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             document.UpdatedAt,
             document.IsReadOnly)).ToArray();
 
+        if (load) return Task.FromResult(InventoryPage(items, request.Page, request.PageSize));
         return Task.FromResult(new PagedResult<MemoryListItemResult>(
             items,
             request.Page,
@@ -1113,11 +1301,42 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             items.Length));
     }
 
-    public Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>([]);
+    public Task<IReadOnlyList<ConversationCheckpointSearchResult>> SearchConversationCheckpointsAsync(ConversationCheckpointSearchRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
+    {
+        if (!IsFixtureEnabled("memoryCheckpointFallback"))
+            return Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>([]);
 
-    public Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<ChatGptProposalResult>>([
+        if (request.Query == "checkpoint-fallback-timeout")
+            return Task.FromException<IReadOnlyList<ConversationCheckpointSearchResult>>(
+                new HttpRequestException("Synthetic checkpoint lookup timeout", null, HttpStatusCode.ServiceUnavailable));
+
+        if (request.Query != "checkpoint-fallback-match")
+            return Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>([]);
+
+        var now = DateTimeOffset.UtcNow;
+        var rows = new[]
+        {
+            new ConversationCheckpointSearchResult(
+                Guid.Parse("aac00000-0000-0000-0000-000000000001"),
+                Guid.Parse("aac00000-0000-0000-0000-000000000002"),
+                "CHECKPOINT-CONVERSATION-" + new string('C', 128), "checkpoint-turn", "ContextHub", "ContextHub",
+                "checkpoint-task", "Codex", ConversationEventType.SessionCheckpoint, ConversationSourceKind.AgentSupplemental,
+                "synthetic-fixture", "暫存原文 CHECKPOINT-EXCERPT-" + new string('A', 128), now,
+                "checkpoint-only", 0, null, null, ""),
+            new ConversationCheckpointSearchResult(
+                Guid.Parse("aac00000-0000-0000-0000-000000000003"),
+                Guid.Parse("aac00000-0000-0000-0000-000000000002"),
+                "CHECKPOINT-CONVERSATION-FAILED", "checkpoint-failed-turn", "ContextHub", "ContextHub",
+                "checkpoint-task", "Codex", ConversationEventType.TurnCompleted, ConversationSourceKind.AgentSupplemental,
+                "synthetic-fixture", "CHECKPOINT-FAILED-EXCERPT", now,
+                "promotion-failed", 1, ConversationPromotionStatus.Failed, null, "CheckpointError-" + new string('W', 144))
+        };
+        return Task.FromResult<IReadOnlyList<ConversationCheckpointSearchResult>>(rows.Take(request.Limit).ToArray());
+    }
+
+    public Task<IReadOnlyList<ChatGptProposalResult>> GetChatGptProposalsAsync(ChatGptProposalListRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
+        => IsProposalRecoveryFixture() ? ReadProposalRecovery(request)
+            : Task.FromResult<IReadOnlyList<ChatGptProposalResult>>(IsDomainLoad("proposals") ? ReadProposalLoad(request) : [
             new ChatGptProposalResult(
                 Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
                 "memory_upsert",
@@ -1136,8 +1355,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 DateTimeOffset.UtcNow.AddMinutes(-4))
         ]);
 
-    public Task<ChatGptProposalResult> ApproveChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken)
-        => Task.FromResult(new ChatGptProposalResult(
+    public Task<ChatGptProposalResult> ApproveChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken, DashboardExportAccount? account = null)
+        => IsProposalRecoveryFixture() ? DecideProposalRecovery(id, approve: true) : Task.FromResult(new ChatGptProposalResult(
             id,
             "memory_upsert",
             ChatGptProposalStatus.Applied,
@@ -1154,13 +1373,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             DateTimeOffset.UtcNow.AddMinutes(-12),
             DateTimeOffset.UtcNow));
 
-    public Task<ChatGptProposalResult> RejectChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken)
-        => Task.FromResult(new ChatGptProposalResult(
+    public Task<ChatGptProposalResult> RejectChatGptProposalAsync(Guid id, string note, CancellationToken cancellationToken, DashboardExportAccount? account = null)
+        => IsProposalRecoveryFixture() ? DecideProposalRecovery(id, approve: false)
+            : Task.FromResult(RecordDomainDismissal("proposals", id, new ChatGptProposalResult(
             id,
             "memory_upsert",
             ChatGptProposalStatus.Rejected,
-            ProjectContext.DefaultProjectId,
-            ProjectContext.DefaultProjectId,
+            IsDomainLoad("proposals") ? InventoryLoadProject : ProjectContext.DefaultProjectId,
+            IsDomainLoad("proposals") ? InventoryLoadProject : ProjectContext.DefaultProjectId,
             "ChatGPT proposed memory",
             note,
             """{"externalKey":"chatgpt:test"}""",
@@ -1170,13 +1390,16 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             null,
             note,
             DateTimeOffset.UtcNow.AddMinutes(-12),
-            DateTimeOffset.UtcNow));
+            DateTimeOffset.UtcNow)));
 
     public Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
         => GetMemoryGraphAsync(request, cancellationToken);
 
     public Task<MemoryGraphResult> GetMemoryGraphAsync(MemoryGraphRequest request, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("graphRefreshFailure") && request.MaxNodes == 119)
+            throw new HttpRequestException("圖譜替身原始診斷 GRAPH_FIXTURE_UNAVAILABLE", null, HttpStatusCode.ServiceUnavailable);
+
         var candidates = FilterGraphMemories(request, BuildMemories()).ToArray();
         if (candidates.Length == 0)
         {
@@ -1287,28 +1510,64 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                     $"{document.Title} v{index}",
                     $"{document.Summary} / revision {index}",
                     index == 1 ? "update" : "refresh-shared-summary-layer",
-                    DateTimeOffset.UnixEpoch.AddHours(-index));
+                    IsFixtureEnabled("graphNamedDates")
+                        ? DomainLoadDate.AddMinutes(-index)
+                        : DateTimeOffset.UnixEpoch.AddHours(-index));
             })
             .ToArray();
 
     public Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, DashboardExportAccount account, CancellationToken cancellationToken)
-        => GetMemoryDetailsAsync(id, cancellationToken);
+        => GetMemoryDetailsCoreAsync(id, account, cancellationToken);
 
     public Task<MemoryDetailsResult?> GetMemoryDetailsAsync(Guid id, CancellationToken cancellationToken)
+        => GetMemoryDetailsCoreAsync(id, null, cancellationToken);
+
+    private Task<MemoryDetailsResult?> GetMemoryDetailsCoreAsync(Guid id, DashboardExportAccount? account, CancellationToken cancellationToken)
     {
         if (IsFixtureEnabled("memoryReadRecoveryFixture") && Interlocked.Increment(ref _memoryDetailFailureFixtureReads) == 1)
             return Task.FromException<MemoryDetailsResult?>(
                 new HttpRequestException("Synthetic detail failure", null, HttpStatusCode.ServiceUnavailable));
 
-        var document = BuildMemories().FirstOrDefault(memory => memory.Id == id) ?? BuildMemories().FirstOrDefault();
+        var memories = BuildMemories();
+        var document = IsMemoryEditReadbackFixture
+            ? ReadMemoryEditFixtureDetails(id, account, cancellationToken)
+            : memories.FirstOrDefault(memory => memory.Id == id);
+        if (document is null && !IsMemoryEditReadbackFixture && !IsFixtureEnabled("inventoryLoad")) document = memories.FirstOrDefault();
         if (document is null)
         {
             return Task.FromResult<MemoryDetailsResult?>(null);
         }
 
+        if (IsFixtureEnabled("memoryExactReadback") && document.ExternalKey == "load-memory-500" &&
+            Interlocked.Increment(ref _lastMemoryReadFailures) == 1)
+            return Task.FromException<MemoryDetailsResult?>(
+                new HttpRequestException("Synthetic memory readback error", null, HttpStatusCode.ServiceUnavailable));
+
         var chunkText = Profile == DashboardBrowserTestProfile.Dense
             ? string.Join(Environment.NewLine, Enumerable.Range(1, 8).Select(index => $"Dense chunk line {index}: shared summary, project isolation, and runtime layout verification payload {index}."))
             : "這是一個示範 chunk。";
+
+        var sourceContext = new MemorySourceContextResult(
+            Guid.Parse("a1000000-0000-0000-0000-000000000001"),
+            "Browser Test Source",
+            "cursor-demo",
+            "v1",
+            "https://example.com/docs/context-hub",
+            DateTimeOffset.UtcNow.AddMinutes(-45),
+            DateTimeOffset.UtcNow.AddMinutes(-30),
+            ["browser-tests", "graph-page"]);
+        if (IsFixtureEnabled("sourceContextLocale"))
+        {
+            sourceContext = document.ExternalKey is "load-memory-001" or "load-memory-500"
+                ? new(null, " ", null, null, string.Empty, null, null, [])
+                : sourceContext with
+                {
+                    ConnectorName = "來源 Connector " + new string('W', 144),
+                    SourceVersion = "release-" + new string('v', 144),
+                    OriginPathOrUrl = "https://example.com/source/" + new string('a', 144),
+                    LastSuccessfulSyncAt = DomainLoadDate
+                };
+        }
 
         return Task.FromResult<MemoryDetailsResult?>(new MemoryDetailsResult(
             document,
@@ -1341,15 +1600,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                     DateTimeOffset.UtcNow.AddHours(-6))
             ],
             null,
-            new MemorySourceContextResult(
-                Guid.Parse("a1000000-0000-0000-0000-000000000001"),
-                "Browser Test Source",
-                "cursor-demo",
-                "v1",
-                "https://example.com/docs/context-hub",
-                DateTimeOffset.UtcNow.AddMinutes(-45),
-                DateTimeOffset.UtcNow.AddMinutes(-30),
-                ["browser-tests", "graph-page"])));
+            sourceContext));
     }
 
     private int _memoryEditVersionOffset;
@@ -1357,6 +1608,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<MemoryDocument?> GetMemoryForEditAsync(string projectId, Guid memoryId, CancellationToken cancellationToken,
         DashboardExportAccount? account = null)
     {
+        if (IsMemoryEditReadbackFixture)
+        {
+            return Task.FromResult<MemoryDocument?>(ReadMemoryEditFixture(memoryId, projectId, account, cancellationToken));
+        }
+
         var document = BuildMemories().SingleOrDefault(memory =>
             memory.Id == memoryId && ProjectContext.Matches(memory.ProjectId, projectId));
         return Task.FromResult(document is null || _memoryEditVersionOffset == 0
@@ -1366,6 +1622,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public async Task<MemoryEditReceipt> ApplyMemoryEditAsync(MemoryEditCommand command, CancellationToken cancellationToken,
         DashboardExportAccount? account = null)
     {
+        if (IsMemoryEditReadbackFixture)
+        {
+            return ApplyMemoryEditFixture(command, account, cancellationToken);
+        }
+
         if (!QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
             .TryGetValue("memoryEditFixture", out var enabled) || !bool.TryParse(enabled.ToString(), out var active) || !active)
             throw new NotSupportedException("Versioned memory edits are unavailable in this test profile.");
@@ -1415,9 +1676,29 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             request.ForceOverwrite ? (Profile == DashboardBrowserTestProfile.Empty ? 0 : 2) : 0,
             BuildMemories().Take(Profile == DashboardBrowserTestProfile.Empty ? 0 : 2).Select(memory => memory.Id).ToArray()));
 
-    public Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<UserPreferenceResult>> GetPreferencesAsync(UserPreferenceKind? kind, bool includeArchived, int limit, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
     {
-        var items = BuildPreferences();
+        if (IsFixtureEnabled("settingsNamedDates"))
+        {
+            var updated = new DateTimeOffset(2026, 11, 30, 23, 53, 42, TimeSpan.Zero);
+            return Task.FromResult<IReadOnlyList<UserPreferenceResult>>(
+                [new(Guid.Parse("a074b94c-efd3-4cbf-beec-5e1cb5db75a1"), "settings-import-fault-001",
+                    default, "SYNTHETIC-EXISTING-PREFERENCE", "Synthetic existing content", "Browser test", [],
+                    0.5m, 0.5m, MemoryStatus.Active, updated.AddDays(-1), updated)]);
+        }
+
+        if (IsDomainLoad("preferences") && IsFixtureEnabled("preferenceCatalogRecovery"))
+            return ReadPreferenceCatalogAsync(kind, limit);
+
+        var items = IsDomainLoad("preferences") ? PreferenceDomainLoad : BuildPreferences();
+        if (IsPreferenceRecoveryFixture())
+        {
+            if (Interlocked.Exchange(ref _preferenceReadFailures, 0) == 1)
+                return Task.FromException<IReadOnlyList<UserPreferenceResult>>(PreferenceUnavailable());
+
+            if (_preferenceReadback is { } saved)
+                items = items.Select(item => item.Id == saved.Id ? saved : item).ToArray();
+        }
         if (kind.HasValue)
         {
             items = items.Where(item => item.Kind == kind.Value).ToArray();
@@ -1429,8 +1710,22 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<IReadOnlyList<UserPreferenceResult>> ExportPreferencesAsync(int limit, DashboardExportAccount account, CancellationToken cancellationToken)
         => GetPreferencesAsync(null, includeArchived: true, limit, cancellationToken);
 
-    public Task<UserPreferenceResult> UpsertPreferenceAsync(UserPreferenceUpsertRequest request, CancellationToken cancellationToken)
+    public Task<UserPreferenceResult> UpsertPreferenceAsync(UserPreferenceUpsertRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
     {
+        if (IsPreferenceRecoveryFixture())
+        {
+            if (Interlocked.Increment(ref _preferenceSaveAttempts) == 1)
+                return Task.FromException<UserPreferenceResult>(PreferenceUnavailable());
+
+            var item = _preferenceReadback ?? PreferenceDomainLoad.Single(item => item.Key == request.Key);
+            _preferenceReadback = item with { Title = request.Title, Content = request.Content };
+            Interlocked.Exchange(ref _preferenceReadFailures, 1);
+            return Task.FromResult(_preferenceReadback);
+        }
+
+        if (IsFixtureEnabled("settingsRecovery") && request.Key == "settings-import-fault-500")
+            throw new HttpRequestException("偏好替身原始診斷 SETTINGS_IMPORT_FIXTURE_UNAVAILABLE", null, HttpStatusCode.ServiceUnavailable);
+
         if (Profile == DashboardBrowserTestProfile.PreferenceMetadata)
         {
             var existing = MetadataPreferences.GetValueOrDefault(request.Key);
@@ -1460,8 +1755,21 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             DateTimeOffset.UtcNow));
     }
 
-    public Task<UserPreferenceResult> ArchivePreferenceAsync(Guid id, bool archived, CancellationToken cancellationToken)
-        => Task.FromResult(new UserPreferenceResult(
+    public Task<UserPreferenceResult> ArchivePreferenceAsync(Guid id, bool archived, CancellationToken cancellationToken, DashboardExportAccount? account = null, bool preserveFailureStatusCode = false)
+    {
+        if (IsPreferenceRecoveryFixture())
+        {
+            var item = _preferenceReadback is { } saved && saved.Id == id
+                ? saved
+                : PreferenceDomainLoad.Single(item => item.Id == id);
+            _preferenceReadback = item with { Status = archived ? MemoryStatus.Archived : MemoryStatus.Active };
+            Interlocked.Exchange(ref _preferenceReadFailures, 1);
+            if (archived && Interlocked.Increment(ref _preferenceArchiveAttempts) == 1)
+                return Task.FromException<UserPreferenceResult>(PreferenceUnavailable());
+            return Task.FromResult(_preferenceReadback);
+        }
+
+        return Task.FromResult(new UserPreferenceResult(
             id,
             "archived-preference",
             UserPreferenceKind.CommunicationStyle,
@@ -1474,27 +1782,89 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             archived ? MemoryStatus.Archived : MemoryStatus.Active,
             DateTimeOffset.UtcNow.AddDays(-2),
             DateTimeOffset.UtcNow));
+    }
 
-    public Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<LogEntryResult>>(BuildLogs(DateTimeOffset.UtcNow));
+    public Task<IReadOnlyList<LogEntryResult>> SearchLogsAsync(LogQueryRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
+        => Task.FromResult<IReadOnlyList<LogEntryResult>>(IsLogLoadFixture() ? SearchLogLoadFixture(request) : BuildLogs(DateTimeOffset.UtcNow));
 
-    public Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken)
-        => Task.FromResult<LogEntryResult?>(BuildLogs(DateTimeOffset.UtcNow).FirstOrDefault(log => log.Id == id) ?? BuildLogs(DateTimeOffset.UtcNow).FirstOrDefault());
+    public Task<LogEntryResult?> GetLogAsync(long id, CancellationToken cancellationToken, DashboardExportAccount? account = null)
+        => IsLogLoadFixture() ? ReadLogLoadFixtureAsync(id)
+            : Task.FromResult<LogEntryResult?>(BuildLogs(DateTimeOffset.UtcNow).FirstOrDefault(log => log.Id == id)
+                ?? BuildLogs(DateTimeOffset.UtcNow).FirstOrDefault());
 
     public Task<PagedResult<JobListItemResult>> GetJobsAsync(JobListRequest request, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("inventoryLoad"))
+        {
+            if (IsFixtureEnabled("jobsReadbackFixture") && Interlocked.Exchange(ref _jobsReadbackListFailures, 0) == 1)
+                return Task.FromException<PagedResult<JobListItemResult>>(JobsReadbackUnavailable());
+            if (IsFixtureEnabled("jobsFilterRecovery") && request.Status == MemoryJobStatus.Failed &&
+                Interlocked.Increment(ref _jobsFilterReads) is 1 or 3)
+                return Task.FromException<PagedResult<JobListItemResult>>(JobsReadbackUnavailable());
+
+            var pageRecovery = IsFixtureEnabled("jobsPageRecovery");
+            var secondPageRead = pageRecovery && request.Page == 2 ? Interlocked.Increment(ref _jobsPageRecoveryReads) : 0;
+            if (secondPageRead == 1)
+                return Task.FromException<PagedResult<JobListItemResult>>(JobsReadbackUnavailable());
+
+            var jobsInInventory = BuildJobLoad(pageRecovery
+                ? new DateTimeOffset(2026, 12, 4, 0, 0, 0, TimeSpan.Zero)
+                : null);
+            if (IsFixtureEnabled("jobsNamedDates"))
+            {
+                var created = new DateTimeOffset(2026, 11, 30, 23, 51, 57, TimeSpan.Zero);
+                const int selectedFixtureIndex = 1;
+                var dated = jobsInInventory[selectedFixtureIndex] with
+                {
+                    CreatedAt = created,
+                    StartedAt = created.AddMinutes(6).AddSeconds(15),
+                    CompletedAt = created.AddMinutes(10).AddSeconds(49)
+                };
+                jobsInInventory = [.. jobsInInventory.Take(selectedFixtureIndex), dated, .. jobsInInventory.Skip(selectedFixtureIndex + 1)];
+            }
+            if (secondPageRead > 1)
+            {
+                const int firstRowOfSecondPage = 25;
+                var previousSuccess = Interlocked.CompareExchange(ref _jobsPageRecoveryFirstSuccessRead, secondPageRead, 0);
+                var firstSuccess = previousSuccess == 0 ? secondPageRead : previousSuccess;
+                jobsInInventory = [..jobsInInventory.Take(firstRowOfSecondPage), jobsInInventory[firstRowOfSecondPage] with
+                {
+                    PayloadJson = $$"""{"marker":"LOAD-JOB-026","firstSuccessfulPage2Read":{{firstSuccess}}}"""
+                }, ..jobsInInventory.Skip(firstRowOfSecondPage + 1)];
+            }
+            var rows = _jobsReadback is { } queued
+                ? jobsInInventory.Prepend(new JobListItemResult(queued.Id, queued.JobType, queued.Status, queued.PayloadJson,
+                    queued.Error, queued.CreatedAt, queued.StartedAt, queued.CompletedAt, queued.ProjectId))
+                : jobsInInventory;
+            var matches = rows.Where(job => (request.Status is null || job.Status == request.Status) &&
+                (request.JobType is null || job.JobType == request.JobType)).ToArray();
+            return Task.FromResult(InventoryPage(matches, request.Page, request.PageSize));
+        }
         var jobs = BuildJobs(DateTimeOffset.UtcNow);
         return Task.FromResult(new PagedResult<JobListItemResult>(jobs, request.Page, request.PageSize, jobs.Count));
     }
 
     public Task<EnqueueReindexResult> EnqueueReindexAsync(EnqueueReindexRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new EnqueueReindexResult(Guid.NewGuid(), MemoryJobStatus.Pending));
+        => IsFixtureEnabled("jobsReadbackFixture")
+            ? EnqueueJobsReadbackFixtureAsync(request)
+            : Task.FromResult(new EnqueueReindexResult(Guid.NewGuid(), MemoryJobStatus.Pending));
 
-    public Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken)
+    public Task<JobResult> GetJobAsync(Guid id, DashboardExportAccount? account, CancellationToken cancellationToken)
+        => ReadJobsReadbackFixtureAsync(id);
+
+    public Task<EnqueueSummaryRefreshResult> EnqueueSummaryRefreshAsync(EnqueueSummaryRefreshRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
         => Task.FromResult(new EnqueueSummaryRefreshResult(Guid.NewGuid(), MemoryJobStatus.Pending));
 
     public Task<MaintenanceStatusResult> GetMaintenanceStatusAsync(CancellationToken cancellationToken)
-        => Task.FromResult(BuildInactiveMaintenanceStatus());
+        => Task.FromResult(IsFixtureEnabled("jobsMaintenanceFailedPhase")
+            ? BuildInactiveMaintenanceStatus() with { Phase = MaintenancePhase.Failed }
+            : IsFixtureEnabled("jobsNamedDates")
+                ? BuildInactiveMaintenanceStatus() with
+                {
+                    Phase = MaintenancePhase.Scheduled,
+                    EstimatedEndsAtUtc = new DateTimeOffset(2026, 12, 1, 0, 10, 45, TimeSpan.Zero)
+                }
+                : BuildInactiveMaintenanceStatus());
 
     public Task<MaintenanceStatusResult> ScheduleMaintenanceAsync(MaintenanceWindowRequest request, CancellationToken cancellationToken)
         => Task.FromResult(BuildInactiveMaintenanceStatus() with
@@ -1519,6 +1889,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<MaintenanceRunResult>> GetMaintenanceRunsAsync(int limit, CancellationToken cancellationToken)
     {
+        if (IsRetentionReadbackFixture()) return ReadRetentionFixtureHistoryAsync();
+
         var result = BuildRetentionResult(MemoryDataRetentionRunMode.Classify);
         return Task.FromResult<IReadOnlyList<MaintenanceRunResult>>(
         [
@@ -1537,10 +1909,16 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<ProjectInformationResult?> GetProjectInformationAsync(
         string projectId, DashboardExportAccount account, CancellationToken cancellationToken)
-        => GetProjectInformationAsync(projectId, cancellationToken);
+        => ProjectDetailsSaveMode is { } mode
+            ? ReadProjectDetailsSaveFixtureAsync(projectId, account, mode, cancellationToken)
+            : GetProjectInformationAsync(projectId, cancellationToken);
 
     public Task<ProjectInformationResult?> GetProjectInformationAsync(string projectId, CancellationToken cancellationToken)
-        => Task.FromResult(_projectInformation is not null && string.Equals(_projectInformation.ProjectId, projectId, StringComparison.OrdinalIgnoreCase)
+        => ProjectDetailsSaveMode is not null
+            ? Task.FromException<ProjectInformationResult?>(new UnauthorizedAccessException())
+            : Task.FromResult(IsProjectDomainLoad() ? ReadProjectDomainFixture(includeInactive: true).Select(item => item.Information)
+            .FirstOrDefault(item => ProjectContext.Matches(item.ProjectId, projectId)) :
+            _projectInformation is not null && string.Equals(_projectInformation.ProjectId, projectId, StringComparison.OrdinalIgnoreCase)
             ? _projectInformation
             : null);
 
@@ -1550,6 +1928,14 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<ProjectInformationListItem>> GetProjectInformationProjectsAsync(bool includeInactive, CancellationToken cancellationToken)
     {
+        if (IsProjectDomainLoad())
+        {
+            if (!includeInactive && IsFixtureEnabled("projectLifecycleInactiveListFailure") &&
+                Interlocked.Increment(ref _activeProjectListFailureAttempts) == 1)
+                return Task.FromException<IReadOnlyList<ProjectInformationListItem>>(
+                    new HttpRequestException("Synthetic active project directory unavailable.", null, HttpStatusCode.ServiceUnavailable));
+            return Task.FromResult(ReadProjectDomainFixture(includeInactive));
+        }
         IReadOnlyList<ProjectInformationListItem> projects =
         [
             new(new ProjectInformationResult(Guid.Parse("cccccccc-0000-0000-0000-000000000001"), "dashboard-test", "Dashboard test", "Dashboard UI test project information.", DateTimeOffset.UtcNow), 3),
@@ -1568,10 +1954,88 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<ProjectInformationResult> UpsertProjectInformationAsync(
         ProjectInformationUpdateRequest request, DashboardExportAccount account, CancellationToken cancellationToken)
-        => UpsertProjectInformationAsync(request, cancellationToken);
+        => ProjectDetailsSaveMode is { } mode
+            ? SaveProjectDetailsFixtureAsync(request, account, mode, cancellationToken)
+            : UpsertProjectInformationAsync(request, cancellationToken);
+
+    private const string ConversationAdjudicationFixtureProject = "dashboard-test";
+    private static readonly ConversationAdjudicationCandidate ConversationAdjudicationFixtureCandidate = new(
+        Guid.Parse("22222222-2222-4222-8222-222222222222"), ConversationAdjudicationFixtureProject, "SYNTHETIC-ADJUDICATION-RECONCILE",
+        ConversationPromotionStatus.RequiresUserDecision, new string('a', 64), new string('b', 64), "ResolvedWithoutDelete", true, false);
+
+    public Task<ConversationAdjudicationReviewPage> GetConversationAdjudicationPageAsync(string projectId, int offset,
+        string? expectedInventoryToken, DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsFixtureEnabled("adjudicationLabelRecovery") || projectId != ConversationAdjudicationFixtureProject ||
+            account.SessionId is null || offset != 0 || expectedInventoryToken is not null)
+            throw new NotSupportedException();
+
+        if (Interlocked.Increment(ref _conversationAdjudicationPreviewReads) == 2)
+            throw new HttpRequestException("SYNTHETIC-PREVIEW-PRIVATE-DETAIL", null, HttpStatusCode.Conflict);
+
+        var candidate = ConversationAdjudicationFixtureCandidate;
+        return Task.FromResult(new ConversationAdjudicationReviewPage(new(projectId, 1, 1, 0, 0, false, [candidate])
+        {
+            InventoryToken = new string('c', 64)
+        }, new Dictionary<Guid, IReadOnlyList<ConversationAdjudicationAction>>
+        {
+            [candidate.InsightId] = [ConversationAdjudicationAction.Reconcile]
+        }));
+    }
+
+    public Task<ConversationAdjudicationReceipt> ApplyConversationAdjudicationAsync(ConversationAdjudicationRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsFixtureEnabled("adjudicationLabelRecovery") || account.SessionId is null)
+            throw new NotSupportedException();
+
+        if (_conversationAdjudicationRequest is not null)
+        {
+            _conversationAdjudicationDuplicate = true;
+            throw new InvalidOperationException("The fixture received a duplicate write.");
+        }
+
+        var candidate = ConversationAdjudicationFixtureCandidate;
+        if (_conversationAdjudicationPreviewReads != 3 || request.InsightId != candidate.InsightId ||
+            request.ExpectedEvidenceToken != candidate.EvidenceToken || request.ProjectId != candidate.ProjectId ||
+            request.Action != ConversationAdjudicationAction.Reconcile || request.OperationId == Guid.Empty ||
+            request.Reason != "Synthetic receipt test only." || request.GovernanceRunId != "synthetic-audit")
+            throw new InvalidOperationException("The synthetic adjudication did not match the fixture.");
+
+        _conversationAdjudicationRequest = request;
+        _conversationAdjudicationAccount = account;
+        throw new HttpRequestException("SYNTHETIC-APPLY-PRIVATE-DETAIL", null, HttpStatusCode.ServiceUnavailable);
+    }
+
+    public Task<ConversationAdjudicationReceiptLookupResult> ReadConversationAdjudicationReceiptAsync(ConversationAdjudicationRequest request,
+        DashboardExportAccount account, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsFixtureEnabled("adjudicationLabelRecovery") || _conversationAdjudicationDuplicate ||
+            request != _conversationAdjudicationRequest || account != _conversationAdjudicationAccount)
+            throw new NotSupportedException();
+
+        var candidate = ConversationAdjudicationFixtureCandidate;
+        var fingerprint = Interlocked.Increment(ref _conversationAdjudicationLookupReads) switch
+        {
+            1 => new string('d', 64),
+            2 => candidate.EvidenceFingerprint,
+            _ => throw new InvalidOperationException("The fixture received an extra receipt lookup.")
+        };
+        return Task.FromResult(new ConversationAdjudicationReceiptLookupResult(request.OperationId,
+            new ConversationAdjudicationReceipt(
+                request.OperationId, candidate.InsightId, candidate.ProjectId, nameof(ConversationAdjudicationAction.Reconcile), candidate.Classification,
+                nameof(ConversationPromotionStatus.RequiresUserDecision), nameof(ConversationPromotionStatus.Skipped),
+                request.Reason, request.GovernanceRunId, fingerprint, DateTimeOffset.UnixEpoch, false)));
+    }
 
     public Task<ProjectInformationResult> UpsertProjectInformationAsync(ProjectInformationUpdateRequest request, CancellationToken cancellationToken)
     {
+        if (ProjectDetailsSaveMode is not null)
+            return Task.FromException<ProjectInformationResult>(new UnauthorizedAccessException());
+
         _projectInformation = new ProjectInformationResult(
             Guid.Parse("cccccccc-0000-0000-0000-000000000001"),
             request.ProjectId,
@@ -1605,10 +2069,34 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<ProjectHierarchyResult> GetProjectChildrenAsync(string parentProjectId, CancellationToken cancellationToken)
     {
-        IReadOnlyList<string> children = parentProjectId switch
+        var treeRecovery = IsProjectDomainLoad() && IsFixtureEnabled("projectTreeReadRecovery");
+        if (treeRecovery && IsFixtureEnabled("projectTreeReadMixedFailure") && parentProjectId == "project-load-001" &&
+            Interlocked.Increment(ref _topologyRootHierarchyReads) == 2)
         {
-            "dashboard-test" => ["dashboard-test-secondary"],
-            "Vital_AirMeet" => ["Vital_AirMeet_BackEnd", "Vital_AirMeet_Document"],
+            return Task.FromException<ProjectHierarchyResult>(new HttpRequestException(null, null, HttpStatusCode.ServiceUnavailable));
+        }
+        if (treeRecovery && parentProjectId == "project-load-500" && Interlocked.Increment(ref _topologyLastHierarchyReads) == 2)
+        {
+            var status = IsFixtureEnabled("projectTreeReadDenied") ? HttpStatusCode.Forbidden : HttpStatusCode.ServiceUnavailable;
+            return Task.FromException<ProjectHierarchyResult>(new HttpRequestException("SYNTHETIC-TREE-HIERARCHY-DIAGNOSTIC", null, status));
+        }
+
+        if (IsProjectDomainLoad() && IsFixtureEnabled("projectWorkspaceReadRecovery") && parentProjectId == "project-load-500" &&
+            Interlocked.Increment(ref _projectWorkspaceHierarchyReads) == 1)
+        {
+            if (IsFixtureEnabled("projectMalformedHierarchy"))
+                return Task.FromResult(new ProjectHierarchyResult(parentProjectId, null!, DateTimeOffset.UtcNow));
+            return Task.FromException<ProjectHierarchyResult>(new HttpRequestException("SYNTHETIC-PROJECT-HIERARCHY-DIAGNOSTIC", null,
+                System.Net.HttpStatusCode.ServiceUnavailable));
+        }
+
+        IReadOnlyList<string> children = (IsProjectDomainLoad(), parentProjectId) switch
+        {
+            (true, "project-load-001") => ["project-load-002", "project-load-499"],
+            (true, "project-load-499") => ["project-load-500"],
+            (true, "project-load-003") when treeRecovery => ["project-load-004"],
+            (_, "dashboard-test") => ["dashboard-test-secondary"],
+            (_, "Vital_AirMeet") => ["Vital_AirMeet_BackEnd", "Vital_AirMeet_Document"],
             _ => []
         };
         return Task.FromResult(new ProjectHierarchyResult(parentProjectId, children, DateTimeOffset.UtcNow));
@@ -1623,6 +2111,17 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<DiscussionThreadResult>> GetDiscussionThreadsAsync(DiscussionThreadListRequest request, CancellationToken cancellationToken)
     {
+        if (IsDomainLoad("discussions"))
+        {
+            if (request.Offset == 400 && IsFixtureEnabled("discussionBatchRecovery") &&
+                Interlocked.Increment(ref _discussionLastBatchAttempts) == 1)
+                return Task.FromException<IReadOnlyList<DiscussionThreadResult>>(DiscussionFixtureUnavailable());
+            return Task.FromResult<IReadOnlyList<DiscussionThreadResult>>(DiscussionDomainLoad
+                .Where(row => (request.ProjectId is null || row.ParticipantProjectIds.Contains(request.ProjectId, ProjectContext.IdentityComparer)) &&
+                    (request.HostProjectId is null || ProjectContext.Matches(row.HostProjectId, request.HostProjectId)) &&
+                    (request.Status is null || row.Status == request.Status))
+                .Skip(request.Offset).Take(request.Limit).Select(ProjectDiscussionFixtureDates).ToArray());
+        }
         return Task.FromResult<IReadOnlyList<DiscussionThreadResult>>(
             Enumerable.Range(1, 18)
                 .Select(index => new DiscussionThreadResult(
@@ -1639,6 +2138,31 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<DiscussionThreadDetailResult?> GetDiscussionThreadAsync(Guid threadId, string readerProjectId, CancellationToken cancellationToken)
     {
+        if (IsDomainLoad("discussions"))
+        {
+            var recovery = IsDiscussionRecoveryFixture() && threadId == DiscussionRecoveryThread;
+            if (threadId == DiscussionRecoveryThread && IsFixtureEnabled("discussionDetailRecovery") &&
+                Interlocked.Increment(ref _discussionInitialDetailAttempts) == 1)
+                return Task.FromException<DiscussionThreadDetailResult?>(DiscussionFixtureUnavailable());
+            if (recovery && Interlocked.Exchange(ref _discussionDetailFailures, 0) == 1)
+                return Task.FromException<DiscussionThreadDetailResult?>(DiscussionFixtureUnavailable());
+            var thread = DiscussionDomainLoad.SingleOrDefault(item => item.Id == threadId &&
+                item.ParticipantProjectIds.Contains(readerProjectId, ProjectContext.IdentityComparer));
+            if (thread is not null) thread = ProjectDiscussionFixtureDates(thread);
+            var receiptRead = recovery && IsFixtureEnabled("discussionReceiptMismatch") && _discussionReplies.Count == 1
+                ? Interlocked.Increment(ref _discussionReceiptMismatchReads)
+                : 0;
+            var readerScope = IsFixtureEnabled("discussionReaderScope");
+            if (readerScope && receiptRead == 3)
+                return Task.FromException<DiscussionThreadDetailResult?>(DiscussionFixtureUnavailable());
+            var missingReceipt = receiptRead == 1;
+            var archivedReceipt = missingReceipt && readerScope && IsFixtureEnabled("discussionReaderArchived");
+            return Task.FromResult<DiscussionThreadDetailResult?>(thread is null ? null : new(
+                thread.Id, thread.HostProjectId, thread.Title, readerScope && missingReceipt && !archivedReceipt ? "Closed" : thread.Status, thread.ParticipantProjectIds,
+                [new(thread.Id, thread.HostProjectId, $"DETAIL {thread.Title}", thread.CreatedAt), .. (recovery && !missingReceipt ? _discussionReplies : [])],
+                thread.CreatedAt, recovery && _discussionReplies.Count != 0 ? _discussionReplies[^1].CreatedAt : thread.UpdatedAt, readerProjectId,
+                ArchivedAt: archivedReceipt ? DomainLoadDate : null));
+        }
         var reader = string.IsNullOrWhiteSpace(readerProjectId) ? "Vital_AirMeet" : readerProjectId;
         var isAllReadThread = threadId == Guid.Parse("77000000-0000-0000-0000-000000000004");
         var isManyUnreadThread = threadId == Guid.Parse("77000000-0000-0000-0000-000000000005");
@@ -1707,10 +2231,34 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new DiscussionThreadDetailResult(Guid.NewGuid(), request.HostProjectId, request.Title, "Open", request.ParticipantProjectIds, [new DiscussionMessageResult(Guid.NewGuid(), request.SenderProjectId, request.InitialMessage, DateTimeOffset.UtcNow)], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
 
     public Task<DiscussionMessageResult> CreateDiscussionMessageAsync(DiscussionMessageCreateRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new DiscussionMessageResult(Guid.NewGuid(), request.SenderProjectId, request.Content, DateTimeOffset.UtcNow));
+        => IsDiscussionRecoveryFixture() ? WriteDiscussionRecoveryAsync(request)
+            : Task.FromResult(new DiscussionMessageResult(Guid.NewGuid(), request.SenderProjectId, request.Content, DateTimeOffset.UtcNow));
 
     public Task<IReadOnlyList<ProjectWorkItemResult>> GetProjectWorkItemsAsync(ProjectWorkItemListRequest request, CancellationToken cancellationToken)
     {
+        if (GetWorkItemLoadRows(request.ProjectId) is { } loadRows)
+        {
+            var recoveryOffset = GetWorkItemLoadMode() == WorkItemLoadMode.UnevenProjects ? 100 : 400;
+            if (IsFixtureEnabled("workItemPageRecovery") && request.ProjectId == "dashboard-test" && request.Offset == recoveryOffset &&
+                Interlocked.Increment(ref _workItemLastPageReads) == 1)
+            {
+                var status = IsFixtureEnabled("workItemPageDenied") ? HttpStatusCode.Forbidden : HttpStatusCode.ServiceUnavailable;
+                return Task.FromException<IReadOnlyList<ProjectWorkItemResult>>(new HttpRequestException("SYNTHETIC-WORK-ITEM-PAGE-DIAGNOSTIC", null, status));
+            }
+
+            var filterTerm = request.Query?.Trim();
+            return Task.FromResult<IReadOnlyList<ProjectWorkItemResult>>(loadRows
+                .Where(row => request.IncludeArchived || !row.IsArchived)
+                .Where(row => request.Status is null || row.Status == request.Status)
+                .Where(row => request.ExcludeStatus is null || row.Status != request.ExcludeStatus)
+                .Where(row => request.DefinitionState is null || row.DefinitionState == request.DefinitionState)
+                .Where(row => string.IsNullOrEmpty(filterTerm) ||
+                    row.Title.Contains(filterTerm, StringComparison.OrdinalIgnoreCase) ||
+                    row.Description.Contains(filterTerm, StringComparison.OrdinalIgnoreCase) ||
+                    row.Tags.Any(tag => tag.Contains(filterTerm, StringComparison.OrdinalIgnoreCase)))
+                .Skip(request.Offset).Take(request.Limit).ToArray());
+        }
+
         IReadOnlyList<ProjectWorkItemResult> rows = ReadChecklistFixture(request.ProjectId)
             ?? (ProjectContext.Matches(request.ProjectId, "dashboard-test")
                 ? [new ProjectWorkItemResult(Guid.Parse("88000000-0000-0000-0000-000000000001"), "dashboard-test", "完成 Dashboard 驗證", "測試自訂專案代辦。", ["release", "ui"], [new(Guid.Parse("88000000-0000-0000-0000-000000000011"), "完成 API 測試", true, 0), new(Guid.Parse("88000000-0000-0000-0000-000000000012"), "完成瀏覽器測試", false, 1)], ProjectWorkItemStatus.InProgress, 80, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null)
@@ -1728,25 +2276,37 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     }
 
     public async Task<ProjectWorkItemResult?> GetWorkItemForEditAsync(string projectId, Guid workItemId, CancellationToken cancellationToken)
-        => (await GetProjectWorkItemsAsync(new(projectId, IncludeArchived: true), cancellationToken)).SingleOrDefault(item => item.Id == workItemId);
+        => GetWorkItemLoadRows(projectId) is { } loadRows
+            ? loadRows.SingleOrDefault(item => item.Id == workItemId)
+            : (await GetProjectWorkItemsAsync(new(projectId, IncludeArchived: true), cancellationToken)).SingleOrDefault(item => item.Id == workItemId);
 
     public Task<ProjectWorkItemResult> CreateProjectWorkItemAsync(ProjectWorkItemCreateRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new ProjectWorkItemResult(Guid.NewGuid(), request.ProjectId, request.Title, request.Description ?? string.Empty, request.Tags ?? [], (request.ChecklistItems ?? []).Select((content, index) => new ProjectWorkItemChecklistItemResult(Guid.NewGuid(), content, false, index)).ToArray(), ProjectWorkItemStatus.Pending, request.Priority, request.DueAt, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null));
+        => Task.FromResult(new ProjectWorkItemResult(Guid.NewGuid(), request.ProjectId, request.Title, request.Description ?? string.Empty, request.Tags ?? [], (request.ChecklistItems ?? []).Select((content, index) => new ProjectWorkItemChecklistItemResult(Guid.NewGuid(), content, false, index)).ToArray(), ProjectWorkItemStatus.Pending, request.Priority, request.DueAt, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null)
+        {
+            DefinitionState = request.DefinitionState
+        });
 
     public Task<ProjectWorkItemResult> UpdateProjectWorkItemAsync(ProjectWorkItemUpdateRequest request, CancellationToken cancellationToken)
         => Task.FromResult(new ProjectWorkItemResult(request.Id, "dashboard-test", request.Title ?? "更新後代辦", request.Description ?? string.Empty, request.Tags ?? [], [], request.Status ?? ProjectWorkItemStatus.InProgress, request.Priority ?? 0, request.DueAt, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, request.Status == ProjectWorkItemStatus.Completed ? DateTimeOffset.UtcNow : null));
 
     public Task<MemoryDataRetentionRunResult> RunMemoryDataRetentionAsync(MemoryDataRetentionRunRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(BuildRetentionResult(request.Mode));
+        => IsRetentionReadbackFixture()
+            ? RunRetentionFixtureAsync(request)
+            : Task.FromResult(BuildRetentionResult(request.Mode, request.PreviewLimit));
 
     public Task<IReadOnlyList<SourceConnectionResult>> GetSourcesAsync(SourceListRequest request, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SourceConnectionResult>>(
-            Profile == DashboardBrowserTestProfile.Empty
-                ? []
-                :
-                [
-                    new SourceConnectionResult(Guid.NewGuid(), request.ProjectId, "Local Repo", SourceKind.LocalRepo, true, """{"rootPath":"C:/Repositories/Example/ContextHub"}""", false, string.Empty, DateTimeOffset.UtcNow.AddMinutes(-10), DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow)
-                ]);
+        => SourceContractScenario() is { } scenario ? ReadSourceContractFixtureAsync(request, scenario)
+            : IsSourceLoadFixture() && IsFixtureEnabled("sourceCatalogRecovery") ? ReadSourceCatalogFixtureAsync(request)
+            : IsSourceRecoveryFixture() && Interlocked.Exchange(ref _sourceRecoveryReadFailures, 0) == 1
+            ? Task.FromException<IReadOnlyList<SourceConnectionResult>>(SourceRecoveryUnavailable())
+            : Task.FromResult<IReadOnlyList<SourceConnectionResult>>(
+                IsSourceLoadFixture() ? ListSourceLoadFixture(request) :
+                Profile == DashboardBrowserTestProfile.Empty
+                    ? []
+                    :
+                    [
+                        new SourceConnectionResult(Guid.NewGuid(), request.ProjectId, "Local Repo", SourceKind.LocalRepo, true, """{"rootPath":"C:/Repositories/Example/ContextHub"}""", false, string.Empty, DateTimeOffset.UtcNow.AddMinutes(-10), DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow)
+                    ]);
 
     private static MaintenanceStatusResult BuildInactiveMaintenanceStatus()
         => new(
@@ -1763,10 +2323,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             0,
             []);
 
-    private static MemoryDataRetentionRunResult BuildRetentionResult(MemoryDataRetentionRunMode mode)
+    private MemoryDataRetentionRunResult BuildRetentionResult(MemoryDataRetentionRunMode mode, int? previewLimit = null)
     {
         var now = DateTimeOffset.UtcNow;
-        var thresholds = new MemoryDataRetentionPolicyThresholds(365, 180, 0, 0, 0.55m, 0.70m, 50, 90, 20, 5000);
+        var thresholds = new MemoryDataRetentionPolicyThresholds(365, 180, 0, 0, 0.55m, 0.70m, previewLimit ?? 50, 90, 20, 5000);
         var autoDeleteCandidates = new[]
         {
             new MemoryDataRetentionCandidateResult(
@@ -1801,12 +2361,23 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 ["archivedRetentionExpired"],
                 ["highImportance", "highConfidence", "recentHits", "linkedMemory", "protectedType"])
         };
+        var reviewCandidateCount = reviewCandidates.Length;
+        if (IsDomainLoad("retention"))
+        {
+            var example = reviewCandidates[0];
+            reviewCandidateCount = InventoryLoadCount;
+            reviewCandidates = DomainRows(index => example with
+            {
+                MemoryId = InventoryLoadId("789e0000", index),
+                Title = DomainLoadName("RETENTION", index)
+            }).Take(thresholds.PreviewLimit).ToArray();
+        }
         var deletedItems = mode == MemoryDataRetentionRunMode.ApplyAutoDelete ? autoDeleteCandidates.Length : 0;
         var resultJson = System.Text.Json.JsonSerializer.Serialize(new
         {
             mode,
             autoDeleteCandidateCount = autoDeleteCandidates.Length,
-            reviewCandidateCount = reviewCandidates.Length,
+            reviewCandidateCount,
             deletedItems,
             blockedReasons = new[] { "protectedType", "linkedMemory" },
             policyThresholds = thresholds
@@ -1825,7 +2396,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             mode,
             thresholds,
             autoDeleteCandidates.Length,
-            reviewCandidates.Length,
+            reviewCandidateCount,
             autoDeleteCandidates,
             reviewCandidates,
             ["archivedRetentionExpired", "lowImportance", "lowConfidence"],
@@ -1836,44 +2407,73 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     }
 
     public Task<SourceConnectionResult> CreateSourceAsync(SourceConnectionCreateRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new SourceConnectionResult(Guid.NewGuid(), request.ProjectId, request.Name, request.SourceKind, request.Enabled, request.ConfigJson, !string.IsNullOrWhiteSpace(request.SecretJson), string.Empty, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+        => SourceContractScenario() is { } scenario
+            ? CreateSourceContractFixtureAsync(request, scenario)
+            : Task.FromResult(new SourceConnectionResult(Guid.NewGuid(), request.ProjectId, request.Name, request.SourceKind, request.Enabled, request.ConfigJson, !string.IsNullOrWhiteSpace(request.SecretJson), string.Empty, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
 
     public Task<SourceConnectionResult> UpdateSourceAsync(SourceConnectionUpdateRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new SourceConnectionResult(request.Id, request.ProjectId ?? ProjectContext.DefaultProjectId, request.Name ?? "Updated Source", SourceKind.LocalRepo, request.Enabled ?? true, request.ConfigJson ?? "{}", !string.IsNullOrWhiteSpace(request.SecretJson), string.Empty, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow));
+        => SourceContractScenario() is { } scenario
+            ? UpdateSourceContractFixtureAsync(request, scenario)
+            : IsSourceRecoveryFixture() ? SaveSourceRecoveryFixtureAsync(request, cancellationToken)
+            : Task.FromResult(new SourceConnectionResult(request.Id, request.ProjectId ?? ProjectContext.DefaultProjectId, request.Name ?? "Updated Source", SourceKind.LocalRepo, request.Enabled ?? true, request.ConfigJson ?? "{}", !string.IsNullOrWhiteSpace(request.SecretJson), string.Empty, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow));
 
     public Task<EnqueueSourceSyncResult> SyncSourceAsync(Guid id, SourceSyncRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new EnqueueSourceSyncResult(Guid.NewGuid(), MemoryJobStatus.Pending));
+        => IsSourceRecoveryFixture()
+            ? EnqueueSourceRecoveryFixtureAsync(id, request, cancellationToken)
+            : Task.FromResult(new EnqueueSourceSyncResult(Guid.NewGuid(), MemoryJobStatus.Pending));
 
     public Task<IReadOnlyList<SourceSyncRunResult>> GetSourceRunsAsync(Guid id, string? projectId, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SourceSyncRunResult>>(
-        [
-            new SourceSyncRunResult(Guid.NewGuid(), id, projectId ?? ProjectContext.DefaultProjectId, SourceSyncTrigger.Manual, SourceSyncStatus.Completed, 8, 4, 1, 0, "before", "after", string.Empty, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddMinutes(-4))
-        ]);
+    {
+        if (SourceContractScenario() is not null)
+            return Task.FromResult<IReadOnlyList<SourceSyncRunResult>>([]);
+        ReleaseSourceRecoveryOperation(id);
+        if (IsSourceLoadFixture() && IsFixtureEnabled("sourceDateProjection"))
+        {
+            var started = new DateTimeOffset(2026, 12, 2, 0, 5, 0, TimeSpan.Zero);
+            return Task.FromResult<IReadOnlyList<SourceSyncRunResult>>(
+                [new(Guid.NewGuid(), id, projectId ?? ProjectContext.DefaultProjectId, SourceSyncTrigger.Manual,
+                    SourceSyncStatus.Failed, 8, 0, 0, 1, "before", "before", string.Empty, started, started.AddSeconds(12))]);
+        }
+
+        return Task.FromResult<IReadOnlyList<SourceSyncRunResult>>(
+            [
+                new SourceSyncRunResult(Guid.NewGuid(), id, projectId ?? ProjectContext.DefaultProjectId, SourceSyncTrigger.Manual, SourceSyncStatus.Completed, 8, 4, 1, 0, "before", "after", string.Empty, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddMinutes(-4))
+            ]);
+    }
 
     public Task<IReadOnlyList<GovernanceFindingResult>> GetGovernanceFindingsAsync(GovernanceFindingListRequest request, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<GovernanceFindingResult>>(
-            Profile == DashboardBrowserTestProfile.Empty
-                ? []
-                :
-                [
-                    new GovernanceFindingResult(Guid.NewGuid(), request.ProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Open, "需要重新索引：示範記憶", "目前向量資料未對齊。", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow)
-                ]);
+        => GovernancePageFixtureFailure(request) is { } failure
+            ? Task.FromException<IReadOnlyList<GovernanceFindingResult>>(failure)
+            : IsGovernanceAnalysisFixture() && Interlocked.Exchange(ref _governanceReceiptReadFailures, 0) == 1
+            ? Task.FromException<IReadOnlyList<GovernanceFindingResult>>(GovernanceFixtureUnavailable())
+            : Task.FromResult<IReadOnlyList<GovernanceFindingResult>>(
+                IsDomainLoad("governance") ? ReadFindingLoad(request) : Profile == DashboardBrowserTestProfile.Empty
+                    ? []
+                    :
+                    [
+                        new GovernanceFindingResult(Guid.NewGuid(), request.ProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Open, "需要重新索引：示範記憶", "目前向量資料未對齊。", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow)
+                    ]);
 
     public Task<GovernanceAnalyzeResult> AnalyzeGovernanceAsync(GovernanceAnalyzeRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(
-            Profile == DashboardBrowserTestProfile.Empty
+        => IsGovernanceAnalysisFixture()
+            ? AnalyzeGovernanceFixtureAsync(request)
+            : Task.FromResult(Profile == DashboardBrowserTestProfile.Empty
                 ? new GovernanceAnalyzeResult(request.ProjectId, 0, 0, DateTimeOffset.UtcNow)
                 : new GovernanceAnalyzeResult(request.ProjectId, 1, 1, DateTimeOffset.UtcNow));
 
     public Task<GovernanceFindingResult> AcceptGovernanceFindingAsync(Guid id, CancellationToken cancellationToken)
-        => Task.FromResult(new GovernanceFindingResult(id, ProjectContext.DefaultProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Accepted, "接受 finding", "accepted", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
+        => IsGovernanceAnalysisFixture()
+            ? AcceptGovernanceFixtureAsync(id)
+            : Task.FromResult(new GovernanceFindingResult(id, ProjectContext.DefaultProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Accepted, "接受 finding", "accepted", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
 
     public Task<GovernanceFindingResult> DismissGovernanceFindingAsync(Guid id, CancellationToken cancellationToken)
-        => Task.FromResult(new GovernanceFindingResult(id, ProjectContext.DefaultProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Dismissed, "忽略 finding", "dismissed", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
+        => Task.FromResult(RecordDomainDismissal("governance", id, new GovernanceFindingResult(id, ProjectContext.DefaultProjectId, null, Guid.NewGuid(), null, GovernanceFindingType.ReindexRequired, GovernanceFindingStatus.Dismissed, "忽略 finding", "dismissed", "{}", "demo", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow)));
 
     public Task<IReadOnlyList<EvaluationSuiteResult>> GetEvaluationSuitesAsync(string projectId, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>(
-            Profile == DashboardBrowserTestProfile.Empty
+        => EvaluationCatalogFailure() is { } failure
+            ? Task.FromException<IReadOnlyList<EvaluationSuiteResult>>(failure)
+            : Task.FromResult<IReadOnlyList<EvaluationSuiteResult>>(
+            IsDomainLoad("evaluation") ? ReadSuiteFixture(projectId) : Profile == DashboardBrowserTestProfile.Empty
                 ? []
                 :
                 [
@@ -1884,31 +2484,41 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new EvaluationSuiteResult(Guid.NewGuid(), request.ProjectId, request.Name, request.Description, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, []));
 
     public Task<EvaluationRunResult> RunEvaluationAsync(EvaluationRunRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new EvaluationRunResult(Guid.NewGuid(), request.SuiteId, ProjectContext.DefaultProjectId, EvaluationRunStatus.Completed, "compact", request.QueryMode, request.UseSummaryLayer, request.TopK, 1m, 1m, 1m, 12.5d, string.Empty, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, []));
+        => IsEvaluationRunFixture()
+            ? RunEvaluationFixtureAsync(request, cancellationToken)
+            : Task.FromResult(new EvaluationRunResult(Guid.NewGuid(), request.SuiteId, ProjectContext.DefaultProjectId, EvaluationRunStatus.Completed, "compact", request.QueryMode, request.UseSummaryLayer, request.TopK, 1m, 1m, 1m, 12.5d, string.Empty, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, []));
 
     public Task<EvaluationRunResult?> GetEvaluationRunAsync(Guid id, CancellationToken cancellationToken)
         => Task.FromResult<EvaluationRunResult?>(new EvaluationRunResult(id, Guid.NewGuid(), ProjectContext.DefaultProjectId, EvaluationRunStatus.Completed, "compact", MemoryQueryMode.CurrentOnly, false, 5, 1m, 1m, 1m, 10d, string.Empty, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, []));
 
     public Task<IReadOnlyList<SuggestedActionResult>> GetSuggestedActionsAsync(SuggestedActionListRequest request, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SuggestedActionResult>>(
-            Profile == DashboardBrowserTestProfile.Empty
-                ? []
-                :
-                [
-                    new SuggestedActionResult(Guid.NewGuid(), request.ProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Pending, "重新索引專案", "評測品質回退。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, null)
-                ]);
+        => InboxPageFixtureFailure(request) is { } failure
+            ? Task.FromException<IReadOnlyList<SuggestedActionResult>>(failure)
+            : IsInboxDecisionFixture() && Interlocked.Exchange(ref _inboxReceiptReadFailures, 0) == 1
+            ? Task.FromException<IReadOnlyList<SuggestedActionResult>>(InboxFixtureUnavailable())
+            : Task.FromResult<IReadOnlyList<SuggestedActionResult>>(
+                IsDomainLoad("inbox") ? ReadActionLoad(request) : Profile == DashboardBrowserTestProfile.Empty
+                    ? []
+                    :
+                    [
+                        new SuggestedActionResult(Guid.NewGuid(), request.ProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Pending, "重新索引專案", "評測品質回退。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, null)
+                    ]);
 
     public Task<SuggestedActionMutationResult> AcceptSuggestedActionAsync(Guid id, CancellationToken cancellationToken)
-        => Task.FromResult(new SuggestedActionMutationResult(new SuggestedActionResult(id, ProjectContext.DefaultProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Executed, "重新索引專案", "已執行。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow), Guid.NewGuid()));
+        => IsInboxDecisionFixture()
+            ? AcceptInboxDecisionFixtureAsync(id)
+            : Task.FromResult(new SuggestedActionMutationResult(new SuggestedActionResult(id, ProjectContext.DefaultProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Executed, "重新索引專案", "已執行。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow), Guid.NewGuid()));
 
     public Task<SuggestedActionResult> DismissSuggestedActionAsync(Guid id, CancellationToken cancellationToken)
-        => Task.FromResult(new SuggestedActionResult(id, ProjectContext.DefaultProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Dismissed, "重新索引專案", "已忽略。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, null));
+        => Task.FromResult(RecordDomainDismissal("inbox", id, new SuggestedActionResult(id, ProjectContext.DefaultProjectId, SuggestedActionType.ReindexProject, SuggestedActionStatus.Dismissed, "重新索引專案", "已忽略。", "{}", string.Empty, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, null)));
 
     public Task<IReadOnlyList<TenantResult>> GetTenantsAsync(bool includeArchived, int limit, CancellationToken cancellationToken)
     {
-        TenantResult[] tenants = Profile == DashboardBrowserTestProfile.Empty
-            ? []
-            : [DemoTenant()];
+        TenantResult[] tenants = IsFixtureEnabled("securityNamedDates")
+            ? [DemoTenant() with { UpdatedAt = DomainLoadDate.AddMinutes(5) }]
+            : IsDomainLoad("security")
+            ? [DemoTenant(), UnavailableSecurityTenant]
+            : Profile == DashboardBrowserTestProfile.Empty ? [] : [DemoTenant()];
 
         return Task.FromResult<IReadOnlyList<TenantResult>>(tenants.Take(limit).ToArray());
     }
@@ -1918,7 +2528,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<TenantUserResult>> GetTenantUsersAsync(Guid tenantId, bool includeArchived, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<TenantUserResult>>(
-            Profile == DashboardBrowserTestProfile.Empty
+            IsDomainLoad("security")
+                ? tenantId == UnavailableSecurityTenant.Id
+                    ? throw new InvalidOperationException("Synthetic tenant directory unavailable.")
+                    : _createdSecurityUser is { } created && IsFixtureEnabled("securityCommandRecovery")
+                        ? ReadUserLoad(tenantId).Prepend(created).ToArray()
+                        : ReadUserLoad(tenantId)
+                : Profile == DashboardBrowserTestProfile.Empty
                 ? []
                 :
                 [
@@ -1927,34 +2543,101 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 ]);
 
     public Task<TenantUserResult> CreateTenantUserAsync(TenantUserCreateRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new TenantUserResult(Guid.NewGuid(), request.TenantId, request.Username, request.DisplayName, request.Email, request.Role, TenantUserStatus.Active, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+    {
+        var user = new TenantUserResult(Guid.NewGuid(), request.TenantId, request.Username, request.DisplayName, request.Email,
+            request.Role, TenantUserStatus.Active, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        if (IsFixtureEnabled("securityCommandRecovery"))
+        {
+            if (request.Username == "admin")
+                throw new SecurityCommandValidationException(SecurityCommandValidationException.Translate("user", "User 'admin' already exists in this tenant.")!);
+            _createdSecurityUser = user;
+        }
+
+        return Task.FromResult(user);
+    }
 
     public Task<IReadOnlyList<TenantProjectGrantResult>> GetTenantProjectGrantsAsync(Guid tenantId, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<TenantProjectGrantResult>>(
-        [
-            new TenantProjectGrantResult(Guid.Parse("74000000-0000-0000-0000-000000000001"), tenantId, "ContextHub", true, true, true, DateTimeOffset.UtcNow.AddDays(-8), DateTimeOffset.UtcNow.AddHours(-1))
-        ]);
+    {
+        var existing = new TenantProjectGrantResult(Guid.Parse("74000000-0000-0000-0000-000000000001"), tenantId, "ContextHub",
+            true, true, true, DateTimeOffset.UtcNow.AddDays(-8), DateTimeOffset.UtcNow.AddHours(-1));
+        if (IsFixtureEnabled("securityCommandRecovery") && _savedSecurityGrant is { } saved)
+        {
+            if (Interlocked.Increment(ref _securityGrantReadbackFailures) == 1)
+                throw new InvalidOperationException("Synthetic grant readback failure.");
+            return Task.FromResult<IReadOnlyList<TenantProjectGrantResult>>([existing, saved]);
+        }
+
+        return Task.FromResult<IReadOnlyList<TenantProjectGrantResult>>([existing]);
+    }
 
     public Task<TenantProjectGrantResult> UpsertTenantProjectGrantAsync(TenantProjectGrantUpsertRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new TenantProjectGrantResult(Guid.NewGuid(), request.TenantId, request.ProjectId, request.CanRead, request.CanWrite, request.CanManageTokens, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+    {
+        var grant = new TenantProjectGrantResult(Guid.NewGuid(), request.TenantId, request.ProjectId, request.CanRead, request.CanWrite,
+            request.CanManageTokens, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        if (IsFixtureEnabled("securityCommandRecovery"))
+        {
+            if (Interlocked.Increment(ref _securityGrantAttempts) == 1)
+                throw new HttpRequestException("API 回應 409 Conflict：Synthetic grant conflict.", null, HttpStatusCode.Conflict);
+            _savedSecurityGrant = grant;
+        }
+
+        return Task.FromResult(grant);
+    }
 
     public Task<IReadOnlyList<ApiTokenResult>> GetApiTokensAsync(Guid tenantId, bool includeRevoked, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<ApiTokenResult>>(
-            Profile == DashboardBrowserTestProfile.Empty
+    {
+        if (IsFixtureEnabled("tokenExpirationSummary") && (IsDomainLoad("security") || IsDomainLoad("tokens")))
+        {
+            var tokens = ReadTokenLoad(tenantId).ToArray();
+            tokens[0] = tokens[0] with { ExpiresAt = new DateTimeOffset(2031, 4, 26, 1, 15, 0, TimeSpan.Zero) };
+            return Task.FromResult<IReadOnlyList<ApiTokenResult>>(tokens);
+        }
+
+        var denyRevokedFilter = IsFixtureEnabled("revokedTokenFilter", "forbidden");
+        if (denyRevokedFilter || IsFixtureEnabled("revokedTokenFilter"))
+            return Task.FromResult(ReadRevokedTokenFilter(tenantId, includeRevoked, denyRevokedFilter));
+
+        if (IsFixtureEnabled("securityTokenReadbackFailure") && _createdSecurityToken is { } created && created.TenantId == tenantId)
+        {
+            if (Interlocked.Increment(ref _securityTokenReadbackFailures) == 1)
+                throw new InvalidOperationException("Synthetic token readback failure after creation.");
+            return Task.FromResult<IReadOnlyList<ApiTokenResult>>(ReadTokenLoad(tenantId).Prepend(created).ToArray());
+        }
+
+        return Task.FromResult<IReadOnlyList<ApiTokenResult>>(
+            IsDomainLoad("security") || IsDomainLoad("tokens") ? ReadTokenLoad(tenantId) : Profile == DashboardBrowserTestProfile.Empty
                 ? []
                 :
                 [
                     new ApiTokenResult(Guid.Parse("75000000-0000-0000-0000-000000000001"), tenantId, DemoUser(tenantId).Id, "Codex MCP", "外部 Codex 連線使用", "ctxh_9f7a1c", "4A2F", ["memory:read", "memory:write"], ["ContextHub"], null, null, DateTimeOffset.UtcNow.AddMinutes(-12), "203.0.113.42", "codex-mcp-client/1.0", DateTimeOffset.UtcNow.AddDays(-7), DateTimeOffset.UtcNow.AddMinutes(-12))
                 ]);
+    }
 
     public Task<ApiTokenCreatedResult> CreateApiTokenAsync(ApiTokenCreateRequest request, CancellationToken cancellationToken)
     {
         var token = new ApiTokenResult(Guid.NewGuid(), request.TenantId, request.OwnerUserId, request.Name, request.Notes ?? string.Empty, "ctxh_demo", "9F0A", request.Scopes ?? ["memory:read"], request.AllowedProjectIds ?? [], request.ExpiresAt, null, null, string.Empty, string.Empty, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        if (IsFixtureEnabled("securityTokenReadbackFailure"))
+        {
+            token = token with { ExpiresAt = token.ExpiresAt?.ToUniversalTime() };
+            _createdSecurityToken = token;
+        }
         return Task.FromResult(new ApiTokenCreatedResult(token, "ctxh_demo_plain_token_9F0A"));
     }
 
     public Task<ApiTokenResult> UpdateApiTokenAsync(Guid tokenId, ApiTokenUpdateRequest request, CancellationToken cancellationToken)
-        => Task.FromResult(new ApiTokenResult(tokenId, DemoTenant().Id, DemoUser(DemoTenant().Id).Id, request.Name ?? "Updated Token", request.Notes ?? string.Empty, "ctxh_demo", "9F0A", request.Scopes ?? ["memory:read"], request.AllowedProjectIds ?? [], request.ExpiresAt, null, null, string.Empty, string.Empty, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
+    {
+        if (IsFixtureEnabled("securityTokenReadbackFailure") && _createdSecurityToken is { } created && created.Id == tokenId)
+        {
+            _createdSecurityToken = created with
+            {
+                Name = request.Name ?? created.Name,
+                ExpiresAt = request.ExpiresAt?.ToUniversalTime() ?? created.ExpiresAt
+            };
+            return Task.FromResult(_createdSecurityToken);
+        }
+
+        return Task.FromResult(new ApiTokenResult(tokenId, DemoTenant().Id, DemoUser(DemoTenant().Id).Id, request.Name ?? "Updated Token", request.Notes ?? string.Empty, "ctxh_demo", "9F0A", request.Scopes ?? ["memory:read"], request.AllowedProjectIds ?? [], request.ExpiresAt, null, null, string.Empty, string.Empty, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
+    }
 
     public Task<ApiTokenResult> RevokeApiTokenAsync(Guid tokenId, CancellationToken cancellationToken)
         => Task.FromResult(new ApiTokenResult(tokenId, DemoTenant().Id, DemoUser(DemoTenant().Id).Id, "Revoked Token", "已撤銷", "ctxh_demo", "9F0A", ["memory:read"], ["ContextHub"], null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(-12), "203.0.113.42", "codex-mcp-client/1.0", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow));
@@ -1967,7 +2650,32 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<SecurityAuditEventResult>> GetSecurityAuditEventsAsync(Guid? tenantId, int limit, CancellationToken cancellationToken)
     {
-        SecurityAuditEventResult[] events = Profile == DashboardBrowserTestProfile.Empty
+        var effectiveTenantId = tenantId ?? DemoTenant().Id;
+        SecurityAuditEventResult[] events = IsFixtureEnabled("securityGovernanceAuditLabels")
+            ? [
+                FixtureGovernanceAuditLabel(1, SecurityAuditEventType.GovernanceFindingGovernanceUpdated, "Deferred", "FINDING"),
+                FixtureGovernanceAuditLabel(2, SecurityAuditEventType.ConversationInsightGovernanceUpdated, "HostBlocked", "INSIGHT"),
+                FixtureGovernanceAuditLabel(3, SecurityAuditEventType.GovernanceBatchItemProcessed, "NoOp", "ITEM"),
+                FixtureGovernanceAuditLabel(4, SecurityAuditEventType.GovernanceBatchExecutionCompleted, "DurationLimit", "BATCH"),
+                FixtureGovernanceAuditLabel(5, SecurityAuditEventType.ConversationInsightGovernanceUpdated, "ResolvedWithoutDelete", "ADJUDICATION"),
+                FixtureGovernanceAuditLabel(6, SecurityAuditEventType.GovernanceBatchItemProcessed, "MaturedHardDelete", "RETENTION")
+            ]
+            : IsFixtureEnabled("securityNamedDates")
+            ? [new SecurityAuditEventResult(InventoryLoadId("789e0000", 1), effectiveTenantId, null, null,
+                SecurityAuditEventType.TenantUserCreated, "Updated", "203.0.113.42", "Synthetic audit browser",
+                """{"fixtureMarker":"SYNTHETIC-AUDIT-DETAIL-NOT-IN-TABLE"}""", DomainLoadDate.AddMinutes(-4))]
+            : IsDomainLoad("security")
+            ? DomainRows(index => new SecurityAuditEventResult(
+                InventoryLoadId("789e0000", index), effectiveTenantId, DemoUser(effectiveTenantId).Id, null,
+                index switch
+                {
+                    1 => SecurityAuditEventType.TenantUserCreated,
+                    2 => SecurityAuditEventType.ApiTokenAuthenticationFailed,
+                    _ => SecurityAuditEventType.ApiTokenAuthenticated
+                },
+                index switch { 1 => "Updated", 2 => "TokenExpired", _ => "Succeeded" }, "203.0.113.42",
+                DomainLoadName("AUDIT", index), "{}", DomainLoadDate.AddMinutes(-index))).ToArray()
+            : Profile == DashboardBrowserTestProfile.Empty
             ? []
             :
             [
@@ -1976,10 +2684,23 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             ];
 
         return Task.FromResult<IReadOnlyList<SecurityAuditEventResult>>(events.Take(limit).ToArray());
+
+        SecurityAuditEventResult FixtureGovernanceAuditLabel(int index, SecurityAuditEventType type, string outcome, string suffix)
+            => new(InventoryLoadId("789e0000", index), effectiveTenantId, null, null, type, outcome, "203.0.113.42",
+                $"SYNTHETIC-AUDIT-{suffix}", "{}", DomainLoadDate.AddMinutes(-index));
     }
 
-    public Task<IReadOnlyList<StorageTableSummaryResult>> GetStorageTablesAsync(CancellationToken cancellationToken)
+    public Task<IReadOnlyList<StorageTableSummaryResult>> GetStorageTablesAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
+        if (IsFixtureEnabled("storageMcpLabel"))
+            return Task.FromResult<IReadOnlyList<StorageTableSummaryResult>>(
+                [new("memory_items", "Synthetic memory data", InventoryLoadCount, StorageLoadColumns),
+                 new("mcp_tool_call_events", "SYNTHETIC-FIXTURE-DESCRIPTION", 1, ["id", "tool_name"])]);
+        if (IsFixtureEnabled("inventoryLoad"))
+            return Task.FromResult<IReadOnlyList<StorageTableSummaryResult>>(IsStorageRecoveryFixture()
+                ? [new("memory_items", "記憶主體與 metadata", InventoryLoadCount, StorageLoadColumns),
+                   new("memory_item_chunks", "檢索 chunk 與全文索引來源", InventoryLoadCount, StorageLoadColumns)]
+                : [new("memory_items", "Synthetic memory data", InventoryLoadCount, StorageLoadColumns)]);
         IReadOnlyList<StorageTableSummaryResult> tables = Profile switch
         {
             DashboardBrowserTestProfile.Empty =>
@@ -2004,8 +2725,29 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         return Task.FromResult(tables);
     }
 
-    public Task<StorageTableRowsResult> GetStorageRowsAsync(StorageRowsRequest request, CancellationToken cancellationToken)
+    public Task<StorageTableRowsResult> GetStorageRowsAsync(StorageRowsRequest request, CancellationToken cancellationToken, DashboardExportAccount? account = null)
     {
+        if (IsFixtureEnabled("storageMcpLabel"))
+        {
+            if (request.Table == "mcp_tool_call_events")
+            {
+                string[] columns = ["id", "tool_name"];
+                StorageRowResult[] rowsForToolTable = string.IsNullOrEmpty(request.Query) || ContainsLoadText("SYNTHETIC-CONTEXT-TOOL", request.Query)
+                    ? [new(new Dictionary<string, string?> { ["id"] = InventoryLoadId("78741000", 1).ToString("D"), ["tool_name"] = "SYNTHETIC-CONTEXT-TOOL" })]
+                    : [];
+                return Task.FromResult(new StorageTableRowsResult(request.Table, "SYNTHETIC-FIXTURE-DESCRIPTION", columns, columns,
+                    request.Query, request.Column, InventoryPage(rowsForToolTable, request.Page, request.PageSize)));
+            }
+
+            return Task.FromResult(ReadStorageLoad(request));
+        }
+        if (IsFixtureEnabled("inventoryLoad"))
+        {
+            if (IsStorageRecoveryFixture() && request.Table == "memory_item_chunks" &&
+                Interlocked.Increment(ref _storageSwitchFailures) == 1)
+                return Task.FromException<StorageTableRowsResult>(new HttpRequestException("Synthetic storage read failure", null, HttpStatusCode.ServiceUnavailable));
+            return Task.FromResult(ReadStorageLoad(request));
+        }
         var rows = Profile switch
         {
             DashboardBrowserTestProfile.Empty => Array.Empty<StorageRowResult>(),
@@ -2040,12 +2782,23 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             new PagedResult<StorageRowResult>(rows, request.Page, request.PageSize, rows.Length)));
     }
 
-    public Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken)
+    public Task<PerformanceMeasureResult> MeasurePerformanceAsync(PerformanceMeasureRequest request, CancellationToken cancellationToken,
+        DashboardExportAccount? account = null)
     {
         if (IsFixtureEnabled("performanceFailureFixture") && Interlocked.Increment(ref _performanceFailureFixtureReads) == 1)
             return Task.FromException<PerformanceMeasureResult>(
                 new HttpRequestException("Synthetic measurement failure", null, HttpStatusCode.ServiceUnavailable));
 
+        var scopeFixture = IsFixtureEnabled("performanceScopeFixture");
+        var run = scopeFixture ? Interlocked.Increment(ref _performanceScopeFixtureReads) : 0;
+        if (run is 2 or 4)
+        {
+            return Task.FromException<PerformanceMeasureResult>(new HttpRequestException("Synthetic measurement scope failure", null,
+                run == 2 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Forbidden));
+        }
+
+        var iterations = scopeFixture && request.MeasurementMode == PerformanceMeasurementMode.Duration
+            ? request.MaxMeasurementIterations : request.MeasurementIterations;
         var multiplier = Profile == DashboardBrowserTestProfile.Dense ? 4 : 1;
         return Task.FromResult(new PerformanceMeasureResult(
             "Http",
@@ -2057,7 +2810,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             request.SearchLimit,
             request.IncludeArchived,
             request.WarmupIterations,
-            request.MeasurementIterations,
+            iterations,
             2 * multiplier,
             42 * multiplier,
             1 * multiplier,
@@ -2069,12 +2822,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             request.MeasurementMode == PerformanceMeasurementMode.Duration
                 ? request.MeasurementDurationSeconds * 1000
                 : request.MeasurementIterations * 6 * multiplier,
-            new PerformanceMetricResult("ms", request.MeasurementIterations, 1 * multiplier, 1, 1, 1, 1),
-            new PerformanceMetricResult("ms", request.MeasurementIterations, 2 * multiplier, 2, 2, 2, 1),
-            new PerformanceMetricResult("ms", request.MeasurementIterations, 3 * multiplier, 3, 3, 3, 1),
-            new PerformanceMetricResult("ms", request.MeasurementIterations, 4 * multiplier, 4, 4, 4, 1),
-            new PerformanceMetricResult("ms", request.MeasurementIterations, 5 * multiplier, 5, 5, 5, 1),
-            new PerformanceMetricResult("ms", request.MeasurementIterations, 6 * multiplier, 6, 6, 6, 1),
+            new PerformanceMetricResult("ms", iterations, 1 * multiplier, 1, 1, 1, 1),
+            new PerformanceMetricResult("ms", iterations, 2 * multiplier, 2, 2, 2, 1),
+            new PerformanceMetricResult("ms", iterations, 3 * multiplier, 3, 3, 3, 1),
+            new PerformanceMetricResult("ms", iterations, 4 * multiplier, 4, 4, 4, 1),
+            new PerformanceMetricResult("ms", iterations, 5 * multiplier, 5, 5, 5, 1),
+            new PerformanceMetricResult("ms", iterations, 6 * multiplier, 6, 6, 6, 1),
             DateTimeOffset.UtcNow));
     }
 
@@ -2108,12 +2861,21 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         AgentConnectivitySummaryQuery request,
         CancellationToken cancellationToken)
     {
+        var filterFixture = IsDomainLoad("connectivity") && IsFixtureEnabled("connectivityFilterRecovery");
+        if (filterFixture && !string.IsNullOrEmpty(request.McpMethod) && Interlocked.Increment(ref _connectivityFilteredReads) == 1)
+        {
+            return Task.FromException<IReadOnlyList<AgentConnectivitySummaryResult>>(new HttpRequestException(
+                "SYNTHETIC-CONNECTIVITY-DIAGNOSTIC", null, System.Net.HttpStatusCode.ServiceUnavailable));
+        }
+
         if (Profile == DashboardBrowserTestProfile.Empty)
         {
             return Task.FromResult<IReadOnlyList<AgentConnectivitySummaryResult>>([]);
         }
 
-        var now = DateTimeOffset.UtcNow;
+        var now = IsDomainLoad("connectivity") && IsFixtureEnabled("diagnosticLocalTime")
+            ? DiagnosticConnectivityNow
+            : DateTimeOffset.UtcNow;
         var rows = Enumerable.Range(0, 8)
             .Select(index => new AgentConnectivitySummaryResult(
                 now.AddMinutes(-index),
@@ -2137,7 +2899,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 index == 2 ? AgentConnectivityStatus.Degraded : AgentConnectivityStatus.Healthy))
             .ToArray();
 
-        return Task.FromResult<IReadOnlyList<AgentConnectivitySummaryResult>>(rows);
+        return Task.FromResult<IReadOnlyList<AgentConnectivitySummaryResult>>(filterFixture
+            ? rows.Where(row => (request.McpMethod is null || row.McpMethod == request.McpMethod) &&
+                (request.AgentId is null || row.AgentId == request.AgentId)).ToArray()
+            : rows);
     }
 
     public Task<IReadOnlyList<AgentConnectivityRecentObservationResult>> GetRecentAgentConnectivityObservationsAsync(
@@ -2151,12 +2916,17 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             return Task.FromResult<IReadOnlyList<AgentConnectivityRecentObservationResult>>([]);
         }
 
-        var now = DateTimeOffset.UtcNow;
-        var rows = Enumerable.Range(0, Math.Min(limit, 10))
+        var load = IsDomainLoad("connectivity");
+        var filterFixture = load && IsFixtureEnabled("connectivityFilterRecovery");
+        var now = load && IsFixtureEnabled("diagnosticLocalTime")
+            ? DiagnosticConnectivityNow
+            : DateTimeOffset.UtcNow.AddSeconds(load ? -1 : 0);
+        var count = load ? InventoryLoadCount : Math.Min(limit, 10);
+        var rows = Enumerable.Range(0, count)
             .Select(index => new AgentConnectivityRecentObservationResult(
                 Guid.Parse($"aaaaaaaa-1111-2222-3333-{index + 1:000000000000}"),
                 string.IsNullOrWhiteSpace(projectId) ? "ContextHub" : projectId,
-                string.IsNullOrWhiteSpace(agentId) ? "stdio-bridge" : agentId,
+                filterFixture || string.IsNullOrWhiteSpace(agentId) ? "stdio-bridge" : agentId,
                 "context-hub.local",
                 index % 3 == 0 ? "tools/call" : "tools/list",
                 index % 3 == 0 ? "memory_search" : string.Empty,
@@ -2169,7 +2939,10 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
                 now.AddSeconds(-index * 30)))
             .ToArray();
 
-        return Task.FromResult<IReadOnlyList<AgentConnectivityRecentObservationResult>>(rows);
+        var matching = filterFixture && !string.IsNullOrWhiteSpace(agentId)
+            ? rows.Where(row => string.Equals(row.AgentId, agentId, StringComparison.OrdinalIgnoreCase))
+            : rows;
+        return Task.FromResult<IReadOnlyList<AgentConnectivityRecentObservationResult>>(matching.Take(limit).ToArray());
     }
 
     private static TenantResult DemoTenant()
@@ -2371,7 +3144,7 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             "Healthy",
             string.Empty,
             196L * 1024 * 1024,
-            256L * 1024 * 1024,
+            IsFixtureEnabled("redisNoMemoryLimit") ? 0 : 256L * 1024 * 1024,
             Profile == DashboardBrowserTestProfile.Dense ? 420 : 96,
             Profile == DashboardBrowserTestProfile.Dense ? 320_000 : 42_000,
             Profile == DashboardBrowserTestProfile.Dense ? 128L * 1024 * 1024 : 16L * 1024 * 1024,
@@ -2442,6 +3215,8 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     private IReadOnlyList<MemoryDocument> BuildMemories()
     {
+        if (IsMemoryEditReadbackFixture) return [MemoryEditFixtureDocument];
+        if (IsFixtureEnabled("inventoryLoad") || IsDomainLoad("graph")) return BuildMemoryLoad();
         if (Profile == DashboardBrowserTestProfile.Empty)
         {
             return [];
@@ -2906,14 +3681,40 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
             "admin@example.com",
             TenantUserRole.Owner));
 
-    public Task<IReadOnlyList<ApiTokenResult>> GetMyApiTokensAsync(bool includeRevoked, CancellationToken cancellationToken)
-        => GetApiTokensAsync(Guid.Parse("72000000-0000-0000-0000-000000000001"), includeRevoked, cancellationToken);
+    public async Task<IReadOnlyList<ApiTokenResult>> GetMyApiTokensAsync(bool includeRevoked, CancellationToken cancellationToken)
+    {
+        if (IsFixtureEnabled("dashboardReadRecovery", "tokens") && Interlocked.Increment(ref _accountTokenRecoveryReads) is 1 or 3)
+            throw new InvalidOperationException("Synthetic token directory failure.");
+        if (IsFixtureEnabled("accountTokenEditReadbackFailure") && _editedAccountToken is not null &&
+            Interlocked.Increment(ref _accountTokenEditReadbackFailures) == 1)
+            throw new InvalidOperationException("Synthetic token readback failure after update.");
+        var rows = await GetApiTokensAsync(DemoTenant().Id, includeRevoked, cancellationToken);
+        return IsFixtureEnabled("accountTokenEditRecovery") && _editedAccountToken is { } edited
+            ? rows.Select(row => row.Id == edited.Id ? edited : row).ToArray()
+            : rows;
+    }
 
     public Task<ApiTokenCreatedResult> CreateMyApiTokenAsync(ApiTokenCreateRequest request, CancellationToken cancellationToken)
         => CreateApiTokenAsync(request, cancellationToken);
 
     public Task<ApiTokenResult> UpdateMyApiTokenAsync(Guid tokenId, ApiTokenUpdateRequest request, CancellationToken cancellationToken)
-        => UpdateApiTokenAsync(tokenId, request, cancellationToken);
+    {
+        if (!IsFixtureEnabled("accountTokenEditRecovery"))
+            return UpdateApiTokenAsync(tokenId, request, cancellationToken);
+
+        if (Interlocked.Increment(ref _accountTokenEditAttempts) == 1)
+            throw new HttpRequestException("API 回應 409 Conflict：Synthetic token edit conflict.", null, HttpStatusCode.Conflict);
+
+        var current = _editedAccountToken is { } edited && edited.Id == tokenId
+            ? edited
+            : ReadTokenLoad(DemoTenant().Id).Single(row => row.Id == tokenId);
+        _editedAccountToken = current with
+        {
+            Name = request.Name ?? current.Name,
+            ExpiresAt = request.ExpiresAt?.ToUniversalTime() ?? current.ExpiresAt
+        };
+        return Task.FromResult(_editedAccountToken);
+    }
 
     public Task<ApiTokenCreatedResult> RegenerateMyApiTokenAsync(Guid tokenId, CancellationToken cancellationToken)
         => RegenerateApiTokenAsync(tokenId, cancellationToken);
@@ -2923,10 +3724,37 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived,
         DashboardExportAccount account, CancellationToken cancellationToken)
-        => GetSkillsAsync(projectId, includeArchived, cancellationToken);
+    {
+        if (IndexFixtureMode() == "registry-reload-denied")
+        {
+            RequireIndexFixtureAccount(account, cancellationToken);
+            if (++_indexFixtureRegistryReads > 1)
+                throw new HttpRequestException("Synthetic registry reload denied.", null, HttpStatusCode.Forbidden);
+        }
+
+        return GetSkillsAsync(projectId, includeArchived, cancellationToken);
+    }
 
     public Task<IReadOnlyList<SkillSummaryResult>> GetSkillsAsync(string? projectId, bool includeArchived, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("dashboardReadRecovery", "skills") && Interlocked.Increment(ref _skillRegistryRecoveryReads) is 1 or 3)
+            throw new InvalidOperationException("Synthetic skill registry failure.");
+        if (IsDomainLoad("skills"))
+        {
+            if (IsFixtureEnabled("skillCatalogState"))
+            {
+                var read = Interlocked.Increment(ref _skillCatalogStateReads);
+                if (read is 1 or 3 or 5)
+                    return Task.FromException<IReadOnlyList<SkillSummaryResult>>(new HttpRequestException(null, null, HttpStatusCode.ServiceUnavailable));
+                if (read == 2)
+                    return Task.FromResult<IReadOnlyList<SkillSummaryResult>>([]);
+            }
+
+            var skills = ReadSkillLoad(IsFixtureEnabled("skillExportRecovery"));
+            return Task.FromResult<IReadOnlyList<SkillSummaryResult>>(IsFixtureEnabled("skillCommandRecovery") && _savedSkillBinding is { } saved
+                ? skills.Select(item => item.Id == saved.SkillId ? item with { Bindings = [saved] } : item).ToArray()
+                : skills);
+        }
         if (UseSkillLifecycleFixture())
             return Task.FromResult<IReadOnlyList<SkillSummaryResult>>(_lifecycleFixtureSkills.Values.ToArray());
         if (UseSkillImportFixture())
@@ -2959,6 +3787,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<AgentExecutionDashboardResult> GetAgentExecutionDashboardAsync(string projectId, CancellationToken cancellationToken)
     {
+        if (IsDomainLoad("executions"))
+        {
+            var items = ReadExecutionLoad(projectId, includeActiveLease: IsFixtureEnabled("diagnosticLocalTime"));
+            return Task.FromResult(new AgentExecutionDashboardResult(projectId,
+                items.GroupBy(item => item.Status).ToDictionary(group => group.Key, group => group.Count()),
+                items.Count(item => item.LeaseExpiresAt.HasValue), 0, 0, items.Take(25).ToArray()));
+        }
         var useFixture = UseSkillsExecutionFixture(projectId);
         var counts = Enum.GetValues<AgentExecutionStatus>().ToDictionary(status => status, _ => 0);
         if (useFixture)
@@ -2972,9 +3807,18 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult<IReadOnlyList<AgentExecutionResult>>([]);
 
     public Task<AgentExecutionResult?> GetAgentExecutionAsync(Guid executionId, CancellationToken cancellationToken)
-        => Task.FromResult<AgentExecutionResult?>(UseSkillsExecutionFixture() && executionId == BrowserExecution.Id
-            ? BrowserExecution
-            : null);
+    {
+        if (IsDomainLoad("executions") && IsFixtureEnabled("executionAuditRecovery") &&
+            executionId == ExecutionAuditRecoveryId && Interlocked.Increment(ref _executionAuditReads) == 1)
+        {
+            return Task.FromException<AgentExecutionResult?>(new HttpRequestException("SYNTHETIC-EXECUTION-AUDIT-DIAGNOSTIC", null,
+                System.Net.HttpStatusCode.ServiceUnavailable));
+        }
+
+        return Task.FromResult<AgentExecutionResult?>(IsDomainLoad("executions")
+            ? ReadExecutionLoad(InventoryLoadProject, includeActiveLease: IsFixtureEnabled("diagnosticLocalTime")).SingleOrDefault(item => item.Id == executionId)
+            : UseSkillsExecutionFixture() && executionId == BrowserExecution.Id ? BrowserExecution : null);
+    }
 
     public Task<IReadOnlyList<SkillTelemetryAggregateResult>> GetSkillAnalyticsAsync(string? projectId, int windowDays, CancellationToken cancellationToken)
         => Task.FromResult<IReadOnlyList<SkillTelemetryAggregateResult>>([]);
@@ -2984,7 +3828,9 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => GetSkillAnalyticsAsync(projectId, windowDays, cancellationToken);
 
     public Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SkillTelemetryTrendPointResult>>([]);
+        => Task.FromResult<IReadOnlyList<SkillTelemetryTrendPointResult>>(IsFixtureEnabled("skillDateProjection")
+            ? [new(new DateOnly(2026, 12, 1), 3, 2, 1, 2, 2, 0)]
+            : []);
 
     public Task<IReadOnlyList<SkillTelemetryTrendPointResult>> GetSkillAnalyticsTrendAsync(string? projectId, int windowDays, DashboardExportAccount account,
         CancellationToken cancellationToken)
@@ -3000,27 +3846,33 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         => Task.FromResult(new SkillReindexResult(Guid.NewGuid(), SkillSearchGenerationStatus.Active, 0, "{}", true, false));
 
     public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>(IndexFixtureMode() is { } mode ? ReadIndexFixtureGenerations(mode) : []);
+        => IsDomainLoad("skills") && IsFixtureEnabled("skillCatalogState") && Interlocked.Increment(ref _skillCatalogIndexReads) == 2
+            ? Task.FromException<IReadOnlyList<SkillSearchGenerationResult>>(new HttpRequestException(null, null, HttpStatusCode.ServiceUnavailable))
+            : Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>(IndexFixtureMode() is { } mode ? ReadIndexFixtureGenerations(mode) : []);
 
     public Task<IReadOnlyList<SkillSearchGenerationResult>> GetSkillSearchGenerationsAsync(DashboardExportAccount account,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IndexFixtureMode() is null)
-            return Task.FromResult<IReadOnlyList<SkillSearchGenerationResult>>([]);
+            return GetSkillSearchGenerationsAsync(cancellationToken);
 
         var mode = RequireIndexFixtureAccount(account, cancellationToken);
         _indexFixtureReads++;
+        if (_indexFixtureConditionalRebuilds > 1 && (mode is "unknown" or "server-conflict" or "read-denied"))
+            throw new InvalidOperationException("The synthetic scenario allows a single conditional rebuild, followed only by reads.");
+
         // Let the page load and preview read the original index before confirmation sees the switch.
         if (mode == "stale" && _indexFixtureReads == 3)
         {
             var target = _indexFixtureGenerations.Single(generation => generation.Status == SkillSearchGenerationStatus.Retired);
             SwitchIndexFixture(target);
         }
-        if (mode == "unknown" && _indexFixtureHasWritten && !_indexFixtureReadbackWasLost)
+        if ((mode is "unknown" or "read-denied") && _indexFixtureHasWritten && !_indexFixtureReadbackWasLost)
         {
             _indexFixtureReadbackWasLost = true;
-            throw new HttpRequestException("Synthetic index readback is unavailable.", null, HttpStatusCode.ServiceUnavailable);
+            throw new HttpRequestException("Synthetic index readback fault.", null,
+                mode == "read-denied" ? HttpStatusCode.Forbidden : HttpStatusCode.ServiceUnavailable);
         }
 
         return Task.FromResult(ReadIndexFixtureGenerations(mode));
@@ -3029,7 +3881,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<SkillReindexResult> ReindexSkillsConditionallyAsync(SkillReindexRequest request, DashboardExportAccount account,
         CancellationToken cancellationToken)
     {
-        RequireIndexFixtureExpectation(request.ExpectedActive, RequireIndexFixtureAccount(account, cancellationToken));
+        var mode = RequireIndexFixtureAccount(account, cancellationToken);
+        if (mode == "registry-reload-denied")
+            throw new InvalidOperationException("The synthetic ordinary reload cannot submit a rebuild.");
+        if ((mode is "unknown" or "server-conflict" or "read-denied") && ++_indexFixtureConditionalRebuilds != 1)
+            throw new InvalidOperationException("Only one conditional rebuild may be attempted.");
+
+        RequireIndexFixtureExpectation(request.ExpectedActive, mode);
         return ReindexSkillsAsync(request, account, cancellationToken);
     }
 
@@ -3057,7 +3915,11 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
     public Task<SkillReindexResult> ActivateSkillSearchGenerationConditionallyAsync(SkillSearchGenerationActivateRequest request,
         DashboardExportAccount account, CancellationToken cancellationToken)
     {
-        RequireIndexFixtureExpectation(request.ExpectedActive, RequireIndexFixtureAccount(account, cancellationToken));
+        var mode = RequireIndexFixtureAccount(account, cancellationToken);
+        if (mode == "registry-reload-denied")
+            throw new InvalidOperationException("The synthetic ordinary reload cannot submit a restore.");
+
+        RequireIndexFixtureExpectation(request.ExpectedActive, mode);
         return ActivateSkillSearchGenerationAsync(request, account, cancellationToken);
     }
 
@@ -3303,6 +4165,12 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public Task<SkillSummaryResult?> GetBoundSkillAsync(Guid skillId, DashboardExportAccount account, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("skillCommandRecovery") && skillId == SkillCommandRecoveryId && _savedSkillBinding is { } saved)
+        {
+            var selected = ReadSkillLoad(exportRecovery: false).Single(item => item.Id == skillId);
+            return Task.FromResult<SkillSummaryResult?>(selected with { Bindings = [saved] });
+        }
+
         if (UseSkillPublicationFixture())
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -3330,10 +4198,27 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         CancellationToken cancellationToken) => UpsertSkillBindingAsync(request, cancellationToken);
 
     public Task<SkillBindingResult> UpsertSkillBindingAsync(SkillBindingUpsertRequest request, CancellationToken cancellationToken)
-        => throw new NotSupportedException();
+    {
+        if (!IsFixtureEnabled("skillCommandRecovery") || request.SkillId != SkillCommandRecoveryId)
+            throw new NotSupportedException();
+        if (Interlocked.Increment(ref _skillBindingRecoveryAttempts) == 1)
+            throw new InvalidOperationException("API 回應 409 Conflict：Synthetic binding conflict.");
+        var binding = new SkillBindingResult(Guid.NewGuid(), request.SkillId, request.Scope, request.ScopeValue,
+            request.Mode, request.VersionConstraint, request.ExpectedRevision.GetValueOrDefault() + 1, BrowserAuditTime);
+        _savedSkillBinding = binding;
+        return Task.FromResult(binding);
+    }
 
     public Task<PortableSkillBundle> ExportSkillVersionAsync(Guid skillVersionId, DashboardExportAccount account, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("skillExportRecovery") && skillVersionId == InventoryLoadId("789b0000", InventoryLoadCount))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Interlocked.Increment(ref _skillExportRecoveryAttempts) == 1)
+                throw new InvalidOperationException("API 回應 503 ServiceUnavailable：Synthetic bundle read failure.");
+            return Task.FromResult(SkillExportRecoveryBundle);
+        }
+
         if (SkillImportFixtureMode() != "selection" || skillVersionId != BrowserSkillImportSelection.Versions[0].Id)
             throw new NotSupportedException();
 
@@ -3356,6 +4241,13 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
 
     public async Task<IReadOnlyList<SkillSourceObservationResult>> GetSkillSourceObservationsAsync(Guid skillId, CancellationToken cancellationToken)
     {
+        if (IsFixtureEnabled("skillCommandRecovery") && skillId == SkillCommandRecoveryId && _savedSkillObservation is { } saved)
+        {
+            if (Interlocked.Increment(ref _skillObservationReadbackFailures) == 1)
+                throw new InvalidOperationException("Synthetic source observation readback failure.");
+            return [saved];
+        }
+
         if (SkillsObservationFixtureOutcome() is not { } outcome)
         {
             return [];
@@ -3399,10 +4291,24 @@ internal sealed partial class BrowserTestContextHubApiClient : IContextHubApiCli
         CancellationToken cancellationToken) => RecordSkillSourceObservationAsync(request, cancellationToken);
 
     public Task<SkillSourceObservationResult> RecordSkillSourceObservationAsync(SkillSourceObservationRequest request, CancellationToken cancellationToken)
-        => throw new NotSupportedException();
+    {
+        if (!IsFixtureEnabled("skillCommandRecovery") || request.SkillId != SkillCommandRecoveryId)
+            throw new NotSupportedException();
+        var observation = BrowserObservation(request.SkillId, request.ObservedRevision) with
+        {
+            SourceRef = request.SourceRef,
+            ObservedContentHash = request.ObservedContentHash,
+            SourceAvailable = request.SourceAvailable,
+            SignatureVerified = request.SignatureVerified
+        };
+        _savedSkillObservation = observation;
+        return Task.FromResult(observation);
+    }
 
     public Task<IReadOnlyList<SkillResolutionDetailResult>> GetSkillResolutionsAsync(string? projectId, int limit, CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<SkillResolutionDetailResult>>(UseSkillsExecutionFixture(projectId) && limit > 0
+        => IsDomainLoad("skills") && IsFixtureEnabled("skillCatalogState") && Interlocked.Increment(ref _skillCatalogAuditReads) == 3
+            ? Task.FromException<IReadOnlyList<SkillResolutionDetailResult>>(new HttpRequestException(null, null, HttpStatusCode.BadGateway))
+            : Task.FromResult<IReadOnlyList<SkillResolutionDetailResult>>(UseSkillsExecutionFixture(projectId) && limit > 0
             ? [BrowserSkillResolution]
             : []);
 

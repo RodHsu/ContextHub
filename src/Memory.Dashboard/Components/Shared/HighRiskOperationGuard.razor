@@ -21,7 +21,7 @@
     @if (Decision is null)
     {
         <div class="inline-error high-risk-operation-warning">
-            @T("尚未取得 server assurance decision；操作保持停用。前端不會自行推定或降低驗證要求。", "This action stays disabled until the server returns an assurance decision.")
+            @T("尚未取得伺服器的驗證判定，操作保持停用。前端不會自行推定或降低驗證要求。", "This action stays disabled until the server returns an assurance decision. The interface does not infer or lower the requirements.")
         </div>
     }
 
@@ -41,7 +41,7 @@
 
 @code {
     [Parameter, EditorRequired] public string OperationName { get; set; } = string.Empty;
-    [Parameter] public string Summary { get; set; } = T("高風險操作必須由 server 回傳 assurance decision。", "High-risk actions require an assurance decision from the server.");
+    [Parameter] public string Summary { get; set; } = T("高風險操作須由伺服器判定驗證要求。", "High-risk actions require an assurance decision from the server.");
     [Parameter, EditorRequired] public string Reason { get; set; } = string.Empty;
     [Parameter, EditorRequired] public string ImpactPreview { get; set; } = string.Empty;
     [Parameter] public string OutcomeReadBack { get; set; } = T("尚未執行", "Awaiting execution");
@@ -50,11 +50,11 @@
     [Parameter] public StepUpAuthorizationResult? Decision { get; set; }
     [Parameter] public bool Busy { get; set; }
     [Parameter] public bool ActionAvailable { get; set; } = true;
-    [Parameter] public string UnavailableReason { get; set; } = T("此介面目前只提供 assurance 與 impact read-back。", "This view shows assurance and the expected impact.");
+    [Parameter] public string UnavailableReason { get; set; } = T("此畫面只供核對驗證要求與可能影響。", "This view shows assurance and the expected impact.");
     [Parameter] public EventCallback OnExecute { get; set; }
 
     private bool CanExecute => ActionAvailable && !Busy && Decision?.Outcome == StepUpRequirementOutcome.Allowed;
-    private string RequiredAssuranceText => Decision?.RequiredAssurance.ToString() ?? T("等待 server policy", "Waiting for server policy");
+    private string RequiredAssuranceText => Decision?.RequiredAssurance.ToString() ?? T("等待伺服器的驗證政策", "Waiting for server policy");
     private string OutcomeText => Decision?.Outcome switch
     {
         StepUpRequirementOutcome.Allowed => T("已允許", "Allowed"),
@@ -73,11 +73,11 @@
     private string DisabledReason => Decision?.Outcome switch
     {
         StepUpRequirementOutcome.Allowed when !ActionAvailable => UnavailableReason,
-        StepUpRequirementOutcome.RequiresStepUp => T($"需要 {Decision.RequiredAssurance} human step-up。", $"{Decision.RequiredAssurance} step-up verification is required."),
+        StepUpRequirementOutcome.RequiresStepUp => T($"需要 {Decision.RequiredAssurance} 等級的加強驗證。", $"{Decision.RequiredAssurance} step-up verification is required."),
         StepUpRequirementOutcome.RequiresExternalApproval => T("需要外部核准。", "External approval is required."),
         StepUpRequirementOutcome.Disabled => T("此環境未開放這項操作。", "This action is unavailable in this environment."),
         StepUpRequirementOutcome.Allowed when Busy => T("操作執行中。", "Action in progress."),
-        _ => T("等待 server assurance decision。", "Waiting for the server assurance decision.")
+        _ => T("等待伺服器回傳驗證判定。", "Waiting for the server assurance decision.")
     };
 
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);

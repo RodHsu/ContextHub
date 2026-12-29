@@ -123,7 +123,7 @@
         try
         {
             var authentication = await Authentication.GetAuthenticationStateAsync().WaitAsync(cancellationToken);
-            return DashboardProjectAccount.Read(authentication.User);
+            return DashboardRouteAuthorization.IsAdmin(authentication.User) ? DashboardProjectAccount.Read(authentication.User) : null;
         }
         catch (Exception)
         {

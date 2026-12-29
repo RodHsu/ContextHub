@@ -7,6 +7,7 @@ using Memory.Dashboard.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.RenderTree;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
@@ -137,6 +138,134 @@ public sealed class DiscussionAccountScopeTests
         Assert.Contains("Second authorized detail", text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Late_unavailable_detail_does_not_replace_a_newer_selection()
+    {
+        var auth = new TestAuthentication();
+        var initialId = Guid.NewGuid();
+        var delayedId = Guid.NewGuid();
+        var currentId = Guid.NewGuid();
+        const string project = "SelectionProject";
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new TestHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath.TrimEnd('/');
+            if (path == "/api/projects/information")
+                return Task.FromResult(Reply(new[] { new ProjectInformationListItem(new(Guid.NewGuid(), project, project, string.Empty, DateTimeOffset.UnixEpoch), 1) }));
+            if (path == "/api/discussions/threads")
+                return Task.FromResult(Reply(new[] { Summary(initialId, project, "Initial row"), Summary(delayedId, project, "Delayed row"), Summary(currentId, project, "Current row") }));
+            if (path == $"/api/discussions/threads/{delayedId:D}")
+            {
+                started.TrySetResult();
+                return pending.Task;
+            }
+            var current = path == $"/api/discussions/threads/{currentId:D}";
+            return Task.FromResult(Reply(Detail(current ? currentId : initialId, project, current ? "Current detail" : "Initial detail")));
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<AuthenticationStateProvider>(auth)
+            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<IJSRuntime>(new NoJavaScript(currentId))
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Discussions>();
+
+        var reading = renderer.DispatchAsync(Row("Delayed row"), "onclick", new MouseEventArgs());
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await renderer.DispatchAsync(Row("Current row"), "onclick", new MouseEventArgs());
+            pending.SetResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            await reading.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Contains(renderer.Elements(), element => element.Tag == "h2" && element.Text.Contains("Current detail", StringComparison.Ordinal));
+            Assert.DoesNotContain(renderer.Elements(), element => element.Attribute("role")?.ToString() == "alert");
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await reading;
+        }
+
+        WorkItemEditorElement Row(string text)
+            => renderer.Elements().Single(element => element.Tag == "button" &&
+                element.Attribute("aria-label")?.ToString()?.StartsWith(text, StringComparison.Ordinal) == true);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failed_batch_respects_a_changed_archive_filter_and_current_read_denials(bool changeArchiveFilter)
+    {
+        var auth = new TestAuthentication();
+        const string project = "BatchProject";
+        var oldRows = Enumerable.Range(1, 100).Select(index => Summary(Guid.NewGuid(), project, $"Original batch {index}")).ToArray();
+        var newRow = Summary(Guid.NewGuid(), project, "Updated archive scope");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new TestHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath.TrimEnd('/');
+            if (path == "/api/projects/information")
+                return Task.FromResult(Reply(new[] { new ProjectInformationListItem(new(Guid.NewGuid(), project, project, string.Empty, DateTimeOffset.UnixEpoch), 1) }));
+            if (path != "/api/discussions/threads")
+            {
+                var row = path.EndsWith(newRow.Id.ToString("D"), StringComparison.Ordinal) ? newRow : oldRows[0];
+                return Task.FromResult(Reply(Detail(row.Id, project, row.Title)));
+            }
+            var query = request.RequestUri.Query;
+            if (query.Contains("offset=100", StringComparison.Ordinal))
+            {
+                Assert.Contains("includeArchived=False", query, StringComparison.OrdinalIgnoreCase);
+                started.TrySetResult();
+                return pending.Task;
+            }
+            return Task.FromResult(Reply(query.Contains("includeArchived=True", StringComparison.OrdinalIgnoreCase) ? new[] { newRow } : oldRows));
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<AuthenticationStateProvider>(auth)
+            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<IJSRuntime>(new NoJavaScript(newRow.Id))
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Discussions>();
+
+        var loadMore = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "載入更多討論");
+        var reading = renderer.DispatchAsync(loadMore, "onclick", new MouseEventArgs());
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (changeArchiveFilter)
+            {
+                var archived = renderer.Elements().Single(element => element.Tag == "input" && element.Attribute("type")?.ToString() == "checkbox");
+                await renderer.DispatchAsync(archived, "onchange", new ChangeEventArgs { Value = true });
+            }
+            pending.SetResult(new HttpResponseMessage(changeArchiveFilter ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Forbidden));
+            await reading.WaitAsync(TimeSpan.FromSeconds(5));
+            var elements = renderer.Elements();
+            Assert.DoesNotContain(elements, element => element.Text.Contains("Original batch", StringComparison.Ordinal));
+            if (changeArchiveFilter)
+            {
+                Assert.Contains(elements, element => element.Tag == "h2" && element.Text.Contains(newRow.Title, StringComparison.Ordinal));
+                Assert.DoesNotContain(elements, element => element.Attribute("role")?.ToString() == "alert");
+            }
+            else
+            {
+                Assert.Contains(elements, element => element.Attribute("role")?.ToString() == "alert" &&
+                    element.Text.Contains("目前帳號無法以選取的專案讀取討論", StringComparison.Ordinal));
+            }
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await reading;
+        }
+    }
+
     private static DiscussionThreadResult Summary(Guid id, string project, string title)
         => new(id, project, title, "Open", [project], 0, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch);
 
@@ -145,6 +274,182 @@ public sealed class DiscussionAccountScopeTests
             DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, project);
 
     private static HttpResponseMessage Reply(object data) => new(HttpStatusCode.OK) { Content = JsonContent.Create(data) };
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, false)]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    [InlineData(HttpStatusCode.NotFound, true)]
+    public async Task Refresh_removes_cached_discussions_when_authoritative_read_is_denied(HttpStatusCode status, bool failDetail)
+    {
+        var auth = new TestAuthentication();
+        var id = Guid.NewGuid();
+        const string project = "ReplyProject";
+        const string title = "Private discussion before refusal";
+        var reject = false;
+        using var handler = new TestHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath.TrimEnd('/');
+            if (path == "/api/projects/information")
+                return Task.FromResult(Reply(new[] { new ProjectInformationListItem(new(Guid.NewGuid(), project, project, string.Empty, DateTimeOffset.UnixEpoch), 1) }));
+            var isDetail = path != "/api/discussions/threads";
+            if (reject && isDetail == failDetail) return Task.FromResult(new HttpResponseMessage(status));
+            return Task.FromResult(isDetail ? Reply(Detail(id, project, title)) : Reply(new[] { Summary(id, project, title) }));
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<AuthenticationStateProvider>(auth)
+            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<IJSRuntime>(new NoJavaScript(id))
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Discussions>();
+        Assert.Contains(renderer.Elements(), element => element.Text.Contains(title, StringComparison.Ordinal));
+
+        reject = true;
+        var refresh = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "重新整理");
+        await renderer.DispatchAsync(refresh, "onclick", new MouseEventArgs());
+
+        Assert.DoesNotContain(renderer.Elements(), element => element.Text.Contains(title, StringComparison.Ordinal));
+        Assert.Contains(renderer.Elements(), element => Equals(element.Attribute("role"), "alert"));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.NotFound)]
+    public async Task Exact_read_denial_prevents_an_older_list_from_repopulating_the_thread(HttpStatusCode status)
+    {
+        var auth = new TestAuthentication();
+        var id = Guid.NewGuid();
+        const string project = "ReplyProject";
+        const string title = "Private discussion before denial";
+        var delay = false;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new TestHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath.TrimEnd('/');
+            if (path == "/api/projects/information")
+                return Task.FromResult(Reply(new[] { new ProjectInformationListItem(new(Guid.NewGuid(), project, project, string.Empty, DateTimeOffset.UnixEpoch), 1) }));
+            if (path != "/api/discussions/threads")
+                return Task.FromResult(delay ? new HttpResponseMessage(status) : Reply(Detail(id, project, title)));
+            if (!delay) return Task.FromResult(Reply(new[] { Summary(id, project, title) }));
+            started.TrySetResult();
+            return pending.Task;
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<AuthenticationStateProvider>(auth)
+            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<IJSRuntime>(new NoJavaScript(id))
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Discussions>();
+
+        delay = true;
+        var refresh = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "重新整理");
+        var reading = renderer.DispatchAsync(refresh, "onclick", new MouseEventArgs());
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var row = renderer.Elements().Single(element => element.Tag == "button" && element.Attribute("aria-label")?.ToString()?.StartsWith(title, StringComparison.Ordinal) == true);
+            await renderer.DispatchAsync(row, "onclick", new MouseEventArgs());
+            pending.SetResult(Reply(new[] { Summary(id, project, title) }));
+            await reading.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.DoesNotContain(renderer.Elements(), element => element.Text.Contains(title, StringComparison.Ordinal));
+            Assert.False(renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "重新整理").Disabled);
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await reading;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reply_blocks_conflicting_controls_and_preserves_draft_only_for_the_original_account(bool switchAccount)
+    {
+        var auth = new TestAuthentication();
+        var account = auth.Account;
+        var id = Guid.NewGuid();
+        const string project = "ReplyProject";
+        const string title = "Private discussion title";
+        const string draft = "Private reply draft";
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exactReads = 0;
+        using var handler = new TestHandler((request, _) =>
+        {
+            Assert.True(request.Options.TryGetValue(DashboardExportAccount.RequestOption, out var supplied));
+            Assert.Equal(account, supplied);
+            var path = request.RequestUri!.AbsolutePath.TrimEnd('/');
+            if (path == "/api/projects/information")
+                return Task.FromResult(Reply(new[] { new ProjectInformationListItem(new(Guid.NewGuid(), project, project, string.Empty, DateTimeOffset.UnixEpoch), 1) }));
+            if (path == "/api/discussions/threads")
+                return Task.FromResult(Reply(new[] { Summary(id, project, title) }));
+            if (path.EndsWith("/messages", StringComparison.Ordinal) && switchAccount)
+                return Task.FromResult(Reply(new DiscussionMessageResult(Guid.NewGuid(), project, draft, DateTimeOffset.UnixEpoch)));
+            if (request.Method == HttpMethod.Get && ++exactReads == 1)
+                return Task.FromResult(Reply(Detail(id, project, title)));
+
+            started.TrySetResult();
+            return pending.Task;
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://context-hub.example.test") };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<AuthenticationStateProvider>(auth)
+            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<IJSRuntime>(new NoJavaScript(id))
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<Discussions>();
+
+        WorkItemEditorElement Editor() => renderer.Elements().Single(element => Equals(element.Attribute("aria-label"), "回覆內容"));
+        await renderer.DispatchAsync(Editor(), "oninput", new ChangeEventArgs { Value = draft });
+        var send = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == "送出");
+        var reply = renderer.DispatchAsync(send, "onclick", new MouseEventArgs());
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(renderer.Elements().Single(element => Equals(element.Attribute("aria-label"), "搜尋討論")).Disabled);
+            Assert.True(renderer.Elements().Single(element => Equals(element.Attribute("aria-label"), "第 1 頁")).Disabled);
+
+            if (switchAccount)
+            {
+                auth.SwitchTo(TestAuthentication.NewMember(account.TenantId), notify: false);
+                pending.SetResult(Reply(Detail(id, project, "Late old response")));
+            }
+            else
+            {
+                pending.SetResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+            }
+            await reply.WaitAsync(TimeSpan.FromSeconds(10));
+
+            var elements = renderer.Elements();
+            if (switchAccount)
+            {
+                Assert.DoesNotContain(elements, element => element.Text.Contains(title, StringComparison.Ordinal)
+                    || element.Text.Contains(draft, StringComparison.Ordinal) || element.Text.Contains("Late old response", StringComparison.Ordinal));
+                Assert.Contains(elements, element => element.Tag == "button" && element.Text.Trim() == "重新確認帳號");
+            }
+            else
+            {
+                Assert.Contains(elements, element => element.Text.Contains(title, StringComparison.Ordinal));
+                Assert.Contains(elements, element => Equals(element.Attribute("role"), "alert") && element.Text.Contains("無法以選取的專案送出回覆", StringComparison.Ordinal));
+                Assert.Equal(draft, Editor().Attribute("value"));
+                Assert.Null(Editor().Attribute("readonly"));
+            }
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await reply;
+        }
+    }
 
     private sealed class TestHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {
@@ -158,10 +463,10 @@ public sealed class DiscussionAccountScopeTests
         public DashboardExportAccount Account => DashboardExportAccount.Require(_state.User);
         public override Task<AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(_state);
 
-        public void SwitchTo(ClaimsPrincipal user)
+        public void SwitchTo(ClaimsPrincipal user, bool notify = true)
         {
             _state = new(user);
-            NotifyAuthenticationStateChanged(Task.FromResult(_state));
+            if (notify) NotifyAuthenticationStateChanged(Task.FromResult(_state));
         }
 
         public static ClaimsPrincipal NewMember(Guid? tenantId = null) => new(new ClaimsIdentity([

@@ -20,6 +20,20 @@ namespace Memory.DashboardTests;
 public sealed class ProjectTreeAccountTests
 {
     [Fact]
+    public async Task Legacy_project_catalog_read_retains_status_after_service_retries()
+    {
+        var transport = new WorkspaceTransport { CatalogStatus = HttpStatusCode.ServiceUnavailable };
+        using var http = CreateClient(transport, new HttpContextAccessor());
+        var api = new ContextHubApiClient(http);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => api.GetProjectInformationProjectsAsync(false, CancellationToken.None));
+
+        ContextHubApiClient.GetInventoryHttpFailure(error)?.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        transport.Requests.Count.Should().BeGreaterThan(1);
+        transport.Requests.Should().OnlyContain(request => request.Method == "GET" && request.Path == "/api/projects/information/");
+    }
+
+    [Fact]
     public async Task Catalog_and_children_use_the_same_circuit_account_without_ambient_http_context()
     {
         var account = DashboardExportAccount.Require(CreatePrincipal());
@@ -269,9 +283,66 @@ public sealed class ProjectTreeAccountTests
     }
 
     [Fact]
+    public async Task Project_tree_drops_the_snapshot_and_rejects_a_late_reload_after_role_demotion()
+    {
+        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState { IsAdmin = true };
+        var pending = new TaskCompletionSource<ProjectHierarchyResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reloadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var project = new ProjectInformationListItem(new(Guid.NewGuid(), "default", "Previously visible tree node", string.Empty, DateTimeOffset.UnixEpoch), 0);
+        var childrenReads = 0;
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (method, _) => method switch
+        {
+            nameof(IContextHubApiClient.GetProjectInformationProjectsAsync) => Task.FromResult<IReadOnlyList<ProjectInformationListItem>>([project]),
+            nameof(IContextHubApiClient.GetProjectChildrenAsync) => ReadChildrenAsync(),
+            _ => throw new InvalidOperationException(method)
+        };
+        using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<NavigationManager, TestNavigationManager>()
+            .AddSingleton<AuthenticationStateProvider>(authentication).BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<ProjectTree>();
+        renderer.Elements().Should().Contain(element => element.Tag == "h2" && element.Text.Trim() == project.Information.DisplayName);
+
+        var reload = ClickReloadAsync();
+        try
+        {
+            await reloadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await renderer.Dispatcher.InvokeAsync(() =>
+            {
+                authentication.IsAdmin = false;
+                authentication.NotifyCurrentAccount();
+            });
+            await renderer.FlushAsync();
+            renderer.Elements().Should().NotContain(element => element.Tag == "h2" && element.Text.Trim() == project.Information.DisplayName);
+            pending.SetResult(new ProjectHierarchyResult("default", [], DateTimeOffset.UnixEpoch));
+            await reload.WaitAsync(TimeSpan.FromSeconds(5));
+            await ClickReloadAsync();
+            childrenReads.Should().Be(2);
+            renderer.Elements().Should().NotContain(element => element.Tag == "h2" && element.Text.Trim() == project.Information.DisplayName);
+            renderer.Elements().Should().Contain(element => element.Text.Contains("請確認登入帳號具有管理員權限", StringComparison.Ordinal));
+        }
+        finally
+        {
+            pending.TrySetCanceled();
+            await reload;
+        }
+
+        Task ClickReloadAsync() => renderer.DispatchAsync(renderer.Elements().Single(element =>
+            element.Tag == "button" && element.Text.Trim() == "重新載入"), "onclick", new MouseEventArgs());
+
+        Task<ProjectHierarchyResult> ReadChildrenAsync()
+        {
+            if (++childrenReads == 1) return Task.FromResult(new ProjectHierarchyResult("default", [], DateTimeOffset.UnixEpoch));
+            reloadStarted.TrySetResult();
+            return pending.Task;
+        }
+    }
+
+    [Fact]
     public async Task Project_tree_discards_the_delayed_snapshot_after_the_account_changes()
     {
-        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState();
+        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState { IsAdmin = true };
         var oldUser = authentication.Account.UserId.ToString("D");
         var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var delayedChildren = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -320,7 +391,7 @@ public sealed class ProjectTreeAccountTests
         const string secondProject = "Project/Second";
         const string firstExplanation = "Rights for the previous project";
         const string secondExplanation = "Rights for the selected project";
-        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState();
+        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState { IsAdmin = true };
         var account = authentication.Account;
         var requested = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         var delayed = new TaskCompletionSource<EffectiveRightsResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -408,7 +479,7 @@ public sealed class ProjectTreeAccountTests
         const string equivalentChild = "Team/ſ";
         const string otherRoot = "Team/S-1";
         const string unavailable = "Unavailable/Project";
-        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState();
+        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState { IsAdmin = true };
         var account = authentication.Account;
         var childSpelling = catalogChild;
         var hierarchyRequests = new List<string>();
@@ -500,6 +571,7 @@ public sealed class ProjectTreeAccountTests
         public List<(string Method, string Path, string Tenant, string User, JsonElement? Body)> Requests { get; } = [];
         public string ReturnedHierarchyParent { get; init; } = "Project/Child";
         public string? ReturnedInformationProject { get; init; }
+        public HttpStatusCode? CatalogStatus { get; init; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -509,7 +581,8 @@ public sealed class ProjectTreeAccountTests
             JsonElement? body = request.Content is null ? null : await request.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
             Requests.Add((request.Method.Method, path, tenant, user, body));
 
-            if (path == "/api/projects/information/") return Json(Array.Empty<ProjectInformationListItem>());
+            if (path == "/api/projects/information/")
+                return CatalogStatus is { } status ? new(status) : Json(Array.Empty<ProjectInformationListItem>());
             if (path.StartsWith("/api/projects/hierarchy/", StringComparison.Ordinal))
                 return Json(new ProjectHierarchyResult(ReturnedHierarchyParent, [], DateTimeOffset.UtcNow));
             if (request.Method == HttpMethod.Get && ReturnedInformationProject is null) return new(HttpStatusCode.NotFound);

@@ -1,6 +1,8 @@
+using System.Data.Common;
 using Memory.Application;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 
 namespace Memory.Dashboard.Services;
 
@@ -31,11 +33,24 @@ internal static class DashboardTenantInvitationRoutes
                 return Results.Redirect($"{Redeem}?error=invalid");
 
             var invitations = context.RequestServices.GetRequiredService<TenantMemberInvitationService>();
-            var redeemed = await invitations.RedeemAsync(form["Code"].ToString(),
-                () => passwordHasher.HashPassword(new object(), password), cancellationToken);
-            return Results.Redirect(redeemed ? "/login" : $"{Redeem}?error=invalid");
+            try
+            {
+                var redeemed = await invitations.RedeemAsync(form["Code"].ToString(),
+                    () => passwordHasher.HashPassword(new object(), password), cancellationToken);
+                return Results.Redirect(redeemed ? "/login" : $"{Redeem}?error=invalid");
+            }
+            catch (Exception exception) when (IsStorageFailure(exception))
+            {
+                context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Dashboard.TenantInvitation")
+                    .LogWarning(exception, "Dashboard could not confirm the tenant invitation redemption result.");
+                return Results.Redirect($"{Redeem}?error=unavailable");
+            }
         })
             .AllowAnonymous()
             .RequireRateLimiting("dashboard-login");
     }
+
+    internal static bool IsStorageFailure(Exception exception)
+        => exception is DbException or DbUpdateException or TimeoutException
+            or InvalidOperationException { InnerException: DbException or DbUpdateException or TimeoutException };
 }

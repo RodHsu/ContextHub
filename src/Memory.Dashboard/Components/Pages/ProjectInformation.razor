@@ -13,10 +13,10 @@
     <Actions>
         <div class="page-actions-secondary">
             <button class="ghost-button" @onclick="ReloadAsync" disabled="@_loading">@T("重新載入", "Reload")</button>
-            <button class="ghost-button" @onclick="EnableEditing" disabled="@(!CanChangeProject)">@T("編輯內容", "Edit details")</button>
+            <button class="ghost-button" @onclick="EnableEditing" disabled="@(!CanEditProjectDetails)">@T("編輯內容", "Edit details")</button>
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="SaveAsync" disabled="@(_loading || !_editing)">@T("儲存變更", "Save changes")</button>
+            <button class="primary-button" @onclick="SaveAsync" disabled="@(!CanSaveProjectDetails)">@T("儲存變更", "Save changes")</button>
         </div>
     </Actions>
     <ChildContent>
@@ -39,12 +39,28 @@
                     <small>@T("從清單切換專案", "Choose a project from the list")</small>
                 </label>
                 <label class="inactive-toggle">
-                    <input type="checkbox" @bind="_includeInactive" @bind:after="RefreshProjectsAsync" disabled="@_loading" />
+                    <input type="checkbox" @bind="_includeInactive" @bind:after="RefreshProjectsForInactiveFilterAsync" disabled="@_loading" />
                     @T("顯示已隱藏或封存項目", "Show hidden and archived projects")
                 </label>
                 <dl class="project-facts">
                     <div><dt>@T("專案識別碼", "Project ID")</dt><dd>@_projectId</dd></div>
-                    <div><dt>@T("最後更新", "Last updated")</dt><dd>@(_information is { } information ? DashboardFormatting.Timestamp(information.UpdatedAt) : T("尚未建立", "Not created"))</dd></div>
+                    <div>
+                        <dt>@T("最後更新", "Last updated")</dt>
+                        <dd>
+                            @if (_information is { } information)
+                            {
+                                <ClientLocalTime Value="information.UpdatedAt" />
+                            }
+                            else if (_loadedProjectId is not null)
+                            {
+                                @T("尚未建立", "Not created")
+                            }
+                            else
+                            {
+                                @T("尚未讀取", "Not loaded")
+                            }
+                        </dd>
+                    </div>
                 </dl>
                 <nav class="project-workspace-links" aria-label="@T("專案工作區捷徑", "Project workspace shortcuts")">
                     <a href="/discussions">@T("跨專案討論", "Cross-project discussions")</a>
@@ -80,26 +96,77 @@
             </aside>
 
             <section class="project-editor" aria-labelledby="project-background-title">
-                <div class="studio-eyebrow" id="project-background-title">@T("工作區背景", "Project background")</div>
+                <div @ref="_readbackHeading" class="studio-eyebrow" id="project-background-title" role="heading" aria-level="2" tabindex="-1">@T("工作區背景", "Project background")</div>
                 <label class="display-name-field">
                     <span>@T("顯示名稱", "Display name")</span>
-                    <input @bind="_displayName" disabled="@(!_editing || _loading)" placeholder="ContextHub" />
+                    <input @bind="_displayName" @bind:event="oninput" disabled="@(!_editing || _loading)" placeholder="ContextHub" />
                 </label>
                 <div class="editor-divider"></div>
                 <label class="description-field">
                     <span>@T("專案描述", "Project description")</span>
                     <small>@T("代理人建立工作上下文時會取得這段描述。", "Agents receive this description when loading working context.")</small>
-                    <textarea @bind="_description" disabled="@(!_editing || _loading)" placeholder="@T("產品目標、系統邊界、主要技術選擇與工作背景。", "Product goals, system boundaries, technical decisions, and project context.")"></textarea>
+                    <textarea @bind="_description" @bind:event="oninput" disabled="@(!_editing || _loading)" placeholder="@T("產品目標、系統邊界、主要技術選擇與工作背景。", "Product goals, system boundaries, technical decisions, and project context.")"></textarea>
                 </label>
-                @if (!string.IsNullOrWhiteSpace(_message))
+                @if (_readFailure is { } failure)
                 {
-                    <p class="project-feedback">@_message</p>
+                    <DashboardAsyncState State="error" Title="@T("無法讀取專案工作區", "Could not read project workspace")" Message="@failure.Message">
+                        <Action>
+                            <button @ref="_readRetryButton" class="ghost-button" type="button" @onclick="() => RetryReadAsync(failure)">@T("重試讀取專案", "Retry project read")</button>
+                        </Action>
+                    </DashboardAsyncState>
+                }
+                else if (!string.IsNullOrWhiteSpace(_message))
+                {
+                    <p class="project-feedback" role="status">@_message</p>
+                }
+                @if (_detailsSaveReadback is { } pending)
+                {
+                    @if (_detailsReadbackSnapshot is { } read)
+                    {
+                        <section aria-label="@T("目前讀回的專案資料", "Project details read back")">
+                            <dl class="definition-grid">
+                                <div><dt>@T("顯示名稱", "Display name")</dt><dd>@read.DisplayName</dd></div>
+                                <div><dt>@T("專案描述", "Project description")</dt><dd class="detail-reader-body">@read.Description</dd></div>
+                            </dl>
+                        </section>
+                    }
+                    <button class="ghost-button" type="button" disabled="@_loading"
+                            @onclick="() => RetryDetailsSaveReadbackAsync(pending)">@T("查核專案資料", "Check project details")</button>
+                    @if (_detailsReadbackSnapshot is not null || _detailsReadbackEmpty)
+                    {
+                        <button class="ghost-button" type="button" disabled="@_loading"
+                                @onclick="() => ParkDetailsDraftAsync(pending)">@T("停止查核並保留草稿", "Stop checking and keep the draft")</button>
+                    }
+                }
+                @if (_previousDetailsDraft is { } parked)
+                {
+                    <section aria-label="@T("先前草稿（僅供複製）", "Previous draft (copy only)")">
+                        <label class="display-name-field">
+                            <span>@T("先前的顯示名稱", "Previous display name")</span>
+                            <input readonly value="@parked.DisplayName" />
+                        </label>
+                        <label class="description-field">
+                            <span>@T("先前的專案描述", "Previous project description")</span>
+                            <textarea readonly>@parked.Description</textarea>
+                        </label>
+                        @if (parked.AwaitingCurrent)
+                        {
+                            <button class="ghost-button" type="button" disabled="@_loading"
+                                    @onclick="() => ReadParkedDetailsAsync(parked, startEditing: true)">@T("以目前資料重新開始編輯", "Start editing from current details")</button>
+                        }
+                    </section>
                 }
             </section>
 
             <aside class="lifecycle-inspector">
                 <div class="studio-eyebrow">@T("專案生命週期", "Project lifecycle")</div>
-                <div class="lifecycle-status"><span class="status-dot"></span><span>@LifecycleStatusLabel</span></div>
+                <div class="lifecycle-status">
+                    @if (_loadedProjectId is not null)
+                    {
+                        <span class="status-dot"></span>
+                    }
+                    <span>@LifecycleStatusLabel</span>
+                </div>
                 <p>@LifecycleDescription</p>
                 <dl class="lifecycle-facts">
                     <div><dt>@T("背景注入", "Working context")</dt><dd>@ContextAvailabilityDescription</dd></div>
@@ -108,7 +175,24 @@
                 <div class="lifecycle-rule">
                     <span>@T("封存後規則", "Archive policy")</span>
                     <strong>@T("7 天後符合安全刪除資格", "Eligible for safe deletion after 7 days")</strong>
-                    <small>@SafeDeleteDescription</small>
+                    <small>
+                        @if (_loadedProjectId is null)
+                        {
+                            @T("尚未讀取", "Not loaded")
+                        }
+                        else if (_information?.SafeDeleteEligibleAt is not { } eligibleAt)
+                        {
+                            @T("尚未封存", "Not archived")
+                        }
+                        else if (eligibleAt <= DateTimeOffset.UtcNow)
+                        {
+                            @T("已符合資格", "Eligible")
+                        }
+                        else
+                        {
+                            @T("符合資格時間", "Eligible from") <ClientLocalTime Value="eligibleAt" />
+                        }
+                    </small>
                 </div>
                 <div class="lifecycle-actions">
                     <button class="lifecycle-action" @onclick="ToggleHiddenAsync" disabled="@(!CanChangeProject)">@(_information?.IsHidden == true ? T("取消隱藏專案", "Unhide project") : T("隱藏專案", "Hide project"))</button>
@@ -148,7 +232,7 @@
         new(T("專案待辦", "Work items"), "/project-work-items", T("執行狀態、成熟度與檢核清單", "Work status, maturity, and checklists")),
         new(T("跨專案討論", "Cross-project discussions"), "/discussions", T("供參與專案協作", "Collaboration for participating projects")),
         new(T("受管檔案", "Managed files"), "/files", T("專案範圍內的檔案與授權", "Project-scoped files and permissions")),
-        new(T("Secrets 與 MFA", "Secrets and MFA"), "/secrets", T("專案範圍內的憑證授權", "Project-scoped credential permissions"))
+        new(DashboardNavigation.SecretsLabel, "/secrets", T("專案範圍內的憑證授權", "Project-scoped credential permissions"))
     ];
     private static IReadOnlyList<DomainSurfaceLink> MemberProjectLinks =>
         ProjectLinks.Where(link => link.Href is not ("/project-tree" or "/secrets")).ToArray();
@@ -158,11 +242,24 @@
     private IReadOnlyList<ProjectInformationListItem> _projects = [];
     private ProjectInformationResult? _information;
     private string? _message;
+    private ProjectReadFailure? _readFailure;
+    private ProjectDetailsSaveReadback? _detailsSaveReadback;
+    private ProjectInformationResult? _detailsReadbackSnapshot;
+    private bool _detailsReadbackEmpty;
+    private PreviousProjectDetailsDraft? _previousDetailsDraft;
+    private sealed record PreviousProjectDetailsDraft(string ProjectId, DashboardProjectAccount Identity, string DisplayName,
+        string Description, bool AwaitingCurrent, bool SawNoStoredDetails);
+    private sealed record ProjectDetailsSaveReadback(string ProjectId, DashboardProjectAccount Identity, Guid? OriginalMemoryId,
+        ProjectInformationResult? Acknowledged);
+    private ElementReference _readRetryButton;
+    private ElementReference _readbackHeading;
+    private bool _focusReadFeedback;
     private bool _loading;
     private bool _editing;
     private bool _includeInactive;
+    private ProjectWorkspaceRoute? _workspaceRoute;
+    private long _routeEpoch;
     private string[] _childProjectIds = [];
-    private bool _initialized;
     private bool _disposed;
     private bool _canManageGovernance;
     private int _generation;
@@ -172,6 +269,11 @@
     private readonly CancellationTokenSource _lifetime = new();
     private MemoryCanonicalTagRecovery _tagRecovery = new();
     private bool CanChangeProject => !_loading && _loadedProjectId is { } loaded && ProjectContext.Matches(loaded, _projectId);
+    private bool CanEditProjectDetails => CanChangeProject && _detailsSaveReadback is null &&
+        _previousDetailsDraft is not { AwaitingCurrent: true };
+    private bool CanSaveProjectDetails => CanEditProjectDetails && _editing && (_previousDetailsDraft is not { AwaitingCurrent: false } ||
+        !string.Equals(CanonicalProjectName(_projectId, _displayName), CanonicalProjectName(_projectId, _information?.DisplayName), StringComparison.Ordinal) ||
+        !string.Equals(_description.Trim(), _information?.Description.Trim() ?? string.Empty, StringComparison.Ordinal));
     private MemoryCanonicalTagSource? TagSource => !_loading && _information is { IsArchived: false } information &&
         information.MemoryId != Guid.Empty && ProjectContext.Matches(information.ProjectId, _projectId) &&
         MemoryCanonicalTagSource.IsRegularProject(information.ProjectId)
@@ -183,66 +285,114 @@
     [SupplyParameterFromQuery(Name = "projectId")]
     public string? ProjectIdQuery { get; set; }
 
-    protected override async Task OnInitializedAsync()
-    {
-        Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
-        await RefreshProjectsAsync();
-        _projectId = ResolveProjectId(ProjectIdQuery);
-        _initialized = true;
-        await LoadAsync();
-    }
+    [SupplyParameterFromQuery(Name = "includeInactive")]
+    public string? IncludeInactiveQuery { get; set; }
+
+    protected override void OnInitialized()
+        => Authentication.AuthenticationStateChanged += OnAuthenticationStateChanged;
 
     protected override async Task OnParametersSetAsync()
     {
-        if (!_initialized)
-        {
+        var route = new ProjectWorkspaceRoute(ProjectIdQuery, IncludeInactiveQuery);
+        if (route == _workspaceRoute)
             return;
-        }
 
-        var projectId = ResolveProjectId(ProjectIdQuery);
-        if (string.Equals(_projectId, projectId, StringComparison.OrdinalIgnoreCase))
-        {
+        _workspaceRoute = route;
+        _routeEpoch++;
+        _includeInactive = route.IncludeInactive;
+        ClearProjectListScope();
+        if (!IsCurrentProjectList(await RefreshProjectsAsync()))
             return;
-        }
 
-        _projectId = projectId;
+        _projectId = ResolveProjectId(route.ProjectId);
         await LoadAsync();
     }
 
     private async Task ReloadAsync()
     {
         if (_loading) return;
+        if (_detailsSaveReadback is { } pending)
+        {
+            await RetryDetailsSaveReadbackAsync(pending);
+            return;
+        }
+
+        if (_previousDetailsDraft is { AwaitingCurrent: true } parked)
+        {
+            await ReadParkedDetailsAsync(parked, startEditing: false);
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(_projectId))
         {
-            await RefreshProjectsAsync();
-            _projectId = ResolveProjectId(ProjectIdQuery);
+            var route = _workspaceRoute;
+            if (!IsCurrentProjectList(await RefreshProjectsAsync()))
+                return;
+
+            _projectId = ResolveProjectId(route?.ProjectId);
         }
         await LoadAsync();
     }
 
-    private Task LoadAsync()
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        ClearProjectDetails();
+        if (!_focusReadFeedback || _disposed) return;
+        _focusReadFeedback = false;
+
+        var target = _readFailure is not null ? _readRetryButton : _readbackHeading;
+        if (target.Context is null) return;
+        try { await target.FocusAsync(); }
+        catch (JSDisconnectedException) { }
+    }
+
+    private Task RetryReadAsync(ProjectReadFailure failure) => !_loading && ReferenceEquals(failure, _readFailure) &&
+        ProjectContext.Matches(failure.ProjectId, _projectId) ? LoadAsync(focusReadback: true) : Task.CompletedTask;
+
+    private Task LoadAsync(bool focusReadback = false)
+    {
+        ClearProjectDetails(preservePreviousDraft: true);
         if (string.IsNullOrWhiteSpace(_projectId)) return Task.CompletedTask;
 
         return RunAsync(async request =>
         {
-            var account = request.Identity.Account;
-            var result = account is null
-                ? await ApiClient.GetProjectInformationAsync(request.ProjectId, request.Token)
-                : await ApiClient.GetProjectInformationAsync(request.ProjectId, account, request.Token);
-            if (!await CanPublishAsync(request)) return;
-            var hierarchy = account is null
-                ? await ApiClient.GetProjectChildrenAsync(request.ProjectId, request.Token)
-                : await ApiClient.GetProjectChildrenAsync(request.ProjectId, account, request.Token);
-            if (!await CanPublishAsync(request)) return;
+            try
+            {
+                var account = request.Identity.Account;
+                var result = account is null
+                    ? await ApiClient.GetProjectInformationAsync(request.ProjectId, request.Token)
+                    : await ApiClient.GetProjectInformationAsync(request.ProjectId, account, request.Token);
+                if (!await CanPublishAsync(request)) return;
+                var hierarchy = account is null
+                    ? await ApiClient.GetProjectChildrenAsync(request.ProjectId, request.Token)
+                    : await ApiClient.GetProjectChildrenAsync(request.ProjectId, account, request.Token);
+                if (!await CanPublishAsync(request)) return;
+                var children = hierarchy.ChildProjectIds?.ToArray()
+                    ?? throw new InvalidOperationException("Project hierarchy did not contain a child project list.");
 
-            _displayName = result?.DisplayName ?? request.ProjectId;
-            _description = result?.Description ?? string.Empty;
-            _information = result;
-            _childProjectIds = hierarchy.ChildProjectIds.ToArray();
-            _loadedProjectId = request.ProjectId;
-            _message = result is null ? T("尚未建立此專案的資訊。", "This project has no description yet.") : T($"最後更新 · {DashboardFormatting.Timestamp(result.UpdatedAt)}", $"Last updated · {DashboardFormatting.Timestamp(result.UpdatedAt)}");
+                _displayName = result?.DisplayName ?? request.ProjectId;
+                _description = result?.Description ?? string.Empty;
+                _information = result;
+                _childProjectIds = children;
+                _loadedProjectId = request.ProjectId;
+                _message = result is null ? T("尚未建立此專案的資訊。", "This project has no description yet.") : null;
+                _focusReadFeedback = focusReadback;
+            }
+            catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException
+                or System.Text.Json.JsonException or TaskCanceledException)
+            {
+                if (!await CanPublishAsync(request)) return;
+                if (_previousDetailsDraft is not null && IsDetailsSaveAccessDenied(exception))
+                {
+                    InvalidateAccount();
+                    return;
+                }
+
+                var httpFailure = ContextHubApiClient.GetInventoryHttpFailure(exception) ?? exception;
+                var message = DashboardUiErrorFormatter.BuildLoadError(T("專案工作區", "Project workspace"), httpFailure,
+                    hasCachedData: false, includeExceptionMessage: false);
+                _readFailure = new(request.ProjectId, message);
+                _focusReadFeedback = true;
+            }
         });
     }
 
@@ -254,31 +404,283 @@
             return;
         }
 
-        Navigation.NavigateTo($"/project-information?projectId={Uri.EscapeDataString(projectId)}", forceLoad: true);
+        NavigateToProject(projectId);
+    }
+
+    private void NavigateToProject(string projectId, bool replace = false)
+    {
+        var path = string.IsNullOrWhiteSpace(projectId) ? "/project-information" : $"/project-information?projectId={Uri.EscapeDataString(projectId)}";
+        if (_includeInactive)
+            path += string.IsNullOrWhiteSpace(projectId) ? "?includeInactive=true" : "&includeInactive=true";
+        Navigation.NavigateTo(path, forceLoad: true, replace: replace);
+    }
+
+    private async Task RefreshProjectsForInactiveFilterAsync()
+    {
+        var previousProjectId = _projectId;
+        var stayOnActiveProject = _information is { IsHidden: false, IsArchived: false } current &&
+            ProjectContext.Matches(current.ProjectId, previousProjectId);
+        ClearProjectListScope();
+
+        // Replace the opt-in address before reading the active directory. A failed read or hard reload cannot restore the opt-in.
+        if (!_includeInactive && _workspaceRoute is { IncludeInactive: true })
+        {
+            NavigateToProject(stayOnActiveProject ? previousProjectId : string.Empty, replace: true);
+            return;
+        }
+
+        if (!IsCurrentProjectList(await RefreshProjectsAsync()))
+            return;
+
+        _projectId = ResolveProjectId(previousProjectId);
+        await LoadAsync();
     }
 
     private Task SaveAsync()
     {
-        if (!CanChangeProject || !_editing) return Task.CompletedTask;
+        if (!CanSaveProjectDetails) return Task.CompletedTask;
         var update = new ProjectInformationUpdateRequest(_projectId.Trim(), _displayName, _description);
+        var originalMemoryId = _information?.MemoryId;
         return RunAsync(async request =>
         {
             if (!await CanPublishAsync(request)) return;
-            var result = request.Identity.Account is { } account
-                ? await ApiClient.UpsertProjectInformationAsync(update, account, request.Token)
-                : await ApiClient.UpsertProjectInformationAsync(update, request.Token);
+
+            ProjectInformationResult result;
+            try
+            {
+                result = request.Identity.Account is { } account
+                    ? await ApiClient.UpsertProjectInformationAsync(update, account, request.Token)
+                    : await ApiClient.UpsertProjectInformationAsync(update, request.Token);
+            }
+            catch (Exception error) when (IsDetailsSaveRequestFailure(error))
+            {
+                if (!await CanPublishAsync(request)) return;
+                if (IsDetailsSaveAccessDenied(error))
+                {
+                    InvalidateAccount();
+                    return;
+                }
+
+                if (ContextHubApiClient.GetInventoryHttpFailure(error)?.StatusCode == System.Net.HttpStatusCode.BadRequest)
+                {
+                    _message = T("這次變更未儲存，原編輯內容仍在。", "These changes were not saved. The draft remains available.");
+                    return;
+                }
+
+                BeginDetailsSaveReadback(request, originalMemoryId, acknowledged: null);
+                return;
+            }
+
             if (!await CanPublishAsync(request)) return;
-            _displayName = result.DisplayName;
-            _description = result.Description;
-            _information = result;
-            _editing = false;
-            _message = T("專案資訊已儲存，後續工作上下文會自動帶入。", "Project details saved and available in working context.");
+            var name = CanonicalProjectName(update.ProjectId, update.DisplayName);
+            var description = update.Description?.Trim() ?? string.Empty;
+            if (!ProjectContext.Matches(request.ProjectId, result.ProjectId) || result.MemoryId == Guid.Empty ||
+                (originalMemoryId is { } expectedId && result.MemoryId != expectedId) ||
+                !string.Equals(result.DisplayName, name, StringComparison.Ordinal) ||
+                !string.Equals(result.Description, description, StringComparison.Ordinal))
+            {
+                BeginDetailsSaveReadback(request, originalMemoryId, acknowledged: null);
+                return;
+            }
+
+            var pending = BeginDetailsSaveReadback(request, originalMemoryId, result);
+            await ReadDetailsAfterSaveAsync(request, pending);
         });
     }
 
+    private ProjectDetailsSaveReadback BeginDetailsSaveReadback(WorkspaceRequest request, Guid? originalMemoryId,
+        ProjectInformationResult? acknowledged)
+    {
+        var pending = new ProjectDetailsSaveReadback(request.ProjectId, request.Identity, originalMemoryId, acknowledged);
+        _editing = false;
+        _detailsSaveReadback = pending;
+        ResetDetailsReadbackResult();
+        _message = acknowledged is null
+            ? UnknownDetailsSaveStatus()
+            : T("變更已收到儲存確認，正在讀回專案資料。", "The save was acknowledged. Checking the saved project details.");
+        return pending;
+    }
+
+    private Task RetryDetailsSaveReadbackAsync(ProjectDetailsSaveReadback pending)
+        => !_loading && ReferenceEquals(pending, _detailsSaveReadback) && ProjectContext.Matches(pending.ProjectId, _projectId)
+            ? RunAsync(request => ReadDetailsAfterSaveAsync(request, pending))
+            : Task.CompletedTask;
+
+    private static string UnknownDetailsSaveStatus() => T("尚未確認這次是否儲存。請先查核目前的專案資料，不要再次儲存。",
+        "The result of this save is unknown. Check the current project details before saving again.");
+
+    private void ResetDetailsReadbackResult()
+    {
+        _detailsReadbackSnapshot = null;
+        _detailsReadbackEmpty = false;
+    }
+
+    private Task ParkDetailsDraftAsync(ProjectDetailsSaveReadback pending)
+        => !_loading && ReferenceEquals(pending, _detailsSaveReadback) && (_detailsReadbackSnapshot is not null || _detailsReadbackEmpty)
+            ? RunAsync(async request =>
+            {
+                if (!await CanPublishAsync(request) || !ReferenceEquals(pending, _detailsSaveReadback) ||
+                    request.Identity != pending.Identity || !ProjectContext.Matches(request.ProjectId, pending.ProjectId))
+                    return;
+
+                _previousDetailsDraft = new(request.ProjectId, request.Identity, _displayName, _description,
+                    AwaitingCurrent: true, SawNoStoredDetails: _detailsReadbackEmpty);
+                _detailsSaveReadback = null;
+                ResetDetailsReadbackResult();
+                DisplayCurrentProjectDetails(request.ProjectId, _information);
+                _editing = false;
+                _message = T("已停止查核，原草稿仍保留。", "Checking stopped. The draft is still available.");
+            })
+            : Task.CompletedTask;
+
+    private Task ReadParkedDetailsAsync(PreviousProjectDetailsDraft parked, bool startEditing)
+    {
+        if (_loading || !parked.AwaitingCurrent || !ReferenceEquals(parked, _previousDetailsDraft)) return Task.CompletedTask;
+
+        return RunAsync(async request =>
+        {
+            bool OwnsDraft() => ReferenceEquals(parked, _previousDetailsDraft) && request.Identity == parked.Identity &&
+                ProjectContext.Matches(request.ProjectId, parked.ProjectId) && ProjectContext.Matches(_projectId, parked.ProjectId);
+            if (!OwnsDraft() || !await CanPublishAsync(request) || !OwnsDraft()) return;
+
+            try
+            {
+                var read = await ReadCurrentProjectDetailsAsync(request);
+                if (!OwnsDraft() || !await CanPublishAsync(request) || !OwnsDraft()) return;
+                if ((read is null && !parked.SawNoStoredDetails) ||
+                    (read is not null && (read.MemoryId == Guid.Empty || !ProjectContext.Matches(request.ProjectId, read.ProjectId) ||
+                        (_information is { } displayed && read.MemoryId == displayed.MemoryId &&
+                            DetailsReadbackTimestamp(read.UpdatedAt) < DetailsReadbackTimestamp(displayed.UpdatedAt)))))
+                {
+                    _message = ParkedDetailsUnavailable();
+                    return;
+                }
+
+                DisplayCurrentProjectDetails(request.ProjectId, read);
+                _previousDetailsDraft = parked with { AwaitingCurrent = !startEditing, SawNoStoredDetails = read is null };
+                _editing = startEditing;
+                _message = startEditing
+                    ? T("已從目前資料開始編輯；先前草稿只供複製。", "Editing started from the current details. The previous draft is copy only.")
+                    : T("已重新讀取目前專案資料；先前草稿只供複製。", "Current project details reloaded. The previous draft is copy only.");
+            }
+            catch (Exception error) when (IsDetailsSaveRequestFailure(error))
+            {
+                if (!OwnsDraft() || !await CanPublishAsync(request) || !OwnsDraft()) return;
+                if (IsDetailsSaveAccessDenied(error)) InvalidateAccount();
+                else _message = ParkedDetailsUnavailable();
+            }
+        });
+    }
+
+    private static string ParkedDetailsUnavailable() => T("目前無法讀取專案資料，尚未開始編輯；先前草稿只供複製。",
+        "The current details could not be read, so editing has not started. The previous draft is copy only.");
+
+    private static string CanonicalProjectName(string projectId, string? name)
+        => string.IsNullOrWhiteSpace(name) ? ProjectContext.Normalize(projectId) : name.Trim();
+
+    private void DisplayCurrentProjectDetails(string projectId, ProjectInformationResult? read)
+    {
+        _information = read;
+        _displayName = read?.DisplayName ?? projectId;
+        _description = read?.Description ?? string.Empty;
+    }
+
+    private Task<ProjectInformationResult?> ReadCurrentProjectDetailsAsync(WorkspaceRequest request)
+        => request.Identity.Account is { } account
+            ? ApiClient.GetProjectInformationAsync(request.ProjectId, account, request.Token)
+            : ApiClient.GetProjectInformationAsync(request.ProjectId, request.Token);
+
+    private static long DetailsReadbackTimestamp(DateTimeOffset value) => value.UtcTicks / TimeSpan.TicksPerMicrosecond;
+
+    private async Task ReadDetailsAfterSaveAsync(WorkspaceRequest request, ProjectDetailsSaveReadback pending)
+    {
+        bool OwnsReadback() => ReferenceEquals(pending, _detailsSaveReadback) && request.Identity == pending.Identity &&
+            ProjectContext.Matches(request.ProjectId, pending.ProjectId) && ProjectContext.Matches(_projectId, pending.ProjectId);
+        if (!OwnsReadback() || !await CanPublishAsync(request) || !OwnsReadback()) return;
+
+        ResetDetailsReadbackResult();
+        _message = T("正在讀取專案資料，未再次送出儲存。", "Reading the project details without another save.");
+        try
+        {
+            var read = await ReadCurrentProjectDetailsAsync(request);
+            if (!OwnsReadback() || !await CanPublishAsync(request) || !OwnsReadback()) return;
+
+            var acknowledged = pending.Acknowledged;
+            var expectedId = acknowledged?.MemoryId ?? pending.OriginalMemoryId;
+            if (read is null)
+            {
+                if (acknowledged is null && pending.OriginalMemoryId is null && _information is null)
+                {
+                    _detailsReadbackEmpty = true;
+                    _message = T("目前沒有已存的專案資料，原儲存請求仍未確認。",
+                        "No project details are currently saved. The original save is still unconfirmed.");
+                }
+
+                return;
+            }
+
+            if (read.MemoryId == Guid.Empty || !ProjectContext.Matches(request.ProjectId, read.ProjectId) ||
+                (expectedId is { } id && read.MemoryId != id))
+                return;
+
+            var same = acknowledged is not null &&
+                string.Equals(read.DisplayName, acknowledged.DisplayName, StringComparison.Ordinal) &&
+                string.Equals(read.Description, acknowledged.Description, StringComparison.Ordinal);
+            // PostgreSQL stores timestamps in microseconds, while the write response may retain .NET ticks.
+            var when = DetailsReadbackTimestamp(read.UpdatedAt);
+            if (_information is { } displayed && when < DetailsReadbackTimestamp(displayed.UpdatedAt)) return;
+            if (acknowledged is not null)
+            {
+                var savedWhen = DetailsReadbackTimestamp(acknowledged.UpdatedAt);
+                if (when < savedWhen || (when == savedWhen && !same)) return;
+            }
+
+            _information = read;
+            if (!same)
+            {
+                // Show the authoritative snapshot separately. The draft remains editable only after an explicit decision.
+                _detailsReadbackSnapshot = read;
+                _message = acknowledged is null
+                    ? T("已重新讀取目前專案資料，無法判定是否由原儲存請求寫入。",
+                        "The current project details were reloaded. The original save could not be confirmed.")
+                    : T("目前資料較新，但內容與原草稿不同，無法核對原儲存結果。",
+                        "The current project details are newer and differ from the draft. The original save could not be verified.");
+                return;
+            }
+
+            DisplayCurrentProjectDetails(request.ProjectId, read);
+            _detailsSaveReadback = null;
+            _focusReadFeedback = true;
+            _message = T("專案變更已儲存，並已讀回相同專案的資料。", "The project change was saved and read back from the same project.");
+        }
+        catch (Exception error) when (IsDetailsSaveRequestFailure(error))
+        {
+            if (IsDetailsSaveAccessDenied(error) && OwnsReadback() &&
+                await CanPublishAsync(request) && OwnsReadback())
+                InvalidateAccount();
+            // Leave the pending state available for another read, never another write.
+        }
+        finally
+        {
+            if (HasCurrentScope(request) && OwnsReadback() && _detailsReadbackSnapshot is null && !_detailsReadbackEmpty)
+                _message = pending.Acknowledged is null
+                    ? UnknownDetailsSaveStatus()
+                    : T("變更已收到儲存確認，但目前無法讀回。請查核專案資料，不必再儲存。",
+                        "The save was acknowledged, but project details could not be read back. Check the project without saving again.");
+        }
+    }
+
+    private static bool IsDetailsSaveRequestFailure(Exception error)
+        => error is HttpRequestException or UnauthorizedAccessException or InvalidOperationException or
+            System.Text.Json.JsonException or OperationCanceledException;
+
+    private static bool IsDetailsSaveAccessDenied(Exception error)
+        => error is UnauthorizedAccessException || ContextHubApiClient.GetInventoryHttpFailure(error)?.StatusCode is
+            System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden;
+
     private void EnableEditing()
     {
-        if (!CanChangeProject) return;
+        if (!CanEditProjectDetails) return;
         _editing = true;
         _message = T("已進入編輯模式。", "Editing project details.");
     }
@@ -372,12 +774,31 @@
         throw new UnauthorizedAccessException();
     }
 
-    private Task RefreshProjectsAsync()
-        => RunAsync(async request =>
+    private async Task<WorkspaceRequest?> RefreshProjectsAsync()
+    {
+        WorkspaceRequest? accepted = null;
+        await RunAsync(async request =>
         {
             var projects = await ReadProjectsAsync(request);
-            if (await CanPublishAsync(request)) _projects = projects;
+            if (!await CanPublishAsync(request))
+                return;
+
+            _projects = projects;
+            accepted = request;
         });
+        return accepted;
+    }
+
+    private bool IsCurrentProjectList(WorkspaceRequest? request)
+        => request is not null && HasCurrentScope(request) && request.Identity == _identity;
+
+    private void ClearProjectListScope()
+    {
+        _generation++;
+        _projectId = string.Empty;
+        _projects = [];
+        ClearProjectDetails();
+    }
 
     private Task<IReadOnlyList<ProjectInformationListItem>> ReadProjectsAsync(WorkspaceRequest request)
         => request.Identity.Account is { } account
@@ -388,6 +809,7 @@
     {
         if (_disposed) return;
         var generation = ++_generation;
+        var routeEpoch = _routeEpoch;
         var project = _projectId.Trim();
         var includeInactive = _includeInactive;
         var authenticationChange = _latestAuthenticationChange;
@@ -396,7 +818,9 @@
         {
             var user = (await Authentication.GetAuthenticationStateAsync()).User;
             var identity = DashboardProjectAccount.Read(user);
-            if (_disposed || _generation != generation) return;
+            if (_disposed || _generation != generation || _routeEpoch != routeEpoch ||
+                _includeInactive != includeInactive || _latestAuthenticationChange != authenticationChange)
+                return;
             if (_identity is { } previous && previous != identity)
             {
                 InvalidateAccount();
@@ -404,9 +828,8 @@
             }
 
             _identity = identity;
-            if (_latestAuthenticationChange == authenticationChange)
-                _canManageGovernance = DashboardRouteAuthorization.IsAdmin(user);
-            await operation(new(generation, project, includeInactive, identity, _lifetime.Token));
+            _canManageGovernance = DashboardRouteAuthorization.IsAdmin(user);
+            await operation(new(generation, routeEpoch, project, includeInactive, identity, _lifetime.Token));
         }
         catch (UnauthorizedAccessException)
         {
@@ -423,11 +846,15 @@
         }
     }
 
+    private bool HasCurrentScope(WorkspaceRequest request)
+        => !_disposed && request.Generation == _generation && request.RouteEpoch == _routeEpoch &&
+            request.IncludeInactive == _includeInactive;
+
     private async Task<bool> CanPublishAsync(WorkspaceRequest request)
     {
-        if (_disposed || request.Generation != _generation) return false;
+        if (!HasCurrentScope(request)) return false;
         var identity = DashboardProjectAccount.Read((await Authentication.GetAuthenticationStateAsync()).User);
-        if (_disposed || request.Generation != _generation) return false;
+        if (!HasCurrentScope(request)) return false;
         if (identity != request.Identity)
         {
             InvalidateAccount();
@@ -481,7 +908,7 @@
         _message = T("登入帳號已變更或無法驗證，請重新載入專案工作區。", "Reload the project workspace to confirm the current account.");
     }
 
-    private void ClearProjectDetails()
+    private void ClearProjectDetails(bool preservePreviousDraft = false)
     {
         _loadedProjectId = null;
         _information = null;
@@ -489,6 +916,12 @@
         _description = string.Empty;
         _childProjectIds = [];
         _editing = false;
+        _readFailure = null;
+        _detailsSaveReadback = null;
+        ResetDetailsReadbackResult();
+        if (!preservePreviousDraft) _previousDetailsDraft = null;
+        _message = null;
+        _focusReadFeedback = false;
     }
 
     public void Dispose()
@@ -524,14 +957,16 @@
             : [.. _childProjectIds, projectId];
     }
 
-    private string LifecycleDescription => _information switch
+    private string LifecycleDescription => _loadedProjectId is null
+        ? T("讀取專案後會顯示生命週期。", "Lifecycle information appears after the project loads.")
+        : _information switch
     {
         { IsArchived: true } => T("已封存：一般搜尋與工作脈絡不會讀取此專案記憶。", "Archived. Default searches and working context exclude this project’s memories."),
         { IsHidden: true } => T("已隱藏：資料保留，僅不顯示於一般專案選單。", "Hidden from the standard project selector. Project data remains available."),
         _ => T("使用中：資料會參與一般搜尋與工作脈絡。", "Active in default searches and working context.")
     };
 
-    private string LifecycleStatusLabel => _information switch
+    private string LifecycleStatusLabel => _loadedProjectId is null ? T("尚未讀取", "Not loaded") : _information switch
     {
         { IsArchived: true } => T("已封存", "Archived"),
         { IsHidden: true } => T("已隱藏", "Hidden"),
@@ -539,17 +974,17 @@
     };
 
     private string ContextAvailabilityDescription
-        => _information?.IsArchived == true ? T("暫停", "Paused") : T("啟用", "Enabled");
+        => _loadedProjectId is null ? "—" : _information?.IsArchived == true ? T("暫停", "Paused") : T("啟用", "Enabled");
 
     private string VisibilityDescription
-        => _information?.IsHidden == true ? T("僅於進階選單顯示", "Visible in the advanced selector") : T("一般專案選單顯示", "Visible in the standard selector");
+        => _loadedProjectId is null ? "—" : _information?.IsHidden == true ? T("僅於進階選單顯示", "Visible in the advanced selector") : T("一般專案選單顯示", "Visible in the standard selector");
 
-    private string SafeDeleteDescription => _information?.SafeDeleteEligibleAt is not { } eligibleAt
-        ? T("尚未封存", "Not archived")
-        : eligibleAt <= DateTimeOffset.UtcNow
-            ? T("已符合資格", "Eligible")
-            : T($"{DashboardFormatting.Timestamp(eligibleAt)} 起可用", $"Eligible from {DashboardFormatting.Timestamp(eligibleAt)}");
+    private readonly record struct ProjectWorkspaceRoute(string? ProjectId, string? IncludeInactiveValue)
+    {
+        public bool IncludeInactive => string.Equals(IncludeInactiveValue, "true", StringComparison.OrdinalIgnoreCase);
+    }
 
     private sealed record WorkspaceRequest(
-        int Generation, string ProjectId, bool IncludeInactive, DashboardProjectAccount Identity, CancellationToken Token);
+        int Generation, long RouteEpoch, string ProjectId, bool IncludeInactive, DashboardProjectAccount Identity, CancellationToken Token);
+    private sealed record ProjectReadFailure(string ProjectId, string Message);
 }

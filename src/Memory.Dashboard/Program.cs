@@ -7,9 +7,11 @@ using Memory.Dashboard.Services;
 using Memory.Dashboard.Services.Testing;
 using Memory.Domain;
 using Memory.Infrastructure;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http.Json;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
@@ -210,6 +212,17 @@ if (!app.Environment.IsDevelopment())
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
 }
 
+if (useBrowserTestDoubles && app.Environment.IsEnvironment("Testing"))
+{
+    app.Use(async (context, next) =>
+    {
+        if (context.Request.Path == "/__dashboard-error-fixture")
+            throw new InvalidOperationException("SYNTHETIC-DASHBOARD-ERROR-DETAIL");
+
+        await next(context);
+    });
+}
+
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
 app.Use(CloudflareCacheHeaders.ApplyDashboardPolicyAsync);
 app.UseAuthentication();
@@ -227,7 +240,9 @@ app.Use(async (context, next) =>
         }
     }
 
-    if (isInvitationRedemption || AnonymousPaths.IsAllowed(context.Request.Path))
+    var isExceptionPage = context.Request.Path == "/Error" && context.Features.Get<IExceptionHandlerPathFeature>() is not null;
+    var isLanguagePreferencePost = HttpMethods.IsPost(context.Request.Method) && context.Request.Path == DashboardLanguage.PreferencePath;
+    if (isInvitationRedemption || isExceptionPage || isLanguagePreferencePost || AnonymousPaths.IsAllowed(context.Request.Path))
     {
         await next();
         return;
@@ -256,6 +271,18 @@ app.Use(async (context, next) =>
 });
 app.UseAuthorization();
 app.UseAntiforgery();
+app.Use(async (context, next) =>
+{
+    if ((context.Request.Path == "/account/login" || context.Request.Path == DashboardLanguage.PreferencePath) &&
+        context.Features.Get<IAntiforgeryValidationFeature>() is { IsValid: false } &&
+        context.Features.Get<IStatusCodePagesFeature>() is { } statusCodePages)
+    {
+        // Keep the 400 response from form binding and avoid validating the same rejected POST again.
+        statusCodePages.Enabled = false;
+    }
+
+    await next();
+});
 
 app.MapStaticAssets();
 app.MapDashboardFileDownload();
@@ -413,7 +440,7 @@ app.MapPost("/account/logout", async (HttpContext context) =>
 
 app.MapGet("/account/session/refresh", () => Results.NoContent());
 
-app.MapPost("/account/language", (HttpContext context, [FromForm] string language, [FromForm] string? returnUrl) =>
+app.MapPost(DashboardLanguage.PreferencePath, (HttpContext context, [FromForm] string language, [FromForm] string? returnUrl) =>
 {
     if (language is not (DashboardLanguage.TraditionalChinese or DashboardLanguage.English))
     {
@@ -826,7 +853,7 @@ internal static class DashboardRouteAuthorization
         "/account/tokens",
         "/account/authentication",
         "/account/session/refresh",
-        "/account/language",
+        DashboardLanguage.PreferencePath,
         "/forbidden",
         "/account/logout"
     ];
@@ -848,7 +875,7 @@ internal static class DashboardRouteAuthorization
             return false;
         }
 
-        return MemberAllowedPrefixes.Any(prefix => path.StartsWithSegments(prefix));
+        return path == "/Error" || MemberAllowedPrefixes.Any(prefix => path.StartsWithSegments(prefix));
     }
 
     public static bool IsAdmin(ClaimsPrincipal user)

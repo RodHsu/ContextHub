@@ -19,6 +19,20 @@ public sealed class SuggestedActionService(
 
     public async Task<IReadOnlyList<SuggestedActionResult>> ListAsync(SuggestedActionListRequest request, CancellationToken cancellationToken)
     {
+        var entities = await FindByScope(request)
+            .OrderByDescending(x => x.UpdatedAt)
+            .ThenBy(x => x.Id)
+            .Skip(Math.Max(0, request.Offset))
+            .Take(Math.Clamp(request.Limit, 1, 200))
+            .ToListAsync(cancellationToken);
+        return entities.Select(Map).ToArray();
+    }
+
+    public Task<int> CountAsync(SuggestedActionListRequest request, CancellationToken cancellationToken)
+        => FindByScope(request).CountAsync(cancellationToken);
+
+    private IQueryable<SuggestedAction> FindByScope(SuggestedActionListRequest request)
+    {
         var actor = actorAccessor.Current;
         ActorAuthorization.EnsureScopeAllowed(actor, SecurityScopes.MemoryRead);
         var projectId = ProjectContext.Normalize(request.ProjectId);
@@ -35,12 +49,7 @@ public sealed class SuggestedActionService(
             query = query.Where(x => x.Type == request.Type.Value);
         }
 
-        var entities = await query
-            .OrderByDescending(x => x.UpdatedAt)
-            .Skip(Math.Max(0, request.Offset))
-            .Take(Math.Clamp(request.Limit, 1, 200))
-            .ToListAsync(cancellationToken);
-        return entities.Select(Map).ToArray();
+        return query;
     }
 
     public async Task<SuggestedActionMutationResult> AcceptAsync(Guid id, CancellationToken cancellationToken)

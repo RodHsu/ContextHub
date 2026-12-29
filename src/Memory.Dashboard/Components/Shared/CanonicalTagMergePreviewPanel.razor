@@ -4,34 +4,34 @@
 @if (_project.Length > 0)
 {
     <CanonicalTagRegistryPanel @key="_registryRefresh" ProjectId="@_project" OnMergeSelection="UseRegistryEntry" OnSplitSelection="UseSplitEntry" OnLifecycleApplied="ResetPreview" />
-    <section class="panel merge-preview-panel" aria-label="標籤合併影響預覽">
-        <h2 class="panel-title">標籤合併影響預覽</h2>
+    <section class="panel merge-preview-panel" aria-label="@T("標籤合併影響預覽", "Tag merge impact preview")">
+        <h2 class="panel-title">@T("標籤合併影響預覽", "Tag merge impact preview")</h2>
         <form name="canonicalTagMergePreview" class="detail-actions" @onsubmit="PreviewAsync" @onsubmit:preventDefault="true">
             <label class="dashboard-scope-field">
-                <span>來源標籤 ID</span>
+                <span>@T("來源標籤 ID", "Source tag ID")</span>
                 <input type="text" name="sourceId" @bind="_sourceInput" @bind:event="oninput" @bind:after="ResetPreview"
                        maxlength="36" required spellcheck="false" aria-invalid="@(_sourceInvalid ? "true" : "false")"
                        aria-describedby="@(_sourceInvalid ? _statusId : null)" />
             </label>
             <label class="dashboard-scope-field">
-                <span>目標標籤 ID</span>
+                <span>@T("目標標籤 ID", "Target tag ID")</span>
                 <input type="text" name="targetId" @bind="_targetInput" @bind:event="oninput" @bind:after="ResetPreview"
                        maxlength="36" required spellcheck="false" aria-invalid="@(_targetInvalid ? "true" : "false")"
                        aria-describedby="@(_targetInvalid ? _statusId : null)" />
             </label>
-            <button type="submit" class="ghost-button" disabled="@(_request is not null)">預覽影響</button>
+            <button type="submit" class="ghost-button" disabled="@(_request is not null)">@T("預覽影響", "Preview impact")</button>
         </form>
         <p id="@_statusId" role="status" data-testid="canonical-tag-merge-status">@_status</p>
         @if (_result is { } result)
         {
             <dl>
-                <dt>受影響的來源綁定</dt>
+                <dt>@T("受影響的來源綁定", "Affected source bindings")</dt>
                 <dd>@DashboardFormatting.Integer(result.AffectedBindings)</dd>
-                <dt>目標已有綁定</dt>
+                <dt>@T("目標已有綁定", "Existing target bindings")</dt>
                 <dd>@DashboardFormatting.Integer(result.ConflictingBindings)</dd>
                 @if (result.BlockingHistoricalBindings > 0)
                 {
-                    <dt>阻擋合併的歷史綁定</dt>
+                    <dt>@T("阻擋合併的歷史綁定", "Historical bindings blocking the merge")</dt>
                     <dd>@DashboardFormatting.Integer(result.BlockingHistoricalBindings)</dd>
                 }
             </dl>
@@ -44,6 +44,8 @@
 }
 
 @code {
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
     [Parameter, EditorRequired] public string ProjectId { get; set; } = string.Empty;
 
     private readonly string _statusId = $"canonical-tag-merge-preview-{Guid.NewGuid():N}";
@@ -113,13 +115,13 @@
             (!_sourceInvalid && sourceId == targetId);
         if (_sourceInvalid || _targetInvalid)
         {
-            _status = "請輸入兩個不同的有效標籤 ID。";
+            _status = T("請輸入兩個不同的有效標籤 ID。", "Enter two different valid tag IDs.");
             return;
         }
 
         using var request = new CancellationTokenSource();
         _request = request;
-        _status = "正在載入合併影響…";
+        _status = T("正在載入合併影響…", "Loading merge impact…");
         try
         {
             var result = await ApiClient.GetCanonicalTagMergePreviewAsync(_project, sourceId, targetId, request.Token);
@@ -127,25 +129,25 @@
 
             if (result is null)
             {
-                _status = "目前無法取得合併影響。";
+                _status = T("目前無法取得合併影響。", "The merge impact is unavailable.");
                 return;
             }
             if (result.SourceId != sourceId || result.TargetId != targetId || result.AffectedBindings < 0 ||
                 result.ConflictingBindings < 0 || result.ConflictingBindings > result.AffectedBindings ||
                 result.BlockingHistoricalBindings < 0 || result.BlockingHistoricalBindings > result.AffectedBindings - result.ConflictingBindings)
             {
-                _status = "服務回覆的合併影響無法核對。";
+                _status = T("服務回覆的合併影響無法核對。", "The service response for the merge impact could not be verified.");
                 return;
             }
 
             _result = result;
-            _status = "已取得唯讀預覽。";
+            _status = T("已取得唯讀預覽。", "The read-only preview is ready.");
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception)
         {
             if (ReferenceEquals(_request, request))
-                _status = "無法載入合併影響，請確認標籤與存取權限後再試。";
+                _status = T("無法載入合併影響，請確認標籤與存取權限後再試。", "The merge impact could not be loaded. Check the tags and access before retrying.");
         }
         finally
         {

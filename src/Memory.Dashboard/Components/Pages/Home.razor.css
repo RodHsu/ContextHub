@@ -12,11 +12,9 @@
 }
 
 .operations-desk-health {
-    display: flex;
-    flex: 1 1 19rem;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem 1rem;
+    display: grid;
+    flex: 1 1 14rem;
+    grid-template-columns: minmax(0, 1fr);
     min-width: 0;
 }
 
@@ -26,7 +24,8 @@
     gap: 0.6rem;
     width: fit-content;
     max-width: 100%;
-    min-height: 2.75rem;
+    min-height: 2rem;
+    font-size: 1.125rem;
     color: var(--text);
     text-decoration: none;
 }
@@ -37,6 +36,7 @@
     height: 0.6rem;
     border-radius: 50%;
     background: var(--text-muted);
+    box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 12%, transparent);
 }
 
 .operations-desk-health-dot.healthy { background: var(--ok); }
@@ -57,17 +57,16 @@
 }
 
 .operations-desk-metric {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0.15rem 0.65rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    gap: 0.2rem;
     min-width: 0;
     padding-inline: 1rem;
     border-inline-start: 1px solid var(--border);
 }
 
 .operations-desk-metric > span {
-    flex: 1 1 3rem;
     min-width: 0;
     color: var(--text-muted);
     font-size: 0.875rem;
@@ -85,7 +84,8 @@
     overflow-wrap: anywhere;
 }
 
-.operations-desk-metric > small {
+.operations-desk-metric > small,
+.desk-sr-only {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -128,7 +128,10 @@
     flex: 0 0 auto;
     align-items: center;
     gap: 0.4rem;
-    padding-inline: 0.65rem;
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+    justify-content: center;
+    padding-inline: 0.5rem;
     font-size: 0.8125rem;
 }
 
@@ -154,36 +157,31 @@
     flex: 1.7 1 34rem;
     display: flex;
     flex-direction: column;
-    min-height: clamp(28rem, calc(100dvh - 20rem), 48rem);
 }
 
 .operations-desk-secondary { flex: 1 1 20rem; }
 
-.operations-desk-section-heading {
+.operations-desk-section-heading,
+.operations-desk-jobs-heading {
     display: flex;
-    align-items: start;
-    justify-content: space-between;
-    gap: 0.75rem;
-    margin-block-end: 1.25rem;
+    align-items: center;
+    gap: 0.625rem;
 }
+.operations-desk-section-heading { margin-block-end: 1rem; }
 
 .operations-desk-section-heading h2 {
     margin: 0;
     color: var(--text-strong);
-    font-size: 1.75rem;
+    font-size: 1.375rem;
     font-weight: 650;
     line-height: 1.3;
 }
 
-.operations-desk-section-heading p {
-    max-width: 65ch;
-    margin: 0.5rem 0 0;
-    color: var(--text-muted);
-    font-size: 1rem;
-    line-height: 1.6;
-}
-
 .operations-desk-count {
+    padding: 0.125rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface-alt);
     color: var(--text-muted);
     font-size: 0.875rem;
     font-variant-numeric: tabular-nums;
@@ -214,7 +212,13 @@
 
 .operations-desk-service-alert > div > span { color: var(--text-muted); }
 
-.operations-desk-risk-table-frame { min-width: 0; }
+.operations-desk-risk-table-frame { min-width: 0; container-type: inline-size; }
+.operations-desk-risk-table caption {
+    padding-block-end: 0.875rem;
+    color: var(--text-muted);
+    text-align: start;
+    font-size: 0.875rem;
+}
 
 .operations-desk-risk-table {
     width: 100%;
@@ -236,7 +240,7 @@
 .operations-desk-risk-table th:last-child { width: 26%; padding-inline-end: 0; }
 
 .operations-desk-risk-table td {
-    padding: 1.25rem 0.5rem;
+    padding: 1rem 0.5rem;
     border-block-end: 1px solid var(--border);
     vertical-align: top;
     overflow-wrap: anywhere;
@@ -263,15 +267,29 @@
 
 .operations-desk-risk-details > summary::-webkit-details-marker { display: none; }
 .operations-desk-risk-details > summary::marker { content: ""; }
-.operations-desk-risk-details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.operations-desk-workspace :is(a, summary):focus-visible,
+.operations-desk-health-link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+.operations-desk-risk-details > summary:focus-visible { outline-offset: -2px; }
 .operations-desk-risk-excerpt { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: clip; }
-.operations-desk-message-toggle { width: fit-content; color: var(--info); font-size: 0.8125rem; }
-.operations-desk-risk-details[open] .operations-desk-message-toggle { text-decoration: underline; }
+.operations-desk-message-toggle { display: inline-flex; align-items: center; gap: 0.25rem; width: fit-content; color: var(--info); font-size: 0.875rem; }
+.operations-desk-message-toggle .desk-icon { width: 1rem; height: 1rem; transform: rotate(90deg); }
+.operations-desk-risk-details[open] .desk-icon { transform: rotate(-90deg); }
+.operations-desk-risk-details[open] .operations-desk-risk-excerpt,
+.operations-desk-risk-details[open] .when-closed,
+.operations-desk-risk-details:not([open]) .when-open { display: none; }
+.operations-desk-risk-details > summary:hover .operations-desk-message-toggle { text-decoration: underline; }
 
 .operations-desk-risk-message {
-    margin: 0.75rem 0 0;
-    color: var(--text-muted);
-    font-size: 0.875rem;
+    margin: 0.25rem 0 0;
+    padding: 0.75rem;
+    border-inline-start: 2px solid var(--border-strong);
+    background: var(--surface-alt);
+    color: var(--text);
+    font-size: 1rem;
     line-height: 1.7;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -310,7 +328,8 @@
     text-decoration: none;
 }
 
-.operations-desk-entry > .desk-icon { width: 1.5rem; height: 1.5rem; }
+.operations-desk-entry > .desk-icon:first-child { width: 1.375rem; height: 1.375rem; }
+.operations-desk-entry:is(:hover, :focus-visible) { background: var(--surface-alt); }
 .operations-desk-entry-copy { display: grid; gap: 0.3rem; min-width: 0; }
 .operations-desk-entry strong { font-size: 1.125rem; font-weight: 600; }
 .operations-desk-entry small { color: var(--text-muted); font-size: 0.9375rem; line-height: 1.5; }
@@ -346,7 +365,6 @@
 
 .operations-desk-review-links a:hover { color: var(--accent); }
 .operations-desk-jobs-section { display: block; }
-.operations-desk-jobs-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
 .operations-desk-job-list { display: grid; gap: 0; margin-block: 0.5rem 0.75rem; }
 
 .operations-desk-job {
@@ -372,22 +390,20 @@
 @media (max-width: 1024px) {
     .operations-desk-risk-panel,
     .operations-desk-secondary { flex-basis: 100%; }
-    .operations-desk-risk-panel { min-height: 0; }
 }
 
 @media (max-width: 600px) {
-    .operations-desk-summary { flex-direction: column; align-items: stretch; gap: 0.875rem; padding: 1rem; }
-    .operations-desk-health,
-    .operations-desk-metrics,
-    .operations-desk-freshness { flex: 0 1 auto; }
+    .operations-desk-summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.875rem; padding: 1rem; }
     .operations-desk-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr)); gap: 0.5rem; padding-block-start: 0.875rem; border-block-start: 1px solid var(--border); }
-    .operations-desk-metric { grid-template-columns: minmax(0, 1fr); padding-inline: 0.625rem; }
+    .operations-desk-metric { padding-inline: 0.5rem; }
     .operations-desk-metric:first-child { padding-inline-start: 0; border-inline-start: 0; }
     .operations-desk-metric > span { font-size: 0.75rem; }
     .operations-desk-metric > strong { font-size: 1.25rem; }
-    .operations-desk-metric > small { grid-column: auto; }
     .operations-desk-risk-panel,
     .operations-desk-secondary { padding: 1.125rem; }
+}
+
+@container (max-width: 32rem) {
     .operations-desk-risk-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .operations-desk-risk-table tbody,
     .operations-desk-risk-item { display: block; width: 100%; }

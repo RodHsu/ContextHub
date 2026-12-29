@@ -1,8 +1,8 @@
 @inject NavigationManager Navigation
 
-<form method="post" action="/account/language" data-enhance="false" class="dashboard-language-switcher">
+<form method="post" action="@DashboardLanguage.PreferencePath" data-enhance="false" class="dashboard-language-switcher">
     <AntiforgeryToken />
-    <input type="hidden" name="returnUrl" value="@("/" + Navigation.ToBaseRelativePath(Navigation.Uri))" />
+    <input type="hidden" name="returnUrl" value="@Destination" />
     @if (DashboardLanguage.Current == DashboardLanguage.English)
     {
         <button class="ghost-button" type="submit" name="language" value="@DashboardLanguage.TraditionalChinese" lang="zh-Hant">中文（繁體）</button>
@@ -12,3 +12,10 @@
         <button class="ghost-button" type="submit" name="language" value="@DashboardLanguage.English" lang="en">English</button>
     }
 </form>
+
+@code {
+    [Parameter]
+    public string? ReturnUrl { get; set; }
+
+    private string Destination => ReturnUrl ?? ("/" + Navigation.ToBaseRelativePath(Navigation.Uri));
+}

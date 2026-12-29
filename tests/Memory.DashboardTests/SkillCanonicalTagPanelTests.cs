@@ -819,6 +819,7 @@ public sealed class SkillCanonicalTagPanelTests
     {
         private readonly Guid _tenantId = Guid.NewGuid();
         private Guid _userId = Guid.NewGuid();
+        public bool IsAdmin { get; set; }
         public DashboardExportAccount Account => DashboardExportAccount.Require(Principal());
 
         public override Task<AuthenticationState> GetAuthenticationStateAsync() => Task.FromResult(new AuthenticationState(Principal()));
@@ -832,7 +833,14 @@ public sealed class SkillCanonicalTagPanelTests
         public void NotifyPreviousAccount()
             => NotifyAuthenticationStateChanged(Task.FromResult(new AuthenticationState(Principal(Guid.NewGuid()))));
 
-        private ClaimsPrincipal Principal(Guid? userId = null) => new(new ClaimsIdentity(
-            [new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", (userId ?? _userId).ToString("D"))], "Test"));
+        public void NotifyCurrentAccount() => NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+
+        private ClaimsPrincipal Principal(Guid? userId = null)
+        {
+            var identity = new ClaimsIdentity(
+                [new("contexthub:tenant_id", _tenantId.ToString("D")), new("contexthub:user_id", (userId ?? _userId).ToString("D"))], "Test");
+            if (IsAdmin) identity.AddClaim(new Claim(ClaimTypes.Role, "Admin"));
+            return new(identity);
+        }
     }
 }

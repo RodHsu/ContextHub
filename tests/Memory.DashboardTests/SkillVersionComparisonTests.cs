@@ -181,7 +181,7 @@ public sealed class SkillVersionComparisonTests
 
             fixture.HasText("current-export.md").Should().BeTrue();
             fixture.HasText("older-export.md").Should().BeFalse();
-            fixture.HasText("older export failed").Should().BeFalse();
+            fixture.HasText("匯出技能套件失敗").Should().BeFalse();
             olderToken.IsCancellationRequested.Should().BeTrue();
             requests.Should().Equal((skill.Versions[0].Id, fixture.Authentication.Account),
                 (skill.Versions[1].Id, fixture.Authentication.Account));
@@ -366,7 +366,7 @@ public sealed class SkillVersionComparisonTests
         var firstDay = new DateOnly(2026, 1, 1);
         var days = Enumerable.Range(0, 90).Select(firstDay.AddDays).ToArray();
         var trend = days.Select(day => new SkillTelemetryTrendPointResult(day, 0, 0, 0, 0, 0, 0)).ToArray();
-        var dates = days.Select(day => day.ToString()).ToArray();
+        var dates = days.Select(day => day.ToString("yyyy/MM/dd", System.Globalization.CultureInfo.InvariantCulture)).ToArray();
         var dateCells = dates.ToHashSet(StringComparer.Ordinal);
         var requestedWindows = new List<int>();
         var skill = Skill("Telemetry skill", "1.0.0");

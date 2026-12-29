@@ -48,6 +48,21 @@ public sealed class WorkItemEditingClientTests
     }
 
     [Fact]
+    public async Task Legacy_work_item_list_retains_the_unavailable_status_at_the_requested_offset()
+    {
+        var handler = new Handler(_ => new(HttpStatusCode.ServiceUnavailable));
+        using var http = new HttpClient(handler) { BaseAddress = new("https://synthetic.invalid") };
+        var client = new ContextHubApiClient(http);
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetProjectWorkItemsAsync(
+            new("Team/ContextHub", Limit: 101, Offset: 400), CancellationToken.None));
+
+        ContextHubApiClient.GetInventoryHttpFailure(failure)?.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        handler.Calls.Should().BeGreaterThan(1);
+        handler.Path.Should().Contain("projectId=Team%2FContextHub").And.Contain("offset=400");
+    }
+
+    [Fact]
     public async Task Read_list_forwards_the_page_boundary_with_the_original_project_and_filters()
     {
         var handler = new Handler(_ => new(HttpStatusCode.OK) { Content = JsonContent.Create(new[] { Item() }) });

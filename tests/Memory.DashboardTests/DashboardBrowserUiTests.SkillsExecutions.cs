@@ -121,7 +121,7 @@ public sealed partial class DashboardBrowserUiTests
                 await page.WaitForFunctionAsync("element => element.scrollLeft > 0", await recent.ElementHandleAsync());
             }
 
-            var auditButton = row.GetByRole(AriaRole.Button, new() { Name = view, Exact = true });
+            var auditButton = row.GetByRole(AriaRole.Button, new() { Name = view });
             await page.Keyboard.PressAsync("Tab");
             await Expect(auditButton).ToBeFocusedAsync();
             await page.WaitForFunctionAsync("""
@@ -163,7 +163,7 @@ public sealed partial class DashboardBrowserUiTests
         var resources = main.GetByRole(AriaRole.Region, new() { Name = "Compose 服務資源", Exact = true });
         await resources.FocusAsync();
         await Expect(resources).ToBeFocusedAsync();
-        await Expect(resources.GetByRole(AriaRole.Columnheader, new() { Name = "重啟次數 (Restart)", Exact = true })).ToBeVisibleAsync();
+        await Expect(resources.GetByRole(AriaRole.Columnheader, new() { Name = "重啟次數", Exact = true })).ToBeVisibleAsync();
         await Expect(main.Locator(".monitoring-context-savings-panel")).ToHaveCountAsync(0);
 
         await main.GetByRole(AriaRole.Link, new() { Name = "即時監控", Exact = true }).ClickAsync();
@@ -183,7 +183,7 @@ public sealed partial class DashboardBrowserUiTests
 
         var recentExecution = page.GetByRole(AriaRole.Row).Filter(new() { HasText = "browser-audit-repository" });
         await Expect(recentExecution).ToContainTextAsync("已完成");
-        await recentExecution.GetByRole(AriaRole.Button, new() { Name = "檢視", Exact = true }).ClickAsync();
+        await recentExecution.GetByRole(AriaRole.Button, new() { NameRegex = new("^檢視執行稽核 ") }).ClickAsync();
 
         var executionAudit = page.Locator("section.panel").Filter(new()
         {
@@ -216,7 +216,7 @@ public sealed partial class DashboardBrowserUiTests
         });
         await registry.Locator("article.stack-item").Filter(new() { HasText = skillName }).ClickAsync();
         var version = registry.GetByRole(AriaRole.Row).Filter(new() { HasText = "1.2.3" });
-        await Expect(version).ToContainTextAsync("Published");
+        await Expect(version).ToContainTextAsync("已發布");
         await Expect(version).ToContainTextAsync("預設版本");
         await Expect(version).ToContainTextAsync(new string('a', 12));
     }
@@ -300,7 +300,7 @@ public sealed class AgentExecutionsScopeTests
         await renderer.MountAsync<AgentExecutions>();
         RenderedText(renderer).Should().Contain(execution.RepositoryId);
 
-        await ClickAsync(renderer, "重新整理");
+        await SubmitProjectAsync(renderer);
 
         RenderedText(renderer).Should().NotContain(execution.RepositoryId).And.Contain("目前帳號無法讀取此執行資料");
     }
@@ -327,12 +327,12 @@ public sealed class AgentExecutionsScopeTests
 
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            await ClickAsync(renderer, "重新整理");
+            await SubmitProjectAsync(renderer);
             RenderedText(renderer).Should().Contain("執行清單的專案與查詢不符")
                 .And.NotContain(current.RepositoryId).And.NotContain(other.RepositoryId);
         }
 
-        await ClickAsync(renderer, "重新整理");
+        await SubmitProjectAsync(renderer);
         RenderedText(renderer).Should().Contain(current.RepositoryId).And.NotContain("執行清單的專案與查詢不符");
     }
 
@@ -386,6 +386,55 @@ public sealed class AgentExecutionsScopeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task Execution_audit_retry_uses_the_same_scope_without_reloading_the_queue(bool denied)
+    {
+        var authentication = new ExecutionAuthentication();
+        var account = await DashboardExportAccount.RequireAsync(authentication);
+        var execution = CreateExecution("ContextHub", "retry-repository");
+        var dashboardReads = 0;
+        var executionReads = new List<Guid>();
+        var api = DispatchProxy.Create<IContextHubApiClient, FileMetadataReadTests.FileReadApiProxy>();
+        ((FileMetadataReadTests.FileReadApiProxy)(object)api).Handler = (name, args) =>
+        {
+            args[1].Should().Be(account);
+            if (name == nameof(IContextHubApiClient.GetAgentExecutionDashboardAsync))
+            {
+                dashboardReads++;
+                args[0].Should().Be(execution.ProjectId);
+                return Task.FromResult(Summary(execution));
+            }
+
+            name.Should().Be(nameof(IContextHubApiClient.GetAgentExecutionAsync));
+            executionReads.Add((Guid)args[0]!);
+            if (executionReads.Count == 1)
+                return Task.FromException<AgentExecutionResult?>(new HttpRequestException(null, null, System.Net.HttpStatusCode.ServiceUnavailable));
+            return denied
+                ? Task.FromException<AgentExecutionResult?>(new HttpRequestException(null, null, System.Net.HttpStatusCode.Forbidden))
+                : Task.FromResult<AgentExecutionResult?>(execution);
+        };
+
+        using var services = new ServiceCollection().AddLogging().AddSingleton(api)
+            .AddSingleton<AuthenticationStateProvider>(authentication)
+            .AddSingleton<NavigationManager>(new ExecutionTestNavigation()).BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<AgentExecutions>();
+        await ClickAsync(renderer, "檢視");
+        RenderedText(renderer).Should().Contain("503");
+
+        await ClickAsync(renderer, "重試稽核讀取");
+        dashboardReads.Should().Be(1);
+        executionReads.Should().Equal(execution.Id, execution.Id);
+        var rendered = RenderedText(renderer);
+        rendered.Should().NotContain("重試稽核讀取");
+        if (denied)
+            rendered.Should().Contain("目前帳號無法讀取此執行資料").And.NotContain(execution.RepositoryId).And.NotContain("執行稽核明細");
+        else
+            rendered.Should().Contain(execution.RepositoryId).And.Contain("執行稽核明細").And.Contain(execution.Id.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task Project_change_discards_late_execution_summary_and_detail(bool failOldRequests)
     {
         const string nextProject = "next-project";
@@ -412,17 +461,17 @@ public sealed class AgentExecutionsScopeTests
         RenderedText(renderer).Should().Contain(original.RepositoryId);
 
         var pendingDetail = ClickAsync(renderer, "檢視");
-        var pendingSummary = ClickAsync(renderer, "重新整理");
+        var pendingSummary = SubmitProjectAsync(renderer);
         try
         {
             await renderer.FlushAsync();
             projectReads.Should().Equal(original.ProjectId, original.ProjectId);
             detailReads.Should().Equal(original.Id);
 
-            var projectInput = renderer.Elements().Single(element => element.Tag == "input" && element.Events.ContainsKey("onchange"));
-            await renderer.DispatchAsync(projectInput, "onchange", new ChangeEventArgs { Value = $" {nextProject} " });
+            var projectInput = renderer.Elements().Single(element => element.Tag == "input" && element.Events.ContainsKey("oninput"));
+            await renderer.DispatchAsync(projectInput, "oninput", new ChangeEventArgs { Value = $" {nextProject} " });
             RenderedText(renderer).Should().NotContain(original.RepositoryId).And.NotContain("此專案尚無執行紀錄。");
-            await ClickAsync(renderer, "重新整理");
+            await SubmitProjectAsync(renderer);
             RenderedText(renderer).Should().Contain(current.RepositoryId).And.NotContain(original.RepositoryId);
 
             if (failOldRequests)
@@ -471,6 +520,11 @@ public sealed class AgentExecutionsScopeTests
         var button = renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text);
         return renderer.DispatchAsync(button, "onclick", new MouseEventArgs());
     }
+
+    private static Task SubmitProjectAsync(WorkItemEditorTestRenderer renderer)
+        => renderer.DispatchAsync(
+            renderer.Elements().Single(element => element.Tag == "form" && Equals(element.Attribute("id"), "execution-project-query")),
+            "onsubmit", EventArgs.Empty);
 
     private static string RenderedText(WorkItemEditorTestRenderer renderer)
         => string.Join(" ", renderer.Elements().Select(element => element.Text));

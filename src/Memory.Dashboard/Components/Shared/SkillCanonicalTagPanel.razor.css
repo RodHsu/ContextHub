@@ -1,0 +1,8 @@
+.skill-tag-name {
+    overflow-wrap: anywhere;
+}
+
+.file-pagination button[aria-disabled="true"] {
+    cursor: default;
+    opacity: 0.6;
+}

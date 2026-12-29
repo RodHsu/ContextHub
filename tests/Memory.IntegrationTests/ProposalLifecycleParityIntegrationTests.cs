@@ -103,6 +103,9 @@ public sealed class ProposalLifecycleParityIntegrationTests(ContainerTestEnviron
         var allHistory = await proposals.ListAsync(
             new ChatGptProposalListRequest(projectId, Status: null, 100), CancellationToken.None);
         allHistory.Select(x => x.Id).Should().Contain([pending.Id, applied.Id, rejected.Id, failed.Id]);
+        var exact = await proposals.ListAsync(
+            new ChatGptProposalListRequest(Limit: 1) { ProposalId = rejected.Id }, CancellationToken.None);
+        exact.Should().ContainSingle().Which.Status.Should().Be(ChatGptProposalStatus.Rejected);
         actorAccessor.Current.Should().Be(actor);
     }
 
@@ -157,6 +160,9 @@ public sealed class ProposalLifecycleParityIntegrationTests(ContainerTestEnviron
             new ChatGptProposalListRequest(projectId, ChatGptProposalStatus.Pending, 100), CancellationToken.None);
         ownerPending.Should().ContainSingle(x => x.Id == ownerProposal.Id);
         ownerPending.Should().NotContain(x => x.Id == foreignProposal.Id);
+        var hidden = await proposals.ListAsync(
+            new ChatGptProposalListRequest(Limit: 1) { ProposalId = foreignProposal.Id }, CancellationToken.None);
+        hidden.Should().BeEmpty();
 
         var deniedApprove = () => proposals.ApproveAsync(
             new ChatGptProposalDecisionRequest(foreignProposal.Id), CancellationToken.None);

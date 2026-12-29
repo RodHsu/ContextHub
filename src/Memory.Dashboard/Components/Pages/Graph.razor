@@ -8,12 +8,13 @@
 @inject NavigationManager NavigationManager
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 @inject IOptions<DashboardOptions> DashboardOptionsAccessor
+@inject ILogger<Graph> Logger
 @implements IAsyncDisposable
 
 <PageTitle>ContextHub | @T("記憶圖譜", "Memory Graph")</PageTitle>
 
 <PageViewport Title="@T("記憶圖譜", "Memory Graph")"
-              Subtitle="@T("以關聯鄰域、hub 節點與 similarity layer 檢閱記憶之間真正可追溯的脈絡。", "Explore relationships between memories through neighbors, hubs, and similarity.")"
+              Subtitle="@T("透過相鄰關聯、樞紐節點與相似關聯，查看記憶之間的脈絡。", "Explore relationships between memories through neighbors, hubs, and similarity.")"
               Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body graph-page-body">
     <Actions>
@@ -24,24 +25,33 @@
         </div>
         <div class="page-actions-secondary">
             <InfoPopover Label="@T("顯示圖譜模式說明", "Show graph mode help")" Title="@T("圖譜模式", "Graph mode")">
-                <p><code>Seeded</code> @T("以查詢結果或目前條件下的重要條目為種子，展開明確關聯與相似鄰居。", "Starts from search results or important memories matching the current filters, then includes their links and similarity neighbors.")</p>
-                <p><code>ProjectFull</code> @T("在目前篩選範圍內選出高關聯節點，形成專案全圖。", "Builds a project graph from highly connected nodes within the current filters.")</p>
-                <p>@T("相似關聯僅供檢視，不會寫入", "Similarity links are for display only and are never written to") <code>memory_links</code>。</p>
+                <p><strong>@SeededModeName</strong> (<code>Seeded</code>) @T("以查詢結果或目前條件下的重要條目為種子，展開明確關聯與相似鄰居。", "Starts from search results or important memories matching the current filters, then includes their links and similarity neighbors.")</p>
+                <p><strong>@FullProjectModeName</strong> (<code>ProjectFull</code>) @T("在目前篩選範圍內選出高關聯節點，形成專案全圖。", "Builds a project graph from highly connected nodes within the current filters.")</p>
+                <p>@T("相似關聯僅供檢視，不會寫入", "Similarity links are for display only and are never written to") <code>memory_links</code>@T("。", ".")</p>
             </InfoPopover>
             <button class="ghost-button" @onclick="ExpandFocusedNeighborsAsync" disabled="@(_loading || _focusNodeId is null)">@T("展開鄰居", "Expand neighbors")</button>
             <button class="ghost-button" @onclick="ReturnToSeedsAsync" disabled="@(_loading || _graph is null)">@T("回到種子", "Return to seed nodes")</button>
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("更新圖譜", "Refresh graph")</button>
+            <button class="primary-button" type="submit" form="graph-query" disabled="@_submittingGraph">@T("更新圖譜", "Refresh graph")</button>
         </div>
     </Actions>
     <ChildContent>
+        @{
+            var visibleNodes = VisibleNodes;
+            var hasVisibleNodes = visibleNodes.Count > 0;
+        }
+        @if (_graphLoadError is { } graphLoadError)
+        {
+            <div class="inline-error graph-load-error" role="alert">@graphLoadError</div>
+        }
         <div class="graph-workspace">
-            <section class="panel graph-filter-panel">
+            <form class="panel graph-filter-panel" id="graph-query" role="search" aria-labelledby="graph-filter-heading"
+                  novalidate @onsubmit="LoadAsync" @onsubmit:preventDefault>
                 <div class="filter-panel-heading">
                     <div>
-                        <div class="panel-title">@T("圖譜範圍", "Graph scope")</div>
-                        <div class="panel-heading-meta panel-heading-meta-left">@T("保留最常用的 project、模式與節點上限，次要條件收進進階篩選。", "Choose a project, graph mode, and node limit. More options are under Advanced filters.")</div>
+                        <div class="panel-title" id="graph-filter-heading">@T("圖譜範圍", "Graph scope")</div>
+                        <div class="panel-heading-meta panel-heading-meta-left">@T("選擇專案、圖譜模式與節點上限。其他條件可在進階篩選中設定。", "Choose a project, graph mode, and node limit. More options are under Advanced filters.")</div>
                     </div>
                 </div>
                 <div class="graph-filter-stack graph-filter-quick-stack">
@@ -56,13 +66,13 @@
                                 <option value="@option.ProjectId">@BuildProjectOptionLabel(option)</option>
                             }
                         </select>
-                        <small class="graph-field-note">@T("可直接切到全部專案整合狀態，或只看單一 project 的圖譜。", "Switch between all visible projects and a single project.")</small>
+                        <small class="graph-field-note">@T("可切換全部可見專案的整合圖譜，或檢視單一專案。", "Switch between all visible projects and a single project.")</small>
                     </label>
-                    <label>
+                    <label for="graph-mode">
                         <span>@T("圖譜模式", "Graph mode")</span>
-                        <select @bind="_graphMode">
-                            <option value="@MemoryGraphMode.Seeded">Seeded</option>
-                            <option value="@MemoryGraphMode.ProjectFull">ProjectFull</option>
+                        <select id="graph-mode" @bind="_graphMode">
+                            <option value="@MemoryGraphMode.Seeded">@SeededModeName</option>
+                            <option value="@MemoryGraphMode.ProjectFull">@FullProjectModeName</option>
                         </select>
                     </label>
                     <label>
@@ -71,7 +81,7 @@
                     </label>
                     <label class="toggle-field">
                         <input type="checkbox" @bind="_includeSimilarity" />
-                        <span>@T("顯示 similarity 邊", "Show similarity edges")</span>
+                        <span>@T("顯示相似關聯", "Show similarity edges")</span>
                     </label>
                     <label class="toggle-field">
                         <input type="checkbox" @bind="_useSummaryLayer" />
@@ -81,21 +91,21 @@
                 <details class="filter-advanced graph-advanced-filter">
                     <summary>
                         <span>@T("進階資料條件", "Advanced filters")</span>
-                        <small>@T("參考專案、Tag、來源、Scope、Type、Status", "Referenced projects, tags, source, scope, type, and status")</small>
+                        <small>@T("參考專案、標籤、來源、範圍、類型與狀態", "Referenced projects, tags, source, scope, type, and status")</small>
                     </summary>
                     <div class="graph-filter-stack graph-filter-advanced-stack">
                         <label>
                             <span>@T("參考專案", "Referenced projects")</span>
-                            <input @bind="_includedProjectIds" placeholder="@T("以逗號分隔", "Separate with commas")" />
+                            <input @bind="_includedProjectIds" @bind:event="oninput" placeholder="@T("以逗號分隔", "Separate with commas")" />
                             <small class="graph-field-note">@T("僅在單一專案模式下，用來擴充跨專案鄰居。", "In single-project mode, use these projects to include cross-project neighbors.")</small>
                         </label>
-                        <label>
-                            <span>@T("標籤 (Tag)", "Tag")</span>
-                            <input @bind="_tag" placeholder="@T("例如 graph, api", "For example: graph, api")" />
+                        <label for="graph-tag">
+                            <span>@T("標籤", "Tag")</span>
+                            <input id="graph-tag" @bind="_tag" @bind:event="oninput" placeholder="@T("例如 graph, api", "For example: graph, api")" />
                         </label>
                         <label>
                             <span>@T("來源類型", "Source type")</span>
-                            <input @bind="_sourceType" placeholder="@T("例如 codex, document", "For example: codex, document")" />
+                            <input @bind="_sourceType" @bind:event="oninput" placeholder="@T("例如 codex, document", "For example: codex, document")" />
                         </label>
                         <label>
                             <span>@T("查詢模式", "Query mode")</span>
@@ -137,7 +147,7 @@
                         </label>
                     </div>
                 </details>
-            </section>
+            </form>
 
             <section class="panel graph-canvas-panel @ExpandedCanvasCss">
                 <div class="graph-panel-header">
@@ -152,24 +162,25 @@
                         </div>
                     </div>
                     <div class="graph-toolbar">
-                        <span class="graph-toolbar-chip">@DashboardFormatting.Integer(VisibleNodes.Count) @T("節點", "nodes")</span>
+                        <span class="graph-toolbar-chip">@DashboardFormatting.Integer(visibleNodes.Count) @T("節點", "nodes")</span>
                         <span class="graph-toolbar-chip">@DashboardFormatting.Integer(VisibleEdges.Count) @T("邊", "edges")</span>
                         <span class="graph-toolbar-chip">@DashboardFormatting.Integer(SelectedNeighborRelations.Count) @T("相鄰", "neighbors")</span>
                         <span class="graph-toolbar-chip graph-toolbar-chip-live" data-graph-zoom-chip data-zoom-label="@T("縮放", "Zoom")">@T("縮放 1.00x", "Zoom 1.00x")</span>
-                        <button type="button" class="ghost-button" @onclick="ZoomOutAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">-</button>
-                        <button type="button" class="ghost-button" @onclick="ZoomInAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">+</button>
-                        <button type="button" class="ghost-button" @onclick="FitGraphAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">@T("符合畫布", "Fit")</button>
-                        <button type="button" class="ghost-button" @onclick="ResetGraphAsync" disabled="@(_loading || _graph?.Nodes.Count == 0)">@T("重設", "Reset")</button>
-                        <button type="button" class="ghost-button" @onclick="ToggleCanvasExpandedAsync" disabled="@(_graph?.Nodes.Count == 0)">
+                        <button type="button" class="ghost-button" aria-label="@T("縮小圖譜", "Zoom out")" @onclick="ZoomOutAsync" disabled="@(_loading || !hasVisibleNodes)">-</button>
+                        <button type="button" class="ghost-button" aria-label="@T("放大圖譜", "Zoom in")" @onclick="ZoomInAsync" disabled="@(_loading || !hasVisibleNodes)">+</button>
+                        <button type="button" class="ghost-button" @onclick="FitGraphAsync" disabled="@(_loading || !hasVisibleNodes)">@T("符合畫布", "Fit")</button>
+                        <button type="button" class="ghost-button" @onclick="ResetGraphAsync" disabled="@(_loading || !hasVisibleNodes)">@T("重設", "Reset")</button>
+                        <button type="button" class="ghost-button" @onclick="ToggleCanvasExpandedAsync" disabled="@(!hasVisibleNodes && !_isCanvasExpanded)">
                             @(_isCanvasExpanded ? T("收合圖表", "Collapse graph") : T("全螢幕", "Full screen"))
                         </button>
                     </div>
                 </div>
 
-                @if (_graph?.Stats.Truncated == true)
+                @if (_graph?.Stats is { Truncated: true } stats)
                 {
-                    <div class="inline-alert inline-alert-warning graph-alert">
-                        @_graph.Stats.TruncationReason
+                    var nodeCount = DashboardFormatting.Integer(stats.NodeCount);
+                    <div class="inline-alert inline-alert-warning graph-alert" role="status">
+                        @T($"已載入 {nodeCount} 個節點。請調整篩選條件，查看更相關的關係。", $"Loaded {nodeCount} nodes. Refine the filters to see more relevant relationships.")
                     </div>
                 }
 
@@ -213,7 +224,7 @@
                         <span>@T("節點標籤", "Node labels")</span>
                     </label>
                     <div class="graph-view-toolbar-metrics" aria-live="polite" aria-label="@T("目前圖面統計", "Current graph counts")">
-                        <span class="graph-view-stat-chip"><span>@T("節點", "Nodes")</span><strong>@DashboardFormatting.Integer(VisibleNodes.Count)</strong></span>
+                        <span class="graph-view-stat-chip"><span>@T("節點", "Nodes")</span><strong>@DashboardFormatting.Integer(visibleNodes.Count)</strong></span>
                         <span class="graph-view-stat-chip"><span>@T("關聯", "Relationships")</span><strong>@DashboardFormatting.Integer(VisibleEdges.Count)</strong></span>
                         <span class="graph-view-stat-chip"><span>@T("分類", "Category")</span><strong>@DashboardFormatting.Integer(VisibleCategoryCount)</strong></span>
                     </div>
@@ -248,8 +259,8 @@
                             {
                                 <div class="graph-empty-state graph-empty-state-rich">
                                     <div class="graph-empty-kicker">@T("圖譜載入中", "Loading graph")</div>
-                                    <strong>@T("正在讀取記憶關聯 snapshot", "Reading the memory graph snapshot")</strong>
-                                    <p>@T("這裡會呈現 explicit links、similarity layer 與目前篩選下的 hub 節點。", "The current filters determine which links, similarities, and hubs appear.")</p>
+                                    <strong>@T("正在讀取記憶圖譜快照", "Reading the memory graph snapshot")</strong>
+                                    <p>@T("目前的篩選條件會決定顯示的明確關聯、相似關聯與樞紐節點。", "The current filters determine which links, similarities, and hubs appear.")</p>
                                 </div>
                             }
                             else if (_graph is null)
@@ -261,15 +272,22 @@
                             }
                             else if (_graph.Nodes.Count == 0)
                             {
-                                <div class="graph-empty-state graph-empty-state-rich">
+                                <div class="graph-empty-state graph-empty-state-rich" role="status">
                                     <div class="graph-empty-kicker">@T("目前沒有可繪製節點", "No nodes to display")</div>
-                                    <strong>@T("這通常是資料或篩選狀態，不是圖形引擎問題", "No relationships match the current data and filters")</strong>
+                                    <strong>@T("目前查詢沒有傳回節點", "The graph query returned no nodes")</strong>
                                     <p>@GraphEmptyStateMessage</p>
                                     <div class="graph-empty-actions">
                                         <span>@CurrentProjectScopeLabel</span>
                                         <span>@GraphModeLabel</span>
                                         <span>@(string.IsNullOrWhiteSpace(_viewQuery) ? T("未套用搜尋", "No search applied") : T($"搜尋：{_viewQuery}", $"Search: {_viewQuery}"))</span>
                                     </div>
+                                </div>
+                            }
+                            else if (!hasVisibleNodes)
+                            {
+                                <div class="graph-empty-state graph-empty-state-rich" role="status">
+                                    <div class="graph-empty-kicker">@T("目前檢視沒有符合的節點", "No nodes match this view")</div>
+                                    <p>@T("請清除搜尋或調整分類與顯示模式。", "Clear the search or change the category and display mode.")</p>
                                 </div>
                             }
                             else
@@ -324,7 +342,7 @@
                             }
                         </div>
                     </div>
-                    <div class="graph-viewport-controls" role="toolbar" aria-label="@T("圖面視角操作", "Graph navigation controls")">
+                    <div class="graph-viewport-controls" hidden="@(!hasVisibleNodes)" role="toolbar" aria-label="@T("圖面視角操作", "Graph navigation controls")">
                         <div class="graph-pan-pad">
                             <button type="button" class="graph-viewport-button graph-pan-up" title="@T("向上移動", "Pan up")" aria-label="@T("向上移動", "Pan up")" @onclick="PanUpAsync">↑</button>
                             <button type="button" class="graph-viewport-button graph-pan-left" title="@T("向左移動", "Pan left")" aria-label="@T("向左移動", "Pan left")" @onclick="PanLeftAsync">←</button>
@@ -350,7 +368,7 @@
                         <div class="graph-view-details-title">@GraphOverviewTitle</div>
                         <div class="graph-view-details-copy">@T("單擊節點查看內容與相鄰記憶。使用搜尋、分類與顯示模式縮小圖面。若沒有節點，請放寬篩選或確認圖譜索引。", "Select a node to see its content and neighbors. Narrow the graph by search, category, or display mode. If there are no nodes, broaden the filters or check the graph index.")</div>
                         <div class="graph-view-metrics">
-                            <div class="graph-view-metric"><span>@T("節點", "Nodes")</span><strong>@DashboardFormatting.Integer(VisibleNodes.Count)</strong></div>
+                            <div class="graph-view-metric"><span>@T("節點", "Nodes")</span><strong>@DashboardFormatting.Integer(visibleNodes.Count)</strong></div>
                             <div class="graph-view-metric"><span>@T("關聯", "Relationships")</span><strong>@DashboardFormatting.Integer(VisibleEdges.Count)</strong></div>
                             <div class="graph-view-metric"><span>@T("分類", "Category")</span><strong>@DashboardFormatting.Integer(VisibleCategoryCount)</strong></div>
                         </div>
@@ -373,33 +391,33 @@
                             }
                         </div>
                     </section>
-                    @if (SelectedGraphNode is null)
+                    @if (SelectedGraphNode is not { } selectedNode || !visibleNodes.Contains(selectedNode))
                     {
-                        <div class="empty-inline">@T("點選節點後顯示內容、revisions、links 與來源上下文。", "Select a node to see its content, revisions, links, and source context.")</div>
+                        <div class="empty-inline">@T("點選節點可查看內容、修訂紀錄、連結與來源脈絡。", "Select a node to see its content, revisions, links, and source context.")</div>
                     }
                     else
                     {
                         <div class="graph-detail-stack">
                             <div class="graph-detail-actions">
                                 <button type="button" class="ghost-button" @onclick="ToggleFocusNodeAsync">
-                                    @(_focusNodeId == SelectedGraphNode.Id ? T("取消聚焦", "Clear focus") : T("聚焦此節點", "Focus this node"))
+                                    @(_focusNodeId == selectedNode.Id ? T("取消聚焦", "Clear focus") : T("聚焦此節點", "Focus this node"))
                                 </button>
-                                <button type="button" class="ghost-button" @onclick="ExpandFocusedNeighborsAsync" disabled="@(_focusNodeId != SelectedGraphNode.Id)">@T("展開二階鄰居", "Expand second-degree neighbors")</button>
+                                <button type="button" class="ghost-button" @onclick="ExpandFocusedNeighborsAsync" disabled="@(_focusNodeId != selectedNode.Id)">@T("展開二階鄰居", "Expand second-degree neighbors")</button>
                             </div>
 
                             <dl class="definition-grid">
-                                <div><dt>@T("標題", "Title")</dt><dd>@SelectedGraphNode.Title</dd></div>
-                                <div><dt>@T("專案", "Project")</dt><dd>@SelectedGraphNode.ProjectId</dd></div>
-                                <div><dt>@T("類型", "Type")</dt><dd>@DashboardText.Label(SelectedGraphNode.MemoryType)</dd></div>
-                                <div><dt>@T("範圍", "Scope")</dt><dd>@DashboardText.Label(SelectedGraphNode.Scope)</dd></div>
-                                <div><dt>@T("狀態", "Status")</dt><dd>@DashboardText.Label(SelectedGraphNode.Status)</dd></div>
-                                <div><dt>@T("來源", "Source")</dt><dd>@SelectedGraphNode.SourceType / @SelectedGraphNode.SourceRef</dd></div>
-                                <div><dt>@T("重要性", "Importance")</dt><dd>@SelectedGraphNode.Importance</dd></div>
-                                <div><dt>@T("可信度", "Confidence")</dt><dd>@SelectedGraphNode.Confidence</dd></div>
-                                <div><dt>@T("更新時間", "Updated")</dt><dd><ClientLocalTime Value="SelectedGraphNode.UpdatedAt" /></dd></div>
+                                <div><dt>@T("標題", "Title")</dt><dd>@selectedNode.Title</dd></div>
+                                <div><dt>@T("專案", "Project")</dt><dd>@selectedNode.ProjectId</dd></div>
+                                <div><dt>@T("類型", "Type")</dt><dd>@DashboardText.Label(selectedNode.MemoryType)</dd></div>
+                                <div><dt>@T("範圍", "Scope")</dt><dd>@DashboardText.Label(selectedNode.Scope)</dd></div>
+                                <div><dt>@T("狀態", "Status")</dt><dd>@DashboardText.Label(selectedNode.Status)</dd></div>
+                                <div><dt>@T("來源", "Source")</dt><dd>@selectedNode.SourceType / @selectedNode.SourceRef</dd></div>
+                                <div><dt>@T("重要性", "Importance")</dt><dd>@selectedNode.Importance</dd></div>
+                                <div><dt>@T("可信度", "Confidence")</dt><dd>@selectedNode.Confidence</dd></div>
+                                <div><dt>@T("更新時間", "Updated")</dt><dd><ClientLocalTime Value="selectedNode.UpdatedAt" /></dd></div>
                             </dl>
 
-                            <div class="code-block graph-detail-summary">@SelectedGraphNode.Summary</div>
+                            <div class="code-block graph-detail-summary">@selectedNode.Summary</div>
 
                             <section class="memory-detail-section graph-neighbor-section">
                                 <div class="subpanel-title">@T("相鄰關聯", "Relationship neighborhood")</div>
@@ -428,19 +446,19 @@
                                 }
                             </section>
 
-                            @if (_selectedDetails?.SourceContext is not null)
+                            @if (_selectedDetails?.SourceContext is { } source)
                             {
                                 <section class="memory-detail-section">
-                                    <div class="subpanel-title">@T("來源脈絡", "Source Context")</div>
+                                    <div class="subpanel-title">@T("來源脈絡", "Source context")</div>
                                     <dl class="definition-grid">
-                                        <div><dt>@T("連接器", "Connector")</dt><dd>@(_selectedDetails.SourceContext.ConnectorName ?? "n/a")</dd></div>
-                                        <div><dt>@T("連接器 ID", "Connector Id")</dt><dd>@(_selectedDetails.SourceContext.SourceConnectionId?.ToString() ?? "n/a")</dd></div>
-                                        <div><dt>@T("來源版本", "Source Version")</dt><dd>@(_selectedDetails.SourceContext.SourceVersion ?? "n/a")</dd></div>
-                                        <div><dt>@T("原始位置", "Origin")</dt><dd>@(_selectedDetails.SourceContext.OriginPathOrUrl ?? "n/a")</dd></div>
+                                        <div><dt>@T("連接器", "Connector")</dt><dd>@DashboardText.ValueOrNotAvailable(source.ConnectorName)</dd></div>
+                                        <div><dt>@T("連接器 ID", "Connector ID")</dt><dd>@DashboardText.ValueOrNotAvailable(source.SourceConnectionId?.ToString())</dd></div>
+                                        <div><dt>@T("來源版本", "Source revision")</dt><dd>@DashboardText.ValueOrNotAvailable(source.SourceVersion)</dd></div>
+                                        <div><dt>@T("原始位置", "Origin")</dt><dd>@DashboardText.ValueOrNotAvailable(source.OriginPathOrUrl)</dd></div>
                                     </dl>
-                                    @if (_selectedDetails.SourceContext.Lineage.Count > 0)
+                                    @if (source.Lineage.Count > 0)
                                     {
-                                        <div class="stack-item-meta">@string.Join(" -> ", _selectedDetails.SourceContext.Lineage)</div>
+                                        <div class="stack-item-meta">@string.Join(" -> ", source.Lineage)</div>
                                     }
                                 </section>
                             }
@@ -503,6 +521,7 @@
     private const string GraphDisplayConnected = "connected";
     private const string GraphDisplayAll = "all";
     private const string GraphDisplayNeighborhood = "neighborhood";
+    private const int DefaultNodeLimit = 72;
     private string? _viewQuery;
     private string _viewCategory = AllGraphCategoryValue;
     private string _viewDisplayMode = GraphDisplayConnected;
@@ -531,15 +550,19 @@
     private MemoryGraphMode _graphMode = MemoryGraphMode.Seeded;
     private bool _useSummaryLayer;
     private bool _includeSimilarity = true;
-    private int _maxNodes = 72;
+    private int _maxNodes = DefaultNodeLimit;
     private bool _loading;
+    private bool _submittingGraph;
     private DateTimeOffset? _lastUpdatedAt;
     private MemoryGraphResult? _graph;
+    private MemoryGraphRequest? _displayedGraphRequest;
     private MemoryDetailsResult? _selectedDetails;
     private Guid? _selectedNodeId;
     private Guid? _focusNodeId;
     private readonly HashSet<Guid> _expandedNodeIds = [];
     private string? _message;
+    private string? _graphLoadError;
+    private bool _manualGraphLoadFailed;
     private long _messageSequence;
     private bool _fitGraphPending = true;
     private bool _revealGraphPending;
@@ -558,9 +581,14 @@
            ?? _graph?.Nodes.FirstOrDefault();
 
     private IReadOnlyList<MemoryGraphNodeResult> VisibleNodes
-        => _graph is null
-            ? []
-            : _graph.Nodes.Where(node => ResolveVisibleNodeIds().Contains(node.Id)).ToArray();
+    {
+        get
+        {
+            if (_graph is null) return [];
+            var visibleIds = ResolveVisibleNodeIds();
+            return _graph.Nodes.Where(node => visibleIds.Contains(node.Id)).ToArray();
+        }
+    }
 
     private IReadOnlyList<MemoryGraphEdgeResult> VisibleEdges
         => _graph is null
@@ -578,18 +606,24 @@
         => string.IsNullOrWhiteSpace(_viewQuery) && string.Equals(_viewCategory, AllGraphCategoryValue, StringComparison.Ordinal)
             ? T("關聯探索", "Explore relationships")
             : T("篩選後視圖", "Filtered view");
-    private bool IsAllProjectsSelected => string.Equals(_selectedProjectFilter, AllProjectsSelectionValue, StringComparison.Ordinal);
-    private string CurrentProjectScopeLabel => _selectedProjectFilter == AllProjectsSelectionValue
+    private string DisplayedProject => _displayedGraphRequest is { } request ? request.ProjectId ?? AllProjectsSelectionValue : _selectedProjectFilter;
+    private MemoryGraphMode DisplayedMode => _displayedGraphRequest?.GraphMode ?? _graphMode;
+    private bool IsAllProjectsDisplayed => DisplayedProject == AllProjectsSelectionValue;
+    private string CurrentProjectScopeLabel => IsAllProjectsDisplayed
         ? T("全部專案整合視圖", "Integrated view of all projects")
-        : T($"專案 · {_selectedProjectFilter}", $"Project · {_selectedProjectFilter}");
-    private string GraphModeLabel => _graphMode == MemoryGraphMode.ProjectFull ? T("ProjectFull 模式", "Full project mode") : T("Seeded 模式", "Seeded mode");
+        : T($"專案 · {DisplayedProject}", $"Project · {DisplayedProject}");
+    private static string SeededModeName => T("種子展開", "Seeded expansion");
+    private static string FullProjectModeName => T("專案全圖", "Full project");
+    private string GraphModeLabel => DisplayedMode == MemoryGraphMode.ProjectFull
+        ? T($"{FullProjectModeName}模式", $"{FullProjectModeName} mode")
+        : T($"{SeededModeName}模式", $"{SeededModeName} mode");
     private int GraphPollingIntervalSeconds => DashboardOptionsAccessor.Value.Polling.GraphSeconds;
     private string AutoRefreshLabel => GraphPollingIntervalSeconds <= 0 ? T("背景刷新關閉", "Background refresh off") : T($"背景每 {GraphPollingIntervalSeconds} 秒刷新", $"Background refresh every {GraphPollingIntervalSeconds}s");
     private string ExpandedCanvasCss => _isCanvasExpanded ? "graph-canvas-panel-expanded" : string.Empty;
     private string GraphEmptyStateMessage
         => _graph?.Stats.SeedCount == 0
             ? T("目前篩選條件沒有找到可當作圖譜種子的記憶。請放寬專案、範圍、類型、狀態、標籤或搜尋條件。", "No memories match the current filters for seed nodes. Broaden the project, scope, type, status, tag, or search filters.")
-            : T("目前有候選種子，但沒有形成可顯示的關聯節點。請切到 ProjectFull、啟用相似關聯，或等待 graph index snapshot 刷新後再檢查。", "Seed candidates have no displayable relationships. Try full project mode, enable similarity links, or wait for the graph index to refresh.");
+            : T("目前有候選種子，但沒有形成可顯示的關聯節點。請切到專案全圖、啟用相似關聯，或等待圖譜索引更新後再檢查。", "Seed candidates have no displayable relationships. Try full project mode, enable similarity links, or wait for the graph index to refresh.");
 
     protected override async Task OnInitializedAsync()
     {
@@ -609,7 +643,8 @@
         }
         catch (Exception ex)
         {
-            ShowMessage(T($"無法載入記憶圖譜：{ex.Message}", $"Could not load the memory graph: {ex.Message}"));
+            Logger.LogWarning(ex, "Dashboard memory graph initialization failed.");
+            _graphLoadError = T("無法載入記憶圖譜，請重新載入此頁。", "Could not load the memory graph. Reload this page to try again.");
         }
     }
 
@@ -638,7 +673,7 @@
             await JSRuntime.InvokeVoidAsync("contextHubGraph.register", _viewportRef, _panContentRef);
             _viewportRegistered = true;
 
-            if (_graph?.Nodes.Count > 0)
+            if (VisibleNodes.Count > 0)
             {
                 if (_fitGraphPending)
                 {
@@ -653,6 +688,7 @@
             }
             else
             {
+                _fitGraphPending = true;
                 await JSRuntime.InvokeVoidAsync("contextHubGraph.reset", _viewportRef);
             }
         }
@@ -662,10 +698,39 @@
     }
 
     private async Task LoadAsync()
-        => await LoadGraphAsync(preserveInteraction: false, waitForLock: true);
+    {
+        if (_submittingGraph) return;
+        _submittingGraph = true;
+        try
+        {
+            await LoadGraphAsync(preserveInteraction: false, waitForLock: true);
+        }
+        finally
+        {
+            _submittingGraph = false;
+        }
+    }
+
+    private MemoryGraphRequest ReadGraphDraft() => new(
+        null,
+        NormalizeEmpty(_tag),
+        NormalizeEmpty(_projectIdInput),
+        NormalizeEmpty(_projectQuery),
+        ParseProjectIds(_includedProjectIds),
+        _queryMode,
+        _useSummaryLayer,
+        _graphMode,
+        _maxNodes,
+        _includeSimilarity,
+        Parse<MemoryScope>(_scope),
+        Parse<MemoryType>(_memoryType),
+        Parse<MemoryStatus>(_status),
+        NormalizeEmpty(_sourceType));
 
     private async Task LoadGraphAsync(bool preserveInteraction, bool waitForLock)
     {
+        var accountVersion = _accountVersion;
+        var request = preserveInteraction ? null : ReadGraphDraft();
         if (waitForLock)
         {
             await _refreshGate.WaitAsync(_cts.Token);
@@ -675,14 +740,21 @@
             return;
         }
 
+        DashboardProjectAccount? requestAccount = null;
         try
         {
+            if (accountVersion != _accountVersion) return;
             _loading = true;
             await InvokeAsync(StateHasChanged);
 
             var account = await ReadCurrentAccountAsync();
-            if (_cts.IsCancellationRequested) return;
-            if (_account is not null && _account != account) InvalidateAccount();
+            if (_cts.IsCancellationRequested || accountVersion != _accountVersion) return;
+            if (_account is not null && _account != account)
+            {
+                InvalidateAccount();
+                accountVersion = _accountVersion;
+                request = preserveInteraction ? null : ReadGraphDraft();
+            }
             if (account is null)
             {
                 ShowMessage(T("請重新登入以讀取記憶圖譜。", "Sign in again to read the memory graph."));
@@ -690,30 +762,18 @@
             }
 
             _account = account;
-            var accountVersion = _accountVersion;
+            requestAccount = account;
+            if (preserveInteraction) request = _displayedGraphRequest;
+            if (request is null) return;
             if (!_projectOptionsLoaded && !await LoadProjectOptionsAsync(account, accountVersion)) return;
 
-            var request = new MemoryGraphRequest(
-                null,
-                NormalizeEmpty(_tag),
-                NormalizeEmpty(_projectIdInput),
-                NormalizeEmpty(_projectQuery),
-                ParseProjectIds(_includedProjectIds),
-                _queryMode,
-                _useSummaryLayer,
-                _graphMode,
-                _maxNodes,
-                _includeSimilarity,
-                Parse<MemoryScope>(_scope),
-                Parse<MemoryType>(_memoryType),
-                Parse<MemoryStatus>(_status),
-                NormalizeEmpty(_sourceType));
             var graph = account.Account is { } exportAccount
                 ? await ApiClient.GetMemoryGraphAsync(request, exportAccount, _cts.Token)
                 : await ApiClient.GetMemoryGraphAsync(request, _cts.Token);
             if (!await CanApplyAsync(account, accountVersion)) return;
 
             _graph = graph;
+            _displayedGraphRequest = request;
             var previousSelectedId = _selectedNodeId;
             var previousFocusNodeId = _focusNodeId;
             var previousExpandedNodeIds = _expandedNodeIds.ToArray();
@@ -755,6 +815,8 @@
             if (await CanApplyAsync(account, accountVersion))
             {
                 _lastUpdatedAt = DateTimeOffset.UtcNow;
+                if (!preserveInteraction) _manualGraphLoadFailed = false;
+                if (!_manualGraphLoadFailed) _graphLoadError = null;
             }
         }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
@@ -766,7 +828,12 @@
         }
         catch (Exception ex)
         {
-            ShowMessage(T($"無法更新記憶圖譜：{ex.Message}", $"Could not refresh the memory graph: {ex.Message}"));
+            Logger.LogWarning(ex, "Dashboard memory graph refresh failed.");
+            if (requestAccount is { } account && await CanApplyAsync(account, accountVersion))
+            {
+                if (!preserveInteraction) _manualGraphLoadFailed = true;
+                _graphLoadError = T("無法更新記憶圖譜，請再試一次。", "Could not refresh the memory graph. Try refreshing again.");
+            }
         }
         finally
         {
@@ -812,7 +879,18 @@
     }
 
     private async Task<DashboardProjectAccount?> ReadCurrentAccountAsync()
-        => ReadAccount(await Authentication.GetAuthenticationStateAsync());
+    {
+        try
+        {
+            return ReadAccount(await Authentication.GetAuthenticationStateAsync());
+        }
+        catch (Exception ex)
+        {
+            if (!_cts.IsCancellationRequested)
+                Logger.LogWarning(ex, "Dashboard memory graph could not verify the active account.");
+            return null;
+        }
+    }
 
     private static DashboardProjectAccount? ReadAccount(AuthenticationState state)
     {
@@ -873,13 +951,23 @@
         _projectOptionsLoaded = false;
         _selectedProjectFilter = AllProjectsSelectionValue;
         ApplyProjectSelection(enforceIntegratedViewDefaults: true);
+        _tag = null;
+        _sourceType = null;
+        _scope = null;
+        _memoryType = null;
+        _status = null;
+        _maxNodes = DefaultNodeLimit;
+        _viewQuery = null;
         _viewCategory = AllGraphCategoryValue;
         _graph = null;
+        _displayedGraphRequest = null;
         _selectedDetails = null;
         _selectedNodeId = null;
         _focusNodeId = null;
         _expandedNodeIds.Clear();
         _lastUpdatedAt = null;
+        _graphLoadError = null;
+        _manualGraphLoadFailed = false;
         _fitGraphPending = true;
         _revealGraphPending = false;
         ShowMessage(T("登入帳號已變更，請重新載入記憶圖譜。", "The signed-in account changed. Reload the memory graph."));
@@ -1205,7 +1293,7 @@
             return new GraphCanvasLayout([], [], 1280, 720, "0 0 1280 720");
         }
 
-        return _graphMode == MemoryGraphMode.ProjectFull
+        return DisplayedMode == MemoryGraphMode.ProjectFull
             ? BuildProjectFullLayout(nodes, edges)
             : BuildSeededLayout(nodes, edges);
     }
@@ -1296,7 +1384,7 @@
         const double nodeHeight = 34;
 
         var groups = nodes
-            .GroupBy(node => IsAllProjectsSelected ? node.ProjectId : node.Tags.FirstOrDefault() ?? node.ProjectId)
+            .GroupBy(node => IsAllProjectsDisplayed ? node.ProjectId : node.Tags.FirstOrDefault() ?? node.ProjectId)
             .OrderByDescending(group => group.Count())
             .ThenBy(group => group.Key, StringComparer.OrdinalIgnoreCase)
             .ToArray();
