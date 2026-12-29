@@ -49,7 +49,7 @@
                     </a>
                     <span class="operations-desk-health-description">@(!healthKnown ? T("尚無服務健康資料", "Service health data is unavailable") : attentionServices.Count == 0 ? HealthyServicesText(_overview.Services.Count) : AttentionServicesText(attentionServices.Count))</span>
                 </div>
-                <div class="operations-desk-metrics" aria-label="@T("摘要指標", "Summary metrics")">
+                <div class="operations-desk-metrics" role="group" aria-label="@T("摘要指標", "Summary metrics")">
                     @foreach (var metric in _overview.Metrics.Take(3))
                     {
                         <div class="operations-desk-metric" title="@MetricDefinition(metric)">
@@ -78,11 +78,8 @@
             <section class="operations-desk-workspace" aria-label="@T("營運風險與工作入口", "Operational risks and work shortcuts")">
                 <article class="panel overview-risk-panel operations-desk-risk-panel">
                     <header class="operations-desk-section-heading">
-                        <div>
-                            <h2 id="overview-risk-heading">@T("風險與異常", "Risks and errors")</h2>
-                            <p>@T("優先顯示最近三筆錯誤與異常，展開訊息追查原因。", "Shows the three most recent errors and anomalies. Expand a message for details.")</p>
-                        </div>
-                        <span class="operations-desk-count" aria-label="@T("最近異常數量", "Recent error count")">@DashboardFormatting.Integer(_overview.RecentErrors.Count)</span>
+                        <h2 id="overview-risk-heading">@T("風險與異常", "Risks and errors")</h2>
+                        <span class="operations-desk-count"><span class="desk-sr-only">@T("最近異常數量", "Recent error count") </span>@DashboardFormatting.Integer(_overview.RecentErrors.Count)</span>
                     </header>
 
                     @if (attentionServices.Count > 0)
@@ -106,6 +103,7 @@
                     {
                         <div class="operations-desk-risk-table-frame" role="region" aria-labelledby="overview-risk-heading" tabindex="0">
                             <table class="operations-desk-risk-table">
+                                <caption>@T("最近的異常紀錄，最多顯示三筆", "Recent incidents, up to three entries")</caption>
                                 <thead><tr><th scope="col">@T("項目", "Item")</th><th scope="col">@T("等級", "Level")</th><th scope="col">@T("發生時間", "Time")</th></tr></thead>
                                 <tbody>
                                     @foreach (var error in _overview.RecentErrors.Take(3))
@@ -114,7 +112,15 @@
                                             <td>
                                                 <strong class="operations-desk-risk-service">@error.ServiceName</strong>
                                                 <details class="operations-desk-risk-details">
-                                                    <summary><span class="operations-desk-risk-excerpt">@error.Message</span><span class="operations-desk-message-toggle">@T("完整訊息", "Full message")</span></summary>
+                                                    <summary>
+                                                        <span class="operations-desk-risk-excerpt">@error.Message</span>
+                                                        <span class="operations-desk-message-toggle">
+                                                            <span class="desk-icon desk-icon-chevron" aria-hidden="true"></span>
+                                                            <span class="when-closed">@T("完整訊息", "Full message")</span>
+                                                            <span class="when-open">@T("收合訊息", "Collapse message")</span>
+                                                            <span class="desk-sr-only"> @error.ServiceName</span>
+                                                        </span>
+                                                    </summary>
                                                     <p class="operations-desk-risk-message selectable-text">@error.Message</p>
                                                 </details>
                                             </td>
@@ -134,7 +140,7 @@
 
                 <aside class="panel operations-desk-secondary" aria-label="@T("工作入口、審核與背景工作", "Work shortcuts, reviews, and background jobs")">
                     <section class="operations-desk-entry-section">
-                        <header class="operations-desk-section-heading"><div><h2>@T("工作入口", "Work shortcuts")</h2><p>@T("依常見任務快速進入工作流程。", "Open frequently used workflows.")</p></div></header>
+                        <header class="operations-desk-section-heading"><h2>@T("工作入口", "Work shortcuts")</h2></header>
                         <nav class="operations-desk-entry-list" aria-label="@T("常用工作入口", "Frequently used workflows")">
                             <a class="operations-desk-entry" href="/project-information"><span class="desk-icon desk-icon-folder" aria-hidden="true"></span><span class="operations-desk-entry-copy"><strong>@T("專案工作區", "Project workspace")</strong><small>@T("查看專案背景、結構與協作範圍", "View project context, structure, and collaboration scope")</small></span><span class="desk-icon desk-icon-chevron operations-desk-entry-arrow" aria-hidden="true"></span></a>
                             <a class="operations-desk-entry" href="/memories"><span class="desk-icon desk-icon-search" aria-hidden="true"></span><span class="operations-desk-entry-copy"><strong>@T("搜尋知識", "Search knowledge")</strong><small>@T("搜尋專案記憶、內容與版本紀錄", "Search project memories, content, and revision history")</small></span><span class="desk-icon desk-icon-chevron operations-desk-entry-arrow" aria-hidden="true"></span></a>

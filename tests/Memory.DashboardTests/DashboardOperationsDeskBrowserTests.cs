@@ -60,6 +60,13 @@ public sealed partial class DashboardBrowserUiTests
         (await primary.GetAttributeAsync("href")).Should().Be("/project-work-items");
 
         var risks = page.Locator(".operations-desk-risk-item");
+        await Assertions.Expect(page.GetByRole(AriaRole.Table, new() { Name = "最近的異常紀錄，最多顯示三筆" })).ToBeVisibleAsync();
+        if (width == 390)
+        {
+            var metrics = await page.Locator(".operations-desk-metrics").BoundingBoxAsync();
+            metrics!.Height.Should().BeLessThan(100, "three short metrics should fit a single row at normal text size");
+        }
+        await CaptureScreenshotAsync(page, "operations-desk-top", DashboardUiProfile.Dense, new($"top-{width}", width, height), DashboardTheme.Dark);
         (await page.Locator(".overview-risk-panel").GetByRole(AriaRole.Columnheader).AllTextContentsAsync())
             .Select(label => label.Trim()).Should().Equal("項目", "等級", "發生時間");
         (await risks.CountAsync()).Should().Be(3, "the overview previews three real log records");
@@ -67,11 +74,15 @@ public sealed partial class DashboardBrowserUiTests
             .Should().Equal("錯誤", "警告", "錯誤");
         var message = risks.First.Locator("details");
         var disclosure = message.Locator("summary");
+        var excerpt = disclosure.Locator(".operations-desk-risk-excerpt");
+        await Assertions.Expect(excerpt).ToBeVisibleAsync();
         await disclosure.FocusAsync();
         await page.Keyboard.PressAsync("Enter");
         await page.WaitForFunctionAsync("() => document.querySelector('.operations-desk-risk-item details').open");
         var fullMessage = message.Locator("p");
         await Assertions.Expect(fullMessage).ToBeVisibleAsync();
+        await Assertions.Expect(excerpt).ToBeHiddenAsync();
+        await Assertions.Expect(disclosure).ToHaveAccessibleNameAsync(new Regex("收合訊息.*mcp-server"));
         (await fullMessage.InnerTextAsync()).Should().Be("示範 log 1: shared summary layer refresh, project isolation, and RWD validation payload with long trace labels.");
         (await fullMessage.EvaluateAsync<string>("element => getComputedStyle(element).userSelect")).Should().NotBe("none");
         (await risks.First.InnerTextAsync()).Should().Contain("mcp-server");
@@ -80,6 +91,9 @@ public sealed partial class DashboardBrowserUiTests
         await disclosure.FocusAsync();
         await page.Keyboard.PressAsync("Space");
         await page.WaitForFunctionAsync("() => !document.querySelector('.operations-desk-risk-item details').open");
+        await Assertions.Expect(excerpt).ToBeVisibleAsync();
+        await Assertions.Expect(fullMessage).ToBeHiddenAsync();
+        await Assertions.Expect(disclosure).ToBeFocusedAsync();
 
         string[] destinations = ["/project-information", "/project-work-items", "/memories", "/monitoring", "/operations", "/logs", "/inbox", "/chatgpt-proposals", "/governance", "/jobs"];
         foreach (var destination in destinations)

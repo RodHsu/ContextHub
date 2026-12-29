@@ -1,5 +1,5 @@
 <section class="panel dashboard-async-state @CssClass" role="@Role" aria-live="polite">
-    <div class="dashboard-async-state-icon" aria-hidden="true">@Icon</div>
+    <div class="dashboard-async-state-icon" aria-hidden="true"><NavigationIcon Mark="@Icon" /></div>
     <div>
         <div class="panel-title">@Title</div>
         <p>@Message</p>
@@ -20,10 +20,9 @@
     private string Role => State.Equals("error", StringComparison.OrdinalIgnoreCase) ? "alert" : "status";
     private string Icon => State.ToLowerInvariant() switch
     {
-        "error" => "!",
-        "degraded" => "△",
-        "permission" => "⊘",
-        "empty" => "○",
-        _ => "…"
+        "error" or "degraded" => "alert",
+        "permission" => "lock",
+        "empty" => "I",
+        _ => "R"
     };
 }
