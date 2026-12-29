@@ -1,0 +1,30 @@
+.dashboard-date-time-input,
+.dashboard-date-time-input > label,
+.dashboard-date-time-calendar {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+}
+
+.dashboard-date-time-input > label {
+    display: grid;
+    gap: 0.35rem;
+}
+
+.dashboard-date-time-input input {
+    inline-size: 100%;
+    min-inline-size: 0;
+}
+
+.dashboard-date-time-calendar {
+    margin-block-start: 0.35rem;
+}
+
+.dashboard-date-time-calendar > summary {
+    color: var(--text-muted);
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+
+.dashboard-date-time-calendar[open] > summary {
+    margin-block-end: 0.35rem;
+}

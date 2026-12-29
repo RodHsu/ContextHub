@@ -39,11 +39,45 @@ public sealed class ManagedFileUsagePanelTests
         Assert.DoesNotContain("data-usage-metric", html);
     }
 
+    [Fact]
+    public async Task A_silent_admin_downgrade_cannot_send_a_usage_read_after_an_earlier_authentication_notification()
+    {
+        var authentication = new SwitchableAuthentication();
+        using var handler = new UsageReplyHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new("https://dashboard.test") };
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<AuthenticationStateProvider>(authentication)
+            .AddSingleton<IContextHubApiClient>(new ContextHubApiClient(http))
+            .BuildServiceProvider();
+        await using var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        await renderer.MountAsync<ManagedFileUsagePanel>(Parameters(1));
+        await renderer.Dispatcher.InvokeAsync(authentication.NotifyCurrent);
+        await renderer.FlushAsync();
+        Assert.Equal(2, handler.Requests);
+
+        authentication.RemoveAdminRole();
+        await renderer.UpdateAsync(Parameters(2));
+
+        Assert.Equal(2, handler.Requests);
+        Assert.DoesNotContain(renderer.Elements(), element => element.Attributes.ContainsKey("data-usage-metric"));
+
+        static ParameterView Parameters(int refresh) => ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(ManagedFileUsagePanel.ProjectId)] = "scope-one",
+            [nameof(ManagedFileUsagePanel.RefreshVersion)] = refresh
+        });
+    }
+
     private sealed class SwitchableAuthentication : AuthenticationStateProvider
     {
         private ClaimsPrincipal _principal = CreatePrincipal();
 
         public void SwitchAccount() => _principal = CreatePrincipal();
+        public void NotifyCurrent() => NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+
+        public void RemoveAdminRole()
+            => _principal = new(new ClaimsIdentity(_principal.Claims.Where(claim => claim.Type != ClaimTypes.Role)
+                .Append(new Claim(ClaimTypes.Role, "Member")), "Synthetic"));
 
         public override Task<AuthenticationState> GetAuthenticationStateAsync()
             => Task.FromResult(new AuthenticationState(_principal));
@@ -51,8 +85,23 @@ public sealed class ManagedFileUsagePanelTests
         private static ClaimsPrincipal CreatePrincipal() => new(new ClaimsIdentity(
         [
             new("contexthub:tenant_id", Guid.NewGuid().ToString("D")),
-            new("contexthub:user_id", Guid.NewGuid().ToString("D"))
+            new("contexthub:user_id", Guid.NewGuid().ToString("D")),
+            new(ClaimTypes.Role, "Admin")
         ], "Synthetic"));
+    }
+
+    private sealed class UsageReplyHandler : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new ManagedFileUsageResult { ReadyObjectCount = 987 })
+            });
+        }
     }
 
     private sealed class SwitchDuringReadHandler(SwitchableAuthentication authentication) : HttpMessageHandler

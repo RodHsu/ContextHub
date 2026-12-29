@@ -137,6 +137,8 @@ public sealed class RetentionMemoryDeepLinkTests
             renderer.Elements().Should().NotContain(element => element.Text.Contains("old-private-body", StringComparison.Ordinal));
             renderer.Elements().Should().Contain(element => element.Tag == "pre" && element.Text == "fresh-body");
 
+            await renderer.Dispatcher.InvokeAsync(authentication.NotifyCurrentAccount);
+            renderer.Elements().Should().Contain(element => element.Tag == "pre" && element.Text == "fresh-body");
             await renderer.Dispatcher.InvokeAsync(() => authentication.ChangeAccount());
             renderer.Elements().Should().NotContain(element => element.Text.Contains("fresh-body", StringComparison.Ordinal));
             transport.Requests.Should().HaveCount(2);
@@ -161,6 +163,74 @@ public sealed class RetentionMemoryDeepLinkTests
 
         (await RenderAsync(services)).Should().Contain("memory-project-query");
         transport.Requests.Select(request => request.Path).Should().Equal("/api/memories/projects", "/api/memories");
+    }
+
+    [Fact]
+    public async Task An_empty_member_search_keeps_the_query_without_requesting_admin_checkpoints()
+    {
+        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState();
+        var transport = new MemoryTransport(path => Task.FromResult(path switch
+        {
+            "/api/memories/projects" => Json(Array.Empty<ProjectSuggestionResult>()),
+            "/api/memories" => Json(new PagedResult<MemoryListItemResult>([], 1, 25, 0)),
+            _ => new HttpResponseMessage(HttpStatusCode.Forbidden)
+        }));
+        using var http = CreateClient(transport);
+        using var services = CreateServices(http, authentication, "/memories");
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            await renderer.MountAsync<Memories>(ParameterView.Empty);
+            var keyword = renderer.Elements().Single(element => element.Tag == "input" &&
+                Equals(element.Attributes.GetValueOrDefault("placeholder"), "搜尋標題 / 摘要 / 來源參照"));
+            await renderer.DispatchAsync(keyword, "onchange", new ChangeEventArgs { Value = "member no matches" });
+            var search = renderer.Elements().Single(element => element.Tag == "button" && element.Text == "查詢");
+            await renderer.DispatchAsync(search, "onclick", new MouseEventArgs());
+
+            renderer.Elements().Should().Contain(element => Equals(element.Attributes.GetValueOrDefault("value"), "member no matches"));
+            transport.Requests.Select(request => request.Path).Should().Equal("/api/memories/projects", "/api/memories", "/api/memories");
+            transport.Requests.Should().OnlyContain(request => request.User == authentication.Account.UserId.ToString("D"));
+        }
+        finally
+        {
+            await renderer.DisposeRendererAsync();
+        }
+    }
+
+    [Fact]
+    public async Task An_old_account_memory_list_is_discarded_even_without_an_authentication_notification()
+    {
+        var authentication = new SkillCanonicalTagPanelTests.TagAuthenticationState();
+        var firstAccount = authentication.Account;
+        var pending = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requestStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transport = new MemoryTransport(path =>
+        {
+            if (path == "/api/memories/projects") return Task.FromResult(Json(Array.Empty<ProjectSuggestionResult>()));
+            path.Should().Be("/api/memories");
+            requestStarted.TrySetResult();
+            return pending.Task;
+        });
+        using var http = CreateClient(transport);
+        using var services = CreateServices(http, authentication, "/memories");
+        var renderer = new WorkItemEditorTestRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        try
+        {
+            var mounting = renderer.MountAsync<Memories>(ParameterView.Empty);
+            await requestStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            authentication.ChangeAccount(notify: false);
+            pending.SetResult(Json(new PagedResult<MemoryListItemResult>(
+                [new(MemoryId, Project, "old-key", MemoryScope.Project, MemoryType.Summary, "old account row", "old summary",
+                    "fixture", "", [], 1, 1, 1, MemoryStatus.Active, DateTimeOffset.UtcNow)], 1, 25, 1)));
+            await mounting.WaitAsync(TimeSpan.FromSeconds(5));
+
+            renderer.Elements().Should().NotContain(element => element.Text.Contains("old account row", StringComparison.Ordinal));
+            transport.Requests.Should().HaveCount(2).And.OnlyContain(request => request.User == firstAccount.UserId.ToString("D"));
+        }
+        finally
+        {
+            await renderer.DisposeRendererAsync();
+        }
     }
 
     private static ParameterView LinkParameters(Guid id)

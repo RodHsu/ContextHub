@@ -1,16 +1,18 @@
 @page "/Error"
+@layout LoginLayout
+@attribute [ExcludeFromInteractiveRouting]
 @using System.Diagnostics
 
 <PageTitle>@($"ContextHub | {PageHeading}")</PageTitle>
 
 <PageViewport Title="@PageHeading"
               Language="@DashboardLanguage.Current"
-              Subtitle="@T("這個請求未能完成，請重新整理或檢查 mcp-server / Docker stack 狀態。", "Refresh the page or check service status.")"
+              Subtitle="@T("這個請求未能完成。您可以回到工作區，或稍後再試。", "The request could not be completed. Return to your workspace or try again later.")"
               BodyClass="page-viewport-body page-grid-body boundary-page-body">
     <ChildContent>
         <section class="panel boundary-panel">
             <div class="panel-title">@T("錯誤診斷", "Diagnostics")</div>
-            <div class="empty-inline">@T("若問題持續發生，請保留 Request ID 並檢查服務狀態。", "Keep the request ID if the problem persists.")</div>
+            <div class="empty-inline">@T("若問題持續發生，請記下請求識別碼。", "Keep the request ID if the problem persists.")</div>
 
             @if (ShowRequestId)
             {
@@ -18,8 +20,22 @@
             }
 
             <div class="settings-button-row">
-                <a class="primary-button" href="/">@T("回到總覽", "Back to overview")</a>
-                <a class="ghost-button" href="/monitoring">@T("查看狀態監控", "Open monitoring")</a>
+                <AuthorizeView>
+                    <Authorized Context="auth">
+                        @if (DashboardRouteAuthorization.IsAdmin(auth.User))
+                        {
+                            <a class="primary-button" href="/">@T("回到總覽", "Back to overview")</a>
+                            <a class="ghost-button" href="/monitoring">@T("查看狀態監控", "Open monitoring")</a>
+                        }
+                        else
+                        {
+                            <a class="primary-button" href="/memories">@T("前往記憶資料", "Open memories")</a>
+                        }
+                    </Authorized>
+                    <NotAuthorized>
+                        <a class="primary-button" href="/login">@T("前往登入", "Go to sign in")</a>
+                    </NotAuthorized>
+                </AuthorizeView>
             </div>
         </section>
     </ChildContent>

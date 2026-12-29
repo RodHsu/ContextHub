@@ -32,8 +32,8 @@ public sealed partial class DashboardBrowserUiTests
         await LoginAndOpenAsync(page, "/logs?uiProfile=dense");
 
         await page.GetByLabel("關鍵字", new() { Exact = true }).FillAsync("cross-service incident review");
-        await page.GetByLabel("追蹤 Id (Trace Id)", new() { Exact = true }).FillAsync("synthetic-trace-long-identifier");
-        await page.GetByLabel("請求 Id (Request Id)", new() { Exact = true }).FillAsync("synthetic-request-long-identifier");
+        await page.GetByLabel("追蹤 ID", new() { Exact = true }).FillAsync("synthetic-trace-long-identifier");
+        await page.GetByLabel("請求 ID", new() { Exact = true }).FillAsync("synthetic-request-long-identifier");
         await page.GetByLabel("開始時間", new() { Exact = true }).FillAsync("2026-12-01T08:00");
         await page.GetByLabel("結束時間", new() { Exact = true }).FillAsync("2026-12-09T18:00");
         var level = page.Locator(".logs-filter-grid details").Nth(1);
@@ -54,7 +54,7 @@ public sealed partial class DashboardBrowserUiTests
         var page = await context.NewPageAsync();
         await LoginAndOpenAsync(page, "/performance?performanceFailureFixture=true");
 
-        var query = page.GetByLabel("查詢文字 (Query)", new() { Exact = true });
+        var query = page.GetByLabel("查詢文字", new() { Exact = true });
         const string value = "Synthetic benchmark with populated input";
         await query.FillAsync(value);
         var measure = page.GetByRole(AriaRole.Button, new() { Name = "開始量測", Exact = true });
@@ -64,7 +64,7 @@ public sealed partial class DashboardBrowserUiTests
         await Expect(measure).ToBeEnabledAsync();
 
         await measure.ClickAsync();
-        await Expect(page.GetByRole(AriaRole.Region, new() { Name = "效能指標 (Performance Metrics)", Exact = true })
+        await Expect(page.GetByRole(AriaRole.Region, new() { Name = "效能指標", Exact = true })
             .GetByRole(AriaRole.Row)).ToHaveCountAsync(7);
         await Expect(page.GetByRole(AriaRole.Alert)).ToHaveCountAsync(0);
     }
@@ -84,7 +84,7 @@ public sealed partial class DashboardBrowserUiTests
         await LoginAndOpenAsync(page, BuildRouteUrl(path, DashboardUiProfile.Dense));
         if (path.StartsWith("/agent-executions", StringComparison.Ordinal))
         {
-            await page.GetByRole(AriaRole.Button, new() { Name = "檢視", Exact = true }).First.ClickAsync();
+            await page.GetByRole(AriaRole.Button, new() { NameRegex = new("^檢視執行稽核 ") }).First.ClickAsync();
         }
 
         var value = page.Locator(valueSelector).Last;

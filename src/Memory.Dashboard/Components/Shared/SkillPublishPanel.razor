@@ -30,7 +30,7 @@
                         <textarea id="skill-publish-reason" name="approvalReason" required maxlength="500" rows="2"
                                   @bind="_reason" @bind:event="oninput" @bind:after="EvidenceChanged"></textarea>
                     </label>
-                    <label for="skill-publish-canary">@T("Canary 參照（選填）", "Canary reference (optional)")
+                    <label for="skill-publish-canary">@T("試行發布參照（選填）", "Canary reference (optional)")
                         <input id="skill-publish-canary" name="canaryReference" maxlength="300" autocomplete="off"
                                spellcheck="false" @bind="_canary" @bind:event="oninput" @bind:after="EvidenceChanged" />
                     </label>

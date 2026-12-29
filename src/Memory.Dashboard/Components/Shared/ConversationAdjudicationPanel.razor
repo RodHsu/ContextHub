@@ -51,7 +51,7 @@
                                 <li>
                                     <button type="button" class="ghost-button" @onclick="() => Select(item)"
                                             disabled="@(_busy || ActionsFor(item).Count == 0)">@item.Title</button>
-                                    <span>@item.Classification</span>
+                                    <span>@ClassificationLabel(item.Classification)</span>
                                 </li>
                             }
                         </ul>
@@ -91,10 +91,12 @@
                     </form>
                 }
             }
-            @if (_receipt is { } receipt)
-            {
-                <p role="status">@T("裁決已確認。結果", "Decision confirmed. Result") @receipt.Outcome · @T("操作 ID", "Operation ID") <code>@receipt.OperationId</code></p>
-            }
+            <div class="adjudication-receipt" role="status" aria-atomic="true">
+                @if (_receipt is { } receipt)
+                {
+                    <p>@T("裁決已確認。結果：", "Decision confirmed. Result:") @OutcomeLabel(receipt.Outcome) · @T("操作 ID", "Operation ID") <code>@receipt.OperationId</code></p>
+                }
+            </div>
         }
         @if (_message is { } message)
         {
@@ -347,6 +349,32 @@
         _reason = string.Empty;
         _runId = string.Empty;
     }
+
+    private static string ClassificationLabel(string code) => code switch
+    {
+        "RequiresManualDecision" => T("待人工決定", "Needs a manual decision"),
+        "HostBlocked" => T("受主機限制", "Blocked by host"),
+        "ProtectedHold" => T("保留保護中", "Protected hold"),
+        "AlreadyTerminal" => T("已處理完畢", "Already completed"),
+        "ResolvedHumanDecision" => T("已有人工裁決", "Manual decision recorded"),
+        "ProposalApplyFailed" => T("套用提案失敗", "Proposal application failed"),
+        "ResolvedWithoutDelete" => T("已有未刪除的處置證據", "Evidence of resolution without deletion"),
+        "ResolvedAlreadyArchived" => T("已有歸檔證據", "Evidence of prior archival"),
+        "ResolvedRejectedProposal" => T("已有提案駁回證據", "Evidence of proposal rejection"),
+        "ResolvedAppliedProposal" => T("已有提案套用證據", "Evidence of proposal application"),
+        _ => T("分類未識別", "Unrecognized classification")
+    };
+
+    private static string OutcomeLabel(string code) => code switch
+    {
+        "Reopened" => T("已重新開啟待決", "Reopened for a decision"),
+        "ResolvedSkipped" => T("已略過並結案", "Skipped and resolved"),
+        "ResolvedRejected" or "ResolvedRejectedProposal" => T("提案已駁回並結案", "Proposal rejected and resolved"),
+        "ResolvedWithoutDelete" => T("已結案，未刪除資料", "Resolved without deleting data"),
+        "ResolvedAlreadyArchived" => T("確認已歸檔並結案", "Resolved based on prior archival"),
+        "ResolvedAppliedProposal" => T("確認提案已套用並結案", "Resolved based on the applied proposal"),
+        _ => T("結果未識別", "Unrecognized result")
+    };
 
     private static string ActionLabel(ConversationAdjudicationAction action) => action switch
     {

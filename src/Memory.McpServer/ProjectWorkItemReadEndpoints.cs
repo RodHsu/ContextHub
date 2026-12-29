@@ -7,12 +7,17 @@ public static class ProjectWorkItemReadEndpoints
 {
     public static RouteGroupBuilder MapWorkItemReadEndpoints(this RouteGroupBuilder workItems, bool requireAuthentication)
     {
-        workItems.MapGet(string.Empty, async (string projectId, string? status, string? definitionState, int? limit, int? offset,
+        workItems.MapGet(string.Empty, async (string projectId, string? status, string? excludeStatus, string? definitionState, int? limit, int? offset,
             bool? includeArchived, string? query, IProjectWorkItemService service, CancellationToken cancellationToken) =>
         {
             if (!EnumParser.TryParse(status, out ProjectWorkItemStatus? parsedStatus, out var error))
             {
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["status"] = [error ?? "Unsupported ProjectWorkItemStatus value."] });
+            }
+            if (!EnumParser.TryParse(excludeStatus, out ProjectWorkItemStatus? parsedExcludedStatus, out var excludeError) ||
+                parsedExcludedStatus is { } excluded && !Enum.IsDefined(excluded))
+            {
+                return Results.ValidationProblem(new Dictionary<string, string[]> { ["excludeStatus"] = [excludeError ?? "Unsupported ProjectWorkItemStatus value."] });
             }
             if (!EnumParser.TryParse(definitionState, out ProjectWorkItemDefinitionState? parsedDefinitionState, out var definitionError))
             {
@@ -28,7 +33,7 @@ public static class ProjectWorkItemReadEndpoints
             }
             return Results.Ok(await service.ListAsync(new ProjectWorkItemListRequest(ProjectContext.Normalize(projectId), parsedStatus,
                 limit ?? 100, includeArchived ?? false, Offset: offset ?? 0, DefinitionState: parsedDefinitionState)
-            { Query = string.IsNullOrEmpty(term) ? null : term }, cancellationToken));
+            { Query = string.IsNullOrEmpty(term) ? null : term, ExcludeStatus = parsedExcludedStatus }, cancellationToken));
         }).RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryRead);
         workItems.MapGet("/{id:guid}", async (Guid id, bool? includeArchived, string? projectId, IProjectWorkItemService service,
             HttpResponse response, CancellationToken cancellationToken) =>

@@ -23,6 +23,36 @@ public sealed class WorkItemProposalEndpointTests
     private static readonly Guid Id = Guid.Parse("a39ed00b-4b8b-4c0e-9605-a3af3b8c71a2");
 
     [Theory]
+    [InlineData(false, HttpStatusCode.OK)]
+    [InlineData(true, HttpStatusCode.NotFound)]
+    public async Task Exact_read_uses_the_scoped_list_without_a_write(bool missing, HttpStatusCode expected)
+    {
+        var service = new Proposals { Missing = missing };
+        await using var app = await Host(service, write: false);
+        using var client = app.GetTestClient();
+        using var response = await client.GetAsync($"/api/chatgpt/proposals/{Id:D}");
+
+        response.StatusCode.Should().Be(expected);
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
+        service.ReadRequest.Should().Be(new ChatGptProposalListRequest(Limit: 1) { ProposalId = Id });
+        service.Calls.Should().BeEmpty();
+        if (!missing)
+            (await response.Content.ReadFromJsonAsync<ChatGptProposalResult>())!.Id.Should().Be(Id);
+    }
+
+    [Fact]
+    public async Task Exact_read_requires_memory_read_scope()
+    {
+        var service = new Proposals();
+        await using var app = await Host(service);
+        using var client = app.GetTestClient();
+        using var response = await client.GetAsync($"/api/chatgpt/proposals/{Id:D}");
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        service.ReadRequest.Should().BeNull();
+    }
+
+    [Theory]
     [InlineData("approve")]
     [InlineData("reject")]
     public async Task Decision_routes_forward_the_route_identity_and_note_without_rebuilding_the_proposal(string operation)
@@ -131,6 +161,8 @@ public sealed class WorkItemProposalEndpointTests
     private sealed class Proposals : IChatGptProposalService
     {
         public Exception? Failure { get; init; }
+        public bool Missing { get; init; }
+        public ChatGptProposalListRequest? ReadRequest { get; private set; }
         public List<(string Operation, ChatGptProposalDecisionRequest Request)> Calls { get; } = [];
         public Task<ChatGptProposalResult> ApproveAsync(ChatGptProposalDecisionRequest request, CancellationToken ct) => Decide("approve", request);
         public Task<ChatGptProposalResult> RejectAsync(ChatGptProposalDecisionRequest request, CancellationToken ct) => Decide("reject", request);
@@ -142,6 +174,12 @@ public sealed class WorkItemProposalEndpointTests
                 "{\"expectedRevision\":7,\"requestId\":\"original-key\"}", "", "", "", null, "", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch));
         }
         public Task<ChatGptProposalResult> CreateAsync(ChatGptProposalCreateRequest request, CancellationToken ct) => throw new NotSupportedException();
-        public Task<IReadOnlyList<ChatGptProposalResult>> ListAsync(ChatGptProposalListRequest request, CancellationToken ct) => throw new NotSupportedException();
+        public Task<IReadOnlyList<ChatGptProposalResult>> ListAsync(ChatGptProposalListRequest request, CancellationToken ct)
+        {
+            ReadRequest = request;
+            return Task.FromResult<IReadOnlyList<ChatGptProposalResult>>(Missing ? [] : [new ChatGptProposalResult(Id,
+                "project_work_item_archive", ChatGptProposalStatus.Rejected, "ContextHub", "ContextHub", "Synthetic", "Synthetic",
+                "{}", "", "", "", null, "", DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch)]);
+        }
     }
 }

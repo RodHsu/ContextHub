@@ -72,6 +72,8 @@ public sealed partial class DashboardBrowserUiTests
             await file.SetInputFilesAsync(new FilePayload { Name = fileName, MimeType = "application/octet-stream", Buffer = [0x00, 0x0a, 0x80, 0xff] });
             await page.GetByRole(AriaRole.Button, new() { Name = "確認匯入資料", Exact = true }).ClickAsync();
             await Expect(password).ToHaveAttributeAsync("type", "password");
+            await Expect(page.Locator("#secret-initial-version-heading ~ form dt").Filter(new() { HasText = "密鑰" })).ToBeVisibleAsync();
+            await Expect(page.Locator("#secret-initial-version-heading ~ form dd").GetByText(secretName, new() { Exact = true })).ToBeVisibleAsync();
         }
     }
 }

@@ -19,6 +19,10 @@
                            WarningText="@(_confirmingAccount ? null : _operations?.SnapshotStatus?.Warning)" />
         </div>
         <div class="page-actions-primary">
+            @if (_account is not null && !_confirmingAccount)
+            {
+                <a class="ghost-button button-link" href="/sources">@T("管理資料來源", "Manage data sources")</a>
+            }
             <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("刷新", "Refresh")</button>
         </div>
     </Actions>
@@ -28,7 +32,7 @@
                            ProjectIds="@(_confirmingAccount ? Array.Empty<string>() : _knownProjectIds)"
                            SearchText="@(_confirmingAccount ? string.Empty : _searchText)"
                            SearchTextChanged="ChangeSearch"
-                           Disabled="@_loading" />
+                           Disabled="@(_loading || _account is null)" />
 
         @if ((_operations is null || _confirmingAccount) && _loading)
         {
@@ -58,7 +62,7 @@
                         <div><dt>@T("安全相關事件", "Security-related events")</dt><dd>@DashboardFormatting.Integer(_operations.Authority.SecurityCriticalEventCount)</dd></div>
                         <div><dt>@T("最後提交", "Last commit")</dt><dd>@if (_operations.Authority.LastCommittedAtUtc.HasValue) { <ClientLocalTime Value="_operations.Authority.LastCommittedAtUtc.Value" /> } else { <span>-</span> }</dd></div>
                     </dl>
-                    <div class="authority-callout authority-callout-primary">@T("這是正式資料的提交紀錄（authority）；監控資料不會覆寫此狀態。", "This commit record is the source of truth for monitoring.")</div>
+                    <div class="authority-callout authority-callout-primary">@T("正式資料以此提交紀錄為準；監控資料不會覆寫此狀態。", "This commit record is the source of truth for monitoring.")</div>
                 </article>
 
                 <article class="panel operations-authority-card operations-projection-card">
@@ -75,7 +79,7 @@
                     {
                         <p>@ProjectionCoverageMessage</p>
                     }
-                    <div class="authority-callout">@T("監控投影（projection）可重建；資料落後或過期，不代表正式資料失效。", "Monitoring projections can be rebuilt from committed data.")</div>
+                    <div class="authority-callout">@T("監控投影可從已提交的資料重建；同步落後或過期，不代表正式資料失效。", "Monitoring projections can be rebuilt from committed data; lag or staleness does not invalidate the authoritative data.")</div>
                 </article>
             </section>
 
@@ -83,7 +87,7 @@
                 <article class="panel operations-path-card">
                     @{
                         var incrementalRuns = FilteredRuns(_operations.IncrementalRuns);
-                        var incrementalHealth = RunHealth(incrementalRuns);
+                        var incrementalHealth = RunHealth(_operations.IncrementalRuns.Take(RunSummaryLimit).ToArray());
                     }
                     <div class="panel-heading-row">
                         <div>
@@ -98,7 +102,7 @@
                 <article class="panel operations-path-card">
                     @{
                         var reconciliationRuns = FilteredRuns(_operations.FullReconciliationRuns);
-                        var reconciliationHealth = RunHealth(reconciliationRuns);
+                        var reconciliationHealth = RunHealth(_operations.FullReconciliationRuns.Take(RunSummaryLimit).ToArray());
                     }
                     <div class="panel-heading-row">
                         <div>
@@ -112,33 +116,56 @@
             </section>
 
             <section class="panel operations-projection-table">
+                @{ var projectionRows = FilteredProjections(); }
                 <div class="panel-heading-row">
                     <div>
                         <div class="panel-title" id="operations-projection-title">@T("正式資料與監控同步進度", "Data and monitoring synchronization")</div>
                         <div class="panel-heading-meta">@T("依專案比較正式事件與監控處理進度，追查落後或過期的範圍。", "Compare committed events with monitoring progress by project to identify lagging or stale scopes.")</div>
+                        <div role="status" class="@(projectionRows.Count == 0 ? "empty-inline" : null)">
+                            @if (projectionRows.Count == 0)
+                            {
+                                @(HasSearch ? T("已載入的投影中沒有符合搜尋條件的項目。", "No loaded projections match this search.")
+                                    : T("目前已讀取的範圍沒有投影。", "There are no projections in the loaded scope."))
+                            }
+                        </div>
                     </div>
                 </div>
-                <div class="table-scroll-shell" role="region" aria-labelledby="operations-projection-title" tabindex="0">
-                    <table class="data-table">
-                        <thead><tr><th>@T("專案", "Project")</th><th>@T("正式事件序號", "Committed event sequence")</th><th>@T("監控游標", "Monitoring cursor")</th><th>@T("落後事件", "Pending events")</th><th>@T("重建版本", "Rebuild generation")</th><th>@T("狀態", "Status")</th><th>@T("最後成功", "Last success")</th><th>@T("下次執行", "Next run")</th><th>@T("詳細資訊", "Details")</th></tr></thead>
-                        <tbody>
-                            @foreach (var state in FilteredProjections())
-                            {
+                @if (projectionRows.Count > 0)
+                {
+                    <div class="table-scroll-shell" role="region" aria-labelledby="operations-projection-title" tabindex="0">
+                        <table class="data-table">
+                            <thead>
                                 <tr>
-                                    <td>@state.ProjectId</td>
-                                    <td>@DashboardFormatting.Integer(state.ObservedAuthoritySequence ?? state.AuthoritySequence)</td>
-                                    <td>@DashboardFormatting.Integer(state.Cursor)</td>
-                                    <td>@DashboardFormatting.Integer(state.Lag)</td>
-                                    <td>@DashboardFormatting.Integer(state.Generation)</td>
-                                    <td><span class="status-badge @(state.IsStale ? "warn" : "ok")">@(state.IsStale ? T("過期／降級", "Stale / degraded") : T("最新", "Current"))</span></td>
-                                    <td>@if (state.LastSuccessAtUtc.HasValue) { <ClientLocalTime Value="state.LastSuccessAtUtc.Value" /> } else { <span>-</span> }</td>
-                                    <td>@if (state.NextRunAtUtc.HasValue) { <ClientLocalTime Value="state.NextRunAtUtc.Value" /> } else { <span>-</span> }</td>
-                                    <td><a class="table-link" href="@ProjectAuthorityHref(state.ProjectId)">@T("專案、權限與工作", "Project, permissions, and work")</a></td>
+                                    <th scope="col">@T("專案", "Project")</th>
+                                    <th scope="col">@T("正式事件序號", "Committed event sequence")</th>
+                                    <th scope="col">@T("監控游標", "Monitoring cursor")</th>
+                                    <th scope="col">@T("落後事件", "Pending events")</th>
+                                    <th scope="col">@T("重建版本", "Rebuild generation")</th>
+                                    <th scope="col">@T("狀態", "Status")</th>
+                                    <th scope="col">@T("最後成功", "Last success")</th>
+                                    <th scope="col">@T("下次執行", "Next run")</th>
+                                    <th scope="col">@T("詳細資訊", "Details")</th>
                                 </tr>
-                            }
-                        </tbody>
-                    </table>
-                </div>
+                            </thead>
+                            <tbody>
+                                @foreach (var state in projectionRows)
+                                {
+                                    <tr>
+                                        <td>@state.ProjectId</td>
+                                        <td>@DashboardFormatting.Integer(state.ObservedAuthoritySequence ?? state.AuthoritySequence)</td>
+                                        <td>@DashboardFormatting.Integer(state.Cursor)</td>
+                                        <td>@DashboardFormatting.Integer(state.Lag)</td>
+                                        <td>@DashboardFormatting.Integer(state.Generation)</td>
+                                        <td><span class="status-badge @(state.IsStale ? "warn" : "ok")">@ProjectionStatusText(state.IsStale)</span></td>
+                                        <td>@if (state.LastSuccessAtUtc.HasValue) { <ClientLocalTime Value="state.LastSuccessAtUtc.Value" /> } else { <span>-</span> }</td>
+                                        <td>@if (state.NextRunAtUtc.HasValue) { <ClientLocalTime Value="state.NextRunAtUtc.Value" /> } else { <span>-</span> }</td>
+                                        <td><a class="table-link" href="@ProjectAuthorityHref(state.ProjectId)">@T("專案、權限與工作", "Project, permissions, and work")</a></td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
             </section>
 
             <section class="operations-summary-grid">
@@ -174,23 +201,32 @@
                     <div class="authority-callout">@T("顯示 ContextHub 管理的檔案與傳輸狀態；個別資源的權限與安全資訊請開啟詳情。", "Review ContextHub file and transfer status. Open an individual resource for permissions and security details.")</div>
                     <div class="detail-actions">
                         <a class="ghost-button button-link" href="/files">@T("受管檔案與 DLP", "Managed files and DLP")</a>
-                        <a class="ghost-button button-link" href="/secrets">@T("Secrets、leases 與 MFA", "Secrets, leases, and MFA")</a>
+                        <a class="ghost-button button-link" href="/secrets">@T("密鑰、租約與 MFA", "Secrets, leases, and MFA")</a>
                     </div>
                 </article>
             </section>
 
         }
 
-        <ManagedFileUsagePanel ProjectId="@DisplayedProjectId" RefreshVersion="_refreshVersion" />
+        @if (_account is not null && !_confirmingAccount)
+        {
+            <ManagedFileUsagePanel @key="(_account, nameof(ManagedFileUsagePanel))" ProjectId="@DisplayedProjectId" RefreshVersion="_refreshVersion" />
+        }
 
         @if (_operations is not null && !_confirmingAccount)
         {
-            <ManagedFileAssessmentPanel ProjectId="@DisplayedProjectId" RefreshVersion="_refreshVersion" />
+            <ManagedFileAssessmentPanel @key="(_account, nameof(ManagedFileAssessmentPanel))" ProjectId="@DisplayedProjectId" RefreshVersion="_refreshVersion" />
 
             <section class="panel operations-services-panel">
                 <div class="panel-title">@T("服務與執行環境", "Services and runtime")</div>
                 <div class="operations-service-list">
-                    @foreach (var service in FilteredServices())
+                    @{ var services = FilteredServices(); }
+                    @if (services.Count == 0)
+                    {
+                        <div class="empty-inline">@(HasSearch ? T("已載入的服務中沒有符合搜尋條件的項目。", "No loaded services match this search.")
+                            : T("目前沒有服務狀態資料。", "No service status data is available."))</div>
+                    }
+                    @foreach (var service in services)
                     {
                         <article>
                             <span class="status-badge @StatusClass(service.Status)">@DashboardText.Status(service.Status)</span>
@@ -222,6 +258,7 @@
 
 @code {
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+    private const int RunSummaryLimit = 3;
 
     private static string PageHeading => T("營運中心", "Operations center");
     private static string AccountUnavailable => T("沒有檢視營運資料的權限。", "You do not have permission to view operations data.");
@@ -323,7 +360,7 @@
 
             if (failure is not null)
             {
-                _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, failure, _operations is not null);
+                _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, failure, _operations is not null, includeExceptionMessage: false);
                 return;
             }
 
@@ -367,7 +404,7 @@
         try
         {
             var authentication = await Authentication.GetAuthenticationStateAsync().WaitAsync(cancellationToken);
-            return DashboardProjectAccount.Read(authentication.User);
+            return DashboardRouteAuthorization.IsAdmin(authentication.User) ? DashboardProjectAccount.Read(authentication.User) : null;
         }
         catch (Exception)
         {
@@ -408,16 +445,24 @@
     }
 
     private IReadOnlyList<DashboardProjectionStateResult> FilteredProjections()
-        => _operations?.Projections.Where(item => Matches(item.ProjectId) || Matches(item.IsStale ? "stale degraded" : "current")).ToArray() ?? [];
+        => _operations?.Projections.Where(item => Matches(item.ProjectId) || Matches(item.IsStale ? "stale degraded" : "current") ||
+            Matches(ProjectionStatusText(item.IsStale))).ToArray() ?? [];
+
+    private static string ProjectionStatusText(bool stale)
+        => stale ? T("過期／降級", "Stale / degraded") : T("最新", "Current");
 
     private IReadOnlyList<DashboardBackgroundRunResult> FilteredRuns(IReadOnlyList<DashboardBackgroundRunResult> runs)
-        => runs.Where(item => Matches(item.ProjectId) || Matches(item.JobType) || Matches(item.Status.ToString())).Take(3).ToArray();
+        => runs.Where(item => Matches(item.ProjectId) || Matches(item.JobType) || Matches(item.Status.ToString()) || Matches(RunStatusText(item.Status)))
+            .Take(RunSummaryLimit).ToArray();
 
     private IReadOnlyList<DashboardServiceHealthResult> FilteredServices()
-        => _operations?.Services.Where(item => Matches(item.Name) || Matches(item.Status) || Matches(item.Description)).ToArray() ?? [];
+        => _operations?.Services.Where(item => Matches(item.Name) || Matches(item.Status) || Matches(item.Description) ||
+            Matches(DashboardText.Service(item.Name)) || Matches(DashboardText.Status(item.Status))).ToArray() ?? [];
+
+    private bool HasSearch => !string.IsNullOrWhiteSpace(_searchText);
 
     private bool Matches(string value)
-        => string.IsNullOrWhiteSpace(_searchText) || value.Contains(_searchText.Trim(), StringComparison.OrdinalIgnoreCase);
+        => !HasSearch || value.Contains(_searchText.Trim(), StringComparison.OrdinalIgnoreCase);
 
     private bool HasCompleteProjectionCoverage => _operations?.ProjectionCoverage?.IsComplete == true;
 
@@ -439,7 +484,8 @@
         {
             builder.OpenElement(0, "div");
             builder.AddAttribute(1, "class", "empty-inline");
-            builder.AddContent(2, T("目前範圍沒有 run evidence。", "No recorded runs in the current scope."));
+            builder.AddContent(2, HasSearch ? T("已載入的執行紀錄中沒有符合搜尋條件的項目。", "No loaded runs match this search.")
+                : T("目前範圍沒有執行紀錄。", "No recorded runs in the current scope."));
             builder.CloseElement();
             return;
         }

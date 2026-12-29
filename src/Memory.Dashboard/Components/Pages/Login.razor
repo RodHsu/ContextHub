@@ -20,40 +20,37 @@
         </div>
 
         <div class="login-chip-row" aria-hidden="true">
-            <span class="login-chip">Memory</span>
-            <span class="login-chip">Logs</span>
-            <span class="login-chip">Jobs</span>
-            <span class="login-chip">Runtime</span>
+            <span class="login-chip">@T("記憶資料", "Memory")</span>
+            <span class="login-chip">@T("日誌", "Logs")</span>
+            <span class="login-chip">@T("背景工作", "Jobs")</span>
+            <span class="login-chip">@T("執行狀態", "Runtime")</span>
         </div>
 
         <div class="login-highlight-grid">
             <article class="login-highlight">
                 <div class="login-highlight-label">@T("工作流", "Workflow")</div>
-                <div class="login-highlight-value">@T("單一 Dashboard", "Integrated dashboard")</div>
-                <div class="login-highlight-copy">@T("用同一個入口檢視 runtime 狀態、資料探索與背景工作。", "Review runtime status, explore data, and manage background jobs in one place.")</div>
+                <div class="login-highlight-value">@T("整合式主控台", "Integrated dashboard")</div>
+                <div class="login-highlight-copy">@T("在同一個入口查看執行狀態、探索資料與管理背景工作。", "Review runtime status, explore data, and manage background jobs in one place.")</div>
             </article>
 
             <article class="login-highlight">
                 <div class="login-highlight-label">@T("使用場景", "Access")</div>
                 <div class="login-highlight-value">@T("本機 / 可信內網", "Local or trusted network")</div>
-                <div class="login-highlight-copy">@T("定位為管理介面，不是對外公開的多租戶 portal。", "The management console is for local or trusted networks.")</div>
+                <div class="login-highlight-copy">@T("這個管理介面供本機或可信網路使用。", "The management console is for local or trusted networks.")</div>
             </article>
         </div>
     </section>
 
     <section class="login-card" aria-label="@T("登入表單", "Sign-in form")">
         <div class="login-card-header">
-            <div class="login-card-eyebrow">Secure Console</div>
+            <div class="login-card-eyebrow">@T("安全登入", "Secure console")</div>
             <h1 class="login-card-title">@T("登入 ContextHub", "Sign in to ContextHub")</h1>
             <p class="login-card-copy">@T("輸入管理帳號後進入系統總覽、資料探索與維運頁面。", "Sign in to access your workspace.")</p>
         </div>
 
-        @if (string.Equals(Error, "invalid", StringComparison.OrdinalIgnoreCase))
+        @if (HasInvalidCredentials)
         {
-            <DashboardToast Message="@T("帳號或密碼不正確。", "The username or password is incorrect.")"
-                            IsError="true"
-                            Sequence="1"
-                            DurationMilliseconds="5000" />
+            <div id="login-error" class="inline-error" role="alert">@T("帳號或密碼不正確。", "The username or password is incorrect.")</div>
         }
 
         <form method="post" action="/account/login" class="login-form">
@@ -65,14 +62,14 @@
                 <input id="login-tenant-slug" name="TenantSlug" type="text" autocapitalize="none" spellcheck="false" />
             </label>
 
-            <label class="login-field">
+            <label for="login-username" class="login-field">
                 <span>@T("帳號", "Username")</span>
-                <input name="Username" autocomplete="username" placeholder="admin" autofocus />
+                <input id="login-username" name="Username" autocomplete="username" placeholder="admin" autofocus aria-describedby="@ErrorDescriptionId" />
             </label>
 
-            <label class="login-field">
+            <label for="login-password" class="login-field">
                 <span>@T("密碼", "Password")</span>
-                <input name="Password" type="password" autocomplete="current-password" placeholder="@T("輸入管理密碼", "Enter your password")" />
+                <input id="login-password" name="Password" type="password" autocomplete="current-password" placeholder="@T("輸入管理密碼", "Enter your password")" aria-describedby="@ErrorDescriptionId" />
             </label>
 
             <button class="primary-button login-button" type="submit">@T("登入", "Sign in")</button>
@@ -95,8 +92,10 @@
             <a href="@DashboardTenantInvitationRoutes.Redeem">@T("領取成員邀請", "Redeem a member invitation")</a>
         }
 
+        <DashboardLanguageSwitcher />
+
         <div class="login-footer">
-            <div>Context Hub Dashboard</div>
+            <div>@T("ContextHub 管理主控台", "ContextHub Dashboard")</div>
             <div class="login-footer-muted">@T("本機 / 內網管理介面", "Local or internal management console")</div>
             <div class="login-footer-version">@($"UI {BuildMetadata.Current.Version}")</div>
         </div>
@@ -105,6 +104,8 @@
 
 @code {
     private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+    private bool HasInvalidCredentials => string.Equals(Error, "invalid", StringComparison.OrdinalIgnoreCase);
+    private string? ErrorDescriptionId => HasInvalidCredentials ? "login-error" : null;
 
     [CascadingParameter]
     private HttpContext? HttpContext { get; set; }

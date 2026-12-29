@@ -1,0 +1,10 @@
+.governance-analysis-status,
+.governance-analysis-error,
+.governance-decision-error,
+.governance-finding-receipt {
+    overflow-wrap: anywhere;
+}
+
+.governance-finding-receipt {
+    margin: 0;
+}

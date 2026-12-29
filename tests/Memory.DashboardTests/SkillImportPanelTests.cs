@@ -91,13 +91,13 @@ public sealed class SkillImportPanelTests
 
         if (replacePreview)
         {
-            var replaced = Button("建立 Draft");
+            var replaced = Button("建立草稿");
             await ChangeAsync(renderer, "Version", "2.0.0");
             await PreviewAsync(renderer);
             await AssertInertAsync(replaced);
         }
 
-        var initial = Button("建立 Draft");
+        var initial = Button("建立草稿");
         await renderer.DispatchAsync(initial, "onclick", new MouseEventArgs());
         Assert.Single(writes);
         await AssertInertAsync(initial);
@@ -106,7 +106,7 @@ public sealed class SkillImportPanelTests
         Assert.Equal(2, writes.Count);
         Assert.Equal(writes[0], writes[1]);
         var expectedVersion = replacePreview ? "2.0.0" : "1.0.0";
-        Assert.Contains(renderer.Elements(), element => element.Text.Contains($"相同內容已存在於版本 {expectedVersion}（Draft）", StringComparison.Ordinal));
+        Assert.Contains(renderer.Elements(), element => element.Text.Contains($"相同內容已存在於版本 {expectedVersion}（草稿）", StringComparison.Ordinal));
 
         WorkItemEditorElement Button(string text)
             => renderer.Elements().Single(element => element.Tag == "button" && element.Text.Trim() == text);
