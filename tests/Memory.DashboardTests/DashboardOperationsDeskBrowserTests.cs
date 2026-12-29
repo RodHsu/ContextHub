@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using FluentAssertions;
 using Microsoft.Playwright;
 
@@ -94,9 +95,15 @@ public sealed partial class DashboardBrowserUiTests
             await link.ScrollIntoViewIfNeededAsync();
             await link.FocusAsync();
             (await link.EvaluateAsync<bool>("element => element === document.activeElement")).Should().BeTrue(destination);
-            await page.Keyboard.PressAsync("Enter");
-            await page.WaitForURLAsync(url => new Uri(url).AbsolutePath == destination);
-            await LoginAndOpenAsync(page, "/?uiProfile=dense");
+            await link.PressAsync("Enter");
+            var target = new Uri(_fixture.BaseUri, destination);
+            await Assertions.Expect(page).ToHaveURLAsync(new Regex($"^{Regex.Escape(target.AbsoluteUri)}(?:[?#]|$)"));
+            var heading = page.Locator("main h1");
+            await Assertions.Expect(heading).ToBeVisibleAsync();
+            await Assertions.Expect(heading).Not.ToHaveTextAsync("工作總覽");
+            await page.GotoAsync(new Uri(_fixture.BaseUri, "/?uiProfile=dense").ToString());
+            await Assertions.Expect(page.Locator(".dashboard-shell[data-dashboard-interactive='true']"))
+                .ToBeVisibleAsync(new() { Timeout = 20_000 });
         }
     }
 

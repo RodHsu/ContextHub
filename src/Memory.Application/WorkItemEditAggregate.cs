@@ -143,7 +143,8 @@ public static class WorkItemEditAggregate
         {
             ProjectWorkItemDefinitionState.Discussing => requested is ProjectWorkItemDefinitionState.Draft or ProjectWorkItemDefinitionState.ReadyForDevelopment or ProjectWorkItemDefinitionState.Superseded,
             ProjectWorkItemDefinitionState.Draft => requested is ProjectWorkItemDefinitionState.Discussing or ProjectWorkItemDefinitionState.ReadyForDevelopment or ProjectWorkItemDefinitionState.Superseded,
-            ProjectWorkItemDefinitionState.ReadyForDevelopment => requested is ProjectWorkItemDefinitionState.Draft or ProjectWorkItemDefinitionState.Frozen or ProjectWorkItemDefinitionState.Superseded,
+            ProjectWorkItemDefinitionState.ReadyForDevelopment => requested is ProjectWorkItemDefinitionState.Draft or ProjectWorkItemDefinitionState.InDevelopment or ProjectWorkItemDefinitionState.Frozen or ProjectWorkItemDefinitionState.Superseded,
+            ProjectWorkItemDefinitionState.InDevelopment => requested is ProjectWorkItemDefinitionState.Draft or ProjectWorkItemDefinitionState.ReadyForDevelopment or ProjectWorkItemDefinitionState.Frozen or ProjectWorkItemDefinitionState.Superseded,
             ProjectWorkItemDefinitionState.Frozen => requested is ProjectWorkItemDefinitionState.ReadyForDevelopment or ProjectWorkItemDefinitionState.Superseded,
             ProjectWorkItemDefinitionState.Superseded => false,
             _ => false

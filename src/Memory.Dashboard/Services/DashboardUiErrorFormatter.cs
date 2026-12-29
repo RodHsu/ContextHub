@@ -31,19 +31,22 @@ internal static class DashboardUiErrorFormatter
             $"{subject} data is {ageSeconds} seconds old. Showing the last available data.");
     }
 
-    public static string BuildLoadError(string subject, Exception exception, bool hasCachedData)
+    public static string BuildLoadError(string subject, Exception exception, bool hasCachedData, bool includeExceptionMessage = true)
     {
         var prefix = hasCachedData
             ? DashboardLanguage.Text($"{subject} 刷新失敗，保留最後一份可用資料。", $"{subject} could not be refreshed. Showing the last available data.")
             : DashboardLanguage.Text($"{subject} 載入失敗。", $"{subject} could not be loaded.");
 
-        return $"{prefix} {Describe(exception)}";
+        return $"{prefix} {Describe(exception, includeExceptionMessage)}";
     }
 
-    public static string BuildActionError(string action, Exception exception)
-        => DashboardLanguage.Text($"{action}失敗：{Describe(exception)}", $"{action} failed. {Describe(exception)}");
+    public static string BuildActionError(string action, Exception exception, bool includeExceptionMessage = true)
+    {
+        var detail = Describe(exception, includeExceptionMessage);
+        return DashboardLanguage.Text($"{action}失敗：{detail}", $"{action} failed. {detail}");
+    }
 
-    private static string Describe(Exception exception)
+    private static string Describe(Exception exception, bool includeExceptionMessage = true)
         => exception switch
         {
             HttpRequestException httpException when httpException.StatusCode is HttpStatusCode statusCode
@@ -54,7 +57,7 @@ internal static class DashboardUiErrorFormatter
                 => DashboardLanguage.Text("要求逾時。", "The request timed out."),
             InvalidOperationException invalidOperation when invalidOperation.Message.Contains("empty payload", StringComparison.OrdinalIgnoreCase)
                 => DashboardLanguage.Text("API 回傳空白內容。", "The API returned an empty response."),
-            _ => string.IsNullOrWhiteSpace(exception.Message)
+            _ => !includeExceptionMessage || string.IsNullOrWhiteSpace(exception.Message)
                 ? DashboardLanguage.Text("發生未預期錯誤。", "An unexpected error occurred.")
                 : exception.Message.Trim().TrimEnd('.', '。') + DashboardLanguage.Text("。", ".")
         };

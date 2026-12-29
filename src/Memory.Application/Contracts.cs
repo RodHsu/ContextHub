@@ -844,7 +844,10 @@ public sealed record PerformanceMeasureRequest(
     int MeasurementIterations = 3,
     PerformanceMeasurementMode MeasurementMode = PerformanceMeasurementMode.Iterations,
     int MeasurementDurationSeconds = 0,
-    int MaxMeasurementIterations = 5000);
+    int MaxMeasurementIterations = 5000)
+{
+    public const int MaximumFixedIterations = 20;
+}
 
 public sealed record PerformanceMetricResult(
     string Unit,
@@ -1909,7 +1912,10 @@ public sealed record ChatGptProposalListRequest(
     string? ProjectId = null,
     ChatGptProposalStatus? Status = null,
     int Limit = 50,
-    int Offset = 0);
+    int Offset = 0)
+{
+    public Guid? ProposalId { get; init; }
+}
 
 public sealed record ChatGptProposalDecisionRequest(
     Guid ProposalId,
@@ -2487,8 +2493,12 @@ public sealed record DiscussionThreadResult(Guid Id, string HostProjectId, strin
 {
     public bool IsArchived => ArchivedAt.HasValue;
 }
+public sealed record DiscussionPageRequest(int Limit = 40, Guid? BeforeMessageId = null, Guid? AfterMessageId = null, Guid? MessageId = null);
+
 public sealed record DiscussionThreadDetailResult(Guid Id, string HostProjectId, string Title, string Status, IReadOnlyList<string> ParticipantProjectIds, IReadOnlyList<DiscussionMessageResult> Messages, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string ReaderProjectId = "", IReadOnlyList<Guid>? UnreadMessageIds = null, DateTimeOffset? ArchivedAt = null)
 {
+    public bool HasOlder { get; init; }
+    public bool HasNewer { get; init; }
     public bool IsArchived => ArchivedAt.HasValue;
 }
 
@@ -2506,6 +2516,9 @@ public sealed record ProjectWorkItemListRequest(string ProjectId, ProjectWorkIte
 
     [JsonIgnore]
     public string? Query { get; init; }
+
+    [JsonIgnore]
+    public ProjectWorkItemStatus? ExcludeStatus { get; init; }
 }
 public sealed record ProjectWorkItemArchiveRequest(Guid WorkItemId, bool Archived = true, long? ExpectedRevision = null, string? RequestId = null);
 public sealed record ProjectWorkItemChecklistUpdateRequest(Guid WorkItemId, Guid ChecklistItemId, bool IsCompleted, long? ExpectedRevision = null, string? RequestId = null);
@@ -2526,6 +2539,7 @@ public interface IProjectDiscussionService
     Task<DiscussionThreadDetailResult> CreateThreadAsync(DiscussionThreadCreateRequest request, CancellationToken cancellationToken);
     Task<IReadOnlyList<DiscussionThreadResult>> ListThreadsAsync(DiscussionThreadListRequest request, CancellationToken cancellationToken);
     Task<DiscussionThreadDetailResult?> GetThreadAsync(Guid threadId, string? readerProjectId, CancellationToken cancellationToken);
+    Task<DiscussionThreadDetailResult?> GetPageAsync(Guid threadId, string? readerProjectId, DiscussionPageRequest page, CancellationToken cancellationToken);
     Task<DiscussionThreadResult?> CloseThreadAsync(Guid threadId, CancellationToken cancellationToken);
     Task<DiscussionThreadResult?> SetThreadArchivedAsync(Guid threadId, bool archived, CancellationToken cancellationToken);
     Task<DiscussionThreadResult?> AdvanceThreadReadCursorAsync(Guid threadId, string? readerProjectId, Guid lastReadMessageId, CancellationToken cancellationToken);

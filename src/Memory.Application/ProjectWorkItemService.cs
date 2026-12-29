@@ -28,9 +28,6 @@ public sealed class ProjectWorkItemService(
         }
 
         var now = clock.UtcNow;
-        if (!Enum.IsDefined(request.DefinitionState) || request.DefinitionState == ProjectWorkItemDefinitionState.InDevelopment)
-            throw new InvalidOperationException("Unsupported definition state for creation on this version.");
-
         var entity = new ProjectWorkItem
         {
             TenantId = actor.TenantId,
@@ -118,6 +115,7 @@ public sealed class ProjectWorkItemService(
         var query = ApplyActorScope(dbContext.ProjectWorkItems.AsNoTracking().Include(x => x.ChecklistItems), actor).Where(x => Memory.Application.ProjectContext.Matches(x.ProjectId, projectId));
         if (!request.IncludeArchived) query = query.Where(x => x.ArchivedAt == null);
         if (request.Status.HasValue) query = query.Where(x => x.Status == request.Status.Value);
+        if (request.ExcludeStatus.HasValue) query = query.Where(x => x.Status != request.ExcludeStatus.Value);
         if (request.DefinitionState.HasValue) query = query.Where(x => x.DefinitionState == request.DefinitionState.Value);
         var term = request.Query?.Trim().ToLowerInvariant();
         if (!string.IsNullOrEmpty(term))

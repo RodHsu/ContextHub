@@ -1,0 +1,14 @@
+<div class="table-subtitle token-expiration-summary">
+    @if (ExpiresAt is { } instant)
+    {
+        <span>@DashboardLanguage.Text("到期時間", "Expires") · </span><ClientLocalTime Value="instant" />
+    }
+    else
+    {
+        @DashboardLanguage.Text("未設定到期時間", "No expiration set")
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public DateTimeOffset? ExpiresAt { get; set; }
+}

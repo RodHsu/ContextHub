@@ -1,4 +1,6 @@
 @page "/sources"
+@using System.Net
+@using System.Text.Json
 @inject IContextHubApiClient ApiClient
 @inject IDashboardRuntimeSettingsAccessor RuntimeSettingsAccessor
 
@@ -9,46 +11,46 @@
               Language="@DashboardLanguage.Current"
               BodyClass="page-viewport-body">
     <Actions>
-        <div class="page-actions-status">
+        <div class="page-actions-status scoped-action-status">
             <RefreshStatus LastUpdatedAt="_lastUpdatedAt" IsRefreshing="_loading" />
         </div>
-        <div class="page-actions-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
+        <div class="page-actions-primary scoped-action-primary">
+            <button class="primary-button" @onclick="RefreshAsync" disabled="@_loading">@T("重新整理", "Refresh")</button>
         </div>
     </Actions>
     <ChildContent>
         <div class="sources-page-stack">
             @if (!string.IsNullOrWhiteSpace(_loadError))
             {
-                <div class="inline-error">@_loadError</div>
+                <div class="inline-error" role="alert">@_loadError @T("請重新整理後再儲存或同步。", "Refresh before saving or syncing.")</div>
             }
 
             <div class="metric-grid sources-metric-grid">
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("來源總數：", "Total sources")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(_sources.Count)</span>
+                        <span class="metric-value-inline">@CatalogCount(_sources.Count)</span>
                         <span class="metric-meta-inline">@T("個來源", "connections")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("啟用中：", "Enabled")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(EnabledSources)</span>
+                        <span class="metric-value-inline">@CatalogCount(EnabledSources)</span>
                         <span class="metric-meta-inline">@T("個啟用", "active")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("24 小時內同步：", "Synced in 24 hours")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(RecentlySyncedSources)</span>
+                        <span class="metric-value-inline">@CatalogCount(RecentlySyncedSources)</span>
                         <span class="metric-meta-inline">@T("個來源", "sources")</span>
                     </div>
                 </section>
                 <section class="panel metric-card metric-card-inline">
                     <div class="metric-inline-line">
                         <span class="metric-label-inline">@T("來源種類：", "Source types")</span>
-                        <span class="metric-value-inline">@DashboardFormatting.Integer(SourceKindCount)</span>
+                        <span class="metric-value-inline">@CatalogCount(SourceKindCount)</span>
                         <span class="metric-meta-inline">@T("種類", "types")</span>
                     </div>
                 </section>
@@ -59,7 +61,7 @@
                     <div class="panel-heading-row">
                         <div>
                             <div class="panel-title">@T("來源設定", "Source configuration")</div>
-                            <div class="panel-heading-meta panel-heading-meta-left">@T("此頁資料來自 `SourceConnections`；建立來源後，需手動同步才會累積最近同步紀錄與來源細節。", "Run a sync after creating a source to populate its history and details.")</div>
+                            <div class="panel-heading-meta panel-heading-meta-left">@T("建立來源後，手動同步即可查看紀錄與細節。", "Run a sync after creating a source to populate its history and details.")</div>
                         </div>
                     </div>
                     <div class="sources-form-stack">
@@ -69,7 +71,7 @@
                                     <span class="field-label-primary">@T("來源名稱", "Source name")</span>
                                     <span class="field-label-secondary">@T("顯示名稱", "Display name")</span>
                                 </span>
-                                <input @bind="_formName" placeholder="@T("例如：Local Repo / Runtime Logs / GitHub PR", "For example: Local repo, runtime logs, or GitHub PR")" />
+                                <input @bind="_formName" placeholder="@T("例如：本機儲存庫、執行日誌或 GitHub PR", "For example: Local repo, runtime logs, or GitHub PR")" />
                             </label>
                             <label>
                                 <span class="field-label">
@@ -88,7 +90,7 @@
                                     <span class="field-label-primary">@T("專案 ID", "Project ID")</span>
                                     <span class="field-label-secondary">@T("資料將歸屬到哪個專案", "Project that owns the imported data")</span>
                                 </span>
-                                <input @bind="_projectId" placeholder="ContextHub" />
+                                <input @bind="_projectId" @bind:after="OnProjectInputChanged" placeholder="ContextHub" />
                             </label>
                             <div class="sources-toggle-shell">
                                 <span class="field-label">
@@ -113,16 +115,32 @@
                             <label>
                                 <span class="field-label">
                                     <span class="field-label-primary">@T("機密 JSON", "Secret JSON")</span>
-                                    <span class="field-label-secondary">@T("留空代表不覆蓋既有 secret", "Leave blank to keep the current secret")</span>
+                                    <span class="field-label-secondary">@(_editingId.HasValue
+                                        ? T("留空會保留目前的機密", "Leave blank to keep the current secret")
+                                        : T("選填；留空會建立不含機密的來源", "Optional; leave blank to create the source without a secret"))</span>
                                 </span>
                                 <textarea @bind="_formSecretJson" rows="6" placeholder="{&quot;token&quot;:&quot;***&quot;}"></textarea>
                             </label>
                         </div>
 
-                        <div class="panel-note">@T("建立來源後請執行一次同步，才會開始看到 cursor、成功同步時間與來源細節。", "Run a sync to see the cursor, latest successful sync, and source details.")</div>
+                        <div class="panel-note">@T("同步後可查看游標、最近成功時間與來源細節。", "Run a sync to see the cursor, latest successful sync, and source details.")</div>
+                        <div role="status">
+                            @if (_unmatchedSaveReceipt)
+                            {
+                                <p class="source-sync-feedback">@T("儲存回覆與原操作不符。請重新整理並檢查來源清單，不要重送原操作。", "The save response does not match your request. Refresh and check the catalog without resubmitting.")</p>
+                            }
+                            else if (_pendingSave is not null)
+                            {
+                                <p class="source-sync-feedback">@T("已收到儲存回覆，但尚未從來源清單確認。請重新整理清單，不要再次儲存。", "The save was acknowledged. The catalog has not confirmed it yet. Refresh the catalog instead of submitting again.")</p>
+                            }
+                            else if (_unconfirmedSaveMessage is not null)
+                            {
+                                <p class="source-sync-feedback">@_unconfirmedSaveMessage</p>
+                            }
+                        </div>
                         <div class="inline-actions">
-                            <button class="ghost-button" @onclick="ResetForm" disabled="@_loading">@T("清空", "Clear")</button>
-                            <button class="primary-button" @onclick="SaveAsync" disabled="@_loading">@T("儲存來源", "Save source")</button>
+                            <button class="ghost-button" @onclick="ClearForm" disabled="@_loading">@T("清空", "Clear")</button>
+                            <button class="primary-button" @onclick="SaveAsync" disabled="@SaveUnavailable">@T("儲存來源", "Save source")</button>
                         </div>
                     </div>
                 </section>
@@ -131,30 +149,30 @@
                     <div class="panel-heading-row">
                         <div>
                             <div class="panel-title">@T("同步節奏", "Sync workflow")</div>
-                            <div class="panel-heading-meta panel-heading-meta-left">@T("延用其他頁面的摘要卡節奏，先建來源、再同步、最後檢視 run 與 cursor。", "Create a source, sync it, then review the run and cursor.")</div>
+                            <div class="panel-heading-meta panel-heading-meta-left">@T("先建立來源，再同步並檢查紀錄與游標。", "Create a source, sync it, then review the run and cursor.")</div>
                         </div>
                     </div>
                     <div class="sources-guide-grid">
                         <article class="host-stat">
                             <span>@T("1. 建立來源", "1. Create a source")</span>
-                            <strong>@T("填入 Config / Secret", "Enter configuration and secrets")</strong>
-                            <div class="stack-item-meta">@T("先確認來源種類與 Project Id，避免資料寫到錯的 scope。", "Verify the source type and project ID before importing data.")</div>
+                            <strong>@T("填入設定與機密", "Enter configuration and secrets")</strong>
+                            <div class="stack-item-meta">@T("匯入前請確認來源種類與專案 ID。", "Verify the source type and project ID before importing data.")</div>
                         </article>
                         <article class="host-stat">
                             <span>@T("2. 立即同步", "2. Sync now")</span>
-                            <strong>@T("啟動第一輪 ingestion", "Start the first import")</strong>
+                            <strong>@T("開始第一次匯入", "Start the first import")</strong>
                             <div class="stack-item-meta">@T("沒有同步紀錄時，左側清單只會顯示靜態來源設定。", "Source configuration is available before the first sync finishes.")</div>
                         </article>
                         <article class="host-stat">
                             <span>@T("3. 檢查細節", "3. Review details")</span>
-                            <strong>@T("比對 run / cursor / secret", "Check the run, cursor, and secret")</strong>
-                            <div class="stack-item-meta">@T("若同步失敗，優先檢查 Config JSON、Secret JSON 與外部連線。", "If sync fails, check the configuration, secret, and external connection.")</div>
+                            <strong>@T("核對同步紀錄、游標與機密", "Check the run, cursor, and secret")</strong>
+                            <div class="stack-item-meta">@T("同步失敗時，請檢查設定 JSON、機密 JSON 和外部連線。", "If sync fails, check the configuration, secret, and external connection.")</div>
                         </article>
                     </div>
                     <div class="badge-strip sources-guide-strip">
-                        <span class="status-badge neutral">Default Project: @(_projectId ?? ProjectContext.DefaultProjectId)</span>
-                        <span class="status-badge @(RecentlySyncedSources > 0 ? "ok" : "warn")">@T("24h 內同步", "Synced in 24 hours") @DashboardFormatting.Integer(RecentlySyncedSources)</span>
-                        <span class="status-badge @(EnabledSources > 0 ? "ok" : "neutral")">@T("啟用中", "Enabled") @DashboardFormatting.Integer(EnabledSources)</span>
+                        <span class="status-badge neutral">@T("預設專案", "Default project") · @(_projectId ?? ProjectContext.DefaultProjectId)</span>
+                        <span class="status-badge @(RecentlySyncedSources > 0 ? "ok" : HasCatalogCounts ? "warn" : "neutral")">@T("24 小時內同步", "Synced in 24 hours") @CatalogCount(RecentlySyncedSources)</span>
+                        <span class="status-badge @(EnabledSources > 0 ? "ok" : "neutral")">@T("啟用中", "Enabled") @CatalogCount(EnabledSources)</span>
                     </div>
                 </section>
             </div>
@@ -164,30 +182,41 @@
                     <section class="panel panel-scroll">
                         <div class="panel-heading-row">
                             <div>
-                                <div class="panel-title">@T("來源清單", "Sources") (@DashboardFormatting.Integer(_sources.Count))</div>
-                                <div class="panel-heading-meta panel-heading-meta-left">@T("來源建立後就會出現在這裡；同步成功後才會逐步填滿 run、cursor 與最近同步時間。", "After a successful sync, the history shows the run, cursor, and latest sync time.")</div>
+                                <div id="sources-list-title" class="panel-title">@T("來源清單", "Sources") (@CatalogCount(_sources.Count))</div>
+                                <div class="panel-heading-meta panel-heading-meta-left">@T("同步成功後，這裡會顯示紀錄、游標和最近同步時間。", "After a successful sync, the history shows the run, cursor, and latest sync time.")</div>
+                                <p class="source-sync-feedback" role="status">@SyncReceipt</p>
+                                @if (_syncError is not null)
+                                {
+                                    <p class="source-sync-feedback inline-error" role="alert">@_syncError</p>
+                                }
                             </div>
                         </div>
-                        @if (_sources.Count == 0)
-                        {
-                            <div class="empty-inline">
-                                <div class="empty-inline-title">@T("尚未建立來源", "No sources configured")</div>
-                                <div class="empty-inline-copy">@T("這裡只顯示真實的 `SourceConnections`。建立第一個來源後，再手動執行同步，列表與同步紀錄才會出現。", "Create a source, then sync it to populate the run history.")</div>
+                        <div class="@(HasConfirmedEmptyCatalog ? "empty-inline" : null)">
+                            <div role="status">
+                                @if (HasConfirmedEmptyCatalog)
+                                {
+                                    <div class="empty-inline-title">@T("尚未建立來源", "No sources configured")</div>
+                                    <div class="empty-inline-copy">@T("建立來源後，執行同步即可在此查看紀錄。", "Create a source and sync it to populate the run history.")</div>
+                                }
+                            </div>
+                            @if (HasConfirmedEmptyCatalog)
+                            {
                                 <div class="empty-inline-actions">
                                     <a class="primary-button" href="/sources#source-config-panel">@T("建立第一個來源", "Create the first source")</a>
                                 </div>
-                            </div>
-                        }
-                        else
+                            }
+                        </div>
+                        @if (_sources.Count > 0)
                         {
-                            <div class="panel-scroll-body">
+                            <div class="panel-scroll-body sources-list-scroll" role="region" aria-labelledby="sources-list-title" tabindex="0">
                                 <div class="stack-list">
                                     @foreach (var item in _sources)
                                     {
                                         <article class="@SourceItemCss(item.Id)" @onclick="@(() => SelectSourceAsync(item.Id))">
                                             <div class="stack-item-split">
                                                 <div class="stack-item-content">
-                                                    <div class="stack-item-title">@item.Name</div>
+                                                    <button type="button" class="stack-item-title review-item-button" aria-pressed="@(item.Id == _selectedSource?.Id ? "true" : "false")"
+                                                            @onclick="@(() => SelectSourceAsync(item.Id))" @onclick:stopPropagation="true">@item.Name</button>
                                                     <div class="stack-item-copy">@DashboardText.Label(item.SourceKind) / @item.ProjectId</div>
                                                     <div class="stack-item-meta">
                                                         @if (item.LastSuccessfulSyncAt.HasValue)
@@ -196,14 +225,14 @@
                                                         }
                                                         else
                                                         {
-                                                            <span>@T("尚未同步", "Not synced yet")</span>
+                                                            <span>@T("沒有成功同步紀錄", "No successful sync")</span>
                                                         }
                                                     </div>
                                                 </div>
                                                 <div class="stack-item-actions stack-item-actions-inline stack-item-actions-column">
                                                     <span class="status-badge @(item.Enabled ? "ok" : "neutral")">@(item.Enabled ? T("啟用", "Enabled") : T("停用", "Disabled"))</span>
-                                                    <button type="button" class="ghost-button" @onclick="@(() => EditAsync(item.Id))">@T("編輯", "Edit")</button>
-                                                    <button type="button" class="ghost-button" @onclick="@(() => SyncAsync(item.Id))">@T("立即同步", "Sync now")</button>
+                                                    <button type="button" class="ghost-button" @onclick="@(() => EditAsync(item.Id))" @onclick:stopPropagation="true" disabled="@MutationsSuspended">@T("編輯", "Edit")</button>
+                                                    <button type="button" class="ghost-button" @onclick="@(() => SyncAsync(item.Id))" @onclick:stopPropagation="true" disabled="@MutationsUnavailable">@T("立即同步", "Sync now")</button>
                                                 </div>
                                             </div>
                                         </article>
@@ -216,20 +245,20 @@
                     <section class="panel detail-panel panel-scroll">
                         <div class="panel-title">@T("來源細節", "Source details")</div>
                         <div class="panel-scroll-body detail-scroll-shell">
-                            @if (_selectedSource is null)
+                            @if (_selectedSource is null && _sources.Count > 0)
                             {
                                 <div class="empty-inline">
                                     <div class="empty-inline-title">@T("尚未選擇來源", "No source selected")</div>
-                                    <div class="empty-inline-copy">@T("建立或點選左側來源後，這裡會顯示設定內容、是否有 secret，以及最近同步紀錄。", "Create or select a source to see its configuration, secret status, and recent runs.")</div>
+                                    <div class="empty-inline-copy">@T("建立或選擇來源後，這裡會顯示設定、機密狀態和最近同步紀錄。", "Create or select a source to see its configuration, secret status, and recent runs.")</div>
                                 </div>
                             }
-                            else
+                            else if (_selectedSource is not null)
                             {
                                 <div class="badge-strip sources-detail-strip">
                                     <span class="status-badge @(_selectedSource.Enabled ? "ok" : "neutral")">@(_selectedSource.Enabled ? T("啟用", "Enabled") : T("停用", "Disabled"))</span>
                                     <span class="status-badge neutral">@DashboardText.Label(_selectedSource.SourceKind)</span>
                                     <span class="status-badge neutral">@_selectedSource.ProjectId</span>
-                                    <span class="status-badge @(_selectedSource.HasSecret ? "ok" : "neutral")">@(_selectedSource.HasSecret ? T("已設定 Secret", "Secret configured") : T("未設定 Secret", "Secret missing"))</span>
+                                    <span class="status-badge @(_selectedSource.HasSecret ? "ok" : "neutral")">@(_selectedSource.HasSecret ? T("已設定機密", "Secret configured") : T("未設定機密", "No secret configured"))</span>
                                 </div>
 
                                 <dl class="definition-grid">
@@ -240,7 +269,7 @@
                                     <div><dt>@T("建立時間", "Created")</dt><dd><ClientLocalTime Value="_selectedSource.CreatedAt" /></dd></div>
                                     <div><dt>@T("最近更新", "Last updated")</dt><dd><ClientLocalTime Value="_selectedSource.UpdatedAt" /></dd></div>
                                     <div>
-                                        <dt>@T("最近同步", "Last sync")</dt>
+                                        <dt>@T("最近一次成功同步", "Last successful sync")</dt>
                                         <dd>
                                             @if (_selectedSource.LastSuccessfulSyncAt.HasValue)
                                             {
@@ -248,7 +277,7 @@
                                             }
                                             else
                                             {
-                                                <span>@T("尚未同步", "Not synced yet")</span>
+                                                <span>@T("沒有成功同步紀錄", "No successful sync")</span>
                                             }
                                         </dd>
                                     </div>
@@ -288,7 +317,7 @@
                                                     @T("掃描", "Scanned") @DashboardFormatting.Integer(run.ScannedCount) · @T("寫入", "Written") @DashboardFormatting.Integer(run.UpsertedCount) · @T("封存", "Archived") @DashboardFormatting.Integer(run.ArchivedCount) · @T("錯誤", "Errors") @DashboardFormatting.Integer(run.ErrorCount)
                                                 </div>
                                                 <div class="stack-item-meta">
-                                                    Cursor: @run.CursorBefore -> @run.CursorAfter
+                                                    @T("游標：", "Cursor: ")@run.CursorBefore -> @run.CursorAfter
                                                 </div>
                                             </article>
                                         }
@@ -316,7 +345,14 @@
     private IReadOnlyList<SourceSyncRunResult> _runs = [];
     private SourceConnectionResult? _selectedSource;
     private Guid? _editingId;
+    private string? _editingProjectId;
+    private bool _editingFromFreshCatalog;
     private string? _projectId;
+    private string _scopeProjectId = ProjectContext.DefaultProjectId;
+    private long _scopeVersion;
+    private SourceSaveReadback? _pendingSave;
+    private bool _unmatchedSaveReceipt;
+    private string? _unconfirmedSaveMessage;
     private string _formName = string.Empty;
     private SourceKind _formKind = SourceKind.LocalRepo;
     private bool _formEnabled = true;
@@ -330,7 +366,20 @@
     private long _selectionVersion;
     private bool _loadingRuns;
     private string? _runLoadError;
+    private Guid? _syncJobId;
+    private string? _syncError;
 
+    private bool CatalogAllowsChanges => _lastUpdatedAt.HasValue && _loadError is null;
+    private bool MutationsSuspended => _loading || _pendingSave is not null || _unmatchedSaveReceipt;
+    private bool MutationsUnavailable => MutationsSuspended || !CatalogAllowsChanges;
+    // An explicit move keeps its validated edit draft, not any row actions from the old catalog.
+    private bool SaveUnavailable => MutationsSuspended || (!CatalogAllowsChanges && !_editingFromFreshCatalog);
+    private bool HasConfirmedEmptyCatalog => _sources.Count == 0 && _lastUpdatedAt.HasValue && !_loading && _loadError is null;
+    private bool HasCatalogCounts => _sources.Count > 0 || HasConfirmedEmptyCatalog;
+    private string CatalogCount(int count) => HasCatalogCounts ? DashboardFormatting.Integer(count) : "—";
+    private string? SyncReceipt => _syncJobId is { } jobId
+        ? T($"已排入同步工作：{jobId}", $"Sync job {jobId} queued.")
+        : null;
     private int EnabledSources => _sources.Count(item => item.Enabled);
     private int RecentlySyncedSources => _sources.Count(item => item.LastSuccessfulSyncAt >= DateTimeOffset.UtcNow.AddHours(-24));
     private int SourceKindCount => _sources.Select(item => item.SourceKind).Distinct().Count();
@@ -339,25 +388,18 @@
     {
         var snapshot = await RuntimeSettingsAccessor.GetCurrentAsync(CancellationToken.None);
         _projectId = snapshot.Behavior.DefaultProjectId;
-        await LoadAsync();
+        _scopeProjectId = ProjectContext.Normalize(_projectId);
+        await RefreshAsync();
     }
 
-    private async Task LoadAsync()
+    private async Task RefreshAsync()
     {
+        if (_loading) return;
+
         _loading = true;
         try
         {
-            _sources = await ApiClient.GetSourcesAsync(
-                new SourceListRequest(_projectId ?? ProjectContext.DefaultProjectId),
-                CancellationToken.None);
-            var selected = ResolveSelectedSource();
-            _loadError = null;
-            await SelectSourceAsync(selected?.Id);
-            _lastUpdatedAt = DateTimeOffset.UtcNow;
-        }
-        catch (Exception ex)
-        {
-            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _sources.Count > 0);
+            await LoadAsync();
         }
         finally
         {
@@ -365,26 +407,194 @@
         }
     }
 
-    private async Task SaveAsync()
+    private async Task LoadAsync(Guid? preferredSourceId = null, long? preferredSelectionVersion = null)
     {
-        _loading = true;
+        var scopeVersion = _scopeVersion;
+        var projectId = _scopeProjectId;
+        _editingFromFreshCatalog = false;
+
         try
         {
-            if (_editingId.HasValue)
+            var sources = await ApiClient.GetSourcesAsync(new SourceListRequest(projectId), CancellationToken.None);
+            if (scopeVersion != _scopeVersion) return;
+
+            _sources = sources.Where(source => ProjectContext.Matches(projectId, source.ProjectId)).ToArray();
+            _loadError = null;
+            _lastUpdatedAt = DateTimeOffset.UtcNow;
+
+            if (_unmatchedSaveReceipt)
             {
-                _selectedSource = await ApiClient.UpdateSourceAsync(
+                _unmatchedSaveReceipt = false;
+                _unconfirmedSaveMessage = T("來源清單已更新，但無法核對原儲存回覆。請先確認清單資料，不要重送原操作。", "The catalog was refreshed, but the original save response could not be verified. Check the catalog instead of resubmitting.");
+            }
+            else if (_pendingSave is { } pending && ProjectContext.Matches(projectId, pending.ProjectId) &&
+                _sources.FirstOrDefault(pending.Identifies) is { } readback)
+            {
+                if (pending.Matches(readback))
+                {
+                    _pendingSave = null;
+                    ShowMessage(T("來源設定已儲存，並已從清單讀回確認。", "Source configuration saved and confirmed in the catalog."));
+                }
+                else if (pending.IsOlderThan(readback))
+                {
+                    _pendingSave = null;
+                    _unconfirmedSaveMessage = T("來源清單已有較新的紀錄，無法確認本次儲存。請先查看最新設定，不要重送原操作。", "The catalog has a newer record, so this save could not be confirmed. Review the current configuration instead of resubmitting.");
+                }
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException ||
+            ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
+        {
+            if (scopeVersion != _scopeVersion) return;
+
+            ClearCatalog();
+            _pendingSave = null;
+            _unmatchedSaveReceipt = false;
+            _unconfirmedSaveMessage = null;
+            if (string.IsNullOrWhiteSpace(_projectId)) _projectId = projectId;
+            ResetForm();
+            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, hasCachedData: false, includeExceptionMessage: false);
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (scopeVersion != _scopeVersion) return;
+
+            _loadError = DashboardUiErrorFormatter.BuildLoadError(PageHeading, ex, _sources.Count > 0, includeExceptionMessage: false);
+            if (_pendingSave is not null || !preferredSourceId.HasValue) return;
+        }
+
+        var selectedId = preferredSelectionVersion == _selectionVersion ? preferredSourceId : _selectedSource?.Id;
+        var selected = ResolveSelectedSource(selectedId);
+        await SelectSourceAsync(selected?.Id);
+    }
+
+    private void OnProjectInputChanged()
+    {
+        // A blank edit project preserves the source's original project; a blank create targets the default project.
+        var projectId = ProjectContext.Normalize(_projectId, _editingProjectId ?? ProjectContext.DefaultProjectId);
+        if (ProjectContext.Matches(projectId, _scopeProjectId)) return;
+
+        _scopeProjectId = projectId;
+        _scopeVersion++;
+        ClearCatalog();
+        if (MutationsSuspended)
+        {
+            ResetForm();
+            _projectId = projectId;
+        }
+        _pendingSave = null;
+        _unmatchedSaveReceipt = false;
+        _unconfirmedSaveMessage = null;
+    }
+
+    private void ClearCatalog()
+    {
+        _sources = [];
+        _selectedSource = null;
+        _selectionVersion++;
+        _runs = [];
+        _runLoadError = null;
+        _loadingRuns = false;
+        _lastUpdatedAt = null;
+        _loadError = null;
+        _syncJobId = null;
+        _syncError = null;
+        _message = null;
+    }
+
+    private sealed record SourceSaveReadback(Guid Id, string ProjectId, string Name, SourceKind Kind, bool Enabled, bool HasSecret,
+        DateTimeOffset UpdatedAt, string ConfigJson)
+    {
+        public bool Identifies(SourceConnectionResult source)
+            => Id == source.Id && ProjectContext.Matches(ProjectId, source.ProjectId);
+
+        public bool Matches(SourceConnectionResult source)
+            => CatalogTicks(UpdatedAt) == CatalogTicks(source.UpdatedAt) &&
+               string.Equals(Name, source.Name, StringComparison.Ordinal) && Kind == source.SourceKind &&
+               Enabled == source.Enabled && HasSecret == source.HasSecret && SameConfig(source.ConfigJson);
+
+        // Sync can advance UpdatedAt without changing settings. A newer row is usable, but its timestamp
+        // cannot confirm the acknowledged save. PostgreSQL stores timestamp precision in microseconds.
+        public bool IsOlderThan(SourceConnectionResult source) => CatalogTicks(UpdatedAt) < CatalogTicks(source.UpdatedAt);
+
+        private static long CatalogTicks(DateTimeOffset value) => value.UtcTicks / TimeSpan.TicksPerMicrosecond;
+
+        private bool SameConfig(string catalogConfig)
+        {
+            if (string.Equals(ConfigJson, catalogConfig, StringComparison.Ordinal)) return true;
+
+            try
+            {
+                using var savedConfig = JsonDocument.Parse(ConfigJson);
+                using var loadedConfig = JsonDocument.Parse(catalogConfig);
+                return SameJsonb(savedConfig.RootElement, loadedConfig.RootElement);
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+
+        private static bool SameJsonb(JsonElement left, JsonElement right)
+        {
+            if (left.ValueKind != right.ValueKind) return false;
+            // jsonb ignores object property order and keeps the last value of repeated keys.
+            if (left.ValueKind == JsonValueKind.Object)
+            {
+                var leftProperties = LastProperties(left);
+                var rightProperties = LastProperties(right);
+                return leftProperties.Count == rightProperties.Count && leftProperties.All(pair =>
+                    rightProperties.TryGetValue(pair.Key, out var value) && SameJsonb(pair.Value, value));
+            }
+
+            if (left.ValueKind == JsonValueKind.Array)
+                return left.GetArrayLength() == right.GetArrayLength() &&
+                    left.EnumerateArray().Zip(right.EnumerateArray()).All(pair => SameJsonb(pair.First, pair.Second));
+
+            return JsonElement.DeepEquals(left, right);
+        }
+
+        private static Dictionary<string, JsonElement> LastProperties(JsonElement element)
+        {
+            var properties = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            foreach (var property in element.EnumerateObject())
+                properties[property.Name] = property.Value;
+            return properties;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (SaveUnavailable) return;
+
+        var selectionVersion = _selectionVersion;
+        var scopeVersion = _scopeVersion;
+        var requestedProjectId = _scopeProjectId;
+        var requestedId = _editingId;
+        _loading = true;
+        _message = null;
+        _unconfirmedSaveMessage = null;
+        try
+        {
+            SourceConnectionResult saved;
+            if (requestedId is { } editedId)
+            {
+                // For edits, null preserves the current secret; an empty update clears it.
+                var secretUpdate = string.IsNullOrWhiteSpace(_formSecretJson) ? null : _formSecretJson;
+                saved = await ApiClient.UpdateSourceAsync(
                     new SourceConnectionUpdateRequest(
-                        _editingId.Value,
+                        editedId,
                         _formName,
                         _formConfigJson,
-                        _formSecretJson,
+                        secretUpdate,
                         _formEnabled,
                         _projectId),
                     CancellationToken.None);
             }
             else
             {
-                _selectedSource = await ApiClient.CreateSourceAsync(
+                saved = await ApiClient.CreateSourceAsync(
                     new SourceConnectionCreateRequest(
                         _formName,
                         _formKind,
@@ -395,13 +605,26 @@
                     CancellationToken.None);
             }
 
-            ShowMessage(T("來源設定已儲存。", "Source configuration saved."));
+            if (scopeVersion != _scopeVersion) return;
+
+            // Keep the read scope explicit when a blank edit meant "keep the original project".
+            if (requestedId.HasValue && string.IsNullOrWhiteSpace(_projectId)) _projectId = requestedProjectId;
             ResetForm();
-            await LoadAsync();
+
+            if (saved.Id == Guid.Empty || (requestedId is { } expectedId && saved.Id != expectedId) ||
+                !ProjectContext.Matches(requestedProjectId, saved.ProjectId))
+            {
+                _unmatchedSaveReceipt = true;
+                return;
+            }
+
+            _pendingSave = new(saved.Id, saved.ProjectId, saved.Name, saved.SourceKind, saved.Enabled, saved.HasSecret, saved.UpdatedAt, saved.ConfigJson);
+            await LoadAsync(saved.Id, selectionVersion);
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(T("儲存來源設定", "Save source configuration"), ex));
+            if (scopeVersion == _scopeVersion)
+                ShowMessage(DashboardUiErrorFormatter.BuildActionError(T("儲存來源設定", "Save source configuration"), ex));
         }
         finally
         {
@@ -409,69 +632,103 @@
         }
     }
 
-    private async Task<bool> SelectSourceAsync(Guid? id)
+    private async Task SelectSourceAsync(Guid? id)
     {
         var version = ++_selectionVersion;
-        var selected = _selectedSource = _sources.FirstOrDefault(item => item.Id == id);
+        var selected = _selectedSource = FindSourceInScope(id);
         _runs = [];
         _runLoadError = null;
         _loadingRuns = selected is not null;
-        if (selected is null) return false;
+        if (selected is null) return;
 
         try
         {
             var runs = await ApiClient.GetSourceRunsAsync(selected.Id, selected.ProjectId, CancellationToken.None);
-            if (version != _selectionVersion) return false;
+            if (version != _selectionVersion) return;
             _runs = runs;
-            _loadError = null;
         }
         catch (Exception ex)
         {
-            if (version != _selectionVersion) return false;
+            if (version != _selectionVersion) return;
             _runLoadError = DashboardUiErrorFormatter.BuildActionError(T("讀取同步紀錄", "Read sync history"), ex);
         }
         finally
         {
             if (version == _selectionVersion) _loadingRuns = false;
         }
-
-        return true;
     }
 
     private async Task EditAsync(Guid id)
     {
-        if (!await SelectSourceAsync(id) || _selectedSource is null) return;
+        if (MutationsSuspended) return;
+        var source = FindSourceInScope(id);
+        if (source is null) return;
 
-        _editingId = _selectedSource.Id;
-        _formName = _selectedSource.Name;
-        _formKind = _selectedSource.SourceKind;
-        _formEnabled = _selectedSource.Enabled;
-        _formConfigJson = _selectedSource.ConfigJson;
+        _editingId = source.Id;
+        _editingProjectId = source.ProjectId;
+        _editingFromFreshCatalog = CatalogAllowsChanges;
+        _formName = source.Name;
+        _formKind = source.SourceKind;
+        _formEnabled = source.Enabled;
+        _formConfigJson = source.ConfigJson;
         _formSecretJson = string.Empty;
-        _projectId = _selectedSource.ProjectId;
+        _projectId = source.ProjectId;
+        OnProjectInputChanged();
+        await SelectSourceAsync(id);
     }
 
     private async Task SyncAsync(Guid id)
     {
+        if (MutationsUnavailable) return;
+        var selected = FindSourceInScope(id);
+        if (selected is null) return;
+
+        var selectionVersion = _selectionVersion;
+        var scopeVersion = _scopeVersion;
+        _loading = true;
+        _syncError = null;
         try
         {
-            var selected = _sources.FirstOrDefault(item => item.Id == id);
             var result = await ApiClient.SyncSourceAsync(
                 id,
-                new SourceSyncRequest(id, SourceSyncTrigger.Manual, true, selected?.ProjectId ?? _projectId),
+                new SourceSyncRequest(id, SourceSyncTrigger.Manual, true, selected.ProjectId),
                 CancellationToken.None);
-            ShowMessage(T($"已排入同步工作：{result.JobId}", $"Sync job {result.JobId} queued."));
-            await LoadAsync();
+            if (scopeVersion != _scopeVersion) return;
+
+            _syncJobId = result.JobId;
+            StateHasChanged();
+            await LoadAsync(id, selectionVersion);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is { } status && (int)status is >= 400 and < 500 and not 408)
+        {
+            if (scopeVersion != _scopeVersion) return;
+
+            _syncError = DashboardUiErrorFormatter.BuildActionError(T("排入來源同步", "Queue source sync"), ex, includeExceptionMessage: false);
         }
         catch (Exception ex)
         {
-            ShowMessage(DashboardUiErrorFormatter.BuildActionError(T("排入來源同步", "Queue source sync"), ex));
+            if (scopeVersion != _scopeVersion) return;
+
+            var error = DashboardUiErrorFormatter.BuildActionError(T("確認來源同步回執", "Confirm source sync receipt"), ex, includeExceptionMessage: false);
+            _syncError = $"{error} {T("送出狀態不明，請先查看背景工作或同步紀錄再重試。", "The request may have been accepted. Check background jobs or sync history before retrying.")}";
         }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void ClearForm()
+    {
+        ResetForm();
+        OnProjectInputChanged();
     }
 
     private void ResetForm()
     {
         _editingId = null;
+        _editingProjectId = null;
+        _editingFromFreshCatalog = false;
         _formName = string.Empty;
         _formKind = SourceKind.LocalRepo;
         _formEnabled = true;
@@ -479,19 +736,11 @@
         _formSecretJson = string.Empty;
     }
 
-    private SourceConnectionResult? ResolveSelectedSource()
-    {
-        if (_selectedSource is not null)
-        {
-            var current = _sources.FirstOrDefault(item => item.Id == _selectedSource.Id);
-            if (current is not null)
-            {
-                return current;
-            }
-        }
+    private SourceConnectionResult? FindSourceInScope(Guid? id)
+        => _sources.FirstOrDefault(item => item.Id == id && ProjectContext.Matches(_scopeProjectId, item.ProjectId));
 
-        return _sources.FirstOrDefault();
-    }
+    private SourceConnectionResult? ResolveSelectedSource(Guid? id)
+        => FindSourceInScope(id) ?? _sources.FirstOrDefault();
 
     private string SourceItemCss(Guid id)
         => id == _selectedSource?.Id

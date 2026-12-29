@@ -1,0 +1,8 @@
+.inbox-decision-receipt {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.inbox-decision-error {
+    overflow-wrap: anywhere;
+}
