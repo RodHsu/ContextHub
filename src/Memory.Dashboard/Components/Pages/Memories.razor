@@ -22,13 +22,16 @@
         }
         else
         {
-        <div class="page-actions-secondary">
+        <div class="page-actions-secondary memories-scope-actions">
             <InfoPopover Label="@T("顯示查詢模式說明", "Show query mode help")" Title="@T("查詢模式", "Query mode")">
                 <p><code>@T("目前專案", "Current project")</code> @T("只查目前", "Searches the current") <code>ProjectId</code>@T("。", ".")</p>
                 <p><code>@T("目前 + 參考專案", "Current and referenced projects")</code> @T("會一併帶入參考專案清單。", "Includes the referenced project list.")</p>
-                <p><code>@T("共用綜合層", "Shared summary layer")</code> @T("直接查詢唯讀的 shared summary layer。", "Searches the read-only shared summaries.")</p>
+                <p><code>@T("共用綜合層", "Shared summary layer")</code> @T("直接查詢唯讀的共用摘要。", "Searches the read-only shared summaries.")</p>
             </InfoPopover>
-            <button class="ghost-button" @onclick="RefreshSharedSummaryAsync" disabled="@_loading">@T("重建共用綜合層", "Rebuild shared summaries")</button>
+            @if (_viewer?.CanRebuild == true)
+            {
+                <button class="ghost-button" @onclick="RefreshSharedSummaryAsync" disabled="@_loading">@T("重建共用綜合層", "Rebuild shared summaries")</button>
+            }
             @if (_queryMode == MemoryQueryMode.SummaryOnly)
             {
                 <button class="ghost-button" @onclick="LoadCurrentProjectAsync" disabled="@_loading">@T("回到目前專案", "Return to current project")</button>
@@ -39,7 +42,7 @@
             }
         </div>
         <div class="page-actions-primary">
-            <button class="primary-button" @onclick="LoadAsync" disabled="@_loading">@T("查詢", "Search")</button>
+            <button class="primary-button" type="submit" form="memory-search-form" disabled="@_loading">@T("查詢", "Search")</button>
         </div>
         }
     </Actions>
@@ -47,17 +50,18 @@
 
     @if (!_deepLinkMode)
     {
-    <section class="panel filter-panel filter-panel-stacked memories-filter-panel">
+    <form class="panel filter-panel filter-panel-stacked memories-filter-panel" id="memory-search-form"
+          role="search" aria-labelledby="memory-search-heading" @onsubmit="LoadAsync" @onsubmit:preventDefault>
         <div class="filter-panel-heading">
             <div>
-                <div class="panel-title">@T("查詢條件", "Search filters")</div>
-                <div class="panel-heading-meta panel-heading-meta-left">@T("先用關鍵字與專案縮小清單，再展開進階條件處理來源、狀態與 shared summary layer。", "Search by keyword and project, or expand the advanced filters for sources, status, and shared summaries.")</div>
+                <div class="panel-title" id="memory-search-heading">@T("查詢條件", "Search filters")</div>
+                <div class="panel-heading-meta panel-heading-meta-left">@T("可用關鍵字與專案縮小清單。展開進階篩選可指定來源、狀態，或一併讀取共用摘要。", "Search by keyword and project, or expand the advanced filters for sources, status, and shared summaries.")</div>
             </div>
         </div>
         <div class="filter-grid filter-quick-grid memories-filter-grid">
             <label class="dashboard-scope-field">
                 <span>@T("關鍵字", "Keyword")</span>
-                <input @bind="_query" placeholder="@T("搜尋標題 / 摘要 / 來源參照", "Search by title, summary, or source reference")" />
+                <input type="search" @bind="_query" @bind:event="oninput" placeholder="@T("搜尋標題 / 摘要 / 來源參照", "Search by title, summary, or source reference")" />
             </label>
             <div class="project-suggestion-field">
                 <label class="dashboard-scope-field" for="memory-project-query">@T("目前專案", "Current project")</label>
@@ -66,7 +70,7 @@
                        @bind:after="HandleProjectIdInputAsync"
                        @onfocus="ShowProjectSuggestionsAsync"
                        autocomplete="off"
-                       placeholder="@T("目前專案 (Project Id，可模糊搜尋)", "Search by current project ID")" />
+                       placeholder="@T("搜尋專案識別碼（支援部分文字）", "Search by project ID")" />
                 @if (_projectSuggestions.Count > 0)
                 {
                     <div class="project-suggestion-list">
@@ -119,7 +123,7 @@
             <div class="filter-grid advanced-filter-grid memories-advanced-filter-grid">
                 <label class="dashboard-scope-field">
                     <span>@T("參考專案", "Referenced projects")</span>
-                    <input @bind="_includedProjectIds" @bind:after="InvalidateSelection" placeholder="@T("參考專案，以逗號分隔", "Referenced projects, separated by commas")" />
+                    <input @bind="_includedProjectIds" @bind:event="oninput" @bind:after="InvalidateSelection" placeholder="@T("參考專案，以逗號分隔", "Referenced projects, separated by commas")" />
                 </label>
                 <label class="dashboard-scope-field">
                     <span>@T("記憶狀態", "Memory status")</span>
@@ -133,11 +137,11 @@
                 </label>
                 <label class="dashboard-scope-field">
                     <span>@T("來源類型", "Source type")</span>
-                    <input @bind="_sourceType" placeholder="@T("來源類型 (Source Type)", "Source type")" />
+                    <input @bind="_sourceType" @bind:event="oninput" placeholder="@T("來源類型", "Source type")" />
                 </label>
                 <label class="dashboard-scope-field">
                     <span>@T("標籤", "Tags")</span>
-                    <input @bind="_tag" placeholder="@T("標籤 (Tag)", "Tag")" />
+                    <input @bind="_tag" @bind:event="oninput" placeholder="@T("標籤", "Tag")" />
                 </label>
                 <label class="toggle-field">
                     <input type="checkbox" @bind="_useSummaryLayer" @bind:after="InvalidateSelection" />
@@ -145,14 +149,14 @@
                 </label>
             </div>
         </details>
-    </section>
+    </form>
     }
 
     @if (!_deepLinkMode && _listError)
     {
         <DashboardAsyncState State="error" Title="@T("無法載入記憶清單", "Could not load memories")"
                              Message="@T("請確認連線或存取權限後重試。", "Check your connection or access, then retry.")">
-            <Action><button type="button" class="ghost-button" @onclick="LoadAsync" disabled="@_loading">@T("重試", "Retry")</button></Action>
+            <Action><button type="button" class="ghost-button" @onclick="RetryListAsync" disabled="@_loading">@T("重試", "Retry")</button></Action>
         </DashboardAsyncState>
     }
     else if (!_deepLinkMode && _page is null)
@@ -189,8 +193,8 @@
             @if (page.TotalCount == 0 && _checkpointStaging.Count > 0)
             {
                 <div class="empty-inline">
-                    <div class="empty-inline-title">@T("正式 memory 查不到，但有 checkpoint staging", "Matching conversation checkpoints")</div>
-                    <div class="empty-inline-copy">@T("這些資料仍在 conversation checkpoint / insight pipeline，尚未確認正式入庫。", "These records are still in the checkpoint and insight pipeline, awaiting confirmation in memory storage.")</div>
+                    <div class="empty-inline-title">@T("找到符合的對話暫存紀錄", "Matching conversation checkpoints")</div>
+                    <div class="empty-inline-copy">@T("記憶清單沒有符合條件的資料。以下依關鍵字與指定的專案列出對話暫存紀錄及處理狀態。", "No memory entries matched. Conversation checkpoints are listed by keyword and the specified project, with their processing status.")</div>
                 </div>
                 <div class="stack-list">
                     @foreach (var checkpoint in _checkpointStaging)
@@ -200,19 +204,23 @@
                             <div class="stack-item-copy">@checkpoint.ProjectId / @checkpoint.ConversationId</div>
                             <div class="stack-item-meta">
                                 <span class="status-badge @PipelineStatusClass(checkpoint.PipelineStatus)">@PipelineStatusText(checkpoint.PipelineStatus)</span>
-                                <span>@checkpoint.EventType</span>
+                                <span title="@checkpoint.EventType">@CheckpointEventText(checkpoint.EventType)</span>
                                 @if (checkpoint.PromotedMemoryId.HasValue)
                                 {
-                                    <span>memory: @checkpoint.PromotedMemoryId</span>
+                                    <span class="stack-item-copy">@T("記憶 ID", "Memory ID") @checkpoint.PromotedMemoryId</span>
                                 }
                                 else if (!string.IsNullOrWhiteSpace(checkpoint.Error))
                                 {
-                                    <span>@checkpoint.Error</span>
+                                    <div class="stack-item-copy">@checkpoint.Error</div>
                                 }
                             </div>
                         </article>
                     }
                 </div>
+            }
+            else if (page.TotalCount == 0 && !_loading)
+            {
+                <div class="empty-inline" role="status">@T("沒有符合條件的記憶。", "No memories match this search.")</div>
             }
             <div class="table-scroll-shell table-scroll-shell-tall memories-table-scroll-shell"
                  data-scroll-viewport="true" role="region" tabindex="0" aria-label="@T("記憶條目", "Memory entries")">
@@ -226,22 +234,24 @@
                     </colgroup>
                     <thead>
                         <tr>
-                            <th class="memories-table-head">@T("記憶內容", "Memory content")</th>
-                            <th class="memories-table-head">@T("專案與範圍", "Project and scope")</th>
-                            <th class="memories-table-head">@T("類型與狀態", "Type and status")</th>
-                            <th class="memories-table-head">@T("來源與標籤", "Source and tags")</th>
-                            <th class="memories-table-head">@T("更新時間", "Updated")</th>
+                            <th scope="col" class="memories-table-head">@T("記憶內容", "Memory content")</th>
+                            <th scope="col" class="memories-table-head">@T("專案與範圍", "Project and scope")</th>
+                            <th scope="col" class="memories-table-head">@T("類型與狀態", "Type and status")</th>
+                            <th scope="col" class="memories-table-head">@T("來源與標籤", "Source and tags")</th>
+                            <th scope="col" class="memories-table-head">@T("更新時間", "Updated")</th>
                         </tr>
                     </thead>
                     <tbody>
                         @foreach (var item in page.Items)
                         {
-                            <tr class="@SelectedClass(item.Id)" @onclick="@(() => SelectAsync(item.Id))">
+                            <tr @key="item.Id" class="@SelectedClass(item.Id)" @onclick="@(() => SelectAsync(item))">
                                 <td>
                                     <button type="button"
                                             class="table-title memories-cell-title memories-select-button"
                                             title="@item.Title"
-                                            @onclick="@(() => SelectAsync(item.Id))"
+                                            aria-current="@(_detailTarget?.Id == item.Id ? "true" : null)"
+                                            disabled="@(!_loadedScope)"
+                                            @onclick="@(() => SelectAsync(item))"
                                             @onclick:stopPropagation="true">@item.Title</button>
                                     <div class="table-subtitle memories-cell-summary" title="@item.Summary">@item.Summary</div>
                                 </td>
@@ -267,6 +277,16 @@
                     </tbody>
                 </table>
             </div>
+            @if (page.Page > 1 || TotalPages(page) > 1)
+            {
+                <nav class="detail-actions" aria-label="@T("記憶條目分頁", "Memory pagination")">
+                    <button type="button" class="ghost-button" disabled="@(_loading || !_loadedScope || page.Page <= 1)"
+                            @onclick="() => LoadPageAsync(page, page.Page - 1)">@T("上一頁記憶", "Previous memories page")</button>
+                    <span role="status">@T($"第 {page.Page} 頁，共 {TotalPages(page)} 頁", $"Page {page.Page} of {TotalPages(page)}")</span>
+                    <button type="button" class="ghost-button" disabled="@(_loading || !_loadedScope || page.Page >= TotalPages(page))"
+                            @onclick="() => LoadPageAsync(page, page.Page + 1)">@T("下一頁記憶", "Next memories page")</button>
+                </nav>
+            }
         </section>
         }
 
@@ -275,6 +295,32 @@
             <div class="panel-scroll-body detail-scroll-shell memory-detail-shell">
                 <MemoryEditorPanel Document="@(_loadedScope && _queryMode != MemoryQueryMode.SummaryOnly ? _selected?.Document : null)"
                                    Committed="RefreshEditedMemoryAsync" />
+                @if (_pendingEditedMemory is not null)
+                {
+                    <div class="memory-detail-feedback">
+                        <div class="stack-item-meta" role="status" data-testid="memory-edit-readback-status">
+                            @(_editedMemoryReading
+                                ? T("正在讀取已儲存的記憶。", "Reading saved memory details.")
+                                : T("編輯已儲存，但尚未更新畫面中的內容。可以重新讀取，不必再儲存。",
+                                    "The edit is saved, but the displayed details could not be refreshed. Read again without saving."))
+                        </div>
+                        <button type="button" class="ghost-button" data-testid="memory-edit-readback-retry"
+                                @onclick="RetryEditedMemoryAsync" disabled="@_editedMemoryReading">
+                            @T("重新讀取已儲存的記憶", "Read saved memory details")
+                        </button>
+                    </div>
+                }
+                else if (_selected?.Document is { } displayed &&
+                    FindEditedMemoryConfirmation(displayed.ProjectId, displayed.Id) is { } confirmation &&
+                    displayed.Version > confirmation.Version)
+                {
+                    <div class="memory-detail-feedback">
+                        <div class="stack-item-meta" role="status" data-testid="memory-edit-readback-newer">
+                            @T($"本次提交版本 {confirmation.Version}；目前顯示的是較新的版本 {displayed.Version}。",
+                                $"Your edit committed version {confirmation.Version}; now showing the newer version {displayed.Version}.")
+                        </div>
+                    </div>
+                }
                 @if (_selected is null)
                 {
                     @if (_deepLinkMode)
@@ -283,7 +329,18 @@
                     }
                     else if (_selectionError)
                     {
-                        <div class="inline-error" role="alert">@T("無法讀取記憶內容。請重新選取後再試。", "Could not load the memory. Select it again to retry.")</div>
+                        <div class="memory-detail-feedback">
+                            <div class="inline-error" role="alert">@T("無法讀取記憶內容。", "Could not load the memory.")</div>
+                            @if (_detailTarget is not null)
+                            {
+                                <button type="button" class="ghost-button" @onclick="RetryDetailAsync"
+                                        disabled="@(!_loadedScope || _detailLoading)">@T("重試讀取記憶細節", "Retry memory details")</button>
+                            }
+                        </div>
+                    }
+                    else if (_detailLoading)
+                    {
+                        <div class="empty-inline" role="status">@T("正在讀取記憶資料。", "Reading the memory.")</div>
                     }
                     else
                     {
@@ -292,44 +349,45 @@
                 }
                 else
                 {
+                    var renderedDetails = _selected;
                     <div class="memory-detail-body">
                         <dl class="definition-grid memory-detail-definition-grid">
-                            <div><dt>@T("外部鍵值 (External Key)", "External key")</dt><dd>@_selected.Document.ExternalKey</dd></div>
-                            <div><dt>@T("專案 (Project)", "Project")</dt><dd>@_selected.Document.ProjectId</dd></div>
-                            <div><dt>@T("來源 (Source)", "Source")</dt><dd>@_selected.Document.SourceType / @_selected.Document.SourceRef</dd></div>
-                            <div><dt>@T("重要性 (Importance)", "Importance")</dt><dd>@_selected.Document.Importance</dd></div>
-                            <div><dt>@T("可信度 (Confidence)", "Confidence")</dt><dd>@_selected.Document.Confidence</dd></div>
-                            <div><dt>@T("版本 (Version)", "Version")</dt><dd>@_selected.Document.Version</dd></div>
-                            <div><dt>@T("狀態 (Status)", "Status")</dt><dd>@DashboardText.Label(_selected.Document.Status)</dd></div>
-                            <div><dt>@T("建立時間 (Created)", "Created")</dt><dd><ClientLocalTime Value="_selected.Document.CreatedAt" /></dd></div>
-                            <div><dt>@T("更新時間 (Updated)", "Updated")</dt><dd><ClientLocalTime Value="_selected.Document.UpdatedAt" /></dd></div>
+                            <div><dt>@T("外部鍵值", "External key")</dt><dd>@_selected.Document.ExternalKey</dd></div>
+                            <div><dt>@T("專案", "Project")</dt><dd>@_selected.Document.ProjectId</dd></div>
+                            <div><dt>@T("來源", "Source")</dt><dd>@_selected.Document.SourceType / @_selected.Document.SourceRef</dd></div>
+                            <div><dt>@T("重要性", "Importance")</dt><dd>@_selected.Document.Importance</dd></div>
+                            <div><dt>@T("可信度", "Confidence")</dt><dd>@_selected.Document.Confidence</dd></div>
+                            <div><dt>@T("版本", "Version")</dt><dd>@_selected.Document.Version</dd></div>
+                            <div><dt>@T("狀態", "Status")</dt><dd>@DashboardText.Label(_selected.Document.Status)</dd></div>
+                            <div><dt>@T("建立時間", "Created")</dt><dd><ClientLocalTime Value="_selected.Document.CreatedAt" /></dd></div>
+                            <div><dt>@T("更新時間", "Updated")</dt><dd><ClientLocalTime Value="_selected.Document.UpdatedAt" /></dd></div>
                         </dl>
 
-                        @if (_selected.SourceContext is not null)
+                        @if (_selected.SourceContext is { } source)
                         {
                             <section class="memory-detail-section">
                                 <div class="subpanel-title">@T("來源脈絡", "Source context")</div>
                                 <dl class="definition-grid">
-                                    <div><dt>@T("連接器", "Connector")</dt><dd>@(_selected.SourceContext.ConnectorName ?? "n/a")</dd></div>
-                                    <div><dt>@T("連接器 ID", "Connector ID")</dt><dd>@(_selected.SourceContext.SourceConnectionId?.ToString() ?? "n/a")</dd></div>
-                                    <div><dt>@T("來源版本", "Source revision")</dt><dd>@(_selected.SourceContext.SourceVersion ?? "n/a")</dd></div>
+                                    <div><dt>@T("連接器", "Connector")</dt><dd>@DashboardText.ValueOrNotAvailable(source.ConnectorName)</dd></div>
+                                    <div><dt>@T("連接器 ID", "Connector ID")</dt><dd>@DashboardText.ValueOrNotAvailable(source.SourceConnectionId?.ToString())</dd></div>
+                                    <div><dt>@T("來源版本", "Source revision")</dt><dd>@DashboardText.ValueOrNotAvailable(source.SourceVersion)</dd></div>
                                     <div>
                                         <dt>@T("最近同步", "Last sync")</dt>
                                         <dd>
-                                            @if (_selected.SourceContext.LastSuccessfulSyncAt.HasValue)
+                                            @if (source.LastSuccessfulSyncAt is { } lastSync)
                                             {
-                                                <ClientLocalTime Value="_selected.SourceContext.LastSuccessfulSyncAt.Value" />
+                                                <ClientLocalTime Value="lastSync" />
                                             }
                                             else
                                             {
-                                                <span>n/a</span>
+                                                <span>@T("無同步紀錄", "No sync recorded")</span>
                                             }
                                         </dd>
                                     </div>
                                 </dl>
-                                @if (_selected.SourceContext.Lineage.Count > 0)
+                                @if (source.Lineage.Count > 0)
                                 {
-                                    <div class="stack-item-meta">@string.Join(" -> ", _selected.SourceContext.Lineage)</div>
+                                    <div class="stack-item-meta">@string.Join(" -> ", source.Lineage)</div>
                                 }
                             </section>
                         }
@@ -342,7 +400,7 @@
                                 </div>
                                 <button class="ghost-button detail-reader-copy-button"
                                         type="button"
-                                        @onclick="@(() => CopyTextAsync(_selected.Document.Content, T("已複製 memory 內容。", "Memory content copied.")))">
+                                        @onclick="@(() => CopyTextAsync(renderedDetails, renderedDetails.Document.Content, T("已複製記憶內容。", "Memory content copied.")))">
                                     @T("複製內容", "Copy content")
                                 </button>
                             </div>
@@ -375,7 +433,7 @@
                                             </div>
                                             <button class="ghost-button detail-reader-copy-button"
                                                     type="button"
-                                                    @onclick="@(() => CopyTextAsync(chunk.ChunkText, T($"已複製內容片段 #{chunk.ChunkIndex}。", $"Copied content chunk #{chunk.ChunkIndex}.")))">
+                                                    @onclick="@(() => CopyTextAsync(renderedDetails, chunk.ChunkText, T($"已複製內容片段 #{chunk.ChunkIndex}。", $"Copied content chunk #{chunk.ChunkIndex}.")))">
                                                 @T("複製", "Copy")
                                             </button>
                                         </div>
@@ -452,9 +510,21 @@
     private string? _sourceType;
     private string? _tag;
     private PagedResult<MemoryListItemResult>? _page;
+    private MemoryListRequest? _appliedListRequest, _failedListRequest;
     private MemoryDetailsResult? _selected;
+    private MemoryListItemResult? _detailTarget;
+    private bool _detailLoading;
+    private MemoryViewer? _viewer;
+    private long _authNotification;
+    private bool _disposed;
+    private sealed record MemoryViewer(DashboardProjectAccount Identity, bool CanRebuild);
     private long _selectionRequest;
-    private ((long Selection, string SubjectKey, DashboardExportAccount? Account) Source, int Version)? _editReadbackFloor;
+    private sealed record EditedMemoryConfirmation(Guid MemoryId, string ProjectId, int Version, int HighestSeenVersion,
+        string SubjectKey, DashboardExportAccount? Account);
+    private sealed record EditedMemoryReadback(EditedMemoryConfirmation Confirmation, MemoryViewer Viewer, long Scope, long Selection);
+    private readonly Dictionary<(string Project, Guid MemoryId), EditedMemoryConfirmation> _editedMemoryConfirmations = new();
+    private EditedMemoryReadback? _pendingEditedMemory;
+    private bool _editedMemoryReading;
     private long _scopeGeneration;
     private bool _loadedScope;
     private bool _deepLinkMode;
@@ -526,19 +596,19 @@
             return;
 
         var request = _selectionRequest;
+        var scope = _scopeGeneration;
         _loading = true;
         try
         {
-            var account = await DashboardExportAccount.RequireAsync(Authentication);
-            if (request != _selectionRequest) return;
+            var viewer = await BindViewerAsync(scope);
+            if (request != _selectionRequest || viewer?.Identity.Account is not { } account) return;
 
             var details = await ApiClient.GetMemoryDetailsAsync(id, account, CancellationToken.None);
             if (request != _selectionRequest || details?.Document is not { } document || document.Id != id ||
                 !ProjectContext.Matches(projectId, document.ProjectId))
                 return;
 
-            await account.EnsureCurrentAsync(Authentication);
-            if (request != _selectionRequest) return;
+            if (!await IsCurrentViewerAsync(viewer, scope) || request != _selectionRequest) return;
             _selected = details;
             _lastUpdatedAt = DateTimeOffset.UtcNow;
         }
@@ -555,170 +625,394 @@
 
     private void OnAuthenticationStateChanged(Task<AuthenticationState> state)
     {
-        _ = InvokeAsync(() =>
+        var notification = Interlocked.Increment(ref _authNotification);
+        _ = InvokeAsync(async () =>
         {
-            if (!_deepLinkMode) return;
-            InvalidateSelection();
-            _loading = false;
-            _lastUpdatedAt = null;
+            if (_disposed) return;
+            var viewer = await ReadViewerAsync();
+            if (_disposed || notification != Volatile.Read(ref _authNotification) || viewer == _viewer) return;
+            ClearAccountView();
             StateHasChanged();
+            if (!_deepLinkMode && viewer is not null)
+            {
+                await LoadAsync();
+                if (!_disposed) StateHasChanged();
+            }
         });
     }
 
     public void Dispose()
     {
+        _disposed = true;
         Authentication.AuthenticationStateChanged -= OnAuthenticationStateChanged;
         InvalidateSelection();
     }
 
-    private async Task LoadAsync()
-    {
-        if (_deepLinkMode) return;
+    private static int TotalPages(PagedResult<MemoryListItemResult> page)
+        => (int)Math.Max(1L, ((long)page.TotalCount + page.PageSize - 1) / Math.Max(page.PageSize, 1));
 
-        var previousSelection = _selected?.Document.Id;
+    private Task LoadAsync() => LoadResultsAsync(new MemoryListRequest(
+        _query, Parse<MemoryScope>(_scope), Parse<MemoryType>(_memoryType), Parse<MemoryStatus>(_status),
+        string.IsNullOrWhiteSpace(_sourceType) ? null : _sourceType, string.IsNullOrWhiteSpace(_tag) ? null : _tag,
+        ResolveSelectedProjectId(), ResolveProjectQuery(), ParseProjectIds(_includedProjectIds), _queryMode, _useSummaryLayer));
+
+    private Task RetryListAsync() => _failedListRequest is { } request ? LoadResultsAsync(request) : LoadAsync();
+
+    private Task LoadPageAsync(PagedResult<MemoryListItemResult> visiblePage, int target)
+        => !_loading && _loadedScope && ReferenceEquals(visiblePage, _page) && _appliedListRequest is { } applied &&
+            target >= 1 && target <= TotalPages(visiblePage)
+            ? LoadResultsAsync(applied with { Page = target })
+            : Task.CompletedTask;
+
+    private async Task LoadResultsAsync(MemoryListRequest listRequest)
+    {
+        if (_deepLinkMode || _disposed || _loading) return;
+
+        var previousSelection = _selected?.Document.Id ?? _pendingEditedMemory?.Confirmation.MemoryId;
+        ClearEditedMemoryReadback();
         var minimumSelection = ++_selectionRequest;
         var scope = _scopeGeneration;
         _loadedScope = false;
         _selected = null;
+        _detailTarget = null;
+        _detailLoading = false;
         _selectionError = false;
         _listError = false;
+        _failedListRequest = null;
         _loading = true;
         await InvokeAsync(StateHasChanged);
         try
         {
-            var page = await ApiClient.GetMemoriesAsync(
-                new MemoryListRequest(
-                    _query,
-                    Parse<MemoryScope>(_scope),
-                    Parse<MemoryType>(_memoryType),
-                    Parse<MemoryStatus>(_status),
-                    string.IsNullOrWhiteSpace(_sourceType) ? null : _sourceType,
-                    string.IsNullOrWhiteSpace(_tag) ? null : _tag,
-                    ResolveSelectedProjectId(),
-                    ResolveProjectQuery(),
-                    ParseProjectIds(_includedProjectIds),
-                    _queryMode,
-                    _useSummaryLayer,
-                    1,
-                    25),
-                CancellationToken.None);
+            var viewer = await BindViewerAsync(scope);
+            if (viewer is null) return;
+            var page = await ApiClient.GetMemoriesAsync(listRequest, CancellationToken.None, viewer.Identity.Account);
 
-            if (scope != _scopeGeneration) return;
+            if (!await IsCurrentViewerAsync(viewer, scope)) return;
             _page = page;
+            _appliedListRequest = listRequest;
+            _checkpointStaging = [];
             _loadedScope = true;
             if (minimumSelection == _selectionRequest && previousSelection is Guid selectedId &&
-                _page.Items.Any(item => item.Id == selectedId))
+                page.Items.FirstOrDefault(item => item.Id == selectedId) is { } selectedItem)
             {
-                await SelectAsync(selectedId);
+                await SelectAsync(selectedItem);
             }
 
-            var checkpoints = page.TotalCount == 0 && !string.IsNullOrWhiteSpace(_query)
-                ? await LoadCheckpointStagingAsync()
+            var checkpoints = viewer.CanRebuild && page.TotalCount == 0 && !string.IsNullOrWhiteSpace(listRequest.Query)
+                ? await LoadCheckpointStagingAsync(listRequest, viewer)
                 : [];
-            if (scope != _scopeGeneration) return;
+            if (!await IsCurrentViewerAsync(viewer, scope)) return;
             _checkpointStaging = checkpoints;
             _lastUpdatedAt = DateTimeOffset.UtcNow;
         }
         catch (Exception error) when (IsMemoryRequestFailure(error))
         {
-            if (scope == _scopeGeneration)
+            if (_viewer is { } viewer && await IsCurrentViewerAsync(viewer, scope))
             {
+                if (IsMemoryReadDenied(error))
+                {
+                    ClearAccountView();
+                    return;
+                }
                 _page = null;
                 _checkpointStaging = [];
+                _failedListRequest = listRequest;
                 _listError = true;
             }
         }
         finally
         {
-            if (!_deepLinkMode) _loading = false;
+            if (!_deepLinkMode && scope == _scopeGeneration) _loading = false;
         }
     }
 
-    private async Task SelectAsync(Guid id)
-    {
-        if (_deepLinkMode) return;
+    private Task RetryDetailAsync() => _detailTarget is { } item && !_detailLoading ? SelectAsync(item) : Task.CompletedTask;
 
+    private async Task SelectAsync(MemoryListItemResult item)
+    {
+        if (_deepLinkMode || !_loadedScope || _viewer is not { } viewer ||
+            _page?.Items.Any(row => ReferenceEquals(row, item)) != true) return;
+        if (_pendingEditedMemory is { } readback && MatchesEditedMemorySelection(readback) &&
+            readback.Confirmation.MemoryId == item.Id && ProjectContext.Matches(item.ProjectId, readback.Confirmation.ProjectId))
+        {
+            await ReadEditedMemoryAsync(readback);
+            return;
+        }
+
+        ClearEditedMemoryReadback();
         var request = ++_selectionRequest;
+        var scope = _scopeGeneration;
+        bool OwnsSelection() => scope == _scopeGeneration && request == _selectionRequest;
+        _detailTarget = item;
         _selected = null;
         _selectionError = false;
-        var project = _page?.Items.FirstOrDefault(item => item.Id == id)?.ProjectId;
+        _detailLoading = true;
+        if (FindEditedMemoryConfirmation(item.ProjectId, item.Id) is { } confirmation)
+        {
+            _detailLoading = false;
+            _pendingEditedMemory = new(confirmation, viewer, scope, request);
+            await ReadEditedMemoryAsync(_pendingEditedMemory);
+            return;
+        }
+
         try
         {
-            var details = await ApiClient.GetMemoryDetailsAsync(id, CancellationToken.None);
-            if (request == _selectionRequest && details?.Document.Id == id &&
-                project is not null && ProjectContext.Matches(project, details.Document.ProjectId))
+            if (!await IsCurrentViewerAsync(viewer, scope) || !OwnsSelection()) return;
+            var details = viewer.Identity.Account is { } account
+                ? await ApiClient.GetMemoryDetailsAsync(item.Id, account, CancellationToken.None)
+                : await ApiClient.GetMemoryDetailsAsync(item.Id, CancellationToken.None);
+            if (!await IsCurrentViewerAsync(viewer, scope) || !OwnsSelection()) return;
+            if (details is null)
             {
-                _selected = details;
+                RemoveUnavailableMemory(item.Id);
+                return;
             }
+
+            if (details.Document.Id != item.Id || !ProjectContext.Matches(item.ProjectId, details.Document.ProjectId))
+            {
+                _selectionError = true;
+                return;
+            }
+            _selected = details;
         }
         catch (Exception error) when (IsMemoryRequestFailure(error))
         {
-            if (request == _selectionRequest) _selectionError = true;
+            if (!await IsCurrentViewerAsync(viewer, scope)) return;
+            if (IsMemoryReadDenied(error)) ClearAccountView();
+            else if (OwnsSelection()) _selectionError = true;
+        }
+        finally
+        {
+            if (OwnsSelection()) _detailLoading = false;
         }
     }
 
     private void InvalidateSelection()
     {
         _scopeGeneration++;
+        _failedListRequest = null;
         _selectionRequest++;
         _loadedScope = false;
+        _loading = _detailLoading = false;
+        _detailTarget = null;
+        ClearEditedMemoryReadback();
+        _editedMemoryConfirmations.Clear();
         _selected = null;
         _selectionError = false;
     }
 
-    private async Task RefreshEditedMemoryAsync((MemoryEditReceipt Receipt, string SubjectKey, DashboardExportAccount? Account) edit)
+    private async Task<MemoryViewer?> ReadViewerAsync()
     {
-        var receipt = edit.Receipt;
-        var selection = _selectionRequest;
-        var source = (Selection: selection, edit.SubjectKey, edit.Account);
-        bool IsCurrentSelection() => selection == _selectionRequest && _loadedScope &&
-            _selected?.Document.Id == receipt.MemoryId && ProjectContext.Matches(_selected.Document.ProjectId, receipt.ProjectId);
-        int ConfirmedVersion() => _editReadbackFloor is { } floor && floor.Source == source ? floor.Version : 0;
-
-        if (!IsCurrentSelection()) return;
         try
         {
-            if (!await IsCurrentActorAsync() || !IsCurrentSelection()) return;
-
-            _editReadbackFloor = (source, Math.Max(ConfirmedVersion(), receipt.Version));
-            var details = edit.Account is { } account
-                ? await ApiClient.GetMemoryDetailsAsync(receipt.MemoryId, account, CancellationToken.None)
-                : await ApiClient.GetMemoryDetailsAsync(receipt.MemoryId, CancellationToken.None);
-
-            if (!IsCurrentSelection() || details?.Document is not { } document || document.Id != receipt.MemoryId ||
-                document.Version < receipt.Version || !ProjectContext.Matches(document.ProjectId, receipt.ProjectId) || !await IsCurrentActorAsync() ||
-                !IsCurrentSelection() || _selected is not { } selected)
-                return;
-
-            if (document.Version >= Math.Max(selected.Document.Version, ConfirmedVersion()))
-                _selected = details;
-        }
-        catch (Exception error) when (error is HttpRequestException or InvalidOperationException or UnauthorizedAccessException or
-            System.Text.Json.JsonException or OperationCanceledException)
-        {
-            // Keep the receipt confirmation. Re-reading display details is independent of the edit.
-        }
-
-        async Task<bool> IsCurrentActorAsync()
-        {
             var user = (await Authentication.GetAuthenticationStateAsync()).User;
-            return WorkItemEditorIdentity.SubjectKey(user) == edit.SubjectKey && DashboardProjectAccount.Read(user).Account == edit.Account;
+            return new(DashboardProjectAccount.Read(user), DashboardRouteAuthorization.IsAdmin(user));
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 
-    private async Task<IReadOnlyList<ConversationCheckpointSearchResult>> LoadCheckpointStagingAsync()
+    private async Task<MemoryViewer?> BindViewerAsync(long scope)
+    {
+        var current = await ReadViewerAsync();
+        if (_disposed || scope != _scopeGeneration) return null;
+        if (current is null || (_viewer is not null && current != _viewer))
+        {
+            ClearAccountView();
+            return null;
+        }
+        _viewer = current;
+        return current;
+    }
+
+    private async Task<bool> IsCurrentViewerAsync(MemoryViewer viewer, long scope)
+    {
+        if (_disposed || scope != _scopeGeneration || viewer != _viewer) return false;
+        var current = await ReadViewerAsync();
+        if (_disposed || scope != _scopeGeneration || viewer != _viewer) return false;
+        if (current == viewer) return true;
+        ClearAccountView();
+        return false;
+    }
+
+    private void ClearAccountView()
+    {
+        InvalidateSelection();
+        _viewer = null;
+        _page = null;
+        _appliedListRequest = null;
+        _checkpointStaging = [];
+        _projectSuggestions = [];
+        _projectShortcutState = null;
+        _query = _projectIdInput = _selectedProjectId = _includedProjectIds = _scope = _memoryType = _status = _sourceType = _tag = null;
+        _queryMode = MemoryQueryMode.CurrentOnly;
+        _useSummaryLayer = false;
+        _lastUpdatedAt = null;
+        ClearMessage();
+        _listError = !_deepLinkMode;
+    }
+
+    private static bool IsMemoryReadDenied(Exception error)
+        => error is UnauthorizedAccessException or HttpRequestException
+            { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden };
+
+    private void RemoveUnavailableMemory(Guid memoryId)
+    {
+        var projectId = _selected?.Document.ProjectId ?? _detailTarget?.ProjectId;
+        if (projectId is not null)
+            _editedMemoryConfirmations.Remove(EditConfirmationKey(projectId, memoryId));
+        if (_page is { } page)
+            _page = page with { Items = page.Items.Where(row => row.Id != memoryId).ToArray() };
+        _selectionRequest++;
+        _selected = null;
+        _detailTarget = null;
+        _detailLoading = false;
+        ClearEditedMemoryReadback();
+        _selectionError = true;
+    }
+
+    private void ClearEditedMemoryReadback()
+    {
+        _pendingEditedMemory = null;
+        _editedMemoryReading = false;
+    }
+
+    private static (string Project, Guid MemoryId) EditConfirmationKey(string projectId, Guid memoryId)
+        => (ProjectContext.IdentityKey(projectId), memoryId);
+
+    private EditedMemoryConfirmation? FindEditedMemoryConfirmation(string projectId, Guid memoryId)
+        => _viewer is { } viewer &&
+            _editedMemoryConfirmations.TryGetValue(EditConfirmationKey(projectId, memoryId), out var confirmation) &&
+            confirmation.Account == viewer.Identity.Account ? confirmation : null;
+
+    private bool MatchesEditedMemorySelection(EditedMemoryReadback readback)
+    {
+        if (_disposed || !_loadedScope || _scopeGeneration != readback.Scope || _selectionRequest != readback.Selection ||
+            _viewer != readback.Viewer)
+            return false;
+
+        var id = _selected?.Document.Id ?? _detailTarget?.Id;
+        var projectId = _selected?.Document.ProjectId ?? _detailTarget?.ProjectId;
+        return id == readback.Confirmation.MemoryId && ProjectContext.Matches(projectId, readback.Confirmation.ProjectId);
+    }
+
+    private async Task<bool> IsCurrentEditedMemoryActorAsync(EditedMemoryReadback readback)
+    {
+        if (!MatchesEditedMemorySelection(readback) || !await IsCurrentViewerAsync(readback.Viewer, readback.Scope))
+            return false;
+
+        string currentSubject;
+        try
+        {
+            currentSubject = WorkItemEditorIdentity.SubjectKey((await Authentication.GetAuthenticationStateAsync()).User);
+        }
+        catch (Exception error) when (IsMemoryRequestFailure(error))
+        {
+            if (MatchesEditedMemorySelection(readback)) ClearAccountView();
+            return false;
+        }
+
+        if (!MatchesEditedMemorySelection(readback) || !await IsCurrentViewerAsync(readback.Viewer, readback.Scope) ||
+            !MatchesEditedMemorySelection(readback))
+            return false;
+
+        if (currentSubject == readback.Confirmation.SubjectKey && readback.Viewer.Identity.Account == readback.Confirmation.Account)
+            return true;
+
+        ClearAccountView();
+        return false;
+    }
+
+    private async Task RefreshEditedMemoryAsync((MemoryEditReceipt Receipt, string SubjectKey, DashboardExportAccount? Account) edit)
+    {
+        if (_viewer is not { } viewer) return;
+        var receipt = edit.Receipt;
+        var confirmation = new EditedMemoryConfirmation(receipt.MemoryId, receipt.ProjectId, receipt.Version, receipt.Version,
+            edit.SubjectKey, edit.Account);
+        var readback = new EditedMemoryReadback(confirmation, viewer, _scopeGeneration, _selectionRequest);
+        if (!await IsCurrentEditedMemoryActorAsync(readback) || !MatchesEditedMemorySelection(readback)) return;
+
+        var previous = FindEditedMemoryConfirmation(receipt.ProjectId, receipt.MemoryId);
+        if (previous is not null && previous.Version >= receipt.Version) return;
+
+        // Preserve both the submitted version and the highest version observed in this scope.
+        var highest = Math.Max(receipt.Version, Math.Max(previous?.HighestSeenVersion ?? 0, _selected?.Document.Version ?? 0));
+        confirmation = confirmation with { HighestSeenVersion = highest };
+        _editedMemoryConfirmations[EditConfirmationKey(receipt.ProjectId, receipt.MemoryId)] = confirmation;
+        _pendingEditedMemory = readback with { Confirmation = confirmation };
+        _editedMemoryReading = false;
+        await ReadEditedMemoryAsync(_pendingEditedMemory);
+    }
+
+    private Task RetryEditedMemoryAsync()
+        => _pendingEditedMemory is { } readback ? ReadEditedMemoryAsync(readback) : Task.CompletedTask;
+
+    private async Task ReadEditedMemoryAsync(EditedMemoryReadback readback)
+    {
+        bool OwnsReadback() => ReferenceEquals(_pendingEditedMemory, readback) && MatchesEditedMemorySelection(readback);
+        if (!OwnsReadback() || _editedMemoryReading) return;
+
+        var confirmation = readback.Confirmation;
+        _editedMemoryReading = true;
+        try
+        {
+            if (!await IsCurrentEditedMemoryActorAsync(readback) || !OwnsReadback()) return;
+            var details = confirmation.Account is { } account
+                ? await ApiClient.GetMemoryDetailsAsync(confirmation.MemoryId, account, CancellationToken.None)
+                : await ApiClient.GetMemoryDetailsAsync(confirmation.MemoryId, CancellationToken.None);
+
+            if (!OwnsReadback() || !await IsCurrentEditedMemoryActorAsync(readback) || !OwnsReadback())
+                return;
+            if (details is null)
+            {
+                RemoveUnavailableMemory(confirmation.MemoryId);
+                return;
+            }
+
+            var document = details.Document;
+            if (document.Id != confirmation.MemoryId || !ProjectContext.Matches(document.ProjectId, confirmation.ProjectId) ||
+                document.Version < Math.Max(_selected?.Document.Version ?? 0, confirmation.HighestSeenVersion))
+                return;
+
+            if (document.Version > confirmation.HighestSeenVersion)
+            {
+                _editedMemoryConfirmations[EditConfirmationKey(confirmation.ProjectId, confirmation.MemoryId)] =
+                    confirmation with { HighestSeenVersion = document.Version };
+            }
+
+            _selected = details;
+            ClearEditedMemoryReadback();
+        }
+        catch (Exception error) when (IsMemoryRequestFailure(error))
+        {
+            if (IsMemoryReadDenied(error) && OwnsReadback() &&
+                await IsCurrentEditedMemoryActorAsync(readback) && OwnsReadback())
+                ClearAccountView();
+            // The confirmed receipt stays separate from the unverified details.
+        }
+        finally
+        {
+            if (OwnsReadback()) _editedMemoryReading = false;
+        }
+    }
+
+    private async Task<IReadOnlyList<ConversationCheckpointSearchResult>> LoadCheckpointStagingAsync(
+        MemoryListRequest listRequest, MemoryViewer viewer)
     {
         try
         {
             return await ApiClient.SearchConversationCheckpointsAsync(
                 new ConversationCheckpointSearchRequest(
-                    _query,
-                    ResolveSelectedProjectId(),
+                    listRequest.Query,
+                    listRequest.ProjectId,
                     null,
                     5),
-                CancellationToken.None);
+                CancellationToken.None, viewer.Identity.Account);
         }
-        catch (Exception error) when (IsMemoryRequestFailure(error))
+        catch (Exception error) when (IsMemoryRequestFailure(error) &&
+            (!IsMemoryReadDenied(error) || error is HttpRequestException { StatusCode: System.Net.HttpStatusCode.Forbidden }))
         {
             return [];
         }
@@ -750,19 +1044,22 @@
 
     private async Task RefreshSharedSummaryAsync()
     {
-        if (_deepLinkMode) return;
+        if (_deepLinkMode || _loading || _viewer is not { CanRebuild: true } viewer) return;
 
+        var scope = _scopeGeneration;
         _loading = true;
         await InvokeAsync(StateHasChanged);
         try
         {
+            if (!await IsCurrentViewerAsync(viewer, scope)) return;
             var projectId = ResolveSelectedProjectId();
             var result = await ApiClient.EnqueueSummaryRefreshAsync(
                 new EnqueueSummaryRefreshRequest(
                     projectId,
                     projectId is null ? null : ParseProjectIds(_includedProjectIds)),
-                CancellationToken.None);
+                CancellationToken.None, viewer.Identity.Account);
 
+            if (!await IsCurrentViewerAsync(viewer, scope)) return;
             ShowMessage(projectId is null
                 ? T($"已排入全部共用綜合層重建工作：{result.JobId}", $"Queued a rebuild of all shared summaries. Job ID {result.JobId}.")
                 : T($"已排入共用綜合層重建工作：{result.JobId}", $"Queued a shared summary rebuild. Job ID {result.JobId}."));
@@ -770,12 +1067,12 @@
         }
         catch (Exception error) when (IsMemoryRequestFailure(error))
         {
-            if (!_deepLinkMode)
+            if (!_deepLinkMode && await IsCurrentViewerAsync(viewer, scope))
                 ShowMessage(T("無法確認共用綜合層重建是否已排入。請查看背景工作。", "Could not confirm the shared summary rebuild. Check background jobs."));
         }
         finally
         {
-            if (!_deepLinkMode) _loading = false;
+            if (!_deepLinkMode && scope == _scopeGeneration) _loading = false;
         }
     }
 
@@ -788,21 +1085,22 @@
     private void ClearMessage()
         => _message = null;
 
-    private async Task CopyTextAsync(string? text, string message)
+    private async Task CopyTextAsync(MemoryDetailsResult details, string? text, string message)
     {
-        if (string.IsNullOrEmpty(text))
-        {
-            return;
-        }
+        if (string.IsNullOrEmpty(text) || _viewer is not { } viewer || !ReferenceEquals(_selected, details)) return;
 
+        var scope = _scopeGeneration;
         try
         {
+            if (!await IsCurrentViewerAsync(viewer, scope) || !ReferenceEquals(_selected, details)) return;
             await JsRuntime.InvokeVoidAsync("contextHubDashboard.copyText", text);
-            ShowMessage(message);
+            if (await IsCurrentViewerAsync(viewer, scope) && ReferenceEquals(_selected, details))
+                ShowMessage(message);
         }
         catch (JSException)
         {
-            ShowMessage(T("複製失敗，請改用手動複製內容。", "Copy failed. Copy the content manually."));
+            if (await IsCurrentViewerAsync(viewer, scope) && ReferenceEquals(_selected, details))
+                ShowMessage(T("複製失敗，請改用手動複製內容。", "Copy failed. Copy the content manually."));
         }
     }
 
@@ -834,14 +1132,22 @@
         if (_deepLinkMode) return;
 
         var scope = _scopeGeneration;
+        var viewer = await BindViewerAsync(scope);
+        if (viewer is null) return;
         try
         {
-            var suggestions = await ApiClient.GetMemoryProjectsAsync(query, 8, CancellationToken.None);
-            if (scope == _scopeGeneration) _projectSuggestions = suggestions;
+            var suggestions = viewer.Identity.Account is { } account
+                ? await ApiClient.GetMemoryProjectsAsync(query, 8, account, CancellationToken.None)
+                : await ApiClient.GetMemoryProjectsAsync(query, 8, CancellationToken.None);
+            if (await IsCurrentViewerAsync(viewer, scope)) _projectSuggestions = suggestions;
         }
         catch (Exception error) when (IsMemoryRequestFailure(error))
         {
-            if (scope == _scopeGeneration) _projectSuggestions = [];
+            if (await IsCurrentViewerAsync(viewer, scope))
+            {
+                if (IsMemoryReadDenied(error)) ClearAccountView();
+                else _projectSuggestions = [];
+            }
         }
     }
 
@@ -870,7 +1176,7 @@
         => Enum.TryParse<TEnum>(value, true, out var parsed) ? parsed : null;
 
     private string SelectedClass(Guid id)
-        => _selected?.Document.Id == id ? "selected-row" : string.Empty;
+        => _detailTarget?.Id == id ? "selected-row" : string.Empty;
 
     private static string StatusClass(string status)
         => status.ToLowerInvariant() switch
@@ -892,14 +1198,25 @@
     private static string PipelineStatusText(string status)
         => status.ToLowerInvariant() switch
         {
-            "checkpoint-only" => T("已在 checkpoint，尚未正式入庫", "Awaiting storage from checkpoint"),
-            "ingest-pending" => T("等待產生 insight", "Awaiting insight"),
-            "ingest-failed" => T("insight 產生失敗", "Insight generation failed"),
-            "insight-pending" => T("insight 待 promotion", "Insight awaiting promotion"),
-            "promotion-pending" => T("promotion 排程中", "Promotion queued"),
-            "promotion-failed" => T("promotion 失敗", "Promotion failed"),
-            "promoted" => T("已正式入庫", "Stored in memory"),
+            "checkpoint-only" => T("已暫存，尚未寫入記憶", "Checkpoint saved, memory not yet created"),
+            "ingest-pending" => T("等待產生洞察", "Awaiting insight"),
+            "ingest-failed" => T("洞察產生失敗", "Insight generation failed"),
+            "insight-pending" => T("洞察等待寫入記憶", "Insight awaiting promotion"),
+            "promotion-pending" => T("寫入記憶作業已排入", "Promotion queued"),
+            "promotion-failed" => T("寫入記憶失敗", "Promotion failed"),
+            "promoted" => T("已寫入記憶", "Stored in memory"),
             _ => status
+        };
+
+    private static string CheckpointEventText(ConversationEventType eventType)
+        => eventType switch
+        {
+            ConversationEventType.TurnCompleted => T("對話輪次完成", "Turn completed"),
+            ConversationEventType.SessionCheckpoint => T("工作階段檢查點", "Session checkpoint"),
+            ConversationEventType.Idle => T("閒置", "Idle"),
+            ConversationEventType.ProjectSwitched => T("切換專案", "Project switched"),
+            ConversationEventType.TaskSwitched => T("切換任務", "Task switched"),
+            _ => eventType.ToString()
         };
 
     private static string BuildTagSummary(IReadOnlyList<string> tags)

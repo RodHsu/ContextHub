@@ -50,6 +50,12 @@ public sealed class ProjectWorkItemReadEndpointTests
         (await client.GetAsync("/api/work-items?projectId=ContextHub")).StatusCode.Should().Be(HttpStatusCode.OK);
         service.ListRequest.Should().Be(new ProjectWorkItemListRequest("ContextHub"));
         (await client.GetAsync("/api/work-items?projectId=ContextHub&status=unknown")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await client.GetAsync("/api/work-items?projectId=ContextHub&excludeStatus=unknown")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await client.GetAsync("/api/work-items?projectId=ContextHub&excludeStatus=999")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await client.GetAsync("/api/work-items?projectId=ContextHub&excludeStatus=InProgress&definitionState=ReadyForDevelopment&offset=100")).StatusCode.Should().Be(HttpStatusCode.OK);
+        service.ListRequest.Should().Be(new ProjectWorkItemListRequest("ContextHub", Offset: 100,
+            DefinitionState: ProjectWorkItemDefinitionState.ReadyForDevelopment)
+        { ExcludeStatus = ProjectWorkItemStatus.InProgress });
         (await client.GetAsync("/api/work-items?projectId=ContextHub&offset=not-a-number")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 

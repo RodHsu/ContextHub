@@ -20,7 +20,11 @@ internal sealed partial class BrowserTestContextHubApiClient
     public Task<SkillCanonicalTagBindingsResult?> GetSkillCanonicalTagsAsync(
         Guid skillId, string projectId, int offset, int limit, DashboardExportAccount account, CancellationToken cancellationToken)
         => ReadSkillTagFixtureAsync(skillId, projectId, offset, account, cancellationToken,
-            () => new SkillCanonicalTagBindingsResult(skillId, projectId, offset, false,
+            () => UseSkillTagPagingFixture() && projectId == SkillTagFixtureProject
+                ? new SkillCanonicalTagBindingsResult(skillId, projectId, offset, offset + limit < InventoryLoadCount,
+                    DomainRows(index => new SkillCanonicalTagBindingResult(InventoryLoadId("78810000", index), InventoryLoadId("78820000", index),
+                        DomainLoadName("TAG", index), 8, "Manual", 1m)).Skip(offset).Take(limit).ToArray())
+                : new SkillCanonicalTagBindingsResult(skillId, projectId, offset, false,
                 projectId == SkillTagFixtureProject && _skillTagFixtureRevision is 8 or 10
                     ? [new(SkillTagFixtureBinding, SkillTagFixtureDefinition, SkillTagFixtureName, _skillTagFixtureRevision, "Manual", 1m)]
                     : []));
@@ -36,7 +40,11 @@ internal sealed partial class BrowserTestContextHubApiClient
     public Task<RestorableSkillCanonicalTags?> GetRestorableSkillCanonicalTagsAsync(
         Guid skillId, string projectId, int offset, int limit, DashboardExportAccount account, CancellationToken cancellationToken)
         => ReadSkillTagFixtureAsync(skillId, projectId, offset, account, cancellationToken,
-            () => new RestorableSkillCanonicalTags(skillId, projectId, offset, false,
+            () => UseSkillTagPagingFixture() && projectId == SkillTagFixtureProject
+                ? new RestorableSkillCanonicalTags(skillId, projectId, offset, offset + limit < InventoryLoadCount,
+                    DomainRows(index => new RestorableSkillCanonicalTag(InventoryLoadId("78830000", index), InventoryLoadId("78840000", index),
+                        DomainLoadName("REMOVED-TAG", index), 9, InventoryLoadId("78850000", index), BrowserAuditTime)).Skip(offset).Take(limit).ToArray())
+                : new RestorableSkillCanonicalTags(skillId, projectId, offset, false,
                 projectId == SkillTagFixtureProject && _skillTagFixtureRevision == 9
                     ? [new(SkillTagFixtureDefinition, SkillTagFixtureBinding, SkillTagFixtureName, _skillTagFixtureRevision,
                         _skillTagFixtureRemovalReceipt, BrowserAuditTime)]
@@ -72,17 +80,20 @@ internal sealed partial class BrowserTestContextHubApiClient
             removalReceipt, _skillTagFixtureRevision, ++_skillTagFixtureRevision, BrowserAuditTime));
     }
 
-    private Task<T?> ReadSkillTagFixtureAsync<T>(
+    private async Task<T?> ReadSkillTagFixtureAsync<T>(
         Guid skillId, string project, int offset, DashboardExportAccount account, CancellationToken cancellationToken, Func<T> read)
         where T : class
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!UseSkillCanonicalTagFixture() || skillId != BrowserSkill.Id || offset != 0 ||
+        if (!UseSkillCanonicalTagFixture() || skillId != BrowserSkill.Id || (offset != 0 && !UseSkillTagPagingFixture()) ||
+            offset is < 0 or > InventoryLoadCount ||
             project is not (SkillTagFixtureProject or SkillTagFixtureOtherProject))
-            return Task.FromResult<T?>(null);
+            return null;
 
         _skillTagFixtureAccount ??= account;
-        return Task.FromResult<T?>(account == _skillTagFixtureAccount ? read() : null);
+        if (UseSkillTagPagingFixture() && offset == 25)
+            await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+        return account == _skillTagFixtureAccount ? read() : null;
     }
 
     private bool AcceptSkillTagFixtureWrite(
@@ -95,4 +106,6 @@ internal sealed partial class BrowserTestContextHubApiClient
         => _environment.IsEnvironment("Testing") &&
             QueryHelpers.ParseQuery(_navigation.ToAbsoluteUri(_navigation.Uri).Query)
                 .TryGetValue("skillCanonicalTagFixture", out var enabled) && enabled == "true";
+
+    private bool UseSkillTagPagingFixture() => IsFixtureEnabled("skillTagPageLoad");
 }

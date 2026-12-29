@@ -42,15 +42,18 @@
 }
 
 #components-reconnect-modal {
+    --reconnect-inset: min(12vh, 5rem);
     width: min(calc(100% - 2rem), 34rem);
-    margin: min(12vh, 5rem) auto;
+    max-height: calc(100dvh - var(--reconnect-inset) - var(--reconnect-inset));
+    margin: var(--reconnect-inset) auto;
     padding: 0;
     border: 1px solid var(--border-strong);
     border-radius: 8px;
     background: var(--bg-panel);
     color: var(--text);
     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.38);
-    overflow: hidden;
+    overflow-x: hidden;
+    overflow-y: auto;
 }
 
 #components-reconnect-modal::backdrop {
@@ -215,8 +218,8 @@
 
 @media (max-width: 640px) {
     #components-reconnect-modal {
+        --reconnect-inset: min(2rem, 5vh);
         width: min(calc(100% - 1rem), 30rem);
-        margin: 2rem auto;
     }
 
     .components-reconnect-shell {

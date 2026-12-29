@@ -200,7 +200,8 @@ public enum ProjectWorkItemDefinitionState
     Draft,
     ReadyForDevelopment,
     Frozen,
-    Superseded
+    Superseded,
+    InDevelopment
 }
 
 public enum MaintenanceRunStatus

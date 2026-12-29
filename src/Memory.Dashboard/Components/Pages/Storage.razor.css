@@ -1,0 +1,29 @@
+.storage-with-feedback {
+    grid-template-rows: max-content;
+    grid-auto-rows: max-content;
+    align-content: start;
+}
+
+.storage-feedback {
+    grid-column: 1 / -1;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-self: start;
+    gap: 0.5rem;
+    inline-size: 100%;
+    min-inline-size: 0;
+    min-block-size: max-content;
+}
+
+.storage-read-error,
+.storage-retry-actions {
+    flex: none;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.storage-retry-actions > button {
+    max-inline-size: 100%;
+    white-space: normal;
+}

@@ -28,7 +28,7 @@ public sealed partial class DashboardBrowserUiTests
         await prepare.ClickAsync();
         await publish.ClickAsync();
         await Expect(page.GetByText("已確認發布版本", new() { Exact = false })).ToBeVisibleAsync();
-        await Expect(page.GetByRole(AriaRole.Row).Filter(new() { HasText = "1.0.0" })).ToContainTextAsync("Published");
+        await Expect(page.GetByRole(AriaRole.Row).Filter(new() { HasText = "1.0.0" })).ToContainTextAsync("已發布");
 
         await risky.ClickAsync();
         await prepare.ClickAsync();
@@ -69,6 +69,6 @@ public sealed partial class DashboardBrowserUiTests
 
         var published = page.GetByText("已確認發布版本", new() { Exact = false });
         await Expect(published).ToContainTextAsync(approveWaiver ? "回執載有沙箱自我測試豁免" : "並取得核准紀錄");
-        await Expect(page.GetByRole(AriaRole.Row).Filter(new() { HasText = "2.0.0" })).ToContainTextAsync("Published");
+        await Expect(page.GetByRole(AriaRole.Row).Filter(new() { HasText = "2.0.0" })).ToContainTextAsync("已發布");
     }
 }

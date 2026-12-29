@@ -1,0 +1,10 @@
+.jobs-reindex-receipt,
+.jobs-reindex-error,
+.jobs-reindex-read-error {
+    overflow-wrap: anywhere;
+}
+
+.jobs-list-refresh {
+    max-inline-size: 100%;
+    white-space: normal;
+}
