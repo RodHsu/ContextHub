@@ -93,3 +93,28 @@ A recovered observation cannot authorize a retry or admission. In production
 an independent owner must protect the intent and high-water record outside
 the deployment backup domain, and the controller must recheck its existing
 guards before any action. No enrollment ticket grants migration authority.
+
+## Recovery admission boundary
+
+`tools/deployment/tests/WorkItem079.RecoveryBoundary.ps1` supplies a
+**negative-only** callback for an isolated controller transaction test.
+It requires the controller's ledger check and the separately pinned
+enrollment response parser. The caller must provide isolated journal
+storage and use a disposable release mutex. Never attach this callback
+to a live journal. Rejection inside recovery latches the pending entry
+as rollback failed. An unavailable provider must normally be detected
+before entering a real transaction.
+
+The test passes a journal, an archived plan, a separate enrollment
+context and a synthetic reply reader. It checks that even a confirmed
+Complete receipt with a matching ledger cannot authorize recovery.
+A callback that simply returns a negative boolean would return normally
+and permit the transaction to proceed. The rejection must throw.
+
+The receipt experiment removes temporary Git objects. Its log retains
+the synthetic IDs for correlation only. Future recovery needs independently
+retained commits, promotion objects and a protected record binding the
+specific migration, target, transaction, database, ledger, expiry and
+provider generation. A tree ID cannot replace a missing commit. The
+enrollment parser authenticates neither the input channel nor this
+migration. No production adapter or new authority is installed.
