@@ -577,7 +577,38 @@ public sealed class SourceSyncService(
         return new ConnectorSyncOutcome(scannedCount, upsertedCount, 0, 0, latestCursor);
     }
 
-    private async Task<bool> UpsertConnectorMemoryAsync(
+    private static bool SamePullMetadata(string previous, string current)
+    {
+        // The sync run records every poll. Only the materialized PR belongs in revision history.
+        try
+        {
+            var options = new JsonDocumentOptions { AllowDuplicateProperties = false };
+            using var oldDocument = JsonDocument.Parse(previous, options);
+            using var newDocument = JsonDocument.Parse(current, options);
+            var oldRoot = oldDocument.RootElement;
+            var newRoot = newDocument.RootElement;
+            if (oldRoot.ValueKind != JsonValueKind.Object || newRoot.ValueKind != JsonValueKind.Object ||
+                oldRoot.GetPropertyCount() != newRoot.GetPropertyCount())
+                return false;
+
+            foreach (var property in newRoot.EnumerateObject())
+            {
+                if (!oldRoot.TryGetProperty(property.Name, out var prior)) return false;
+                if (property.NameEquals("syncedAt") && prior.ValueKind == JsonValueKind.String &&
+                    prior.TryGetDateTimeOffset(out _) && property.Value.ValueKind == JsonValueKind.String &&
+                    property.Value.TryGetDateTimeOffset(out _)) continue;
+                if (!JsonElement.DeepEquals(prior, property.Value)) return false;
+            }
+
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    internal async Task<bool> UpsertConnectorMemoryAsync(
         SourceConnection source,
         string externalKey,
         MemoryScope scope,
@@ -626,8 +657,15 @@ public sealed class SourceSyncService(
                        entity.Importance != importance ||
                        entity.Confidence != confidence ||
                        entity.Status != MemoryStatus.Active ||
-                       entity.MetadataJson != metadataJson ||
+                       (entity.MetadataJson != metadataJson &&
+                        (source.SourceKind != SourceKind.GitHubPull || !SamePullMetadata(entity.MetadataJson, metadataJson))) ||
                        !entity.Tags.SequenceEqual(tags);
+
+            if (source.SourceKind == SourceKind.GitHubPull)
+            {
+                changed |= !entity.IsReadOnly || entity.MemoryType != MemoryType.Artifact;
+                if (!changed) return false;
+            }
         }
 
         entity.Scope = scope;
