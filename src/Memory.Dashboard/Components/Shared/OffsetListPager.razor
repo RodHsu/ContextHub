@@ -1,6 +1,6 @@
 @if (Offset > 0 || HasMore)
 {
-    <nav class="detail-actions" aria-label="@Label">
+    <nav class="detail-actions offset-pager" aria-label="@Label">
         <button type="button" class="ghost-button" disabled="@(Busy || Offset == 0)" @onclick="PreviousAsync">
             @DashboardLanguage.Text("上一頁", "Previous page")
         </button>

@@ -1,6 +1,6 @@
 @inject NavigationManager Navigation
 
-<div class="page-header">
+<header class="page-header">
     <div class="page-header-copy">
         @if (ShowBreadcrumb && !string.IsNullOrWhiteSpace(Breadcrumb))
         {
@@ -12,7 +12,13 @@
                 <span>ContextHub</span><span aria-hidden="true"> / </span><span>@CurrentGroup</span>
             </nav>
         }
-        <h1>@Title</h1>
+        <div class="page-heading">
+            @if (_mark is not null)
+            {
+                <NavigationIcon Mark="@_mark" />
+            }
+            <h1>@Title</h1>
+        </div>
         @if (!string.IsNullOrWhiteSpace(Subtitle))
         {
             <p class="page-subtitle" title="@Subtitle">@Subtitle</p>
@@ -25,7 +31,7 @@
             @Actions
         </div>
     }
-</div>
+</header>
 
 @code {
     [Parameter]
@@ -34,7 +40,19 @@
     [Parameter]
     public string Breadcrumb { get; set; } = string.Empty;
 
-    private string CurrentGroup => DashboardNavigation.FindGroup("/" + Navigation.ToBaseRelativePath(Navigation.Uri))?.Label ?? "主控台";
+    private string? _mark;
+    private string? _path;
+    private string CurrentGroup => DashboardNavigation.FindGroup(_path ?? "/")?.Label ?? DashboardLanguage.Text("主控台", "Console");
+
+    protected override void OnParametersSet()
+    {
+        var path = "/" + Navigation.ToBaseRelativePath(Navigation.Uri).Split('?', '#')[0];
+        if (path == _path)
+            return;
+
+        _path = path;
+        _mark = DashboardNavigation.FindGroup(path)?.Items.FirstOrDefault(item => DashboardNavigation.IsCurrent(item, path))?.Mark;
+    }
 
     [Parameter]
     public string Title { get; set; } = string.Empty;

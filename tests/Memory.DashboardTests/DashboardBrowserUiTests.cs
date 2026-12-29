@@ -2158,6 +2158,7 @@ public sealed partial class DashboardBrowserUiTests : IClassFixture<DashboardBro
 
         await page.Keyboard.PressAsync("Control+End");
         await Expect(page.Locator(".login-footer")).ToBeInViewportAsync(new() { Ratio = 1 });
+        await CaptureScreenshotAsync(page, "login-footer", DashboardUiProfile.Normal, viewport, DashboardTheme.Dark);
         var hasHorizontalOverflow = await page.EvaluateAsync<bool>(
             "() => document.documentElement.scrollWidth > window.innerWidth + 1");
         hasHorizontalOverflow.Should().BeFalse();
