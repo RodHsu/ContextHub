@@ -143,3 +143,57 @@ a retained version and rollback package, a verified backup boundary,
 and fresh writer and drain checks under the same lock. It must keep
 existing managed-writer and schema checks. A historical receipt cannot
 supply those checks.
+
+## Candidate receipt protocol and cutover
+
+The [offline codec](../tools/deployment/tests/WorkItem079.ReceiptContract.ps1)
+implements only a proposed version 2 readback. Run the
+[fixed vectors](../tools/deployment/tests/Test-WorkItem079ReceiptContract.ps1)
+with PowerShell 7.4 or later. Neither script loads a provider.
+The existing enrollment v1 protocol and its four operations stay unchanged.
+Never translate a v1 ticket, prefix, Complete response or admission into a
+migration decision. Do not negotiate down on error.
+
+Use exactly one compact UTF-8 JSON object, no BOM, trailing newline, duplicate
+properties or additional bytes. The fixed vector defines the property order.
+Use lowercase D-format nonzero GUIDs, positive signed 64-bit decimal integers
+without rounding, and uppercase SHA-256 hex. The query fixes version 2,
+action Receipt and operation WorkItem079. A reply echoes the entire query
+and appends status as the last property. Observed requires exit 0 and
+Unproven requires exit 1. Both are historical observations only. The caller
+must never branch on the truthiness of the returned object. Missing replies,
+partial frames, timeouts and mismatches leave the release closed.
+
+### Required handoff before integration
+
+1. The release owner retains the exact commit and promotion objects, both
+   image digests and the recovery package. Freeze the manifest as an immutable
+   byte artifact. Bind the host, tenant, actor, target, database identity,
+   transaction, reader and writer identities, two ledger inventories, SQL
+   blob, validated constraint, allowed purpose and expiry. Include controller,
+   lock, client, provider and rollback pins. Hash the exact bytes without
+   reserializing. A test log digest is never an authority manifest.
+2. The independent provider owner supplies the protected manifest digest,
+   provider, window, epoch and expected spent revision via a trusted path.
+   Use a new request ID for each read and preserve the original transaction ID.
+   An isolated versioned provider must compare these fields to its current
+   durable record, verify revocation, expiry and the external watermark,
+   and check the committed database marker before reporting Observed.
+   The query cannot mint, advance or consume a grant. A separate protected
+   decision is required for every authorized mutation.
+3. The backup owner identifies the deployment and authority restore principals,
+   backup inventories and separately retained high-water source. Demonstrate
+   denial after restore until current generation and re-enrollment are proven.
+4. Only after independent review, test the pinned new endpoint in isolation.
+   Require authenticated transport, one bounded frame (4096 bytes), EOF,
+   empty stderr and verified process completion. Compare both versions before
+   enabling any integration. Recheck evidence, drain and original guards under
+   the release mutex before opening a transaction.
+5. On mismatch, disable the candidate route and preserve both journals.
+   Resolve uncertain writes by readback only. Keep the existing v1 enrollment
+   service for its original duties. If 079 committed, retain the 83-row
+   inventory and use the six-state reader for authorized rollback. Never
+   replay the migration or restore an older authority snapshot to reopen.
+
+The codec authenticates no sender. It does not implement a provider, a
+migration grant, a version switch or a deployment entry point.
