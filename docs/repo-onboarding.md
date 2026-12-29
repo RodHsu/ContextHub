@@ -42,6 +42,8 @@ Check:
 
 ## Configure MCP Client
 
+Use the [AI agent integration guide](agent-integration.md) to choose an endpoint and verify tool access.
+
 Local compose example:
 
 ```json
@@ -76,7 +78,7 @@ Rules:
 2. Otherwise, use the repo root directory name unchanged.
 3. Do not change the value later unless you intentionally migrate or rebuild existing knowledge.
 
-All ContextHub MCP calls for that repo should pass the same `projectId`.
+Pass the same explicit `projectId` to tools that accept it. For tools scoped by a resource ID, confirm that the resource belongs to the project.
 
 ## Initialize Project Information
 
@@ -101,7 +103,7 @@ Use a normal repository `ProjectId` for project information and work items. Do n
 
 ## Add AGENTS.md
 
-Place `AGENTS.md` at the repo root.
+Copy the [shared AGENTS.md template](AGENTS.template.md) to the repo root as `AGENTS.md` or merge its ContextHub instructions into the existing file. Fill in the confirmed project ID, purpose, entry points, and validation commands. Follow the [read-only integration check](agent-integration.md#驗證串接) to verify the project used in a live MCP read.
 
 Minimum template:
 
@@ -112,7 +114,7 @@ Minimum template:
 
 - ProjectId: `<RepoName>`
 - Before substantive analysis, code changes, or tests, call `build_working_context(projectId = <RepoName>, query = <task>)`.
-- All ContextHub reads and writes must pass `projectId = <RepoName>`.
+- Pass `projectId = <RepoName>` where supported. Check project ownership before using resource IDs.
 - Use `includedProjectIds` only when a task explicitly needs cross-repo context.
 - At task close, call `conversation_ingest` when the work has reusable value.
 - Save stable decisions, facts, artifacts, and preferences only when they are reusable.
@@ -170,7 +172,7 @@ ContextHub has separate stores because searchable content is not automatically a
 | Unresolved coordination between at least two repos | `discussion_thread_*` | Use the primary receiving repo as `hostProjectId`, list only required participants, and use the actual speaking repo as `senderProjectId`. |
 | Recoverable conversation progress | `conversation_ingest` with the current repo `ProjectId` | Keep it concise. It may refer to a work item or discussion, but cannot replace either record. |
 
-For a one-way reference to another repository, use the current `projectId` with explicit `includedProjectIds`; do not create a discussion merely to retrieve context. A confirmed discussion outcome belongs in the affected project's knowledge or, when genuinely reusable and decontextualized, in the shared summary layer. Create resulting actions as work items in the repo that owns the work, not automatically in the discussion host project.
+For a one-way reference to another repository, use the current `projectId` with explicit `includedProjectIds` and `queryMode = CurrentPlusReferencedProjects`. Retrieval alone does not require a discussion. A confirmed discussion outcome belongs in the affected project's knowledge or, when genuinely reusable and decontextualized, in the shared summary layer. Create resulting actions as work items in the repo that owns the work, not automatically in the discussion host project.
 
 ### Write Decision
 

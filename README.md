@@ -171,6 +171,8 @@ When using ContextHub with a repo, agents should first resolve an explicit `proj
 
 ## Remote MCP Configuration
 
+For endpoint selection, client setup, and a read-only connection check, see the [AI agent integration guide](docs/agent-integration.md).
+
 For clients that support Streamable HTTP MCP:
 
 ```toml
@@ -339,6 +341,7 @@ Notes:
 - [Platform Wave 4A secrets, SSH, and Password step-up](docs/platform-wave-4a-secrets.md)
 - [Platform Wave 4B MFA and assurance](docs/platform-wave-4b-mfa.md)
 - [Platform Wave 7A logical Managed File breaking cutover](docs/platform-wave-7a-breaking-cutover.md)
+- [AI agent integration guide](docs/agent-integration.md) and [shared AGENTS.md template](docs/AGENTS.template.md)
 - [Repo onboarding guide](docs/repo-onboarding.md) — initial `ProjectId`／project information setup and data-routing rules
 - [Public Nginx proxy guide](docs/context-hub-public-nginx.md)
 - [Cloudflare edge rules](docs/context-hub-cloudflare-rules.md)
