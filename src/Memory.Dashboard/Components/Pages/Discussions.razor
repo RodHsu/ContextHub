@@ -69,6 +69,7 @@
                     {
                         var unreadCount = EffectiveUnreadCount(thread);
                         <button class="discussion-list-item @(_selectedThreadId == thread.Id ? "selected" : string.Empty) @(unreadCount > 0 ? "unread" : string.Empty)"
+                                aria-current="@(_selectedThreadId == thread.Id ? "true" : null)"
                                 @onclick="() => SelectThreadAsync(renderedScope, thread.Id, focusOnFailure: true)"
                                 disabled="@_replyBusy"
                                 aria-label="@DiscussionItemLabel(thread, unreadCount)">
@@ -117,7 +118,8 @@
                 {
                     <div class="discussion-thread-heading"><div><div class="studio-eyebrow">@T("主責專案", "Host project") <code>@_selected.HostProjectId</code></div><h2 @ref="_detailHeading" tabindex="-1">@_selected.Title</h2><div class="discussion-participant-chips">@foreach (var participant in _selected.ParticipantProjectIds) { <span class="discussion-chip @(string.Equals(participant, _selected.HostProjectId, StringComparison.OrdinalIgnoreCase) ? "host" : string.Empty)">@participant</span> }</div></div><div class="discussion-heading-side"><span class="status-badge @(IsOpenThread(_selected) ? "success" : "neutral")">@StatusLabel(_selected.Status, _selected.IsArchived)</span>@if (CanCloseSelected) { <button class="ghost-button" @onclick="() => CloseSelectedAsync(renderedScope, renderedThread)" disabled="@_loading">@T("關閉討論", "Close discussion")</button> }@if (CanArchiveSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(renderedScope, renderedThread, true)" disabled="@_loading">@T("封存", "Archive")</button> }@if (CanRestoreSelected) { <button class="ghost-button" @onclick="() => SetSelectedArchivedAsync(renderedScope, renderedThread, false)" disabled="@_loading">@T("還原", "Restore")</button> } else if (ShowClosePermissionHint) { <span class="discussion-close-permission">@T("僅主責專案", "Only the host project") <code>@_selected.HostProjectId</code> @T("可關閉或封存", "can close or archive this discussion.")</span> }<span><ClientLocalTime Value="_selected.UpdatedAt" /></span></div></div>
                     <div class="discussion-thread-meta"><span>@T("參與專案", "Participant projects") · @DashboardFormatting.Integer(_selected.ParticipantProjectIds.Count)</span><span>@T("讀取身分", "Reading project") · @_selected.ReaderProjectId</span><span>@T("內容僅對參與專案可見", "Visible to participant projects")</span></div>
-                    <div class="discussion-message-stream" data-scroll-viewport="true" @onscroll="() => MessageStreamScrolledAsync(renderedScope, renderedThread)">
+                    <div class="discussion-message-stream" data-scroll-viewport="true" tabindex="0" role="region"
+                         aria-label="@T("討論訊息", "Discussion messages")" @onscroll="() => MessageStreamScrolledAsync(renderedScope, renderedThread)">
                         @foreach (var message in _selected.Messages)
                         {
                             var isUnread = IsUnreadMessage(message.Id);

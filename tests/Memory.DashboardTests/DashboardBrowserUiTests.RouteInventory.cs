@@ -111,7 +111,12 @@ public sealed partial class DashboardBrowserUiTests
             string? screenshot = null;
             try
             {
-                var path = route == "/project-work-items" ? $"{route}?workItemLoad=single" : route;
+                var path = route switch
+                {
+                    "/project-work-items" => $"{route}?workItemLoad=single",
+                    "/discussions" => $"{route}?domainLoad=discussions",
+                    _ => route
+                };
                 var response = await page.GotoAsync(new Uri(_fixture.BaseUri, path).ToString(), new()
                 {
                     WaitUntil = WaitUntilState.DOMContentLoaded,
@@ -127,6 +132,11 @@ public sealed partial class DashboardBrowserUiTests
                     await Expect(page.Locator(selector)).ToHaveAttributeAsync("lang", language);
                     if (route == "/project-work-items" && role != "anonymous")
                         await Expect(WorkItemLoadRows(page)).ToHaveCountAsync(100);
+                    if (route == "/discussions")
+                    {
+                        await Expect(page.Locator(".discussion-list-item").First).ToContainTextAsync("LOAD-DISCUSSION-");
+                        await Expect(page.Locator(".discussion-thread-panel")).ToContainTextAsync("DETAIL LOAD-DISCUSSION-");
+                    }
                     var values = await page.EvaluateAsync<int[]>(
                         """
                         async () => {
@@ -144,6 +154,14 @@ public sealed partial class DashboardBrowserUiTests
                     Assert.InRange(geometry.DocumentOverflow, 0, 1);
                     Assert.InRange(geometry.MainOverflow, 0, 1);
                     Assert.Equal(0, geometry.BrokenImages);
+                    await Expect(page.Locator("main h1")).ToHaveCountAsync(1);
+                    if (width is 390 or 1440 && language == "zh-Hant" && (role == "admin" || route == "/login") &&
+                        Environment.GetEnvironmentVariable("CONTEXTHUB_CAPTURE_ROUTE_INVENTORY") == "1")
+                    {
+                        var slug = route == "/" ? "home" : route.Trim('/').Replace('/', '-');
+                        screenshot = $"overview-{width}-{slug}.png";
+                        await page.ScreenshotAsync(new() { Path = Path.Combine(_fixture.ArtifactDirectory, screenshot) });
+                    }
                 }
             }
             catch (Exception exception)
@@ -172,6 +190,26 @@ public sealed partial class DashboardBrowserUiTests
     }
 
     private sealed record RouteInventoryGeometry(int Width, int Height, int DocumentOverflow, int MainOverflow, int BrokenImages);
+
+    [Fact]
+    public async Task Sources_should_keep_English_form_and_actions_inside_a_narrow_viewport()
+    {
+        await _fixture.EnsureDashboardRunningAsync();
+        await using var context = await _fixture.CreateContextAsync(new("sources-narrow", 320, 700));
+        var page = await context.NewPageAsync();
+        await LoginAndOpenAsync(page, "/preferences");
+        await page.GetByRole(AriaRole.Button, new() { Name = "English", Exact = true }).ClickAsync();
+        await Expect(page.Locator("main .page-viewport")).ToHaveAttributeAsync("lang", "en");
+        await page.GotoAsync(new Uri(_fixture.BaseUri, "/sources").ToString());
+        await Expect(page.Locator("#source-config-panel")).ToBeVisibleAsync();
+        var outside = await page.Locator(".sources-page-stack").EvaluateAsync<string[]>(
+            """
+            root => [...root.querySelectorAll('button, input, textarea, select, label, article, .panel, .panel-note, .host-stat, strong, span, .inline-actions')]
+                .filter(el => el.getBoundingClientRect().right > innerWidth + 1 && !el.closest('[hidden]'))
+                .map(el => el.tagName + '.' + el.className + ' in ' + el.parentElement.className)
+            """);
+        Assert.Empty(outside);
+    }
 
     private sealed record RouteInventoryEvidence(string Role, string Language, string Route, string ExpectedPath,
         int ExpectedStatus, string ActualPath, int? ActualStatus, RouteInventoryGeometry? Geometry, string? Failure, string? Screenshot);
