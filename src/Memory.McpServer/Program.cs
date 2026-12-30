@@ -2424,6 +2424,7 @@ files.MapPost("/{fileId:guid}/delete", async (Guid fileId, FileDeleteBody reques
 })
     .RequireScopeIfEnabled(requireAuthentication, SecurityScopes.MemoryWrite);
 
+app.MapPersonalAi();
 var stepUpAuthentication = app.MapGroup("/api/step-up");
 stepUpAuthentication.RequireAuthIfEnabled(requireAuthentication);
 stepUpAuthentication.MapPersonalMfaEndpoints();

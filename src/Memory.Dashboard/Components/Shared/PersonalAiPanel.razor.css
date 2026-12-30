@@ -1,0 +1,90 @@
+.personal-ai,
+.personal-ai fieldset:not([hidden]),
+.personal-ai ::deep .panel {
+    display: grid;
+    min-width: 0;
+    align-content: start;
+    gap: 1rem;
+    overflow-wrap: anywhere;
+}
+
+.personal-ai fieldset {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.personal-ai ::deep .ai-row,
+.personal-ai .check {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem 1rem;
+    align-items: center;
+}
+
+.personal-ai .ai-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+    gap: .875rem;
+}
+
+.personal-ai .check {
+    flex-wrap: nowrap;
+    gap: .5rem;
+    padding-block: .25rem;
+}
+
+.personal-ai label:not(.check) {
+    display: grid;
+    gap: .375rem;
+    min-width: 0;
+}
+
+.personal-ai input:not([type=checkbox]),
+.personal-ai select {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.personal-ai input[type=checkbox] {
+    width: 1rem;
+    height: 1rem;
+    flex-shrink: 0;
+    accent-color: var(--accent);
+}
+
+.personal-ai button[aria-pressed=true] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.personal-ai ::deep details,
+.personal-ai ::deep article {
+    border-top: 1px solid var(--border);
+    padding-block: .625rem;
+    min-width: 0;
+}
+
+.personal-ai ::deep summary {
+    cursor: pointer;
+    padding-block: .375rem;
+}
+
+.personal-ai ::deep .ai-reason {
+    white-space: pre-wrap;
+    margin-block: .625rem;
+}
+
+.personal-ai ::deep .table-subtitle {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    margin: 0;
+}
+
+.personal-ai .choices {
+    margin-block-start: .75rem;
+    max-height: 15rem;
+    overflow-y: auto;
+}
