@@ -468,6 +468,7 @@ public sealed partial class MemoryDbContext(DbContextOptions<MemoryDbContext> op
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        ConfigurePersonalAi(modelBuilder);
         modelBuilder.HasDbFunction(typeof(ProjectContext).GetMethod(nameof(ProjectContext.IdentityKey), [typeof(string)])!)
             .HasName("project_identity_key").HasSchema("public");
         modelBuilder.HasDbFunction(typeof(ProjectContext).GetMethod(nameof(ProjectContext.Matches), [typeof(string), typeof(string)])!)

@@ -56,6 +56,7 @@ public static class DashboardNavigation
         new(T("設定與帳戶", "Settings and account"), [
             new("Y", T("系統設定", "System settings"), "/settings", T("平台設定與更新頻率", "Platform settings and refresh intervals")),
             new("U", T("偏好", "Preferences"), "/preferences", T("個人顯示與行為", "Personal display and behavior"), RequiresAdmin: false),
+            new("R", T("個人 AI 治理", "Personal AI governance"), "/account/personal-ai", T("AI 連線、個人排程與知識審核", "AI connections, schedules and knowledge review"), RequiresAdmin: false),
             new("N", T("存取權杖", "Access tokens"), "/account/tokens", T("管理個人存取權杖", "Manage personal access tokens"), RequiresAdmin: false) { SearchTerms = "個人 token lifecycle" },
             new("A", T("個人驗證", "Personal authentication"), "/account/authentication", T("多重要素驗證狀態", "Multifactor authentication status"), RequiresAdmin: false)
         ])

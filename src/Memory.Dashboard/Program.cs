@@ -851,6 +851,7 @@ internal static class DashboardRouteAuthorization
         "/graph",
         "/preferences",
         "/account/tokens",
+        "/account/personal-ai",
         "/account/authentication",
         "/account/session/refresh",
         DashboardLanguage.PreferencePath,

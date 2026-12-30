@@ -528,7 +528,7 @@ internal sealed class ScheduledGovernanceResourceClaimStore(NpgsqlDataSource dat
         AND token_hash = @token_hash AND expires_at > clock_timestamp()
         """;
 
-    private static async Task<bool> TryLockAsync(
+    internal static async Task<bool> TryLockAsync(
         NpgsqlTransaction transaction, Guid tenant, IEnumerable<ScheduledGovernanceClaimFence> targets, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(

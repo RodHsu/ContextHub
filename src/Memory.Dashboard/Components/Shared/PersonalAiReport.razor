@@ -1,0 +1,104 @@
+@using Op = Memory.Dashboard.Services.PersonalAiOperation
+
+<section class="panel">
+    <h2 class="panel-title">@T("建議與復原", "Review and restore")</h2>
+    @if (State.Proposals.Length == 0)
+    {
+        <div class="table-subtitle">@T("目前沒有建議。", "No suggestions yet.")</div>
+    }
+    @foreach (var proposal in State.Proposals.OrderByDescending(item => item.Status == "Pending"))
+    {
+        var suggestion = proposal.Suggestion;
+        var advisory = ProjectContext.IsShared(proposal.Project);
+        var status = advisory && proposal.Status == "Rejected" ? T("已忽略", "Dismissed") : PersonalAiPanel.Status(proposal.Status);
+        <details @key="proposal.Id">
+            <summary>@status · @ActionName(suggestion.Action) · @proposal.Project · @proposal.Title</summary>
+            @if (advisory)
+            {
+                <p>@T("個人跨專案知識僅供參考，無法在此套用。", "Cross-project suggestions are advisory only and cannot be applied here.")</p>
+            }
+            <div class="ai-reason">@suggestion.Reason</div>
+            <div class="ai-reason">@suggestion.Value</div>
+            @if (suggestion.TargetId is not null)
+            {
+                <div>@T("目標", "Target") · @suggestion.TargetId</div>
+            }
+            <div class="table-subtitle">@T("執行識別碼", "Run ID") · @proposal.RunId</div>
+            <div class="ai-row">
+                @if (advisory && proposal.Status == "Pending")
+                {
+                    <button class="ghost-button" disabled="@Busy" @onclick="() => OnAction.InvokeAsync((Op.Reject, proposal.Id))">@T("忽略", "Dismiss")</button>
+                }
+                else if (!advisory && _confirmation is { } selected && selected.Id == proposal.Id)
+                {
+                    <button class="ghost-button" disabled="@Busy" @onclick="() => _confirmation = null">@T("取消", "Cancel")</button>
+                    <button class="primary-button" disabled="@Busy" @onclick="ConfirmAsync">
+                        @(selected.Action == Op.Restore ? T("確認復原", "Confirm restore") : T("確認套用", "Confirm change"))
+                    </button>
+                }
+                else if (proposal.Status == "Pending")
+                {
+                    @if (suggestion.Action is "Summary" or "Tags" or "Merge" or "Archive" or "Preference" or "Extract")
+                    {
+                        <button class="primary-button" disabled="@Busy" @onclick="() => _confirmation = (Op.Approve, proposal.Id)">@T("核准", "Approve")</button>
+                    }
+                    <button class="ghost-button" disabled="@Busy" @onclick="() => OnAction.InvokeAsync((Op.Reject, proposal.Id))">@T("拒絕", "Reject")</button>
+                }
+                else if (!advisory && proposal.Status == "Applied")
+                {
+                    <button class="ghost-button" disabled="@Busy" @onclick="() => _confirmation = (Op.Restore, proposal.Id)">@T("復原", "Restore")</button>
+                }
+            </div>
+        </details>
+    }
+</section>
+
+<section class="panel">
+    <h2 class="panel-title">@T("執行紀錄", "Run history")</h2>
+    @if (State.Runs.Length == 0)
+    {
+        <div class="table-subtitle">@T("尚未執行。", "No runs yet.")</div>
+    }
+    @foreach (var run in State.Runs)
+    {
+        var reserved = run.Message is "provider_timeout" or "invalid_reply" or "provider_error" or "interrupted";
+        <article @key="run.Id">
+            <strong>@PersonalAiPanel.Status(run.Status) · @PersonalAiPanel.Date(run.Created, State.Settings.TimeZone)</strong>
+            <div class="ai-row">
+                <span>@T("處理", "Processed") @run.Processed</span>
+                <span>@T("略過", "Skipped") @run.Skipped</span>
+                <span>@(reserved ? T("含預留 Token", "Tokens including reservation") : "Tokens") @run.Tokens</span>
+                <span>@(reserved ? T("含預留費用", "Cost including reservation") : T("預估費用", "Estimated cost")) @(run.Usd is decimal usd ? $"USD {usd:0.########}" : T("未知", "Unknown"))</span>
+            </div>
+            <div>@PersonalAiPanel.Explain(run.Message)</div>
+            <div class="table-subtitle">@T("執行識別碼", "Run ID") · @run.Id</div>
+        </article>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public PersonalAiState State { get; set; } = default!;
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback<(Op Action, Guid Id)> OnAction { get; set; }
+    private (Op Action, Guid Id)? _confirmation;
+    private static string T(string zh, string en) => DashboardLanguage.Text(zh, en);
+
+    private static string ActionName(string action) => action switch
+    {
+        "Summary" => T("摘要", "Summary"),
+        "Tags" => T("標籤", "Tags"),
+        "Merge" => T("合併", "Merge"),
+        "Archive" => T("封存", "Archive"),
+        "Preference" => T("偏好", "Preference"),
+        "Extract" => T("提取知識", "Extract"),
+        "Conflict" => T("內容矛盾，請人工處理", "Conflict requires manual review"),
+        _ => action
+    };
+
+    private async Task ConfirmAsync()
+    {
+        if (_confirmation is not { } confirmed || Busy) return;
+        _confirmation = null;
+        await OnAction.InvokeAsync(confirmed);
+    }
+}
