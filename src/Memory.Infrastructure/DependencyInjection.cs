@@ -156,6 +156,9 @@ public static class DependencyInjection
         services.AddScoped<IDomainOwnerRepairService, DomainOwnerRepairService>();
         services.AddScoped<IMaintenanceRunQueryService, MaintenanceRunQueryService>();
         services.AddSingleton<ISecretProtector, AesSecretProtector>();
+        services.AddScoped<IPersonalAiProvider, PersonalAiProvider>();
+        services.AddScoped<IPersonalAiKnowledge, PersonalAiKnowledge>();
+        services.AddScoped<PersonalAiService>();
 
         services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect(redisConnectionString));
         services.AddSingleton<RedisCacheTelemetry>();

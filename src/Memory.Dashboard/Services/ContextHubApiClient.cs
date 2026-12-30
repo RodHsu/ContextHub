@@ -12,6 +12,9 @@ namespace Memory.Dashboard.Services;
 
 public interface IContextHubApiClient : IWorkItemEditingApi, IMemoryEditingApi
 {
+    Task<PersonalAiState> PersonalAiAsync(PersonalAiOperation operation, DashboardExportAccount account,
+        CancellationToken cancellationToken, PersonalAiSave? save = null, PersonalAiCommand? command = null, Guid? proposalId = null)
+        => Task.FromException<PersonalAiState>(new NotSupportedException());
     Task<SystemStatusResult> GetStatusAsync(CancellationToken cancellationToken);
     Task<DashboardOverviewResult> GetOverviewAsync(CancellationToken cancellationToken, DashboardExportAccount? account = null);
     Task<ConversationAdjudicationReviewPage> GetConversationAdjudicationPageAsync(string projectId, int offset,
@@ -455,7 +458,7 @@ public sealed class PersonalWebAuthnCompletion
     public required bool Registered { get; init; }
 }
 
-public sealed class ContextHubApiClient(HttpClient httpClient) : IContextHubApiClient
+public sealed partial class ContextHubApiClient(HttpClient httpClient) : IContextHubApiClient
 {
     public Task<ConversationAdjudicationReviewPage> GetConversationAdjudicationPageAsync(string projectId, int offset,
         string? expectedInventoryToken, DashboardExportAccount account, CancellationToken cancellationToken)

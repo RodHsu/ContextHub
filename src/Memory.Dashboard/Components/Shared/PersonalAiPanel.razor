@@ -1,0 +1,221 @@
+@using Op = Memory.Dashboard.Services.PersonalAiOperation
+@inject IContextHubApiClient Api
+@inject AuthenticationStateProvider Authentication
+
+<div class="personal-ai">
+    <DashboardToastStack Message="@_notice" Error="@_error" OnDismiss="ClearMessages" ReturnFocus="_reload" ReturnFocusDisabled="_busy" />
+    <section class="panel">
+        <div class="ai-row">
+            <h2 class="panel-title">@T("我的知識庫", "My knowledge base")</h2>
+            <button type="button" class="ghost-button" @ref="_reload" disabled="@_busy" @onclick="ReloadAsync">@T("重新讀取", "Reload")</button>
+        </div>
+        @if (_state is null)
+        {
+            <p role="status">@(_busy ? T("讀取中…", "Loading…") : T("無法取得個人設定，請確認登入狀態與服務是否可用。", "Check your sign-in and service availability."))</p>
+        }
+        else
+        {
+            <div class="ai-row" role="status">
+                <strong>@(_state.Settings.Enabled ? T("排程執行中", "Schedule enabled") : T("排程已關閉", "Schedule off"))</strong>
+                @if (_state.Settings.Enabled && _state.Next.Length > 0)
+                {
+                    <span>@T("下次執行", "Next run") @Date(_state.Next[0], _state.Settings.TimeZone)</span>
+                }
+                @if (_state.Runs.FirstOrDefault() is { } last)
+                {
+                    <span>@T("上次結果", "Latest result") · @Status(last.Status) · @Date(last.Created, _state.Settings.TimeZone)</span>
+                }
+            </div>
+            @if (_state.Settings.Version > 0)
+            {
+                <div class="ai-row">
+                    <span>@_state.Settings.Provider · @_state.Settings.Model</span>
+                    @if (_state.Settings.HasKey || _state.Settings.Provider is "Ollama" or "LocalOpenAI")
+                    {
+                        <button class="ghost-button" disabled="@(_busy || Running)" @onclick="() => ExecuteAsync(Op.Run)">@T("立即執行", "Run now")</button>
+                    }
+                    @if (_state.Settings.Enabled)
+                    {
+                        <button class="ghost-button" disabled="@_busy" @onclick="() => ExecuteAsync(Op.Pause)">@T("暫停排程", "Pause schedule")</button>
+                    }
+                    else if (_state.Settings.HasKey || _state.Settings.Provider is "Ollama" or "LocalOpenAI")
+                    {
+                        <button class="ghost-button" disabled="@(_busy || Running)" @onclick="PrepareResume">@T("恢復排程", "Resume schedule")</button>
+                    }
+                    @if (_state.Settings.HasKey)
+                    {
+                        <button class="ghost-button" disabled="@_busy" @onclick="() => _confirmRevoke = true">@T("撤銷金鑰", "Revoke key")</button>
+                    }
+                </div>
+                @if (_confirmRevoke)
+                {
+                    <div class="ai-row">
+                        <span>@T("撤銷後將停止後續批次，已傳送的資料無法撤回。", "Revocation stops future batches. Sent data cannot be recalled.")</span>
+                        <button class="ghost-button" disabled="@_busy" @onclick="() => _confirmRevoke = false">@T("取消", "Cancel")</button>
+                        <button class="primary-button" disabled="@_busy" @onclick="() => ExecuteAsync(Op.Revoke)">@T("確認撤銷", "Confirm revocation")</button>
+                    </div>
+                }
+            }
+            <div class="ai-row">
+                <button class="ghost-button" aria-pressed="@(!_showReport ? "true" : "false")" @onclick="() => _showReport = false">@T("連線與排程", "Connection and schedule")</button>
+                <button class="ghost-button" aria-pressed="@(_showReport ? "true" : "false")" @onclick="() => _showReport = true">@T("執行報告與審核", "Reports and review") · @T("待審核", "Pending") @Pending</button>
+            </div>
+        }
+    </section>
+
+    @if (_state is not null && _showReport)
+    {
+        <PersonalAiReport State="_state" Busy="_busy" OnAction="ProposalAsync" />
+    }
+
+    @if (_state is not null)
+    {
+        <fieldset disabled="@_busy" hidden="@_showReport">
+            <section class="panel">
+                <h2 class="panel-title">@T("AI 連線", "AI connection")</h2>
+                <div class="ai-grid">
+                    <label>@T("供應商", "Provider")
+                        <select aria-label="@T("供應商", "Provider")" @bind="_draft.Provider" @bind:after="ChangeProvider">
+                            <option value="OpenAI">OpenAI</option>
+                            <option value="Claude">Anthropic Claude</option>
+                            <option value="Gemini">Google Gemini</option>
+                            <option value="Ollama">@T("地端 · Ollama", "Local · Ollama")</option>
+                            <option value="LocalOpenAI">@T("地端 · OpenAI 相容", "Local · OpenAI compatible")</option>
+                        </select>
+                    </label>
+                    <label>@T("模型名稱", "Model ID")
+                        <input @bind="_draft.Model" @bind:after="ChangeConnection" autocomplete="off" />
+                    </label>
+                    @if (Local)
+                    {
+                        <label>@T("核准的 HTTPS 來源", "Approved HTTPS origin")
+                            <input type="url" @bind="_draft.Endpoint" @bind:after="ChangeDestination" placeholder="https://ai.example.com" />
+                        </label>
+                    }
+                    <label>@(Local ? T("API 金鑰（選填）", "API key (optional)") : T("API 金鑰", "API key"))
+                        <input @key="_keyGeneration" type="password" autocomplete="new-password" spellcheck="false"
+                               placeholder="@(CanReuse ? T("•••• 已儲存，留空沿用", "•••• Saved, leave blank to reuse") : "")" @onchange="EnterKey" />
+                    </label>
+                </div>
+                @if (Local)
+                {
+                    <p class="table-subtitle">@T("僅填主機與連接埠，不含路徑。排程執行時，平台必須能連到此服務。", "Use a host and optional port without a path. The platform must be able to reach this service at run time.")</p>
+                }
+                <div class="ai-row">
+                    <button type="button" class="ghost-button" disabled="@(!CanTest)" @onclick="() => ExecuteAsync(Op.Test)">@T("測試連線", "Test connection")</button>
+                    <span class="table-subtitle">@(_tested ? T("連線已驗證", "Connection verified") : T("只傳送固定測試文字，供應商可能收費。", "Only fixed test text is sent. Provider charges may apply."))</span>
+                </div>
+            </section>
+
+            <section class="panel">
+                <h2 class="panel-title">@T("我的資料範圍", "My data scope")</h2>
+                @if (_projectsUnavailable)
+                {
+                    <p role="status">@T("目前無法取得專案清單，僅顯示已儲存的範圍。", "Project list unavailable. Only the saved scope is shown.")</p>
+                }
+                <div class="ai-row">
+                    <label class="check"><input type="checkbox" @bind="_draft.Shared" @bind:after="ResetConsent" />@T("個人跨專案知識（shared）", "My cross-project knowledge (shared)")</label>
+                    <label class="check"><input type="checkbox" @bind="_draft.Preferences" @bind:after="ResetConsent" />@T("個人偏好（user）", "My preferences (user)")</label>
+                    <label class="check"><input type="checkbox" @bind="_draft.Insights" @bind:after="ResetConsent" />@T("所選專案的對話知識", "Conversation insights from selected projects")</label>
+                </div>
+                <details>
+                    <summary>@T("個人專案", "My projects") · @_draft.Projects.Length / @_projects.Length</summary>
+                    @if (_projects.Length > 0)
+                    {
+                        <input type="search" @bind="_query" @bind:event="oninput" aria-label="@T("搜尋專案", "Search projects")" placeholder="@T("搜尋專案", "Search projects")" />
+                        <div class="ai-grid choices">
+                            @foreach (var project in _projects.Where(name => name.Contains(_query, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                <label @key="project" class="check"><input type="checkbox" checked="@_draft.Projects.Contains(project, ProjectContext.IdentityComparer)"
+                                    @onchange="e => ToggleProject(project, e.Value is true)" />@project</label>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <p>@T("沒有可選的專案。", "No projects available.")</p>
+                    }
+                </details>
+                <label>@T("治理模式", "Governance mode")
+                    <select aria-label="@T("治理模式", "Governance mode")" @bind="_draft.Mode" @bind:after="ResetConsent">
+                        <option value="Suggest">@T("僅建議 · 所有異動先審核", "Suggest · review every change")</option>
+                        <option value="Assisted">@T("半自動 · 允許自動更新摘要與標籤", "Assisted · allow summary and tag updates")</option>
+                        <option value="Auto">@T("可逆自動 · 另允許符合條件的合併與封存", "Reversible automation · also allow eligible merges and archives")</option>
+                    </select>
+                </label>
+                <p class="table-subtitle">@T("個人跨專案知識僅提供提示。偏好與對話提取需本人確認。禁止永久刪除。", "Cross-project knowledge is advisory only. Preferences and extracted insights need your approval. Permanent deletion is prohibited.")</p>
+            </section>
+
+            <section class="panel">
+                <h2 class="panel-title">@T("排程與用量", "Schedule and usage")</h2>
+                <div class="ai-grid">
+                    <label>@T("頻率", "Frequency")
+                        <select aria-label="@T("頻率", "Frequency")" @bind="_draft.Frequency" @bind:after="ChangeFrequency">
+                            <option value="Daily">@T("每日", "Daily")</option>
+                            <option value="Weekly">@T("每週", "Weekly")</option>
+                            <option value="Monthly">@T("每月", "Monthly")</option>
+                            <option value="Custom">@T("自訂星期", "Custom weekdays")</option>
+                        </select>
+                    </label>
+                    <label>@T("執行時間", "Run time")<input type="time" value="@_draft.Time" @onchange="TimeChanged" /></label>
+                    <label>@T("時區", "Time zone")
+                        <input list="personal-ai-zones" @bind="_draft.TimeZone" @bind:after="ClearPreview" />
+                        <datalist id="personal-ai-zones">
+                            @foreach (var zone in Zones)
+                            {
+                                <option value="@zone"></option>
+                            }
+                        </datalist>
+                    </label>
+                    <label>@T("完整掃描間隔（天）", "Full scan interval (days)")<input type="number" min="1" max="365" @bind="_draft.FullScanDays" /></label>
+                </div>
+                @if (_draft.Frequency != "Daily")
+                {
+                    <div class="ai-row">
+                        @foreach (var day in DayOptions)
+                        {
+                            <label class="check">
+                                <input type="checkbox" value="@day" checked="@_draft.Days.Contains(day)" @onchange="e => ToggleDay(day, e.Value is true)" />@DayName(day)
+                            </label>
+                        }
+                    </div>
+                }
+                <div class="ai-row">
+                    <button class="ghost-button" @onclick="() => ExecuteAsync(Op.Preview)">@T("預覽下三次", "Preview next three runs")</button>
+                    @foreach (var next in _next)
+                    {
+                        <span>@Date(next, _draft.TimeZone)</span>
+                    }
+                </div>
+                <div class="ai-grid">
+                    <label>@T("單次 Token 上限", "Tokens per run")<input type="number" min="1000" max="1000000" @bind="_draft.RunTokens" /></label>
+                    <label>@T("每月 Token 上限", "Tokens per month")<input type="number" min="@_draft.RunTokens" max="100000000" @bind="_draft.MonthTokens" /></label>
+                    <label>@T("單次金額上限（USD）", "USD per run")<input type="number" min="0" step="any" @bind="_draft.RunUsd" placeholder="@T("選填", "Optional")" /></label>
+                    <label>@T("每月金額上限（USD）", "USD per month")<input type="number" min="0" step="any" @bind="_draft.MonthUsd" placeholder="@T("選填", "Optional")" /></label>
+                </div>
+                <p class="table-subtitle">@T("費用由本人負擔，每月用量按 UTC 計算。若未設定模型定價，指定金額上限後將停止呼叫 AI。", "You pay the provider. Monthly usage follows UTC. A USD cap prevents calls if model pricing is unavailable.")</p>
+            </section>
+
+            <section class="panel">
+                <h2 class="panel-title">@T("傳送前確認", "Review before sending")</h2>
+                <div>@T("目的地", "Destination") · @(Local ? _draft.Endpoint : _draft.Provider) · @_draft.Model</div>
+                <div>@T("專案", "Projects") · @(_draft.Projects.Length > 0 ? string.Join("、", _draft.Projects) : T("未選取", "None"))</div>
+                <div>@T("其他資料", "Additional data") · @ExtraScope</div>
+                <div class="table-subtitle">@T("傳送所選資料的識別碼、類別、標題與內容。排除無權限或禁止外送的資料、無法確認來源授權的衍生摘要及整段原始對話。", "Selected records include IDs, types, titles and content. The platform excludes restricted data, summaries without verified source permissions and full transcripts.")</div>
+                <label class="check"><input type="checkbox" @bind="_draft.Enabled" @bind:after="ResetConsent" />@T("啟用平台排程（離線時仍會執行）", "Enable platform schedule even when signed out")</label>
+                <div class="ai-row">
+                    <label class="check"><input type="checkbox" @bind="_consent" />@T("我同意上述傳送範圍與治理模式", "I agree to the data scope and governance mode above")</label>
+                    <button type="button" class="primary-button" disabled="@(!CanSave)" @onclick="() => ExecuteAsync(Op.Save)">@T("儲存設定", "Save settings")</button>
+                </div>
+                @if (!_tested)
+                {
+                    <span class="table-subtitle">@T("請先測試連線。", "Test the connection first.")</span>
+                }
+                @if (_draft.Projects.Length == 0 && (_draft.Insights || (!_draft.Shared && !_draft.Preferences)))
+                {
+                    <span class="table-subtitle">@(_draft.Insights ? T("對話知識需選取至少一個專案。", "Select a project to include conversation insights.") : T("請至少選取一項個人資料來源。", "Select at least one personal data source."))</span>
+                }
+            </section>
+        </fieldset>
+    }
+</div>
