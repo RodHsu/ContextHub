@@ -1,0 +1,17 @@
+@page "/account/personal-ai"
+
+<PageTitle>@($"{Title} | ContextHub")</PageTitle>
+
+<PageViewport Title="@Title" Language="@DashboardLanguage.Current" BodyClass="page-viewport-body page-grid-body">
+    <ChildContent>
+        <AuthorizeView>
+            <Authorized Context="session">
+                <PersonalAiPanel @key="session.User" />
+            </Authorized>
+        </AuthorizeView>
+    </ChildContent>
+</PageViewport>
+
+@code {
+    private static string Title => DashboardLanguage.Text("個人 AI 治理", "Personal AI governance");
+}

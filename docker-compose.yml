@@ -244,6 +244,9 @@ services:
         BUILD_TIMESTAMP_UTC: ${CONTEXTHUB_BUILD_TIMESTAMP_UTC:-}
     restart: always
     environment:
+      PersonalAi__LocalOrigins: ${PERSONAL_AI_LOCAL_ORIGINS:-}
+      PersonalAi__Rates: ${PERSONAL_AI_RATES:-}
+      PersonalAi__WorkerEnabled: ${PERSONAL_AI_WORKER_ENABLED:-true}
       ContextHub__InstanceId: ${CONTEXT_HUB_INSTANCE_ID:-default}
       ContextHub__SecretKey: ${CONTEXTHUB_SECRET_KEY:-${DASHBOARD_SECRET_KEY:-}}
       ContextHub__Security__RequireAuthentication: ${CONTEXTHUB_SECURITY_REQUIREAUTHENTICATION:-true}
@@ -448,6 +451,9 @@ services:
         BUILD_TIMESTAMP_UTC: ${CONTEXTHUB_BUILD_TIMESTAMP_UTC:-}
     restart: always
     environment:
+      PersonalAi__LocalOrigins: ${PERSONAL_AI_LOCAL_ORIGINS:-}
+      PersonalAi__Rates: ${PERSONAL_AI_RATES:-}
+      PersonalAi__WorkerEnabled: ${PERSONAL_AI_WORKER_ENABLED:-true}
       ContextHub__InstanceId: ${CONTEXT_HUB_INSTANCE_ID:-default}
       ContextHub__SecretKey: ${CONTEXTHUB_SECRET_KEY:-${DASHBOARD_SECRET_KEY:-}}
       <<: [*embedding-config, *telemetry-retention-config, *managed-storage-config]

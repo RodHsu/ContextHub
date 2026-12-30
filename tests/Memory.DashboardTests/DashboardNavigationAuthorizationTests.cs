@@ -20,7 +20,7 @@ public sealed class DashboardNavigationAuthorizationTests
     private static readonly string[] MemberRoutes =
     [
         "/project-information", "/project-work-items", "/discussions", "/files", "/memories", "/graph",
-        "/preferences", "/account/tokens", "/account/authentication"
+        "/preferences", "/account/tokens", "/account/authentication", "/account/personal-ai"
     ];
 
     [Fact]
@@ -78,6 +78,7 @@ public sealed class DashboardNavigationAuthorizationTests
         DashboardRouteAuthorization.CanAccess(member, "/preferences-admin").Should().BeFalse();
         DashboardRouteAuthorization.CanAccess(member, "/account/tokens-admin").Should().BeFalse();
         DashboardRouteAuthorization.CanAccess(member, "/account/authentication-admin").Should().BeFalse();
+        DashboardRouteAuthorization.CanAccess(member, "/account/personal-ai-admin").Should().BeFalse();
     }
 
     [Theory]
